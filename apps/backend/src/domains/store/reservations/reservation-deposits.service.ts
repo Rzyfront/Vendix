@@ -28,7 +28,7 @@ import {
 } from '../service-sessions/utils/session-order-lines.util';
 import type { BookingDepositDto, DepositDecisionDto } from './dto';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
-import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from './booking-order-paid.util';
 import {
   formatMoneyEs,
   STATION_CHARGE_SELECT,
@@ -93,6 +93,10 @@ export interface BookingDepositBlock {
  */
 /** Who cancels a booking: staff decides what happens with collected money; a customer cannot (D7). */
 export type BookingCancelActor = 'staff' | 'customer';
+
+/** Avisos de `cancelOrder` (p. ej. la pasarela no devolvió el dinero). */
+const orderCancelWarnings = (cancelled: unknown): string[] =>
+  (cancelled as { warnings?: string[] } | null | undefined)?.warnings ?? [];
 
 @Injectable()
 export class ReservationDepositsService {
@@ -295,10 +299,10 @@ export class ReservationDepositsService {
       const order = booking?.order_id != null
         ? await this.prisma.orders.findFirst({
             where: { id: booking.order_id, store_id: storeId },
-            select: { state: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+            select: { state: true, ...BOOKING_ORDER_PAID_SELECT },
           })
         : null;
-      if (order && order.state !== 'cancelled') paidCents += toCents(getSettledOrderAmount(order));
+      if (order && order.state !== 'cancelled') paidCents += bookingOrderPaid(order).minimumCents;
     }
     return { ...charge, paid_cents: paidCents, met: paidCents >= charge.min_cents };
   }
@@ -931,7 +935,7 @@ export class ReservationDepositsService {
     bookingId: number,
     options: { leftover_action?: 'refund' | 'credit' | 'retain'; refund_method?: string; request_id?: string },
     actor: BookingCancelActor = 'staff',
-  ): Promise<{ closed: true; emitted?: boolean } | null> {
+  ): Promise<{ closed: true; emitted?: boolean; warnings?: string[] } | null> {
     const store_id = this.requireStoreId();
     const prepayClosed = await this.cancelWithPrepay(store_id, bookingId, options, actor);
     if (prepayClosed) return prepayClosed;
@@ -1006,7 +1010,7 @@ export class ReservationDepositsService {
     bookingId: number,
     options: { leftover_action?: 'refund' | 'credit' | 'retain'; refund_method?: string; request_id?: string },
     actor: BookingCancelActor,
-  ): Promise<{ closed: true; emitted?: boolean } | null> {
+  ): Promise<{ closed: true; emitted?: boolean; warnings?: string[] } | null> {
     const prepay = this.lazy(RentalPrepayService);
     if (!prepay) return null;
     const booking = await this.prisma.bookings.findFirst({
@@ -1043,15 +1047,17 @@ export class ReservationDepositsService {
     // who cancels, so they need their own open session when the register is on.
     if (!resumed || action !== 'refund') await this.assertCashGate();
     const requestId = options.request_id ?? `cancel-prepay:${bookingId}`;
+    let warnings: string[] = [];
     if (!resumed) {
       const orderFlow = this.lazy(OrderFlowService);
       if (!orderFlow) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
-      await orderFlow.cancelOrder(
+      const cancelled = await orderFlow.cancelOrder(
         received.orderId,
         { reason: prepayCancelReason(booking.booking_number, action) },
         false,
         { keepGatewayFunds: action !== 'refund' },
       );
+      warnings = orderCancelWarnings(cancelled);
     }
 
     if (action === 'refund') {
@@ -1063,7 +1069,7 @@ export class ReservationDepositsService {
       } else {
         await this.closeAfterPrepay(storeId, bookingId);
       }
-      return { closed: true };
+      return { closed: true, ...(warnings.length > 0 ? { warnings } : {}) };
     }
 
     const userId = RequestContextService.getUserId() ?? null;
@@ -1159,7 +1165,7 @@ export class ReservationDepositsService {
    * marks the no-show; `refund` / `credit` return it and cancel the booking.
    * `reschedule` is handled by `ReservationsService` (it owns the move).
    */
-  async decide(bookingId: number, dto: DepositDecisionDto): Promise<{ action: DepositDecisionDto['action'] }> {
+  async decide(bookingId: number, dto: DepositDecisionDto): Promise<{ action: DepositDecisionDto['action']; warnings?: string[] }> {
     const store_id = this.requireStoreId();
     const booking = await this.prisma.bookings.findFirst({
       where: { id: bookingId, store_id },
@@ -1179,11 +1185,12 @@ export class ReservationDepositsService {
     let balance = await this.deposits.balanceOf({ bookingId });
     if (balance.balance <= 0) {
       // S4: the money of the no-show was paid on the booking order (rental charge): it is taken off the order first.
-      const prepaid = await this.takePrepayForDecision(store_id, booking, dto);
+      const warnings: string[] = [];
+      const prepaid = await this.takePrepayForDecision(store_id, booking, dto, warnings);
       if (prepaid === 'none') throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
       if (prepaid === 'closed') {
         this.emitClosed('booking.cancelled', store_id, booking);
-        return { action: dto.action };
+        return { action: dto.action, ...(warnings.length > 0 ? { warnings } : {}) };
       }
       balance = await this.deposits.balanceOf({ bookingId });
       if (balance.balance <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
@@ -1294,6 +1301,8 @@ export class ReservationDepositsService {
     storeId: number,
     booking: { id: number; customer_id: number | null; booking_number: string },
     dto: DepositDecisionDto,
+    /** Se llena con los avisos de cancelar la orden, para quien decide. */
+    warnings: string[],
   ): Promise<'none' | 'closed' | 'taken'> {
     const prepay = this.lazy(RentalPrepayService);
     const received = prepay ? await prepay.receivedCharge(storeId, booking.id) : null;
@@ -1308,12 +1317,13 @@ export class ReservationDepositsService {
     if (!resumed) {
       const orderFlow = this.lazy(OrderFlowService);
       if (!orderFlow) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
-      await orderFlow.cancelOrder(
+      const cancelled = await orderFlow.cancelOrder(
         received.orderId,
         { reason: prepayCancelReason(booking.booking_number, action) },
         false,
         { keepGatewayFunds: action !== 'refund' },
       );
+      warnings.push(...orderCancelWarnings(cancelled));
     }
     if (action === 'refund') {
       await this.closeAfterPrepay(storeId, booking.id);

@@ -40,6 +40,16 @@ export function withoutStoreFolderSlugs(key: string): string {
 }
 
 /**
+ * Original privado de buena calidad que acompaña a una imagen pública (misma
+ * carpeta, como `thumb_`). De él salen los tamaños; nunca se entrega.
+ */
+export const ORIGINAL_IMAGE_PREFIX = 'original_';
+
+export function originalImageKey(key: string): string {
+  return key.replace(/[^/]+$/, `${ORIGINAL_IMAGE_PREFIX}$&`);
+}
+
+/**
  * Interface for organization data needed to build S3 paths
  */
 export interface S3OrgContext {
@@ -188,6 +198,15 @@ export class S3PathHelper {
   }
 
   /**
+   * QUI-1330 — extractos bancarios originales. Privados: solo se bajan con un
+   * enlace firmado corto, nunca se publican.
+   * @returns {storePath}/bank-statements
+   */
+  buildBankStatementPath(org: S3OrgContext, store: S3StoreContext): string {
+    return `${this.buildStorePath(org, store)}/bank-statements`;
+  }
+
+  /**
    * QUI-855 — documentos de factura de compra escaneados con IA (antes de que
    * exista la orden de compra que los liga).
    * @returns {storePath}/purchase-orders/scans
@@ -206,6 +225,18 @@ export class S3PathHelper {
     purchaseOrderId: number,
   ): string {
     return `${this.buildStorePath(org, store)}/purchase-orders/attachments/${purchaseOrderId}`;
+  }
+
+  /**
+   * QUI-1382 — soporte que entregó el proveedor de un documento soporte.
+   * @returns {storePath}/support-documents/{invoiceId}
+   */
+  buildSupportDocumentAttachmentPath(
+    org: S3OrgContext,
+    store: S3StoreContext,
+    invoiceId: number,
+  ): string {
+    return `${this.buildStorePath(org, store)}/support-documents/${invoiceId}`;
   }
 
   /**
@@ -230,6 +261,14 @@ export class S3PathHelper {
    */
   buildVideoLibraryPath(): string {
     return 'global/video-library/videos';
+  }
+
+  /**
+   * Biblioteca oficial de documentos fiscales (global, sin organización).
+   * @returns global/fiscal-library
+   */
+  buildFiscalLibraryPath(): string {
+    return 'global/fiscal-library';
   }
 
   /**

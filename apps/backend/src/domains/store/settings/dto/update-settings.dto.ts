@@ -19,6 +19,7 @@ import {
   FontsSettingsDto,
   PublicationSettingsDto,
   OperationsSettingsDto,
+  CarrierSettingsDto,
   DispatchSettingsDto,
   RestaurantSettingsDto,
   HospitalitySettingsDto,
@@ -36,6 +37,7 @@ import {
   ScheduledOrdersSettingsDto,
   ProductOptionsSettingsDto,
   CreditRemindersSettingsDto,
+  BankReconciliationSettingsDto,
   CrmSettingsDto,
 } from './settings-schemas.dto';
 import { EcommerceSettingsDto } from '../../ecommerce/dto/ecommerce-settings.dto';
@@ -171,6 +173,12 @@ export class UpdateSettingsDto {
   @Type(() => DispatchSettingsDto)
   dispatch?: DispatchSettingsDto;
 
+  @ApiProperty({ type: CarrierSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CarrierSettingsDto)
+  carrier?: CarrierSettingsDto;
+
   @ApiProperty({ type: RestaurantSettingsDto, required: false })
   @IsOptional()
   @ValidateNested()
@@ -297,6 +305,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => CrmSettingsDto)
   crm?: CrmSettingsDto;
+
+  @ApiProperty({ type: BankReconciliationSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BankReconciliationSettingsDto)
+  bank_reconciliation?: BankReconciliationSettingsDto;
 
   @ApiProperty({ type: ProductOptionsSettingsDto, required: false })
   @IsOptional()

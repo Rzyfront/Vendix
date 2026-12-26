@@ -6,10 +6,11 @@ import {
   MessageEvent,
   Logger,
   Inject,
+  Optional,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { order_state_enum, Prisma } from '@prisma/client';
-import { Observable } from 'rxjs';
+import { Observable, ReplaySubject, type Subject } from 'rxjs';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -31,6 +32,7 @@ import {
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import { differsByAtLeastCents } from '@common/money-kernel';
 import type { SettingsService } from '../../settings/settings.service';
+import type { StoreSettings } from '../../settings/interfaces/store-settings.interface';
 import type {
   CashSessionCloseReport,
   CashConsolidated,
@@ -50,8 +52,17 @@ import {
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { computeSalesByMethod } from './sales-by-method.util';
 import {
+  BLIND_CLOSE_OPEN_REPORT_MESSAGE,
+  cashSessionRefundsWhere,
+  linkedRefundIds,
+} from './session-refunds.util';
+import { SessionReversalsService } from './session-reversals.service';
+import type { MoneyOutMovement } from './cash-session-reversals.util';
+import {
   DEFAULT_STORE_TIMEZONE,
+  localInstantFilter,
   resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
 import {
   computeSessionProductSales,
@@ -63,6 +74,7 @@ import {
 import {
   REFUND_ITEMS_NET_SELECT,
   refundedOnCancelledLines,
+  staysOwed,
 } from '../../orders/shared/refund-cancelled-lines.util';
 
 /** Dinero en céntimos enteros: evita acumular floats. */
@@ -207,6 +219,44 @@ function classifyMovement(
   }
 }
 
+/** Saldo a favor del cliente: no entra ni sale de ninguna caja. */
+const CUSTOMER_BALANCE_METHODS = new Set(['wallet', 'store_credit']);
+
+/**
+ * Cobrar con saldo a favor no deja movimiento de caja (`shouldRecordCashMovement`),
+ * pero devolverlo sí: contarlo mostraría solo la salida y bajaría el total de la
+ * caja sin que saliera dinero. Se omite salvo que ese medio también haya entrado.
+ */
+function drawerMovements<T extends { type: string; payment_method?: string | null }>(
+  movements: readonly T[],
+): T[] {
+  const entered = new Set(
+    movements.filter((m) => m.type === 'sale').map((m) => m.payment_method),
+  );
+  return movements.filter(
+    (m) =>
+      m.type !== 'refund' ||
+      !CUSTOMER_BALANCE_METHODS.has(m.payment_method ?? '') ||
+      entered.has(m.payment_method),
+  );
+}
+
+/** QUI-1378 — reembolsos y anulaciones, con la misma clasificación del arqueo. */
+function moneyOutMovements(movements: readonly any[]): MoneyOutMovement[] {
+  return movements.flatMap((m) => {
+    const c = classifyMovement(m);
+    if (c?.kind !== 'refund' && c?.kind !== 'cancellation') return [];
+    return [
+      {
+        order_id: m.order_id ?? null,
+        reference: m.reference ?? null,
+        amount: Number(m.amount),
+        is_cash: c.method === CASH_PAYMENT_METHOD,
+      },
+    ];
+  });
+}
+
 /**
  * QUI-784 — token de inyección para el `SettingsService` dentro del dominio de
  * cajas. `sessions.service` ↔ `settings.service` tienen dependencia mutua real
@@ -256,9 +306,7 @@ export interface CashSummary {
   cash_breakdown: CashBreakdown;
 }
 
-/** QUI-1171 — mensaje al pedir el reporte de una caja abierta en cierre ciego. */
-export const BLIND_CLOSE_OPEN_REPORT_MESSAGE =
-  'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';
+export { BLIND_CLOSE_OPEN_REPORT_MESSAGE };
 
 /**
  * QUI-1171 — movimientos de una caja abierta que siguen visibles con el
@@ -268,6 +316,14 @@ export const BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES: readonly string[] = [
   'cash_in',
   'cash_out',
 ];
+
+/** Sin respuesta de la IA en este tiempo, el intento se da por colgado. */
+const AI_SUMMARY_STALL_MS = 60_000;
+const AI_SUMMARY_STALLED_MESSAGE =
+  'La IA tardó demasiado en responder. Toca «Reintentar» para empezar de nuevo.';
+
+const isManualMovement = (movement: { type: string }): boolean =>
+  BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES.includes(movement.type);
 
 /** QUI-1171 — lo único que recibe el navegador tras un cierre ciego. */
 export interface BlindCloseResult {
@@ -295,6 +351,8 @@ export interface CashRegisterClosedEvent {
 @Injectable()
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
+  /** QUI-1396 — resúmenes con IA generándose ahora, por tienda, caja y huella. */
+  private readonly liveSummaries = new Map<string, ReplaySubject<MessageEvent>>();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -302,6 +360,8 @@ export class SessionsService {
     private readonly event_emitter: EventEmitter2,
     private readonly aiEngine: AIEngineService,
     @Inject(SETTINGS_SERVICE) private readonly settingsService: SettingsService,
+    // Opcional: sin ella el reporte del cierre sale igual, sin este bloque.
+    @Optional() private readonly session_reversals?: SessionReversalsService,
   ) {}
 
   async getActiveSession(user_id?: number) {
@@ -334,10 +394,14 @@ export class SessionsService {
    * compatibilidad). Guardar un borrador POS no
    * pasa por aquí (guardar ≠ cobrar). Fail-closed: sin `userId` no hay sesión
    * propia que encontrar, así que se rechaza en vez de caer al lookup de
-   * tienda de `getActiveSession`.
+   * tienda de `getActiveSession`. `loaded`: ajustes que el cobro ya leyó en
+   * esta misma petición.
    */
-  async assertSessionForSales(userId?: number): Promise<void> {
-    const settings = await this.settingsService.getSettings();
+  async assertSessionForSales(
+    userId?: number,
+    loaded?: StoreSettings,
+  ): Promise<void> {
+    const settings = loaded ?? (await this.settingsService.getSettings());
     const cashRegister = (settings as any)?.pos?.cash_register;
     // "Bodega de la caja": the register IS the stock source, so a charge
     // without the operator's own session (on a register with a warehouse)
@@ -546,11 +610,21 @@ export class SessionsService {
    * Solo `true` lo activa: ausente o inválido = cierre normal.
    */
   async isBlindClose(): Promise<boolean> {
-    const settings = await this.settingsService.getSettings();
-    return (
-      (settings as { pos?: { cash_register?: { blind_close?: unknown } } })
-        ?.pos?.cash_register?.blind_close === true
-    );
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    // QUI-1396 — solo este valor: armar toda la configuración escribía en la
+    // base y leía tienda, dirección y logos para mirar un interruptor.
+    const row = await this.prisma.store_settings.findUnique({
+      where: { store_id },
+      select: { settings: true },
+    });
+    const settings = row?.settings as
+      | { pos?: { cash_register?: { blind_close?: unknown } } }
+      | null
+      | undefined;
+    return settings?.pos?.cash_register?.blind_close === true;
   }
 
   /**
@@ -593,11 +667,30 @@ export class SessionsService {
     session_status: string,
     movements: T[],
   ): Promise<T[]> {
-    if (session_status === 'closed') return movements;
-    if (!(await this.isBlindClose())) return movements;
-    return movements.filter((movement) =>
-      BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES.includes(movement.type),
-    );
+    return (await this.hidesAutomaticMovements(session_status))
+      ? movements.filter(isManualMovement)
+      : movements;
+  }
+
+  /**
+   * Movimientos de una sesión tal como los puede ver la persona (404 si la
+   * sesión no es de la tienda). QUI-1396 — el permiso para verlos y la lista se
+   * leen a la vez; nada sale sin pasar por la regla del cierre ciego.
+   */
+  async getVisibleSessionMovements(session_id: number) {
+    const [only_manual, movements] = await Promise.all([
+      this.getSessionStatus(session_id).then((status) =>
+        this.hidesAutomaticMovements(status),
+      ),
+      this.movements_service.findBySession(session_id),
+    ]);
+    return only_manual ? movements.filter(isManualMovement) : movements;
+  }
+
+  private async hidesAutomaticMovements(
+    session_status: string,
+  ): Promise<boolean> {
+    return session_status !== 'closed' && (await this.isBlindClose());
   }
 
   /** Estado de una sesión de la tienda (404 si no existe). */
@@ -825,8 +918,9 @@ export class SessionsService {
         status: 'closed',
         actual_closing_amount,
       };
-      const consolidated = this.buildConsolidated(closing_view, movements);
-      const outflows = await this.buildOutflows(closing_view, movements);
+      const counted = drawerMovements(movements);
+      const consolidated = this.buildConsolidated(closing_view, counted);
+      const outflows = await this.buildOutflows(closing_view, counted);
       const inflows = this.buildInflows(closing_view, movements);
       const prev_summary =
         session.summary && typeof session.summary === 'object'
@@ -840,6 +934,9 @@ export class SessionsService {
         outflows,
         inflows,
         pending_orders_snapshot: pending_snapshot,
+        // Se guarda con el cierre: si el evento de abajo se pierde (reinicio del
+        // servidor), `CloseNoticeSweepJob` sabe que falta avisarlo y con qué modo.
+        close_notice: { blind_close },
       };
 
       const updated = await tx.cash_register_sessions.updateMany({
@@ -967,9 +1064,11 @@ export class SessionsService {
     if (query.status) where.status = query.status;
     if (query.cash_register_id) where.cash_register_id = query.cash_register_id;
     if (query.date_from || query.date_to) {
-      where.opened_at = {};
-      if (query.date_from) where.opened_at.gte = new Date(query.date_from);
-      if (query.date_to) where.opened_at.lte = new Date(query.date_to);
+      const tz = await resolveStoreTimezoneOrDefault(
+        this.prisma,
+        RequestContextService.getContext()?.store_id,
+      );
+      where.opened_at = localInstantFilter(query.date_from, query.date_to, tz);
     }
 
     const [data, total] = await Promise.all([
@@ -995,6 +1094,14 @@ export class SessionsService {
       data,
       meta: { total, page, limit },
     };
+  }
+
+  /** Suma con signo de las diferencias de todos los cierres de la tienda. */
+  async getDifferenceTotal(): Promise<{ total: number }> {
+    const { _sum } = await this.prisma.cash_register_sessions.aggregate({
+      _sum: { difference: true },
+    });
+    return { total: Number(_sum.difference ?? 0) };
   }
 
   async findOne(session_id: number) {
@@ -1177,7 +1284,40 @@ export class SessionsService {
   }
 
   async getSessionReport(session_id: number) {
-    const session = await this.findOne(session_id);
+    return this.buildSessionReport(await this.loadReportSession(session_id));
+  }
+
+  /**
+   * QUI-1396 — la sesión con lo que el reporte usa de verdad: de cada
+   * movimiento bastan tipo, valor y método (`findOne` trae además la persona y
+   * la orden de cada uno).
+   */
+  private async loadReportSession(session_id: number) {
+    const user = { select: { id: true, first_name: true, last_name: true } };
+    const session = await this.prisma.cash_register_sessions.findFirst({
+      where: { id: session_id },
+      // El cliente la omite por defecto: solo le sirve al resumen con IA.
+      omit: { ai_summary_fingerprint: false },
+      include: {
+        register: true,
+        opened_by_user: user,
+        closed_by_user: user,
+        movements: {
+          select: { type: true, amount: true, payment_method: true },
+          // El `id` desempata: con el mismo instante, la huella no puede variar.
+          orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+        },
+      },
+    });
+    if (!session) {
+      throw new NotFoundException('Sesión de caja no encontrada');
+    }
+    return session;
+  }
+
+  private async buildSessionReport(
+    session: Awaited<ReturnType<SessionsService['loadReportSession']>>,
+  ) {
     // QUI-1171 — con el cierre ciego activo, las ventas y totales por método
     // de una caja no cerrada no salen (cubre `GET :id/report` y el resumen IA
     // por SSE). Las sesiones cerradas se ven completas.
@@ -1274,34 +1414,134 @@ export class SessionsService {
   async getCloseReport(session_id: number): Promise<CashSessionCloseReport> {
     const session = await this.prisma.cash_register_sessions.findFirst({
       where: { id: session_id },
-      include: {
-        register: { select: { id: true, name: true, code: true } },
-        opened_by_user: {
-          select: { id: true, first_name: true, last_name: true },
-        },
-        closed_by_user: {
-          select: { id: true, first_name: true, last_name: true },
-        },
-      },
+      include: { register: { select: { id: true, name: true, code: true } } },
     });
     if (!session) {
       throw new NotFoundException('Sesión de caja no encontrada');
     }
     await this.assertCloseReportAvailable(session.status);
 
-    const movements = await this.prisma.cash_register_movements.findMany({
+    const movement_rows = await this.prisma.cash_register_movements.findMany({
       where: { session_id },
-      include: { user: { select: { first_name: true, last_name: true } } },
     });
+    // Quien abrió, quien cerró y quien hizo cada movimiento: una sola lectura.
+    const people = await this.prisma.users.findMany({
+      where: {
+        id: {
+          in: [
+            ...new Set<number>(
+              [
+                session.opened_by,
+                session.closed_by,
+                ...movement_rows.map((m) => m.user_id),
+              ].filter((id): id is number => id != null),
+            ),
+          ],
+        },
+      },
+      select: { id: true, first_name: true, last_name: true },
+    });
+    const person_by_id = new Map(people.map((u) => [u.id, u]));
+    const movements = movement_rows.map((m) => ({
+      ...m,
+      user: person_by_id.get(m.user_id) ?? null,
+    }));
     const summary = this.computeCashSummary(session, movements);
     const snap: any =
       session.status === 'closed' && session.summary ? session.summary : {};
+    // Un pago dividido entre sesiones toca la misma orden en dos cajas: la
+    // orden se atribuye a la sesión de su PRIMER movimiento `sale`.
+    const sale_movements = movements.filter(
+      (m) => m.type === 'sale' && !isServiceDepositSale(m),
+    );
+    const candidate_ids: number[] = [
+      ...new Set<number>(
+        sale_movements.map((m) => m.order_id).filter((v): v is number => !!v),
+      ),
+    ];
+    const pending_snapshot = (session.summary as any)?.pending_orders_snapshot;
+
+    // QUI-1396 — estas lecturas solo dependen de la sesión y sus movimientos:
+    // van juntas en vez de una tras otra.
+    const [
+      fresh_outflows,
+      all_sales,
+      refunds_rows,
+      open_pending_orders,
+      currency_code,
+      products_sold,
+      reversals,
+    ] = await Promise.all([
+      snap.outflows
+        ? []
+        : this.buildOutflows(
+            session,
+            session.status === 'closed' ? movements : drawerMovements(movements),
+          ),
+      candidate_ids.length
+        ? this.prisma.cash_register_movements.findMany({
+            where: {
+              order_id: { in: candidate_ids },
+              OR: [
+                { type: 'sale' },
+                {
+                  type: 'refund',
+                  reference: { startsWith: 'payment_cancelled' },
+                },
+              ],
+            },
+            select: {
+              id: true,
+              type: true,
+              reference: true,
+              order_id: true,
+              session_id: true,
+              amount: true,
+              created_at: true,
+            },
+            orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+          })
+        : [],
+      this.prisma.refunds.findMany({
+        where: cashSessionRefundsWhere(session, linkedRefundIds(movements)),
+        select: {
+          id: true,
+          order_id: true,
+          amount: true,
+          tax_refund: true,
+          refund_method: true,
+          order_effect: true,
+          order_discount_amount: true,
+          refund_items: REFUND_ITEMS_NET_SELECT,
+        },
+      }),
+      session.status === 'open' && session.pending_orders_tracking_enabled
+        ? this.prisma.orders.findMany({
+            where: {
+              store_id: session.store_id,
+              origin_cash_session_id: session.id,
+              state: { notIn: PENDING_VOID_STATES },
+              remaining_balance: { gt: 0.01 },
+            },
+            select: { remaining_balance: true },
+          })
+        : [],
+      this.settingsService.getStoreCurrency(),
+      // QUI-1288 — resumen de productos solo con la opción de la tienda activa.
+      this.includeProductsInClose(session.store_id).then((include) =>
+        include
+          ? this.buildCloseProductsSummary(session.store_id, session.id)
+          : null,
+      ),
+      // QUI-1378 — informativo: se calcula aparte y no toca ninguna cifra.
+      this.session_reversals?.closeBlock(session, moneyOutMovements(movements)),
+    ]);
     const consolidated: CashConsolidated =
       snap.consolidated ?? summary.consolidated;
     const cash_breakdown: CashBreakdown =
       snap.cash_breakdown ?? summary.cash_breakdown;
     let outflows: CashOutflow[] =
-      snap.outflows ?? (await this.buildOutflows(session, movements));
+      snap.outflows ?? fresh_outflows;
     if (snap.outflows) {
       // Snapshot anterior a reference/notes: completar en lectura (sin escribir).
       const by_id = new Map<number, any>(movements.map((m: any) => [m.id, m]));
@@ -1349,33 +1589,19 @@ export class SessionsService {
     }
 
     // --- Órdenes de la sesión ---
-    // Un pago dividido entre sesiones toca la misma orden en dos cajas: la
-    // orden se atribuye a la sesión de su PRIMER movimiento `sale`.
-    const sale_movements = movements.filter(
-      (m) => m.type === 'sale' && !isServiceDepositSale(m),
-    );
-    const candidate_ids: number[] = [
-      ...new Set<number>(
-        sale_movements.map((m) => m.order_id).filter((v): v is number => !!v),
-      ),
-    ];
     let order_ids: number[] = [];
     const sale_all_by_order = new Map<number, number>();
+    // Cobros anulados de esas órdenes, en cualquier sesión.
+    const voided_by_order = new Map<number, number>();
     if (candidate_ids.length) {
-      const all_sales = await this.prisma.cash_register_movements.findMany({
-        where: { type: 'sale', order_id: { in: candidate_ids } },
-        select: {
-          id: true,
-          type: true,
-          order_id: true,
-          session_id: true,
-          amount: true,
-          created_at: true,
-        },
-        orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
-      });
       const first_session = new Map<number, number>();
       for (const m of all_sales) {
+        if (m.type === 'refund' && m.reference?.startsWith('payment_cancelled')) {
+          voided_by_order.set(
+            m.order_id!,
+            (voided_by_order.get(m.order_id!) ?? 0) + toCents(m.amount),
+          );
+        }
         if (m.type !== undefined && m.type !== 'sale') continue;
         sale_all_by_order.set(
           m.order_id!,
@@ -1405,6 +1631,18 @@ export class SessionsService {
             coupon_code: true,
             order_number: true,
             state: true,
+            refunds: {
+              where: {
+                state: 'completed',
+                OR: [{ order_discount_amount: { gt: 0 } }, { order_effect: 'owed' }],
+              },
+              select: {
+                amount: true,
+                withholding_reversed: true,
+                order_effect: true,
+                order_discount_amount: true,
+              },
+            },
           },
         })
       : [];
@@ -1525,40 +1763,6 @@ export class SessionsService {
     }
 
     // --- Reembolsos ---
-    // Vínculo exacto por `refunds.cash_session_id` (B03) o `refund:<id>`; solo los
-    // refunds sin sesión registrada (legacy) caen en la heurística por ventana y
-    // cajero. Dedupe por id.
-    const linked_ids = movements
-      .filter((m) => m.type === 'refund' && m.reference?.startsWith('refund:'))
-      .map((m) => Number(m.reference!.slice('refund:'.length)))
-      .filter((n) => Number.isInteger(n));
-    const cashier_ids = [
-      ...new Set([session.opened_by, session.closed_by].filter((v) => !!v)),
-    ] as number[];
-    const window_end = session.closed_at ?? new Date();
-    const refunds_rows = await this.prisma.refunds.findMany({
-      where: {
-        // Solo reembolsos con salida de dinero en curso o hecha: una solicitud
-        // pendiente de aprobación aún no sale de la caja ni del medio de pago.
-        state: { in: ['approved', 'processing', 'completed'] },
-        OR: [
-          ...(linked_ids.length ? [{ id: { in: linked_ids } }] : []),
-          { cash_session_id: session.id },
-          {
-            cash_session_id: null,
-            processed_at: { gte: session.opened_at, lte: window_end },
-            processed_by_user_id: { in: cashier_ids },
-          },
-        ],
-      },
-      select: {
-        id: true,
-        amount: true,
-        tax_refund: true,
-        refund_method: true,
-        refund_items: REFUND_ITEMS_NET_SELECT,
-      },
-    });
     const refund_map = new Map<string, { count: number; total: number }>();
     let refunds_total = 0;
     let refunds_tax = 0;
@@ -1571,37 +1775,47 @@ export class SessionsService {
       refunds_total += Number(rf.amount);
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
-    // Lo devuelto de líneas canceladas ya salió del total de la orden.
-    const already_out = refundedOnCancelledLines(refunds_rows as any[]);
-    const refunds_to_net = refunds_total - already_out.amount.toNumber();
-    const refunds_tax_to_net = refunds_tax - already_out.tax.toNumber();
+    // QUI-1397 — lo que el cliente quedó debiendo no baja la venta: es saldo por cobrar.
+    const state_by_order = new Map<number, string>(orders.map((o) => [o.id, o.state]));
+    const owed_elsewhere = [
+      ...new Set(
+        refunds_rows
+          .filter((rf) => rf.order_effect === 'owed' && !state_by_order.has(rf.order_id))
+          .map((rf) => rf.order_id),
+      ),
+    ];
+    if (owed_elsewhere.length) {
+      const others = await this.prisma.orders.findMany({
+        where: { id: { in: owed_elsewhere } },
+        select: { id: true, state: true },
+      });
+      for (const o of others) state_by_order.set(o.id, o.state);
+    }
+    const off_sale = refunds_rows.filter(
+      (rf) => !staysOwed(rf, state_by_order.get(rf.order_id)),
+    );
+    // Lo devuelto de líneas canceladas o como descuento ya salió del total de la orden.
+    const already_out = refundedOnCancelledLines(off_sale as any[]);
+    const refunds_to_net =
+      off_sale.reduce((sum, rf) => sum + Number(rf.amount), 0) - already_out.amount.toNumber();
+    const refunds_tax_to_net =
+      off_sale.reduce((sum, rf) => sum + Number(rf.tax_refund ?? 0), 0) -
+      already_out.tax.toNumber();
 
     const closed = session.status === 'closed';
     // Sesión cerrada: el reporte reproduce la decisión y el saldo congelados al
     // cierre. Sesión abierta: solo muestra cobranzas atribuidas a esta sesión.
-    const pending_snapshot = (session.summary as any)?.pending_orders_snapshot;
     const pending_orders =
       closed && pending_snapshot
         ? (pending_snapshot.rows ?? []).filter(
             (order: any) => Number(order.remaining_balance ?? 0) > 0.01,
           )
-        : session.status === 'open' && session.pending_orders_tracking_enabled
-          ? await this.prisma.orders.findMany({
-              where: {
-                store_id: session.store_id,
-                origin_cash_session_id: session.id,
-                state: { notIn: PENDING_VOID_STATES },
-                remaining_balance: { gt: 0.01 },
-              },
-              select: { remaining_balance: true },
-            })
-          : [];
+        : open_pending_orders;
     const pending_total = pending_orders.reduce(
       (sum: number, o: any) => sum + Number(o.remaining_balance ?? 0),
       0,
     );
 
-    const currency_code = await this.settingsService.getStoreCurrency();
     const groupOut = <K extends string>(
       map: Map<string, { count: number; total: number }>,
       key: K,
@@ -1647,11 +1861,17 @@ export class SessionsService {
         `Las ventas del consolidado (${fromCents(consolidated_sales_c)}) no igualan los movimientos de venta de la sesión (${fromCents(sales_collected_c)}).`,
       );
     }
+    const session_by_order = new Map<number, number>();
+    for (const m of sale_movements) {
+      if (!m.order_id) continue;
+      session_by_order.set(
+        m.order_id,
+        (session_by_order.get(m.order_id) ?? 0) + toCents(m.amount),
+      );
+    }
     for (const o of live_orders as any[]) {
       const total_c = toCents(o.grand_total);
-      const session_c = sale_movements
-        .filter((m: any) => m.order_id === o.id)
-        .reduce((t: number, m: any) => t + toCents(m.amount), 0);
+      const session_c = session_by_order.get(o.id) ?? 0;
       const all_c = sale_all_by_order.get(o.id) ?? session_c;
       const label = o.order_number ? `#${o.order_number}` : `id ${o.id}`;
       if (all_c !== session_c) {
@@ -1660,24 +1880,31 @@ export class SessionsService {
           `Orden ${label}: pagada en parte en otra sesión (esta sesión ${fromCents(session_c)} de ${fromCents(all_c)} cobrado).`,
         );
       }
-      if (all_c < total_c) {
+      // Un cobro anulado ya no paga la orden (ni su propina).
+      // Lo devuelto sin producto tampoco (QUI-1397): como descuento ya salió del total y,
+      // si el cliente lo sigue debiendo, falta por cobrar.
+      const returned_c = (o.refunds ?? []).reduce(
+        (sum: number, row: any) =>
+          sum +
+          (staysOwed(row, o.state)
+            ? toCents(row.amount) - toCents(row.withholding_reversed)
+            : toCents(row.order_discount_amount)),
+        0,
+      );
+      const paid_c = all_c - (voided_by_order.get(o.id) ?? 0) - returned_c;
+      if (paid_c < total_c) {
         sales_match = false;
         integrity_notes.push(
-          `Orden ${label}: cobrado ${fromCents(all_c)} de ${fromCents(total_c)} (pago parcial o saldo pendiente).`,
+          `Orden ${label}: cobrado ${fromCents(paid_c)} de ${fromCents(total_c)} (pago parcial o saldo pendiente).`,
         );
-      } else if (all_c > total_c) {
+      } else if (paid_c > total_c) {
         sales_match = false;
         integrity_notes.push(
-          `Orden ${label}: cobrado ${fromCents(all_c)} excede el total ${fromCents(total_c)}.`,
+          `Orden ${label}: cobrado ${fromCents(paid_c)} excede el total ${fromCents(total_c)}.`,
         );
       }
     }
     const integrity: CashIntegrity = { sales_match, notes: integrity_notes };
-
-    // QUI-1288 — resumen de productos solo con la opción de la tienda activa.
-    const products_sold = (await this.includeProductsInClose(session.store_id))
-      ? await this.buildCloseProductsSummary(session.store_id, session.id)
-      : null;
 
     return {
       session: {
@@ -1690,8 +1917,8 @@ export class SessionsService {
               code: session.register.code ?? null,
             }
           : null,
-        opened_by: fullName(session.opened_by_user),
-        closed_by: fullName(session.closed_by_user),
+        opened_by: fullName(person_by_id.get(session.opened_by)),
+        closed_by: fullName(person_by_id.get(session.closed_by ?? 0)),
         opened_at: session.opened_at.toISOString(),
         closed_at: session.closed_at ? session.closed_at.toISOString() : null,
         closing_notes: session.closing_notes ?? null,
@@ -1783,6 +2010,7 @@ export class SessionsService {
         },
       },
       ...(products_sold ? { products_sold } : {}),
+      ...reversals,
       generated_at: new Date().toISOString(),
     };
   }
@@ -1893,7 +2121,18 @@ export class SessionsService {
     return this.prisma.withoutScope() as unknown as SessionProductSalesDb;
   }
 
-  streamClosingSummary(sessionId: number): Observable<MessageEvent> {
+  /**
+   * Resumen con IA del cierre, en vivo.
+   *
+   * QUI-1396 — si el cierre no cambió y ya hay uno guardado, se muestra ese sin
+   * llamar a la IA; `regenerate` pide uno nuevo. Mientras uno se genera, otra
+   * conexión a la misma caja (reconexión, doble toque) se une a él en vez de
+   * empezar otro. La generación sigue y se guarda aunque la persona cierre.
+   */
+  streamClosingSummary(
+    sessionId: number,
+    options: { regenerate?: boolean } = {},
+  ): Observable<MessageEvent> {
     // Capture request context before entering the Observable async callback,
     // because AsyncLocalStorage is lost inside the Observable's IIFE.
     const context = RequestContextService.getContext();
@@ -1901,99 +2140,41 @@ export class SessionsService {
     return new Observable<MessageEvent>((subscriber) => {
       const run = async () => {
         try {
-          const report = await this.getSessionReport(sessionId);
-          const variables = this.buildAISummaryVariables(report);
+          const session = await this.loadReportSession(sessionId);
+          const report = await this.buildSessionReport(session);
+          const fingerprint = this.aiSummaryFingerprint(report);
 
-          try {
-            // Try streaming first
-            let accumulatedText = '';
-            for await (const chunk of this.aiEngine.runStream(
-              'cash_register_closing_summary',
-              variables,
-            )) {
-              if (chunk.type === 'text' && chunk.content) {
-                accumulatedText += chunk.content;
-              }
+          const key = `${session.store_id}:${sessionId}:${fingerprint}`;
+          let live = this.liveSummaries.get(key);
 
-              if (chunk.type === 'done') {
-                const pendingOrdersSection =
-                  this.pendingOrdersSummarySection(report);
-                const fullSummary = `${accumulatedText}${pendingOrdersSection}`;
-                if (fullSummary) {
-                  await this.saveAiSummary(sessionId, fullSummary);
-                }
-                if (pendingOrdersSection) {
-                  subscriber.next({
-                    data: JSON.stringify({
-                      type: 'text',
-                      content: pendingOrdersSection,
-                    }),
-                    type: 'ai-chunk',
-                  } as MessageEvent);
-                }
-                subscriber.next({
-                  data: JSON.stringify(withoutClientCost(chunk)),
-                  type: 'ai-chunk',
-                } as MessageEvent);
-                subscriber.complete();
-                return;
-              }
-
-              if (chunk.type === 'error') {
-                subscriber.next({
-                  data: JSON.stringify(withoutClientCost(chunk)),
-                  type: 'ai-chunk',
-                } as MessageEvent);
-                subscriber.complete();
-                return;
-              }
-
-              subscriber.next({
-                data: JSON.stringify(withoutClientCost(chunk)),
-                type: 'ai-chunk',
-              } as MessageEvent);
-            }
+          // Si se está generando otro, manda ese: el guardado es el que reemplaza.
+          if (
+            !live &&
+            !options.regenerate &&
+            session.ai_summary &&
+            session.ai_summary_fingerprint === fingerprint
+          ) {
+            subscriber.next(
+              this.aiChunk({ type: 'text', content: session.ai_summary }),
+            );
+            subscriber.next(this.aiChunk({ type: 'done' }));
             subscriber.complete();
-          } catch {
-            // Fallback to non-streaming
-            try {
-              const result = await this.aiEngine.run(
-                'cash_register_closing_summary',
-                variables,
-              );
-              const pendingOrdersSection =
-                this.pendingOrdersSummarySection(report);
-              const fullSummary = `${result.content ?? ''}${pendingOrdersSection}`;
-              if (fullSummary) {
-                await this.saveAiSummary(sessionId, fullSummary);
-              }
-              subscriber.next({
-                data: JSON.stringify({ type: 'text', content: fullSummary }),
-                type: 'ai-chunk',
-              } as MessageEvent);
-              subscriber.next({
-                data: JSON.stringify(
-                  withoutClientCost({ type: 'done', usage: result.usage }),
-                ),
-                type: 'ai-chunk',
-              } as MessageEvent);
-              subscriber.complete();
-            } catch (fallbackError: any) {
-              subscriber.next({
-                data: JSON.stringify({
-                  type: 'error',
-                  error: fallbackError.message,
-                }),
-                type: 'ai-chunk',
-              } as MessageEvent);
-              subscriber.complete();
-            }
+            return;
           }
+
+          if (!live) {
+            live = new ReplaySubject<MessageEvent>();
+            this.liveSummaries.set(key, live);
+            void this.generateClosingSummary(
+              sessionId,
+              report,
+              fingerprint,
+              live,
+            ).finally(() => this.liveSummaries.delete(key));
+          }
+          subscriber.add(live.subscribe(subscriber));
         } catch (error: any) {
-          subscriber.next({
-            data: JSON.stringify({ type: 'error', error: error.message }),
-            type: 'ai-chunk',
-          } as MessageEvent);
+          subscriber.next(this.aiChunk({ type: 'error', error: error.message }));
           subscriber.complete();
         }
       };
@@ -2007,6 +2188,141 @@ export class SessionsService {
         run();
       }
     });
+  }
+
+  private aiChunk(chunk: Record<string, unknown>): MessageEvent {
+    return { data: JSON.stringify(chunk), type: 'ai-chunk' } as MessageEvent;
+  }
+
+  /** Huella de todo lo que decide el texto del resumen. */
+  private aiSummaryFingerprint(report: any): string {
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          this.buildAISummaryVariables(report),
+          this.pendingOrdersSummarySection(report),
+        ]),
+      )
+      .digest('hex');
+  }
+
+  /**
+   * Espera a la IA con plazo. Al vencerse aborta la llamada y falla enseguida,
+   * aunque el proveedor no atienda la cancelación.
+   */
+  private async withStallLimit<T>(
+    work: Promise<T>,
+    abort: AbortController,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(AI_SUMMARY_STALLED_MESSAGE));
+        abort.abort();
+      }, AI_SUMMARY_STALL_MS);
+    });
+    try {
+      return await Promise.race([work, stalled]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** El mismo flujo, con el plazo contado de nuevo en cada fragmento. */
+  private async *withoutStalls<T>(
+    source: AsyncGenerator<T>,
+    abort: AbortController,
+  ): AsyncGenerator<T> {
+    try {
+      while (true) {
+        const next = await this.withStallLimit(source.next(), abort);
+        if (next.done) return;
+        yield next.value;
+      }
+    } finally {
+      // Sin esperar: un proveedor colgado tampoco responde al cierre.
+      void source.return(undefined).catch(() => undefined);
+    }
+  }
+
+  /** Genera, guarda y publica en `live`. Nunca lanza: el error va en el canal. */
+  private async generateClosingSummary(
+    sessionId: number,
+    report: any,
+    fingerprint: string,
+    live: Subject<MessageEvent>,
+  ): Promise<void> {
+    const pendingOrdersSection = this.pendingOrdersSummarySection(report);
+    // Sin texto de la IA no hay resumen que reutilizar: se guarda sin huella.
+    const save = async (aiText: string) => {
+      const fullSummary = `${aiText}${pendingOrdersSection}`;
+      if (fullSummary) {
+        await this.saveAiSummary(
+          sessionId,
+          fullSummary,
+          aiText.trim() ? fingerprint : null,
+        );
+      }
+      return fullSummary;
+    };
+
+    const abort = new AbortController();
+    try {
+      const variables = this.buildAISummaryVariables(report);
+      try {
+        // Try streaming first
+        let accumulatedText = '';
+        for await (const chunk of this.withoutStalls(
+          this.aiEngine.runStream(
+            'cash_register_closing_summary',
+            variables,
+            undefined,
+            { signal: abort.signal },
+          ),
+          abort,
+        )) {
+          if (chunk.type === 'text' && chunk.content) {
+            accumulatedText += chunk.content;
+          }
+
+          if (chunk.type === 'done') {
+            await save(accumulatedText);
+            if (pendingOrdersSection) {
+              live.next(
+                this.aiChunk({ type: 'text', content: pendingOrdersSection }),
+              );
+            }
+          }
+
+          live.next(this.aiChunk({ ...withoutClientCost(chunk) }));
+          if (chunk.type === 'done' || chunk.type === 'error') break;
+        }
+      } catch (error) {
+        // Colgada: se avisa ya, sin otra espera.
+        if (abort.signal.aborted) throw error;
+        // Fallback to non-streaming
+        const result = await this.withStallLimit(
+          this.aiEngine.run(
+            'cash_register_closing_summary',
+            variables,
+            undefined,
+            { signal: abort.signal },
+          ),
+          abort,
+        );
+        const fullSummary = await save(result.content ?? '');
+        live.next(this.aiChunk({ type: 'text', content: fullSummary }));
+        live.next(
+          this.aiChunk({
+            ...withoutClientCost({ type: 'done', usage: result.usage }),
+          }),
+        );
+      }
+    } catch (error: any) {
+      live.next(this.aiChunk({ type: 'error', error: error.message }));
+    } finally {
+      live.complete();
+    }
   }
 
   private pendingOrdersSummarySection(report: any): string {
@@ -2166,9 +2482,10 @@ export class SessionsService {
       .toNumber();
     const non_cash_total = sales_total_d.minus(cash_sales_d).toNumber();
 
+    // Un cierre anterior sin desglose guardado se sigue mostrando como quedó.
     const { consolidated, cash_breakdown } = this.buildConsolidated(
       session,
-      movements,
+      session.status === 'closed' ? movements : drawerMovements(movements),
     );
 
     return {
@@ -2445,6 +2762,7 @@ export class SessionsService {
   private async saveAiSummary(
     sessionId: number,
     summary: string,
+    fingerprint: string | null,
   ): Promise<void> {
     try {
       const context = RequestContextService.getContext();
@@ -2453,7 +2771,7 @@ export class SessionsService {
           id: sessionId,
           ...(context?.store_id ? { store_id: context.store_id } : {}),
         },
-        data: { ai_summary: summary },
+        data: { ai_summary: summary, ai_summary_fingerprint: fingerprint },
       });
       if (result.count !== 1) {
         this.logger.warn(

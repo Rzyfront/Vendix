@@ -51,7 +51,6 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
 import { catchError, forkJoin, of } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -99,6 +98,8 @@ import {
 } from './orders-bulk.interface';
 import { PlanillasRutasService } from '../../planillas-rutas/services/planillas-rutas.service';
 import type { DispatchRoute } from '../../planillas-rutas/interfaces/planilla.interface';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /**
  * `Order` enriquecido con `customer_name`, el campo que `orders-list` y esta
@@ -316,6 +317,7 @@ const GROUP_META: Array<Omit<BulkActionGroup, 'actions'>> = [
   styleUrl: './orders-bulk-page.component.scss',
 })
 export class OrdersBulkPageComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly ordersService = inject(StoreOrdersService);
   private readonly bulkService = inject(OrdersBulkService);
   private readonly bulkPrintService = inject(OrdersBulkPrintService);
@@ -324,7 +326,6 @@ export class OrdersBulkPageComponent {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly authFacade = inject(AuthFacade);
   private readonly toastService = inject(ToastService);
-  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -334,7 +335,7 @@ export class OrdersBulkPageComponent {
   readonly orders = signal<OrderWithCustomer[]>([]);
   readonly fetching = signal<boolean>(false);
   readonly page = signal<number>(1);
-  readonly limit = PAGE_SIZE;
+  readonly limit = initialPageSize(PAGE_SIZE);
   readonly totalItems = signal<number>(0);
   readonly totalPages = computed<number>(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.limit)),
@@ -417,6 +418,9 @@ export class OrdersBulkPageComponent {
       key: 'date',
       label: 'Fecha',
       type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
       startKey: 'date_from',
       endKey: 'date_to',
     },
@@ -989,7 +993,7 @@ export class OrdersBulkPageComponent {
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
-      void this.router.navigate(['/admin/orders/sales']);
+      this.panelHistory.back('/admin/orders/sales');
       return;
     }
     if (actionId === 'print') {

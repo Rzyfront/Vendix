@@ -101,8 +101,8 @@ export const VEX_COPY = {
     ],
   },
   page: {
-    back: 'Panel',
-    back_aria: 'Volver al panel',
+    back: 'Volver',
+    back_aria: 'Volver',
     open_chats: 'Abrir chats',
     open_log: 'Abrir bitácora',
     open_log_pending: (count: number) =>
@@ -180,6 +180,9 @@ export const VEX_COPY = {
     delete_confirm: 'Borrar definitivamente',
     running_title: 'No se puede borrar todavía',
     stop_task: 'Detener tarea',
+    turn_working: 'Vex está trabajando',
+    turn_ready: 'Respuesta nueva',
+    turn_approval: 'Necesita tu aprobación',
     understood: 'Entendido',
     cancel: 'Cancelar',
     close: 'Cerrar',
@@ -371,6 +374,7 @@ export const VEX_COPY = {
       applying: 'Aplicando…',
       progress: (done: number, total: number) =>
         `Aplicando cambios: ${done} de ${total}`,
+      detail: (n: number) => `Ver detalle (${n})`,
       none_selected: 'Marca al menos un cambio para aprobar.',
       select_step: (label: string) => `Incluir: ${label}`,
       empty_value: '—',
@@ -455,6 +459,8 @@ export const VEX_COPY = {
   },
   store: {
     stream_cut: 'Se perdió la conexión con Vex.',
+    reconnecting: 'Reconectando con Vex…',
+    stop_failed: 'No se pudo detener. Vex sigue trabajando.',
     default_title: 'Conversación',
     voice_title: 'Conversación por voz',
     plan_title: 'Vex propone un plan',

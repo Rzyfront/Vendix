@@ -1,9 +1,11 @@
 import * as ExcelJS from 'exceljs';
 import { Reflector } from '@nestjs/core';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
 import { ROLES_KEY } from '../../../auth/decorators/roles.decorator';
-import { VexFiscalLogController } from '../vex-fiscal-log.controller';
+import { VexFiscalLogController, VexFiscalLogQueryDto } from '../vex-fiscal-log.controller';
 import { VexFiscalLogService } from './vex-fiscal-log.service';
 import { AI_FISCAL_WRITE_APPLIED } from './vex-fiscal-audit.labels';
 
@@ -92,10 +94,42 @@ describe('VexFiscalLogService · TV0.7', () => {
       const where = audit_logs.findMany.mock.calls[0][0].where;
       expect(where.metadata).toEqual({ path: ['module'], equals: 'payroll' });
       expect(where.user_id).toBe(9);
-      // Bogotá = UTC-5: 1 dic 00:00 local = 05:00 UTC; hasta el 4 dic 00:00 local.
+      // Bogotá = UTC-5: 1 dic 00:00 local = 05:00 UTC; hasta el final del 3 dic local.
       expect(where.created_at.gte.toISOString()).toBe('2026-12-01T05:00:00.000Z');
-      expect(where.created_at.lt.toISOString()).toBe('2026-12-04T05:00:00.000Z');
+      expect(where.created_at.lte.toISOString()).toBe('2026-12-04T04:59:59.999Z');
     }));
+
+  it.each([
+    ['solo Desde', { date_from: '2026-12-01T08:30' }, { gte: '2026-12-01T13:30:00.000Z' }],
+    ['solo Hasta', { date_to: '2026-12-01T17:45' }, { lte: '2026-12-01T22:45:59.999Z' }],
+    [
+      'ambos en el mismo día',
+      { date_from: '2026-12-01T08:30', date_to: '2026-12-01T17:45' },
+      { gte: '2026-12-01T13:30:00.000Z', lte: '2026-12-01T22:45:59.999Z' },
+    ],
+    [
+      'hora en un lado y día completo en el otro',
+      { date_from: '2026-12-01T08:30', date_to: '2026-12-03' },
+      { gte: '2026-12-01T13:30:00.000Z', lte: '2026-12-04T04:59:59.999Z' },
+    ],
+  ])('filtra por hora de la tienda: %s', (_name, filters, expected) =>
+    run(async () => {
+      const { service, audit_logs } = build();
+      await service.list(filters);
+      const { created_at } = audit_logs.findMany.mock.calls[0][0].where;
+      expect(JSON.parse(JSON.stringify(created_at))).toEqual(expected);
+    }));
+
+  it.each([
+    ['2026-12-01', true],
+    ['2026-12-01T08:30', true],
+    ['2026-02-30', false],
+    ['2026-12-01T24:00', false],
+    ['2026-12-01T08:30:00Z', false],
+  ])('la fecha %s se acepta: %s', async (date_from, ok) => {
+    const errors = await validate(plainToInstance(VexFiscalLogQueryDto, { date_from }));
+    expect(errors.map((e) => e.property)).toEqual(ok ? [] : ['date_from']);
+  });
 
   it('sin tienda en contexto no lee nada (403)', async () => {
     const { service, audit_logs } = build();
@@ -108,7 +142,7 @@ describe('VexFiscalLogService · TV0.7', () => {
   it('«Descargar Excel»: hoja «Filtros» con los filtros y hoja «Registro» con columnas legibles', () =>
     run(async () => {
       const { service } = build();
-      const { buffer, filename } = await service.export({ module: 'accounting', user_id: 3, date_from: '2026-12-01' });
+      const { buffer, filename } = await service.export({ module: 'accounting', user_id: 3, date_from: '2026-12-01T08:30' });
       expect(filename).toMatch(/^registro-vex.*\.xlsx$/);
 
       const wb = new ExcelJS.Workbook();
@@ -122,7 +156,7 @@ describe('VexFiscalLogService · TV0.7', () => {
       expect(pairs).toMatchObject({
         Módulo: 'Contabilidad',
         Usuario: 'Laura Gómez',
-        Desde: '2026-12-01',
+        Desde: '2026-12-01 08:30',
         Hasta: 'Sin límite',
       });
 

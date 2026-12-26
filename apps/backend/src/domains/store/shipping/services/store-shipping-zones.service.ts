@@ -145,6 +145,38 @@ export class StoreShippingZonesService {
   }
 
   /**
+   * Zonas de la tienda con TODAS sus tarifas (de todos los métodos, también
+   * los del sistema: esas tarifas se cobran igual). Una sola consulta para
+   * «Gestionar zonas»; `getStoreZones` sigue liviana para sus otros usos.
+   */
+  async getStoreZonesWithRates() {
+    const zones = await this.prisma.shipping_zones.findMany({
+      where: { is_system: false },
+      include: {
+        _count: { select: { shipping_rates: true } },
+        shipping_rates: {
+          include: {
+            shipping_method: {
+              select: {
+                ...RATE_INCLUDE.shipping_method.select,
+                is_active: true,
+                is_system: true,
+              },
+            },
+            tax_category: RATE_INCLUDE.tax_category,
+          },
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        },
+      },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+    return zones.map((zone) => ({
+      ...zone,
+      shipping_rates: zone.shipping_rates.map(withTaxCategoryView),
+    }));
+  }
+
+  /**
    * Create a new shipping zone for the store
    */
   async createStoreZone(dto: CreateZoneDto) {
@@ -225,6 +257,61 @@ export class StoreShippingZonesService {
     // Rates are deleted automatically via onDelete: Cascade
     return this.prisma.shipping_zones.delete({
       where: { id },
+    });
+  }
+
+  /**
+   * Duplica una zona propia con sus tarifas. La copia nace APAGADA: cubre los
+   * mismos lugares que la original, y encendida cambiaría lo que se le ofrece
+   * y cobra al cliente antes de que la tienda la ajuste.
+   */
+  async duplicateStoreZone(id: number) {
+    const zone = await this.prisma.shipping_zones.findFirst({
+      where: { id, is_system: false },
+      include: { shipping_rates: { orderBy: { id: 'asc' } } },
+    });
+
+    if (!zone) {
+      throw new VendixHttpException(ErrorCodes.SHIP_FIND_001);
+    }
+
+    const copyName = (name: string) => `Copia de ${name}`.slice(0, 100);
+
+    // Creación anidada: zona y tarifas en una sola transacción.
+    return this.prisma.withoutScope().shipping_zones.create({
+      data: {
+        store_id: zone.store_id,
+        name: copyName(zone.name),
+        display_name: zone.display_name ? copyName(zone.display_name) : null,
+        countries: zone.countries,
+        regions: zone.regions,
+        cities: zone.cities,
+        zip_codes: zone.zip_codes,
+        is_active: false,
+        is_system: false,
+        source_type: 'custom',
+        shipping_rates: {
+          create: zone.shipping_rates.map((rate) => ({
+            shipping_method_id: rate.shipping_method_id,
+            name: rate.name,
+            type: rate.type,
+            base_cost: rate.base_cost,
+            per_unit_cost: rate.per_unit_cost,
+            min_val: rate.min_val,
+            max_val: rate.max_val,
+            free_shipping_threshold: rate.free_shipping_threshold,
+            is_active: rate.is_active,
+            source_type: 'custom' as const,
+            tax_category_id: rate.tax_category_id,
+            tax_is_inclusive: rate.tax_is_inclusive,
+            distance_tiers:
+              rate.distance_tiers === null
+                ? Prisma.DbNull
+                : (rate.distance_tiers as Prisma.InputJsonValue),
+          })),
+        },
+      },
+      include: { _count: { select: { shipping_rates: true } } },
     });
   }
 
@@ -320,11 +407,9 @@ export class StoreShippingZonesService {
   /**
    * Update a rate in a store's zone.
    *
-   * La zona de una tarifa NO se cambia por aquí: antes el `shipping_zone_id`
-   * del DTO se descartaba en silencio y el wizard creía haber movido la
-   * tarifa. Ahora, si llega distinto al actual, se rechaza con 400 (para
-   * mover una tarifa: crearla en la otra zona y borrar ésta). Igual al actual
-   * ⇒ se ignora (el wizard siempre lo reenvía).
+   * `shipping_zone_id` distinto al actual ⇒ la tarifa se MUEVE (QUI-1373),
+   * siempre a una zona propia de la tienda (404 si es ajena o del sistema).
+   * Igual al actual ⇒ se ignora: la ventana siempre lo reenvía.
    */
   async updateStoreRate(id: number, dto: UpdateRateDto) {
     const rate = await this.prisma.shipping_rates.findFirst({
@@ -344,20 +429,17 @@ export class StoreShippingZonesService {
 
     const { shipping_zone_id, tax_category_id, distance_tiers, ...update_data } =
       dto;
-    if (
-      shipping_zone_id !== undefined &&
-      shipping_zone_id !== null &&
-      Number(shipping_zone_id) !== rate.shipping_zone_id
-    ) {
-      throw new VendixHttpException(
-        ErrorCodes.SHIP_VALIDATE_001,
-        'No se puede cambiar la zona de una tarifa existente. Crea la tarifa en la otra zona y elimina esta.',
-        {
-          rate_id: id,
-          current_zone_id: rate.shipping_zone_id,
-          requested_zone_id: shipping_zone_id,
-        },
-      );
+    const zone_changes =
+      shipping_zone_id != null &&
+      Number(shipping_zone_id) !== rate.shipping_zone_id;
+    if (zone_changes) {
+      const target_zone = await this.prisma.shipping_zones.findFirst({
+        where: { id: Number(shipping_zone_id), is_system: false },
+        select: { id: true },
+      });
+      if (!target_zone) {
+        throw new VendixHttpException(ErrorCodes.SHIP_FIND_001);
+      }
     }
 
     // `undefined` ⇒ no se toca; `null` ⇒ se quita el impuesto; número ⇒ se
@@ -381,6 +463,7 @@ export class StoreShippingZonesService {
       where: { id },
       data: {
         ...update_data,
+        ...(zone_changes ? { shipping_zone_id: Number(shipping_zone_id) } : {}),
         ...(tax_category_changes ? { tax_category_id } : {}),
         // `undefined` ⇒ no se toca; `null` ⇒ se quita la escala (DbNull, no
         // `null` plano: Prisma rechaza el `null` plano en Json con 500).

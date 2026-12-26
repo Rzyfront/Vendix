@@ -672,19 +672,10 @@ type SectionId = ProfileScreenSectionId;
                                 Vacío = se usa el mapeo contable de la tienda.
                             </p>
                             @if (isAiu()) {
-                                <app-alert-banner
-                                    variant="info"
-                                    icon="info"
-                                    tone="token"
-                                >
-                                    Las cuatro cuentas de ingreso de este perfil —
-                                    Administración, Imprevistos, Utilidad y Costo
-                                    reembolsable— se configuran en
-                                    <strong>Configuración AIU</strong>, bloque
-                                    «Cuentas para contabilización AIU». Es la misma
-                                    sección que ve quien emite la factura. El IVA
-                                    generado sale de Mapeos.
-                                </app-alert-banner>
+                                <p class="text-xs text-text-secondary">
+                                    Cuentas de ingreso: sección
+                                    <strong>Configuración AIU</strong>.
+                                </p>
                             } @else {
                                 <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
                                     <app-account-code-select
@@ -1381,7 +1372,7 @@ export class InvoiceProfileEditorComponent {
      */
     readonly documentoResolutionHint = computed<string | null>(() =>
         this.resolution_options().length === 0
-            ? 'No hay resoluciones de factura de venta registradas. Regístralas en Facturación → Resoluciones; sin rango autorizado la emisión no tiene de dónde tomar el consecutivo.'
+            ? 'No hay resoluciones de factura de venta registradas. Regístralas en Facturación → Impuestos y numeración; sin rango autorizado la emisión no tiene de dónde tomar el consecutivo.'
             : null,
     );
 
@@ -1744,7 +1735,7 @@ export class InvoiceProfileEditorComponent {
      */
     readonly accountingSummary = computed<string>(() => {
         return this.isAiu()
-            ? 'Las cuentas AIU se editan en Configuración AIU'
+            ? 'Cuentas en Configuración AIU'
             : 'Costo reembolsable';
     });
 

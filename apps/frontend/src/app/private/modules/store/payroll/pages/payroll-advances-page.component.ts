@@ -14,6 +14,7 @@ import { PaginationComponent } from '../../../../../shared/components/pagination
 import { AdvanceListComponent } from '../components/advances/advance-list/advance-list.component';
 import { AdvanceCreateComponent } from '../components/advances/advance-create/advance-create.component';
 import { AdvanceDetailComponent } from '../components/advances/advance-detail/advance-detail.component';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-payroll-advances-page',
@@ -115,7 +116,7 @@ export class PayrollAdvancesPageComponent {
   loading = signal(false);
 
   // Filters + pagination
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),

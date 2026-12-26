@@ -6,8 +6,12 @@ import { AuthGuard } from '../../core/guards/auth.guard';
 import { stayInBuilderPreviewFrame } from '../../core/utils/builder-preview-frame.util';
 import { fiscalManagementGuard } from '../../core/guards/fiscal-management.guard';
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
-import { MY_PROFILE_QUERY_PARAM } from '../../shared/components/my-profile/my-profile-sections';
+import {
+  MY_PROFILE_ROUTE,
+  legacyMyProfileLinkGuard,
+} from '../../shared/components/my-profile/my-profile.routes';
 import { subscriptionManagementGuard } from '../../core/guards/subscription-management.guard';
+import { settingsMovedGuard } from '../../private/modules/store/settings/center/settings-moved.guard';
 import { manageUsersGuard } from '../../core/guards/manage-users.guard';
 import { aiAgentsSettingsGuard } from '../../core/guards/vexi-settings.guard';
 import { vexAccessGuard } from '../../core/guards/vex-access.guard';
@@ -61,7 +65,7 @@ export const storeAdminRoutes: Routes = [
   // página ni su estado.
   {
     matcher: vexRouteMatcher,
-    canActivate: [AuthGuard, onboardingGuard, vexAccessGuard],
+    canActivate: [AuthGuard, legacyMyProfileLinkGuard, onboardingGuard, vexAccessGuard],
     loadComponent: () =>
       import('../../private/modules/store/vex/vex-page.component').then(
         (c) => c.VexPageComponent,
@@ -111,7 +115,7 @@ export const storeAdminRoutes: Routes = [
     // owner onboarding truly unavoidable, not just on hard reload.
     // `panelUiGuard` va también aquí para que la URL-directa de un módulo
     // oculto bajo el shell ya montado (SPA) tampoco sea accesible.
-    canActivateChild: [onboardingGuard, panelUiGuard],
+    canActivateChild: [legacyMyProfileLinkGuard, onboardingGuard, panelUiGuard],
     children: [
       {
         // B.1 / QUI-740: el aterrizaje en `/admin` va al primer módulo activo
@@ -815,9 +819,9 @@ export const storeAdminRoutes: Routes = [
             children: LEGACY_EMAIL_TEMPLATES_REDIRECTS,
           },
           {
-            // Legacy URL: WhatsApp connection moved to Integraciones → Canales.
+            // Legacy URL: WhatsApp connection moved to Conectores.
             path: 'social-sales',
-            redirectTo: '/admin/integrations/channels',
+            redirectTo: '/admin/integrations/connectors',
             pathMatch: 'full',
           },
         ],
@@ -829,14 +833,35 @@ export const storeAdminRoutes: Routes = [
           {
             path: '',
             pathMatch: 'full',
-            redirectTo: 'channels',
+            redirectTo: 'connectors',
           },
           {
-            path: 'channels',
+            path: 'connectors',
             loadComponent: () =>
-              import('../../private/modules/store/integrations/channels/channels.component').then(
-                (c) => c.ChannelsComponent,
+              import('../../private/modules/store/integrations/connectors/connectors.component').then(
+                (c) => c.ConnectorsComponent,
               ),
+          },
+          {
+            // QUI-1385: changes proposed by an outside AI; the notice opens one.
+            path: 'mcp/cambios',
+            loadComponent: () =>
+              import('../../private/modules/store/integrations/mcp-changes/mcp-changes-list.component').then(
+                (c) => c.McpChangesListComponent,
+              ),
+          },
+          {
+            path: 'mcp/cambios/:id',
+            loadComponent: () =>
+              import('../../private/modules/store/integrations/mcp-changes/mcp-change-detail.component').then(
+                (c) => c.McpChangeDetailComponent,
+              ),
+          },
+          {
+            // QUI-1384: «Canales» until then; relative, so it keeps the query params.
+            path: 'channels',
+            pathMatch: 'full',
+            redirectTo: 'connectors',
           },
         ],
       },
@@ -908,9 +933,20 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
+      {
+        // QUI-1228: Configuración, the one the menu opens.
+        path: 'configuracion',
+        loadChildren: () =>
+          import('../../private/modules/store/settings/center/settings-center.routes').then(
+            (m) => m.SETTINGS_CENTER_ROUTES,
+          ),
+      },
       // Settings Routes
+      // QUI-1228: the addresses of always. The guard takes whoever can open the new
+      // Configuración to the same setting there; the rest keep these screens.
       {
         path: 'settings',
+        canActivateChild: [settingsMovedGuard],
         children: [
           {
             path: '',
@@ -970,6 +1006,14 @@ export const storeAdminRoutes: Routes = [
                   ),
               },
               {
+                // QUI-1373: antes de `:methodId`, que si no la capturaría.
+                path: 'zonas',
+                loadComponent: () =>
+                  import('../../private/modules/store/settings/shipping/pages/shipping-zones/shipping-zones-page.component').then(
+                    (c) => c.ShippingZonesPageComponent,
+                  ),
+              },
+              {
                 path: ':methodId',
                 loadComponent: () =>
                   import('../../private/modules/store/settings/shipping/pages/method-detail/method-detail.component').then(
@@ -979,11 +1023,10 @@ export const storeAdminRoutes: Routes = [
             ],
           },
           {
+            // QUI-1228: la marca (logo y colores) vive en Negocio.
             path: 'appearance',
-            loadComponent: () =>
-              import('../../private/modules/store/settings/appearance/appearance-settings.component').then(
-                (c) => c.AppearanceSettingsComponent,
-              ),
+            pathMatch: 'full',
+            redirectTo: '/admin/settings/general/negocio#section-branding',
           },
           {
             path: 'security',
@@ -1067,18 +1110,14 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
-      // Mis notificaciones vive ahora en «Mi perfil» → Notificaciones. El enlace
-      // viejo (también el que mandan los correos de avisos) aterriza en el panel
-      // con la pestaña abierta; `firstActiveModuleRedirectGuard` conserva el
-      // query param.
-      {
-        path: 'my-notifications',
-        pathMatch: 'full',
-        redirectTo: () =>
-          inject(Router).createUrlTree(['/admin'], {
-            queryParams: { [MY_PROFILE_QUERY_PARAM]: 'notificaciones' },
-          }),
-      },
+      MY_PROFILE_ROUTE,
+      // Mis notificaciones vive en «Mi perfil»; este enlace es también el que
+      // mandan los correos de avisos.
+      { path: 'my-notifications', pathMatch: 'full', redirectTo: 'mi-perfil/notificaciones' },
+      // Vendix Print vive en Configuración → Plantillas → Impresoras. Relativos,
+      // para que conserven los parámetros y el fragmento del enlace viejo.
+      { path: 'tools', pathMatch: 'full', redirectTo: 'configuracion/plantillas/impresoras' },
+      { path: 'tools/vendix-print', pathMatch: 'full', redirectTo: 'configuracion/plantillas/impresoras' },
       // Help Routes
       {
         path: 'help',

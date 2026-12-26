@@ -10,4 +10,6 @@ export { UpdateVehicleDto } from './update-vehicle.dto';
 export { AddStopsDto, AddStopItemDto } from './add-stops.dto';
 export { ReorderStopsDto, ReorderStopItemDto } from './reorder-stops.dto';
 export { AvailableNotesQueryDto } from './available-notes-query.dto';
+export { RouteSerialsDto } from './route-serials.dto';
 export { AssignCarrierDto } from './assign-carrier.dto';
+export { QuickCloseDto, QuickClosePreviewDto, QuickCloseStopDto } from './quick-close.dto';

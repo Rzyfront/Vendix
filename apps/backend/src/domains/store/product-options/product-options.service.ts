@@ -10,6 +10,13 @@ import { ProductOptionGroupInputDto } from './dto/product-options.dto';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import { addonUomError, checkAddonUom, sameUomCode } from '../kitchen-fire/addon-consumption';
 
+/** Los del producto primero; en empate (lo normal: todos nacen en 0), el creado antes. */
+const ASSIGNMENT_ORDER = [
+  { product_id: { sort: 'asc', nulls: 'last' } },
+  { sort_order: 'asc' },
+  { id: 'asc' },
+] satisfies Prisma.product_option_group_assignmentsOrderByWithRelationInput[];
+
 const GROUP_INCLUDE = {
   options: {
     where: { is_active: true },
@@ -34,6 +41,18 @@ const GROUP_INCLUDE = {
 } satisfies Prisma.product_option_groupsInclude;
 
 type GroupWithOptions = Prisma.product_option_groupsGetPayload<{ include: typeof GROUP_INCLUDE }>;
+
+/** Solo reglas y opciones: el carrito no pinta costo, foto ni enganches. */
+const ONLINE_GROUP_INCLUDE = {
+  options: {
+    where: GROUP_INCLUDE.options.where,
+    orderBy: GROUP_INCLUDE.options.orderBy,
+  },
+} satisfies Prisma.product_option_groupsInclude;
+
+type OnlineOptionGroup = Prisma.product_option_groupsGetPayload<{
+  include: typeof ONLINE_GROUP_INCLUDE;
+}>;
 
 /** Costo estimado de una opción: costo del componente × cantidad. Nunca digitado. */
 export function estimatedOptionCost(
@@ -392,6 +411,66 @@ export class ProductOptionsService {
   }
 
   /**
+   * Lo que `OptionPricingService.resolve` necesita para TODAS las líneas de un
+   * carrito en línea: los dos ajustes y, por producto, los mismos grupos y en
+   * el mismo orden que `applicableForProduct`. Consultas fijas, no por línea.
+   */
+  async onlineGroupsForProducts(store_id: number, product_ids: number[]) {
+    const groupsByProduct = new Map<number, OnlineOptionGroup[]>();
+    const row = await this.readSettingsRow(store_id);
+    const { product_options } = mergeStoreSettingsWithDefaults(row?.settings);
+    const enabled =
+      industryAllowsKey('products_option_groups', row?.stores?.industries ?? []) &&
+      !!product_options?.enabled;
+    const allowed_online = product_options?.allow_online !== false;
+    const ids = [...new Set(product_ids)];
+    if (!enabled || !allowed_online || !ids.length) {
+      return { enabled, allowed_online, groupsByProduct };
+    }
+
+    const client = this.prisma.withoutScope() as unknown as Prisma.TransactionClient;
+    const categories = await client.product_categories.findMany({
+      where: { product_id: { in: ids } },
+      select: { product_id: true, category_id: true },
+    });
+    const categoryIds = [...new Set(categories.map((c) => c.category_id))];
+    const assignments = await client.product_option_group_assignments.findMany({
+      where: {
+        store_id,
+        OR: [
+          { product_id: { in: ids } },
+          ...(categoryIds.length ? [{ category_id: { in: categoryIds } }] : []),
+        ],
+        group: { is_active: true },
+      },
+      orderBy: ASSIGNMENT_ORDER,
+      select: { group_id: true, product_id: true, category_id: true },
+    });
+    if (!assignments.length) return { enabled, allowed_online, groupsByProduct };
+
+    const groups = await client.product_option_groups.findMany({
+      where: { id: { in: [...new Set(assignments.map((a) => a.group_id))] }, store_id },
+      include: ONLINE_GROUP_INCLUDE,
+    });
+    const byId = new Map(groups.map((g) => [g.id, g]));
+    for (const id of ids) {
+      const own = new Set(categories.filter((c) => c.product_id === id).map((c) => c.category_id));
+      const groupIds = new Set(
+        assignments
+          .filter((a) => a.product_id === id || (a.category_id !== null && own.has(a.category_id)))
+          .map((a) => a.group_id),
+      );
+      groupsByProduct.set(
+        id,
+        [...groupIds]
+          .map((groupId) => byId.get(groupId))
+          .filter((g): g is OnlineOptionGroup => !!g && g.options.length > 0),
+      );
+    }
+    return { enabled, allowed_online, groupsByProduct };
+  }
+
+  /**
    * Grupos activos aplicables a un producto: los propios + los de sus
    * categorías, sin repetir el mismo grupo. Con el ajuste apagado → [].
    * `client` permite leer dentro de una transacción (sin scoping automático).
@@ -416,7 +495,7 @@ export class ProductOptionsService {
         OR: [{ product_id }, ...(categoryIds.length ? [{ category_id: { in: categoryIds } }] : [])],
         group: { is_active: true },
       },
-      orderBy: [{ product_id: { sort: 'asc', nulls: 'last' } }, { sort_order: 'asc' }],
+      orderBy: ASSIGNMENT_ORDER,
       select: { group_id: true },
     });
     const groupIds = [...new Set(assignments.map((a) => a.group_id))];

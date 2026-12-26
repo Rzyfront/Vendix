@@ -2,14 +2,10 @@ import { create } from 'xmlbuilder2';
 import { UBL_NAMESPACES, UBL_CONSTANTS } from './xml-namespaces';
 import { UblCommonBuilder } from './ubl-common.builder';
 import {
-  dianLineExtension,
-  dianPriceAmount,
-  toDecimal,
-} from '../../../utils/dian-money.util';
-import {
   DIAN_DOCUMENT_TYPES,
   DIAN_OPERATION_TYPES,
 } from '../constants/dian-document-types';
+import { dianCountryName } from '../constants/dian-country-names';
 import {
   DianCustomerData,
   DianIssuerData,
@@ -23,6 +19,13 @@ import {
 
 const SUPPORT_DOCUMENT_PROFILE_ID =
   'DIAN 2.1: Documento Soporte en adquisiciones efectuadas a sujetos no obligados a expedir factura de venta o documento equivalente';
+
+/** Literal exigido en la nota (NSAD03): el del documento soporte se rechaza. */
+const SUPPORT_ADJUSTMENT_PROFILE_ID =
+  'DIAN 2.1: Nota de ajuste al documento soporte en adquisiciones efectuadas a sujetos no obligados a expedir factura o documento equivalente';
+
+/** Tabla 16.2.4: conceptos de corrección de la nota de ajuste. */
+const SUPPORT_ADJUSTMENT_CONCEPTS = ['1', '2', '3', '4', '5'];
 
 export class UblSupportDocumentBuilder {
   static buildDocument(params: {
@@ -58,10 +61,21 @@ export class UblSupportDocumentBuilder {
     // `cbc:DueDate` lo emite ahora `buildSharedMetadata`, en su posición de la
     // secuencia. Aquí quedaba detrás de todo el bloque de metadatos.
 
-    UblCommonBuilder.buildSupplierParty(
-      doc,
-      UblSupportDocumentBuilder.sellerAsSupplier(seller, buyer),
-    );
+    if (support_document_data.support_seller) {
+      // El vendedor puede estar fuera de Colombia: su dirección se valida como
+      // la de una contraparte, no como la del emisor.
+      UblCommonBuilder.buildSupplierParty(
+        doc,
+        UblSupportDocumentBuilder.declaredSeller(seller),
+        undefined,
+        'adquiriente',
+      );
+    } else {
+      UblCommonBuilder.buildSupplierParty(
+        doc,
+        UblSupportDocumentBuilder.sellerAsSupplier(seller, buyer),
+      );
+    }
     UblCommonBuilder.buildCustomerParty(
       doc,
       UblSupportDocumentBuilder.buyerAsCustomer(buyer),
@@ -78,6 +92,14 @@ export class UblSupportDocumentBuilder {
       support_document_data.items,
       support_document_data.taxes,
       currency,
+      // DSFC01–DSFC04 (rechazo): cada ítem declara la fecha de compra y la forma
+      // de transmisión (tabla 16.1.6). «Por operación» exige que esa fecha sea la
+      // de la firma (DSFC02b), que `signXml` ya toma de `cbc:IssueDate`.
+      {
+        start_date: support_document_data.issue_date,
+        code: '1',
+        description: 'Por operación',
+      },
     );
 
     return doc.end({ prettyPrint: true });
@@ -123,7 +145,10 @@ export class UblSupportDocumentBuilder {
     discrepancy
       .ele(UBL_NAMESPACES.CBC, 'ReferenceID')
       .txt(original_support_document_number || '');
-    discrepancy.ele(UBL_NAMESPACES.CBC, 'ResponseCode').txt('5');
+    const concept = support_adjustment_data.note_concept_code || '';
+    discrepancy
+      .ele(UBL_NAMESPACES.CBC, 'ResponseCode')
+      .txt(SUPPORT_ADJUSTMENT_CONCEPTS.includes(concept) ? concept : '5');
     discrepancy
       .ele(UBL_NAMESPACES.CBC, 'Description')
       .txt(support_adjustment_data.notes || 'Nota de ajuste documento soporte');
@@ -150,14 +175,25 @@ export class UblSupportDocumentBuilder {
       }
     }
 
-    UblCommonBuilder.buildSupplierParty(
-      doc,
-      UblSupportDocumentBuilder.sellerAsSupplier(seller, buyer),
-    );
+    if (support_adjustment_data.support_seller) {
+      UblCommonBuilder.buildSupplierParty(
+        doc,
+        UblSupportDocumentBuilder.declaredSeller(seller),
+        undefined,
+        'adquiriente',
+      );
+    } else {
+      UblCommonBuilder.buildSupplierParty(
+        doc,
+        UblSupportDocumentBuilder.sellerAsSupplier(seller, buyer),
+      );
+    }
     UblCommonBuilder.buildCustomerParty(
       doc,
       UblSupportDocumentBuilder.buyerAsCustomer(buyer),
     );
+    // NSAN01–NSAN04 (rechazo): la nota también declara los medios de pago.
+    UblSupportDocumentBuilder.buildPaymentMeans(doc, support_adjustment_data);
     UblCommonBuilder.buildTaxTotals(
       doc,
       support_adjustment_data.taxes,
@@ -168,10 +204,17 @@ export class UblSupportDocumentBuilder {
       support_adjustment_data,
       currency,
     );
-    UblSupportDocumentBuilder.buildCreditNoteLines(
+    // Mismas líneas del documento soporte: con su `cac:TaxTotal` (NSAS01/NSAU04)
+    // y su identificación estándar (NSAZ09), que la DIAN exige también aquí.
+    UblCommonBuilder.buildDocumentLines(
       doc,
-      support_adjustment_data,
+      support_adjustment_data.items,
+      support_adjustment_data.taxes,
       currency,
+      {
+        line_element: 'CreditNoteLine',
+        quantity_element: 'CreditedQuantity',
+      },
     );
 
     return doc.end({ prettyPrint: true });
@@ -234,8 +277,18 @@ export class UblSupportDocumentBuilder {
     doc.ele(UBL_NAMESPACES.CBC, 'UBLVersionID').txt(UBL_CONSTANTS.UBL_VERSION);
     doc
       .ele(UBL_NAMESPACES.CBC, 'CustomizationID')
-      .txt(DIAN_OPERATION_TYPES.SUPPORT_DOCUMENT_RESIDENT_SELLER);
-    doc.ele(UBL_NAMESPACES.CBC, 'ProfileID').txt(SUPPORT_DOCUMENT_PROFILE_ID);
+      .txt(
+        data.support_seller?.resident === false
+          ? DIAN_OPERATION_TYPES.SUPPORT_DOCUMENT_NON_RESIDENT_SELLER
+          : DIAN_OPERATION_TYPES.SUPPORT_DOCUMENT_RESIDENT_SELLER,
+      );
+    doc
+      .ele(UBL_NAMESPACES.CBC, 'ProfileID')
+      .txt(
+        is_adjustment_note
+          ? SUPPORT_ADJUSTMENT_PROFILE_ID
+          : SUPPORT_DOCUMENT_PROFILE_ID,
+      );
     doc.ele(UBL_NAMESPACES.CBC, 'ProfileExecutionID').txt(profile_execution_id);
     doc.ele(UBL_NAMESPACES.CBC, 'ID').txt(data.invoice_number);
     doc
@@ -272,6 +325,18 @@ export class UblSupportDocumentBuilder {
     doc
       .ele(UBL_NAMESPACES.CBC, 'LineCountNumeric')
       .txt(String(data.items.length));
+  }
+
+  /** El vendedor con sus propios datos: lo que no declaró queda vacío. */
+  private static declaredSeller(seller: DianCustomerData): DianIssuerData {
+    return {
+      ...UblSupportDocumentBuilder.sellerAsSupplier(
+        seller,
+        {} as DianIssuerData,
+      ),
+      person_type: seller.person_type === 'NATURAL' ? '2' : '1',
+      country_name: dianCountryName(seller.country_code),
+    };
   }
 
   private static sellerAsSupplier(
@@ -357,52 +422,6 @@ export class UblSupportDocumentBuilder {
     currency: string,
   ): void {
     UblCommonBuilder.buildLegalMonetaryTotal(doc, data, currency);
-  }
-
-  private static buildCreditNoteLines(
-    doc: any,
-    data: ProviderInvoiceData,
-    currency: string,
-  ): void {
-    let allowance_id = 0;
-    data.items.forEach((item, index) => {
-      const line = doc.ele(UBL_NAMESPACES.CAC, 'CreditNoteLine');
-      line.ele(UBL_NAMESPACES.CBC, 'ID').txt(String(index + 1));
-      line
-        .ele(UBL_NAMESPACES.CBC, 'CreditedQuantity')
-        .att('unitCode', item.unit_code || 'EA')
-        .txt(item.quantity);
-      line
-        .ele(UBL_NAMESPACES.CBC, 'LineExtensionAmount')
-        .att('currencyID', currency)
-        .txt(dianLineExtension(item));
-      if (!toDecimal(item.discount_amount).isZero()) {
-        allowance_id += 1;
-        UblCommonBuilder.buildLineAllowanceCharge(
-          line,
-          item,
-          currency,
-          allowance_id,
-        );
-      }
-      const ubl_item = line.ele(UBL_NAMESPACES.CAC, 'Item');
-      ubl_item.ele(UBL_NAMESPACES.CBC, 'Description').txt(item.description);
-      const price = line.ele(UBL_NAMESPACES.CAC, 'Price');
-      price
-        .ele(UBL_NAMESPACES.CBC, 'PriceAmount')
-        .att('currencyID', currency)
-        .txt(dianPriceAmount(item));
-      // Misma regla que la factura: `BaseQuantity` ES la cantidad facturada, no
-      // una escala de precio, y la igualdad que valida la DIAN es
-      // `PriceAmount × BaseQuantity − descuentos = LineExtensionAmount`. La
-      // evidencia completa está en `UblCommonBuilder.resolveBaseQuantity`. El
-      // documento soporte declara compras a proveedores no obligados a facturar
-      // y comparte el contrato de línea, así que comparte también la fórmula.
-      price
-        .ele(UBL_NAMESPACES.CBC, 'BaseQuantity')
-        .att('unitCode', item.unit_code || 'EA')
-        .txt(UblCommonBuilder.resolveBaseQuantity(item));
-    });
   }
 
   /**

@@ -4,6 +4,7 @@ import { DocumentPrintService } from '../../../../../shared/services/print';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { computeSuggestedTip } from '../../../../../core/utils/tip-policy.util';
+import { grossBeforeDiscount, unsavedOrderTipBase } from '../utils/pos-discount-tax.util';
 import type { CartState } from './pos-cart.service';
 import { cartOptionLines } from '../models/cart.model';
 import type { TicketData, TicketItem } from '../models/ticket.model';
@@ -24,6 +25,8 @@ export interface PreCuentaDoc {
   discount: number;
   taxAmount: number;
   withholding: number;
+  /** QUI-1362 — propina que `total` ya incluye: sale en su renglón y no se sugiere otra. */
+  tip?: number;
   total: number;
   /**
    * QUI-1169 — lo ya pagado (anticipo, abonos) con su método de pago. Sin
@@ -171,7 +174,9 @@ export class PosPreCuentaPrintService {
       },
       preBill: true,
       ...(withholding > 0 ? { withholding } : {}),
-      ...this.suggestedTipField(subtotal + taxAmount),
+      ...this.suggestedTipField(
+        state.linkedOrderId != null ? unsavedOrderTipBase(summary) : grossBeforeDiscount(summary),
+      ),
     };
   }
 
@@ -259,8 +264,9 @@ export class PosPreCuentaPrintService {
     // de descuento, sin envío), igual que el backend.
     const policy = this.storeSettings.tipPolicy();
     const grossBase = doc.subtotal + doc.taxAmount;
+    const includedTip = Number(doc.tip ?? 0) || 0;
     const suggestedTip =
-      policy.suggested && grossBase > 0
+      policy.suggested && grossBase > 0 && includedTip <= 0
         ? computeSuggestedTip(policy, grossBase)
         : 0;
     const hasTip = suggestedTip > 0;
@@ -272,6 +278,10 @@ export class PosPreCuentaPrintService {
       ? `<tr><td colspan="2">${this.esc(tipLabel)}</td><td class="amount">${this.esc(fmt(suggestedTip))}</td></tr>` +
         `<tr class="total-row"><td colspan="2">Total con propina</td><td class="amount">${this.esc(fmt(total + suggestedTip))}</td></tr>`
       : '';
+    const includedTipRow =
+      includedTip > 0
+        ? `<tr><td colspan="2">Propina</td><td class="amount">${this.esc(fmt(includedTip))}</td></tr>`
+        : '';
     const withholdingRow =
       withholding > 0
         ? `<tr><td colspan="2">Retención</td><td class="amount">-${this.esc(fmt(withholding))}</td></tr>`
@@ -290,6 +300,7 @@ export class PosPreCuentaPrintService {
       discountRow +
       `<tr><td colspan="2">Impuestos</td><td class="amount">${this.esc(fmt(doc.taxAmount))}</td></tr>` +
       withholdingRow +
+      includedTipRow +
       `<tr class="total-row"><td colspan="2">${hasTip ? 'Total sin propina' : 'TOTAL'}</td><td class="amount">${this.esc(fmt(total))}</td></tr>` +
       tipRows +
       `</table>` +

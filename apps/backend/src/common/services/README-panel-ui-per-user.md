@@ -172,9 +172,9 @@
 >   `user_settings.config.panel_ui_seen_keys[app_type]`.
 > - Auth: cualquier usuario autenticado.
 >
-> El frontend lo dispara al togglear ON un módulo desde "Módulos del
-> Panel" (settings-modal) o al activarlo desde el banner del dropdown
-> del usuario. **Nunca** desde un click del sidebar.
+> El frontend lo dispara al togglear ON un módulo desde Mi perfil ›
+> Apariencia (`my-profile-modules.component.ts`) o al activarlo desde el
+> banner del dropdown del usuario. **Nunca** desde un click del sidebar.
 >
 > ## 8. Diferencias con la auth
 >

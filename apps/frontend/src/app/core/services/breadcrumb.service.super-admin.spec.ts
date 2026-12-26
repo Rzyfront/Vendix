@@ -33,11 +33,13 @@ describe('BreadcrumbService · Super Admin system pages', () => {
   for (const [url, label] of [
     ['/super-admin/system/ai-engine', 'AI Engine'],
     ['/super-admin/system/integrations/meta-whatsapp', 'Meta / WhatsApp'],
+    ['/super-admin/system/integrations/vendix-whatsapp', 'WhatsApp de Vendix'],
     ['/super-admin/system/integrations/messaging-prices', 'Precios de mensajería'],
     ['/super-admin/system/templates', 'Plantillas del sistema'],
     ['/super-admin/system/backups', 'Copias de Seguridad'],
     ['/super-admin/system/payroll-defaults', 'Parámetros de Nómina'],
     ['/super-admin/fiscal/uvt', 'UVT por año'],
+    ['/super-admin/fiscal/official-table', 'Tabla oficial fiscal'],
     ['/super-admin/system/settings-sync', 'Sincronización de Settings'],
     ['/super-admin/system/notification-sounds', 'Sonidos de notificación'],
     ['/super-admin/legal-documents', 'Documentos Legales'],

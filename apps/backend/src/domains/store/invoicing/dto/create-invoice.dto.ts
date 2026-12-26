@@ -836,6 +836,9 @@ export class CreateInvoiceDto {
    * `totals.withholding_amount` y jamás netada. Este campo sólo alimenta la
    * columna `invoices.withholding_amount`, que es informativa (lo que el cliente
    * girará de menos), y el grupo `cac:WithholdingTaxTotal` del XML.
+   *
+   * En un documento soporte no se acepta solo: mayor que cero y sin
+   * `withholding_concept_ids` responde `INVOICING_WITHHOLDING_002`.
    */
   @IsOptional()
   @IsNumber({}, { message: 'withholding_amount debe ser un número.' })
@@ -882,6 +885,27 @@ export class CreateInvoiceDto {
       'Una factura no puede llevar más de 20 retenciones. Si necesitas más, divide el documento.',
   })
   withholdings?: InvoiceWithholdingInputDto[];
+
+  /**
+   * QUI-1382 — solo documento soporte: retenciones que la tienda le practica al
+   * proveedor. El servidor pone base, tarifa vigente y valor. Lista vacía = sin
+   * retenciones; ausente = se calculan al enviar con la configuración fiscal.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  withholding_concept_ids?: number[];
+
+  /**
+   * QUI-1382 — solo documento soporte: cuenta de gasto o costo del asiento.
+   * Vacía usa la del mapeo contable.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  expense_account_code?: string;
 
   /**
    * Forma de pago DIAN (`cbc:PaymentMeans/cbc:PaymentMeansCode` de nivel método):

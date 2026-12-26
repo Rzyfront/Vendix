@@ -114,6 +114,13 @@ export class OrgInvoicingController {
     return this.responseService.success(data, 'Documento enviado a la DIAN.');
   }
 
+  @Get('invoices/:id/refund-options')
+  @Permissions('organization:invoicing:read')
+  async getRefundOptions(@Param('id', ParseIntPipe) id: number) {
+    const data = await this.operations.refundOptions(id);
+    return this.responseService.success(data, 'Reembolsos de la venta');
+  }
+
   @Post('invoices/:id/credit-notes')
   @Permissions('organization:invoicing:write')
   @HttpCode(HttpStatus.CREATED)

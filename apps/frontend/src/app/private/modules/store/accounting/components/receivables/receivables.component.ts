@@ -33,6 +33,8 @@ import type {
   FilterConfig,
   FilterValues,
   DropdownAction} from '../../../../../../shared/components/index';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { NO_CUSTOMER_NAME } from '../../utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-receivables',
@@ -61,12 +63,12 @@ private carteraService = inject(CarteraService);
   readonly dashboard = signal<CarteraDashboard | null>(null);
 
   // Pagination
-  readonly meta = signal({ total: 0, page: 1, limit: 20, totalPages: 0 });
+  readonly meta = signal({ total: 0, page: 1, limit: initialPageSize(20), totalPages: 0 });
 
   // Filters
   readonly search_term = signal('');
   readonly filter_values = signal<FilterValues>({});
-  readonly query_params = signal<ArQueryParams>({ page: 1, limit: 20 });
+  readonly query_params = signal<ArQueryParams>({ page: 1, limit: initialPageSize(20) });
 
   // Modals
   readonly is_payment_modal_open = signal(false);
@@ -102,10 +104,10 @@ private carteraService = inject(CarteraService);
       transform: (val: any) => val || '—',
     },
     {
-      key: 'customer_name',
+      key: 'customer.name',
       label: 'Cliente',
       priority: 1,
-      transform: (_val: any, row: any) => row?.customer?.name || '—'},
+      defaultValue: NO_CUSTOMER_NAME},
     {
       key: 'original_amount',
       label: 'Monto Original',
@@ -152,7 +154,7 @@ private carteraService = inject(CarteraService);
   // Card config for mobile
   card_config: ItemListCardConfig = {
     titleKey: 'document_number',
-    subtitleTransform: (item: any) => item?.customer?.name || '—',
+    subtitleTransform: (item: any) => item?.customer?.name || NO_CUSTOMER_NAME,
     badgeKey: 'status',
     badgeConfig: {
       type: 'status',
@@ -196,14 +198,14 @@ private carteraService = inject(CarteraService);
       variant: 'primary',
       action: (row: AccountReceivable) => this.openPaymentModal(row),
       show: (row: AccountReceivable) =>
-        row.status !== 'paid' && row.status !== 'written_off'},
+        row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled'},
     {
       label: 'Castigar',
       icon: 'x-circle',
       variant: 'danger',
       action: (row: AccountReceivable) => this.confirmWriteOff(row),
       show: (row: AccountReceivable) =>
-        row.status !== 'paid' && row.status !== 'written_off'},
+        row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled'},
   ];
 
   ngOnInit(): void {
@@ -256,7 +258,7 @@ loadReceivables(): void {
   onClearFilters(): void {
     this.search_term.set('');
     this.filter_values.set({});
-    this.query_params.set({ page: 1, limit: 20 });
+    this.query_params.set({ page: 1, limit: initialPageSize(20) });
     this.loadReceivables();
   }
 
@@ -345,7 +347,8 @@ loadReceivables(): void {
       partial: 'Parcial',
       overdue: 'Vencida',
       paid: 'Pagada',
-      written_off: 'Castigada'};
+      written_off: 'Castigada',
+      cancelled: 'Cancelada'};
     return labels[status] || status;
   }
 }

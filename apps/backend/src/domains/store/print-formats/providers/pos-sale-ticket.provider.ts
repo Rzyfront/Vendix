@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { RefundCoverageService } from '../../orders/order-flow/services/refund-coverage.service';
 import { applyFiscalNcCoverage } from './refund-section-coverage.util';
-import { print_format_type_enum } from '@prisma/client';
+import { print_format_type_enum, type orders, type refunds } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -22,6 +22,7 @@ import {
   readCancellationPolicy,
 } from '../../orders/order-flow/scheduled-order-retention/retention.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { startEarly } from '../lib/early-read.util';
 import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
@@ -44,6 +45,9 @@ import {
   formatRefundStateLabel,
 } from '../../orders/order-flow/utils/refund-labels.util';
 
+/** Con varios cobros en efectivo, de cuál son el recibido y el vuelto. */
+const LAST_CASH_PAYMENT_NOTE = 'último pago en efectivo';
+
 /** Descargo no fiscal del tiquete POS: texto único real + muestra (ADR-2). */
 const NON_FISCAL_DISCLAIMER = 'Este documento no es factura electrónica de venta.';
 import {
@@ -52,6 +56,8 @@ import {
 } from '../../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../../common/helpers/industry-capabilities.helper';
 import { mapUserAddress } from '../lib/customer-address';
+import { printedVariantAttributes } from '../lib/printed-variant-attributes';
+import { creditUnappliedAmount, fromCents, toCents } from '../../payments/utils/credit-payment-legs.util';
 import { formatFiscalMoney } from './fiscal-document-print.mapper';
 import {
   ORDER_CREATOR_SELECT,
@@ -74,10 +80,68 @@ import {
 // `order_item_taxes`: el recibo pre-fiscal lo pinta desde esta definición.
 import { buildShippingTaxBreakdownRow } from '../../shipping/utils/shipping-tax.util';
 import {
+  formatTicketLinePackage,
   formatTicketLineQuantity,
   formatTicketUnitPrice,
 } from './ticket-line-quantity.util';
 import { paymentWithheldDecimal } from '../../payments/utils/payment-settled-amount.util';
+
+/** Cobros que nombra el recibo: con lo que se pagó, aunque parte se devolviera. */
+const PRINTED_PAYMENT_STATES = ['succeeded', 'partially_refunded'] as const;
+
+/**
+ * En una orden reembolsada o cancelada, `partially_refunded` es un pago devuelto
+ * que aún guarda saldo a favor del cliente: no se imprime, como los `refunded`.
+ */
+function isPrintedPayment(
+  payment: { state?: string | null } | null | undefined,
+  orderState: string | null | undefined,
+): boolean {
+  if (payment?.state === 'succeeded') return true;
+  return (
+    payment?.state === 'partially_refunded' &&
+    !['refunded', 'cancelled'].includes(orderState ?? '')
+  );
+}
+
+/**
+ * Lo que vale hoy un crédito. El descuento de una devolución (QUI-1397) baja
+ * `grand_total`, pero no `total_with_interest`. Si fue antes de pasar la venta a
+ * crédito (de nacer sus cuotas) ya viene restado y no se resta otra vez; tampoco
+ * baja de `grand_total`. Espejo de `creditTotalToday` del frontend.
+ */
+function creditTotalToday(
+  order: Pick<orders, 'grand_total' | 'total_with_interest'>,
+  refunds: ReadonlyArray<Pick<refunds, 'state' | 'order_discount_amount' | 'order_effect_at'>>,
+  creditSince: Date | undefined,
+): number {
+  const financed = Number(order.total_with_interest ?? order.grand_total ?? 0);
+  const discounted = refunds
+    .filter(
+      (refund) =>
+        refund.state === 'completed' &&
+        !(creditSince && refund.order_effect_at && refund.order_effect_at < creditSince),
+    )
+    .reduce((sum, refund) => sum + toCents(refund.order_discount_amount), 0);
+  if (!discounted) return financed;
+  return Math.max(
+    fromCents(toCents(financed) - discounted),
+    Number(order.grand_total ?? 0),
+  );
+}
+
+/** Saldo y forma de pago de la orden que ya se leyó para el tiquete. */
+type OrderBalanceFields = Pick<
+  orders,
+  | 'id'
+  | 'state'
+  | 'payment_form'
+  | 'credit_type'
+  | 'grand_total'
+  | 'total_paid'
+  | 'remaining_balance'
+  | 'total_with_interest'
+>;
 
 @Injectable()
 export class PosSaleTicketDataProvider implements IDocumentDataProvider {
@@ -106,7 +170,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       throw new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
     }
 
-    const order = await this.prisma.orders.findFirst({
+    const orderRead = this.prisma.orders.findFirst({
       where: { id: orderId, store_id: storeId },
       include: {
         // QUI-751 — el impuesto vive a nivel de línea (`order_item_taxes`),
@@ -200,6 +264,9 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         // orden en que el cliente pagó.
         payments: {
           ...ORDER_PAYMENT_MEANS_INCLUDE,
+          // Solo este recibo: un pago devuelto en parte también se cobró. El
+          // include compartido no cambia (factura y reportes lo usan igual).
+          where: { state: { in: [...PRINTED_PAYMENT_STATES] } },
           // QUI-1284 — quién cobró cada pago (columna o movimiento de caja).
           include: {
             ...ORDER_PAYMENT_MEANS_INCLUDE.include,
@@ -230,7 +297,19 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         },
       },
     });
+    // QUI-1396 — lo que no depende de la orden se pide a la vez que ella. Cada
+    // sección lo espera en su sitio de siempre, con su mismo respaldo si falla.
+    // B17 — `tz`: el ticket mostraba la fecha/hora en la zona del contenedor
+    // (UTC), no en la de la tienda. Se resuelve UNA vez por documento.
+    const tzRead = startEarly(() => resolveStoreTimezone(this.prisma, storeId));
+    // QUI-576 (P3-3) — el include canónico sólo trae pagos `succeeded`; la
+    // retención de un pago ya devuelto (parcial o total) también se imprime,
+    // así que esas filas se leen aparte (sólo lo que la retención necesita).
+    const refundedPaymentsRead = this.loadRefundedPaymentsForWithholding(orderId);
+    const invoiceRead = startEarly(() => this.loadLastInvoice(storeId, orderId));
+    const refundRowsRead = startEarly(() => this.loadRefundRows(orderId));
 
+    const order = await orderRead;
     if (!order) {
       throw new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
     }
@@ -250,29 +329,31 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // usan otros callers de este provider — no podíamos meterle un `await`
     // sin volverlo async y arrastrar ese cambio a todos sus usos.
     const signedLogoUrl = await signStoreLogoUrl(this.s3Service, order.stores?.logo_url, this.logger);
-    // B17 — el ticket mostraba la fecha/hora en la zona del contenedor
-    // (UTC), no en la de la tienda. Se resuelve UNA vez por documento y se
-    // pasa al mapeador, igual que el logo firmado.
-    const tz = await resolveStoreTimezone(this.prisma, storeId);
-    // QUI-576 (P3-3) — el include canónico sólo trae pagos `succeeded`; la
-    // retención de un pago ya devuelto (parcial o total) también se imprime,
-    // así que esas filas se leen aparte (sólo lo que la retención necesita).
-    const refundedPayments = await this.loadRefundedPaymentsForWithholding(orderId);
-    const model = this.mapOrderToStandardModel(order, signedLogoUrl, tz, refundedPayments, bookingLines);
+    const tz = await tzRead;
+    const refundedPayments = await refundedPaymentsRead;
+    const returnedOutsideSection = await this.loadReturnedOutsideSection(order, refundRowsRead);
+    const model = this.mapOrderToStandardModel(
+      order,
+      signedLogoUrl,
+      tz,
+      refundedPayments,
+      bookingLines,
+      returnedOutsideSection,
+    );
     // A.3 (F-047): si la orden ya tiene factura, el desglose y los totales
     // salen del snapshot fiscal. Nunca lanza: ver el método.
-    await this.overrideWithInvoiceSnapshot(storeId, orderId, model);
+    await this.overrideWithInvoiceSnapshot(model, invoiceRead);
     // CP-REFUND-FLOW-REDESIGN paso 9: sección Reembolsos/NC referenciada,
     // ADITIVA en `custom_variables` — los totales originales quedan intactos.
     // Nunca lanza: ver el método.
-    await this.attachRefundsSection(storeId, orderId, model, tz);
+    await this.attachRefundsSection(storeId, orderId, model, tz, refundRowsRead);
     // QUI-979: sección Crédito (total/abonado/saldo + historial + cuotas
     // pendientes), ADITIVA en `custom_variables` con el mismo contrato: sin
     // crédito, el modelo sale byte-idéntico. Nunca lanza: ver el método.
-    await this.attachCreditSection(storeId, orderId, model, tz);
+    await this.attachCreditSection(storeId, order, model, tz, refundRowsRead);
     // S7 (abono general): ABONO/SALDO de una venta de contado abonada,
     // ADITIVA en `custom_variables` con el mismo contrato. Nunca lanza.
-    await this.attachPartialPaymentSection(storeId, orderId, model);
+    this.attachPartialPaymentSection(order, model);
     return model;
   }
 
@@ -289,24 +370,12 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    *
    * Lectura pura, nunca lanza: sin la sección la tirilla sale como siempre.
    */
-  private async attachPartialPaymentSection(
-    storeId: number,
-    orderId: number,
+  private attachPartialPaymentSection(
+    order: OrderBalanceFields,
     model: StandardPrintDataModel,
-  ): Promise<void> {
+  ): void {
     try {
-      const order = await this.prisma.orders.findFirst({
-        where: { id: orderId, store_id: storeId },
-        select: {
-          state: true,
-          payment_form: true,
-          grand_total: true,
-          total_paid: true,
-          remaining_balance: true,
-        },
-      });
       if (
-        !order ||
         order.payment_form === '2' ||
         ['cancelled', 'refunded'].includes(order.state as string)
       ) {
@@ -334,6 +403,15 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     }
   }
 
+  /** Última factura de la orden (ver `overrideWithInvoiceSnapshot`). */
+  private async loadLastInvoice(storeId: number, orderId: number) {
+    return this.prisma.invoices.findFirst({
+      where: { order_id: orderId, store_id: storeId },
+      orderBy: { id: 'desc' },
+      include: { invoice_taxes: true },
+    });
+  }
+
   /**
    * A.3 (F-047) — ALCANCE DE LA TIRILLA POS.
    *
@@ -355,16 +433,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * ningún recibo.
    */
   private async overrideWithInvoiceSnapshot(
-    storeId: number,
-    orderId: number,
     model: StandardPrintDataModel,
+    invoiceRead: ReturnType<PosSaleTicketDataProvider['loadLastInvoice']>,
   ): Promise<void> {
     try {
-      const invoice = await this.prisma.invoices.findFirst({
-        where: { order_id: orderId, store_id: storeId },
-        orderBy: { id: 'desc' },
-        include: { invoice_taxes: true },
-      });
+      const invoice = await invoiceRead;
       // Solo documento EMITIDO (no borrador): el borrador es trabajo en curso,
       // no el documento contra el que la tirilla debe cuadrar.
       if (!invoice || invoice.status === 'draft') return;
@@ -441,6 +514,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // imprimía «TOTAL: $10.000,00» y justo debajo «Recibido: $10.000»: el
       // mismo peso escrito de dos maneras, que se lee como dos cifras
       // distintas. El formato lo manda el DOCUMENTO, no el origen del dato.
+      if (model.document.amount_paid !== undefined) {
+        model.document.amount_paid_formatted = formatFiscalMoney(
+          model.document.amount_paid,
+        );
+      }
       if (model.document.amount_received !== undefined) {
         model.document.amount_received_formatted = formatFiscalMoney(
           model.document.amount_received,
@@ -460,6 +538,80 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       }
     } catch {
       // Ver docblock: la tirilla pre-fiscal con filas de orden es el fallback.
+    }
+  }
+
+  /** Reembolsos con dinero comprometido de la orden (ver `attachRefundsSection`). */
+  private async loadRefundRows(orderId: number) {
+    // `refunds` está registrado en `StorePrismaService` con scope relacional
+    // (`orders.store_id`): el `findMany` ya viene anclado al tenant aunque se
+    // pida a la vez que la orden.
+    return this.prisma.refunds.findMany({
+      where: {
+        order_id: orderId,
+        state: { in: ['completed', 'pending_approval', 'processing'] },
+      },
+      select: {
+        id: true,
+        state: true,
+        payment_id: true,
+        amount: true,
+        subtotal_refund: true,
+        tax_refund: true,
+        shipping_refund: true,
+        order_effect: true,
+        order_discount_amount: true,
+        order_effect_at: true,
+        withholding_reversed: true,
+        refund_method: true,
+        reason: true,
+        created_at: true,
+        requested_at: true,
+        processed_at: true,
+        users: { select: { first_name: true, last_name: true } },
+        resolvedByUser: { select: { first_name: true, last_name: true } },
+        refund_items: {
+          select: {
+            id: true,
+            order_item_id: true,
+            quantity: true,
+            refund_amount: true,
+            order_items: { select: { product_name: true, cancelled_at: true } },
+          },
+        },
+      },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  /**
+   * Dinero devuelto de los pagos impresos cuando la sección Reembolsos no sale:
+   * devolver un abono o el envío no trae productos y nada más lo diría en el
+   * papel. Con sección (productos o propina) es 0. Nunca lanza.
+   */
+  private async loadReturnedOutsideSection(
+    order: { state: string; tip_amount?: unknown; payments?: Array<{ id: number; state: string }> },
+    refundRows: ReturnType<PosSaleTicketDataProvider['loadRefundRows']>,
+  ): Promise<number> {
+    const partlyReturned = new Set(
+      (order.payments ?? [])
+        .filter((p) => p.state === 'partially_refunded' && isPrintedPayment(p, order.state))
+        .map((p) => p.id),
+    );
+    if (partlyReturned.size === 0) return 0;
+    try {
+      const refunds = await refundRows;
+      const tip = Number(order.tip_amount ?? 0) || 0;
+      if (refunds.some((r) => r.refund_items.length > 0 || isTipOnlyRefund(r, tip))) return 0;
+      const cents = refunds
+        .filter(
+          (r) =>
+            r.state === 'completed' && r.payment_id != null && partlyReturned.has(r.payment_id),
+        )
+        .reduce((sum, r) => sum + toCents(r.amount) - toCents(r.withholding_reversed), 0);
+      return fromCents(Math.max(cents, 0));
+    } catch {
+      return 0;
     }
   }
 
@@ -491,49 +643,22 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     orderId: number,
     model: StandardPrintDataModel,
     tz: string = DEFAULT_STORE_TIMEZONE,
+    refundRows?: ReturnType<PosSaleTicketDataProvider['loadRefundRows']>,
   ): Promise<void> {
     try {
-      // `refunds` está registrado en `StorePrismaService` con scope
-      // relacional (`orders.store_id`), así que el `findMany` ya viene
-      // anclado al tenant; el `orderId` además salió de una orden verificada
-      // con `store_id` más arriba.
-      const refunds = await this.prisma.refunds.findMany({
-        where: {
-          order_id: orderId,
-          state: { in: ['completed', 'pending_approval', 'processing'] },
-        },
-        select: {
-          id: true,
-          state: true,
-          amount: true,
-          subtotal_refund: true,
-          tax_refund: true,
-          shipping_refund: true,
-          withholding_reversed: true,
-          refund_method: true,
-          reason: true,
-          created_at: true,
-          requested_at: true,
-          processed_at: true,
-          users: { select: { first_name: true, last_name: true } },
-          resolvedByUser: { select: { first_name: true, last_name: true } },
-          refund_items: {
-            select: {
-              id: true,
-              order_item_id: true,
-              quantity: true,
-              refund_amount: true,
-              order_items: { select: { product_name: true, cancelled_at: true } },
-            },
-          },
-        },
-        orderBy: { id: 'asc' },
-      });
+      const refunds = await (refundRows ?? this.loadRefundRows(orderId));
       if (refunds.length === 0) return;
 
       const refundItemIds = refunds.flatMap((r) =>
         r.refund_items.map((ri) => ri.id),
       );
+      // Lo cubierto por NC se pide a la vez que el puente; si falla, decide
+      // `applyFiscalNcCoverage`, como siempre.
+      const refundCoverage = this.refundCoverage;
+      const coverage =
+        refundCoverage && refundItemIds.length > 0
+          ? startEarly(() => refundCoverage.getCoverage(orderId))
+          : undefined;
       // `withoutScope()` + ids ya verificados: el puente no está registrado
       // en `StorePrismaService` y no necesita estarlo — los ids salen de
       // lecturas scopeadas, así que la consulta va anclada al tenant por
@@ -619,7 +744,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       const orderTipAmount = Number((model.totals as any)?.tip_amount ?? 0) || 0;
       const tipOnly = (r: (typeof refunds)[number]) =>
         isTipOnlyRefund(r, orderTipAmount);
-      if (lines.size === 0 && !refunds.some(tipOnly)) return;
+      const asDiscount = (r: (typeof refunds)[number]) => Number(r.order_discount_amount ?? 0) > 0;
+      if (lines.size === 0 && !refunds.some((r) => tipOnly(r) || asDiscount(r))) return;
 
       const bridgeLines = Array.from(lines.values()).map((line) => {
         const nc = coveredByLine.get(line.order_item_id) ?? {
@@ -637,7 +763,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         };
       });
       const sectionLines = await applyFiscalNcCoverage(
-        this.refundCoverage,
+        coverage ? { getCoverage: () => coverage } : this.refundCoverage,
         orderId,
         bridgeLines,
       );
@@ -686,6 +812,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
             ...(onCancelledLines > 0
               ? { refunded_on_cancelled_amount: onCancelledLines }
               : {}),
+            ...(refunds.some(asDiscount) ? { discounted_from_total: true } : {}),
             refunded_amount_formatted: this.formatOrderMoney(refundedAmount),
             nc_covered_amount: ncCoveredAmount,
             nc_covered_amount_formatted:
@@ -765,14 +892,15 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * el papel): la presencia del dato ES el gate, igual que `refunds`.
    *
    * Fuentes (todas del lado orden, el que el POS mantiene en cada carril):
-   * - `orders`: obligación (`total_with_interest ?? grand_total`) y saldo
+   * - `orders`: obligación (`total_with_interest ?? grand_total`, menos
+   *   lo que una devolución dejó como descuento: `creditTotalToday`) y saldo
    *   vivo (`remaining_balance`). El abonado es DERIVADO (`total − saldo`)
    *   para que las tres cifras cuadren siempre en el papel, incluso con
    *   condonaciones (que bajan el saldo sin pago).
    * - `order_installments`: «Cuota X de Y» (X = pagadas) y el calendario de
    *   pendientes con vencimiento. Crédito libre (`free`, sin cuotas): solo
    *   total/abonado/saldo + historial.
-   * - Historial = abonos POS (`payments` succeeded: inicial + abonos de caja)
+   * - Historial = abonos POS (los cobros que nombra el recibo: inicial + caja)
    *   ∪ abonos del módulo CxC (`ar_payments` sin `payment_id`). Los abonos
    *   POS también generan fila `ar_payments` (listener), así que los de CxC
    *   se filtran por `payment_id IS NULL` para no duplicar.
@@ -782,54 +910,35 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    */
   private async attachCreditSection(
     storeId: number,
-    orderId: number,
+    order: OrderBalanceFields,
     model: StandardPrintDataModel,
     tz: string,
+    refundRows: ReturnType<PosSaleTicketDataProvider['loadRefundRows']>,
   ): Promise<void> {
     try {
-      const order = await this.prisma.orders.findFirst({
-        where: { id: orderId, store_id: storeId },
-        select: {
-          state: true,
-          payment_form: true,
-          credit_type: true,
-          grand_total: true,
-          total_paid: true,
-          remaining_balance: true,
-          total_with_interest: true,
-        },
-      });
       // Gate de formato: `payment_form === '2'` es crédito en todo el
       // codebase (vocabulario DIAN: '1' contado, '2' crédito). La orden
       // cancelada no debe saldo (cuotas y CxC se anulan en la anulación),
       // así que tampoco publica sección.
-      if (!order || order.payment_form !== '2' || order.state === 'cancelled') {
+      if (order.payment_form !== '2' || order.state === 'cancelled') {
         return;
       }
 
-      const total = Number(
-        order.total_with_interest ?? order.grand_total ?? 0,
-      );
-      const balance = Math.max(Number(order.remaining_balance ?? 0), 0);
-      // Derivado, no sumado: condonaciones y redondeos ya viven en el saldo.
-      const paidTotal = Math.max(
-        Math.round((total - balance) * 100) / 100,
-        0,
-      );
-
-      const installments = await this.prisma.order_installments.findMany({
-        where: { order_id: orderId },
-        orderBy: { installment_number: 'asc' },
-      });
-      // Las `cancelled` no cuentan ni en X ni en Y: solo existen tras la
-      // anulación de la orden, y la orden anulada ya retornó arriba. Si
-      // alguna sobreviviera, excluirla mantiene «X de Y» significativo.
-      const live = installments.filter((i) => i.state !== 'cancelled');
-      const paidCount = live.filter((i) => i.state === 'paid').length;
-
-      const [posPayments, arRows] = await Promise.all([
+      const orderId = order.id;
+      const [installments, posPayments, arRows] = await Promise.all([
+        this.prisma.order_installments.findMany({
+          where: { order_id: orderId },
+          orderBy: { installment_number: 'asc' },
+        }),
         this.prisma.payments.findMany({
-          where: { order_id: orderId, state: 'succeeded' },
+          where: {
+            order_id: orderId,
+            state: {
+              in: PRINTED_PAYMENT_STATES.filter((state) =>
+                isPrintedPayment({ state }, order.state),
+              ),
+            },
+          },
           select: {
             id: true,
             amount: true,
@@ -856,6 +965,23 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           select: { id: true },
         }),
       ]);
+      // Si no se pueden leer las devoluciones, la sección sale con el total guardado.
+      const total = creditTotalToday(
+        order,
+        await refundRows.catch(() => []),
+        installments[0]?.created_at,
+      );
+      const balance = Math.max(Number(order.remaining_balance ?? 0), 0);
+      // Derivado, no sumado: condonaciones y redondeos ya viven en el saldo.
+      const paidTotal = Math.max(
+        Math.round((total - balance) * 100) / 100,
+        0,
+      );
+      // Las `cancelled` no cuentan ni en X ni en Y: solo existen tras la
+      // anulación de la orden, y la orden anulada ya retornó arriba. Si
+      // alguna sobreviviera, excluirla mantiene «X de Y» significativo.
+      const live = installments.filter((i) => i.state !== 'cancelled');
+      const paidCount = live.filter((i) => i.state === 'paid').length;
       const arOnlyPayments =
         arRows.length > 0
           ? await this.prisma.ar_payments.findMany({
@@ -883,6 +1009,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         is_initial: boolean;
       }> = [];
       for (const p of posPayments) {
+        // QUI-1360 — lo «Por conciliar» no abonó esta venta: si después se le
+        // aplica, sale como su propio abono y no se imprime dos veces.
+        const amount = fromCents(toCents(p.amount) - toCents(creditUnappliedAmount(p)));
+        if (amount <= 0) continue;
         const at = p.paid_at ?? p.created_at;
         const gateway =
           p.gateway_response &&
@@ -898,8 +1028,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           sort_key: `${at ? new Date(at).getTime() : 0}-${p.id}`,
           date: at ? new Date(at).toISOString() : null,
           date_formatted: at ? formatStoreDate(new Date(at), tz) : '—',
-          amount: Number(p.amount ?? 0),
-          amount_formatted: this.formatOrderMoney(Number(p.amount ?? 0)),
+          amount,
+          amount_formatted: this.formatOrderMoney(amount),
           method:
             this.resolvePaymentLegLabel(p) ??
             (metadata.is_credit_payment ? 'Abono' : 'Pago'),
@@ -1080,6 +1210,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         seller_name: 'Ana Ruiz',
         pos_terminal: 'Caja 01',
         payment_method: 'Efectivo',
+        amount_paid: 87500,
+        amount_paid_formatted: '$87.500',
         amount_received: 100000,
         amount_received_formatted: '$100.000',
         change_due: 12500,
@@ -1267,10 +1399,18 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * campo: son las dos mitades de un único acto de entrega de efectivo, y
    * cruzar el recibido de un pago con el vuelto de otro imprimiría una cuenta
    * que nunca ocurrió.
+   *
+   * El abono a crédito guarda el recibido en la raíz de `gateway_response`, no
+   * en `metadata`: se leen los dos lugares.
+   *
+   * Con más de un cobro en efectivo (venta y abono, o varios abonos) salen los
+   * del último, y `cash_tender_note` lo dice: la fila de lo pagado suma todos.
+   * Si el último no guardó esos datos no sale ninguno; nunca los de otro cobro.
    */
   private resolveCashTender(payments: any[]): {
     amount_received?: number;
     change_due?: number;
+    cash_tender_note?: string;
   } {
     const finite = (value: unknown): number | undefined => {
       if (value === null || value === undefined || value === '') return undefined;
@@ -1280,24 +1420,32 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     const isPlainObject = (value: unknown): value is Record<string, unknown> =>
       typeof value === 'object' && value !== null && !Array.isArray(value);
 
-    for (const payment of payments || []) {
-      if (!payment || payment.state !== 'succeeded') continue;
-      // Multimétodo: sólo el tramo en efectivo entrega y devuelve billetes.
-      if (payment.store_payment_method?.system_payment_method?.type !== 'cash') {
-        continue;
-      }
+    // Multimétodo: sólo el tramo en efectivo entrega y devuelve billetes.
+    const cashPayments = (payments || []).filter(
+      (payment) =>
+        payment?.store_payment_method?.system_payment_method?.type === 'cash',
+    );
+    if (cashPayments.length === 0) return {};
 
-      const gateway = payment.gateway_response;
-      if (!isPlainObject(gateway)) continue;
+    // El último por fecha de cobro; sin fecha va primero y el empate es por id.
+    const paidAt = (payment: any) =>
+      payment.paid_at ? new Date(payment.paid_at).getTime() : 0;
+    const last = cashPayments.reduce((latest, payment) =>
+      (paidAt(payment) - paidAt(latest) ||
+        Number(payment.id ?? 0) - Number(latest.id ?? 0)) >= 0
+        ? payment
+        : latest,
+    );
+    const gateway = last.gateway_response;
+    if (!isPlainObject(gateway)) return {};
 
-      const metadata = isPlainObject(gateway.metadata) ? gateway.metadata : {};
-      const received = finite(metadata.amount_received);
-      const change = finite(gateway.change);
-      if (received === undefined && change === undefined) continue;
-
-      return { amount_received: received, change_due: change };
-    }
-    return {};
+    const metadata = isPlainObject(gateway.metadata) ? gateway.metadata : {};
+    return {
+      amount_received:
+        finite(metadata.amount_received) ?? finite(gateway.amount_received),
+      change_due: finite(gateway.change),
+      ...(cashPayments.length > 1 ? { cash_tender_note: LAST_CASH_PAYMENT_NOTE } : {}),
+    };
   }
 
   /**
@@ -1312,21 +1460,35 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * Con un solo pago con nombre se devuelve la etiqueta sola, sin monto:
    * idéntico a lo que el contrato compartido devolvía hoy. `undefined` cuando
    * ningún cobro trae nombre: la fila no se emite. El desglose se arma acá y no
-   * en el compositor para no tocar su región de totales.
+   * en el compositor para no tocar su región de totales. `returned` es lo
+   * devuelto que ninguna otra parte del recibo dice.
    */
-  private resolvePaymentBreakdown(payments: any[]): string | undefined {
+  private resolvePaymentBreakdown(payments: any[], returned = 0): string | undefined {
     const entries: Array<{ label: string; amount: number }> = [];
     for (const payment of payments || []) {
-      if (!payment || payment.state !== 'succeeded') continue;
+      if (!payment) continue;
       const label = this.resolvePaymentLegLabel(payment);
       if (!label) continue;
       entries.push({ label, amount: Number(payment.amount || 0) });
     }
     if (entries.length === 0) return undefined;
-    if (entries.length === 1) return entries[0].label;
-    return entries
-      .map((entry) => `${entry.label} ${this.formatOrderMoney(entry.amount)}`)
-      .join(' · ');
+    const parts =
+      entries.length === 1
+        ? [entries[0].label]
+        : entries.map((entry) => `${entry.label} ${this.formatOrderMoney(entry.amount)}`);
+    if (returned > 0) parts.push(`Devuelto ${this.formatOrderMoney(returned)}`);
+    return parts.join(' · ');
+  }
+
+  /**
+   * Lo pagado: suma de los mismos cobros que nombra `resolvePaymentBreakdown`.
+   * En un crédito con abono es el abono; en efectivo, sin contar el vuelto.
+   */
+  private resolveAmountPaid(payments: any[]): number {
+    const cents = (payments || [])
+      .filter((p) => p && this.resolvePaymentLegLabel(p))
+      .reduce((sum, p) => sum + toCents(Number(p.amount || 0)), 0);
+    return fromCents(cents);
   }
 
   /**
@@ -1358,7 +1520,12 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     refundedPayments: any[] = [],
     /** QUI-1152 — todas las líneas de la orden, para atribuir cada cita. */
     bookingLines: BookingLine[] = [],
+    /** Ver `loadReturnedOutsideSection`. */
+    returnedOutsideSection = 0,
   ): StandardPrintDataModel {
+    const payments = (order.payments ?? []).filter((p: any) =>
+      isPrintedPayment(p, order.state),
+    );
     const store = order.stores || {};
     const org = store.organizations || {};
     const addr = store.addresses?.[0] || {};
@@ -1412,7 +1579,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // CP-POLLO-ARABE-727 ADR-7: la variante del recibo POS viaja por
       // `StandardPrintItem.variant_attributes` (column `order_items.variant_attributes`,
       // snapshot al crear la línea), no por un campo nuevo del modelo.
-      variant_attributes: it.variant_attributes || undefined,
+      variant_attributes: printedVariantAttributes(it.variant_attributes),
       quantity: Number(it.quantity || 1),
       quantity_formatted: formatTicketLineQuantity(it),
       unit_price: gross_unit_price,
@@ -1454,6 +1621,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         lineLiveBooking(it, bookingLines, liveBookings),
       ),
       addons: formatTicketLineAddOns(it.order_item_options),
+      package_label: formatTicketLinePackage(it),
       };
     });
 
@@ -1487,19 +1655,20 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // y con un solo método devuelve la etiqueta sola, igual que hoy. Ese
     // `undefined` se propaga tal cual: la fila no se emite. Un tiquete que dice
     // «Efectivo» por defecto afirma una entrada de caja que nadie hizo.
-    const paymentMethod = this.resolvePaymentBreakdown(order.payments);
+    const paymentMethod = this.resolvePaymentBreakdown(payments, returnedOutsideSection);
+    const amountPaid = this.resolveAmountPaid(payments);
     const sellerName = resolvePrintSellerName(order as any);
     const cashierNames = resolvePrintCashierNames(
-      order as any,
+      { ...order, payments },
       store.store_settings?.settings,
     );
-    const { amount_received, change_due } = this.resolveCashTender(
-      order.payments,
-    );
+    const { amount_received, change_due, cash_tender_note } =
+      this.resolveCashTender(payments);
     // QUI-576 — retención que el cliente agente retenedor practicó en el
     // cobro de contado (el POS cobró el neto). Informativa: no resta del TOTAL.
     const withholding = this.resolveSufferedWithholding([
-      ...(order.payments ?? []),
+      // Los devueltos llegan en `refundedPayments`: aquí contarían dos veces.
+      ...payments.filter((p: any) => p.state === 'succeeded'),
       ...(refundedPayments ?? []),
     ]);
 
@@ -1606,7 +1775,13 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         // `Number(doc.amount_received) > 0`). Escribir la clave con
         // `undefined` es equivalente para él, pero deja el campo visible en el
         // JSON del editor de formatos como si el dato existiera vacío.
-        ...(paymentMethod ? { payment_method: paymentMethod } : {}),
+        ...(paymentMethod
+          ? {
+              payment_method: paymentMethod,
+              amount_paid: amountPaid,
+              amount_paid_formatted: this.formatOrderMoney(amountPaid),
+            }
+          : {}),
         ...(amount_received !== undefined
           ? {
               amount_received,
@@ -1618,6 +1793,9 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
               change_due,
               change_due_formatted: this.formatOrderMoney(change_due),
             }
+          : {}),
+        ...(cash_tender_note && (amount_received !== undefined || change_due !== undefined)
+          ? { cash_tender_note }
           : {}),
         // Leyenda no fiscal fija (el validador la exige en `pos_sale_ticket`).
         non_fiscal_disclaimer: NON_FISCAL_DISCLAIMER,

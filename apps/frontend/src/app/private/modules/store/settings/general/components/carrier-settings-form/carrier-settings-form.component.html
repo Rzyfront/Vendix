@@ -14,13 +14,6 @@
     </p>
   </div>
 
-  <app-alert-banner variant="warning" icon="alert-triangle">
-    Hoy la tarifa que se liquida sale del perfil de cada repartidor
-    (Usuarios &rarr; repartidor &rarr; pesta&ntilde;a <strong>Tarifa</strong>). Este valor por
-    defecto de la tienda todav&iacute;a no queda guardado, as&iacute; que un repartidor sin tarifa
-    propia liquida en {{ zeroLabel() }}: carg&aacute;sela en su perfil.
-  </app-alert-banner>
-
   <form [formGroup]="form" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
     <app-selector
       formControlName="mode"

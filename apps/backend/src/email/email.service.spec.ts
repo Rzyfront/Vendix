@@ -1,7 +1,8 @@
-// The shared node_modules of the worktrees may lack nodemailer; providers are
-// replaced by a mock below, so a virtual module is enough.
-jest.mock('nodemailer', () => ({ createTransport: jest.fn() }), { virtual: true });
+// Not `virtual`: nodemailer is installed, and a virtual mock is skipped when an
+// earlier spec of the same Jest worker already resolved the real package.
+jest.mock('nodemailer', () => ({ createTransport: jest.fn() }));
 
+import { createTransport } from 'nodemailer';
 import { EmailService } from './email.service';
 import type {
   EmailProvider,
@@ -500,5 +501,46 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       expect(resolve).not.toHaveBeenCalled();
       expect(provider.sendEmail.mock.calls.every((call) => call[4] === from)).toBe(true);
     });
+  });
+});
+
+describe('EmailService — getConfig', () => {
+  const env = process.env;
+
+  beforeEach(() => {
+    process.env = { NODE_ENV: 'test' };
+    jest.mocked(createTransport).mockClear();
+  });
+  afterEach(() => {
+    process.env = env;
+  });
+
+  it('resume cómo salen los correos y el proveedor recibe su configuración completa', () => {
+    const fixed: Record<string, string> = {
+      EMAIL_PROVIDER: 'ses',
+      SMTP_PORT: '2587',
+      SMTP_SECURE: 'true',
+    };
+    const config = { get: (key: string) => fixed[key] ?? `valor-${key}` };
+    const service = new EmailService(config as never);
+
+    const summary = service.getConfig();
+    expect(summary).toEqual({
+      provider: 'ses',
+      apiKey: '***HIDDEN***',
+      domain: 'valor-EMAIL_DOMAIN',
+      fromEmail: 'valor-EMAIL_FROM',
+      fromName: 'valor-EMAIL_FROM_NAME',
+      smtp: { host: 'valor-SMTP_HOST', port: 2587, secure: true },
+      sesConfigurationSet: 'valor-SES_CONFIGURATION_SET',
+    });
+
+    const [transport] = jest.mocked(createTransport).mock.calls[0] as unknown as [
+      { auth: Record<string, string> },
+    ];
+    expect(Object.values(transport.auth)).toEqual([
+      expect.stringMatching(/^valor-/),
+      expect.stringMatching(/^valor-/),
+    ]);
   });
 });

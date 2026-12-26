@@ -28,6 +28,7 @@ import { OrganizationPrismaService } from '../../../prisma/services/organization
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
+import { lockStoreSettings } from '../../../common/utils/store-settings-lock.util';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import {
   StoreSlugAvailability,
@@ -49,8 +50,10 @@ import { AppSettingsDto } from './dto/settings-schemas.dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
+  deepMergeSettings,
   getPersistableDefaultStoreSettings,
   mergeStoreSettingsWithDefaults,
+  type SettingsRecord,
 } from './defaults/default-store-settings';
 import { SettingsMigratorService } from './migrations/settings-migrator.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -67,6 +70,8 @@ import {
   resolveIdentityNit,
   tryResolveTenantFiscalIdentity,
 } from '@common/helpers/fiscal-identity.helper';
+import { PANEL_ORDER_KEY, type PanelOrder } from '@common/access/panel-order';
+import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { assertCanChangeOverbooking } from '../hospitality/unit-types/overbooking-permission';
 import {
@@ -81,6 +86,17 @@ interface StoreSlugChange {
   old: string;
   slug: string;
   organization_id: number;
+}
+
+/** Interruptores de `module_flows`: lo que `sent` no nombra queda como estaba. */
+function mergeModuleFlows(
+  current: unknown,
+  sent: unknown,
+): StoreSettings['module_flows'] {
+  return deepMergeSettings(
+    (current ?? {}) as SettingsRecord,
+    (sent ?? {}) as SettingsRecord,
+  ) as unknown as StoreSettings['module_flows'];
 }
 
 /**
@@ -110,6 +126,9 @@ export const KNOWN_SECTIONS = [
   // sólo una de las dos, el PATCH se pierde en silencio.
   'invoicing',
   'dispatch',
+  // Tarifa por defecto del repartidor: la lee la liquidación de rutas
+  // (`carrier-delivery.service.ts`). Sección + DTO, ver `invoicing`.
+  'carrier',
   'restaurant',
   'membership',
   // Hotelería (H0.5): check-in/check-out y RNT.
@@ -153,6 +172,8 @@ export const KNOWN_SECTIONS = [
   'credit_reminders',
   // Bandeja de clientes (QUI-1198 P6). Sección + DTO, ver `scheduled_orders`.
   'crm',
+  // Conciliación bancaria nueva (QUI-1330). Sección + DTO, ver `scheduled_orders`.
+  'bank_reconciliation',
   // Panel Principal de la tienda (QUI-967). Sección + DTO, ver `scheduled_orders`.
   'home_panel',
   // `app` is intentionally accepted here because the service maps it to
@@ -407,34 +428,42 @@ export class SettingsService {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
 
-    // Auto-heal: legacy stores without a settings row get one with current
-    // defaults before we read. Idempotent — never overwrites existing data.
-    await this.ensureDefaults(store_id);
-
-    // Obtener datos de la tienda desde la tabla stores
-    const store = await this.prisma.stores.findUnique({
-      where: { id: store_id },
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        logo_url: true,
-        store_type: true,
-        timezone: true,
-        organization_id: true,
-      },
-    });
-
-    const storeSettings = await this.prisma.store_settings.findUnique({
-      where: { store_id },
-    });
+    // QUI-1396 — esta lectura abre casi todas las pantallas: la tienda y su
+    // configuración se piden juntas y leer no escribe nada.
+    const [store, savedSettings] = await Promise.all([
+      this.prisma.stores.findUnique({
+        where: { id: store_id },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          logo_url: true,
+          store_type: true,
+          timezone: true,
+          organization_id: true,
+          attendance_enabled: true,
+        },
+      }),
+      this.prisma.store_settings.findUnique({ where: { store_id } }),
+    ]);
+    let storeSettings = savedSettings;
+    if (!storeSettings) {
+      // Auto-heal: legacy stores without a settings row get one with current
+      // defaults. Idempotent — never overwrites existing data.
+      await this.ensureDefaults(store_id);
+      storeSettings = await this.prisma.store_settings.findUnique({
+        where: { store_id },
+      });
+    }
 
     // Run lazy schema migrations against the persisted JSON. If any migration
     // applied, persist the migrated value so subsequent reads are idempotent.
     const defaultSettings = getPersistableDefaultStoreSettings();
     const rawSettings = (storeSettings?.settings || {}) as any;
-    let settings = mergeStoreSettingsWithDefaults(rawSettings);
-    if (storeSettings?.settings) {
+    let settings: StoreSettings;
+    if (!storeSettings?.settings) {
+      settings = mergeStoreSettingsWithDefaults(rawSettings);
+    } else {
       const result = this.migrator.migrate(rawSettings);
       const migratedSettings = mergeStoreSettingsWithDefaults(result.migrated);
       if (result.changed) {
@@ -461,13 +490,11 @@ export class SettingsService {
     const currentLocalAddr = (settings as any).services?.local_address;
     if (!currentLocalAddr?.address_line1) {
       try {
-        const storePhysicalAddr =
-          (await this.prisma.addresses.findFirst({
-            where: { store_id, is_primary: true, type: 'store_physical' },
-          })) ||
-          (await this.prisma.addresses.findFirst({
-            where: { store_id, type: 'store_physical' },
-          }));
+        // La principal; si no hay, cualquiera de la tienda.
+        const storePhysicalAddr = await this.prisma.addresses.findFirst({
+          where: { store_id, type: 'store_physical' },
+          orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+        });
 
         if (storePhysicalAddr) {
           const currentServices = (settings as any).services || (defaultSettings as any).services || {};
@@ -503,11 +530,12 @@ export class SettingsService {
 
     // Sign URLs on-demand before returning to frontend
     // Keys are stored in DB, but frontend needs signed URLs to access S3 objects
-    const signedStoreLogoUrl = await this.s3Service.signUrl(store?.logo_url);
-    const signedBrandingLogoUrl = await this.s3Service.signUrl(
-      branding.logo_url,
-    );
-    const signedFaviconUrl = await this.s3Service.signUrl(branding.favicon_url);
+    const [signedStoreLogoUrl, signedBrandingLogoUrl, signedFaviconUrl] =
+      await Promise.all([
+        this.s3Service.signUrl(store?.logo_url),
+        this.s3Service.signUrl(branding.logo_url),
+        this.s3Service.signUrl(branding.favicon_url),
+      ]);
 
     // QUI-1003 r4 — el slug va FUERA de `general`, en `store_slug` (sólo
     // lectura). La app móvil (que no se puede actualizar) reenvía la sección
@@ -516,11 +544,13 @@ export class SettingsService {
     // 403 por editar otro campo. La web lo lee de `store_slug` y sólo envía
     // `general.slug` cuando el usuario lo cambia.
     const store_slug = store?.slug;
+    const attendance = { enabled: !!store?.attendance_enabled };
 
     if (!storeSettings || !storeSettings.settings) {
       return {
         ...defaultSettings,
         store_slug,
+        attendance,
         general: {
           ...defaultSettings.general,
           name: store?.name,
@@ -545,6 +575,7 @@ export class SettingsService {
     return {
       ...settings,
       store_slug,
+      attendance,
       general: {
         ...settings.general,
         name: store?.name,
@@ -655,7 +686,7 @@ export class SettingsService {
         // `notifications` (low stock switch, days, hours) under the same row
         // lock. The section is rebuilt from the row as it is now, plus only
         // the keys this PATCH sends, so a save made meanwhile is kept.
-        await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${store_id} FOR UPDATE`;
+        await lockStoreSettings(tx, store_id);
         const fresh = await tx.store_settings.findUnique({
           where: { store_id },
           select: { settings: true },
@@ -677,6 +708,17 @@ export class SettingsService {
         // (`inventory.low_stock_threshold`, `hospitality.guest_email_*`)
         // under this lock: the ones this PATCH did not send keep what is stored.
         keepNotificationFlowSettingsNotSent(settings, fresh?.settings, sent);
+        // Dos guardados casi a la vez: los interruptores de asientos parten de lo
+        // guardado ahora, no de lo leído antes del candado, aunque este guardado
+        // sea de otra sección. Si no, volvería a encender uno recién apagado.
+        settings.module_flows = mergeModuleFlows(
+          mergeModuleFlows(stored.module_flows, sent.module_flows),
+          { accounting: sent.accounting_flows ?? {} },
+        );
+        // QUI-1392: el orden del panel tiene su propia entrada; aquí se conserva
+        // el guardado, aunque haya cambiado desde que se leyó `merged`.
+        if (stored.panel_order) settings.panel_order = stored.panel_order;
+        else delete settings.panel_order;
         if (change) {
           await assertStoreSlugAvailable(tx.stores, {
             organization_id: change.organization_id,
@@ -1055,6 +1097,15 @@ export class SettingsService {
       };
     }
 
+    // `bank_reconciliation` se mezcla por clave: «Permitir reabrir» se guarda
+    // desde Conciliaciones y no debe apagar el interruptor (QUI-1330).
+    if (dto.bank_reconciliation !== undefined) {
+      (updatedSettings as any).bank_reconciliation = {
+        ...((currentSettings as any).bank_reconciliation ?? {}),
+        ...dto.bank_reconciliation,
+      };
+    }
+
     // `apps` se mezcla por clave, como `vex`.
     if (dto.apps !== undefined) {
       (updatedSettings as any).apps = {
@@ -1114,13 +1165,29 @@ export class SettingsService {
       // era la única cuando esto se escribió, `pos` llegó después y `ecommerce`
       // después de esa, y lo que falla no es añadir la subsección — es
       // olvidarse de añadirla AQUÍ.
-      for (const key of ['aiu', 'pos', 'ecommerce'] as const) {
+      for (const key of [
+        'aiu',
+        'pos',
+        'ecommerce',
+        'support_document',
+      ] as const) {
         const patch = (dto.invoicing as Record<string, any>)[key];
         if (patch === undefined) continue;
         merged_invoicing[key] = { ...(current_invoicing[key] ?? {}), ...patch };
       }
 
       (updatedSettings as any).invoicing = merged_invoicing;
+    }
+
+    // `module_flows` se mezcla por clave, dos niveles adentro como `invoicing`:
+    // cada interruptor de Asientos automáticos manda solo el suyo. Con reemplazo
+    // de sección, apagar uno volvía a encender los demás y la tienda
+    // contabilizaba lo que había apagado.
+    if (dto.module_flows !== undefined) {
+      updatedSettings.module_flows = mergeModuleFlows(
+        currentSettings.module_flows,
+        dto.module_flows,
+      );
     }
 
     // @deprecated: Sync bidireccional eliminada. module_flows es source of truth.
@@ -1371,6 +1438,58 @@ export class SettingsService {
     return mergeStoreSettingsWithDefaults(result.settings);
   }
 
+  /**
+   * QUI-1392 — orden de los módulos para toda la tienda. Solo escribe
+   * `panel_order`: lo encendido y apagado (`panel_ui`) queda igual. Sin orden
+   * que guardar se quita la llave y la tienda vuelve al orden recomendado.
+   */
+  async savePanelOrder(order: PanelOrder): Promise<StoredPanelOrder | null> {
+    const context = RequestContextService.getContext();
+    const store_id = context?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+
+    const next = toStoredPanelOrder(order);
+    await this.ensureDefaults(store_id);
+    const previous = await this.prisma.$transaction(async (tx: any) => {
+      await lockStoreSettings(tx, store_id);
+      const row = await tx.store_settings.findUnique({
+        where: { store_id },
+        select: { settings: true },
+      });
+      const { [PANEL_ORDER_KEY]: saved, ...rest } = (row?.settings ??
+        {}) as Record<string, unknown>;
+      if (next || saved !== undefined) {
+        await tx.store_settings.update({
+          where: { store_id },
+          data: {
+            settings: next ? { ...rest, [PANEL_ORDER_KEY]: next } : rest,
+            updated_at: new Date(),
+          },
+        });
+      }
+      return saved ?? null;
+    });
+    this.emitSettingsUpdated(store_id);
+
+    try {
+      await this.auditService.logUpdate(
+        context.user_id!,
+        AuditResource.SETTINGS,
+        store_id,
+        null,
+        { [PANEL_ORDER_KEY]: { old: previous, new: next } },
+        { sections_updated: [PANEL_ORDER_KEY], store_id },
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create audit log for panel order: ${(error as Error).message}`,
+      );
+    }
+    return next;
+  }
+
   async resetToDefault(): Promise<StoreSettings> {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -1556,31 +1675,8 @@ export class SettingsService {
       );
 
       // 4. Update store_settings.settings.branding.favicon_url (source of truth)
-      const storeSettings = await this.prisma.store_settings.findUnique({
-        where: { store_id: storeId },
-      });
-
-      const currentSettings = mergeStoreSettingsWithDefaults(
-        storeSettings?.settings,
-      );
-      const updatedSettings = {
-        ...currentSettings,
-        branding: {
-          ...currentSettings.branding,
-          favicon_url: result.faviconKey, // Store S3 key (not signed URL)
-        },
-      };
-
-      await this.prisma.store_settings.upsert({
-        where: { store_id: storeId },
-        update: {
-          settings: updatedSettings,
-          updated_at: new Date(),
-        },
-        create: {
-          store_id: storeId,
-          settings: updatedSettings,
-        },
+      await this.saveBranding(storeId, {
+        favicon_url: result.faviconKey, // Store S3 key (not signed URL)
       });
 
       this.emitSettingsUpdated(storeId);
@@ -1600,6 +1696,34 @@ export class SettingsService {
   }
 
   /**
+   * Writes `changes` into the branding section under the row lock, like
+   * `persistSettings`: it saves the whole JSON, so reading it before the lock would
+   * undo a save made meanwhile (an accounting entry just switched off).
+   */
+  private async saveBranding(
+    storeId: number,
+    changes: Partial<NonNullable<StoreSettings['branding']>>,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: any) => {
+      await lockStoreSettings(tx, storeId);
+      const row = await tx.store_settings.findUnique({ where: { store_id: storeId } });
+      const current = mergeStoreSettingsWithDefaults(row?.settings);
+      const settings = {
+        ...current,
+        branding: {
+          ...(current.branding || getPersistableDefaultStoreSettings().branding),
+          ...changes,
+        },
+      };
+      await tx.store_settings.upsert({
+        where: { store_id: storeId },
+        update: { settings, updated_at: new Date() },
+        create: { store_id: storeId, settings },
+      });
+    });
+  }
+
+  /**
    * Updates the branding configuration in store_settings.settings.branding (source of truth).
    *
    * @param storeId - Store ID
@@ -1609,20 +1733,8 @@ export class SettingsService {
     storeId: number,
     appSettings: AppSettingsDto,
   ): Promise<void> {
-    // Get current store_settings
-    const storeSettings = await this.prisma.store_settings.findUnique({
-      where: { store_id: storeId },
-    });
-
-    const currentSettings = mergeStoreSettingsWithDefaults(
-      storeSettings?.settings,
-    );
-    const existingBranding =
-      currentSettings.branding || getPersistableDefaultStoreSettings().branding;
-
-    // Build updated branding - only update fields that are provided
-    const updatedBranding = {
-      ...existingBranding,
+    // Only the fields that were provided
+    await this.saveBranding(storeId, {
       ...(appSettings.name !== undefined && { name: appSettings.name }),
       ...(appSettings.primary_color !== undefined && {
         primary_color: appSettings.primary_color,
@@ -1639,24 +1751,6 @@ export class SettingsService {
       ...(appSettings.favicon_url !== undefined && {
         favicon_url: appSettings.favicon_url,
       }),
-    };
-
-    const updatedSettings = {
-      ...currentSettings,
-      branding: updatedBranding,
-    };
-
-    // Upsert store_settings with updated branding
-    await this.prisma.store_settings.upsert({
-      where: { store_id: storeId },
-      update: {
-        settings: updatedSettings,
-        updated_at: new Date(),
-      },
-      create: {
-        store_id: storeId,
-        settings: updatedSettings,
-      },
     });
 
     this.emitSettingsUpdated(storeId);
@@ -2084,11 +2178,6 @@ export class SettingsService {
       nextFiscalData,
     );
 
-    const updatedSettings: StoreSettings = {
-      ...currentSettings,
-      fiscal_data: nextFiscalData as StoreSettings['fiscal_data'],
-    };
-
     // C7e: NIT anterior = JSON (par nit/tax_id) o, si no había, la columna,
     // leído ANTES de que la proyección la reescriba.
     let previousNit: string | null | undefined = pickIdentityNit(
@@ -2107,6 +2196,13 @@ export class SettingsService {
     }
 
     await this.prisma.$transaction(async (tx: any) => {
+      // Solo cambia los datos fiscales, sobre lo guardado ahora por otras pantallas.
+      await lockStoreSettings(tx, store_id);
+      const fresh = await tx.store_settings.findUnique({ where: { store_id } });
+      const updatedSettings: StoreSettings = {
+        ...mergeStoreSettingsWithDefaults(fresh?.settings),
+        fiscal_data: nextFiscalData as StoreSettings['fiscal_data'],
+      };
       await tx.store_settings.upsert({
         where: { store_id },
         update: {

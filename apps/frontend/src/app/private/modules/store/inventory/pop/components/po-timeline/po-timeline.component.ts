@@ -5,6 +5,7 @@ import { PurchaseOrdersService } from '../../../services';
 import { PurchaseOrderTimelineEntry } from '../../../interfaces';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface TimelineDetail {
   label: string;
@@ -126,7 +127,7 @@ export class PoTimelineComponent {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
 
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -134,7 +135,7 @@ export class PoTimelineComponent {
       minute: '2-digit',
       // h12 explícito (nunca hour12 a secas): "02:30 p. m.".
       hourCycle: 'h12',
-    }).format(date);
+    })).format(date);
   }
 
   private mapEntry(entry: PurchaseOrderTimelineEntry): TimelineDisplayItem {

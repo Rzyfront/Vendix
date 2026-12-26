@@ -507,7 +507,7 @@ describe('returns.tools · O-29 manage_return_orders', () => {
       );
 
       expect(answer.error).toMatch(/bloqueo contable/);
-      expect(answer.next_step).toMatch(/return-orders/);
+      expect(answer.next_step).toMatch(/módulo de Devoluciones/);
     });
   });
 });

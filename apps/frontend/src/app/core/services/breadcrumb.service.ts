@@ -15,6 +15,11 @@ export interface BreadcrumbRoute {
   title: string;
   parent?: string;
   icon?: string;
+  /**
+   * Los padres se buscan por título y gana el primero. Márcalo cuando otra ruta
+   * con el mismo título es el padre de las pantallas (p. ej. «Órdenes»).
+   */
+  notParent?: boolean;
 }
 
 @Injectable({
@@ -182,18 +187,14 @@ export class BreadcrumbService {
     { path: '/products/categories', title: 'Categorías', parent: 'Productos' },
 
     // Pedidos
-    { path: '/orders', title: 'Orders', icon: 'credit-card' },
-    { path: '/orders/:id', title: 'Order Details', parent: 'Orders' },
+    { path: '/orders', title: 'Órdenes', icon: 'credit-card', notParent: true },
+    { path: '/orders/:id', title: 'Detalles de la orden', parent: 'Órdenes' },
     {
       path: '/admin/orders',
-      title: 'Orders',
+      title: 'Órdenes',
       icon: 'credit-card',
       parent: 'Organización',
-    },
-    {
-      path: '/admin/orders/:id',
-      title: 'Order Details',
-      parent: 'Orders',
+      notParent: true,
     },
 
     // Configuración
@@ -470,6 +471,12 @@ export class BreadcrumbService {
       icon: 'message-circle',
     },
     {
+      path: '/super-admin/system/integrations/vendix-whatsapp',
+      title: 'WhatsApp de Vendix',
+      parent: 'Super Admin',
+      icon: 'message-circle',
+    },
+    {
       path: '/super-admin/system/integrations/messaging-prices',
       title: 'Precios de mensajería',
       parent: 'Super Admin',
@@ -492,6 +499,12 @@ export class BreadcrumbService {
       title: 'UVT por año',
       parent: 'Super Admin',
       icon: 'calculator',
+    },
+    {
+      path: '/super-admin/fiscal/official-table',
+      title: 'Tabla oficial fiscal',
+      parent: 'Super Admin',
+      icon: 'landmark',
     },
     {
       path: '/super-admin/system/payroll-defaults',
@@ -1010,13 +1023,13 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/orders/sales',
-      title: 'Ordenes de Venta',
+      title: 'Órdenes de Venta',
       parent: 'Órdenes',
       icon: 'shopping-bag',
     },
     {
       path: '/admin/orders/purchase-orders',
-      title: 'Ordenes de Compra',
+      title: 'Órdenes de Compra',
       parent: 'Órdenes',
       icon: 'clipboard',
     },
@@ -1029,7 +1042,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/orders/:id',
-      title: 'Detalles del Pedido',
+      title: 'Detalles de la orden',
       parent: 'Órdenes',
       icon: 'eye',
     },
@@ -1273,10 +1286,10 @@ export class BreadcrumbService {
       icon: 'plug',
     },
     {
-      path: '/admin/integrations/channels',
-      title: 'Canales',
-      parent: 'Integraciones',
-      icon: 'message-circle',
+      path: '/admin/integrations/connectors',
+      title: 'Conectores',
+      parent: 'Configuración',
+      icon: 'plug',
     },
 
     // Analytics
@@ -1571,8 +1584,27 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/invoicing/resolutions',
-      title: 'Resoluciones',
+      title: 'Impuestos y numeración',
       parent: 'Facturación',
+      icon: 'hash',
+    },
+    // Its tabs (QUI-1228, `TAX_SETUP_TABS`).
+    {
+      path: '/admin/invoicing/resolutions/impuestos',
+      title: 'Impuestos',
+      parent: 'Impuestos y numeración',
+      icon: 'hash',
+    },
+    {
+      path: '/admin/invoicing/resolutions/retenciones',
+      title: 'Retenciones',
+      parent: 'Impuestos y numeración',
+      icon: 'hash',
+    },
+    {
+      path: '/admin/invoicing/resolutions/ica',
+      title: 'ICA',
+      parent: 'Impuestos y numeración',
       icon: 'hash',
     },
     {
@@ -1976,6 +2008,12 @@ export class BreadcrumbService {
       icon: 'rotate-ccw',
     },
     {
+      path: '/admin/analytics/financial/reversals',
+      title: 'Devoluciones y cancelaciones',
+      parent: 'Financiero',
+      icon: 'undo-2',
+    },
+    {
       path: '/admin/analytics/sales/by-product',
       title: 'Por Producto',
       parent: 'Ventas',
@@ -2084,7 +2122,16 @@ export class BreadcrumbService {
       icon: 'star',
     },
 
+    { path: '/admin/cash-registers', title: 'Cajas', parent: 'Finanzas', icon: 'monitor' },
+
+    // Configuración (QUI-1228): the section name is in the page header.
+    { path: '/admin/configuracion', title: 'Configuración', icon: 'settings' },
+    { path: '/admin/configuracion/:section', title: 'Configuración', icon: 'settings' },
+    { path: '/admin/configuracion/:section/:page', title: 'Configuración', icon: 'settings' },
+
     // Settings
+    { path: '/admin/mi-perfil', title: 'Mi perfil', icon: 'user' },
+    { path: '/admin/mi-perfil/:section', title: 'Mi perfil', icon: 'user' },
     {
       path: '/admin/settings',
       title: 'Configuración',
@@ -2199,12 +2246,6 @@ export class BreadcrumbService {
       icon: 'pencil',
     },
     {
-      path: '/admin/settings/appearance',
-      title: 'Apariencia',
-      parent: 'Configuración',
-      icon: 'palette',
-    },
-    {
       path: '/admin/settings/security',
       title: 'Seguridad',
       parent: 'Configuración',
@@ -2221,6 +2262,12 @@ export class BreadcrumbService {
       title: 'Envíos',
       parent: 'Configuración',
       icon: 'truck',
+    },
+    {
+      path: '/admin/settings/shipping/zonas',
+      title: 'Zonas de envío',
+      parent: 'Configuración',
+      icon: 'map-pin',
     },
     {
       path: '/admin/settings/legal-documents',
@@ -2417,7 +2464,9 @@ export class BreadcrumbService {
     const visited = new Set<string>([route.path]);
     let depth = 0;
     while (cursor?.parent && depth < 5) {
-      const parentRoute = this.routes.find((r) => r.title === cursor!.parent);
+      const parentRoute = this.routes.find(
+        (r) => r.title === cursor!.parent && !r.notParent,
+      );
       if (!parentRoute || visited.has(parentRoute.path)) break;
       visited.add(parentRoute.path);
       chain.unshift({

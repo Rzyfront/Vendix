@@ -26,7 +26,15 @@ import type {
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlDate,
+  urlId,
+  urlOneOf,
+} from '../../../../../../shared/services/list-url-state.service';
 import {
   CHANNEL_LABELS,
   METHOD_TYPE_LABELS,
@@ -50,6 +58,7 @@ import {
   validationColor,
   VARIANT_COLOR,
 } from '../../utils/payment-center-view.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 
@@ -68,6 +77,24 @@ export const SORTS: Record<string, Pick<PaymentCenterFilters, 'sort_by' | 'sort_
   oldest: { sort_by: 'created_at', sort_order: 'asc', label: 'Más antiguos' },
   amount_desc: { sort_by: 'amount', sort_order: 'desc', label: 'Mayor valor' },
   amount_asc: { sort_by: 'amount', sort_order: 'asc', label: 'Menor valor' },
+};
+
+/** QUI-1331 — filtros que se conservan al abrir un pago y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/payments/list',
+  rules: {
+    sort: urlOneOf(Object.keys(SORTS).filter((key) => key !== 'recent')),
+    date_from: urlDate(),
+    date_to: urlDate(),
+    validation_state: urlOneOf(Object.keys(VALIDATION_LABELS), true),
+    state: urlOneOf(Object.keys(STATE_LABELS), true),
+    source: urlOneOf(Object.keys(SOURCE_LABELS), true),
+    method_type: urlOneOf(Object.keys(METHOD_TYPE_LABELS), true),
+    channel: urlOneOf(Object.keys(CHANNEL_LABELS), true),
+    bank_account_id: urlId(true),
+    has_receipt: urlOneOf(['true', 'false']),
+    amount_range: urlOneOf(Object.keys(AMOUNT_RANGES)),
+  },
 };
 
 /**
@@ -139,9 +166,18 @@ export class PaymentsListPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly restored = this.listUrl.read(LIST_URL);
+  /** Búsqueda con la que se vuelve del detalle; después manda lo que se teclee. */
+  readonly initialSearch = this.restored.search;
 
-  readonly filters = signal<PaymentCenterFilters>({ page: 1, limit: PAGE_SIZE, sort_by: 'created_at', sort_order: 'desc' });
-  readonly filterValues = signal<FilterValues>({ sort: 'recent' });
+  readonly filters = signal<PaymentCenterFilters>({
+    ...paymentFiltersFromValues(this.restored.values),
+    search: this.restored.search || undefined,
+    page: this.restored.page,
+    limit: initialPageSize(PAGE_SIZE),
+  });
+  readonly filterValues = signal<FilterValues>({ sort: 'recent', ...this.restored.values });
   readonly rows = signal<PaymentCenterItem[]>([]);
   readonly total = signal(0);
   readonly totalPages = signal(1);
@@ -176,7 +212,7 @@ export class PaymentsListPageComponent implements OnInit {
   readonly filterConfigs = computed<FilterConfig[]>(() => {
     const configs: FilterConfig[] = [
       { key: 'sort', label: 'Ordenar por', type: 'select', options: options(Object.fromEntries(Object.entries(SORTS).map(([k, v]) => [k, v.label]))), defaultValue: 'recent', countsAsActive: false },
-      { key: 'date', label: 'Fecha', type: 'date-range', startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
+      { key: 'date', label: 'Fecha', type: 'date-range', calendar: true, withTime: true, emptyWhenUnset: true, startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
       { key: 'validation_state', label: 'Estado de validación', type: 'multi-select', options: options(VALIDATION_LABELS), placeholder: 'Todos' },
       { key: 'state', label: 'Estado del pago', type: 'multi-select', options: options(this.stateOptions()), placeholder: 'Todos' },
       { key: 'source', label: 'Origen', type: 'multi-select', options: options(SOURCE_LABELS), placeholder: 'Todos' },
@@ -275,7 +311,17 @@ export class PaymentsListPageComponent implements OnInit {
     this.api
       .bankAccounts()
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({ next: (accounts) => this.bankAccounts.set(accounts), error: () => this.bankAccounts.set([]) });
+      .subscribe({ next: (accounts) => this.setBankAccounts(accounts), error: () => this.setBankAccounts([]) });
+  }
+
+  /** Una cuenta del enlace que ya no existe no debe filtrar sin poder quitarse. */
+  private setBankAccounts(accounts: StoreBankAccount[]): void {
+    this.bankAccounts.set(accounts);
+    const values = this.filterValues();
+    const chosen = values['bank_account_id'];
+    if (!Array.isArray(chosen) || !chosen.length) return;
+    const known = chosen.filter((id) => accounts.some((account) => String(account.id) === id));
+    if (known.length !== chosen.length) this.onFilterChange({ ...values, bank_account_id: known });
   }
 
   onSearch(term: string): void {
@@ -296,13 +342,15 @@ export class PaymentsListPageComponent implements OnInit {
 
   clearFilters(): void {
     this.filterValues.set({ sort: 'recent' });
-    this.filters.set({ page: 1, limit: PAGE_SIZE, sort_by: 'created_at', sort_order: 'desc', search: this.filters().search });
+    this.filters.set({ page: 1, limit: initialPageSize(PAGE_SIZE), sort_by: 'created_at', sort_order: 'desc', search: this.filters().search });
+    this.saveUrl();
     this.load();
     this.loadSummary();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
+    this.saveUrl();
     this.load();
   }
 
@@ -346,12 +394,18 @@ export class PaymentsListPageComponent implements OnInit {
   /** Cambia filtros, vuelve a la página 1 y recarga; el resumen solo si cambió el periodo. */
   private patch(changes: Partial<PaymentCenterFilters>, reloadSummary: boolean): void {
     this.filters.update((f) => ({ ...f, ...changes, page: 1 }));
+    this.saveUrl();
     this.load();
     if (reloadSummary) this.loadSummary();
   }
 
+  private saveUrl(): void {
+    const { search, page } = this.filters();
+    this.listUrl.write(LIST_URL, { search: search ?? '', page: page ?? 1, values: this.filterValues() });
+  }
+
   private formatDate(value: unknown): string {
-    return typeof value === 'string' && value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return typeof value === 'string' && value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
   }
 
   private load(): void {
@@ -364,6 +418,11 @@ export class PaymentsListPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          const last = lastPageIfEmptied(result.data.length, result.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.rows.set(result.data);
           this.total.set(result.total);
           this.totalPages.set(result.totalPages);

@@ -10,6 +10,10 @@ import {
   membership_status_enum,
 } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
+import {
+  localInstantFilter,
+  resolveStoreTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { REDIS_CLIENT } from 'src/common/redis/redis.module';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -1340,16 +1344,20 @@ export class MembershipAccessService {
       customerFilter = customer_id;
     }
 
+    const access_at =
+      date_from || date_to
+        ? localInstantFilter(
+            date_from,
+            date_to,
+            await resolveStoreTimezoneOrDefault(this.prisma, storeId),
+          )
+        : undefined;
+
     const where: Prisma.membership_access_logsWhereInput = {
       store_id: storeId,
       ...(customerFilter !== undefined && { customer_id: customerFilter }),
       ...(result !== undefined && { result }),
-      ...((date_from || date_to) && {
-        access_at: {
-          ...(date_from && { gte: new Date(date_from) }),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
-      }),
+      ...(access_at && { access_at }),
     };
 
     const [data, total] = await Promise.all([

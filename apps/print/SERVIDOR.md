@@ -1,0 +1,114 @@
+# Vendix Print · servidor
+
+Impresión directa por área y caja con la app de Windows (`apps/print`). Código: `apps/backend/src/domains/store/vendix-print`.
+Sin equipos vinculados o sin reglas no interviene: todo se imprime con el cuadro del navegador, como siempre.
+
+## Cómo viaja una impresión
+
+1. Una pantalla de Vendix pide `POST /api/store/vendix-print/jobs`.
+2. El servidor aplica las reglas, arma el documento con la plantilla de la tienda y lo deja en la cola.
+3. La app, avisada por su conexión en vivo, lo reclama, avisa que empieza, imprime y confirma.
+
+La respuesta del paso 1 trae `jobs` (salen directo) y `browser_documents` (sin destino: la pantalla los imprime como
+siempre con `print-formats/render`; aceptan el mismo id).
+
+### Desde las pantallas
+
+Todo pasa por `DocumentPrintService` (web), que pregunta a `DirectPrintService` antes de abrir el cuadro:
+
+- **Comandas** (física e híbrida, al enviar, al pasar a preparación, a mano y correcciones), **ticket** y **factura POS**.
+- **Sigue en el navegador** lo que el servidor no puede armar desde un documento guardado o no tiene regla: cuenta de un
+  carrito sin guardar, ticket de una cuenta dividida, tiquete de reembolso, varias órdenes a la vez y despacho.
+- Sin equipos, sin regla, sin permiso o si el servidor rechaza el envío: el cuadro de siempre.
+- Si nadie contesta, se repite una vez con el mismo `request_id`. Si tampoco, se avisa la falla y **no** se imprime en el
+  navegador: la hoja pudo quedar en la cola. Volver a tocar «Imprimir» en dos minutos repite el mismo envío.
+- `notices` lleva los rótulos que el navegador le pone al tiquete: `pre_bill` («Pre-cuenta») y `fe_pending` («Copia
+  informativa»). El servidor los escribe en la hoja, y un reintento los conserva.
+
+## Reglas de destino
+
+- Comanda: la impresora de su estación; si no tiene, la regla general de comandas.
+- Ticket y factura POS: la impresora de la caja que cobra; si no tiene, la regla general.
+- Cocina física: solo con al menos una regla por estación, una hoja por área (`<comanda>:station:<estación>`). El área
+  sale del producto. La automática va a las áreas con platos en esa ronda; la manual, a todas las de la orden.
+- Corrección de comanda: la impresora donde quedó la original, aunque alguien la haya movido, y con sus mismas copias.
+- Una regla de una estación o caja borrada no cuenta.
+- Copias: las de la regla; si no las indica, las de la plantilla del documento.
+- Ancho: si la plantilla es de rollo y la impresora es más angosta (58 mm), el servidor arma la hoja a ese ancho. Nunca
+  la ensancha. Para un ancho que no sea 58 u 80 mm deja el de la plantilla, y la app debe reducir la hoja hasta que quepa
+  (`layout.width_mm` contra `paper_width_mm`).
+- Reintentar imprime lo mismo que se guardó. Solo se arma de nuevo si la impresora elegida es más angosta o si pasaron
+  11 horas, porque los enlaces del logo y las imágenes vencen. Si la hoja nueva ya no trae las mismas líneas (platos
+  entregados o cancelados entre medias), sale la guardada; si es más ancha que el papel, la app la reduce.
+
+## Avisos en las pantallas de Vendix
+
+`GET /api/store/vendix-print/stream?stream_ticket=…` (SSE, permiso `print`). El pase es de un solo uso y dura 60 s: se
+pide con `POST /api/auth/stream-ticket` en cada conexión (en la web, `StreamTicketService`). Nunca se pone la sesión en
+la dirección (`?token=`). `print_job.updated` trae la impresión sin el documento, `print_agent.updated` el equipo que
+cambió (con `linked: true` cuando acaba de usar un código de vinculación) y `ping` llega cada 25 s. Es un canal propio:
+no pasa por la campana, el KDS ni órdenes. Al reconectar hay que volver a pedir `GET /summary` y `GET /jobs`.
+
+`GET /summary` separa `needs_attention` (fallaron o hay que verificar) de `waiting_offline` (en cola para un equipo
+desconectado). `GET /routes/scopes` da las áreas de cocina y las cajas activas que se pueden asignar.
+
+## Pantalla en Vendix
+
+Configuración → Plantillas → Impresoras (`/admin/configuracion/plantillas/impresoras`), con permiso `store:vendix_print:read`; los cambios piden
+`manage`. Quien solo tiene `print` no la ve, pero recibe el aviso de falla en cualquier pantalla del panel. El enlace de
+descarga es `VENDIX_PRINT_DOWNLOAD_URL` (`apps/frontend/src/app/shared/services/vendix-print/vendix-print.models.ts`):
+mientras sea `null`, la pantalla dice «Descarga disponible pronto».
+
+## Estados
+
+| Estado | Qué significa |
+| --- | --- |
+| `pending` | En cola. |
+| `sent` | La app lo reservó (60 s para empezar, 3 min para imprimir). |
+| `printed` | Confirmado. El documento se borra del servidor. |
+| `failed` | La impresora falló, se desactivó o su equipo se desvinculó. Espera «Reintentar» o «Usar otra». |
+| `needs_review` | `unconfirmed`: se cortó entre imprimir y confirmar. `stale`: pasó 30 min sin salir. Pregunta, nunca reimprime solo. |
+| `cancelled` | Descartado por una persona, o sin resolver durante 7 días. |
+
+## Contrato con la app (`/api/print-agent/v1`)
+
+Todo por HTTPS saliente desde el PC. Salvo `pair`, cada petición lleva `Authorization: Bearer vdxp_…`. Las respuestas
+vienen en `data`. Un `401` con el código
+`VENDIX_PRINT_AGENT_UNAUTHORIZED_001` significa «desvinculado»: borrar el token y pedir un código nuevo. Cualquier otro
+`401` (por ejemplo, el de un proxy) es una falla pasajera.
+
+| Ruta | Cuerpo | Respuesta |
+| --- | --- | --- |
+| `POST /pair` | `code`, `installation_id` (16 a 64 letras, números o guiones; fijo por instalación), `name`, `app_version?`, `os_version?` | `token` (una sola vez), `agent_id`, `name`, `store_name`, `heartbeat_seconds` |
+| `GET /stream` | — | SSE con `{type}`: `jobs`, `config`, `ping` (25 s), `revoked` |
+| `POST /heartbeat` | `app_version?`, `os_version?` | `heartbeat_seconds` |
+| `GET /printers` | — | Impresoras como están en Vendix |
+| `PUT /printers` | `printers[]`: `key`, `name`, `connection` (`windows` o `network`), `paper_width_mm?`, `is_available?`, `status_message?` | Lista actualizada. Enviar siempre la lista completa |
+| `POST /jobs/claim` | `limit?` (1 a 10) | Trabajos: `id`, `claim_id`, `printer_key`, `paper_width_mm`, `copies`, `title`, `html`, `layout`, `created_at` |
+| `POST /jobs/:id/start` | `claim_id` | `can_print` |
+| `POST /jobs/:id/result` | `claim_id`, `result` (`printed`, `failed`, `unknown`), `error_code?`, `error_message?` | `accepted`, `status` |
+
+Obligaciones de la app para no perder ni repetir:
+
+La memoria contra repetidos va por `claim_id`, no por `id`: «Reintentar» devuelve el mismo `id` con otro `claim_id`, y
+esa entrega nueva sí debe imprimirse.
+
+1. Guardar en disco el trabajo (con su `claim_id`) antes de llamar a `start`, e imprimir solo con `can_print: true`.
+2. Guardar en disco el resultado antes de enviarlo y reenviarlo hasta recibir respuesta.
+3. Tras reiniciar no volver a llamar a `start` por un `claim_id` ya empezado: enviar `printed` si terminó o `unknown` si no se sabe.
+4. No reintentar una impresión fallida por su cuenta: lo decide una persona en Vendix.
+5. Reclamar al recibir `jobs`, al reconectar y cada 60 s por si se perdió un aviso.
+
+`v1` no cambia de forma incompatible: no todos los equipos se actualizan el mismo día. `contrato-v1.json` guarda lo que
+envía y lee la app 1.0.0, y `vendix-print.contract.spec.ts` comprueba que el servidor lo siga cumpliendo. Como el
+servidor rechaza campos que no conoce, se despliega antes de publicar una app que envíe algo nuevo.
+
+## Seguridad
+
+- El token se guarda como SHA-256 y es de un equipo y una tienda; no abre ninguna otra ruta de Vendix.
+- El código de vinculación tiene 8 caracteres, dura 10 minutos y sirve una vez. Hay límite de intentos por conexión.
+- Cada consulta va filtrada por tienda, y la base impide unir filas de tiendas distintas (FKs compuestas con `store_id`).
+- Los permisos son `store:vendix_print:read`, `:manage` (dueño, administrador, gerente) y `:print` (roles que ya imprimen).
+- Ticket y factura piden además un permiso que hoy permita abrirlos (el mismo de `print-formats/render`). Cocina tiene
+  `print`, pero solo ve y maneja comandas.
+- Muchos intentos con un token inválido bloquean esa conexión un minuto, pero nunca a un equipo con token válido.

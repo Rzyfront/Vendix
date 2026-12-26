@@ -56,7 +56,10 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // Fiscal y contable
   'ai-engine/tools/domains/accounting.tools.ts': 'fiscal',
   'ai-engine/tools/domains/finance-ops.tools.ts': 'fiscal',
+  // Presupuestos y categorías de activos fijos.
+  'ai-engine/tools/domains/accounting-lists.tools.ts': 'fiscal',
   'ai-engine/tools/domains/fiscal.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/product-taxes.tools.ts': 'fiscal',
   // FV1 · TV1: obligaciones, impuestos y asistente fiscal.
   'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
   // FV5 · TV5: formatos y exógena.
@@ -81,6 +84,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // El puente HTTP no declara: `write_endpoint` sobre una ruta fiscal o
   // contable siempre reconfirma por su ruta (`PlanApprovalService`).
   'ai-engine/tools/bridge/api-bridge.tools.ts': 'operation',
+  'ai-engine/tools/domains/bulk-purchase-orders.tools.ts': 'operation',
+  'ai-engine/tools/domains/bulk-recipes.tools.ts': 'operation',
   'ai-engine/tools/domains/capability-request.tools.ts': 'operation',
   'ai-engine/tools/domains/cash-register.tools.ts': 'operation',
   'ai-engine/tools/domains/catalog-taxonomy.tools.ts': 'operation',
@@ -94,6 +99,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/expenses.tools.ts': 'operation',
   'ai-engine/tools/domains/inventory-transfers.tools.ts': 'operation',
   'ai-engine/tools/domains/inventory.tools.ts': 'operation',
+  'ai-engine/tools/domains/stock-adjust.tools.ts': 'operation',
   'ai-engine/tools/domains/kitchen.tools.ts': 'operation',
   'ai-engine/tools/domains/lodging.tools.ts': 'operation',
   'ai-engine/tools/domains/marketing.tools.ts': 'operation',
@@ -108,9 +114,15 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/quotations.tools.ts': 'operation',
   'ai-engine/tools/domains/reminders.tools.ts': 'operation',
   'ai-engine/tools/domains/reservations.tools.ts': 'operation',
+  'ai-engine/tools/domains/return-decision.tool.ts': 'operation',
   'ai-engine/tools/domains/returns.tools.ts': 'operation',
   'ai-engine/tools/domains/services.tools.ts': 'operation',
+  'ai-engine/tools/domains/set-prices.tools.ts': 'operation',
   'ai-engine/tools/domains/shipping.tools.ts': 'operation',
+  // Listas de la tienda: categorías de gasto, cajas, habitaciones, estaciones…
+  'ai-engine/tools/domains/lodging-lists.tools.ts': 'operation',
+  'ai-engine/tools/domains/store-lists.tools.ts': 'operation',
+  'ai-engine/tools/domains/venue-lists.tools.ts': 'operation',
   'ai-engine/tools/domains/store-users.tools.ts': 'operation',
   'ai-engine/tools/domains/subscriptions.tools.ts': 'operation',
   'ai-engine/tools/domains/suppliers.tools.ts': 'operation',
@@ -129,6 +141,9 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
  * spec y obliga a revisar el aviso.
  */
 const INVENTORY: Record<string, 'standard' | 'strict'> = {
+  // Impuestos de los productos (QUI-1209)
+  assign_product_taxes: 'strict',
+  revert_product_tax_changes: 'strict',
   // Contabilidad
   create_journal_entry: 'standard',
   post_journal_entry: 'standard',
@@ -138,6 +153,8 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   create_puc_account: 'standard',
   update_puc_account: 'standard',
   update_account_mapping: 'standard',
+  save_budgets: 'standard',
+  save_fixed_asset_categories: 'standard',
   reset_account_mappings: 'standard',
   retry_entry_failure: 'standard',
   // FV8 · TV8: importar asientos o saldos iniciales (quedan en borrador)
@@ -502,7 +519,7 @@ describe('fiscal-responsibility-coverage · FV1 (TV1) en el catálogo real', () 
   const registry = buildRegistry();
 
   it('las cuatro herramientas de FV1 están en el catálogo con su contrato', () => {
-    const pending = registry.get('get_fiscal_wizard_pending_items');
+    const pending = registry.get('get_fiscal_overview');
     const diagnose = registry.get('diagnose_tax_obligations_by_regime');
     const configure = registry.get('configure_withholding_and_ica');
     const record = registry.get('record_fiscal_payment_or_evidence');
@@ -544,7 +561,7 @@ describe('fiscal-responsibility-coverage · FV2 (TV2) en el catálogo real', () 
 
   it('trazabilidad, libro auxiliar y exportaciones son consultas: sin tarjeta ni aviso (R8)', () => {
     for (const name of [
-      'trace_journal_entry_origin',
+      'get_journal_entry',
       'find_journal_entries_by_source',
       'get_subsidiary_ledger',
       'export_journal_entries',

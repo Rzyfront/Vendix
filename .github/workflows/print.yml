@@ -1,0 +1,98 @@
+# Vendix Print (apps/print): app de Windows en Rust. Es la única que se compila aquí;
+# no toca los despliegues de backend ni frontend, no publica nada y no usa secretos.
+name: Vendix Print
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'apps/print/**'
+      - '.github/workflows/print.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: print-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Los dos trabajos no dependen entre sí y corren a la vez.
+  nucleo:
+    name: Núcleo y formato
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/print
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pruebas del núcleo
+        run: cargo test --locked -p vendix-print-core
+      # En la Mac del equipo no hay Rust: si el formato no cuadra, el arreglo queda
+      # listo para aplicar en el artefacto «formato».
+      - name: Formato
+        id: formato
+        if: always()
+        run: |
+          cargo fmt --all
+          git diff --output=formato.patch -- .
+          if ((Get-Item formato.patch).Length -gt 0) { 'cambios=true' >> $env:GITHUB_OUTPUT }
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.formato.outputs.cambios == 'true'
+        with:
+          name: formato
+          path: apps/print/formato.patch
+      - name: El formato debe estar aplicado
+        if: always() && steps.formato.outputs.cambios == 'true'
+        run: |
+          throw 'Falta aplicar cargo fmt: descarga el artefacto «formato» y usa git apply.'
+
+  windows:
+    name: Compilar y probar en Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/print
+    steps:
+      - uses: actions/checkout@v4
+      # Dependencias ya compiladas: se guardan una vez por cada Cargo.lock.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/print/target
+          key: print-${{ hashFiles('apps/print/Cargo.lock') }}
+          restore-keys: print-
+      - name: Clippy
+        run: cargo clippy --locked --release --workspace -- -D warnings
+      - name: Compilar
+        run: cargo build --locked --release -p vendix-print
+      - name: Probar el .exe con impresoras de mentira
+        run: ./ci/probar.ps1
+      - name: Probar la app vinculada a un Vendix de mentira
+        run: python ci/prueba_conectada.py
+      - name: Paquete MSIX sin firmar
+        run: ./ci/empaquetar.ps1
+      - name: Juntar el .exe y su guía
+        run: |
+          New-Item -ItemType Directory -Force salida/exe | Out-Null
+          Copy-Item target/release/vendix-print.exe, PRUEBA.md salida/exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vendix-print-exe
+          path: apps/print/salida/exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vendix-print-msix
+          path: apps/print/salida/*.msix
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidencia
+          path: apps/print/salida/evidencia
+          if-no-files-found: ignore

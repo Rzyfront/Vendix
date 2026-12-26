@@ -38,6 +38,7 @@ import {
   byDeliveryTurn,
   canStationDeliver,
   canToggleDish,
+  ACTION_BUTTON_CLASSES,
   DELIVERY_BUTTON_CLASSES,
   deliveryTurn,
   dishProgress,
@@ -52,6 +53,7 @@ import {
   ProductProfileProduct,
   ProductProfileRecipe,
 } from '../../../../../../../shared/components/product-profile/index';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 interface RecipeLoadState {
   status: 'idle' | 'loading' | 'ok' | 'missing' | 'error';
@@ -83,6 +85,7 @@ interface RecipeLoadState {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AppImageDirective,
     CommonModule,
     ModalComponent,
     ButtonComponent,
@@ -101,6 +104,8 @@ export class KdsTicketDetailModalComponent {
   readonly isMutating = input<boolean>(false);
   /** QUI-1327 — platos con una marca en vuelo: solo se bloquea ese plato. */
   readonly mutatingItemIds = input<ReadonlySet<number>>(new Set<number>());
+  /** Líneas cuyo «Listo» aún no se confirma: «Entregar» espera. */
+  readonly deliverLockedItemIds = input<ReadonlySet<number>>(new Set<number>());
   /**
    * Determina si el ticket pertenece a una mesa de salón (table_id != null, table != null o dine_in).
    */
@@ -354,6 +359,7 @@ export class KdsTicketDetailModalComponent {
     return ticket ? byDeliveryTurn(ticket) : [];
   });
   readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+  readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
 
   deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
     return deliveryTurn(this.ticketDisplay(), item);
@@ -380,8 +386,12 @@ export class KdsTicketDetailModalComponent {
     this.toggleItemClicked.emit(item);
   }
 
+  isDeliverLocked(item: KitchenTicketItem): boolean {
+    return this.isItemBusy(item) || this.deliverLockedItemIds().has(item.id);
+  }
+
   onDeliverItem(item: KitchenTicketItem): void {
-    if (this.isMutating() || !this.canDeliverItem(item)) return;
+    if (this.isDeliverLocked(item) || !this.canDeliverItem(item)) return;
     this.deliverItemClicked.emit(item);
   }
 

@@ -71,7 +71,9 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       $queryRaw: jest.fn((strings: TemplateStringsArray) =>
         strings.join('?').includes('FROM dispatch_routes')
           ? [{ id: ROUTE_ID, status: prismaMock.lockedRouteStatus }]
-          : prismaMock.lockedSessionRows,
+          : strings.join('?').includes('FROM orders')
+            ? [{ id: 7777, state: 'shipped' }]
+            : prismaMock.lockedSessionRows,
       ),
       dispatch_route_stops: {
         findFirst: jest.fn(),
@@ -121,7 +123,6 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       listOpenSessions: jest.fn().mockResolvedValue([]),
       emitPaymentReceived: jest.fn(),
       emitCreditSale: jest.fn(),
-      emitRefundCompleted: jest.fn(),
       emitWithholding: jest.fn(),
     };
 
@@ -129,7 +130,10 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
     // Single order-state writer: the route defers to this reconciler (invoked by
     // the dispatch_note.delivered listener), never writing orders.state itself.
-    orderFlowServiceMock = { reconcileOrderFromDispatch: jest.fn() };
+    orderFlowServiceMock = {
+      reconcileOrderFromDispatch: jest.fn(),
+      applyDispatchCodPayment: jest.fn().mockResolvedValue(null),
+    };
 
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(context);
 
@@ -172,7 +176,7 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
         amount: 200, // collected + anticipo
         payment_method: 'cash',
       }),
-      { cashMovementHandled: true },
+      expect.objectContaining({ cashMovementHandled: true }),
     );
     // D8: la liquidación en ruta NO registra movimiento de caja (se difiere al cierre).
     expect(cashSettlementMock.recordCashMovement).not.toHaveBeenCalled();
@@ -347,7 +351,6 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
     expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
     expect(cashSettlementMock.emitCreditSale).not.toHaveBeenCalled();
-    expect(cashSettlementMock.emitRefundCompleted).not.toHaveBeenCalled();
     expect(cashSettlementMock.emitWithholding).not.toHaveBeenCalled();
 
     // The stop is still updated (settlement recorded) even when prepaid.
@@ -679,6 +682,8 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
     beforeEach(() => {
       prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+      // Orden de la venta a crédito, leída bajo bloqueo al liquidar.
+      prismaMock.$queryRaw.mockResolvedValue([{ id: 321, state: 'shipped' }]);
     });
 
     it('cuotas con recaudo parcial: queda delivered y el recaudo se emite para abonar cuotas/CxC', async () => {
@@ -697,7 +702,7 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       );
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ stop_id: STOP_ID, amount: 50 }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
       const stopUpdateData = prismaMock.dispatch_route_stops.updateMany.mock.calls[0][0].data;
       expect(stopUpdateData).not.toHaveProperty('credit_amount');
@@ -726,7 +731,7 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 0, withholding_breakdown: { retefuente: 20 } }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -820,7 +825,7 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 200 }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -1399,6 +1404,51 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       expect(extra).not.toHaveBeenCalled();
       expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
       expect(eventEmitterMock.emit).not.toHaveBeenCalled();
+    });
+
+    describe('dos remisiones de la misma orden con abono (QUI-1376)', () => {
+      // Orden de 400 con abono de 100: se deben 300 entre dos remisiones de 200.
+      beforeEach(() => {
+        for (const [id, dispatch_note_id] of [[55, 900], [56, 901]]) {
+          const stop = buildStop({ id, dispatch_note_id });
+          stopsById[id] = {
+            ...stop,
+            dispatch_note: {
+              ...stop.dispatch_note,
+              id: dispatch_note_id,
+              order_id: 77,
+              order: { remaining_balance: 300, payment_form: '1' },
+            },
+          };
+        }
+      });
+      const settle = (...amounts: number[]) =>
+        service.settleStopsAtomically(
+          ROUTE_ID,
+          amounts.map((collected_amount, i) => ({
+            kind: 'settle',
+            stop_id: 55 + i,
+            dto: { result: 'delivered', collected_amount, payment_method: 'cash' } as any,
+          })),
+        );
+
+      it('pide 200 y 100, no 200 y 200', async () => {
+        await expect(settle(200, 200)).rejects.toMatchObject({
+          errorCode: 'DISPATCH_ROUTE_BATCH_INVALID',
+        });
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+        await expect(settle(200, 100)).resolves.toHaveLength(2);
+      });
+
+      it('la que ya no debe nada queda como pagada, sin recaudo', async () => {
+        stopsById[55].dispatch_note.order.remaining_balance = 200;
+        stopsById[56].dispatch_note.order.remaining_balance = 200;
+        await settle(200, 0);
+        const written = prismaMock.dispatch_route_stops.updateMany.mock.calls.map(
+          ([{ data }]: any) => [data.collected_amount, data.payment_method],
+        );
+        expect(written).toEqual([[200, 'cash'], [0, 'prepaid']]);
+      });
     });
 
     it('un error inesperado al validar (no HTTP) se propaga tal cual', async () => {

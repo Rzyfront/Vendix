@@ -206,6 +206,8 @@ export type ReturnReplacementBlockCode =
   | 'collected_delivered_only'
   | 'return_not_active'
   | 'already_replaced'
+  | 'credited'
+  | 'refunded'
   | 'no_original_order';
 
 /** Where the replacement goes (Rafael, 7-dic). Default: `original_order`. */
@@ -236,6 +238,8 @@ export interface ReturnReplacementView {
   original_order?: ReturnReplacementOrderRef | null;
   /** True when at least one destination is available. */
   can_create: boolean;
+  /** Units still owed per return line; absent = all of them. */
+  owed_units?: number[];
   destinations?: Record<ReplacementDestination, ReplacementDestinationOption>;
   blocked_reason: ReturnReplacementBlockCode | null;
   /** User-facing reason when the $0 replacement is not possible. */

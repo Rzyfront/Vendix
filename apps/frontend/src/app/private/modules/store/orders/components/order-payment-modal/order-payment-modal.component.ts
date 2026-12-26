@@ -31,7 +31,12 @@ import { Order } from '../../interfaces/order.interface';
 import { ServiceStationsService, type SessionCharge } from '../../../reservations/components/service-stations/service-stations.service';
 import { heldDepositApplicable, sessionPaidLines } from '../../../reservations/components/service-stations/session-page/utils/session-pre-bill.util';
 import { OrderCouponSectionComponent } from '../order-coupon-section/order-coupon-section.component';
-import { sumPendingOnlineAbonos, sumSettledPayments } from '../../utils/order-settlement.util';
+import {
+  forgivenByRoute,
+  paidTowardSale,
+  routeUndeliveredAmount,
+  sumPendingOnlineAbonos,
+} from '../../utils/order-settlement.util';
 import { PosWalletService } from '../../../pos/services/pos-wallet.service';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -117,6 +122,11 @@ export class OrderPaymentModalComponent {
    * saldo parcial sin pago pendiente).
    */
   readonly pendingPayment = input<OrderPendingPaymentPreset | null>(null);
+  /**
+   * QUI-1312 — método que el cliente acordó en el chat del que nació la orden:
+   * llega elegido (el cajero lo cambia si quiere). `null` = como siempre.
+   */
+  readonly agreedMethodId = input<number | null>(null);
   readonly remainingBalance = input<number>(0);
   /**
    * QUI-1169: what the customer already paid (anticipo, abonos) with its method,
@@ -176,6 +186,18 @@ export class OrderPaymentModalComponent {
     const order = this.order();
     return Number(order?.subtotal_amount ?? 0) + Number(order?.tax_amount ?? 0);
   });
+  /**
+   * QUI-1362 — propina que el total ya trae (p. ej. de un cobro anulado): el
+   * servidor la reemplaza por la nueva, así que el total en pantalla también.
+   * Con abonos vigentes la propina puede estar pagada y no se toca, salvo en una
+   * cuenta `draft`: ahí ningún cobro con propina quedó vigente.
+   */
+  protected readonly replaceableTip = computed<number>(() =>
+    this.isCreditOrder() ||
+    (this.manualPaymentPending() && this.order()?.state !== 'draft')
+      ? 0
+      : Number(this.order()?.tip_amount ?? 0) || 0,
+  );
 
   constructor() {
     // QUI-1169 r2: Orders/POS do not know the session anticipo; read it from the session once per opening.
@@ -224,7 +246,8 @@ export class OrderPaymentModalComponent {
     // resolver los métodos mientras nada está elegido; nunca pisa la
     // elección explícita del operador.
     effect(() => {
-      if (!this.manualPaymentPending()) return;
+      const agreed = this.agreedMethodId();
+      if (!this.manualPaymentPending() && (agreed == null || this.isCreditOrder())) return;
       const collector = this.collector();
       const methods = this.collectorMethods();
       if (!collector || methods.length === 0 || collector.selectedMethod()) return;
@@ -241,6 +264,12 @@ export class OrderPaymentModalComponent {
           });
           return;
         }
+        const said = agreed == null ? null : methods.find((m) => m.id === String(agreed)) ?? null;
+        if (said) {
+          collector.selectMethod(said, { advance: false });
+          return;
+        }
+        if (!this.manualPaymentPending()) return;
         const pick = methods.find((m) => m.type === PaymentMethodType.CASH) ?? null;
         if (pick) collector.selectMethod(pick, { advance: false });
       });
@@ -268,7 +297,7 @@ export class OrderPaymentModalComponent {
     if (!loaded || !order || loaded.orderId !== Number(order.id)) return 0;
     const live = this.isCreditOrder()
       ? this.remainingBalance()
-      : (Number(order.grand_total) || 0) - sumSettledPayments(order.payments);
+      : (Number(order.grand_total) || 0) - paidTowardSale(order);
     return heldDepositApplicable(loaded.charge, live);
   });
 
@@ -318,18 +347,35 @@ export class OrderPaymentModalComponent {
       return this.creditBalance();
     }
     const order = this.order();
-    const grandTotal = Number(order?.grand_total) || 0;
+    // QUI-1376: lo que una ruta no entregó ya salió del pago pendiente.
+    const undelivered = routeUndeliveredAmount(order?.payments);
+    const saleTotal = Number(order?.grand_total) || 0;
+    const grandTotal = saleTotal - undelivered;
     const held = this.effectiveHeldDeposit();
     if (this.manualPaymentPending()) {
       // QUI-576 / M1 — la retención del cliente también salda la orden.
-      const settledAmount = sumSettledPayments(order?.payments);
+      const settledAmount = paidTowardSale(order);
       const liveBalance = Math.max(0, Math.round((grandTotal - settledAmount - held) * 100) / 100);
       return this.remainingBalance() > 0
         ? Math.min(this.remainingBalance(), liveBalance)
         : liveBalance;
     }
     // QUI-1169 r2: the held anticipo is applied on confirm, so only the rest is charged.
-    return held > 0 ? Math.max(0, Math.round((grandTotal - held) * 100) / 100) : grandTotal;
+    // QUI-1360: with money still in force (another charge was voided) only the rest is
+    // charged. The balance also knows what was given back before delivery.
+    const settled = paidTowardSale(order);
+    // Lo no entregado con datáfono también viene en `written_off_amount`: se resta una vez.
+    const forgiven = Math.max(
+      forgivenByRoute(order, saleTotal - settled, this.remainingBalance()),
+      undelivered,
+    );
+    const owed =
+      forgiven > 0
+        ? Math.max(0, saleTotal - settled - forgiven)
+        : settled > 0 && this.remainingBalance() > 0
+          ? Math.min(grandTotal, Math.max(this.remainingBalance(), grandTotal - settled))
+          : grandTotal;
+    return held > 0 ? Math.max(0, Math.round((owed - held) * 100) / 100) : Math.round(owed * 100) / 100;
   });
 
   /** QUI-1169 r2: the anticipo pays the whole account; nothing to charge here (settle it instead). */
@@ -367,9 +413,30 @@ export class OrderPaymentModalComponent {
   );
 
   /** Adapt the store payment-method rows to the collector's canonical shape. */
-  readonly collectorMethods = computed<PaymentMethod[]>(() =>
-    (this.paymentMethods() ?? []).map((m) => fromStorePaymentMethod(m)),
-  );
+  readonly collectorMethods = computed<PaymentMethod[]>(() => {
+    const methods = (this.paymentMethods() ?? []).map((m) => fromStorePaymentMethod(m));
+    if (this.isCreditOrder() || this.canLeaveOnDelivery()) return methods;
+    return methods.filter(
+      (m) =>
+        m.processingMode !== 'ON_DELIVERY' &&
+        m.type !== PaymentMethodType.CASH_ON_DELIVERY,
+    );
+  });
+
+  /**
+   * «Contra entrega» solo se ofrece donde el servidor la acepta: un domicilio
+   * sin despachar que no tenga ya un pago por confirmar (`payOrder`).
+   */
+  private readonly canLeaveOnDelivery = computed<boolean>(() => {
+    const order = this.order();
+    return (
+      order?.delivery_type === 'home_delivery' &&
+      ['draft', 'created'].includes(order.state) &&
+      order.payment_form !== '2' &&
+      !(order.service_session_id ?? order.service_session?.id) &&
+      !(order.payments ?? []).some((payment) => payment.state === 'pending')
+    );
+  });
 
   /**
    * Mensaje inline solo cuando el cobro fue rechazado por falta de caja

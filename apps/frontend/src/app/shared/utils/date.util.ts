@@ -1,3 +1,5 @@
+import { panelClock, panelHour } from './panel-reading.util';
+
 /**
  * Date utilities for consistent timezone handling across the frontend.
  *
@@ -67,17 +69,33 @@ export function getDefaultEndDate(): string {
 export const INVERTED_DATE_RANGE_MESSAGE =
   'La fecha de inicio no puede ser posterior a la fecha de fin.';
 
+/** Hours assumed for an end without one: the whole day is included. */
+export const RANGE_DAY_START = '00:00';
+export const RANGE_DAY_END = '23:59';
+
+/** Calendar day of a range end: `2026-12-01T08:00` → `2026-12-01`. */
+export function rangeDay(value: string): string {
+  return value.slice(0, 10);
+}
+
+/** Hour of a range end (`HH:mm`), or `null` when it covers the whole day. */
+export function rangeTime(value: string): string | null {
+  return /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})$/.exec(value)?.[1] ?? null;
+}
+
 /**
- * True when both ends are present and the start calendar day falls after the
- * end one. Compares the `YYYY-MM-DD` prefix like the backend does; the same
- * day on both ends is a valid one-day range and a missing end is not judged.
+ * True when both ends are present and the start falls after the end, by day or,
+ * on the same day, by hour (QUI-1354). An end without hour covers its whole
+ * day, like the backend reads it; a missing end is not judged.
  */
 export function isInvertedDateRange(
   start: string | null | undefined,
   end: string | null | undefined,
 ): boolean {
   if (!start || !end) return false;
-  return start.slice(0, 10) > end.slice(0, 10);
+  const from = `${rangeDay(start)}T${rangeTime(start) ?? RANGE_DAY_START}`;
+  const to = `${rangeDay(end)}T${rangeTime(end) ?? RANGE_DAY_END}`;
+  return from > to;
 }
 
 /**
@@ -231,6 +249,22 @@ export function formatStoreDateTime(
 }
 
 /**
+ * QUI-1395 · `formatStoreDateTime` para lo que se LEE en el panel: la hora sale
+ * de 12 o 24 según la persona. En documentos, tiquetes, archivos y páginas
+ * públicas se usa `formatStoreDateTime`.
+ */
+export function formatPanelDateTime(
+  value: string | Date,
+  tz: string,
+  options?: Intl.DateTimeFormatOptions,
+): string {
+  if (options) return formatStoreDateTime(value, tz, panelHour(options));
+  const text = formatStoreDateTime(value, tz);
+  const [day, clock] = text.split(' ');
+  return clock ? `${day} ${panelClock(clock)}` : text;
+}
+
+/**
  * Today's date as `YYYY-MM-DD` in the STORE's timezone — the store-aware
  * counterpart of `toLocalDateString()` (browser-local). Use this for
  * defaulting fiscal-document date inputs (e.g. a new invoice's `issue_date`)
@@ -240,6 +274,11 @@ export function formatStoreDateTime(
 export function storeToday(tz: string): string {
   const p = getStoreCivilParts(new Date(), tz);
   return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
+}
+
+/** Today for a screen that may run outside a store: without timezone, the browser's day. */
+export function currentStoreDay(tz: string | null | undefined): string {
+  return tz ? storeToday(tz) : toLocalDateString();
 }
 
 /** Store-local wall clock `YYYY-MM-DDTHH:mm` of a UTC instant (for datetime-local inputs). */

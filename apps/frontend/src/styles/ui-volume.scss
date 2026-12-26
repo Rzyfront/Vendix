@@ -507,18 +507,19 @@ $box: ':where(div, section, article, aside, fieldset, li):where([class~="bg-surf
 /* Divisiones: la línea se vuelve transparente (conserva su píxel) y la reemplaza
    una penumbra. Solo cajas de estructura; las filas de tabla siguen igual. Un
    separador vacío no tiene alto donde dibujarla: conserva su línea fina. La primera
-   o última fila que pide no llevar línea tampoco lleva penumbra. */
+   o última fila que pide no llevar línea tampoco lleva penumbra. `--vx-divide-line`
+   solo existe con «Más contraste» (reading-preferences.scss), que devuelve la línea. */
 $ends: ':not(:where(:first-child:is([class~="first:border-0"], [class~="first:border-t-0"]), :last-child:is([class~="last:border-0"], [class~="last:border-b-0"])))';
 $line: ':where(.border-border, .border-gray-100, .border-gray-200, .border-slate-100, .border-slate-200, [class~="border-[var(--color-border)]"], [class~="border-border/40"], [class~="border-border/50"], [class~="border-border/60"])';
 $block: ':where(div, header, footer, section, nav):not(.border, .border-2, [class*="rounded"], [class*="border-l"], [class*="border-r-"], [class*="border-dashed"], :empty)#{$ends}';
 
 #{$soft} #{$block}#{$line}.border-b {
-  border-bottom-color: transparent;
+  border-bottom-color: var(--vx-divide-line, transparent);
   box-shadow: var(--vx-divide-below);
 }
 
 #{$soft} #{$block}#{$line}.border-t {
-  border-top-color: transparent;
+  border-top-color: var(--vx-divide-line, transparent);
   box-shadow: var(--vx-divide-above);
 }
 
@@ -528,7 +529,7 @@ $heads: '.modal-header, .settings-section__header, .panel-header, .sheet-header,
 $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-footer-section, .group-footer';
 
 #{$soft} :where(#{$heads}, #{$feet}) {
-  --color-border: transparent;
+  --color-border: var(--vx-divide-line, transparent);
 
   > * {
     --color-border: var(--vx-line);
@@ -642,21 +643,6 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
   background: #b45309;
 }
 
-/* Mesas en pantalla táctil: el estado va relleno, con rótulo blanco. */
-@mixin floor-status {
-  background: color-mix(in srgb, var(--cell-color) 60%, #0f172a);
-}
-
-#{$on} .floor-canvas-wrapper .table-cell:is(:hover, :focus-within) .status {
-  @include floor-status;
-}
-
-@media (hover: none) {
-  #{$on} .floor-canvas-wrapper .status {
-    @include floor-status;
-  }
-}
-
 /* Detalle de los indicadores en el celular. */
 @media (max-width: 639px) {
   #{$on}#{$not-mono} app-stats .stat-small {
@@ -685,7 +671,7 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
 }
 
 /* POS en oscuro: `neutral-*` no sigue el modo y quedaba negro sobre negro. */
-#{$dark} :is(app-pos-cart, app-pos-cart-modal, app-pos-checkout-shell, app-pos-product-selection, app-pos-header-dropdown) {
+#{$dark} :is(app-pos-cart, app-pos-cart-modal, app-pos-checkout-shell, app-pos-document, app-pos-document-search, app-pos-product-selection, app-pos-header-dropdown) {
   .text-neutral-500 {
     color: var(--color-text-muted);
   }

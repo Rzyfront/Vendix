@@ -6,6 +6,7 @@ import {
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -34,6 +35,7 @@ import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pi
 import { StopSettleModalComponent } from '../../components/stop-settle-modal/stop-settle-modal.component';
 import { StopReleaseModalComponent } from '../../components/stop-release-modal/stop-release-modal.component';
 import { PlanillaCloseModalComponent } from '../../components/planilla-close-modal/planilla-close-modal.component';
+import { PlanillaQuickCloseComponent } from '../../components/planilla-quick-close/planilla-quick-close.component';
 import { PlanillaPdfViewerComponent } from '../../components/planilla-pdf-viewer/planilla-pdf-viewer.component';
 import { VoidDispatchRouteModalComponent } from '../../components/void-dispatch-route-modal/void-dispatch-route-modal.component';
 import { AssignCarrierModalComponent } from '../../components/assign-carrier-modal/assign-carrier-modal.component';
@@ -47,9 +49,11 @@ import {
   dispatchByOtherWarning,
 } from '../../services/route-position-publisher.service';
 import { RouteTrackingService } from '../../services/route-tracking.service';
+import { RouteSerialsComponent } from '../../components/route-serials/route-serials.component';
 import { AddNotesModalComponent } from '../../components/add-notes-modal/add-notes-modal.component';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
 import {
+  ConfirmDispatchNoteItemSerialsDto,
   DispatchNote,
   DispatchNoteStatus,
 } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
@@ -68,6 +72,9 @@ import {
   cardTerminalDue,
   stopCardTerminalDue,
 } from '../../utils/card-terminal-due.util';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { UndeliveredReturnsComponent } from '../../../dispatch-notes/components/undelivered-returns/undelivered-returns.component';
 
 /** Recaudo (collection) status surfaced per stop on the detail page. */
 type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_card' | 'none';
@@ -76,6 +83,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
   selector: 'app-planilla-detail-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     ButtonComponent,
     CardComponent,
@@ -88,6 +96,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
     StopSettleModalComponent,
     StopReleaseModalComponent,
     PlanillaCloseModalComponent,
+    PlanillaQuickCloseComponent,
     PlanillaPdfViewerComponent,
     RouteSheetScannerModalComponent,
     VoidDispatchRouteModalComponent,
@@ -95,6 +104,8 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
     StopDetailModalComponent,
     AddNotesModalComponent,
     EmptyStateComponent,
+    UndeliveredReturnsComponent,
+    RouteSerialsComponent,
   ],
   template: `
     <div class="w-full">
@@ -231,7 +242,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
             }
 
             <div class="mt-3 text-xs text-text-secondary">
-              {{ r.planned_date | date: 'dd MMM yyyy, HH:mm' }}
+              {{ r.planned_date | panelDate: 'dd MMM yyyy, HH:mm' }}
             </div>
           </app-card>
 
@@ -296,10 +307,21 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
                 </div>
               }
 
+              @if (r.notes) {
+                <p class="mt-3 text-sm text-text-primary whitespace-pre-line break-words" data-testid="route_notes">
+                  <span class="text-text-secondary">Notas:</span> {{ r.notes }}
+                </p>
+              }
+
               <p class="mt-3 text-sm text-text-secondary">
                 {{ settlementCashLabel() }}
               </p>
             </app-card>
+          }
+
+          <!-- QUI-1383: órdenes facturadas que se entregaron a medias. -->
+          @if (r.status === 'closed') {
+            <app-undelivered-returns [routeId]="+r.id" [refreshKey]="r" />
           }
 
           <!-- Stops (standard responsive data-display container) -->
@@ -393,6 +415,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
     @if (releaseStop()) {
       <app-stop-release-modal
         [stop]="releaseStop()!"
+        [busy]="actionLoading()"
         (close)="releaseStop.set(null)"
         (submitted)="onRelease($event)"
       ></app-stop-release-modal>
@@ -405,6 +428,15 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
         [submitting]="actionLoading()"
         (submitted)="onClose($event)"
       ></app-planilla-close-modal>
+    }
+
+    @if (showQuickClose() && route()) {
+      <app-planilla-quick-close
+        [routeId]="route()!.id"
+        [routeNumber]="route()!.route_number"
+        (close)="showQuickClose.set(false)"
+        (closed)="onQuickClosed()"
+      ></app-planilla-quick-close>
     }
 
     @if (showAssignCarrierModal() && route()) {
@@ -459,10 +491,14 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
         (added)="onNotesAdded()"
       ></app-add-notes-modal>
     }
+
+    <app-route-serials></app-route-serials>
   `,
 })
 export class PlanillaDetailPageComponent {
+  private readonly serials = viewChild(RouteSerialsComponent);
   private readonly service = inject(PlanillasRutasService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
   private readonly activatedRoute = inject(ActivatedRoute);
@@ -648,6 +684,8 @@ export class PlanillaDetailPageComponent {
   readonly settleStop = signal<DispatchRouteStop | null>(null);
   readonly releaseStop = signal<DispatchRouteStop | null>(null);
   readonly showCloseModal = signal(false);
+  /** QUI-1376 — the whole route delivered and collected in one step. */
+  readonly showQuickClose = signal(false);
   readonly showPdfViewer = signal(false);
   readonly showVoidModal = signal(false);
   /** QUI-660 — modal to assign the route to a carrier (Repartos app). */
@@ -784,6 +822,13 @@ export class PlanillaDetailPageComponent {
         variant: 'primary',
         icon: 'check-circle',
         loading: busy,
+        disabled: busy,
+      });
+      actions.push({
+        id: 'quick-close',
+        label: 'Cierre rápido',
+        variant: 'outline',
+        icon: 'list-checks',
         disabled: busy,
       });
     }
@@ -1122,7 +1167,9 @@ export class PlanillaDetailPageComponent {
   }
 
   backToList() {
-    this.router.navigate(['/admin/orders/rutas']);
+    this.router.navigate(['/admin/orders/rutas'], {
+      queryParams: this.listUrl.returnParams('/admin/orders/rutas'),
+    });
   }
 
   /**
@@ -1165,6 +1212,9 @@ export class PlanillaDetailPageComponent {
       case 'close':
         this.openClose();
         break;
+      case 'quick-close':
+        this.showQuickClose.set(true);
+        break;
       case 'void':
         this.openVoid();
         break;
@@ -1172,6 +1222,11 @@ export class PlanillaDetailPageComponent {
         this.showAssignCarrierModal.set(true);
         break;
     }
+  }
+
+  onQuickClosed(): void {
+    this.showQuickClose.set(false);
+    this.load();
   }
 
   /** QUI-660 — refresh the route after assigning/removing its carrier. */
@@ -1235,10 +1290,10 @@ export class PlanillaDetailPageComponent {
       });
   }
 
-  private runDispatch(): void {
+  private runDispatch(item_serials?: ConfirmDispatchNoteItemSerialsDto[]): void {
     this.actionLoading.set(true);
     this.service
-      .dispatch(this.routeId())
+      .dispatch(this.routeId(), item_serials)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (r) => {
@@ -1248,6 +1303,7 @@ export class PlanillaDetailPageComponent {
         },
         error: (e) => {
           this.actionLoading.set(false);
+          if (this.serials()?.ask(e, (s) => this.runDispatch(s))) return;
           // The service maps API errors to `Error(message)` and the backend
           // ships a Spanish, remisión-listing message for
           // DISPATCH_ROUTE_STOP_NO_ADDRESS, so surfacing `e.message` already
@@ -1435,7 +1491,7 @@ export class PlanillaDetailPageComponent {
   }
 
   back() {
-    this.router.navigate(['/admin/orders/rutas']);
+    this.backToList();
   }
 
   onSettle(event: SettleStopDto) {
@@ -1461,7 +1517,9 @@ export class PlanillaDetailPageComponent {
           ) {
             // Already settled elsewhere / double submit: refresh, not an error.
             this.settleStop.set(null);
-            this.toast.info('La parada ya estaba liquidada');
+            this.toast.info(
+              /^La planilla ya se/.test(msg) ? msg : 'La parada ya estaba liquidada',
+            );
             this.load();
             return;
           }
@@ -1506,6 +1564,7 @@ export class PlanillaDetailPageComponent {
         },
         error: (e) => {
           this.actionLoading.set(false);
+          if (this.serials()?.ask(e, (s) => this.onClose({ ...event, item_serials: s }))) return;
           this.toast.error(this.routeActionError(e, 'Error al cerrar la ruta'));
           if (parseApiError(e).errorCode === 'DISPATCH_ROUTE_ALREADY_CLOSED') {
             this.showCloseModal.set(false);

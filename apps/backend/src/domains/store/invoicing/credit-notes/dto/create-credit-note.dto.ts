@@ -6,6 +6,8 @@ import {
   IsIn,
   IsArray,
   ArrayMinSize,
+  ArrayMaxSize,
+  IsBoolean,
   ValidateNested,
   ValidateIf,
   IsDateString,
@@ -197,6 +199,50 @@ export class CreateCreditNoteDto {
   @IsInt()
   @Min(1)
   shipping_source_invoice_item_id?: number;
+
+  /**
+   * QUI-1370 — sólo en la nota manual: qué respondió la persona sobre cada
+   * reembolso que ya tenía la venta. `is_included: false` en todos = «Es otra
+   * devolución». Vacío = la pantalla consultó y la venta no tenía reembolsos.
+   * Ausente = no se preguntó, y la contabilidad compara por producto y
+   * unidades. No se combina con `refund_id`.
+   */
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => RefundAnswerDto)
+  refund_answers?: RefundAnswerDto[];
+
+  /**
+   * QUI-1383 — devolución de una entrega parcial en ruta que esta nota corrige.
+   * Las líneas, cantidades e impuestos los pone el servidor con lo que volvió:
+   * lo que venga en `items` no cuenta. No se combina con `refund_id`.
+   */
+  @ValidateIf((_object, value) => value !== undefined)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  return_dispatch_note_id?: number;
+
+  /**
+   * La persona confirmó que estas unidades son otras, aunque ya hay una nota sin
+   * aceptar por las mismas unidades de una entrega parcial. Sin esto, 409
+   * `INVOICING_RETURN_NOTE_005`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  confirm_repeated_units?: boolean;
+}
+
+export class RefundAnswerDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  refund_id!: number;
+
+  @IsBoolean()
+  is_included!: boolean;
 }
 
 export class RefundNoteItemSourceDto {

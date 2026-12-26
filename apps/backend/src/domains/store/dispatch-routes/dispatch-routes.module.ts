@@ -9,6 +9,7 @@ import { VehiclesService } from './vehicles.service';
 import { VehiclesController } from './vehicles.controller';
 import { RouteFlowService } from './route-flow/route-flow.service';
 import { RouteFlowController } from './route-flow/route-flow.controller';
+import { RouteEffectsJob } from './route-flow/route-effects.job';
 import { CashSettlementService } from './route-flow/cash-settlement.service';
 import { PdfExportService } from './route-flow/pdf-export.service';
 import { RouteSheetScannerService } from './route-flow/route-sheet-scanner.service';
@@ -22,11 +23,16 @@ import { CashRegistersModule } from '../cash-registers/cash-registers.module';
 import { S3Module } from '@common/services/s3.module';
 import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
 import { GeocodingModule } from '../../ecommerce/geocoding/geocoding.module';
+import { InvoicingModule } from '../invoicing/invoicing.module';
+import { UndeliveredReturnsController } from './undelivered-returns/undelivered-returns.controller';
+import { UndeliveredReturnsService } from './undelivered-returns/undelivered-returns.service';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ReminderSourceRegistry } from '../notifications/reminders/reminder-source.registry';
 import { DispatchRouteReminderSource } from './reminders/dispatch-route-reminders.source';
 import { DispatchRouteRemindersJob } from './reminders/dispatch-route-reminders.job';
+import { createVehicleListTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
+import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 
 @Module({
   imports: [
@@ -50,12 +56,16 @@ import { DispatchRouteRemindersJob } from './reminders/dispatch-route-reminders.
     // QUI-1124: recordatorio de rutas pendientes de cierre por el motor de
     // recordatorios. NotificationsModule no importa DispatchRoutesModule.
     NotificationsModule,
+    // QUI-1383: CreditNotesService. InvoicingModule no importa (ni
+    // transitivamente) DispatchRoutesModule → acíclico.
+    InvoicingModule,
   ],
   controllers: [
     DispatchRoutesController,
     VehiclesController,
     RouteFlowController,
     RouteTrackingController,
+    UndeliveredReturnsController,
   ],
   providers: [
     DispatchRoutesService,
@@ -67,9 +77,12 @@ import { DispatchRouteRemindersJob } from './reminders/dispatch-route-reminders.
     RouteNumberGenerator,
     RouteTrackingService,
     RouteTrackingSseService,
+    UndeliveredReturnsService,
     DispatchRouteReminderSource,
     // Cron: solo corre en el worker (la API desmonta los @Cron en main.ts).
     DispatchRouteRemindersJob,
+    // QUI-1376: finishes what a restart left pending after a settle or a close.
+    RouteEffectsJob,
   ],
   exports: [
     DispatchRoutesService,
@@ -87,6 +100,7 @@ export class DispatchRoutesModule implements OnModuleInit {
     private readonly vehiclesService: VehiclesService,
     private readonly reminderSources: ReminderSourceRegistry,
     private readonly dispatchRouteReminderSource: DispatchRouteReminderSource,
+    private readonly storeModuleGate: StoreModuleGateService,
   ) {}
 
   /**
@@ -101,6 +115,12 @@ export class DispatchRoutesModule implements OnModuleInit {
         routeFlowService: this.routeFlowService,
         dispatchNotesService: this.dispatchNotesService,
         vehiclesService: this.vehiclesService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createVehicleListTools({
+        vehiclesService: this.vehiclesService,
+        moduleGate: this.storeModuleGate,
       }),
     );
   }

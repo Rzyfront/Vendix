@@ -10,12 +10,15 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
 import { DocumentPrintService, PRE_BILL_NOTICE_HTML, PRINT_IFRAME_SANDBOX } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
+import { DirectPrintService } from '../vendix-print/direct-print.service';
+import { PrintJob } from '../vendix-print/vendix-print.models';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
 
 describe('DocumentPrintService Print Formats gates', () => {
   let service: DocumentPrintService;
   let gateway: jasmine.SpyObj<PrintGatewayClientService>;
   let settings: { receipts: jasmine.Spy; pos: jasmine.Spy; settings: jasmine.Spy };
+  let sendDirect: jasmine.Spy;
 
   const formatDetail = (
     formatType: PrintFormatType,
@@ -67,12 +70,15 @@ describe('DocumentPrintService Print Formats gates', () => {
       settings: jasmine.createSpy('settings').and.returnValue({ invoicing: { pos: { auto_emit: false } } }),
     };
 
+    // Una tienda sin Vendix Print: todo lo de este archivo sale por el navegador.
+    sendDirect = jasmine.createSpy('send').and.resolveTo(null);
     TestBed.configureTestingModule({
       providers: [
         DocumentPrintService,
         { provide: PrintGatewayClientService, useValue: gateway },
         { provide: StoreSettingsFacade, useValue: settings },
         { provide: MmToPxService, useValue: {} },
+        { provide: DirectPrintService, useValue: { send: sendDirect } },
       ],
     });
     service = TestBed.inject(DocumentPrintService);
@@ -458,6 +464,73 @@ describe('DocumentPrintService Print Formats gates', () => {
       ).toBeRejected();
       expect(gateway.resolveDocument).toHaveBeenCalledTimes(1);
       expect((service as any).sendToPrinter).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Vendix Print', () => {
+    const job = (id: number, copies = 1) => ({ id, copies }) as PrintJob;
+    const printer = () => (service as any).sendToPrinter as jasmine.Spy;
+    const kitchen = (over = {}) =>
+      service.printViaGateway({ formatType: 'kitchen_ticket', documentId: 10, trigger: 'explicit', ...over });
+    const html = (id: number | string) =>
+      of({ html: `<html><head></head><body>${id}</body></html>`, copies: 1 } as any);
+
+    it('la comanda sale directo en cada área, sin cuadro ni armarla aquí', async () => {
+      sendDirect.and.resolveTo({ jobs: [job(1), job(2, 2)], browserDocuments: [], announced: true });
+      expect(await kitchen()).toEqual({
+        documents: 1, pages: 3, copies: 1, format: 'kitchen_ticket' as any, announced: true,
+      });
+      expect(sendDirect).toHaveBeenCalledOnceWith({
+        formatType: 'kitchen_ticket', documentId: 10, automatic: false, quiet: false,
+      });
+      expect(gateway.renderDocument).not.toHaveBeenCalled();
+      expect(printer()).not.toHaveBeenCalled();
+    });
+
+    it('las áreas sin impresora salen aquí en un solo cuadro, solo con su parte', async () => {
+      sendDirect.and.resolveTo({
+        jobs: [job(1)], browserDocuments: ['10:station:12', '10:station:13'], announced: true,
+      });
+      gateway.renderDocument.and.callFake((_format, id) => html(id));
+      expect((await kitchen())?.documents).toBe(1);
+      expect(printer()).toHaveBeenCalledTimes(1);
+      const [paper] = printer().calls.mostRecent().args;
+      expect(paper).toContain('10:station:12');
+      expect(paper).toContain('10:station:13');
+    });
+
+    it('si nadie contesta cuenta como falla y el navegador NO la imprime también', async () => {
+      sendDirect.and.rejectWith(new Error('timeout'));
+      spyOn(console, 'error');
+      expect(await kitchen()).toBeNull();
+      expect(printer()).not.toHaveBeenCalled();
+      gateway.resolveDocument.and.returnValue(of(resolved('pos_sale_ticket')));
+      await expectAsync(
+        service.resolveAndPrint({ documentType: 'pos_order', documentId: 81 }),
+      ).toBeRejected();
+      expect(printer()).not.toHaveBeenCalled();
+    });
+
+    it('la impresión automática apagada tampoco sale por Vendix Print', async () => {
+      gateway.getFormatDetail.and.returnValue(of(formatDetail('kitchen_ticket', { autoPrint: false })));
+      expect((await kitchen({ trigger: 'automatic' }))?.documents).toBe(0);
+      expect(sendDirect).not.toHaveBeenCalled();
+    });
+
+    it('el tiquete viaja con los rótulos que hoy pone el navegador', async () => {
+      sendDirect.and.resolveTo({ jobs: [job(1)], browserDocuments: [], announced: true });
+      gateway.resolveDocument.and.returnValue(
+        of({ ...resolved('pos_sale_ticket'), reason: 'fe_pending_emission', payment_pending: true } as any),
+      );
+      await service.resolveAndPrint({ documentType: 'pos_order', documentId: 81, markPreBill: true });
+      expect(sendDirect).toHaveBeenCalledOnceWith({
+        formatType: 'pos_sale_ticket',
+        documentId: 81,
+        automatic: false,
+        quiet: false,
+        notices: ['fe_pending', 'pre_bill'],
+      });
+      expect(gateway.renderDocument).not.toHaveBeenCalled();
     });
   });
 

@@ -85,8 +85,6 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     actual_closing_amount: 0,
     difference: 0,
     register: { id: 1, name: 'Caja 1', code: 'C1' },
-    opened_by_user: { id: 5, first_name: 'Ana', last_name: 'Ruiz' },
-    closed_by_user: { id: 5, first_name: 'Ana', last_name: 'Ruiz' },
   };
 
   beforeEach(() => {
@@ -95,6 +93,11 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     prismaMock = {
       cash_register_sessions: { findFirst: jest.fn() },
       cash_register_movements: { findMany: jest.fn().mockResolvedValue([]) },
+      users: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ id: 5, first_name: 'Ana', last_name: 'Ruiz' }]),
+      },
       orders: { findMany: jest.fn().mockResolvedValue([]) },
       refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_promotions: { findMany: jest.fn().mockResolvedValue([]) },
@@ -143,7 +146,9 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
 
   it('con cierre ciego, una caja abierta no muestra productos (misma compuerta del cierre)', async () => {
     prismaMock.cash_register_sessions.findFirst.mockResolvedValue({ ...closedSession, status: 'open' });
-    settings.getSettings.mockResolvedValue({ pos: { cash_register: { blind_close: true } } });
+    prismaMock.store_settings.findUnique.mockResolvedValue({
+      settings: { pos: { cash_register: { blind_close: true } } },
+    });
     await expect(service.getSessionProducts(SESSION_ID)).rejects.toMatchObject({
       errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
     });
@@ -161,6 +166,10 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
   it('el cierre sin la opción no cambia (sin products_sold ni cálculo)', async () => {
     prismaMock.cash_register_sessions.findFirst.mockResolvedValue(closedSession);
     const report = await service.getCloseReport(SESSION_ID);
+    expect(report.session).toMatchObject({
+      opened_by: { id: 5, name: 'Ana Ruiz' },
+      closed_by: { id: 5, name: 'Ana Ruiz' },
+    });
     expect(report).not.toHaveProperty('products_sold');
     expect(computeSessionProductSales).not.toHaveBeenCalled();
     // Lectura liviana de la opción, sin el getSettings completo.
@@ -187,6 +196,59 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     expect(computeSessionProductSales).toHaveBeenCalledWith(raw, {
       store_id: STORE_ID,
       session_ids: [SESSION_ID],
+    });
+  });
+
+  // QUI-1378 — «Canceladas y devueltas» es informativo.
+  describe('canceladas y devueltas', () => {
+    const withReversals = (closeBlock: jest.Mock) =>
+      new SessionsService(
+        prismaMock as unknown as StorePrismaService,
+        {} as unknown as MovementsService,
+        { emit: jest.fn() } as any,
+        {} as unknown as AIEngineService,
+        settings as unknown as SettingsService,
+        { closeBlock } as any,
+      );
+
+    beforeEach(() => {
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({ ...closedSession, opening_amount: 50000 });
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([
+        { id: 1, type: 'sale', amount: 20000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: new Date('2026-12-17T14:00:00Z') },
+        { id: 2, type: 'refund', amount: 8000, payment_method: 'cash', reference: 'refund:9', order_id: 1, session_id: SESSION_ID, created_at: new Date('2026-12-17T15:00:00Z') },
+      ]);
+    });
+
+    it('con el bloque, ninguna otra cifra del cierre cambia ni un peso', async () => {
+      const { generated_at: _a, ...before } = await service.getCloseReport(SESSION_ID);
+      const block = { cancellations: { count: 1, total: 99999, tax: 0 } };
+      const closeBlock = jest.fn().mockResolvedValue({ reversals: block });
+      const { generated_at: _b, reversals, ...after } =
+        await withReversals(closeBlock).getCloseReport(SESSION_ID);
+      expect(after).toEqual(before);
+      expect(after.cash_breakdown.expected).toBe(62000); // 50.000 + 20.000 − 8.000
+      expect(reversals).toBe(block);
+      // It gets the refunds of the session, read as the cash count reads them.
+      expect(closeBlock.mock.calls[0][1]).toEqual([
+        { order_id: 1, reference: 'refund:9', amount: 8000, is_cash: true },
+      ]);
+    });
+
+    it('sin datos para saberlo, el reporte es el de siempre', async () => {
+      const report = await withReversals(jest.fn().mockResolvedValue({})).getCloseReport(SESSION_ID);
+      expect(report).not.toHaveProperty('reversals');
+    });
+
+    it('en cierre a ciegas, con la caja abierta, ni siquiera se calcula', async () => {
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({ ...closedSession, status: 'open' });
+      prismaMock.store_settings.findUnique.mockResolvedValue({
+        settings: { pos: { cash_register: { blind_close: true } } },
+      });
+      const closeBlock = jest.fn();
+      await expect(withReversals(closeBlock).getCloseReport(SESSION_ID)).rejects.toMatchObject({
+        errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
+      });
+      expect(closeBlock).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { BadRequestException } from '@nestjs/common';
 import { booking_status_enum, order_channel_enum } from '@prisma/client';
 import {
@@ -35,6 +36,7 @@ describe('reservations.tools · contrato T4', () => {
         noShow: jest.fn(),
         checkIn: jest.fn(),
         reschedule: jest.fn(),
+        assertNotBeforeStoreToday: jest.fn().mockResolvedValue(undefined),
         approveRescheduleRequest: jest.fn(),
         rejectRescheduleRequest: jest.fn(),
         getRescheduleRequestForAgent: jest.fn(),
@@ -371,7 +373,6 @@ describe('reservations.tools · contrato T4', () => {
         cliente: {
           customer_id: 501,
           nombre: 'Marcela Ríos',
-          email: 'marcela@example.com',
           telefono: '3001234567',
         },
         servicio: {
@@ -1022,7 +1023,9 @@ describe('reservations.tools · contrato T4', () => {
   describe('transition_booking', () => {
     it('(b) happy: confirma y devuelve antes/después', async () => {
       const { deps, tools } = buildTools();
-      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      deps.reservationsService.findOne
+        .mockResolvedValueOnce(BOOKING_ROW)
+        .mockResolvedValue({ ...BOOKING_ROW, status: 'confirmed' });
       deps.reservationsService.confirm.mockResolvedValue({
         ...BOOKING_ROW,
         status: 'confirmed',
@@ -1040,6 +1043,8 @@ describe('reservations.tools · contrato T4', () => {
           estado_anterior: 'pending',
           estado: 'confirmed',
         },
+        verificado: true,
+        quedo: expect.objectContaining({ booking_id: 81, estado: 'confirmed' }),
       });
       expect(deps.reservationsService.confirm).toHaveBeenCalledWith(81);
     });
@@ -1112,6 +1117,42 @@ describe('reservations.tools · contrato T4', () => {
       expect(deps.reservationsService.confirm).not.toHaveBeenCalled();
     });
 
+    it('un rechazo solo dice «no aplicado» si la reserva releída sigue igual', async () => {
+      const { deps, tools } = buildTools();
+      const refuse = () =>
+        deps.reservationsService.complete.mockRejectedValueOnce(
+          new BadRequestException('No se puede completar.'),
+        );
+      const args = { booking_id: 81, action: 'complete' };
+
+      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      refuse();
+      expect((await run(tools, 'transition_booking', args)).error_code).toBe(
+        'INVALID_ARGS',
+      );
+
+      deps.reservationsService.findOne
+        .mockResolvedValueOnce(BOOKING_ROW)
+        .mockResolvedValueOnce({ ...BOOKING_ROW, status: 'completed' });
+      refuse();
+      expect(
+        (await run(tools, 'transition_booking', args)).error_code,
+      ).toBeUndefined();
+    });
+
+    it('cancelar rechazado queda por verificar: pudo cerrar enlaces de pago', async () => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      deps.reservationsService.cancel.mockRejectedValue(
+        new BadRequestException('No se puede cancelar.'),
+      );
+      const answer = await run(tools, 'transition_booking', {
+        booking_id: 81,
+        action: 'cancel',
+      });
+      expect(answer.error_code).toBeUndefined();
+    });
+
     it('(c) el service lanza → {error, next_step}', async () => {
       const { deps, tools } = buildTools();
       deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
@@ -1156,9 +1197,44 @@ describe('reservations.tools · contrato T4', () => {
       },
     };
 
-    it('(b) happy: mueve directo con slot re-verificado (excluye la propia)', async () => {
+    it.each([
+      ['reschedule_booking', MOVE_ARGS],
+      [
+        'manage_bookings',
+        {
+          action: 'create',
+          product_id: 4,
+          customer_id: 2,
+          date: '2026-10-06',
+          start_time: '11:00',
+          end_time: '12:00',
+        },
+      ],
+    ])('%s: una fecha que ya pasó se rechaza antes de aprobar', async (name, args) => {
       const { deps, tools } = buildTools();
       deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      deps.reservationsService.assertNotBeforeStoreToday.mockRejectedValue(
+        new Error('La fecha ya pasó'),
+      );
+      const preview = await tools.find((t) => t.name === name)!.preview!(
+        args,
+        { store_id: 7, organization_id: 3, user_id: 11, roles: [] } as any,
+      );
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('La fecha ya pasó');
+      expect(deps.availabilityService.isSlotAvailable).not.toHaveBeenCalled();
+    });
+
+    it('(b) happy: mueve directo con slot re-verificado (excluye la propia)', async () => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne
+        .mockResolvedValueOnce(BOOKING_ROW)
+        .mockResolvedValue({
+          ...BOOKING_ROW,
+          date: '2026-10-06',
+          start_time: '11:00',
+          end_time: '12:00',
+        });
       deps.availabilityService.isSlotAvailable.mockResolvedValue(true);
       deps.reservationsService.reschedule.mockResolvedValue({
         ...BOOKING_ROW,
@@ -1177,6 +1253,13 @@ describe('reservations.tools · contrato T4', () => {
           horario: '2026-10-06 11:00–12:00',
           estado: 'pending',
         },
+        verificado: true,
+        quedo: expect.objectContaining({
+          booking_id: 81,
+          fecha: '2026-10-06',
+          inicio: '11:00',
+          fin: '12:00',
+        }),
       });
       expect(deps.availabilityService.isSlotAvailable).toHaveBeenCalledWith(
         21,
@@ -1285,7 +1368,7 @@ describe('reservations.tools · contrato T4', () => {
         request_id: 5,
       });
 
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         decision: {
           request_id: 5,
           resultado: 'approved',
@@ -1298,6 +1381,27 @@ describe('reservations.tools · contrato T4', () => {
         deps.reservationsService.approveRescheduleRequest,
       ).toHaveBeenCalledWith(5, { decidedByUserId: 9 });
     });
+
+    it.each([
+      ['pending', 'INVALID_ARGS'],
+      ['rejected', undefined],
+    ])(
+      'approve rechazado y solicitud releída %s → código %s',
+      async (status, code) => {
+        const { deps, tools } = buildTools();
+        deps.reservationsService.getRescheduleRequestForAgent
+          .mockResolvedValueOnce(REQUEST_ROW)
+          .mockResolvedValueOnce({ ...REQUEST_ROW, status });
+        deps.reservationsService.approveRescheduleRequest.mockRejectedValue(
+          new BadRequestException('La solicitud venció.'),
+        );
+        const answer = await run(tools, 'reschedule_booking', {
+          action: 'approve',
+          request_id: 5,
+        });
+        expect(answer.error_code).toBe(code);
+      },
+    );
 
     it('(e) preview reject: warning con motivo que recibe el cliente', async () => {
       const { deps, tools } = buildTools();
@@ -1785,7 +1889,7 @@ describe('reservations.tools · contrato T4', () => {
       });
 
       expect(answer.error).toContain('Proveedor no encontrado');
-      expect(answer.next_step).toContain('proveedor');
+      expect(answer.next_step).toContain('prestador');
       expect(deps.providersService.update).not.toHaveBeenCalled();
     });
   });

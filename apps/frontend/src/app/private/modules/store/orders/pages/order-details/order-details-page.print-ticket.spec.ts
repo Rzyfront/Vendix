@@ -48,4 +48,26 @@ describe('OrderDetailsPageComponent — Imprimir ticket (QUI-1324)', () => {
 
     expect(self.toastService.error).toHaveBeenCalledOnceWith('Error al generar el ticket');
   });
+
+  describe('«Imprimir tiquete» de un reembolso (QUI-1359)', () => {
+    const canPrint = (state: string, gateway_response: object | null = null): boolean =>
+      proto.canPrintRefundTicket({ id: 900, state, gateway_response });
+
+    it('se oculta mientras la pasarela no confirma la devolución', () => {
+      expect(canPrint('processing', { awaiting_gateway: true })).toBeFalse();
+      expect(canPrint('pending_approval', { awaiting_gateway: true })).toBeFalse();
+    });
+
+    it('vuelve al confirmarse, aunque el reembolso conserve la marca', () => {
+      expect(canPrint('completed', { awaiting_gateway: true })).toBeTrue();
+      expect(canPrint('processing', { awaiting_gateway: false, gateway_reversed: true } as object)).toBeTrue();
+    });
+
+    it('los demás reembolsos siguen igual', () => {
+      expect(canPrint('completed')).toBeTrue();
+      expect(canPrint('processing')).toBeTrue();
+      expect(canPrint('processing', { manual_payout_required: true })).toBeTrue();
+      expect(canPrint('failed')).toBeFalse();
+    });
+  });
 });

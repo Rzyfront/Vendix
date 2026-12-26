@@ -27,9 +27,11 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         findMany: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn(),
+        count: jest.fn(),
         delete: jest.fn(),
-        count: jest.fn().mockResolvedValue(0),
       },
+      $executeRaw: jest.fn().mockResolvedValue(1),
       table_sessions: {
         findFirst: jest.fn(),
         findMany: jest.fn(),
@@ -38,7 +40,12 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
       bookings: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       $transaction: jest.fn((cb: any) => cb(prismaMock)),
+      // Líneas de las cuentas abiertas, ya sumadas por situación.
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
 
     jest
@@ -84,6 +91,51 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
   });
 
   describe('floorMap', () => {
+    describe('QUI-1388 — «hoy» de las reservas es el día de la tienda', () => {
+      afterEach(() => jest.useRealTimers());
+
+      it.each([
+        ['7:30 p. m. en Bogotá', '2026-12-26T00:30:00.000Z', 'America/Bogota', '2026-12-25'],
+        ['pasada la medianoche en Bogotá', '2026-12-26T05:30:00.000Z', 'America/Bogota', '2026-12-26'],
+        ['pasada la medianoche en Madrid, con UTC aún en el día anterior', '2026-12-25T23:30:00.000Z', 'Europe/Madrid', '2026-12-26'],
+      ])('%s', async (_case, now, timezone, today) => {
+        jest.useFakeTimers({ now: new Date(now) });
+        prismaMock.store_settings.findFirst.mockResolvedValueOnce({
+          settings: {},
+          stores: { timezone },
+        });
+        prismaMock.tables.findMany.mockResolvedValueOnce([
+          { id: 1, store_id: STORE_ID, name: 'Mesa 1', status: 'reserved' },
+        ]);
+        prismaMock.table_sessions.findMany.mockResolvedValueOnce([]);
+        // La base compara solo fechas: se aplica el mismo filtro que recibe.
+        const tonight = {
+          id: 7,
+          table_id: 1,
+          booking_number: 'R7',
+          date: new Date(`${today}T00:00:00.000Z`),
+          start_time: '20:30',
+          end_time: '22:00',
+          status: 'confirmed',
+          customer: { id: 3, first_name: 'Familia', last_name: 'Rojas', phone: null },
+          product: null,
+        };
+        const yesterday = {
+          ...tonight,
+          id: 6,
+          date: new Date(tonight.date.getTime() - 86_400_000),
+        };
+        prismaMock.bookings.findMany.mockImplementationOnce(({ where }: any) =>
+          Promise.resolve([yesterday, tonight].filter((b) => b.date >= where.date.gte)),
+        );
+
+        const [mesa] = await service.floorMap();
+
+        expect(mesa.pending_bookings?.map((b) => b.id)).toEqual([7]);
+        expect(mesa.pending_bookings?.[0].customer?.last_name).toBe('Rojas');
+      });
+    });
+
     it('returns tables annotated with effective_status and active session', async () => {
       prismaMock.tables.findMany.mockResolvedValueOnce([
         {
@@ -169,7 +221,7 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         id: 52, table_id: 4, order_id: 9003, opened_by: 1,
         opener: null, opened_at: new Date(), paid_at: null,
         closed_at: null, guest_count: null,
-        order: { ...order, state: 'draft', grand_total: 0, payments: [], order_items: [] },
+        order: { ...order, state: 'draft', grand_total: 0, payments: [] },
       }]);
 
       const map = await service.floorMap();
@@ -193,22 +245,27 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     // QUI-1326 — resumen de la cuenta para las tarjetas de «Ocupadas».
     describe('account summary', () => {
       const line = (patch: Record<string, unknown> = {}) => ({
+        session_id: 52,
         quantity: 1,
         item_type: 'physical',
         skip_kds: false,
         fulfillment_destination: null,
-        delivered_at: null,
-        kitchen_ticket_items: [],
+        delivered: false,
+        kitchen_status: null,
         ...patch,
       });
-      const summaryOf = async (order: Record<string, unknown>) => {
+      const summaryOf = async (
+        order: Record<string, unknown>,
+        lines: Array<Record<string, unknown>> = [],
+      ) => {
+        prismaMock.$queryRaw.mockResolvedValueOnce(lines);
         prismaMock.tables.findMany.mockResolvedValueOnce([{ id: 4, store_id: STORE_ID, name: 'Mesa 4', status: 'occupied' }]);
         prismaMock.table_sessions.findMany.mockResolvedValueOnce([{
           id: 52, table_id: 4, order_id: 9003, opened_by: 1, opener: null,
           opened_at: new Date(), paid_at: null, closed_at: null, guest_count: null,
           order: {
             customer_alias: null, users: null, state: 'draft', grand_total: '50000',
-            remaining_balance: '0', payment_form: null, payments: [], order_items: [],
+            remaining_balance: '0', payment_form: null, payments: [],
             ...order,
           },
         }]);
@@ -217,22 +274,24 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
       };
 
       it('counts units by phase, with the latest kitchen row winning', async () => {
-        const account = await summaryOf({
-          order_items: [
+        const account = await summaryOf({}, [
             line({ quantity: 2, item_type: 'prepared' }),
-            line({ quantity: 3, item_type: 'prepared', kitchen_ticket_items: [{ status: 'in_preparation' }] }),
-            line({ item_type: 'prepared', kitchen_ticket_items: [{ status: 'ready' }] }),
+            line({ quantity: 3, item_type: 'prepared', kitchen_status: 'in_preparation' }),
+            line({ item_type: 'prepared', kitchen_status: 'ready' }),
             line({ quantity: 4 }),
             line({ item_type: 'prepared', skip_kds: true }),
-            line({ delivered_at: new Date() }),
-          ],
-        });
+            line({ delivered: true }),
+            // De otra cuenta: no se mezcla.
+            line({ session_id: 53, quantity: 9 }),
+        ]);
         expect(account).toMatchObject({
           item_count: 12, to_fire_count: 2, in_kitchen_count: 3, to_deliver_count: 6,
         });
-        // Las líneas canceladas no llegan: se filtran en la consulta.
-        const include = prismaMock.table_sessions.findMany.mock.calls.at(-1)[0].include;
-        expect(include.order.select.order_items.where).toEqual({ cancelled_at: null });
+        // SQL directo: siempre lleva la tienda y deja fuera las canceladas.
+        const query = prismaMock.$queryRaw.mock.calls.at(-1)[0];
+        expect(query.values).toEqual([STORE_ID]);
+        expect(query.sql).toContain('ts.store_id = ');
+        expect(query.sql).toContain('oi.cancelled_at IS NULL');
       });
 
       it.each([
@@ -248,10 +307,22 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
 
       it('never sends money to the kitchen role (ADR-10)', async () => {
         context.roles = ['kitchen'];
-        const account = await summaryOf({ order_items: [line()] });
+        const account = await summaryOf({}, [line()]);
         expect(account.money).toBeNull();
         expect(account.item_count).toBe(1);
       });
+    });
+
+    it('QUI-1396: con ids lee solo esas mesas, sus cuentas y sus reservas', async () => {
+      prismaMock.tables.findMany.mockResolvedValueOnce([{ id: 4, store_id: STORE_ID, name: 'Mesa 4', status: 'available' }]);
+      prismaMock.table_sessions.findMany.mockResolvedValueOnce([]);
+      const map = await service.floorMap([4, 9]);
+      expect(map.map((t) => t.id)).toEqual([4]);
+      const only = { in: [4, 9] };
+      expect(prismaMock.tables.findMany.mock.calls[0][0].where).toEqual({ id: only });
+      expect(prismaMock.table_sessions.findMany.mock.calls[0][0].where).toEqual({ table_id: only, closed_at: null });
+      expect(prismaMock.bookings.findMany.mock.calls[0][0].where.table_id).toEqual(only);
+      expect(prismaMock.$queryRaw.mock.calls[0][0].values).toEqual([STORE_ID, [4, 9]]);
     });
 
     it('leaves the waiter empty for anonymous QR sessions without another query', async () => {
@@ -284,9 +355,9 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     };
 
     it('findAll devuelve waiter_user_ids de cada mesa', async () => {
-      prismaMock.tables.findMany.mockResolvedValueOnce([row]);
+      prismaMock.tables.findMany.mockResolvedValue([row]);
       const { data } = await service.findAll({} as any);
-      expect(prismaMock.tables.findMany.mock.calls[0][0].include).toHaveProperty(
+      expect(prismaMock.tables.findMany.mock.calls.at(-1)[0].include).toHaveProperty(
         'table_waiters',
       );
       expect(data[0].waiter_user_ids).toEqual([21, 34]);
@@ -320,6 +391,60 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         VendixHttpException,
       );
       expect(prismaMock.tables.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1387 — «Alinear mesas» guarda todas las posiciones o ninguna.
+  describe('updatePositions', () => {
+    const positions = [
+      { id: 7, pos_x: 174, pos_y: 0 },
+      { id: 3, pos_x: 0, pos_y: 0 },
+    ];
+
+    beforeEach(() => {
+      prismaMock.tables.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    });
+
+    it('saves every position in one transaction, only for this store', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(2);
+      await expect(service.updatePositions({ positions })).resolves.toEqual({
+        count: 2,
+      });
+      expect(prismaMock.tables.count).toHaveBeenCalledWith({
+        where: { id: { in: [3, 7] }, store_id: STORE_ID },
+      });
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(
+        prismaMock.tables.updateMany.mock.calls.map(([args]: any) => args),
+      ).toEqual([
+        {
+          where: { id: 3, store_id: STORE_ID },
+          data: { pos_x: 0, pos_y: 0, updated_at: expect.any(Date) },
+        },
+        {
+          where: { id: 7, store_id: STORE_ID },
+          data: { pos_x: 174, pos_y: 0, updated_at: expect.any(Date) },
+        },
+      ]);
+    });
+
+    it('writes nothing when a table belongs to another store', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(1);
+      await expect(
+        service.updatePositions({ positions }),
+      ).rejects.toBeInstanceOf(VendixHttpException);
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      expect(prismaMock.tables.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('aborts the transaction when a table disappears while saving', async () => {
+      prismaMock.tables.count.mockResolvedValueOnce(2);
+      prismaMock.tables.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+      await expect(
+        service.updatePositions({ positions }),
+      ).rejects.toBeInstanceOf(VendixHttpException);
     });
   });
 
@@ -510,9 +635,12 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
       await service.bulkCreate({ quantity: 2, name_prefix: 'Mesa' } as any);
 
       expect(createdNames()).toEqual(['Mesa 8', 'Mesa 9']);
-      // Lookup is scoped by the StorePrismaService and narrowed by prefix.
+      // Lookup is scoped to the store (a transaction is not) and narrowed by prefix.
       expect(prismaMock.tables.findMany).toHaveBeenCalledWith({
-        where: { name: { startsWith: 'Mesa', mode: 'insensitive' } },
+        where: {
+          store_id: STORE_ID,
+          name: { startsWith: 'Mesa', mode: 'insensitive' },
+        },
         select: { name: true },
       });
     });
@@ -586,6 +714,7 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
 
     it('lays the batch out on a 5-column grid from the given origin so tables never stack', async () => {
       existingNames([]);
+      prismaMock.tables.findMany.mockResolvedValueOnce([]); // placed tables
 
       await service.bulkCreate({ quantity: 7, pos_x: 10, pos_y: 20 } as any);
 
@@ -601,6 +730,67 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         [10, 160],
         [184, 160],
       ]);
+    });
+
+    // QUI-1386 — el segundo grupo con posición caía encima del primero.
+    it('skips the grid slots that would touch a table already placed', async () => {
+      existingNames(['Mesa 1', 'Mesa 2']);
+      prismaMock.tables.findMany.mockResolvedValueOnce([
+        { pos_x: 0, pos_y: 0 },
+        { pos_x: 400, pos_y: 30 },
+      ]);
+
+      await service.bulkCreate({ quantity: 3, pos_x: 0, pos_y: 0 } as any);
+
+      expect(
+        prismaMock.tables.create.mock.calls.map((call: any[]) => [
+          call[0].data.name,
+          call[0].data.pos_x,
+          call[0].data.pos_y,
+        ]),
+      ).toEqual([
+        ['Mesa 3', 174, 0],
+        ['Mesa 4', 696, 0],
+        ['Mesa 5', 0, 140],
+      ]);
+      expect(prismaMock.tables.findMany.mock.calls[1][0].where.store_id).toBe(STORE_ID);
+    });
+
+    it('counts names without a space ("Mesa7") so the batch does not repeat a number', async () => {
+      existingNames(['Mesa 2', 'Mesa7']);
+      await service.bulkCreate({ quantity: 1 } as any);
+      expect(createdNames()).toEqual(['Mesa 8']);
+    });
+
+    it('takes the store lock before reading the names', async () => {
+      existingNames([]);
+      await service.bulkCreate({ quantity: 1 } as any);
+      expect(prismaMock.$executeRaw.mock.calls[0][0].join('?')).toContain('pg_advisory_xact_lock');
+      expect(prismaMock.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prismaMock.tables.findMany.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('creates nothing when the names shown in the preview changed', async () => {
+      existingNames(['Mesa 60']);
+      await expect(
+        service.bulkCreate({ quantity: 10, expected_first_name: 'Mesa 51' } as any),
+      ).rejects.toMatchObject({ errorCode: 'TABLES_CHANGED_001' });
+      expect(prismaMock.tables.create).not.toHaveBeenCalled();
+    });
+
+    it('the preview says the first and last name and where it continues', async () => {
+      existingNames(['Mesa 50', 'mesa 7']);
+      await expect(service.previewBulk({ quantity: 10 } as any)).resolves.toEqual({
+        first_name: 'Mesa 51',
+        last_name: 'Mesa 60',
+        continues_after: 'Mesa 50',
+      });
+      existingNames([]);
+      await expect(
+        service.previewBulk({ quantity: 2, name_prefix: 'Barra' } as any),
+      ).resolves.toEqual({ first_name: 'Barra 1', last_name: 'Barra 2', continues_after: null });
+      expect(prismaMock.tables.create).not.toHaveBeenCalled();
     });
 
     it('without an origin leaves positions empty so the floor map auto-places them', async () => {
@@ -656,6 +846,137 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         service.bulkCreate({ quantity: 1, name_prefix: prefix } as any),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(prismaMock.tables.create).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1386 — un solo orden, el del servidor, en listas, plano y selectores.
+  describe('orden de las mesas', () => {
+    const row = (id: number, name: string, patch: Record<string, unknown> = {}) => ({
+      id, store_id: STORE_ID, name, zone: null, status: 'available', sort_order: null, table_waiters: [], ...patch,
+    });
+    /** Una base mínima: las mesas salen como texto, que es lo que hacía Postgres. */
+    const db = (rows: any[]) =>
+      prismaMock.tables.findMany.mockImplementation(async ({ where }: any = {}) =>
+        [...rows]
+          .sort((a, b) => (a.name < b.name ? -1 : 1))
+          .filter(
+            (t) =>
+              (!where?.id || where.id.in.includes(t.id)) &&
+              (!where?.status || t.status === where.status) &&
+              (!where?.zone || t.zone === where.zone),
+          ),
+      );
+    const fifty = () => Array.from({ length: 50 }, (_, i) => row(i + 1, `Mesa ${i + 1}`));
+    const ids = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+    it('la lista sale de Mesa 1 a Mesa 50, también al cambiar de página', async () => {
+      db(fifty());
+      const pages: Awaited<ReturnType<TablesService['findAll']>>[] = [];
+      for (const page of [1, 2, 3]) {
+        pages.push(await service.findAll({ page, limit: 20 } as any));
+      }
+      expect(pages.map((p) => p.data.map((t: any) => t.id))).toEqual([
+        ids(1, 20), ids(21, 40), ids(41, 50),
+      ]);
+      expect(pages[2].meta).toEqual({ total: 50, page: 3, limit: 20, totalPages: 3 });
+    });
+
+    it('un filtro no cambia el orden ni el total', async () => {
+      const rows = fifty();
+      rows[1].status = rows[9].status = rows[2].status = 'reserved';
+      db(rows);
+      const result = await service.findAll({ status: 'reserved' } as any);
+      expect(result.data.map((t: any) => t.name)).toEqual(['Mesa 2', 'Mesa 3', 'Mesa 10']);
+      expect(result.meta.total).toBe(3);
+    });
+
+    it('el plano y la lista usan el mismo orden, con el guardado incluido', async () => {
+      db([
+        row(1, 'Mesa 1', { sort_order: 2 }),
+        row(2, 'Mesa 2', { sort_order: 1 }),
+        row(3, 'Mesa 10'),
+        row(4, 'Mesa 3'),
+        row(5, 'Barra 1', { zone: 'Barra' }),
+      ]);
+      prismaMock.table_sessions.findMany.mockResolvedValue([]);
+      const expected = [5, 2, 1, 4, 3];
+      expect((await service.floorMap()).map((t) => t.id)).toEqual(expected);
+      expect((await service.findAll({} as any)).data.map((t: any) => t.id)).toEqual(expected);
+    });
+
+    describe('reordenar', () => {
+      const saved = () => prismaMock.$executeRaw.mock.calls.slice(1);
+
+      it('guarda solo la zona pedida, y solo el orden', async () => {
+        db([row(1, 'Mesa 1'), row(2, 'Mesa 2'), row(9, 'Mesa 9', { zone: 'Terraza' })]);
+        await service.reorder({ table_ids: [2, 9, 1, 777] } as any);
+        // 9 es de otra zona y 777 no existe en la tienda: se ignoran.
+        expect(prismaMock.tables.updateMany).toHaveBeenCalledWith({
+          where: { store_id: STORE_ID, id: { in: [1, 2] } },
+          data: { sort_order: null },
+        });
+        expect(saved()).toHaveLength(1);
+        expect(saved()[0].slice(1)).toEqual([[2, 1], STORE_ID]);
+        expect(prismaMock.tables.update).not.toHaveBeenCalled();
+      });
+
+      it('el orden de número no se guarda: sigue mandando el número', async () => {
+        db([row(1, 'Mesa 1'), row(2, 'Mesa 2'), row(3, 'Mesa 10')]);
+        await service.reorder({ zone: '', table_ids: [1, 2, 3] } as any);
+        expect(prismaMock.tables.updateMany).toHaveBeenCalledTimes(1);
+        expect(saved()).toHaveLength(0);
+      });
+
+      it('sin ninguna mesa de esa zona avisa que cambiaron y no escribe', async () => {
+        db([row(1, 'Mesa 1')]);
+        await expect(
+          service.reorder({ zone: 'Terraza', table_ids: [1] } as any),
+        ).rejects.toMatchObject({ errorCode: 'TABLES_CHANGED_001' });
+        expect(prismaMock.tables.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('entrega cada zona con su orden actual y el de número', async () => {
+        db([row(1, 'Mesa 1', { sort_order: 2 }), row(2, 'Mesa 2', { sort_order: 1 })]);
+        await expect(service.getOrder()).resolves.toEqual([
+          { zone: null, tables: [{ id: 2, name: 'Mesa 2' }, { id: 1, name: 'Mesa 1' }], by_number: [1, 2] },
+        ]);
+      });
+    });
+
+    it.each([
+      ['otra zona', { zone: 'Terraza' }, true],
+      ['la misma zona', { zone: 'Salón ' }, false],
+      ['solo el nombre', { name: 'Mesa 20' }, false],
+    ])('editar %s: ¿suelta el lugar guardado?', async (_case, dto, released) => {
+      prismaMock.tables.findFirst
+        .mockResolvedValueOnce(row(1, 'Mesa 1', { zone: 'Salón', sort_order: 4 }))
+        .mockResolvedValue(null);
+      prismaMock.tables.update.mockResolvedValue(row(1, 'Mesa 1'));
+      await service.update(1, dto as any);
+      const { data } = prismaMock.tables.update.mock.calls[0][0];
+      expect('sort_order' in data).toBe(released);
+    });
+  });
+});
+
+describe('TablesService.getExistingQr (consulta de Vex)', () => {
+  const build = (public_token: string | null) => {
+    const service = Object.create(TablesService.prototype);
+    service.getById = jest.fn().mockResolvedValue({ id: 5, public_token });
+    service.getQr = jest.fn().mockResolvedValue({ public_url: 'https://x' });
+    return service;
+  };
+
+  it('una mesa sin QR responde null y no genera el token', async () => {
+    const service = build(null);
+    await expect(service.getExistingQr(5)).resolves.toBeNull();
+    expect(service.getQr).not.toHaveBeenCalled();
+  });
+
+  it('una mesa con QR lo devuelve igual que la pantalla', async () => {
+    await expect(build('tok').getExistingQr(5)).resolves.toEqual({
+      public_url: 'https://x',
     });
   });
 });

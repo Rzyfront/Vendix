@@ -29,6 +29,7 @@ import {
 } from '../../services/org-batches.service';
 import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface BatchStats {
   total: number;
@@ -201,7 +202,7 @@ export class OrgBatchesComponent {
   readonly currentPage = signal(1);
   readonly storeOptions = signal<StoreOption[]>([]);
 
-  readonly pageLimit = PAGE_LIMIT_DEFAULT;
+  readonly pageLimit = initialPageSize(PAGE_LIMIT_DEFAULT);
 
   readonly stats = computed<BatchStats>(() => {
     const list = this.rows();
@@ -269,14 +270,14 @@ export class OrgBatchesComponent {
       ],
     },
     {
-      key: 'expires_after',
-      label: 'Caduca desde',
-      type: 'date',
-    },
-    {
-      key: 'expires_before',
-      label: 'Caduca hasta',
-      type: 'date',
+      key: 'expires',
+      label: 'Fecha de caducidad',
+      type: 'date-range',
+      startKey: 'expires_after',
+      endKey: 'expires_before',
+      calendar: true,
+      presetRange: 'fullPeriod',
+      emptyWhenUnset: true,
     },
   ]);
 

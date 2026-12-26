@@ -604,6 +604,39 @@ describe('VexiPlanStateService durable adapter', () => {
   );
 });
 
+describe('ask_user without a plan (E6)', () => {
+  const ask = (args: any) =>
+    RequestContextService.runIsolated(
+      { store_id: 7, organization_id: 3, user_id: 11 } as any,
+      () => askInStore(args),
+    );
+  const askInStore = async (args: any) => {
+    const { prisma } = makeService({ agent_key: 'vex' });
+    const objectives: any = { importLegacy: jest.fn(async () => null) };
+    const svc = new VexiPlanStateService(prisma, objectives);
+    return svc.createHook(1).execute('ask_user', args);
+  };
+
+  it('asks every doubt at once and ends the turn', async () => {
+    const outcome = await ask({
+      questions: [
+        { question: '¿Qué queso?', options: ['Rallado', 'Bloque'] },
+        { question: '¿Cuántas porciones?' },
+      ],
+    });
+    expect(JSON.parse(outcome.result)).toMatchObject({ ok: true });
+    expect(outcome.endTurn?.text).toContain(
+      '1. ¿Qué queso? (Rallado / Bloque)\n2. ¿Cuántas porciones?',
+    );
+  });
+
+  it('rejects an empty question without ending the turn', async () => {
+    const outcome = await ask({ questions: [] });
+    expect(JSON.parse(outcome.result)).toMatchObject({ ok: false });
+    expect(outcome.endTurn).toBeUndefined();
+  });
+});
+
 describe('VexiPlanStateService objective progress (P2-6)', () => {
   it('GET objectives/:id returns token counters without the internal cost', async () => {
     const row: any = {

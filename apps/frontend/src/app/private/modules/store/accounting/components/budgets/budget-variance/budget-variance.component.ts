@@ -19,6 +19,7 @@ import {
   SelectorOption,
   IconComponent} from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'vendix-budget-variance',
@@ -33,6 +34,7 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
   templateUrl: './budget-variance.component.html',
   styleUrls: ['./budget-variance.component.scss']})
 export class BudgetVarianceComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
 private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -76,7 +78,7 @@ private route = inject(ActivatedRoute);
   constructor() {
     this.budget_id = Number(this.route.snapshot.paramMap.get('budgetId'));
     if (!this.budget_id) {
-      this.router.navigate(['/store/accounting/budgets']);
+      this.router.navigate(['/admin/accounting/budgets']);
       return;
     }
     this.loadBudget();
@@ -127,11 +129,11 @@ private loadBudget(): void {
   }
 
   goBack(): void {
-    this.router.navigate(['/store/accounting/budgets']);
+    this.panelHistory.back('/admin/accounting/budgets');
   }
 
   goToEditor(): void {
-    this.router.navigate(['/store/accounting/budgets', this.budget_id, 'editor']);
+    this.router.navigate(['/admin/accounting/budgets', this.budget_id, 'editor']);
   }
 
   formatCurrency(value: number): string {

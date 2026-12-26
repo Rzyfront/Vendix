@@ -19,7 +19,7 @@ import {
   IconComponent,
   ToastService,
 } from '../../../../../../../shared/components';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { ProductionClockService, ProductionSessionService } from '../../services';
 import {
   sessionElapsedSeconds,
@@ -238,7 +238,7 @@ export class ProductionSessionBarComponent {
         return 'Cargando tu sesión…';
       case 'active': {
         const since = s
-          ? formatStoreDateTime(s.started_at, this.settings.timezone(), {
+          ? formatPanelDateTime(s.started_at, this.settings.timezone(), {
               hour: '2-digit',
               minute: '2-digit',
               hour12: false,

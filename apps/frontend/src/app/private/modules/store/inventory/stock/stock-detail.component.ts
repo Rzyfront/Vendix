@@ -6,7 +6,7 @@ import {
   inject,
   DestroyRef,
 } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -27,6 +27,8 @@ import type {
 
 import { InventoryService } from '../services';
 import { StockLevel } from '../interfaces';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 interface LocationStock {
   locationId: number;
@@ -224,8 +226,8 @@ interface ConsolidatedStock {
   `,
 })
 export class StockDetailComponent implements OnInit {
+  private readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
-  private router = inject(Router);
   private inventoryService = inject(InventoryService);
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
@@ -302,7 +304,7 @@ export class StockDetailComponent implements OnInit {
       align: 'center',
       priority: 2,
       transform: (value: string) =>
-        value ? new Date(value).toLocaleString('es-CO') : '-',
+        value ? new Date(value).toLocaleString('es-CO', panelHour()) : '-',
     },
   ];
 
@@ -446,6 +448,6 @@ export class StockDetailComponent implements OnInit {
   }
 
   goBack(): void {
-    this.router.navigate(['/admin/inventory']);
+    this.panelHistory.back('/admin/inventory');
   }
 }

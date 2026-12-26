@@ -26,6 +26,7 @@ import {
   purgeConfirmMessage,
 } from '../../state/vex-conversation-purge.util';
 import { groupConversationsByDate } from '../../state/vex-conversation-groups.util';
+import { VexTurnActivityService } from '../../../../../../core/services/vex-turn-activity.service';
 import { VEX_COPY } from '../../vex-copy';
 import { VexTitleEditorComponent } from '../vex-title-editor/vex-title-editor.component';
 
@@ -171,6 +172,17 @@ interface VexSidebarUser {
                         >
                           {{ conversation.title }}
                         </button>
+                        @if (turnMark(conversation.id); as mark) {
+                          <span
+                            class="shrink-0 w-2 h-2 rounded-full"
+                            [class.bg-primary]="!mark.approval"
+                            [class.bg-warning]="mark.approval"
+                            [class.animate-pulse]="mark.working"
+                            role="img"
+                            [attr.aria-label]="mark.label"
+                            [attr.title]="mark.label"
+                          ></span>
+                        }
                         <button
                           type="button"
                           class="shrink-0 w-10 h-10 mr-0.5 flex items-center justify-center rounded-lg text-text-secondary hover:text-text-primary"
@@ -299,6 +311,7 @@ export class VexChatsSidebarComponent {
     groupConversationsByDate(this.chat_store.conversations()),
   );
 
+  private readonly activity = inject(VexTurnActivityService);
   private readonly dialog = inject(DialogService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
@@ -351,6 +364,26 @@ export class VexChatsSidebarComponent {
     this.collapsed.set(true);
   }
 
+  /** A chat Vex works on, or left an answer in, while another one is open. */
+  turnMark(
+    id: string,
+  ): { label: string; working: boolean; approval: boolean } | null {
+    if (id === this.chat_store.active_id()) return null;
+    const status = this.activity.statusOf(Number(id));
+    if (!status) return null;
+    const working = status === 'running';
+    const approval = status === 'needs_approval';
+    return {
+      working,
+      approval,
+      label: working
+        ? this.copy.turn_working
+        : approval
+          ? this.copy.turn_approval
+          : this.copy.turn_ready,
+    };
+  }
+
   onNewChat(): void {
     this.chat_store.newConversation();
     this.conversationSelected.emit();
@@ -392,8 +425,10 @@ export class VexChatsSidebarComponent {
 
   /** The conversation has a task running: nothing is deleted; offers to stop it when the store can. */
   private async explainRunningTask(id: string): Promise<void> {
-    const can_stop =
+    const on_screen =
       this.chat_store.active_id() === id && this.chat_store.is_agent_typing();
+    const can_stop =
+      on_screen || this.activity.statusOf(Number(id)) === 'running';
     const accepted = await this.dialog.confirm({
       title: this.copy.running_title,
       message: VEX_PURGE_RUNNING_MESSAGE,
@@ -401,7 +436,9 @@ export class VexChatsSidebarComponent {
       cancelText: can_stop ? this.copy.cancel : this.copy.close,
       confirmVariant: 'primary',
     });
-    if (accepted && can_stop) this.chat_store.stopStream();
+    if (!accepted || !can_stop) return;
+    if (on_screen) this.chat_store.stopStream();
+    else this.chat_store.stopConversation(id);
   }
 
   // ── Rename ──────────────────────────────────────────────────────────

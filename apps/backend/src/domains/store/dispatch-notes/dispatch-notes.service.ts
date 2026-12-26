@@ -57,18 +57,26 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DispatchNumberGenerator } from './utils/dispatch-number-generator';
+import { projectOrderInvoiceLines } from '../invoicing/utils/order-invoice-lines.util';
 import { buildCustomerReturnNoteData } from './utils/customer-return-note.builder';
 import {
   NOT_ANNEXED_REPLACEMENT_WHERE,
   isAnnexedReplacementNote,
   replacementLinesChargeMoney,
 } from './utils/return-replacement.util';
+import {
+  NOTHING_SENT,
+  scaledOrderLineBase,
+  shareOfOrderLine,
+  withPriceScale,
+  type SentLineValue,
+} from './utils/order-line-value.util';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
   buildStopsData,
+  ROUTE_TOTALS_STOP_SELECT,
   computeRouteTotals,
-  resolveIsPrepaid,
   RouteStopNoteInput,
   RouteStopSequenceInput,
 } from '../dispatch-routes/utils/route-stop-calc';
@@ -81,6 +89,7 @@ import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper'
 import {
   resolveOrderLineTaxTotal,
   roundMoney2,
+  scaledNoteLineBase,
 } from '../taxes/utils/final-price.util';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { resolvePosStockScope } from '../inventory/shared/helpers/pos-stock-scope.helper';
@@ -1482,6 +1491,178 @@ export class DispatchNotesService {
     }
   }
 
+  /** Lo que las remisiones vigentes de la orden ya llevan de cada línea. */
+  private async loadSentLineValues(
+    order_id: number,
+    order_item_ids: number[],
+    except_note_id?: number,
+  ): Promise<Map<number, SentLineValue>> {
+    const notes = await this.prisma.dispatch_notes.findMany({
+      where: {
+        order_id,
+        status: { not: 'voided' },
+        ...(except_note_id != null ? { id: { not: except_note_id } } : {}),
+      },
+      select: {
+        dispatch_note_items: {
+          where: { sales_order_item_id: { in: order_item_ids } },
+          select: {
+            sales_order_item_id: true,
+            dispatched_quantity: true,
+            total_price: true,
+            discount_amount: true,
+            tax_amount: true,
+          },
+        },
+      },
+    });
+    const sent = new Map<number, SentLineValue>();
+    for (const note of notes ?? []) {
+      for (const item of note.dispatch_note_items) {
+        if (item.sales_order_item_id == null) continue;
+        const line = sent.get(item.sales_order_item_id) ?? NOTHING_SENT;
+        const discount = Number(item.discount_amount ?? 0);
+        const tax = Number(item.tax_amount ?? 0);
+        sent.set(item.sales_order_item_id, {
+          units: line.units + Number(item.dispatched_quantity ?? 0),
+          notes: line.notes + 1,
+          base: line.base + Number(item.total_price ?? 0) + discount - tax,
+          discount: line.discount + discount,
+          tax: line.tax + tax,
+        });
+      }
+    }
+    return sent;
+  }
+
+  /**
+   * Base de cada línea al editar un borrador: la de la orden cuando se vende por
+   * peso, volumen o docena; en lo demás, `unit_price × cantidad`.
+   */
+  private async editedLineBases(
+    note: {
+      id: number;
+      order_id?: number | null;
+      dispatch_note_items?: ReadonlyArray<{
+        product_id: number;
+        product_variant_id?: number | null;
+        sales_order_item_id?: number | null;
+      }>;
+    },
+    items: NonNullable<UpdateDispatchNoteDto['items']>,
+  ): Promise<number[]> {
+    const plain = items.map(
+      (item) => Number(item.unit_price || 0) * item.dispatched_quantity,
+    );
+    if (note.order_id == null) return plain;
+    // El cliente puede no reenviar el vínculo: sirve el de la línea guardada.
+    const line_ids = items.map((item) => {
+      if (item.sales_order_item_id != null) return item.sales_order_item_id;
+      const same = (note.dispatch_note_items ?? []).filter(
+        (saved) =>
+          saved.product_id === item.product_id &&
+          (saved.product_variant_id ?? null) === (item.product_variant_id ?? null),
+      );
+      return same.length === 1 ? (same[0].sales_order_item_id ?? null) : null;
+    });
+    const ids = [...new Set(line_ids.filter((id): id is number => id != null))];
+    if (ids.length === 0) return plain;
+
+    const order_lines = await this.prisma.order_items.findMany({
+      where: { order_id: note.order_id, id: { in: ids } },
+      select: {
+        id: true,
+        quantity: true,
+        unit_price: true,
+        total_price: true,
+        weight: true,
+        price_unit_quantity: true,
+        products: { select: { price_unit_quantity: true } },
+      },
+    });
+    const scaled = new Map<
+      number,
+      { base: number; ordered: number; unit_price: number }
+    >();
+    for (const line of order_lines) {
+      const base = scaledOrderLineBase(withPriceScale(line));
+      if (base == null) continue;
+      scaled.set(line.id, {
+        base,
+        ordered: Number(line.quantity),
+        unit_price: Number(line.unit_price),
+      });
+    }
+    if (scaled.size === 0) return plain;
+
+    const sent = await this.loadSentLineValues(note.order_id, ids, note.id);
+    return items.map((item, index) => {
+      const line_id = line_ids[index];
+      const line = line_id != null ? scaled.get(line_id) : undefined;
+      if (line_id == null || !line) return plain[index];
+      // Precio cambiado a mano: el nuevo, en la misma unidad de venta.
+      if (Number(item.unit_price || 0) !== line.unit_price) {
+        return roundMoney2(
+          (plain[index] * line.base) / (line.unit_price * line.ordered),
+        );
+      }
+      const before = sent.get(line_id) ?? NOTHING_SENT;
+      const base = shareOfOrderLine(line.base, before.base, {
+        units: item.dispatched_quantity,
+        ordered: line.ordered,
+        sent: before,
+      });
+      sent.set(line_id, {
+        ...before,
+        units: before.units + item.dispatched_quantity,
+        notes: before.notes + 1,
+        base: before.base + base,
+      });
+      return base;
+    });
+  }
+
+  /**
+   * Base de una línea que se devuelve a mano, leída de la remisión original:
+   * `undefined` si allá vale `unit_price × cantidad`.
+   */
+  private returnedLineBase(
+    item: {
+      product_id: number;
+      product_variant_id?: number | null;
+      unit_price?: number | null;
+      dispatched_quantity: number;
+    },
+    original_lines: ReadonlyArray<{
+      product_id: number;
+      product_variant_id: number | null;
+      dispatched_quantity: number;
+      unit_price: Prisma.Decimal | null;
+      discount_amount: Prisma.Decimal | null;
+      tax_amount: Prisma.Decimal | null;
+      total_price: Prisma.Decimal | null;
+    }>,
+  ): number | undefined {
+    for (const line of original_lines) {
+      if (
+        line.product_id !== item.product_id ||
+        (line.product_variant_id ?? null) !== (item.product_variant_id ?? null)
+      ) {
+        continue;
+      }
+      const base = scaledNoteLineBase({
+        ...line,
+        quantity: line.dispatched_quantity,
+      });
+      const plain = Number(line.unit_price ?? 0) * line.dispatched_quantity;
+      if (base == null || !(plain > 0)) return undefined;
+      return roundMoney2(
+        (Number(item.unit_price || 0) * item.dispatched_quantity * base) / plain,
+      );
+    }
+    return undefined;
+  }
+
   /**
    * Create a customer return dispatch note (inbound, subtype customer_return).
    *
@@ -1516,6 +1697,9 @@ export class DispatchNotesService {
             product_variant_id: true,
             dispatched_quantity: true,
             unit_price: true,
+            discount_amount: true,
+            tax_amount: true,
+            total_price: true,
             location_id: true,
           },
         },
@@ -1542,7 +1726,10 @@ export class DispatchNotesService {
     const customer = related.customer;
     const customer_name = customerDisplayName(customer);
 
-    const items: any[] = dto.items || [];
+    const items: any[] = (dto.items || []).map((item) => ({
+      ...item,
+      line_base: this.returnedLineBase(item, related.dispatch_note_items),
+    }));
 
     // Resolve the restock location: explicit to_location_id, or the original
     // dispatch's dispatch_location_id, or the first item's location.
@@ -1878,10 +2065,13 @@ export class DispatchNotesService {
         stores: { select: { industries: true } },
         order_items: {
           include: {
-            products: { select: { product_type: true } },
+            products: { select: { product_type: true, price_unit_quantity: true } },
             kitchen_ticket_items: {
               select: { status: true }, orderBy: { id: 'desc' }, take: 1,
             },
+            // Tarifa y cuota de la línea: el descuento de la orden se reparte
+            // con ellas (QUI-1376).
+            order_item_taxes: true,
           },
         },
         users: {
@@ -2062,10 +2252,39 @@ export class DispatchNotesService {
       }
     }
 
+    // QUI-1376 — el descuento de la orden viaja en la remisión, repartido entre
+    // sus líneas como en la factura: sin él, el conductor veía por cobrar más de
+    // lo que debe el cliente y una devolución descontaba el precio sin rebaja.
+    // Si no se puede repartir, la remisión sale como siempre.
+    const order_lines = order.order_items.map((oi) => withPriceScale(oi));
+    const sold_lines = order_lines.filter((oi: any) => !oi.cancelled_at);
+    const discounted =
+      Number(order.discount_amount || 0) > 0
+        ? projectOrderInvoiceLines(sold_lines, order.discount_amount)
+        : null;
+    const line_values = new Map<number, { discount: number; tax: number }>();
+    if (discounted && !discounted.error) {
+      sold_lines.forEach((oi: any, index: number) => {
+        const line = discounted.lines[index];
+        line_values.set(oi.id, {
+          discount: Number(line.discount),
+          tax: Number(line.tax_total),
+        });
+      });
+    }
+
+    // Lo ya remitido de cada línea: la última remisión toma el resto del valor,
+    // del descuento y del impuesto, así juntas valen lo mismo que la orden.
+    const sent = await this.loadSentLineValues(
+      order_id,
+      effective_items.map((item) => item.order_item_id),
+    );
+
     // Build items from order items
     const dispatch_items: any[] = [];
+    let subtotal = 0;
     for (const dto_item of effective_items) {
-      const order_item = order.order_items.find(
+      const order_item = order_lines.find(
         (oi: any) => oi.id === dto_item.order_item_id,
       );
 
@@ -2090,15 +2309,41 @@ export class DispatchNotesService {
       // subdeclara el impuesto cuando la cantidad despachada supera 1. Se lee
       // el impuesto de la línea COMPLETA con el helper canónico y se prorratea
       // por lo despachado frente a lo ordenado.
-      const lineTaxTotal = resolveOrderLineTaxTotal(order_item);
+      const lineValue = line_values.get(order_item.id);
+      const lineTaxTotal =
+        lineValue?.tax ?? resolveOrderLineTaxTotal(order_item);
       const orderQuantity = Number(order_item.quantity) || 0;
       const dispatchedQuantity = Number(dto_item.dispatched_quantity) || 0;
       // Guarda de división por cero: si la cantidad ordenada es 0 o inválida,
       // se toma el impuesto de línea completo (factor completo).
+      const before = sent.get(order_item.id) ?? NOTHING_SENT;
+      const share = (line_total: number, already: number): number =>
+        shareOfOrderLine(line_total, already, {
+          units: dispatchedQuantity,
+          ordered: orderQuantity,
+          sent: before,
+        });
       const proratedTax =
         orderQuantity > 0
-          ? roundMoney2((lineTaxTotal * dispatchedQuantity) / orderQuantity)
+          ? share(lineTaxTotal, before.tax)
           : roundMoney2(lineTaxTotal);
+      const lineDiscount =
+        lineValue && orderQuantity > 0 ? share(lineValue.discount, before.discount) : 0;
+      // Por peso, volumen o docena el precio no es el de la unidad despachada:
+      // la línea vale su parte de la orden.
+      const scaledBase = scaledOrderLineBase(order_item);
+      const lineBase =
+        scaledBase != null
+          ? share(scaledBase, before.base)
+          : Number(order_item.unit_price || 0) * dto_item.dispatched_quantity;
+      subtotal += lineBase;
+      sent.set(order_item.id, {
+        units: before.units + dispatchedQuantity,
+        notes: before.notes + 1,
+        base: before.base + lineBase,
+        discount: before.discount + lineDiscount,
+        tax: before.tax + proratedTax,
+      });
 
       dispatch_items.push({
         product_id: order_item.product_id,
@@ -2112,11 +2357,9 @@ export class DispatchNotesService {
         ordered_quantity: order_item.quantity,
         dispatched_quantity: dto_item.dispatched_quantity,
         unit_price: order_item.unit_price,
-        discount_amount: 0,
+        discount_amount: lineDiscount,
         tax_amount: proratedTax,
-        total_price:
-          Number(order_item.unit_price || 0) * dto_item.dispatched_quantity +
-          proratedTax,
+        total_price: roundMoney2(lineBase - lineDiscount + proratedTax),
         lot_serial: dto_item.lot_serial,
       });
     }
@@ -2136,11 +2379,6 @@ export class DispatchNotesService {
     });
     await this.validateDispatchItemsStock(store_id, order_id, stockPendingItems);
 
-    const subtotal = dispatch_items.reduce(
-      (sum, item) =>
-        sum + Number(item.unit_price || 0) * item.dispatched_quantity,
-      0,
-    );
     const total_discount = dispatch_items.reduce(
       (sum, item) => sum + Number(item.discount_amount || 0),
       0,
@@ -2479,6 +2717,7 @@ export class DispatchNotesService {
    */
   private toRouteStopNoteInput(row: {
     id: number;
+    order_id?: number | null;
     grand_total: Prisma.Decimal | number | string | null;
     needs_collection: boolean | null;
     invoice?: { payment_date: Date | null } | null;
@@ -2486,6 +2725,7 @@ export class DispatchNotesService {
   }): RouteStopNoteInput {
     return {
       id: row.id,
+      order_id: row.order_id,
       grand_total: row.grand_total == null ? null : Number(row.grand_total),
       needs_collection: row.needs_collection,
       invoice: row.invoice ?? null,
@@ -2520,13 +2760,7 @@ export class DispatchNotesService {
     const route = await tx.dispatch_routes.findFirst({
       where: { id: route_id, store_id },
       include: {
-        stops: {
-          select: {
-            dispatch_note_id: true,
-            stop_sequence: true,
-            is_prepaid: true,
-          },
-        },
+        stops: { select: ROUTE_TOTALS_STOP_SELECT },
       },
     });
     if (!route) {
@@ -2593,6 +2827,7 @@ export class DispatchNotesService {
       where: { id: { in: existing_note_ids }, store_id },
       select: {
         id: true,
+        order_id: true,
         grand_total: true,
         needs_collection: true,
         invoice: { select: { payment_date: true } },
@@ -2605,27 +2840,10 @@ export class DispatchNotesService {
     for (const n of existing_notes_full)
       all_notes_by_id.set(n.id, this.toRouteStopNoteInput(n));
 
-    const all_stops_data = [
-      ...route.stops.map((s) => {
-        const note = all_notes_by_id.get(s.dispatch_note_id);
-        return {
-          dispatch_note_id: s.dispatch_note_id,
-          stop_sequence: s.stop_sequence,
-          is_extra_route: false,
-          is_prepaid: note ? resolveIsPrepaid(note) : s.is_prepaid,
-          collected_amount: 0,
-          anticipo_amount: 0,
-          change_amount: 0,
-          withholding_amount: 0,
-          credit_amount: 0,
-          notes: null,
-        };
-      }),
-      new_stop_data,
-    ];
     const { total_to_collect, total_prepaid } = computeRouteTotals(
-      all_stops_data,
+      [new_stop_data],
       all_notes_by_id,
+      route.stops,
     );
 
     await tx.dispatch_route_stops.create({
@@ -2931,6 +3149,7 @@ export class DispatchNotesService {
       candidates.map((note) => [
         note.id,
         resolveNoteCardTerminalDue({
+          id: note.id,
           grand_total: note.grand_total,
           order: order_by_id.get(note.order_id as number),
         }),
@@ -3037,17 +3256,14 @@ export class DispatchNotesService {
 
     // If items are provided, delete and recreate
     if (dto.items) {
+      const bases = await this.editedLineBases(dispatch_note, dto.items);
       return this.prisma.$transaction(async (tx) => {
         await tx.dispatch_note_items.deleteMany({
           where: { dispatch_note_id: id },
         });
 
         const items = dto.items!;
-        const subtotal = items.reduce(
-          (sum, item) =>
-            sum + Number(item.unit_price || 0) * item.dispatched_quantity,
-          0,
-        );
+        const subtotal = bases.reduce((sum, base) => sum + base, 0);
         const total_discount = items.reduce(
           (sum, item) => sum + Number(item.discount_amount || 0),
           0,
@@ -3107,7 +3323,7 @@ export class DispatchNotesService {
             ...customer_data,
             updated_at: new Date(),
             dispatch_note_items: {
-              create: items.map((item) => ({
+              create: items.map((item, index) => ({
                 product_id: item.product_id,
                 product_variant_id: item.product_variant_id,
                 location_id: item.location_id,
@@ -3117,7 +3333,7 @@ export class DispatchNotesService {
                 discount_amount: item.discount_amount || 0,
                 tax_amount: item.tax_amount || 0,
                 total_price:
-                  Number(item.unit_price || 0) * item.dispatched_quantity -
+                  bases[index] -
                   Number(item.discount_amount || 0) +
                   Number(item.tax_amount || 0),
                 lot_serial: item.lot_serial,

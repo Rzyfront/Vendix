@@ -39,4 +39,8 @@ export interface BulkImageUploadResult {
   failed: number;
   skipped: number;
   results: BulkImageSkuResult[];
+  /** Carpetas SKU del ZIP completo. */
+  total_skus?: number;
+  /** Desde dónde sigue la próxima parte; `null` = terminó. */
+  next_offset?: number | null;
 }

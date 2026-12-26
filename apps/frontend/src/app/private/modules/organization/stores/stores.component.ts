@@ -72,6 +72,7 @@ import {
   DropdownAction,
   IconComponent,
   PaginationComponent} from '../../../../shared/components/index';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 /** Period the organization cards are loaded with (QUI-1035). */
 export interface OrganizationPeriod {
@@ -131,6 +132,7 @@ const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
           </p>
         </div>
         <app-options-dropdown
+          [adaptive]="true"
           [filters]="periodFilters()"
           [filterValues]="periodFilterValues()"
           title="Período"
@@ -359,7 +361,7 @@ export class StoresComponent implements OnInit {
   readonly stores = signal<StoreListItem[]>([]);
   readonly isLoading = signal(false);
   // Server-side pagination: the API pages at 10 by default (QUI-984).
-  readonly pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
   readonly profitLoss = signal<OrganizationProfitLossSummary | null>(null);
   readonly statsLoading = signal(false);
   readonly ingresosSubText = computed(() =>
@@ -391,10 +393,16 @@ export class StoresComponent implements OnInit {
       },
     ];
     if (this.selectedPreset() === 'custom') {
-      filters.push(
-        { key: 'start_date', label: 'Fecha inicio', type: 'date' },
-        { key: 'end_date', label: 'Fecha fin', type: 'date' },
-      );
+      filters.push({
+        key: 'range',
+        label: 'Fechas',
+        type: 'date-range',
+        startKey: 'start_date',
+        endKey: 'end_date',
+        calendar: true,
+        emptyWhenUnset: true,
+        requireBothEnds: true,
+      });
     }
     return filters;
   });
@@ -804,6 +812,7 @@ openCreateStoreModal(): void {
     const end = (values['end_date'] as string) || '';
     if (start) next['start_date'] = start;
     if (end) next['end_date'] = end;
+    if (values['range_preset']) next['range_preset'] = values['range_preset'];
     this._periodFilterValues.set(next);
 
     const result = validateCustomRange(start, end);

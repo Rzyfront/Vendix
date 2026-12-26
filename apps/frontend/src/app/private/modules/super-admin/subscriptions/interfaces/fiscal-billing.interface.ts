@@ -304,7 +304,8 @@ export type PlatformResolutionDocumentType =
   | 'sales_invoice'
   | 'support_document'
   | 'credit_note'
-  | 'debit_note';
+  | 'debit_note'
+  | 'support_adjustment_note';
 
 export interface PlatformResolution {
   id: number;
@@ -400,6 +401,8 @@ export interface VendorSupportFiscalSettings {
 
 export interface VendorSupportFiscalConfig {
   settings: VendorSupportFiscalSettings;
+  /** Hay certificado, software y PIN para emitir documento soporte. */
+  credentials_ready: boolean;
   platform_organization_id: number | null;
   accounting_entity_id: number | null;
   dian_config: MaskedDianConfiguration | null;
@@ -440,6 +443,7 @@ export interface VendorSupportFiscalTransmission {
   rejected_at?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
+  fiscal_outcome?: VendorSupportFiscalOutcome;
   dian_configuration?: {
     id: number;
     name: string;
@@ -457,6 +461,202 @@ export interface VendorSupportFiscalTransmission {
     issue_date: string;
     created_at?: string | null;
   } | null;
+}
+
+/** Qué se sabe del envío: `uncertain` = la DIAN no respondió con claridad. */
+export type VendorSupportFiscalOutcome =
+  | 'none'
+  | 'accepted'
+  | 'accepted_test'
+  | 'in_progress'
+  | 'uncertain'
+  | 'rejected'
+  | 'failed'
+  | 'cancelled';
+
+export interface VendorSupportDocumentItem {
+  description: string;
+  quantity: number;
+  unit_price: number;
+}
+
+export interface VendorSupportDocumentPayload {
+  vendor_document_type: string;
+  vendor_nit: string;
+  vendor_nit_dv?: string | null;
+  vendor_name: string;
+  vendor_person_type: string;
+  vendor_country_code: string;
+  vendor_department_name?: string | null;
+  vendor_city_code?: string | null;
+  vendor_city_name?: string | null;
+  vendor_address: string;
+  vendor_postal_code?: string | null;
+  vendor_email?: string | null;
+  invoice_number: string;
+  issue_date: string;
+  items: VendorSupportDocumentItem[];
+  tax_rate: number;
+  withholding_concept_ids: number[];
+  payment_form: string;
+  payment_means_code: string;
+  due_date?: string | null;
+  account_code: string;
+  description?: string | null;
+}
+
+export interface VendorSupportClosedDeclaration {
+  id: number;
+  declaration_type: string;
+  period_start: string;
+  period_end: string;
+}
+
+export interface VendorSupportDocument {
+  id: number;
+  status: 'pending' | 'approved' | 'paid' | 'void';
+  vendor_document_type: string | null;
+  vendor_nit: string;
+  vendor_nit_dv: string | null;
+  vendor_name: string;
+  vendor_person_type: string | null;
+  vendor_country_code: string | null;
+  vendor_department_name: string | null;
+  vendor_city_code: string | null;
+  vendor_city_name: string | null;
+  vendor_address: string | null;
+  vendor_postal_code: string | null;
+  vendor_email: string | null;
+  invoice_number: string;
+  issue_date: string;
+  items: VendorSupportDocumentItem[] | null;
+  subtotal: string | number | null;
+  tax_rate: string | number | null;
+  tax_amount: string | number | null;
+  total: string | number;
+  withholdings: Array<{
+    concept_id: number;
+    name?: string | null;
+    amount: number;
+  }> | null;
+  withholding_amount: string | number | null;
+  payment_form: string | null;
+  payment_means_code: string | null;
+  due_date: string | null;
+  account_code: string;
+  description: string | null;
+  has_pdf: boolean;
+  approved_journal_entry_id?: number | null;
+  paid_journal_entry_id?: number | null;
+  /** Solo en el detalle: aprobadas o presentadas que ya incluyen la compra. */
+  closed_declarations?: VendorSupportClosedDeclaration[];
+  /** Solo al aprobar: por qué el envío automático no arrancó. */
+  send_error?: string | null;
+  fiscal_outcome: VendorSupportFiscalOutcome;
+  fiscal_transmission: {
+    id: number;
+    document_number: string;
+    transmission_status: string;
+    cuds: string | null;
+    error_message: string | null;
+  } | null;
+  actions: {
+    can_edit: boolean;
+    can_correct: boolean;
+    can_transmit: boolean;
+    /** Falta su asiento, o su reverso si está anulado: se puede repetir. */
+    can_post_entry?: boolean;
+    void_blocked_reason: string | null;
+  };
+}
+
+/** Valores en pesos con dos decimales, como texto. */
+export interface VendorSupportAdjustmentAmounts {
+  subtotal: string;
+  tax_amount: string;
+  total: string;
+  withholding_amount: string;
+  net_amount: string;
+}
+
+export interface VendorSupportAdjustmentNote
+  extends VendorSupportAdjustmentAmounts {
+  id: number;
+  document_number: string;
+  outcome: VendorSupportFiscalOutcome;
+  error_message: string | null;
+  cuds: string | null;
+  accepted_at: string | null;
+  type: 'void' | 'partial';
+  concept_code: string;
+  reason: string;
+  issue_date: string;
+  lines: { index: number; amount: string }[];
+  withholdings: { name: string; amount: string }[];
+  /** Ya se le había pagado: lo que el proveedor debe devolver. */
+  refund_due: string | null;
+  /** Aceptada en producción, pero falta su asiento. */
+  entry_missing: boolean;
+  /** Falta su asiento y ya se puede repetir. */
+  can_post_entry: boolean;
+  /** Fecha del asiento si quedó en otro mes que la nota. */
+  moved_entry_date: string | null;
+  /** Declaraciones de su período que ya se cerraron sin ella. */
+  missed_declarations: VendorSupportClosedDeclaration[];
+}
+
+/** Lo que queda de un documento soporte aceptado y sus notas de ajuste. */
+export interface VendorSupportAdjustments {
+  version: string;
+  is_test: boolean;
+  document_number: string | null;
+  /** Rechazada o sin enviar: se corrige con el mismo número. */
+  open_note_id: number | null;
+  blocked_reason: string | null;
+  remaining: VendorSupportAdjustmentAmounts & {
+    lines: {
+      index: number;
+      description: string;
+      amount: string;
+      remaining: string;
+    }[];
+  };
+  notes: VendorSupportAdjustmentNote[];
+}
+
+export interface VendorSupportAdjustmentPayload {
+  type: 'void' | 'partial';
+  concept_code?: string;
+  reason: string;
+  lines?: { index: number; amount: number }[];
+}
+
+export interface VendorSupportAdjustmentPreview
+  extends VendorSupportAdjustmentAmounts {
+  version: string;
+  withholdings: { name: string; amount: string }[];
+  remaining: VendorSupportAdjustmentAmounts;
+  refund_due: string | null;
+  accounting: { account: string; debit: string; credit: string }[];
+  closed_declarations: VendorSupportClosedDeclaration[];
+}
+
+export interface VendorSupportDocumentQuery {
+  page?: number;
+  limit?: number;
+  status?: string;
+  search?: string;
+}
+
+export interface PlatformWithholdingConcept {
+  id: number;
+  code: string;
+  name: string;
+  /** Fracción (0.1 = 10 %). */
+  rate: number;
+  withholding_type: string;
+  /** Base mínima en pesos en el año de la compra; 0 si no hay. */
+  min_base?: number;
 }
 
 export interface VendorSupportFiscalQuery {

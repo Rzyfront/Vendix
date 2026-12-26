@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { OnEvent } from '@nestjs/event-emitter';
+import { Prisma } from '@prisma/client';
 import { EmailService } from '../../../../email/email.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -19,6 +20,9 @@ import {
   buildBlindCloseEmail,
   stripEmailScripts,
 } from '../../cash-registers/sessions/blind-close-email.template';
+import { findOwnerEmails } from '../../cash-registers/sessions/owner-emails';
+import { CASH_CLOSE_REPORT_FLOW } from '../../cash-registers/close-notice/close-notice.provider';
+import { NoticeDeliveriesService } from '../../notifications/external/notice-deliveries.service';
 import { PrintGatewayService } from '../services/print-gateway.service';
 import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 
@@ -34,6 +38,9 @@ import { NotificationFlowPolicyService } from '../../notifications/flows/notific
  *
  * QUI-1196: el flujo `cash_blind_close_email` de la tienda decide si sale
  * (Configuración → Notificaciones); sin configuración sale como siempre.
+ *
+ * QUI-1379: el dueño que también está en «Enviar cada cierre» recibe solo ese
+ * envío, que lleva el PDF, se reintenta y se ve en el detalle del cierre.
  *
  * Nunca lanza: el cierre ya quedó confirmado; un fallo solo se registra.
  */
@@ -75,15 +82,18 @@ export class CashSessionBlindCloseEmailListener {
       where: { id: event.store_id },
       select: { name: true, organization_id: true },
     });
-    const owners = store
-      ? await this.findOwnerEmails(store.organization_id)
+    const all_owners = store
+      ? await findOwnerEmails(this.globalPrisma, store.organization_id)
       : [];
-    if (owners.length === 0) {
+    if (all_owners.length === 0) {
       this.logger.warn(
         `Cierre ciego de la sesión ${event.session_id}: la tienda ${event.store_id} no tiene dueño con correo; no se envió el detalle.`,
       );
       return;
     }
+    const covered = await this.coveredByCloseNotice(event);
+    const owners = all_owners.filter((email) => !covered?.has(email));
+    if (owners.length === 0) return;
 
     const sessions = this.moduleRef.get(SessionsService, { strict: false });
     const report = await sessions.getCloseReport(event.session_id);
@@ -119,6 +129,7 @@ export class CashSessionBlindCloseEmailListener {
       html = blindCloseFallbackHtml(content.lines);
     }
 
+    if (!covered) await this.markOwnersEmailed(event);
     for (const to of owners) {
       const result = await this.email.sendEmail(
         to,
@@ -134,36 +145,36 @@ export class CashSessionBlindCloseEmailListener {
     }
   }
 
+  /** El repaso de cierres sin avisar no les repite a los dueños lo que sale aquí. */
+  private async markOwnersEmailed(event: CashRegisterClosedEvent): Promise<void> {
+    try {
+      await this.globalPrisma.$executeRaw(Prisma.sql`
+        UPDATE cash_register_sessions
+        SET summary = jsonb_set(summary, '{close_notice,owners_emailed}', 'true'::jsonb)
+        WHERE id = ${event.session_id} AND store_id = ${event.store_id}`);
+    } catch (error) {
+      this.logger.warn(
+        `Cierre ciego de la sesión ${event.session_id}: no se pudo anotar el correo a los dueños (${(error as Error)?.message}).`,
+      );
+    }
+  }
+
   /**
-   * Dueños activos de la organización de la tienda, con correo. El rol `owner`
-   * cuenta si es el del sistema (`organization_id` nulo) o el de esa misma
-   * organización: nunca un rol `owner` de otra organización.
+   * Correos que ya cubre «Enviar cada cierre». `null` = no se pudo saber: no se
+   * omite a nadie, mejor un correo repetido que ninguno.
    */
-  private async findOwnerEmails(organization_id: number): Promise<string[]> {
-    const users = await this.globalPrisma.users.findMany({
-      where: {
-        organization_id,
-        state: 'active',
-        email: { not: null },
-        user_roles: {
-          some: {
-            roles: {
-              name: 'owner',
-              OR: [{ organization_id: null }, { organization_id }],
-            },
-          },
-        },
-      },
-      select: { email: true },
-      orderBy: { id: 'asc' },
-    });
-    const seen = new Set<string>();
-    return users
-      .map((user) => user.email?.trim().toLowerCase() ?? '')
-      .filter((email) => {
-        if (!email || seen.has(email)) return false;
-        seen.add(email);
-        return true;
-      });
+  private async coveredByCloseNotice(event: CashRegisterClosedEvent): Promise<Set<string> | null> {
+    try {
+      return await this.moduleRef
+        .get(NoticeDeliveriesService, { strict: false })
+        .enqueuedEmails(CASH_CLOSE_REPORT_FLOW, event.store_id, event.session_id, {
+          blind_close: true,
+        });
+    } catch (error) {
+      this.logger.warn(
+        `Cierre ciego de la sesión ${event.session_id}: no se pudo revisar «Enviar cada cierre» (${(error as Error)?.message}); se envía a todos los dueños.`,
+      );
+      return null;
+    }
   }
 }

@@ -235,6 +235,73 @@ describe('ProductVariantService', () => {
     });
   });
 
+  describe('valores esperados', () => {
+    it.each([
+      [1, true],
+      [0, false],
+    ])('con %i filas iguales a lo leído, escribe: %s', async (count, writes) => {
+      const row = {
+        id: 1,
+        product_id: 10,
+        price_override: 50,
+        is_on_sale: false,
+        sale_price: null,
+        products: { id: 10, store_id: 1, product_type: 'physical', base_price: 100 },
+      };
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(row);
+      mockPrismaService.product_variants.findFirst.mockResolvedValue(row);
+      mockPrismaService.product_variants.update.mockClear();
+      mockPrismaService.product_variants.update.mockResolvedValue(row);
+      const updateMany = jest.fn().mockResolvedValue({ count });
+      (mockPrismaService.product_variants as any).updateMany = updateMany;
+
+      const saved = service.updateVariant(
+        1,
+        { price_override: 60 } as any,
+        undefined,
+        { price_override: 50 },
+      );
+      if (writes) await saved;
+      else await expect(saved).rejects.toMatchObject({ status: 409 });
+      expect(updateMany.mock.calls[0][0].where).toEqual({ price_override: 50, id: 1 });
+      expect(mockPrismaService.product_variants.update).toHaveBeenCalledTimes(
+        writes ? 1 : 0,
+      );
+    });
+
+    it('si cambió el precio del producto que la variante hereda, no escribe', async () => {
+      const row = {
+        id: 1,
+        product_id: 10,
+        price_override: null,
+        products: { id: 10, store_id: 7, product_type: 'physical', base_price: 200 },
+      };
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(row);
+      const guardProduct = jest.fn().mockResolvedValue({ count: 0 });
+      (mockPrismaService.products as any).updateMany = guardProduct;
+      const guardVariant = jest.fn().mockResolvedValue({ count: 1 });
+      (mockPrismaService.product_variants as any).updateMany = guardVariant;
+      const read = { base_price: 100, is_on_sale: false, sale_price: null };
+
+      await expect(
+        service.updateVariant(
+          1,
+          { price_override: 108 } as any,
+          undefined,
+          { price_override: null },
+          read,
+        ),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(guardProduct.mock.calls[0][0].where).toEqual({
+        ...read,
+        id: 10,
+        store_id: 7,
+      });
+      expect(guardVariant).not.toHaveBeenCalled();
+      expect(mockPrismaService.product_variants.update).not.toHaveBeenCalled();
+    });
+  });
+
   // QUI-1118 — los endpoints sueltos de variante validaban el SKU pero no el
   // código de barras: el POS terminaba agregando otro producto al escanear.
   describe('código de barras único (QUI-1118)', () => {
@@ -315,6 +382,33 @@ describe('ProductVariantService', () => {
         'El código de barras ya está en uso por una variante del producto "Producto C"',
       );
       expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateVariant — fijar el stock con saldo negativo (QUI-1365)', () => {
+    it.each([
+      { rows: [{ location_id: 5, total: -10 }], change: 18, at: 5 },
+      { rows: [{ location_id: 5, total: -3 }, { location_id: 6, total: 5 }], change: 6, at: 6 },
+      { rows: [{ location_id: 5, total: 2 }], change: 6, at: 5 },
+    ])('contar 8 con $rows ajusta $change', async ({ rows, change, at }) => {
+      const variant = {
+        id: 1, product_id: 10, sku: 'V-1', is_on_sale: false, track_inventory_override: null,
+        products: { id: 10, store_id: 1, product_type: 'physical', base_price: 100 },
+      };
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(variant);
+      mockPrismaService.product_variants.update.mockResolvedValue(variant);
+      (mockPrismaService as any).$queryRaw = jest.fn().mockResolvedValue(rows);
+      // Sin flujos que gobiernen el ajuste.
+      (mockPrismaService as any).workflow_definitions = { findMany: jest.fn().mockResolvedValue([]) };
+
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ user_id: 1 } as any);
+
+      await service.updateVariant(1, { stock_quantity: 8 } as any);
+
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({ location_id: at, quantity_change: change }),
+        expect.anything(),
+      );
     });
   });
 
@@ -669,6 +763,50 @@ describe('ProductVariantService', () => {
           include: expect.any(Object),
         });
       });
+    });
+  });
+
+  describe('removeVariant — la foto sale solo si el borrado se confirma', () => {
+    const key = 'organizations/acme-1/stores/tienda-1/products/roja.webp';
+    const setUp = (uses = 0) => {
+      const tx = {
+        product_variants: { update: jest.fn(), delete: jest.fn().mockResolvedValue({ id: 7 }) },
+        product_images: { delete: jest.fn().mockResolvedValue({}), count: jest.fn().mockResolvedValue(uses) },
+      };
+      const unscoped = {
+        $transaction: jest.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+        product_images: { count: jest.fn().mockResolvedValue(uses) },
+      };
+      const target = service as any;
+      target.prisma = {
+        product_variants: {
+          findUnique: jest.fn().mockResolvedValue({ id: 7, image_id: 3, product_images: { image_url: key } }),
+        },
+        stock_reservations: { count: jest.fn().mockResolvedValue(0) },
+        stock_levels: { aggregate: jest.fn().mockResolvedValue({ _sum: { quantity_on_hand: 0 } }) },
+        withoutScope: () => unscoped,
+      };
+      jest.spyOn(target, 'cleanupVariantForeignKeys').mockResolvedValue(undefined);
+      return tx;
+    };
+    const deleted = () => mockS3Service.deleteFile.mock.calls.map(([file]) => file);
+
+    it('borrado rechazado: la variante y su foto siguen', async () => {
+      const tx = setUp();
+      tx.product_variants.delete.mockRejectedValue(new Error('tiene ventas'));
+      await expect(service.removeVariant(7)).rejects.toThrow('tiene ventas');
+      expect(deleted()).toEqual([]);
+    });
+
+    it('borrado confirmado: salen la foto y su miniatura, salvo que otra la use', async () => {
+      setUp();
+      await expect(service.removeVariant(7)).resolves.toEqual({ id: 7 });
+      expect(deleted()).toEqual([key, key.replace('roja', 'thumb_roja')]);
+
+      mockS3Service.deleteFile.mockClear();
+      setUp(1);
+      await service.removeVariant(7);
+      expect(deleted()).toEqual([]);
     });
   });
 });

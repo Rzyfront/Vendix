@@ -3,6 +3,11 @@ import {
   InventoryToolServices,
 } from './inventory.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import {
+  markInProcessWriteApplied,
+  normalizeToolResult,
+} from '../tool-result.normalizer';
 
 /**
  * Track B paso 5 — contrato O-14 / O-15 (inventario writes).
@@ -25,6 +30,7 @@ describe('inventory.tools · O-14 manage_stock_transfers / O-15 approve_stock_ad
       adjustmentsService: {
         getAdjustmentById: jest.fn(),
         approveAdjustment: jest.fn(),
+        loadStockControlForAgent: jest.fn().mockResolvedValue([]),
       } as any,
       movementsService: {} as any,
       locationsService: {
@@ -427,6 +433,59 @@ describe('inventory.tools · O-14 manage_stock_transfers / O-15 approve_stock_ad
 
       expect(answer.error).toMatch(/ya fue aprobado/);
       expect(approveAdjustment).not.toHaveBeenCalled();
+    });
+
+    describe('si falla a la mitad, dice cuáles sí quedaron aprobados', () => {
+      const approve = async (error: Error) => {
+        const saved = new Set<number>();
+        const { tools } = buildTools({
+          adjustmentsService: {
+            getAdjustmentById: jest.fn(async (id: number) => ({
+              ...ADJUSTMENT,
+              id,
+              approved_at: saved.has(id) ? '2026-12-24' : null,
+            })),
+            approveAdjustment: jest.fn(async (id: number) => {
+              if (id === 3) throw error;
+              saved.add(id);
+            }),
+          } as any,
+        });
+        const output = markInProcessWriteApplied(
+          await getTool(tools, 'approve_stock_adjustment').handler!(
+            { adjustment_ids: [1, 2, 3, 4] },
+            CONTEXT,
+          ),
+        );
+        return {
+          answer: JSON.parse(output as string),
+          result: normalizeToolResult(output, { write: true }),
+        };
+      };
+
+      it('el sistema lo rechazó: aplicado a medias, no «no se aplicó»', async () => {
+        const { answer, result } = await approve(
+          new VendixHttpException(ErrorCodes.INV_ADJ_001),
+        );
+        expect(result).toMatchObject({ status: 'ok', effect_status: 'applied' });
+        expect(answer.summary).toMatch(
+          /^Quedaron aprobados 2 ajustes: #1, #2\. 1 no se aprobó: #3.*Sin intentar: #4\.$/,
+        );
+        expect(answer.summary.length).toBeLessThanOrEqual(200);
+        expect(answer).toMatchObject({
+          adjustment_ids: [1, 2],
+          no_aprobado: 3,
+          sin_intentar: [4],
+          quedo: { aprobados: [1, 2], sin_aprobar: [] },
+        });
+      });
+
+      it('se cayó en ese ajuste: queda sin confirmar', async () => {
+        const { answer } = await approve(new Error('timeout'));
+        expect(answer.summary).toContain('1 sin confirmar: #3');
+        expect(answer.sin_confirmar).toBe(3);
+        expect(answer.no_aprobado).toBeUndefined();
+      });
     });
   });
 
@@ -1014,5 +1073,169 @@ describe('inventory.tools · O-14 manage_stock_transfers / O-15 approve_stock_ad
 
       expect(answer.error).toMatch(/tienda/);
     });
+  });
+});
+
+describe('inventory.tools · las listas dicen cuánto hay de verdad', () => {
+  const CONTEXT = { store_id: 7, organization_id: 3, user_id: 11, roles: [] };
+  const run = async (
+    name: string,
+    args: Record<string, unknown>,
+    services: Partial<InventoryToolServices>,
+  ) => {
+    const tool = createInventoryTools(services as InventoryToolServices).find(
+      (candidate) => candidate.name === name,
+    )!;
+    return JSON.parse(await tool.handler!(args, CONTEXT as any));
+  };
+
+  it('get_inventory_locations pide más de 10 y no presenta la página como el total', async () => {
+    const findAll = jest.fn().mockResolvedValue({
+      data: Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: `B${i}` })),
+      meta: { total: 63, page: 1, limit: 50, totalPages: 2 },
+    });
+    const services = { locationsService: { findAll } as any };
+    const first = await run('get_inventory_locations', {}, services);
+    expect(findAll).toHaveBeenCalledWith(
+      expect.objectContaining({ is_active: true, limit: 50, page: 1 }),
+    );
+    expect(first).toMatchObject({
+      summary: '63 bodega(s)',
+      total: 63,
+      has_more: true,
+    });
+    expect(first.aviso).toContain('page=2');
+    await run('get_inventory_locations', { page: 2 }, services);
+    expect(findAll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 2 }),
+    );
+  });
+
+  it('con 12 bodegas las trae todas y no anuncia más', async () => {
+    const findAll = jest.fn().mockResolvedValue({
+      data: Array.from({ length: 12 }, (_, i) => ({ id: i + 1 })),
+      meta: { total: 12 },
+    });
+    const all = await run(
+      'get_inventory_locations',
+      {},
+      { locationsService: { findAll } as any },
+    );
+    expect(all.data).toHaveLength(12);
+    expect(all).toMatchObject({ total: 12, has_more: false });
+    expect(all.aviso).toBeUndefined();
+  });
+
+  it('get_low_stock_alerts cuenta todas aunque muestre 20', async () => {
+    const getLowStockAlerts = jest.fn().mockResolvedValue(
+      Array.from({ length: 34 }, (_, i) => ({
+        productId: i,
+        currentStock: 1,
+        reorderPoint: 5,
+      })),
+    );
+    const out = await run(
+      'get_low_stock_alerts',
+      {},
+      { inventoryIntegrationService: { getLowStockAlerts } as any },
+    );
+    expect(out.data).toHaveLength(20);
+    expect(out).toMatchObject({
+      summary: '34 producto(s) en su mínimo o por debajo',
+      total: 34,
+      has_more: true,
+    });
+  });
+
+  it('get_stock_movements pasa la página y usa el total del servicio', async () => {
+    const findAll = jest.fn().mockResolvedValue({
+      data: [{ id: 1 }],
+      meta: { total: 41 },
+    });
+    const out = await run(
+      'get_stock_movements',
+      { page: 2 },
+      { movementsService: { findAll } as any },
+    );
+    expect(findAll).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 2, limit: 20 }),
+    );
+    expect(out).toMatchObject({ summary: '41 movimiento(s)', has_more: true });
+  });
+
+  it('get_stock_levels corta en 50 y conserva los dos avisos por separado', async () => {
+    const out = await run(
+      'get_stock_levels',
+      {},
+      {
+        stockLevelsService: {
+          findAll: jest.fn().mockResolvedValue(
+            Array.from({ length: 60 }, (_, i) => ({
+              product_id: i,
+              products: { name: `P${i}`, track_inventory: false },
+            })),
+          ),
+          getImplicitLocationForAgent: jest
+            .fn()
+            .mockResolvedValue({ name: 'Principal' }),
+        } as any,
+      },
+    );
+    expect(out.data).toHaveLength(50);
+    expect(out.aviso).toContain('offset=50');
+    expect(out.sin_control).toContain('adjust_stock');
+    expect(out.alcance).toContain('Principal');
+  });
+
+  it('¿alcanza? responde por la bodega que se pregunta, sin sumarle las otras', async () => {
+    const services = {
+      inventoryIntegrationService: {
+        validateConsolidatedStockAvailability: jest.fn().mockResolvedValue({
+          isAvailable: true,
+          totalAvailable: 55,
+          locations: [
+            { locationId: 4, locationName: 'Norte', available: 50, type: 'warehouse' },
+            { locationId: 3, locationName: 'Sur', available: 5, type: 'warehouse' },
+          ],
+          suggestedAllocation: [{ locationId: 4, quantity: 40 }],
+        }),
+      } as any,
+      adjustmentsService: {
+        loadStockControlForAgent: jest.fn().mockResolvedValue([]),
+      } as any,
+    };
+    const ask = (args: Record<string, unknown>) =>
+      run('check_stock_availability', { product_id: 12, quantity: 40, ...args }, services);
+
+    const south = await ask({ location_id: 3 });
+    expect(south).toMatchObject({
+      is_available: false,
+      total_available: 5,
+      available_elsewhere: 50,
+    });
+    expect(south.summary).toBe(
+      'No alcanza en Sur: hay 5 disponibles y se necesitan 40. En otras bodegas hay 50',
+    );
+    expect(await ask({ location_id: 4 })).toMatchObject({
+      is_available: true,
+      suggested_allocation: [{ locationId: 4, quantity: 40 }],
+    });
+    // Sin bodega, como siempre: suma todas.
+    const all = await ask({});
+    expect(all).toMatchObject({ is_available: true, total_available: 55 });
+    expect(all).not.toHaveProperty('available_elsewhere');
+  });
+
+  it('lo que hay que reponer se puede pedir de un solo producto', async () => {
+    const alert = (productId: number) => ({ productId, reorderPoint: 5, currentStock: 1 });
+    const services = {
+      inventoryIntegrationService: {
+        getLowStockAlerts: jest.fn().mockResolvedValue([alert(1), alert(2)]),
+      } as any,
+    };
+    expect((await run('get_low_stock_alerts', {}, services)).data).toHaveLength(2);
+    expect((await run('get_low_stock_alerts', { product_id: 2 }, services)).data).toEqual([
+      expect.objectContaining({ product_id: 2 }),
+    ]);
   });
 });

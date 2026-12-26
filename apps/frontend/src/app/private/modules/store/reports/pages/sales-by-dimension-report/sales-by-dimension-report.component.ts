@@ -24,7 +24,6 @@ import { DateRangeFilter } from '../../../analytics/interfaces/analytics.interfa
 import {
   getDefaultStartDate,
   getDefaultEndDate,
-  toLocalDateString,
 } from '../../../../../../shared/utils/date.util';
 import {
   queryParamsToDateRange,
@@ -45,8 +44,12 @@ import {
   SalesByDimensionRow,
   SalesByDimensionSummary,
 } from '../../../analytics/interfaces/sales-analytics.interface';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../analytics/components/export-button/export-button.component';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { SuppliersService } from '../../../inventory/services/suppliers.service';
 import { BrandsService } from '../../../products/services/brands.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const VIEW_VALUES: SalesDimensionView[] = ['product', 'user', 'customer'];
 const PAGE_SIZE = 20;
@@ -68,6 +71,7 @@ const EMPTY_SUMMARY: SalesByDimensionSummary = {
     IconComponent,
     OptionsDropdownComponent,
     DateRangeFilterComponent,
+    ExportButtonComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
   ],
@@ -141,23 +145,25 @@ const EMPTY_SUMMARY: SalesByDimensionSummary = {
           <div class="flex items-end gap-2 flex-wrap shrink-0">
             <vendix-date-range-filter
               [value]="dateRange()"
+              [calendar]="true"
+              [withTime]="true"
               (valueChange)="onDateRangeChange($event)"
             ></vendix-date-range-filter>
             <app-options-dropdown
-              [panelFit]="true"
+              [adaptive]="true"
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"
-              [actions]="dropdownActions()"
+              [actions]="dropdownActions"
               [showActions]="true"
-              triggerLabel="Acciones"
-              triggerIcon="plus"
+              triggerLabel="Filtros"
+              triggerIcon="filter"
               [debounceMs]="350"
-              [isLoading]="exporting()"
               (filterChange)="onFiltersDropdownChange($event)"
               (clearAllFilters)="onClearAllFilters()"
               (actionClick)="onActionsDropdownClick($event)"
             ></app-options-dropdown>
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()" />
           </div>
         </div>
 
@@ -200,13 +206,14 @@ export class SalesByDimensionReportComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly toastService = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly suppliersService = inject(SuppliersService);
   private readonly brandsService = inject(BrandsService);
 
-  readonly limit = PAGE_SIZE;
+  readonly limit = initialPageSize(PAGE_SIZE);
 
   readonly dimension = signal<SalesDimension>(
     (this.route.snapshot.data['dimension'] as SalesDimension) ?? 'supplier',
@@ -231,11 +238,8 @@ export class SalesByDimensionReportComponent implements OnInit {
 
   readonly view = signal<SalesDimensionView>('product');
   readonly selectedIds = signal<string[]>([]);
-  readonly dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Período compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
   private readonly entityOptions = signal<{ value: string; label: string }[]>([]);
 
   readonly netSalesLabel = computed(() =>
@@ -274,10 +278,9 @@ export class SalesByDimensionReportComponent implements OnInit {
 
   readonly dropdownFilterValues = signal<FilterValues>({});
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
+  readonly dropdownActions: DropdownAction[] = [
     { action: 'refresh', label: 'Actualizar', icon: 'refresh-cw' },
-    { action: 'export-xlsx', label: 'Exportar XLSX', icon: 'download' },
-  ]);
+  ];
 
   private money = (v: unknown): string =>
     this.currencyService.format(Number(v) || 0, 0);
@@ -372,12 +375,7 @@ export class SalesByDimensionReportComponent implements OnInit {
 
     const qp = this.route.snapshot.queryParamMap;
     const urlRange = queryParamsToDateRange(qp);
-    const range: DateRangeFilter = urlRange ?? {
-      start_date: getDefaultStartDate(),
-      end_date: getDefaultEndDate(),
-      preset: 'thisMonth',
-    };
-    this.dateRange.set(range);
+    if (urlRange) this.dateRange.set(urlRange);
 
     const urlView = qp.get('view') as SalesDimensionView | null;
     this.view.set(urlView && VIEW_VALUES.includes(urlView) ? urlView : 'product');
@@ -476,8 +474,6 @@ export class SalesByDimensionReportComponent implements OnInit {
     if (action === 'refresh') {
       this.analyticsService.requestInvalidation();
       this.loadData();
-    } else if (action === 'export-xlsx') {
-      this.exportReport();
     }
   }
 
@@ -507,7 +503,7 @@ export class SalesByDimensionReportComponent implements OnInit {
       view: this.view(),
       date_range: this.dateRange(),
       page: this.page(),
-      limit: PAGE_SIZE,
+      limit: this.limit,
     };
   }
 
@@ -536,25 +532,14 @@ export class SalesByDimensionReportComponent implements OnInit {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
     const { dimension, ids, date_range } = this.buildQuery();
-    this.analyticsService
-      .exportSalesByDimension({ dimension, ids, date_range })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `ventas-por-${dimension === 'supplier' ? 'proveedor' : 'marca'}_${toLocalDateString()}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.toastService.error(`Error al exportar ${this.title().toLowerCase()}`);
-          this.exporting.set(false);
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportReport('sales/by-dimension', { dimension, ids, date_range }),
+      {
+        base: `ventas_por_${dimension === 'supplier' ? 'proveedor' : 'marca'}`,
+        range: date_range,
+      },
+      this.exporting,
+    );
   }
 }

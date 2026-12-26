@@ -10,6 +10,10 @@ import { OrderLeaseService } from 'src/common/locks/order-lease.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { InvoicingService } from '../invoicing.service';
 import { UNITLESS_REFUNDS } from '../invoice-flow/invoice-flow.service';
+import {
+  ORDER_ROUTE_RETURNS,
+  type OrderRouteReturns,
+} from '../../dispatch-routes/utils/route-returned-units.util';
 import { CREDIT_FINAL_CONSUMER_MESSAGE, OneShotEmissionService } from '../one-shot-emission.service';
 import { evaluateOrderHolder, isUnidentifiedHolder } from '../utils/order-acquirer-holder.util';
 import {
@@ -49,7 +53,7 @@ const BLOCKED_ERROR_ENTRY: Record<BulkInvoiceBlockedCode, ErrorCodeEntry> = {
   in_process: ErrorCodes.ORDERS_BULK_LOCKED_001,
 };
 
-interface BulkOrderRow {
+interface BulkOrderRow extends OrderRouteReturns {
   id: number;
   order_number: string;
   state: string;
@@ -257,6 +261,7 @@ export class OrdersBulkInvoicingService {
         payment_form: true,
         grand_total: true,
         active_financial_split_id: true,
+        dispatch_notes: ORDER_ROUTE_RETURNS,
         payments: {
           select: {
             state: true,

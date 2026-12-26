@@ -107,6 +107,34 @@ describe('memberships.tools · membresías', () => {
     );
   });
 
+  it('list_memberships dice el total real y no entrega el contacto', async () => {
+    const { byName } = buildTools({
+      membershipsService: {
+        findAll: jest.fn().mockResolvedValue({
+          data: [
+            {
+              ...MEMBERSHIP,
+              customer: {
+                id: 4,
+                first_name: 'Ana',
+                last_name: 'Ríos',
+                email: 'ana@example.com',
+                phone: '300',
+              },
+            },
+          ],
+          meta: { total: 25, page: 1, limit: 1, totalPages: 25 },
+        }),
+      },
+    });
+    const out = await run(byName.list_memberships, { limit: 1 });
+    expect(out.total).toBe(25);
+    expect(out.has_more).toBe(true);
+    expect(out.data[0].customer).toEqual({ id: 4, name: 'Ana Ríos' });
+    const full = await run(byName.list_memberships, { detail: true });
+    expect(full.data[0].customer.email).toBe('ana@example.com');
+  });
+
   it('sell_membership nombra el plan y vende en pending_payment', async () => {
     const { deps, byName } = buildTools();
     const args = { customer_id: 4, plan_id: 2 };
@@ -169,5 +197,30 @@ describe('memberships.tools · membresías', () => {
     });
     expect(out.granted).toBe(false);
     expect(out.resumen).toContain('denied_expired');
+  });
+
+  describe('planes con impuesto', () => {
+    const tax = { name: 'IVA 19%', rate_percent: 19, is_inclusive: false, base: 90000, tax: 17100, total: 107100 };
+    const taxed = { ...PLAN, tax_category_id: 7, tax_breakdown: tax };
+    const plans = (plan: unknown) => ({
+      membershipPlansService: {
+        findAll: jest.fn().mockResolvedValue({ data: [plan], meta: { total: 1, page: 1, limit: 10 } }),
+        findOne: jest.fn().mockResolvedValue(plan),
+      },
+    });
+    const charge = (card: any) => card.changes.find((change: any) => change.field === 'charge');
+
+    it('los lista con su impuesto y el total', async () => {
+      const { byName } = buildTools(plans(taxed));
+      const out = await run(byName.list_membership_plans);
+      expect(JSON.stringify(out)).toContain(JSON.stringify({ category_id: 7, ...tax }));
+    });
+
+    it('al vender dice precio + impuesto = total; sin impuesto, la tarjeta es la de siempre', async () => {
+      const args = { customer_id: 4, plan_id: 2 };
+      const withTax = await preview(buildTools(plans(taxed)).byName.sell_membership, args);
+      expect(charge(withTax).to).toBe('$90.000 + IVA 19% $17.100 = $107.100');
+      expect(charge(await preview(buildTools().byName.sell_membership, args))).toBeUndefined();
+    });
   });
 });

@@ -34,6 +34,7 @@ import {
   ROUTE_DRIVER_PREVAILS_HINT,
 } from '../../utils/dispatch-shipping.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
+import { receiveBlockedMessage, voidBlockedMessage } from '../../utils/receipt-in-progress.util';
 import {
   STATUS_LABELS,
   STATUS_COLORS,
@@ -54,6 +55,11 @@ import {
   DispatchNoteReason,
 } from '../../interfaces/dispatch-note.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import {
+  ListUrlConfig,
+  ListUrlStateService, lastPageIfEmptied,
+  urlOneOf,
+} from '../../../../../../shared/services/list-url-state.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import {
@@ -72,6 +78,18 @@ import {
   cardTerminalDue,
 } from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
+import { initialPageSize, pageSizeOptions } from '../../../../../../shared/utils/panel-reading.util';
+
+/** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/orders/dispatch-notes',
+  rules: {
+    status: urlOneOf(['draft', 'confirmed', 'delivered', 'received', 'invoiced', 'voided']),
+    direction: urlOneOf(['outbound', 'inbound']),
+    subtype: urlOneOf(['customer_delivery', 'customer_return', 'transfer_out', 'transfer_in', 'purchase_receipt']),
+    reason: urlOneOf(['sale', 'sample', 'consignment', 'replacement_shipment', 'loan', 'transfer_to_consignee', 'defective', 'wrong_item', 'cancellation', 'warranty', 'overdelivery_return', 'returned_from_consignee', 'replenishment', 'rebalancing', 'normal_purchase', 'replacement_for_damage', 'sample_received']),
+  },
+};
 
 @Component({
   selector: 'app-dispatch-note-list',
@@ -98,6 +116,7 @@ export class DispatchNoteListComponent {
   private destroyRef = inject(DestroyRef);
   private router = inject(Router);
   private authFacade = inject(AuthFacade);
+  private listUrl = inject(ListUrlStateService);
 
   readonly viewDetail = output<DispatchNote>();
   readonly create = output<void>();
@@ -116,7 +135,8 @@ export class DispatchNoteListComponent {
   readonly collectTargetNote = signal<DispatchNote | null>(null);
 
   // Pagination
-  readonly filters = signal<{ page: number; limit: number }>({ page: 1, limit: 10 });
+  readonly filters = signal<{ page: number; limit: number }>({ page: 1, limit: initialPageSize(10) });
+  readonly limitOptions = pageSizeOptions([10, 20, 50, 100], this.filters().limit);
 
   // Filter state
   search_term = signal('');
@@ -388,7 +408,9 @@ export class DispatchNoteListComponent {
       icon: 'trash-2',
       action: (dn: DispatchNote) => this.deleteDispatchNote(dn),
       variant: 'danger',
-      show: (dn: DispatchNote) => dn.status === 'draft',
+      // En una ruta no se puede eliminar: primero se quita su parada.
+      show: (dn: DispatchNote) =>
+        dn.status === 'draft' && !dn.dispatch_route_stops?.length,
     },
   ];
 
@@ -447,6 +469,10 @@ export class DispatchNoteListComponent {
   };
 
   constructor() {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.search_term.set(search);
+    this.filters.update((f) => ({ ...f, page }));
+    this.applyFilterValues(values);
     this.loadDispatchNotes();
   }
 
@@ -480,13 +506,18 @@ export class DispatchNoteListComponent {
         next: (response: any) => {
           const notes = response.data || response;
           const arr = Array.isArray(notes) ? notes : [];
-          this.dispatch_notes.set(arr);
-          this.total_items.set(
+          const total =
             response.meta?.pagination?.total ??
             response.meta?.total ??
             response.pagination?.total ??
-            arr.length
-          );
+            arr.length;
+          const last = lastPageIfEmptied(arr.length, total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
+          this.dispatch_notes.set(arr);
+          this.total_items.set(total);
           this.loading.set(false);
         },
         error: (error: any) => {
@@ -504,9 +535,27 @@ export class DispatchNoteListComponent {
     () => Math.ceil(this.total_items() / (this.filters().limit || 10)),
   );
 
+  /** Deja los filtros en la URL y recarga la lista. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.search_term(),
+      page: this.filters().page,
+      values: this.filter_values(),
+    });
+    this.loadDispatchNotes();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
+    this.filter_values.set(values);
+    this.selected_status = (values['status'] as string) || '';
+    this.selected_direction = (values['direction'] as string) || '';
+    this.selected_subtype = (values['subtype'] as string) || '';
+    this.selected_reason = (values['reason'] as string) || '';
+  }
+
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadDispatchNotes();
+    this.saveAndLoad();
   }
 
   /**
@@ -514,34 +563,26 @@ export class DispatchNoteListComponent {
    */
   onLimitChange(limit: number): void {
     this.filters.update((f) => ({ ...f, page: 1, limit }));
-    this.loadDispatchNotes();
+    this.saveAndLoad();
   }
 
   onSearchChange(term: string): void {
     this.search_term.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadDispatchNotes();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
-    this.filter_values.set(values);
-    this.selected_status = (values['status'] as string) || '';
-    this.selected_direction = (values['direction'] as string) || '';
-    this.selected_subtype = (values['subtype'] as string) || '';
-    this.selected_reason = (values['reason'] as string) || '';
+    this.applyFilterValues(values);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadDispatchNotes();
+    this.saveAndLoad();
   }
 
   clearFilters(): void {
     this.search_term.set('');
-    this.selected_status = '';
-    this.selected_direction = '';
-    this.selected_subtype = '';
-    this.selected_reason = '';
-    this.filter_values.set({});
+    this.applyFilterValues({});
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadDispatchNotes();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {
@@ -676,7 +717,10 @@ export class DispatchNoteListComponent {
           this.toastService.success('Remisión marcada como recibida');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al recibir la remisión'),
+        error: (err) =>
+          this.toastService.error(
+            receiveBlockedMessage(err) ?? 'Error al recibir la remisión',
+          ),
       });
   }
 
@@ -758,7 +802,10 @@ export class DispatchNoteListComponent {
           this.toastService.success('Remisión anulada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al anular la remisión'),
+        error: (err) =>
+          this.toastService.error(
+            voidBlockedMessage(err) ?? 'Error al anular la remisión',
+          ),
       });
   }
 

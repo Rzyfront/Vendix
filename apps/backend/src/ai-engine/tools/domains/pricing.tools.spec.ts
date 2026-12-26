@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { createPricingTools, PricingToolDeps } from './pricing.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
@@ -206,7 +207,7 @@ describe('pricing.tools · contrato canónico T4', () => {
         kind: 'sale_unit',
         units_per_package: 12,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Tarifa "Caja x12": tarifa creada.',
         data: { price_tier_id: 12, name: 'Caja x12' },
       });
@@ -254,7 +255,7 @@ describe('pricing.tools · contrato canónico T4', () => {
       expect(deps.priceTiersService.update).toHaveBeenCalledWith(11, {
         discount_percentage: 8,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Tarifa "Bulto x50": 1 campo(s) actualizado(s).',
         data: { price_tier_id: 11, updated_fields: ['discount_percentage'] },
       });
@@ -302,7 +303,7 @@ describe('pricing.tools · contrato canónico T4', () => {
       });
 
       expect(deps.priceTiersService.softDelete).toHaveBeenCalledWith(11);
-      expect(off).toEqual({
+      expect(withoutReadBack(off)).toEqual({
         summary: 'Tarifa "Bulto x50": desactivada.',
         data: { price_tier_id: 11, is_active: false },
       });
@@ -394,6 +395,8 @@ describe('pricing.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error: 'No existe una tarifa con id 999 en esta tienda.',
+        next_step:
+          'Mira los ids con get_product_pricing sobre un producto que la use, o en la pantalla Precios y Tarifas.',
       });
       expect(deps.priceTiersService.update).not.toHaveBeenCalled();
     });
@@ -449,6 +452,8 @@ describe('pricing.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error:
           'No se pudo gestionar la tarifa: Ya existe una tarifa con ese nombre',
+        next_step:
+          'Revisa la tarifa en la pantalla Precios y Tarifas antes de proponer otro cambio.',
       });
     });
   });
@@ -481,7 +486,7 @@ describe('pricing.tools · contrato canónico T4', () => {
       expect(
         deps.priceTiersService.upsertProductOverride,
       ).toHaveBeenCalledWith(101, 11, { override_price: 240000 });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary:
           'Coca Cola 1L (COCA-1L) — Bulto x50: precio por tarifa guardado.',
         data: {
@@ -550,7 +555,7 @@ describe('pricing.tools · contrato canónico T4', () => {
       expect(
         deps.priceTiersService.removeProductOverride,
       ).toHaveBeenCalledWith(101, 11, undefined);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary:
           'Coca Cola 1L (COCA-1L) — Bulto x50: precio propio eliminado, rige la regla general.',
         data: {
@@ -732,6 +737,8 @@ describe('pricing.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error: 'No existe una tarifa con id 999 en esta tienda.',
+        next_step:
+          'Mira los ids con get_product_pricing sobre un producto que la use, o en la pantalla Precios y Tarifas.',
       });
       expect(
         deps.priceTiersService.upsertProductOverride,
@@ -753,6 +760,8 @@ describe('pricing.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error: 'No se pudo guardar el precio por tarifa: conflicto de unicidad',
+        next_step:
+          'Revisa el precio con get_product_pricing antes de proponer otro cambio.',
       });
     });
   });
@@ -975,7 +984,8 @@ describe('pricing.tools · contrato canónico T4', () => {
         price_tier_id: 21,
         product_ids: ALL_IDS,
       });
-      expect(deps.productsBulkEditService.preview).toHaveBeenCalledTimes(1);
+      // Una para proponer y otra para releer lo guardado.
+      expect(deps.productsBulkEditService.preview).toHaveBeenCalledTimes(2);
       expect(deps.productsBulkEditService.apply).toHaveBeenCalledWith(
         expect.objectContaining({
           ids: ALL_IDS.slice(12),
@@ -1034,6 +1044,8 @@ describe('pricing.tools · contrato canónico T4', () => {
       });
       expect(out).toEqual({
         error: 'Tarifa "Manaure": 0 aplicados, 1 fallidos. Producto 20: Archivado',
+        next_step:
+          'Revisa esos productos con get_product antes de proponer el cambio otra vez.',
       });
     });
 
@@ -1045,7 +1057,11 @@ describe('pricing.tools · contrato canónico T4', () => {
         price_tier_id: 21,
         product_ids: [20],
       });
-      expect(out).toEqual({ error: 'No se pudo aplicar la tarifa: db caída' });
+      expect(out).toEqual({
+        error: 'No se pudo aplicar la tarifa: db caída',
+        next_step:
+          'Revisa cómo quedaron con get_product_pricing antes de proponer otro cambio.',
+      });
     });
   });
 });

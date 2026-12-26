@@ -336,7 +336,7 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(c.quantityOf(70)).toBe(1);
   });
 
-  it('la mesa no manda option_ids sin adiciones (un backend anterior lo rechaza)', () => {
+  it('QUI-1362: sin adiciones la mesa manda option_ids vacío, para que el servidor exija las obligatorias', () => {
     getGroupsForProduct.and.returnValue(of([]));
     const c = fixture.componentInstance;
     const sent: any[] = [];
@@ -344,7 +344,7 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     c.onRowBodyClick(pizza);
     c.onSubmit();
     expect(sent.length).toBe(1);
-    expect('option_ids' in sent[0]).toBeFalse();
+    expect(sent[0].option_ids).toEqual([]);
   });
 
   it('la cuenta de una estación de servicio no pregunta adiciones', () => {
@@ -383,6 +383,190 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(c.quantityOf(70)).toBe(3);
     expect(c.optionLinesOf(70).map((l) => [l.quantity, l.selection.option_ids])).toEqual([[3, [11]]]);
     expect('quantity' in c.optionLinesOf(70)[0].selection).toBeFalse();
+  });
+});
+
+/** M5 — con señal lenta cada toque cuenta, y nada entra sin que el mesero lo vea. */
+describe('AddItemsModalComponent — toques con internet lento (M5)', () => {
+  let fixture: ComponentFixture<AddItemsModalComponent>;
+  let c: AddItemsModalComponent;
+  let error: jasmine.Spy;
+  let answers: Map<number, Subject<PosProductOptionGroup[]>>;
+  const lookup = jasmine.createSpy('getGroupsForProduct');
+  const soda: any = { id: 71, name: 'Gaseosa', final_price: 5000, active_promotion: null, product_type: 'physical' };
+  const soup: any = { id: 72, name: 'Sopa', final_price: 8000, active_promotion: null, product_type: 'prepared' };
+  const groups: any = [{ id: 1, name: 'Ingredientes', min_select: 0, max_select: 2, is_required: false, scope: 'per_unit', options: [{ id: 11, name: 'Tocineta', price_delta: 0 }] }];
+  const chosen = (quantity: number): any => ({
+    option_ids: [11], labels: ['Tocineta'], delta: 0, delta_parts: { per_unit: 0, per_line: 0 }, quantity,
+  });
+
+  beforeEach(async () => {
+    answers = new Map();
+    lookup.calls.reset();
+    lookup.and.callFake((id: number) => {
+      answers.set(id, new Subject());
+      return answers.get(id)!;
+    });
+    error = jasmine.createSpy('error');
+    await TestBed.configureTestingModule({
+      imports: [AddItemsModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: ProductsService, useValue: { getProducts: () => of({ data: [soda, soup] }) } },
+        { provide: CategoriesService, useValue: { getAllCategories: () => of([]) } },
+        { provide: TablesService, useValue: {} },
+        { provide: PosProductOptionsService, useValue: { getGroupsForProduct: lookup } },
+        { provide: ToastService, useValue: { warning: () => {}, error, info: () => {} } },
+        {
+          provide: CurrencyFormatService,
+          useValue: { format: (n: number) => `$${n}`, loadCurrency: () => Promise.resolve(), currencyCode: signal('COP') },
+        },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(AddItemsModalComponent);
+    c = fixture.componentInstance;
+    fixture.componentRef.setInput('isOpen', true);
+    await fixture.whenStable();
+    c.currentProducts.set([soda, soup]);
+    await fixture.whenStable();
+  });
+  afterEach(() => fixture.destroy());
+
+  const answer = async (id: number, value: PosProductOptionGroup[]) => {
+    answers.get(id)!.next(value);
+    answers.get(id)!.complete();
+    await fixture.whenStable();
+  };
+  const row = (name: string): HTMLElement =>
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('app-quantity-control'))
+      .map((control) => control.parentElement!.parentElement!)
+      .find((el) => el.textContent!.includes(name))!;
+  /** Los toques van seguidos, sin esperar a que la pantalla se repinte. */
+  const tap = (name: string, signs: string): void => {
+    const buttons = row(name).querySelectorAll<HTMLButtonElement>('app-quantity-control button');
+    for (const sign of signs) buttons[sign === '+' ? buttons.length - 1 : 0].click();
+  };
+  const submitted = (): any[] => {
+    const sent: any[] = [];
+    const sub = c.addItems.subscribe((items) => sent.push(...items));
+    c.onSubmit();
+    sub.unsubscribe();
+    return sent;
+  };
+
+  it('tres toques en «+» son tres, con una sola consulta', async () => {
+    tap('Gaseosa', '+++');
+    await fixture.whenStable();
+    expect(row('Gaseosa').querySelector<HTMLInputElement>('app-quantity-control input')?.value).toBe('3');
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await answer(71, []);
+    expect(c.quantityOf(71)).toBe(3);
+    expect(submitted().map((i) => [i.product_id, i.quantity])).toEqual([[71, 3]]);
+  });
+
+  it('«+» y «−» mezclados dan la cuenta exacta, y volver a cero no agrega', async () => {
+    // «−» se habilita al repintar: entre signo y signo hay una pantalla.
+    for (const sign of '++-+') {
+      tap('Gaseosa', sign);
+      await fixture.whenStable();
+    }
+    for (const sign of '+-') {
+      tap('Sopa', sign);
+      await fixture.whenStable();
+    }
+    await answer(71, []);
+    await answer(72, []);
+    expect(c.quantityOf(71)).toBe(2);
+    expect(c.quantityOf(72)).toBe(0);
+    expect(c.hasPendingAdds()).toBeFalse();
+  });
+
+  it('dos productos a la vez no se mezclan aunque respondan al revés', async () => {
+    tap('Gaseosa', '++');
+    tap('Sopa', '+++');
+    await answer(72, []);
+    await answer(71, []);
+    expect([c.quantityOf(71), c.quantityOf(72)]).toEqual([2, 3]);
+  });
+
+  it('mientras consulta no se puede agregar a la mesa: nada queda por fuera ni sale dos veces', async () => {
+    tap('Gaseosa', '++');
+    await fixture.whenStable();
+    expect(submitted()).toEqual([]);
+    await answer(71, []);
+    expect(submitted().map((i) => i.quantity)).toEqual([2]);
+  });
+
+  it('si pide adiciones abre una sola ventana con lo tocado y no suma nada hasta confirmar', async () => {
+    tap('Gaseosa', '+++');
+    await answer(71, groups);
+    expect(c.optionSelector()?.product.id).toBe(71);
+    expect(c.optionSelector()?.quantity).toBe(3);
+    expect(c.quantityOf(71)).toBe(0);
+    expect(c.shownQuantityOf(71)).toBe(0);
+    c.onOptionSelectorClosed();
+    expect(c.optionSelector()).toBeNull();
+    expect(c.quantityOf(71)).toBe(0);
+  });
+
+  it('dos productos con adiciones: la segunda ventana sale al cerrar la primera', async () => {
+    tap('Gaseosa', '+');
+    tap('Sopa', '++');
+    await answer(71, groups);
+    await answer(72, groups);
+    expect(c.optionSelector()?.product.id).toBe(71);
+    c.onOptionsConfirmed(chosen(1));
+    expect(c.optionSelector()?.product.id).toBe(72);
+    expect(c.optionSelector()?.quantity).toBe(2);
+    c.onOptionSelectorClosed();
+    expect([c.quantityOf(71), c.quantityOf(72)]).toEqual([1, 0]);
+    expect(c.hasPendingAdds()).toBeFalse();
+  });
+
+  it('si la consulta falla, avisa una vez, la fila vuelve a cero y el siguiente toque reintenta', async () => {
+    tap('Gaseosa', '+++');
+    await fixture.whenStable();
+    answers.get(71)!.error(new OptionGroupsLoadError());
+    await fixture.whenStable();
+    expect(error).toHaveBeenCalledOnceWith(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+    expect(row('Gaseosa').querySelector<HTMLInputElement>('app-quantity-control input')?.value).toBe('0');
+    tap('Gaseosa', '+');
+    await answer(71, []);
+    expect(c.quantityOf(71)).toBe(1);
+  });
+
+  it('una consulta colgada se corta a los 15 segundos y avisa', () => {
+    jasmine.clock().install();
+    try {
+      c.setQty(soda, 2);
+      jasmine.clock().tick(15_001);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(c.shownQuantityOf(71)).toBe(0);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('cerrar mientras consulta no agrega, no abre ventanas ni avisa después', async () => {
+    tap('Gaseosa', '++');
+    tap('Sopa', '+');
+    fixture.componentRef.setInput('isOpen', false);
+    await fixture.whenStable();
+    await answer(71, groups);
+    answers.get(72)!.error(new OptionGroupsLoadError());
+    await fixture.whenStable();
+    expect(c.optionSelector()).toBeNull();
+    expect(c.quantityOf(71)).toBe(0);
+    expect(c.hasPendingAdds()).toBeFalse();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('M7: el tipo se lee en español, también uno desconocido', () => {
+    expect(row('Gaseosa').querySelector('.type')?.textContent?.trim()).toBe('Producto');
+    expect(row('Sopa').querySelector('.type')?.textContent?.trim()).toBe('Preparado');
+    expect(['service', 'manufactured', 'semi_finished', 'otro'].map((t) => c.productTypeLabel(t))).toEqual([
+      'Servicio', 'Fabricado', 'Semielaborado', 'Producto',
+    ]);
   });
 });
 
@@ -497,8 +681,8 @@ describe('AddItemsModalComponent — «+» con variantes o adiciones abre su sel
 
     c.onSubmit();
     expect(sent).toEqual([
-      { product_id: 80, quantity: 3, product_variant_id: 1 },
-      { product_id: 80, quantity: 1, product_variant_id: 2 },
+      { product_id: 80, quantity: 3, product_variant_id: 1, option_ids: [] },
+      { product_id: 80, quantity: 1, product_variant_id: 2, option_ids: [] },
     ]);
   });
 
@@ -870,9 +1054,34 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
 
     submitButton(host).click();
     expect(sent).toEqual([
-      { product_id: 70, quantity: 2 },
-      { product_id: 71, quantity: 1 },
+      { product_id: 70, quantity: 2, option_ids: [] },
+      { product_id: 71, quantity: 1, option_ids: [] },
     ]);
+  });
+
+  it('QUI-1362: una adición obligatoria bloquea «Agregar» hasta elegirla', async () => {
+    spyOn(TestBed.inject(PosProductOptionsService), 'getGroupsForProduct').and.returnValue(of([{
+      id: 2, name: 'Término de la carne', min_select: 0, max_select: 1, is_required: true, scope: 'per_unit',
+      options: [{ id: 21, name: 'Tres cuartos', price_delta: 0 }],
+    } as PosProductOptionGroup]));
+    const host = await open();
+    const c = fixture.componentInstance;
+    c.onRowBodyClick(pizza);
+    await fixture.whenStable();
+    const selector = host.querySelector<HTMLElement>('app-pos-option-selector')!;
+    const add = () => Array.from(selector.querySelectorAll('button')).pop() as HTMLButtonElement;
+    expect(add().disabled).toBeTrue();
+    expect(selector.textContent).toContain('Elige 1 opción en Término de la carne');
+    expect(c.quantityOf(70)).toBe(0);
+
+    selector.querySelector<HTMLButtonElement>('button[aria-pressed]')!.click();
+    await fixture.whenStable();
+    expect(add().disabled).toBeFalse();
+    add().click();
+    const sent: any[] = [];
+    c.addItems.subscribe((items) => sent.push(...items));
+    c.onSubmit();
+    expect(sent.map((i) => i.option_ids)).toEqual([[21]]);
   });
 
   it('«Ver detalle» abre el cajón «Tu pedido» de la tienda con las líneas y los montos de siempre', async () => {
@@ -1181,7 +1390,7 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
 
     byTestId<HTMLButtonElement>(host, 'order-sheet-cta')!.click();
     await fixture.whenStable();
-    expect(sent).toEqual([{ product_id: 70, quantity: 2 }]);
+    expect(sent).toEqual([{ product_id: 70, quantity: 2, option_ids: [] }]);
     expect(byTestId(host, 'add-items-details')).toBeNull();
   });
 
@@ -1666,6 +1875,18 @@ describe('AddItemsModalComponent — búsqueda por categorías (QUI-1321)', () =
    * no tiene scroll propio (antes: tope de 50vh) y el cuerpo llega hasta la
    * última fila con el pie fijo.
    */
+  it('QUI-1224: con el POS en tabla las filas llevan código y no foto; en gráfico, como siempre', async () => {
+    const host = await open(false);
+    expect(host.querySelectorAll('.product-row .product-thumb').length).toBe(productRows(host).length);
+    expect(host.querySelector('[data-testid=add-items-row-code]')).toBeNull();
+    fixture.componentRef.setInput('tableLayout', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(productRows(host).length).toBeGreaterThan(0);
+    expect(host.querySelector('.product-thumb')).toBeNull();
+    expect(host.querySelectorAll('[data-testid=add-items-row-code]').length).toBe(productRows(host).length);
+  });
+
   describe('en un celular de 360×800 (FIX3)', () => {
     const many = Array.from({ length: 20 }, (_, i) => ({
       id: 100 + i,

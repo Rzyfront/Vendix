@@ -20,6 +20,7 @@ import { AuthFacade } from './auth.facade';
 import { isTokenExpired } from '../persistence';
 import { ThemeService } from '../../services/theme.service';
 import { UiScaleService } from '../../services/ui-scale.service';
+import { ReadingPreferencesService } from '../../services/reading-preferences.service';
 import { ManifestService } from '../../services/manifest.service';
 import {
   BrandingConfig,
@@ -28,6 +29,7 @@ import {
 import { TenantFacade } from '../tenant';
 import * as AuthActions from './auth.actions';
 import * as ConfigActions from '../config/config.actions';
+import { takeAiConnectRoute } from '../../utils/ai-connect-intent';
 import { isPresentableApiMessage } from '../../utils/parse-api-error';
 
 /** QUI-1044: shown when a password reset fails without a presentable backend message. */
@@ -62,6 +64,7 @@ export class AuthEffects {
   private appConfigService = inject(AppConfigService);
   private themeService = inject(ThemeService);
   private uiScaleService = inject(UiScaleService);
+  private readingPreferences = inject(ReadingPreferencesService);
   private manifestService = inject(ManifestService);
   private onboardingWizardService = inject(OnboardingWizardService);
   private tokenRefreshTimer = inject(TokenRefreshTimerService);
@@ -165,6 +168,9 @@ export class AuthEffects {
             this.tokenRefreshTimer.startTimer(expires_in);
           }
 
+          // Estaba conectando una IA (QUI-1385): vuelve a esa pantalla.
+          const aiConnectRoute = isOwnerLogin ? takeAiConnectRoute() : null;
+
           // NOTA: El toast de bienvenida lo muestra el componente de login (contextual-login)
           // para dar un mensaje más personalizado según el contexto
           try {
@@ -175,6 +181,10 @@ export class AuthEffects {
             if (!currentConfig || !updated_environment) {
               // Normal flow if no environment update is needed (e.g. standard login)
               // But we should check if we are in ecommerce and user is customer
+              if (aiConnectRoute) {
+                await this.router.navigateByUrl(aiConnectRoute, { replaceUrl: true });
+                return;
+              }
               if (isOwnerLogin) void this.planIntentRedirect.openAfterLogin(user);
               return;
             }
@@ -192,6 +202,11 @@ export class AuthEffects {
 
             // 3. Esperar para que el router procese las nuevas rutas
             await new Promise((resolve) => setTimeout(resolve, 150));
+
+            if (aiConnectRoute) {
+              await this.router.navigateByUrl(aiConnectRoute, { replaceUrl: true });
+              return;
+            }
 
             // 4. Calcular la ruta de destino usando la NUEVA configuración
             const targetRoute = this.navigationService.redirectAfterLogin(
@@ -372,6 +387,8 @@ export class AuthEffects {
                   this.authFacade.getTokens()?.refresh_token ||
                   '',
               },
+              attendance_enabled: (response.data ?? response)?.attendance_enabled,
+              panel_order: (response.data ?? response)?.panel_order,
             });
           }),
           catchError((error) =>
@@ -687,8 +704,8 @@ export class AuthEffects {
   markPanelUiSeen$ = createEffect(() =>
     this.actions$.pipe(
       ofType(AuthActions.markPanelUiSeen),
-      mergeMap(({ key, app_type }) =>
-        this.authService.markPanelUiSeen(key, app_type).pipe(
+      mergeMap(({ keys, app_type }) =>
+        this.authService.markPanelUiSeen(keys, app_type).pipe(
           map((response: any) => {
             if (response?.success && response.data?.config) {
               return AuthActions.markPanelUiSeenSuccess({
@@ -756,6 +773,7 @@ export class AuthEffects {
 
           this.themeService.applyThemePreferences(mode, preset);
           this.uiScaleService.setSaved(uiScale);
+          this.readingPreferences.setSaved(action.user_settings?.config?.reading);
         }),
       ),
     { dispatch: false },

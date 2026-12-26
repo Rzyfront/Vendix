@@ -15,6 +15,8 @@ export interface BlindCloseEmailInput {
   /** Fechas ya formateadas en la zona horaria de la tienda. */
   openedAt: string;
   closedAt: string | null;
+  /** QUI-1379: nombre del documento; por defecto, el del correo de cierre ciego. */
+  title?: string;
 }
 
 export interface BlindCloseEmailContent {
@@ -24,6 +26,59 @@ export interface BlindCloseEmailContent {
 }
 
 const singleLine = (value: string) => value.replace(/\s+/g, ' ').trim();
+
+/** ` · a · b` sin vacíos ni repetidos: motivo, referencia y nota suelen coincidir. */
+const detail = (...parts: (string | null | undefined)[]) =>
+  [...new Set(parts.map((part) => singleLine(part ?? '')).filter(Boolean))]
+    .map((part) => ` · ${part}`)
+    .join('');
+
+/** Un nombre con «: » partiría mal el renglón «dato: valor». */
+const inLabel = (value: string) => singleLine(value).replace(/: /g, ':');
+
+/** Productos vendidos: solo llega si la tienda activó esa opción del cierre. */
+function productLines(r: CashSessionCloseReport, money: (n: number) => string): string[] {
+  const sold = r.products_sold;
+  if (!sold) return [];
+  return [
+    'PRODUCTOS VENDIDOS',
+    ...(sold.rows.length > 0
+      ? [
+          ...sold.rows.map((p) => {
+            const quantity = p.net_quantity.toLocaleString('es-CO', { maximumFractionDigits: 3 });
+            return `${quantity}${p.unit ? ` ${p.unit}` : ''} ${inLabel(p.name)}: ${money(p.net_amount)}`;
+          }),
+          `Total productos: ${money(sold.totals.net_amount)}`,
+        ]
+      : ['Sin productos vendidos']),
+    '',
+  ];
+}
+
+/** En qué se fueron los descuentos, con los mismos renglones del ticket. */
+function discountLines(r: CashSessionCloseReport, money: (n: number) => string): string[] {
+  const { promotions = [], coupons = [], other } = r.discounts ?? {};
+  const lines = [
+    ...promotions.map((p) => `Promoción ${inLabel(p.name)} (${p.count}): ${money(p.total)}`),
+    ...coupons.map((c) => `Cupón ${inLabel(c.code)} (${c.count}): ${money(c.total)}`),
+    ...(other?.count ? [`Otros descuentos (${other.count}): ${money(other.total)}`] : []),
+  ];
+  return lines.length > 0 ? ['PROMOCIONES Y CUPONES', ...lines, ''] : [];
+}
+
+/** La misma nota del ticket cuando las ventas no cuadran con los pagos. */
+function integrityLines(r: CashSessionCloseReport): string[] {
+  if (r.integrity?.sales_match !== false) return [];
+  const { notes } = r.integrity;
+  return notes?.length ? notes.map(singleLine) : ['Las ventas no cuadran con los pagos de la sesión.'];
+}
+
+/**
+ * Ventas del cierre: el bloque que muestran la pantalla y el ticket (lo cobrado
+ * en ESTA caja, sin órdenes canceladas). `sales` es el respaldo heredado.
+ */
+export const closeSales = (report: CashSessionCloseReport) =>
+  report.sales_summary ?? report.sales;
 
 export function formatBlindCloseMoney(
   value: number | null | undefined,
@@ -37,10 +92,94 @@ export function formatBlindCloseMoney(
   return `${n < 0 ? '-' : ''}${symbol}${abs}`;
 }
 
+/** QUI-1378 — cobrada y cancelada: su valor sale en «Canceladas» y en «Devueltas». */
+export const inBothGroupsNote = (count: number): string =>
+  count === 1
+    ? '1 orden está en los dos grupos: no la sumes dos veces'
+    : `${count} órdenes están en los dos grupos: no las sumes dos veces`;
+
+/** QUI-1378 — canceladas o devueltas en el turno que no se pudieron asignar a una caja. */
+export const unassignedNote = (count: number): string =>
+  count === 1
+    ? '1 cancelación o devolución de este turno no tiene caja identificada: está en el reporte por período'
+    : `${count} cancelaciones o devoluciones de este turno no tienen caja identificada: están en el reporte por período`;
+
+/** QUI-1378 — un grupo vacío cuyo 0 no se puede asegurar. */
+export const uncertainNote = (kind: 'cancellation' | 'refund', elsewhere = 0): string => {
+  if (kind === 'refund' && elsewhere > 0) {
+    return elsewhere === 1
+      ? 'El reembolso que cuenta este cierre salió de otra caja o de otro turno'
+      : `Los ${elsewhere} reembolsos que cuenta este cierre salieron de otra caja o de otro turno`;
+  }
+  return `No se pudo confirmar si hubo ${kind === 'refund' ? 'devueltas' : 'canceladas'}: revisa el reporte por período`;
+};
+
+export const REVERSALS_FAILED_NOTE = 'No se pudieron cargar las canceladas y devueltas';
+
+/** QUI-1378 — mismas cifras y mismo listado corto que el tiquete. */
+function reversalLines(
+  { reversals: rv, reversals_failed }: CashSessionCloseReport,
+  money: (n: number) => string,
+): string[] {
+  if (reversals_failed) return ['', REVERSALS_FAILED_NOTE];
+  if (!rv) return [];
+  const group = (
+    label: string,
+    kind: 'cancellation' | 'refund',
+    { count, total, tax }: { count: number; total: number; tax: number },
+  ) =>
+    count > 0
+      ? [
+          `${label} (${count}): ${money(total)} · Impuesto: ${money(tax)}`,
+          ...(rv.show_detail
+            ? rv.rows
+                .filter((o) => o.kind === kind)
+                .map(
+                  (o) =>
+                    `- #${o.order_number}: ${money(o.total)} · ${singleLine(o.reason ?? 'Sin motivo')}${o.unexplained > 0 ? ' · Sin explicación' : ''}`,
+                )
+            : []),
+        ]
+      : rv.uncertain?.includes(kind)
+        ? [uncertainNote(kind, rv.refunds_elsewhere)]
+        : [`${label} (0): ${money(0)}`];
+  return [
+    '',
+    'CANCELADAS Y DEVUELTAS',
+    ...group('Canceladas', 'cancellation', rv.cancellations),
+    ...group('Devueltas', 'refund', rv.refunds),
+    ...(rv.show_detail && rv.more > 0 ? [`y ${rv.more} más`] : []),
+    ...(rv.in_both > 0 ? [inBothGroupsNote(rv.in_both)] : []),
+    ...(rv.unassigned > 0 ? [unassignedNote(rv.unassigned)] : []),
+    ...(rv.money.cash_out > 0
+      ? [`Salió de la caja en efectivo: ${money(rv.money.cash_out)}`]
+      : []),
+    ...(rv.money.other_out > 0
+      ? [`Devuelto por otros medios: ${money(rv.money.other_out)}`]
+      : []),
+    ...(rv.money.cash_due > 0
+      ? [`Efectivo por salir de caja: ${money(rv.money.cash_due)}`]
+      : []),
+    ...(rv.money.to_return > 0
+      ? [`Pendiente por devolver: ${money(rv.money.to_return)}`]
+      : []),
+    ...(rv.money.unrecorded_cash > 0
+      ? [`Efectivo devuelto sin salida de caja registrada: ${money(rv.money.unrecorded_cash)}`]
+      : []),
+    ...(rv.money.never_entered > 0
+      ? [`Cancelado sin cobrar (nunca entró): ${money(rv.money.never_entered)}`]
+      : []),
+    ...(rv.unexplained.count > 0
+      ? [`Entregados sin explicación (${rv.unexplained.count}): ${money(rv.unexplained.total)}`]
+      : []),
+  ];
+}
+
 export function buildBlindCloseEmail(
   input: BlindCloseEmailInput,
 ): BlindCloseEmailContent {
   const { report: r } = input;
+  const sales = closeSales(r);
   const money = (n: number | null | undefined) =>
     formatBlindCloseMoney(n, r.currency?.symbol || '$');
   const register = r.session.register?.name ?? 'Caja';
@@ -51,8 +190,32 @@ export function buildBlindCloseEmail(
   const diffLabel =
     diff == null ? 'Diferencia' : diff > 0 ? 'Sobrante' : diff < 0 ? 'Faltante' : 'Diferencia';
 
+  // «Canceladas (0)» y «Devueltas (0)» ya lo dicen: aquí los ceros se repetirían.
+  const nothing_reversed =
+    !!r.reversals && !r.reversals.cancellations.count && !r.reversals.refunds.count;
+  const voided_payments = r.returns.payments_cancelled_count;
+  const voided_orders = r.sales_summary?.cancelled?.count ?? 0;
+  const voided = [
+    // «Devueltas» ya las trae, con su impuesto: dos cifras se contradirían.
+    ...(r.reversals && !r.reversals.uncertain?.includes('refund')
+      ? []
+      : [
+          `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
+          `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,
+        ]),
+    ...(nothing_reversed && !voided_payments
+      ? []
+      : [`Pagos anulados (${voided_payments}): ${money(r.returns.payments_cancelled_total)}`]),
+    ...(nothing_reversed && !voided_orders
+      ? []
+      : [
+          `${r.reversals ? 'Cobradas y luego anuladas' : 'Órdenes canceladas'} (${voided_orders}): ${money(r.sales_summary?.cancelled?.total)}`,
+        ]),
+  ];
+
+  const title = input.title ?? 'Cierre de caja ciego';
   const lines: string[] = [
-    `Cierre de caja ciego · Sesión #${r.session.id}`,
+    `${title} · Sesión #${r.session.id}`,
     ...(store ? [`Tienda: ${store}`] : []),
     `Caja: ${register}`,
     `Cajero: ${cashier}`,
@@ -76,41 +239,52 @@ export function buildBlindCloseEmail(
         )
       : ['Sin pagos registrados']),
     '',
+    ...(r.consolidated?.rows?.length
+      ? [
+          'LO QUE DEBE HABER',
+          ...r.consolidated.rows.map((row) => `${cashMethodLabel(row.method)}: ${money(row.expected)}`),
+          `Total: ${money(r.consolidated.totals.expected)}`,
+          '',
+        ]
+      : []),
     'VENTAS',
-    `Órdenes: ${r.sales.orders_count}`,
-    `Subtotal: ${money(r.sales.subtotal)}`,
-    `Descuentos: ${money(r.sales.discounts)}`,
-    `Impuestos: ${money(r.sales.taxes)}`,
-    `Total cobrado: ${money(r.sales.grand_total)}`,
+    `Órdenes: ${sales.orders_count}`,
+    `Subtotal: ${money(sales.subtotal)}`,
+    `Descuentos: ${money(sales.discounts)}`,
+    `Impuestos: ${money(sales.taxes)}`,
+    `Envíos: ${money(sales.shipping)}`,
+    `Propinas: ${money(sales.tips)}`,
+    `Total cobrado: ${money(sales.grand_total)}`,
+    ...integrityLines(r),
     '',
-    'DEVOLUCIONES Y CANCELACIONES',
-    `Devoluciones (${r.returns.refunds_count}): ${money(r.returns.refunds_total)}`,
-    `Impuesto reembolsado: ${money(r.returns.refunds_tax)}`,
-    `Pagos anulados (${r.returns.payments_cancelled_count}): ${money(r.returns.payments_cancelled_total)}`,
-    `Órdenes canceladas (${r.sales_summary?.cancelled?.count ?? 0}): ${money(r.sales_summary?.cancelled?.total)}`,
+    ...productLines(r, money),
+    ...discountLines(r, money),
+    ...(voided.length > 0 ? ['DEVOLUCIONES Y CANCELACIONES', ...voided] : []),
+    // Sin renglones arriba, su línea en blanco sobra.
+    ...reversalLines(r, money).slice(voided.length > 0 ? 0 : 1),
     '',
     'MOVIMIENTOS DE CAJA',
     ...(r.inflows.length + r.outflows.length > 0
       ? [
           ...r.inflows.map(
             (m) =>
-              `Entrada ${money(m.amount)}${m.user_name ? ` · ${m.user_name}` : ''}${m.reference || m.notes ? ` · ${m.reference ?? m.notes}` : ''}`,
+              `Entrada ${money(m.amount)}${detail(m.user_name, m.reference, m.notes)}`,
           ),
           ...r.outflows.map(
             (m) =>
-              `${m.kind === 'refund' ? 'Reembolso' : m.kind === 'cancellation' ? 'Cancelación' : 'Retiro'} ${money(m.amount)} (${cashMethodLabel(m.payment_method)})${m.order_number ? ` · Orden ${m.order_number}` : ''}${m.user_name ? ` · ${m.user_name}` : ''}`,
+              `${m.kind === 'refund' ? 'Reembolso' : m.kind === 'cancellation' ? 'Cancelación' : 'Retiro'} ${money(m.amount)} (${cashMethodLabel(m.payment_method)})${m.order_number ? ` · Orden ${m.order_number}` : ''}${detail(m.user_name, m.reason, m.reference, m.notes)}`,
           ),
         ]
       : ['Sin movimientos manuales']),
     ...(r.session.closing_notes
       ? ['', `Notas del cierre: ${singleLine(r.session.closing_notes)}`]
       : []),
-    '',
-    'El detalle completo también está en Cajas registradoras.',
+    // Quien recibe el cierre fuera de la tienda no entra a esa pantalla.
+    ...(input.title ? [] : ['', 'El detalle completo también está en Cajas registradoras.']),
   ];
 
   const subject = singleLine(
-    `Cierre de caja ciego · ${register}${store ? ` · ${store}` : ''} · ${input.closedAt ?? input.openedAt}`,
+    `${title} · ${register}${store ? ` · ${store}` : ''} · ${input.closedAt ?? input.openedAt}`,
   );
 
   return { subject, lines, text: lines.join('\n') };

@@ -21,6 +21,7 @@ import { environment } from '../../../../../../../../environments/environment';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import {
   ButtonComponent,
+  DateRangePickerComponent,
   EmptyStateComponent,
   IconComponent,
   InputComponent,
@@ -28,8 +29,10 @@ import {
   SelectorComponent,
   SpinnerComponent,
 } from '../../../../../../../shared/components';
+import type { DateRange } from '../../../../../../../shared/components/date-range-picker/date-range-picker.component';
 import { CustomerSectionComponent } from '../../../components/customer-section/customer-section.component';
 import { translateCustomerError } from '../../../utils/customer-error.translator';
+import { initialPageSize, panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface CustomerWallet {
   id?: number;
@@ -72,6 +75,7 @@ type Envelope<T> = { data?: T } & Partial<T>;
     ReactiveFormsModule,
     CurrencyPipe,
     ButtonComponent,
+    DateRangePickerComponent,
     EmptyStateComponent,
     IconComponent,
     InputComponent,
@@ -266,18 +270,15 @@ type Envelope<T> = { data?: T } & Partial<T>;
                   (ngModelChange)="historyFilterType.set($event); onHistoryFilterChange()"
                   placeholder="Todos"
                 ></app-selector>
-                <app-input
-                  label="Desde"
-                  type="date"
-                  [ngModel]="historyDateFrom()"
-                  (ngModelChange)="historyDateFrom.set($event); onHistoryFilterChange()"
-                ></app-input>
-                <app-input
-                  label="Hasta"
-                  type="date"
-                  [ngModel]="historyDateTo()"
-                  (ngModelChange)="historyDateTo.set($event); onHistoryFilterChange()"
-                ></app-input>
+                <app-date-range-picker
+                  class="sm:col-span-2"
+                  label="Fechas"
+                  [block]="true"
+                  [withTime]="true"
+                  [initialFrom]="historyDateFrom() || null"
+                  [initialTo]="historyDateTo() || null"
+                  (dateRangeChange)="onHistoryRange($event)"
+                ></app-date-range-picker>
               </div>
             }
 
@@ -400,7 +401,7 @@ export class CustomerWalletComponent {
   ];
 
   readonly historyPage = signal(1);
-  readonly historyLimit = signal(20);
+  readonly historyLimit = signal(initialPageSize(20));
   readonly historyTotal = signal(0);
   readonly historyTotalPages = signal(0);
   readonly loadingHistory = signal(false);
@@ -576,6 +577,12 @@ export class CustomerWalletComponent {
     this.loadWallet();
   }
 
+  onHistoryRange({ from, to }: DateRange): void {
+    this.historyDateFrom.set(from ?? '');
+    this.historyDateTo.set(to ?? '');
+    this.onHistoryFilterChange();
+  }
+
   onHistoryFilterChange(): void {
     this.historyPage.set(1);
     this.loadWalletHistory();
@@ -615,13 +622,13 @@ export class CustomerWalletComponent {
   formatDateTime(value: string | Date | null | undefined): string {
     if (!value) return '';
     try {
-      return new Date(value).toLocaleString('es-CO', {
+      return new Date(value).toLocaleString('es-CO', panelHour({
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-      });
+      }));
     } catch {
       return String(value);
     }

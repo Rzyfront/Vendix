@@ -82,6 +82,7 @@ describe('ticket — gate de sección Crédito (QUI-979)', () => {
       payments?: any[];
       ars?: any[];
       arPayments?: any[];
+      refunds?: any[];
     } = {},
   ) =>
     ({
@@ -89,7 +90,7 @@ describe('ticket — gate de sección Crédito (QUI-979)', () => {
         findFirst: jest.fn().mockResolvedValue(over.order ?? orderRow),
       },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
-      refunds: { findMany: jest.fn().mockResolvedValue([]) },
+      refunds: { findMany: jest.fn().mockResolvedValue(over.refunds ?? []) },
       order_installments: {
         findMany: jest.fn().mockResolvedValue(over.installments ?? []),
       },
@@ -228,6 +229,101 @@ describe('ticket — gate de sección Crédito (QUI-979)', () => {
       expect(section.pending_installments.map((p: any) => p.number)).toEqual([
         2, 3, 4,
       ]);
+    });
+
+    it.each([
+      ['entero a la misma venta', 0, [30000], [30000]],
+      ['en parte: el pago ya había abonado algo', 10000, [20000], [10000, 20000]],
+      ['nada todavía', 10000, [], [10000]],
+    ])('QUI-1360: sobrante abonado %s, el dinero no sale dos veces', async (_name, applied, abonos, printed) => {
+      const paid = printed.reduce((sum, value) => sum + value, 0);
+      const data = await new PosSaleTicketDataProvider(
+        makePrisma({
+          order: { ...orderRow, total_paid: paid, remaining_balance: 100000 - paid },
+          payments: [posPayment({
+            amount: 30000,
+            gateway_response: { applied_amount: applied, reconciliation_required: true },
+          })],
+          ars: [{ id: 55 }],
+          arPayments: abonos.map((amount) => arPayment({ amount, payment_method: null })),
+        }),
+      ).fetchDocumentData(10, 7);
+      const section = (data as any).custom_variables.credit;
+      expect(section.payments.map((p: any) => p.amount)).toEqual(printed);
+      expect(section.paid_total).toBe(paid);
+    });
+
+    describe('descuento por devolución (D21)', () => {
+      const back = (over: any = {}) => ({
+        id: 1, state: 'completed', payment_id: 11, amount: 20000,
+        order_effect: 'discount', order_discount_amount: 20000, refund_items: [], ...over,
+      });
+      const figures = async (order: any, refunds: any[], installments: any[] = []) => {
+        const data = await new PosSaleTicketDataProvider(
+          makePrisma({ order: { ...orderRow, ...order }, refunds, installments }),
+        ).fetchDocumentData(10, 7);
+        const { total, paid_total, balance } = (data as any).custom_variables.credit;
+        return [total, paid_total, balance];
+      };
+      const discounted = { grand_total: 80000, total_paid: 20000, remaining_balance: 60000 };
+
+      it('total 80.000, abonado 20.000, saldo 60.000', async () => {
+        expect(await figures(discounted, [back()])).toEqual([80000, 20000, 60000]);
+      });
+
+      it('con intereses, solo baja el descuento', async () => {
+        expect(
+          await figures({ ...discounted, total_with_interest: 110000, remaining_balance: 70000 }, [back()]),
+        ).toEqual([90000, 20000, 70000]);
+      });
+
+      it.each([
+        ['sin total financiado aparte', null],
+        ['descuento de antes de pasar la venta a crédito', 80000],
+      ])('%s: no se resta dos veces', async (_name, total_with_interest) => {
+        expect(await figures({ ...discounted, total_with_interest }, [back()])).toEqual([80000, 20000, 60000]);
+      });
+
+      it('con intereses, el descuento de antes del crédito ya venía restado y el de después sí baja', async () => {
+        const born = new Date('2026-08-27T14:15:00.000Z');
+        const plan = [installment({ created_at: born })];
+        const before = back({ order_effect_at: new Date('2026-08-27T14:00:00.000Z') });
+        const after = back({ id: 2, order_discount_amount: 10000, order_effect_at: new Date('2026-08-28T09:00:00.000Z') });
+        const sale = { grand_total: 80000, total_with_interest: 88000, total_paid: 0, remaining_balance: 88000 };
+        expect(await figures(sale, [before], plan)).toEqual([88000, 0, 88000]);
+        expect(
+          await figures({ ...sale, grand_total: 70000, remaining_balance: 68000 }, [before, after], plan),
+        ).toEqual([78000, 10000, 68000]);
+      });
+
+      it('sin descuento completado sale igual que antes, también con cuota condonada', async () => {
+        const forgiven = { total_with_interest: 110000, remaining_balance: 60000 };
+        const before = [110000, 50000, 60000];
+        expect(await figures(forgiven, [])).toEqual(before);
+        expect(
+          await figures(forgiven, [
+            back({ order_effect: 'owed', order_discount_amount: 0 }),
+            back({ id: 2, state: 'processing' }),
+          ]),
+        ).toEqual(before);
+      });
+
+      it('si no se pueden leer las devoluciones, la sección no se pierde', async () => {
+        const prisma = makePrisma();
+        prisma.refunds.findMany.mockRejectedValue(new Error('db'));
+        const data = await new PosSaleTicketDataProvider(prisma).fetchDocumentData(10, 7);
+        expect((data as any).custom_variables.credit.total).toBe(100000);
+      });
+
+      it('venta de contado con abono: sin sección Crédito y con su abono de siempre', async () => {
+        const data = await new PosSaleTicketDataProvider(
+          makePrisma({ order: { ...orderRow, ...discounted, payment_form: '1' }, refunds: [back()] }),
+        ).fetchDocumentData(10, 7);
+        expect((data as any).custom_variables.credit).toBeUndefined();
+        expect((data as any).custom_variables.partial_payment).toMatchObject({
+          amount_paid: 20000, balance_due: 60000,
+        });
+      });
     });
 
     it('crédito libre (sin cuotas): totales + historial, sin calendario', async () => {

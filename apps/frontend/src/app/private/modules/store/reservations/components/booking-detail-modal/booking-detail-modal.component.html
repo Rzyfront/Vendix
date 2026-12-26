@@ -62,7 +62,7 @@
           <div class="info-card-icon">
             @if (b.product; as product) {
               @if (product.image_url && !imageErrors()[product.id]) {
-                <img [src]="product.image_url" [alt]="product.name" class="service-img" (error)="onImageError(product.id)">
+                <img [appImage]="product.image_url" display="112px" [alt]="product.name" class="service-img" (error)="onImageError(product.id)">
               } @else {
                 <app-icon name="briefcase" [size]="18"></app-icon>
               }
@@ -305,7 +305,7 @@
               <p class="deposit-hint">
                 {{ pending.amount | currency }} por pagar.
                 @if (pending.expires_at) {
-                  Apartada hasta {{ pending.expires_at | date:'dd/MM HH:mm' }}; si no se paga, se libera.
+                  Apartada hasta {{ pending.expires_at | panelDate: 'dd/MM HH:mm' }}; si no se paga, se libera.
                 }
               </p>
               @if (depositLinkUrl(); as link) {
@@ -364,7 +364,7 @@
                       </span>
                       @for (a of day.activities; track $index) {
                         <span class="deposit-hint">
-                          @if (a.start_time) { {{ a.start_time }} · }{{ a.title }}
+                          @if (a.start_time) { {{ a.start_time | panelClock }} · }{{ a.title }}
                         </span>
                       }
                     </div>
@@ -391,7 +391,7 @@
                   <span class="deposit-hint">
                     {{ taskOwnerLabel(t) }}
                     @if (t.due_at) {
-                      · {{ t.due_at | date:'dd/MM HH:mm' }}
+                      · {{ t.due_at | panelDate: 'dd/MM HH:mm' }}
                     }
                   </span>
                 </div>
@@ -530,7 +530,7 @@
             {{ b.created_by.first_name }} {{ b.created_by.last_name }}
           </span>
         }
-        <span>{{ b.created_at | date:'dd/MM/yy HH:mm' }}</span>
+        <span>{{ b.created_at | panelDate: 'dd/MM/yy HH:mm' }}</span>
       </div>
     } @else {
       <!-- Inline Reschedule View -->

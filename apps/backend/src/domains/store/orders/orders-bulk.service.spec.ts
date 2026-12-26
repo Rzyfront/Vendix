@@ -93,6 +93,34 @@ describe('OrdersBulkService', () => {
     jest.restoreAllMocks();
   });
 
+  it('QUI-1361: la vista previa bloquea un crédito cancelado; el contado sigue como transición forzada', async () => {
+    prisma.orders.findMany.mockResolvedValue([
+      { id: 1, order_number: 'CR-1', state: 'cancelled', payment_form: '2' },
+      { id: 2, order_number: 'CO-2', state: 'cancelled', payment_form: '1' },
+      { id: 3, order_number: 'CR-3', state: 'processing', payment_form: '2' },
+    ]);
+    const preview = await service.previewTransition({ ids: [1, 2, 3], targetState: 'finished' } as any);
+    expect(preview).toMatchObject({ ok: 1, warnings: 1, errors: 1 });
+    expect(preview.items[0]).toMatchObject({
+      id: 1, status: 'error', code: 'ORD_CREDIT_REACTIVATE_REQUIRED_001', message: expect.stringContaining('«Reactivar»'),
+    });
+
+    // También hacia un destino que para el contado es un paso normal.
+    const toProcessing = await service.previewTransition({ ids: [1, 2], targetState: 'processing' } as any);
+    expect(toProcessing.items.map((item) => item.status)).toEqual(['error', 'ok']);
+  });
+
+  it('QUI-1361: al aplicar, el crédito cancelado falla con su mensaje y las demás órdenes siguen', async () => {
+    orderFlowService.forceOrderState
+      .mockRejectedValueOnce(new VendixHttpException(ErrorCodes.ORD_CREDIT_REACTIVATE_REQUIRED_001))
+      .mockResolvedValueOnce(undefined);
+    const result = await service.bulkTransition({ ids: [1, 2], targetState: 'finished' } as any);
+    expect(result).toMatchObject({ successful: 1, failed: 1 });
+    expect(result.results[0]).toMatchObject({
+      status: 'error', code: 'ORD_CREDIT_REACTIVATE_REQUIRED_001', message: expect.stringContaining('«Reactivar»'),
+    });
+  });
+
   describe('bulkTransition', () => {
     it('calls forceOrderState per id and returns a partial result on mixed outcomes', async () => {
       orderFlowService.forceOrderState
@@ -263,6 +291,40 @@ describe('OrdersBulkService', () => {
       expect(result.fingerprint).toMatch(/^[a-f0-9]{64}$/);
       expect(result.eligible_fingerprint).toBe(result.fingerprint);
       expect(orderFlowService.forceOrderState).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1311 — orden sin ítems activos', () => {
+      const cancelled = {
+        id: 1, product_id: null, product_variant_id: null, quantity: 1, refunded_qty: null,
+        cancelled_at: new Date(), inventory_committed: false, products: null, kitchen_ticket_items: [],
+      };
+      const preview = async (over: Record<string, unknown>) => {
+        const row = makeOrder({ grand_total: 0, order_items: [cancelled], ...over });
+        prisma.orders.findMany.mockResolvedValue([row]);
+        const result = await service.previewCashSessionFinish({
+          session_id: 8,
+          orders: [{ id: row.id, version: row.updated_at!.toISOString(), fingerprint: fingerprintFor(row) }],
+        } as any);
+        return result.items[0];
+      };
+      const reason = 'La orden no tiene ítems activos: cancélala para anular la deuda o devolver el dinero.';
+
+      it.each([
+        ['con dinero por devolver', {
+          payments: [{ state: 'succeeded', amount: 8000, gateway_response: { overpaid_amount: 8000 } }],
+        }],
+        ['a crédito', { payment_form: '2', payments: [] }],
+      ])('%s: no es elegible y dice por qué', async (_name, over) => {
+        expect(await preview(over)).toMatchObject({ eligible: false, reasons: [reason] });
+        const { select } = prisma.orders.findMany.mock.calls.at(-1)![0];
+        expect(select.order_items.where).toBeUndefined();
+        expect(select.order_items.select.refunded_qty).toBe(true);
+        expect(select.payments.select.gateway_response).toBe(true);
+      });
+
+      it('sin dinero ni deuda sigue elegible, y la línea cancelada no pide inventario', async () => {
+        expect(await preview({ payments: [] })).toMatchObject({ eligible: true, reasons: [] });
+      });
     });
 
     it('does not require a delivery confirmation for a dine-in table order', async () => {
@@ -744,6 +806,16 @@ describe('OrdersBulkService', () => {
       expect(result.printable + result.skipped.length).toBe(result.total);
     });
 
+    it('de un crédito solo envía cuándo nacieron sus cuotas, no el plan', async () => {
+      const born = new Date('2026-08-27T14:15:00.000Z');
+      prisma.orders.findMany.mockResolvedValue([
+        { ...row(1), order_installments: [{ created_at: born }] },
+        { ...row(2), order_installments: [] },
+      ]);
+      const { orders } = await service.bulkPrint({ ids: [1, 2] } as any);
+      expect(orders).toEqual([{ ...row(1), credit_since: born }, row(2)]);
+    });
+
     it('asks Prisma for payments, the accepted DIAN invoice and users.phone', async () => {
       prisma.orders.findMany.mockResolvedValue([row(1)]);
 
@@ -786,6 +858,10 @@ describe('OrdersBulkService', () => {
       expect(args.include.refunds.select).toEqual({
         state: true,
         amount: true,
+        // QUI-1397: lo que quedó como descuento ya no está en el total.
+        order_effect: true,
+        order_discount_amount: true,
+        order_effect_at: true,
         refund_items: { select: { refund_amount: true } },
       });
 

@@ -31,6 +31,13 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
 import { GymPlan } from '../../interfaces';
 import { MembershipPlansService } from '../../services';
 import { MembershipsService } from '../../../members/services';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface PlansStats {
   total: number;
@@ -38,6 +45,11 @@ interface PlansStats {
   inactive: number;
   membersCount: number;
 }
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/memberships/plans',
+  rules: { is_active: urlOneOf(['true', 'false']) },
+};
 
 @Component({
   selector: 'app-membership-plans-list-page',
@@ -59,6 +71,7 @@ export class MembershipPlansListPageComponent implements OnInit {
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly currencyFormat = inject(CurrencyFormatService);
 
@@ -71,7 +84,7 @@ export class MembershipPlansListPageComponent implements OnInit {
     membersCount: 0,
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
 
@@ -109,8 +122,8 @@ export class MembershipPlansListPageComponent implements OnInit {
       label: 'Precio',
       sortable: true,
       priority: 1,
-      transform: (value: number | string | null) =>
-        this.currencyFormat.format(value ?? 0),
+      transform: (value: number | string | null, plan?: GymPlan) =>
+        this.priceText(value, plan),
     },
     {
       key: 'duration_days',
@@ -172,8 +185,8 @@ export class MembershipPlansListPageComponent implements OnInit {
         key: 'price',
         label: 'Precio',
         icon: 'tag',
-        transform: (v: number | string | null) =>
-          this.currencyFormat.format(v ?? 0),
+        transform: (v: number | string | null, plan?: GymPlan) =>
+          this.priceText(v, plan),
       },
       {
         key: 'duration_days',
@@ -184,7 +197,19 @@ export class MembershipPlansListPageComponent implements OnInit {
     ],
   };
 
+  /** Con impuesto se muestra el total que se cobra. */
+  private priceText(price: number | string | null, plan?: GymPlan): string {
+    const tax = plan?.tax_breakdown;
+    return tax
+      ? `${this.currencyFormat.format(tax.total)} con ${tax.name}`
+      : this.currencyFormat.format(price ?? 0);
+  }
+
   ngOnInit(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page }));
     this.loadPlans();
     this.loadMembersCount();
   }
@@ -206,6 +231,11 @@ export class MembershipPlansListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.plans.set(data);
           this.totalItems.set(response.meta?.total ?? data.length);
           this.recalculateStats(data);
@@ -251,16 +281,30 @@ export class MembershipPlansListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadPlans();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page: 1 }));
+    this.saveAndLoad();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
     this.filterValues = values;
     const isActiveValue = values['is_active'] as string | undefined;
     if (isActiveValue === 'true') this.statusFilter.set('active');
     else if (isActiveValue === 'false') this.statusFilter.set('inactive');
     else this.statusFilter.set('all');
-    this.filters.update((f) => ({ ...f, page: 1 }));
+  }
+
+  /** Búsqueda, filtros y página en la URL: sobreviven a abrir un registro y volver. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
     this.loadPlans();
   }
 
@@ -269,12 +313,12 @@ export class MembershipPlansListPageComponent implements OnInit {
     this.statusFilter.set('all');
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadPlans();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadPlans();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

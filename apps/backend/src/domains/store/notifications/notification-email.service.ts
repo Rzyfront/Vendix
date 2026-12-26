@@ -7,6 +7,8 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { resolveTimezoneCascade } from '../../../common/utils/store-timezone.util';
 import { TemplateAssignmentsService } from '../template-flows/template-assignments.service';
 import { EmailTemplateSender } from '../template-flows/email-template.sender';
+import { storeAdminUrl } from './store-admin-url.util';
+import { ReadyEmail } from './silence/notice-silence.util';
 
 /** `template_assignments.scope` of the template a store picks for a flow. */
 export const NOTIFICATION_FLOW_TEMPLATE_SCOPE = 'notification_flow' as const;
@@ -78,15 +80,7 @@ export class NotificationEmailService {
    * el correo no puede convertirse en un redirector a otro sitio.
    */
   async buildActionUrl(store_id: number, url: string | null): Promise<string | null> {
-    if (!url || !url.startsWith('/') || url.startsWith('//') || /\s/.test(url)) {
-      return null;
-    }
-    const domain = await this.global_prisma.domain_settings.findFirst({
-      where: { store_id, app_type: 'STORE_ADMIN', status: 'active' },
-      orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
-      select: { hostname: true },
-    });
-    return domain?.hostname ? `https://${domain.hostname}${url}` : null;
+    return storeAdminUrl(this.global_prisma, store_id, url);
   }
 
   /**
@@ -140,6 +134,11 @@ export class NotificationEmailService {
       secondaryColor: branding.secondary_color ?? null,
     });
     return this.email.sendEmail(delivery.to, message.subject, message.html, message.text);
+  }
+
+  /** Correo que su emisor ya armó y esperó el fin del silencio (QUI-1395). */
+  async sendReady(to: string, email: ReadyEmail): Promise<EmailResult> {
+    return this.email.sendEmail(to, email.subject, email.html, email.text);
   }
 
   /**

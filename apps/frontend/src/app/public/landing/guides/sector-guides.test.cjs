@@ -117,3 +117,29 @@ test('guide videos use a valid YouTube id, a title and a caption', () => {
     assert.ok(g.video.title && g.video.caption);
   }
 });
+
+test('JSON-LD de las guías: solo Article, con la organización de la portada identificada y con nombre', () => {
+  // Carga el módulo con sus imports reales; de Angular solo hace falta InjectionToken.
+  const loadTs = (file) => {
+    const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }}).outputText;
+    const context = { exports: {}, require: (id) => id === '@angular/core' ? { InjectionToken: class {} } : loadTs(path.resolve(path.dirname(file), id + '.ts')) };
+    vm.runInNewContext(js, context);
+    return context.exports;
+  };
+  const { buildGuideJsonLd } = loadTs(path.join(dir, 'sector-guide-json-ld.ts'));
+  const { buildVendixStructuredData } = loadTs(path.join(dir, '../vendix-landing/vendix-landing-structured-data.ts'));
+  const home = buildVendixStructuredData()['@graph'].find((n) => n['@type'] === 'Organization');
+  const guides = load();
+  for (const origin of ['https://vendix.online', 'https://vendix.com'])
+    for (const key of GUIDE_KEYS) {
+      const article = buildGuideJsonLd(guides[key], key, origin);
+      assert.equal(article['@context'], 'https://schema.org');
+      assert.equal(article['@type'], 'Article');
+      assert.equal(article.url, `${origin}/guias/${key}`);
+      assert.equal(article.headline, guides[key].title);
+      for (const role of ['author', 'publisher'])
+        for (const f of ['@type', '@id', 'name', 'url']) assert.equal(article[role][f], home[f], `${key} ${role} ${f}`);
+      // La guía enlaza el video en YouTube, no lo reproduce: no se declara como video de la página.
+      assert.doesNotMatch(JSON.stringify(article), /VideoObject|"video"|contentUrl/);
+    }
+});

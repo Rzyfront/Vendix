@@ -29,7 +29,6 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
@@ -45,12 +44,17 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
 import { getDefaultStartDate, getDefaultEndDate } from '../../../../../../shared/utils/date.util';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-ingredient-consumption',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     RouterModule,
     FormsModule,
@@ -169,18 +173,16 @@ import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util'
 
           <!-- Controls: OptionsDropdown -->
           <div class="flex items-end gap-2 flex-wrap shrink-0">
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
             <app-options-dropdown
+              [adaptive]="true"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"
-              [actions]="dropdownActions()"
-              [showActions]="true"
-              triggerLabel="Acciones"
-              triggerIcon="plus"
+              triggerLabel="Filtros"
+              triggerIcon="filter"
               [debounceMs]="350"
-              [isLoading]="exporting()"
               (filterChange)="onFiltersDropdownChange($event)"
               (clearAllFilters)="onClearAllFilters()"
-              (actionClick)="onActionsDropdownClick($event)"
             ></app-options-dropdown>
           </div>
         </div>
@@ -290,6 +292,7 @@ import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util'
   `,
 })
 export class IngredientConsumptionComponent implements OnInit, Refreshable {
+  private readonly downloads = inject(ReportDownloadService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly analyticsRefresh = inject(AnalyticsRefreshService);
@@ -320,7 +323,7 @@ export class IngredientConsumptionComponent implements OnInit, Refreshable {
 
   // Pagination
   readonly currentPage = signal(1);
-  readonly itemsPerPage = signal(15);
+  readonly itemsPerPage = signal(initialPageSize(15));
 
   readonly paginatedData = computed(() => {
     const all = this.rows();
@@ -335,11 +338,8 @@ export class IngredientConsumptionComponent implements OnInit, Refreshable {
   );
 
   // Filters
-  readonly dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   readonly totalCostFormatted = computed(() =>
     this.currencyService.format(this.metaTotals().total_cost),
@@ -411,18 +411,11 @@ export class IngredientConsumptionComponent implements OnInit, Refreshable {
   });
 
   // Dropdown configs
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
   readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
       key: 'date_range',
-      type: 'date-range',
+      type: 'date-range', calendar: true, withTime: true,
       label: 'Período',
     },
   ]);
@@ -483,12 +476,6 @@ export class IngredientConsumptionComponent implements OnInit, Refreshable {
     });
     this.currentPage.set(1);
     this.loadData();
-  }
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
   }
 
   loadData(): void {
@@ -656,28 +643,13 @@ export class IngredientConsumptionComponent implements OnInit, Refreshable {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportIngredientConsumption({
+    this.downloads.download(
+      this.analyticsService.exportReport('inventory/ingredient-consumption', {
         date_range: this.dateRange(),
         group_by: this.groupBy(),
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `consumo_insumos_${new Date().toISOString().split('T')[0]}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-          this.toastService.success('Reporte exportado correctamente');
-        },
-        error: () => {
-          this.toastService.error('Error al exportar el reporte');
-          this.exporting.set(false);
-        },
-      });
+      }),
+      { base: 'consumo_insumos', range: this.dateRange() },
+      this.exporting,
+    );
   }
 }

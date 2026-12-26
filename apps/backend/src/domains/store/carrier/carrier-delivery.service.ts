@@ -15,8 +15,10 @@ import { RouteFlowService } from '../dispatch-routes/route-flow/route-flow.servi
 import { RouteTrackingService } from '../dispatch-routes/tracking/route-tracking.service';
 import { PublishPositionsDto } from '../dispatch-routes/tracking/dto/publish-positions.dto';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
+import { withLiveRouteTotals } from '../dispatch-routes/utils/release-note-stops';
 import { CreateFromOrderDto } from '../dispatch-notes/dto/create-from-order.dto';
 import { UpdateDispatchNoteAddressDto } from '../dispatch-notes/dto';
+import { ConfirmDispatchNoteItemSerialsDto } from '../dispatch-notes/dto/confirm-dispatch-note.dto';
 import {
   SettleStopDto,
   ReleaseStopDto,
@@ -235,7 +237,9 @@ export class CarrierDeliveryService {
       currency: tariff.currency,
       estimated,
     };
-    const projected = route ? this.withCardTerminalDue(route) : null;
+    const projected = route
+      ? this.withCardTerminalDue(await this.withLiveTotals(route))
+      : null;
     return {
       route: projected,
       stops: projected?.stops ?? [],
@@ -249,9 +253,16 @@ export class CarrierDeliveryService {
    * Despachar MI ruta activa (draft → dispatched). Reuso: delega en el motor
    * `RouteFlowService.dispatch` tras resolver la ruta desde el JWT.
    */
-  async dispatch(route_id?: number) {
+  async dispatch(
+    route_id?: number,
+    item_serials?: ConfirmDispatchNoteItemSerialsDto[],
+  ) {
     const route = await this.resolveMyRoute(route_id);
-    return this.routeFlowService.dispatch(route.id, this.expectedDriver());
+    return this.routeFlowService.dispatch(
+      route.id,
+      this.expectedDriver(),
+      item_serials,
+    );
   }
 
   /**
@@ -460,7 +471,7 @@ export class CarrierDeliveryService {
           : {}),
     };
 
-    const [data, total] = await Promise.all([
+    const [routes, total] = await Promise.all([
       this.prisma.dispatch_routes.findMany({
         where,
         skip,
@@ -474,7 +485,12 @@ export class CarrierDeliveryService {
       this.prisma.dispatch_routes.count({ where }),
     ]);
 
-    return { data, total, page, limit };
+    return {
+      data: await withLiveRouteTotals(this.prisma, routes),
+      total,
+      page,
+      limit,
+    };
   }
 
   /**
@@ -503,7 +519,15 @@ export class CarrierDeliveryService {
     if (!route) {
       throw new NotFoundException(`Ruta #${id} no encontrada`);
     }
-    return this.withCardTerminalDue(route);
+    return this.withCardTerminalDue(await this.withLiveTotals(route));
+  }
+
+  /** «A recaudar» sigue el saldo vivo: un abono tardío ya no se cobra (QUI-1376). */
+  private async withLiveTotals<
+    R extends Parameters<typeof withLiveRouteTotals>[1][number],
+  >(route: R): Promise<R> {
+    const [live] = await withLiveRouteTotals(this.prisma, [route]);
+    return live;
   }
 
   /**

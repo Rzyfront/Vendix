@@ -13,6 +13,7 @@ import {
   SettlementStats } from '../interfaces/payroll.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { openDocumentFromQuery } from '../../../../../shared/utils/open-document-from-query.util';
 import { StatsComponent } from '../../../../../shared/components/stats/stats.component';
 import { PaginationComponent } from '../../../../../shared/components/pagination/pagination.component';
@@ -21,6 +22,7 @@ import { FilterValues } from '../../../../../shared/components/options-dropdown/
 import { SettlementListComponent } from '../components/settlements/settlement-list/settlement-list.component';
 import { SettlementCreateComponent } from '../components/settlements/settlement-create/settlement-create.component';
 import { SettlementDetailComponent } from '../components/settlements/settlement-detail/settlement-detail.component';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-payroll-settlements-page',
@@ -124,7 +126,7 @@ export class PayrollSettlementsPageComponent {
   loading = signal(false);
 
   // Filters + pagination
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),
@@ -240,13 +242,13 @@ export class PayrollSettlementsPageComponent {
         next: () => {
           this.toastService.show({
             variant: 'success',
-            description: 'Liquidacion aprobada' });
+            description: 'Liquidación aprobada' });
           this.onSettlementUpdated();
         },
-        error: () =>
+        error: (error: unknown) =>
           this.toastService.show({
             variant: 'error',
-            description: 'Error al aprobar' }) });
+            description: parseApiError(error).userMessage }) });
   }
 
   onPay(settlement: PayrollSettlement): void {
@@ -257,7 +259,7 @@ export class PayrollSettlementsPageComponent {
         next: () => {
           this.toastService.show({
             variant: 'success',
-            description: 'Liquidacion pagada' });
+            description: 'Liquidación pagada' });
           this.onSettlementUpdated();
         },
         error: () =>
@@ -274,7 +276,7 @@ export class PayrollSettlementsPageComponent {
         next: () => {
           this.toastService.show({
             variant: 'success',
-            description: 'Liquidacion cancelada' });
+            description: 'Liquidación cancelada' });
           this.onSettlementUpdated();
         },
         error: () =>

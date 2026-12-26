@@ -9,6 +9,7 @@ import {
 } from '../../../../../shared/components/index';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { registerEmbeddedDraft } from '../center/settings-embedded-draft';
 import { StoreSettingsService } from '../general/services/store-settings.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -170,6 +171,13 @@ export class VexiSettingsComponent {
   readonly publicEnabled = computed(
     () => this.publicOverride() ?? this.settingsFacade.vexiPublicEnabled(),
   );
+  /** In Configuración the switch waits for the common bar; here it saves at once. */
+  private readonly embedded = registerEmbeddedDraft({
+    dirty: computed(() => this.publicOverride() !== null),
+    saving: this.savingPublic,
+    save: () => this.savePublic(this.publicEnabled()),
+    discard: () => this.publicOverride.set(null),
+  });
   /** The plan only blocks turning it on; it can always be turned off. */
   readonly publicLocked = computed(
     () => this.blockedByPlan() && !this.publicEnabled(),
@@ -188,26 +196,40 @@ export class VexiSettingsComponent {
     ) {
       return;
     }
+    if (this.embedded) {
+      this.publicOverride.set(next === this.settingsFacade.vexiPublicEnabled() ? null : next);
+      return;
+    }
     const previous = this.publicEnabled();
     this.publicOverride.set(next);
+    if (!(await this.savePublic(next))) this.publicOverride.set(previous);
+  }
+
+  /** `true` when the server kept the value. */
+  private async savePublic(next: boolean): Promise<boolean> {
+    if (this.savingPublic()) return false;
     this.savingPublic.set(true);
     try {
       await firstValueFrom(
         this.settingsService.saveSettingsNow({ vexi_public: { enabled: next } }),
       );
       this.publicOverride.set(null);
-      this.toast.success(
-        next
-          ? 'Vexi quedó publicado en tus apps públicas.'
-          : 'Vexi ya no aparece en tus apps públicas.',
-      );
+      // In Configuración the notice comes from the settings store, as in every section.
+      if (!this.embedded) {
+        this.toast.success(
+          next
+            ? 'Vexi quedó publicado en tus apps públicas.'
+            : 'Vexi ya no aparece en tus apps públicas.',
+        );
+      }
       void this.statusService.loadFor('vexi').then((s) => this.status.set(s));
+      return true;
     } catch (error) {
-      this.publicOverride.set(previous);
       this.toast.error(
         parseApiError(error).userMessage ??
           'No se pudo guardar la configuración de Vexi.',
       );
+      return false;
     } finally {
       this.savingPublic.set(false);
     }

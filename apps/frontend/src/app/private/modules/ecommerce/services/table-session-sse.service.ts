@@ -162,8 +162,15 @@ export class TableSessionSseService {
     // itself changes.
     effect(() => {
       const token = this.tableContext.tableToken();
+      // Recarga sin confirmar: se conecta cuando el servidor diga que la cuenta
+      // sigue siendo de este comensal.
+      if (token && this.tableContext.resuming()) return;
       untracked(() => {
-        if (token) {
+        // Recarga con la cuenta ya cerrada o movida: el token apunta a una mesa
+        // que ya no es de este comensal, no hay nada que escuchar.
+        const ended =
+          this.tableContext.sessionClosed() || this.tableContext.sessionMoved();
+        if (token && !ended) {
           this.connect(token);
         } else {
           this.disconnect();
@@ -494,7 +501,7 @@ export class TableSessionSseService {
   private handleSessionClosed(): void {
     // Mark closed — the banner reads `sessionClosed()` to show the farewell.
     // Deliberately NO `getMyBill()` refetch: the closed bill is final.
-    this.tableContext.sessionClosed.set(true);
+    this.tableContext.applySessionClosed();
     // Stop this stream cleanly; the session is over, so we neither keep the
     // source open nor schedule a reconnect (which would re-snapshot a dead
     // session in a tight backoff loop).

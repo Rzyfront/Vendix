@@ -102,6 +102,8 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 3000, state: 'shipped' }]),
+      orders: { findFirst: jest.fn().mockResolvedValue({ remaining_balance: 200 }) },
       dispatch_routes: {
         findFirst: jest.fn().mockResolvedValue(buildRoute()),
         findFirstOrThrow: jest.fn(),
@@ -117,14 +119,21 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
         update: jest.fn().mockResolvedValue({}),
         create: jest
           .fn()
-          .mockResolvedValue({ id: RETURN_ID, dispatch_number: 'REM2612060002' }),
+          .mockResolvedValue({
+            id: RETURN_ID,
+            dispatch_number: 'REM2612060002',
+            dispatch_note_items: [{ id: 501 }, { id: 502 }],
+          }),
+      },
+      sales_document_serials: {
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       $transaction: jest.fn(async (cb: any) => cb(prismaMock)),
     };
     eventEmitterMock = { emit: jest.fn() };
     cashSettlementMock = {
       emitPaymentReceived: jest.fn(),
-      emitRefundCompleted: jest.fn(),
       emitWithholding: jest.fn(),
     };
     dispatchNoteFlowMock = { receive: jest.fn().mockResolvedValue({}) };
@@ -140,6 +149,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
 
     orderFlowMock = {
       reconcileOrderFromDispatch: jest.fn(),
+      applyDispatchCodPayment: jest.fn().mockResolvedValue(null),
       writeOffUndeliveredBalanceInTx: jest.fn().mockResolvedValue(50),
     };
     service = new RouteFlowService(
@@ -227,7 +237,7 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       // Payment of the whole order is recorded.
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
         expect.objectContaining({ amount: 200, stop_id: STOP_ID }),
-        { cashMovementHandled: true },
+        expect.objectContaining({ cashMovementHandled: true }),
       );
     });
 
@@ -319,6 +329,15 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
     });
 
     describe('order balance of the undelivered value (P1 review)', () => {
+      it('si la orden se pagó mientras se liquidaba, no cobra de nuevo', async () => {
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(codStop());
+        prismaMock.orders.findFirst.mockResolvedValue({ remaining_balance: 0 });
+        await expect(
+          settle(partialDto({ partial_collection_mode: 'delivered_only', collected_amount: 150 })),
+        ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+        expect(orderFlowMock.applyDispatchCodPayment).not.toHaveBeenCalled();
+      });
+
       // A contra entrega order of 200 linked to the remisión, nothing paid yet.
       const codStop = () =>
         buildStop({
@@ -419,6 +438,42 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
         },
       );
 
+      describe('QUI-1361: recaudo en ruta de una venta a crédito cancelada o reembolsada', () => {
+        const closedStop = (credit_type: string | null, state: string) => {
+          const stop = creditStop(credit_type);
+          (stop.dispatch_note.order as any).state = state;
+          return stop;
+        };
+        const nothingWritten = () => {
+          expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+          expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+        };
+
+        it.each([['free', 'cancelled'], ['installments', 'cancelled'], ['free', 'refunded']])(
+          'crédito %s en %s: no se recauda y pide marcar la parada como rechazada',
+          async (creditType, state) => {
+            prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(closedStop(creditType, state));
+            await expect(settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' }))
+              .rejects.toMatchObject({ errorCode: 'ORD_CREDIT_CLOSED_001', message: expect.stringContaining('rechazada') });
+            nothingWritten();
+          },
+        );
+
+        it('si la cancelan mientras se liquida, tampoco queda el recaudo', async () => {
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(closedStop('free', 'shipped'));
+          prismaMock.$queryRaw.mockResolvedValue([{ id: 3000, state: 'cancelled' }]);
+          await expect(settle({ result: 'delivered', collected_amount: 200, payment_method: 'cash' }))
+            .rejects.toMatchObject({ errorCode: 'ORD_CREDIT_CLOSED_001' });
+          nothingWritten();
+        });
+
+        it('la parada se puede marcar como rechazada', async () => {
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(closedStop('free', 'cancelled'));
+          await settle({ result: 'rejected' });
+          expect(prismaMock.dispatch_route_stops.updateMany).toHaveBeenCalled();
+        });
+      });
+
       it("a credit sale with 'full' settles the partial and leaves the receivable whole", async () => {
         prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(creditStop('free'));
         await settle(partialDto());
@@ -498,6 +553,61 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
           }),
         }),
       );
+    });
+
+    describe('sold by dozen or weight (I17)', () => {
+      const settleEggs = async (line: object, collected_amount: number) => {
+        prismaMock.orders.findFirst.mockResolvedValue({ remaining_balance: 64119 });
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+          buildStop({
+            dispatch_note: buildNote({
+              grand_total: new Prisma.Decimal(62119),
+              dispatch_note_items: [
+                {
+                  id: 11, product_id: 71, product_variant_id: null, location_id: 3, sales_order_item_id: 22,
+                  ordered_quantity: 24, dispatched_quantity: 20, unit_price: 6000,
+                  discount_amount: 0, tax_amount: 0, total_price: 10000, ...line,
+                },
+                {
+                  id: 12, product_id: 72, product_variant_id: null, location_id: 3,
+                  ordered_quantity: 1, dispatched_quantity: 1, unit_price: 52119,
+                  discount_amount: 0, tax_amount: 0, total_price: 52119,
+                },
+              ],
+            }),
+          }),
+        );
+        await settle({
+          ...partialDto({ partial_collection_mode: 'delivered_only', collected_amount }),
+          partial_items: [
+            { dispatch_note_item_id: 11, undelivered_quantity: 10, reason: 'rejected_by_customer', disposition: 'restock' },
+          ],
+        });
+        const data = prismaMock.dispatch_notes.create.mock.calls.at(-1)[0].data;
+        return { header: data, line: data.dispatch_note_items.create[0] };
+      };
+
+      it('10 of 20 eggs back are worth 5.000 and 62.119 − 5.000 is collected', async () => {
+        const { header, line } = await settleEggs({}, 57119);
+        expect(line).toMatchObject({ dispatched_quantity: 10, unit_price: 6000, total_price: 5000 });
+        expect(line).not.toHaveProperty('line_base');
+        expect(header).toMatchObject({ subtotal_amount: 5000, grand_total: 5000 });
+      });
+
+      it('with tax and discount the return is worth exactly what stops being collected', async () => {
+        // 10.000 − 333,33 + 1.836,67 = 11.503,34; half = 5.751,67.
+        const { header, line } = await settleEggs(
+          { discount_amount: 333.33, tax_amount: 1836.67, total_price: 11503.34 },
+          62119 - 5751.67,
+        );
+        expect(line.total_price).toBeCloseTo(5751.67, 6);
+        expect(header.grand_total).toBeCloseTo(5751.67, 6);
+      });
+
+      it('an old inflated remisión settles exactly as before', async () => {
+        const { header } = await settleEggs({ total_price: 120000 }, 2119);
+        expect(header).toMatchObject({ subtotal_amount: 60000, grand_total: 60000 });
+      });
     });
 
     it("'delivered_only' rejects collecting the whole order", async () => {
@@ -611,6 +721,175 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       expectInvalid(partialDto({ result: 'delivered' })));
   });
 
+  describe('QUI-1376: cierre detallado', () => {
+    const expectNothingWritten = () => {
+      expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+      expect(orderFlowMock.applyDispatchCodPayment).not.toHaveBeenCalled();
+      expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+    };
+    const delivered = (overrides: any = {}) => ({
+      result: 'delivered',
+      collected_amount: 200,
+      payment_method: 'cash',
+      ...overrides,
+    });
+    const registered = {
+      payment_id: 77,
+      already_registered: false,
+      order_id: 3000,
+      order_number: 'ORD-1',
+      amount: 200,
+      withheld: 0,
+      sale: null,
+    };
+
+    it.each([['rejected'], ['released']])(
+      'una parada %s con dinero se rechaza: no se cobra lo que no se entrega',
+      async (result) => {
+        await expect(
+          settle(delivered({ result, collected_amount: 100, reason: 'x' })),
+        ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+        expectNothingWritten();
+      },
+    );
+
+    it('el recaudo se registra en la orden y el aviso lleva ese pago', async () => {
+      orderFlowMock.applyDispatchCodPayment.mockResolvedValue(registered);
+      await settle(delivered());
+      expect(orderFlowMock.applyDispatchCodPayment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stopId: STOP_ID,
+          amount: 200,
+          correlationKey: `dispatch_route_stop:${STOP_ID}`,
+          paymentMethod: 'cash',
+        }),
+      );
+      expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 200, registered }),
+        expect.objectContaining({ cashMovementHandled: true }),
+      );
+    });
+
+    it('de contado, si lo único que falta es la retención, también se registra', async () => {
+      await settle(
+        delivered({
+          collected_amount: 0,
+          withholding_amount: 200,
+          withholding_breakdown: { retefuente: 200 },
+        }),
+      );
+      expect(orderFlowMock.applyDispatchCodPayment).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 0, withholdingAmount: 200 }),
+      );
+      expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 0, withholding_breakdown: { retefuente: 200 } }),
+        expect.objectContaining({ cashMovementHandled: true }),
+      );
+    });
+
+    it('un pago que ya estaba registrado no se vuelve a avisar', async () => {
+      orderFlowMock.applyDispatchCodPayment.mockResolvedValue({
+        payment_id: 77,
+        already_registered: true,
+      });
+      await settle(delivered());
+      expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+    });
+
+    it('si otro pago ya saldó la orden, no se avisa una venta repetida', async () => {
+      orderFlowMock.applyDispatchCodPayment.mockResolvedValue({ ...registered, amount: 0 });
+      await settle(delivered());
+      expect(cashSettlementMock.emitPaymentReceived).not.toHaveBeenCalled();
+    });
+
+    it('las vueltas no crean una devolución de dinero', async () => {
+      await settle(delivered({ change_amount: 5 }));
+      expect(eventEmitterMock.emit).not.toHaveBeenCalledWith(
+        'refund.completed',
+        expect.anything(),
+      );
+    });
+
+    it('cobro combinado: un pago por medio y la parada queda «mixed»', async () => {
+      await settle(
+        delivered({ payment_method: undefined, payment_breakdown: { cash: 120, transfer: 80 } }),
+      );
+      expect(
+        prismaMock.dispatch_route_stops.updateMany.mock.calls[0][0].data,
+      ).toMatchObject({
+        payment_method: 'mixed',
+        collected_amount: 200,
+        payment_breakdown: { cash: 120, transfer: 80 },
+      });
+      expect(
+        orderFlowMock.applyDispatchCodPayment.mock.calls.map(([p]: any[]) => [
+          p.paymentMethod,
+          p.amount,
+          p.correlationKey,
+        ]),
+      ).toEqual([
+        ['cash', 120, `dispatch_route_stop:${STOP_ID}`],
+        ['transfer', 80, `dispatch_route_stop:${STOP_ID}:transfer`],
+      ]);
+    });
+
+    it('cobro combinado que no suma el recaudo: se rechaza', async () => {
+      await expect(
+        settle(delivered({ payment_breakdown: { cash: 120, transfer: 70 } })),
+      ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH' });
+      expectNothingWritten();
+    });
+
+    it('no se liquida una parada de una planilla que otro equipo ya cerró', async () => {
+      prismaMock.$queryRaw.mockResolvedValue([{ status: 'closed' }]);
+      await expect(settle(delivered())).rejects.toMatchObject({
+        errorCode: 'DISPATCH_ROUTE_STOP_ALREADY_SETTLED',
+      });
+      expectNothingWritten();
+    });
+
+    describe('seriales', () => {
+      const serialLinks = [801, 802].map((id) => ({
+        document_item_id: 11,
+        serial_number_id: id,
+        serial: { serial_number: `SN-${id}`, products: { name: 'Taladro' } },
+      }));
+      const withSerials = (serial_number_ids?: number[]) =>
+        partialDto({
+          partial_items: [{ ...partialDto().partial_items[0], serial_number_ids }],
+        });
+
+      beforeEach(() =>
+        prismaMock.sales_document_serials.findMany.mockResolvedValue(serialLinks),
+      );
+
+      it('pide cuál serial vuelve si vuelve solo una parte', async () => {
+        await expect(settle(withSerials())).rejects.toMatchObject({
+          errorCode: 'DISPATCH_ROUTE_PARTIAL_INVALID',
+          // Nombra el producto y cuántos hay que elegir.
+          message: expect.stringMatching(/«Taladro».*elegir cuáles vuelven \(1\)/),
+        });
+        expectNothingWritten();
+      });
+
+      it('el serial elegido pasa a la línea de la devolución', async () => {
+        await settle(withSerials([802]));
+        expect(prismaMock.sales_document_serials.updateMany).toHaveBeenCalledTimes(1);
+        expect(prismaMock.sales_document_serials.updateMany).toHaveBeenCalledWith({
+          where: expect.objectContaining({
+            document_item_id: 11,
+            serial_number_id: { in: [802] },
+          }),
+          data: { document_item_id: 501 },
+        });
+        expect(
+          prismaMock.dispatch_notes.create.mock.calls[0][0].data.dispatch_note_items
+            .create[0].lot_serial,
+        ).toBe('SN-802');
+      });
+    });
+  });
+
   describe('state gates', () => {
     it('a stop already partial cannot be settled again with another result', async () => {
       prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
@@ -700,7 +979,8 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
           { id: 1, result: 'partial', return_dispatch_note: { id: RETURN_ID, status: 'confirmed' } },
           { id: 2, result: 'partial', return_dispatch_note: { id: 902, status: 'confirmed' } },
         ]),
-      ).resolves.toBeUndefined();
+        // La que falló queda por recibir: el repaso la vuelve a intentar.
+      ).resolves.toBe(false);
       expect(dispatchNoteFlowMock.receive).toHaveBeenNthCalledWith(2, 902);
     });
   });

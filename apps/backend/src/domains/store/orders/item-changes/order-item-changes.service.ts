@@ -1,6 +1,8 @@
+import { RETURNED_DISCOUNT_EDIT_MESSAGE } from '../shared/refund-cancelled-lines.util';
 import { assertSaleNatureProducts } from '../../products/services/product-usage-nature.util';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { requestProductionSaleSync } from '../../production/production-sale-sync';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -58,7 +60,21 @@ import {
 import { resolveTierSnapshotsForItems } from '../../products/services/tier-snapshot.util';
 import { TaxFiscalType } from '../../taxes/dto';
 import { OrderItemChangesDto } from './dto/order-item-changes.dto';
-import { isCreditSaleWithAbono } from '../order-flow/order-action-policy.util';
+import {
+  OrderActionSnapshot,
+  canReopenEmptiedOrder,
+  isCreditSaleWithAbono,
+  isEmptiedReopen,
+} from '../order-flow/order-action-policy.util';
+import {
+  OrderLink,
+  continuationDeliveryType,
+  continuesInNewOrder,
+  findOrderLinks,
+} from '../shared/emptied-order.util';
+import { findReopenInvoiceBlock } from '../utils/invoice-lock.util';
+import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
+import { hasOpenServiceSession } from '../utils/open-service-session.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
@@ -145,6 +161,8 @@ interface PlannedUpdate {
   /** Impuesto TOTAL resultante de la línea (filas, o `tax_amount_item` × unidades). */
   new_tax_total: number;
   reserve_delta_units: number; // >0 reservar, <0 liberar, 0 nada
+  /** Combo que baja de cantidad: unidades antes y después (en stock real). */
+  release_combo_units?: { before: number; after: number };
   /** Cambio de tarifa (misma cantidad): precio y snapshot de tarifa nuevos. */
   retier?: PlannedRetier;
 }
@@ -182,9 +200,14 @@ interface PlannedAdd {
   planned: PlannedOrderLine;
 }
 
+type EmptiedMode = 'same_order' | 'new_order';
+
 interface ItemChangesPlan {
   preview: ItemChangesPreview;
   order: any;
+  /** QUI-1311 — orden sin ítems activos: `same_order` la vuelve a abrir (nunca
+   * tuvo dinero); `new_order` sigue en una orden nueva y no toca esta. */
+  emptied: EmptiedMode | null;
   removes: PlannedRemove[];
   updates: PlannedUpdate[];
   reprices: PlannedReprice[];
@@ -242,7 +265,7 @@ export class OrderItemChangesService {
   }
 
   /** Aplica el change-set en UNA transacción; efectos externos post-commit. */
-  async apply(orderId: number, dto: OrderItemChangesDto) {
+  async apply(requestedOrderId: number, dto: OrderItemChangesDto) {
     this.validateChangeSet(dto);
     const { storeId, userId } = this.requireContext();
     const removes = dto.remove ?? [];
@@ -262,32 +285,54 @@ export class OrderItemChangesService {
         try {
           await this.orderFlowService.assertOrderItemsCancellableInTx(
             tx,
-            orderId,
+            requestedOrderId,
             storeId,
           );
         } catch (err) {
           if (
-            err instanceof VendixHttpException &&
-            err.errorCode === ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE.code
+            !(err instanceof VendixHttpException) ||
+            err.errorCode !== ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE.code
           ) {
+            throw err;
+          }
+          // QUI-1311 — la orden ya quedó bloqueada: si no tiene ítems activos,
+          // `buildPlan` decide con sus reglas propias.
+          if (!(await this.isEmptiedInTx(tx, requestedOrderId, storeId))) {
             const d = (err.getResponse() as any)?.details ?? {};
             throw new VendixHttpException(
               ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
               this.editBlockMessage(d.reason, d.state ?? ''),
             );
           }
-          throw err;
         }
-        // Historial de auditoría: foto tomada con la orden ya bloqueada.
-        const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId);
-        const plan = await this.buildPlan(tx, orderId, dto, {
+        // QUI-1311 — doble clic o reintento: la orden anterior está bloqueada, así
+        // que el segundo guardado ve la orden que creó el primero y no crea otra.
+        const continued = (await findOrderLinks(tx, requestedOrderId)).continues_in;
+        if (continued) return { continued };
+
+        let orderId = requestedOrderId;
+        let plan = await this.buildPlan(tx, orderId, dto, {
           tx,
           expectedVersion: dto.expected_version,
         });
         if (!plan.preview.can_apply) {
           throw this.firstBlock(plan);
         }
+        let newOrder: OrderLink | null = null;
+        if (plan.emptied === 'new_order') {
+          newOrder = await this.orderFlowService.createContinuationOrderInTx(tx, orderId);
+          orderId = newOrder.id;
+          plan = await this.buildPlan(tx, orderId, dto, { tx });
+          if (!plan.preview.can_apply) {
+            throw this.firstBlock(plan);
+          }
+        }
+        // Historial de auditoría: foto tomada con la orden ya bloqueada.
+        const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId);
         const order = { ...plan.order, id: orderId };
+        if (plan.emptied === 'same_order') {
+          await this.orderFlowService.reopenEmptiedOrderInTx(tx, orderId);
+        }
 
         const reserveWarnings: InsufficientStockItem[] = [];
         // --- Quitar: soft-cancel reutilizando el núcleo de OrderFlow -------
@@ -306,6 +351,18 @@ export class OrderItemChangesService {
 
         // --- Cambiar cantidad: update in place (mismo id) -------------------
         for (const u of plan.updates) {
+          // QUI-1365 — un combo aparta los productos que incluye: bajar su
+          // cantidad los devuelve con la misma regla que cancelar unidades.
+          if (u.release_combo_units) {
+            await this.orderFlowService.releaseComboLineReservationsInTx(tx, {
+              storeId,
+              orderId,
+              orderItemId: u.line.id,
+              comboProductId: u.line.product_id,
+              unitsBefore: u.release_combo_units.before,
+              unitsAfter: u.release_combo_units.after,
+            });
+          }
           await tx.order_items.update({
             where: { id: u.line.id },
             data: {
@@ -579,7 +636,24 @@ export class OrderItemChangesService {
           reason: reason || null,
         });
 
+        const created =
+          newOrder && plan.order.state === 'created'
+            ? {
+                store_id: storeId,
+                order_id: orderId,
+                order_number: newOrder.order_number,
+                grand_total: plan.preview.totals.after.grand_total,
+                currency: plan.order.currency,
+                channel: plan.order.channel,
+              }
+            : null;
+        // Como toda orden nueva; la cuenta de una mesa no lo anuncia al abrirse.
+        if (created) await recordTriggerEvent(tx, 'order.created', created);
+
         return {
+          orderId,
+          newOrder,
+          created,
           plan,
           cancelEffects,
           fireResult,
@@ -591,7 +665,17 @@ export class OrderItemChangesService {
       { timeout: 20_000, maxWait: 5_000 },
     );
 
+    if (txResult.continued) {
+      return {
+        order: await this.ordersService.findOne(txResult.continued.id),
+        already_continued: true as const,
+      };
+    }
+
     const {
+      orderId,
+      newOrder,
+      created,
       plan,
       cancelEffects,
       fireResult,
@@ -601,6 +685,15 @@ export class OrderItemChangesService {
     } = txResult;
 
     // --- Post-commit: nada de esto revierte el cambio ya persistido ---------
+    if (created) this.eventEmitter?.emit('order.created', created);
+    if (newOrder) {
+      // Los detalles abiertos de la anterior muestran el enlace, y el mapa de
+      // mesas pasa a la orden nueva.
+      this.orderSse.pushOrderEvent(storeId, requestedOrderId, 'order.items.updated', {
+        order_number: newOrder.order_number,
+      });
+      await this.orderFlowService.announceTableOrder(orderId);
+    }
     for (const effects of cancelEffects) {
       try {
         await this.orderFlowService.runOrderItemCancelEffectsAfterCommit(
@@ -709,6 +802,7 @@ export class OrderItemChangesService {
       order,
       summary: plan.preview,
       kitchen,
+      ...(newOrder ? { new_order: newOrder } : {}),
       ...(reloadRequired ? { reload_required: true as const } : {}),
     };
   }
@@ -727,7 +821,7 @@ export class OrderItemChangesService {
     const { storeId } = this.requireContext();
     const db = client as any;
 
-    const order = await db.orders.findFirst({
+    let order = await db.orders.findFirst({
       where: { id: orderId, store_id: storeId },
       include: {
         stores: {
@@ -752,6 +846,11 @@ export class OrderItemChangesService {
         },
         table_sessions: { select: { id: true }, take: 1 },
         order_promotions: { select: { id: true, promotion_id: true, discount_amount: true } },
+        refunds: {
+          where: { state: 'completed', order_discount_amount: { gt: 0 } },
+          select: { id: true },
+          take: 1,
+        },
       },
     });
     if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
@@ -770,11 +869,31 @@ export class OrderItemChangesService {
         'La orden cambió mientras editabas. Revisa los cambios.',
       );
     }
-    if (!EDITABLE_ORDER_STATES.includes(order.state)) {
+    // QUI-1311 — orden sin ítems activos: se planifica sobre la orden que
+    // recibirá los productos, sin escribir nada todavía.
+    const emptied = await this.resolveEmptiedMode(db, order);
+    if (!emptied && !EDITABLE_ORDER_STATES.includes(order.state)) {
       throw new VendixHttpException(ErrorCodes.ORD_EDIT_NOT_ALLOWED_001);
     }
     assertNoActiveFinancialSplit(order);
-    await this.ordersService.assertTableOrderEditable(orderId, storeId);
+    // QUI-1397 — al recalcular se volvería a cobrar lo que ya se perdonó.
+    if (!emptied && order.refunds?.length) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_EDIT_NOT_ALLOWED_001,
+        RETURNED_DISCOUNT_EDIT_MESSAGE,
+      );
+    }
+    if (emptied) await this.assertReopenable(db, order);
+    if (emptied === 'new_order') {
+      const openTable = await db.table_sessions.findFirst({
+        where: { order_id: orderId, store_id: storeId, closed_at: null },
+        select: { id: true },
+      });
+      order = this.asNewOrder(order, openTable);
+    } else {
+      await this.ordersService.assertTableOrderEditable(orderId, storeId);
+      if (emptied) order = this.asReopened(order);
+    }
 
     // Guarda de orden (crédito con abono / pagada / terminal). `apply` arma el
     // plan con la orden ya bloqueada, así que esta lectura ve todo abono previo.
@@ -799,7 +918,7 @@ export class OrderItemChangesService {
       orderBy: { id: 'asc' },
       include: {
         products: {
-          select: { id: true, name: true, product_type: true, track_inventory: true },
+          select: { id: true, name: true, product_type: true, track_inventory: true, is_combo: true },
         },
         product_variants: {
           select: { id: true, name: true, sku: true, track_inventory_override: true },
@@ -818,7 +937,7 @@ export class OrderItemChangesService {
         },
       },
     });
-    const activeLines = lineRows.filter((l) => l.cancelled_at == null);
+    const activeLines = emptied ? [] : lineRows.filter((l) => l.cancelled_at == null);
     const lineById = new Map<number, any>(activeLines.map((l) => [l.id, l]));
 
     // "La orden reserva stock": estado created, mesa abierta, o al menos una
@@ -879,6 +998,9 @@ export class OrderItemChangesService {
         l.products,
         l.product_variants ?? undefined,
       );
+    // QUI-1365 — fuera de restaurantes un combo aparta los productos que incluye.
+    const holdsComboStock = (l: any) =>
+      !restaurant && l.product_id != null && l.products?.is_combo === true;
     const variantLabelOf = (l: any): string | null =>
       l.product_variants?.name ?? l.variant_sku ?? null;
 
@@ -936,7 +1058,11 @@ export class OrderItemChangesService {
         } else if (c.resolvedType === 'after_fire_waste' && c.preparedFired) {
           line.stock_effect = 'ingredients_wasted';
           line.messages.push('Los insumos se registran como merma');
-        } else if (!c.wasFired && isTracked(l) && reservesStock) {
+        } else if (
+          !c.wasFired &&
+          reservesStock &&
+          (isTracked(l) || holdsComboStock(l))
+        ) {
           line.stock_effect = 'release';
           line.messages.push('Se liberará la reserva de stock');
         }
@@ -1019,7 +1145,8 @@ export class OrderItemChangesService {
       } else if (orderBlock) {
         markBlocked(line, orderBlock.message, orderBlock.code.code);
       }
-      if (delta !== 0) {
+      const releasesCombo = !increase && reservesStock && holdsComboStock(l);
+      if (delta !== 0 || releasesCombo) {
         line.stock_effect = delta > 0 ? 'reserve' : 'release';
         line.messages.push(
           delta > 0
@@ -1048,6 +1175,9 @@ export class OrderItemChangesService {
         new_tax_amount_item: newTaxItem,
         new_tax_total: newTaxTotal,
         reserve_delta_units: delta,
+        ...(releasesCombo
+          ? { release_combo_units: { before: oldUnits, after: newUnits } }
+          : {}),
       });
     }
 
@@ -1477,7 +1607,10 @@ export class OrderItemChangesService {
       throw this.invalid('No hay cambios para aplicar');
     }
 
-    const warnings: string[] = [];
+    const warnings: string[] =
+      emptied === 'new_order'
+        ? ['Los productos se guardan en una orden nueva, enlazada con esta. Esta orden no cambia.']
+        : [];
 
     // ---- insumos del BOM de platos nuevos que irán a cocina (sin escribir) ---
     const fireAdds = adds.filter((a) => a.fire);
@@ -1812,7 +1945,7 @@ export class OrderItemChangesService {
     // El checkout (WhatsApp/ecommerce) registra el cupón solo en
     // `coupon_uses` (sin `orders.coupon_code`/`coupon_id`): se lee de ahí para
     // re-cotizarlo y no perderlo al editar.
-    if (!couponCode && order.coupon_id == null) {
+    if (!couponCode && order.coupon_id == null && emptied !== 'new_order') {
       const use = await db.coupon_uses.findFirst({
         where: { order_id: orderId },
         select: { coupon: { select: { code: true } } },
@@ -2354,6 +2487,7 @@ export class OrderItemChangesService {
         warnings: [...new Set(warnings)],
       },
       order,
+      emptied,
       removes,
       updates,
       reprices,
@@ -2378,6 +2512,105 @@ export class OrderItemChangesService {
    */
   private retaxedTaxAmountItem(l: any, base: number, taxTotal: number): number | null {
     return retaxedTaxAmountItem(l, base, taxTotal);
+  }
+
+  /** QUI-1311 — cómo sigue una orden sin ítems activos; `null` = se edita como
+   * siempre. Solo consulta las líneas si no se puede editar tal como está. */
+  private async resolveEmptiedMode(db: any, order: any): Promise<EmptiedMode | null> {
+    const inNewOrder = continuesInNewOrder(order.payments);
+    if (
+      EDITABLE_ORDER_STATES.includes(order.state) && !inNewOrder && order.payment_form !== '2'
+    ) return null;
+    const order_items = await db.order_items.findMany({
+      where: { order_id: order.id },
+      select: { cancelled_at: true, quantity: true, refunded_qty: true },
+    });
+    if (!isEmptiedReopen({ ...order, order_items })) return null;
+    return inNewOrder ? 'new_order' : 'same_order';
+  }
+
+  private async isEmptiedInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ): Promise<boolean> {
+    const order = await tx.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: {
+        id: true,
+        state: true,
+        payment_form: true,
+        payments: {
+          select: {
+            state: true,
+            paid_at: true,
+            store_payment_method: {
+              select: { system_payment_method: { select: { type: true, processing_mode: true } } },
+            },
+          },
+        },
+      },
+    });
+    return order != null && (await this.resolveEmptiedMode(tx, order)) != null;
+  }
+
+  /** Mismas reglas que el botón «Modificar» (`canReopenEmptiedOrder`). */
+  private async assertReopenable(db: any, order: any): Promise<void> {
+    if (isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_EDIT_CREDIT_PAID_001);
+    }
+    const [refunds, lodging_folio, reopenInvoiceBlock, undeliveredDispatchNote, openServiceSession, links] = await Promise.all([
+      db.refunds.findMany({
+        where: { order_id: order.id },
+        select: { state: true, amount: true, payment_id: true, notes: true },
+      }),
+      db.lodging_folios.findFirst({ where: { order_id: order.id }, select: { id: true } }),
+      findReopenInvoiceBlock(db, order.id),
+      hasUndeliveredDispatchNote(db, order.id),
+      hasOpenServiceSession(db, order.id),
+      findOrderLinks(db, order.id),
+    ]);
+    const snapshot: OrderActionSnapshot = {
+      ...order, refunds, lodging_folio, reopenInvoiceBlock, undeliveredDispatchNote,
+      openServiceSession, continues_in: links.continues_in,
+    };
+    const verdict = canReopenEmptiedOrder(snapshot);
+    if (!verdict.enabled) {
+      throw new VendixHttpException(
+        findErrorCodeEntry(verdict.reason ?? '') ?? ErrorCodes.ORD_EDIT_NOT_ALLOWED_001,
+      );
+    }
+  }
+
+  /** La orden como queda tras `reopenEmptiedOrderInTx`: sin descuento ni
+   * propina, y con el envío que ya tenía. */
+  private asReopened(order: any): any {
+    return {
+      ...order,
+      state: 'created',
+      subtotal_amount: 0,
+      discount_amount: 0,
+      tax_amount: 0,
+      tip_amount: null,
+      tip_type: null,
+      tip_value: null,
+      grand_total: Number(order.shipping_cost ?? 0),
+    };
+  }
+
+  /** La orden que creará `createContinuationOrderInTx`, para el resumen previo. */
+  private asNewOrder(order: any, openTable: { id: number } | null): any {
+    return {
+      ...this.asReopened({ ...order, shipping_cost: 0 }),
+      state: openTable ? 'draft' : 'created',
+      delivery_type: continuationDeliveryType(order.delivery_type, openTable != null),
+      table_sessions: openTable ? [openTable] : [],
+      payments: [],
+      order_promotions: [],
+      coupon_id: null,
+      coupon_code: null,
+      created_at: new Date(),
+    };
   }
 
   /** Mensaje propio de edición (el de cancelar un ítem no aplica a add/update). */

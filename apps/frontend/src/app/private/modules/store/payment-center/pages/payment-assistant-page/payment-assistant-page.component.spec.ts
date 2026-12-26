@@ -113,12 +113,12 @@ describe('payment assistant texts (QUI-1197 F3)', () => {
     );
   });
 
-  it('a discarded mail explains why, and the Gmail code points to the guide', () => {
+  it('a discarded mail explains why, and the Gmail confirmation points to the guide', () => {
     expect(testResultText({ state: 'discarded', reason: 'not_payment_notice', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain(
       'no es un aviso de transferencia recibida',
     );
     expect(testResultText({ state: 'discarded', reason: null, received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain('se descartó');
-    expect(testResultText({ state: 'gmail_code', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain('código de confirmación de Gmail');
+    expect(testResultText({ state: 'gmail_code', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain('Llegó la confirmación de Gmail');
   });
 
   it('connection status texts (ticket 18)', () => {

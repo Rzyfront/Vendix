@@ -235,6 +235,13 @@ export class ProductImageDto {
   sort_order?: number;
 }
 
+/** Clave de una foto ya subida (`POST /upload`) para una variante. */
+export class SetVariantImageDto {
+  @IsString()
+  @MaxLength(500)
+  image_url!: string;
+}
+
 /**
  * QUI-978 — una UoM en la que se puede vender el producto.
  */
@@ -912,6 +919,25 @@ export class CreateProductDto {
   @IsArray()
   @IsInt({ each: true })
   tax_category_ids?: number[];
+
+  @ApiPropertyOptional({
+    description:
+      'Código de la categoría fiscal oficial. Solo informa: propone el impuesto, no lo cambia. null la quita.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  fiscal_category_code?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Excluido de IVA: no causa IVA. Distinto de exento, que es IVA al 0 %.',
+  })
+  // La columna no admite nulos: `null` es «no lo cambies».
+  @Transform(({ value }) => value ?? undefined)
+  @IsOptional()
+  @IsBoolean()
+  iva_excluded?: boolean;
 
   @IsOptional()
   @IsArray()
@@ -1591,6 +1617,25 @@ export class UpdateProductDto {
   @IsInt({ each: true })
   tax_category_ids?: number[];
 
+  @ApiPropertyOptional({
+    description:
+      'Código de la categoría fiscal oficial. Solo informa: propone el impuesto, no lo cambia. null la quita.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  fiscal_category_code?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Excluido de IVA: no causa IVA. Distinto de exento, que es IVA al 0 %.',
+  })
+  // La columna no admite nulos: `null` es «no lo cambies».
+  @Transform(({ value }) => value ?? undefined)
+  @IsOptional()
+  @IsBoolean()
+  iva_excluded?: boolean;
+
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
@@ -1726,6 +1771,34 @@ export class ProductQueryDto {
   @Min(1)
   category_id?: number;
 
+  /**
+   * QUI-1364 — varias categorías a la vez (`?category_ids=1,2` o repetido):
+   * productos que estén en CUALQUIERA de ellas. Con `without_category=true`
+   * suma además los que no tienen categoría (unión, no intersección).
+   * Vacío → sin filtro, igual que `ids`.
+   */
+  @IsOptional()
+  @Transform(({ obj }) => {
+    if (obj?.category_ids === undefined || obj?.category_ids === null) {
+      return undefined;
+    }
+    const parsed = (
+      Array.isArray(obj.category_ids)
+        ? obj.category_ids
+        : String(obj.category_ids).split(',')
+    )
+      .map((raw: unknown) => String(raw).trim())
+      .filter((raw: string) => raw !== '')
+      .map((raw: string) => Number(raw));
+    return parsed.length === 0 ? undefined : parsed;
+  })
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Type(() => Number)
+  category_ids?: number[];
+
   // B.1 (F-043, ADR-09): empty→undefined + `@Min(1)` paridad catálogo.
   // Conversión dentro del transform (`@Type` no corre con `@Transform`).
   @IsOptional()
@@ -1742,6 +1815,7 @@ export class ProductQueryDto {
   /**
    * Filtra a productos sin ninguna categoría asignada (`product_categories`
    * vacío). Solo `true` activa el filtro; `'false'`/ausente no lo aplican.
+   * Junto a `category_ids` se unen (esas categorías O sin categoría).
    */
   @IsOptional()
   @QueryBoolean()

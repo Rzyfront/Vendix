@@ -23,6 +23,7 @@ import {
 import {
   Art387Deductions,
   RetentionProcedure,
+  type Art383Bracket,
   calculateLaborWithholding,
   LaborWithholdingResult,
 } from './retefuente-art383';
@@ -241,6 +242,8 @@ export class PayrollCalculationService {
       fiscal_year,
       payroll_run.accounting_entity_id ?? null,
     );
+    const salary_table =
+      await this.payroll_rules_service.getSalaryTable(period_start);
 
     // A recalculation must not deduct the same installments twice: give back
     // whatever this run already applied BEFORE computing the new deductions
@@ -281,6 +284,7 @@ export class PayrollCalculationService {
       rules,
       uvt_value,
       fiscal_year,
+      salary_table,
       run_novelties,
       advance_deductions_map,
     });
@@ -400,6 +404,8 @@ export class PayrollCalculationService {
       fiscal_year,
       input.accounting_entity_id ?? null,
     );
+    const salary_table =
+      await this.payroll_rules_service.getSalaryTable(period_start);
     const advance_deductions_map = await this.loadAdvanceDeductions(employees);
     const run_novelties = await this.novelties_service.findPendingForPeriod(
       employees.map((employee) => employee.id),
@@ -412,6 +418,7 @@ export class PayrollCalculationService {
       rules,
       uvt_value,
       fiscal_year,
+      salary_table,
       run_novelties,
       advance_deductions_map,
     });
@@ -482,6 +489,7 @@ export class PayrollCalculationService {
     rules: PayrollRules;
     uvt_value: number | null;
     fiscal_year: number;
+    salary_table: Art383Bracket[] | null;
     run_novelties: Array<PayrollNoveltyRecord & { employee_id: number }>;
     advance_deductions_map: Map<number, number>;
   }): Promise<PayrollItemCalculation[]> {
@@ -491,6 +499,7 @@ export class PayrollCalculationService {
       rules,
       uvt_value,
       fiscal_year,
+      salary_table,
       run_novelties,
       advance_deductions_map,
     } = input;
@@ -562,6 +571,7 @@ export class PayrollCalculationService {
         uvt_value,
         fiscal_year,
         novelties_by_employee.get(employee.id) || [],
+        salary_table,
       );
       calculations.push(calc);
     }
@@ -598,6 +608,7 @@ export class PayrollCalculationService {
     uvt_value: number | null = null,
     year: number = new Date().getFullYear(),
     novelties: ValuatedNovelty[] = [],
+    salary_table: Art383Bracket[] | null = null,
   ): PayrollItemCalculation {
     const salary = Number(employee.base_salary);
 
@@ -855,6 +866,7 @@ export class PayrollCalculationService {
         pension_deduction,
         uvt_value,
         year,
+        table: salary_table,
         ...(art_387_deductions ? { art_387_deductions } : {}),
         ...(fiscal_profile?.retention_procedure
           ? { procedure: fiscal_profile.retention_procedure }
@@ -932,17 +944,22 @@ export class PayrollCalculationService {
         compensation_fund_cost,
     );
 
-    // Provisions (monthly accrual). Salario integral provisions on 70% of the
-    // salary (factor prestacional excluded); the 25-SMMLV cap does NOT apply to
-    // provisions, so this uses the integral-adjusted base rather than the
-    // clamped contribution base.
-    const provision_base = this.round(ibc_base * integral_factor);
-    const severance = this.round(provision_base * rules.severance_rate);
+    // Provisions (monthly accrual). The 25-SMMLV cap does NOT apply to them, so
+    // this uses the earned base rather than the clamped contribution base.
+    // Salario integral already includes cesantías, interest and prima (CST
+    // art. 132): only vacation accrues, and on 100 % of the salary, as in the
+    // final settlement. The 70 % is only for contributions (Corte Suprema, Sala
+    // Laboral, rad. 10864 de 1999).
+    const severance = is_integral
+      ? 0
+      : this.round(ibc_base * rules.severance_rate);
     const severance_interest = this.round(
       severance * (rules.severance_interest_rate / 12),
     );
-    const vacation = this.round(provision_base * rules.vacation_rate);
-    const bonus = this.round(provision_base * rules.bonus_rate);
+    const vacation = this.round(ibc_base * rules.vacation_rate);
+    const bonus = is_integral
+      ? 0
+      : this.round(ibc_base * rules.bonus_rate);
     const total_provisions = this.round(
       severance + severance_interest + vacation + bonus,
     );

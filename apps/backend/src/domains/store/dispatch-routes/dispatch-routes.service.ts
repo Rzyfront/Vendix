@@ -26,6 +26,7 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RouteNumberGenerator } from './utils/route-number-generator';
 import { activeStopWhere, isActiveStop } from './utils/active-stop';
+import { loadLineSerials } from './utils/line-serials.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   effectiveDriverUserId,
@@ -40,13 +41,14 @@ import {
   overdueDispatchRoutesWhere,
   startOfStoreToday,
 } from './reminders/dispatch-route-overdue';
+import { isFinalRoute, withLiveRouteTotals } from './utils/release-note-stops';
 import {
   buildStopsData,
+  ROUTE_TOTALS_STOP_SELECT,
   computeRouteTotals,
   buildRouteReconciliation,
   deriveStopIsPrepaid,
   derivePendingAmount,
-  resolveIsPrepaid,
   RouteReconciliation,
   ReconciliationStopInput,
   RouteStopNoteInput,
@@ -55,6 +57,8 @@ import {
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   resolveNoteCardTerminalDue,
+  withoutPaymentResponses,
+  withoutRoutePaymentResponses,
 } from './utils/card-terminal-due';
 import {
   STOP_NOTE_ITEMS_SELECT,
@@ -447,6 +451,8 @@ export class DispatchRoutesService {
         store_id: true,
         // dispatch_number + order_id feed both the eligibility error detail and
         // the `dispatch_note.confirmed` auto-confirm payload (no extra query).
+        dispatch_location_id: true,
+        dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
         dispatch_number: true,
         status: true,
         sales_order_id: true,
@@ -599,7 +605,7 @@ export class DispatchRoutesService {
               include: DISPATCH_ROUTE_INCLUDE,
             });
             const confirmedPayloads =
-              await this.routeFlow.confirmDraftNotesInTx(
+              await this.routeFlow.confirmPlannedNotesInTx(
                 tx,
                 existing_notes,
                 user_id,
@@ -620,7 +626,7 @@ export class DispatchRoutesService {
             previous_driver: null,
           });
         }
-        return created;
+        return withoutRoutePaymentResponses(created);
       } catch (error) {
         if (
           error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -708,7 +714,7 @@ export class DispatchRoutesService {
     ]);
 
     return {
-      data,
+      data: await withLiveRouteTotals(this.prisma, data),
       pagination: {
         total,
         page,
@@ -805,6 +811,7 @@ export class DispatchRoutesService {
         card_due_amount,
         dispatch_note: {
           ...dn,
+          order: withoutPaymentResponses(dn.order),
           customer_name: resolveCustomerSnapshotName(
             dn.customer_name,
             dn.customer,
@@ -815,11 +822,43 @@ export class DispatchRoutesService {
       };
     });
 
+    await this.attachLineSerials(stops_with_alias);
+
     const reconciliation = this.buildReconciliation({
       ...route,
       stops: stops_with_alias,
     });
-    return { ...route, stops: stops_with_alias, reconciliation };
+    return {
+      ...route,
+      // Open route: the header follows the live balance, like the
+      // reconciliation (QUI-1376). A finished one keeps what it saved.
+      ...(isFinalRoute(route.status)
+        ? {}
+        : {
+            total_to_collect: new Prisma.Decimal(reconciliation.total_to_collect),
+            total_prepaid: new Prisma.Decimal(reconciliation.total_prepaid),
+          }),
+      stops: stops_with_alias,
+      reconciliation,
+    };
+  }
+
+  /**
+   * QUI-1376 — serials of each remisión line, so the partial delivery can ask
+   * which ones were not delivered. Only lines with serials get the field.
+   */
+  private async attachLineSerials(stops: any[]): Promise<void> {
+    const lines: any[] = stops.flatMap(
+      (stop) => stop.dispatch_note?.dispatch_note_items ?? [],
+    );
+    const serials = await loadLineSerials(
+      this.prisma,
+      lines.map((line) => line.id),
+    );
+    for (const line of lines) {
+      const own = serials.get(line.id);
+      if (own) line.serials = own;
+    }
   }
 
   /**
@@ -844,6 +883,12 @@ export class DispatchRoutesService {
       dispatch_note_grand_total: Number(stop.dispatch_note?.grand_total ?? 0),
       partial_collection_mode: stop.partial_collection_mode,
       undelivered_amount: Number(stop.undelivered_amount ?? 0),
+      withholding_amount: Number(stop.withholding_amount ?? 0),
+      order_id: stop.dispatch_note?.order_id,
+      order_remaining_balance:
+        stop.dispatch_note?.order?.remaining_balance == null
+          ? null
+          : Number(stop.dispatch_note.order.remaining_balance),
     }));
 
     return buildRouteReconciliation(stops, {
@@ -868,20 +913,18 @@ export class DispatchRoutesService {
    * route totals are recomputed over the COMPLETE set (existing + new) using
    * the same pure calculators as create() so is_prepaid semantics stay aligned.
    */
-  async addStops(id: number, dto: AddStopsDto) {
+  async addStops(
+    id: number,
+    dto: AddStopsDto,
+    opts?: { requireSerials?: boolean },
+  ) {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
 
     const route = await this.prisma.dispatch_routes.findFirst({
       where: { id, store_id },
       include: {
-        stops: {
-          select: {
-            dispatch_note_id: true,
-            stop_sequence: true,
-            is_prepaid: true,
-          },
-        },
+        stops: { select: ROUTE_TOTALS_STOP_SELECT },
       },
     });
     if (!route) throw new NotFoundException(`Ruta #${id} no encontrada`);
@@ -926,6 +969,8 @@ export class DispatchRoutesService {
         store_id: true,
         // dispatch_number + order_id feed the eligibility error detail and the
         // `dispatch_note.confirmed` auto-confirm payload (no extra query).
+        dispatch_location_id: true,
+        dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
         dispatch_number: true,
         status: true,
         sales_order_id: true,
@@ -933,6 +978,8 @@ export class DispatchRoutesService {
         grand_total: true,
         needs_collection: true,
         invoice: { select: { id: true, status: true, payment_date: true } },
+        // Live balance: an advance is not collected again (QUI-1376).
+        order: { select: { remaining_balance: true } },
       },
     });
     if (new_notes.length !== unique_new_ids.length) {
@@ -992,6 +1039,7 @@ export class DispatchRoutesService {
       where: { id: { in: existing_note_ids_list }, store_id },
       select: {
         id: true,
+        order_id: true,
         grand_total: true,
         needs_collection: true,
         invoice: { select: { payment_date: true } },
@@ -1003,29 +1051,10 @@ export class DispatchRoutesService {
     );
     for (const n of existing_notes_full) all_notes_by_id.set(n.id, n);
 
-    const all_stops_data = [
-      ...route.stops.map((s) => {
-        const note = all_notes_by_id.get(s.dispatch_note_id);
-        return {
-          dispatch_note_id: s.dispatch_note_id,
-          stop_sequence: s.stop_sequence,
-          is_extra_route: false,
-          // DERIVE from the live note payment state instead of the frozen
-          // persisted stop boolean, so totals match the read-path derivation.
-          is_prepaid: note ? resolveIsPrepaid(note) : s.is_prepaid,
-          collected_amount: 0,
-          anticipo_amount: 0,
-          change_amount: 0,
-          withholding_amount: 0,
-          credit_amount: 0,
-          notes: null,
-        };
-      }),
-      ...new_stops_data,
-    ];
     const { total_to_collect, total_prepaid } = computeRouteTotals(
-      all_stops_data,
+      new_stops_data,
       all_notes_by_id,
+      route.stops,
     );
 
     // Insert the new stops, refresh route totals, and auto-confirm any draft
@@ -1059,18 +1088,23 @@ export class DispatchRoutesService {
             data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
           });
         }
-        const confirmedPayloads = await this.routeFlow.confirmDraftNotesInTx(
+        const confirmedPayloads = await this.routeFlow.confirmPlannedNotesInTx(
           tx,
           new_notes,
           user_id,
           store_id,
+          // On the road there is no later dispatch to ask for the serials. Who
+          // cannot answer (pool claim, bulk) leaves them for the close.
+          route.status !== 'draft' && (opts?.requireSerials || dto.item_serials)
+            ? { item_serials: dto.item_serials }
+            : undefined,
         );
         return { updated, confirmedPayloads };
       },
     );
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   async update(id: number, dto: UpdateDispatchRouteDto) {
@@ -1149,7 +1183,7 @@ export class DispatchRoutesService {
       emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'edited');
     }
 
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   /**
@@ -1339,7 +1373,7 @@ export class DispatchRoutesService {
       previous_driver: effectiveDriverUserId(route),
     });
 
-    return updated;
+    return withoutRoutePaymentResponses(updated);
   }
 
   /**

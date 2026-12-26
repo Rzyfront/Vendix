@@ -1,11 +1,10 @@
 import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import {
   CardComponent,
   EmptyStateComponent,
-  InputComponent,
+  DateRangePickerComponent,
   ItemListCardConfig,
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -32,6 +31,8 @@ import {
   DOCUMENT_TYPE_LABEL,
   DOCUMENT_TYPE_OPTIONS,
 } from './document-labels.util';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlDate, urlId, urlOneOf } from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 export type DocumentRow = PartnerDocument & {
   type_text: string;
@@ -44,6 +45,17 @@ export type DocumentRow = PartnerDocument & {
 
 const ALL: SelectorOption = { value: '', label: 'Todos' };
 
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/documents',
+  rules: {
+    store_id: urlId(),
+    invoice_type: urlOneOf(DOCUMENT_TYPE_OPTIONS.map((o) => String(o.value))),
+    dian_status: urlOneOf(DIAN_STATUS_OPTIONS.map((o) => String(o.value))),
+    date_from: urlDate(),
+    date_to: urlDate(),
+  },
+};
+
 /**
  * «Documentos» (S17, H12): what every comercio emitted through the API, with
  * filters by comercio, type, DIAN status and dates. Read only: no counter
@@ -54,11 +66,10 @@ const ALL: SelectorOption = { value: '', label: 'Todos' };
   selector: 'app-partner-documents-page',
   standalone: true,
   imports: [
-    FormsModule,
     StickyHeaderComponent,
     CardComponent,
     SelectorComponent,
-    InputComponent,
+    DateRangePickerComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -73,7 +84,7 @@ const ALL: SelectorOption = { value: '', label: 'Todos' };
 
       <div class="space-y-4 p-2 md:p-4">
         <app-card [responsive]="true" overflow="visible">
-          <div class="grid gap-3 md:grid-cols-5" data-testid="documents-filters">
+          <div class="grid gap-3 md:grid-cols-4" data-testid="documents-filters">
             <app-selector
               label="Comercio"
               [options]="merchantOptions()"
@@ -93,17 +104,13 @@ const ALL: SelectorOption = { value: '', label: 'Todos' };
               [value]="filters().dian_status ?? ''"
               (valueChange)="setFilter('dian_status', $event ? '' + $event : null)"
             />
-            <app-input
-              type="date"
-              label="Desde"
-              [ngModel]="filters().date_from ?? ''"
-              (ngModelChange)="setFilter('date_from', $event || null)"
-            />
-            <app-input
-              type="date"
-              label="Hasta"
-              [ngModel]="filters().date_to ?? ''"
-              (ngModelChange)="setFilter('date_to', $event || null)"
+            <app-date-range-picker
+              label="Fechas"
+              [block]="true"
+              [withTime]="true"
+              [initialFrom]="filters().date_from ?? null"
+              [initialTo]="filters().date_to ?? null"
+              (dateRangeChange)="setDates($event)"
             />
           </div>
         </app-card>
@@ -148,13 +155,14 @@ export class PartnerDocumentsPageComponent implements OnInit {
   private readonly currency = inject(CurrencyFormatService);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly items = signal<PartnerDocument[]>([]);
   readonly merchantList = signal<MerchantListItem[]>([]);
   readonly loading = signal(false);
   readonly totalItems = signal(0);
-  readonly filters = signal<PartnerDocumentFilters>({ page: 1, limit: 10 });
+  readonly filters = signal<PartnerDocumentFilters>({ page: 1, limit: initialPageSize(10) });
 
   readonly typeOptions = [ALL, ...DOCUMENT_TYPE_OPTIONS];
   readonly dianOptions = [ALL, ...DIAN_STATUS_OPTIONS];
@@ -224,6 +232,14 @@ export class PartnerDocumentsPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.currency.loadCurrency();
+    const { page, values } = this.listUrl.read(LIST_URL);
+    const { store_id, ...rest } = values;
+    this.filters.update((f) => ({
+      ...f,
+      ...(rest as Partial<PartnerDocumentFilters>),
+      ...(store_id ? { store_id: Number(store_id) } : {}),
+      page,
+    }));
     this.merchants
       .list({ q: '', page: 1, limit: 100 })
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -231,17 +247,39 @@ export class PartnerDocumentsPageComponent implements OnInit {
     this.load();
   }
 
-  setFilter<K extends 'store_id' | 'invoice_type' | 'dian_status' | 'date_from' | 'date_to'>(
+  setFilter<K extends 'store_id' | 'invoice_type' | 'dian_status'>(
     key: K,
     value: PartnerDocumentFilters[K] | null,
   ): void {
     if ((this.filters()[key] ?? null) === (value ?? null)) return;
     this.filters.update((f) => ({ ...f, [key]: value, page: 1 }));
-    this.load();
+    this.saveAndLoad();
+  }
+
+  /** Sólo «Desde», sólo «Hasta», ambos o ninguno, con hora opcional: una sola carga. */
+  setDates({ from, to }: { from: string | null; to: string | null }): void {
+    this.filters.update((f) => ({ ...f, date_from: from, date_to: to, page: 1 }));
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
+    this.saveAndLoad();
+  }
+
+  private saveAndLoad(): void {
+    const { page, store_id, invoice_type, dian_status, date_from, date_to } = this.filters();
+    this.listUrl.write(LIST_URL, {
+      search: '',
+      page,
+      values: {
+        store_id: store_id ? String(store_id) : null,
+        invoice_type: invoice_type ?? null,
+        dian_status: dian_status ?? null,
+        date_from: date_from ?? null,
+        date_to: date_to ?? null,
+      },
+    });
     this.load();
   }
 
@@ -256,6 +294,11 @@ export class PartnerDocumentsPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          const last = lastPageIfEmptied(res.data?.length ?? 0, res.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.items.set(res.data ?? []);
           this.totalItems.set(res.meta?.total ?? res.data?.length ?? 0);
           this.loading.set(false);

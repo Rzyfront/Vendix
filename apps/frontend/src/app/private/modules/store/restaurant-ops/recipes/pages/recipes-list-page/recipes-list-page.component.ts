@@ -33,11 +33,20 @@ import {
 
 import { Recipe, RecipeProductVariant, RecipeStats } from '../../interfaces';
 import { RecipesService, RecipeMutationError } from '../../services';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/restaurant-ops/recipes',
+  rules: { is_active: urlOneOf(['true', 'false']) },
+};
 
 @Component({
   selector: 'app-recipes-list-page',
   standalone: true,
   imports: [
+    AppImageDirective,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
@@ -56,6 +65,7 @@ export class RecipesListPageComponent implements OnInit {
   private readonly dialogService = inject(DialogService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly listUrl = inject(ListUrlStateService);
 
   readonly recipes = signal<Recipe[]>([]);
 
@@ -85,7 +95,7 @@ export class RecipesListPageComponent implements OnInit {
     total_items: 0,
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
 
@@ -319,6 +329,10 @@ export class RecipesListPageComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page }));
     this.loadRecipes();
     this.loadStats();
   }
@@ -352,6 +366,11 @@ export class RecipesListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.recipes.set(data);
           // `meta` es plano (`ResponseService.paginated`): `meta.total`.
           this.totalItems.set(response.meta?.total ?? data.length);
@@ -383,10 +402,16 @@ export class RecipesListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadRecipes();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page: 1 }));
+    this.saveAndLoad();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
     this.filterValues = values;
     const isActiveValue = values['is_active'] as string | undefined;
     if (isActiveValue === 'true') {
@@ -396,7 +421,14 @@ export class RecipesListPageComponent implements OnInit {
     } else {
       this.statusFilter.set('all');
     }
-    this.filters.update((f) => ({ ...f, page: 1 }));
+  }
+
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
     this.loadRecipes();
   }
 
@@ -405,12 +437,12 @@ export class RecipesListPageComponent implements OnInit {
     this.statusFilter.set('all');
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadRecipes();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadRecipes();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

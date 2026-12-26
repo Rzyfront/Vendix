@@ -39,9 +39,30 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Orden de las mesas (20270603090000, QUI-1386) ---
+  // Prisma la nombra en cada lectura de mesas: sin la migración, el plano da 500.
+  'tables.sort_order',
+  // --- QUI-1385 cambios propuestos por una IA externa (20270604140100) ---
+  'store_mcp_settings.changes_enabled',
+  // --- QUI-1380 consultas por WhatsApp (20270505110000) ---
+  'platform_whatsapp_links.active_store_id',
+  'platform_whatsapp_store_settings.assistant_enabled',
+  'platform_whatsapp_store_settings.approvals_enabled',
+  // --- Vendix Print (20270427090000) ---
+  // Cada impresión consulta las reglas: sin la migración da 500.
+  'print_routes.printer_id',
+  'print_jobs.dedupe_key',
   // --- UVT oficial por año (20270423120700, QUI-1207) ---
   // Retenciones, nómina y el centro fiscal la leen: sin la migración dan 500.
   'official_uvt_values.value_cop',
+  // --- Tabla oficial fiscal (QUI-1208) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin las migraciones, las
+  // retenciones dan 500.
+  'official_fiscal_versions.data',
+  'withholding_concepts.official_since',
+  'products.iva_excluded',
+  'invoice_items.iva_excluded',
+  'official_reference_documents.file_key',
   // --- Vendedor y cobrador (20270410120000, QUI-1284) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, vender y
   // listar órdenes, pagos y usuarios dan 500.
@@ -585,6 +606,10 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // QUI-1379 (20270504133700): cada cierre de caja y cada estado de WhatsApp
+  // sin mensaje en la bandeja las consulta.
+  'notice_recipients',
+  'notice_recipient_deliveries',
   // QUI-1199 (20270305090100): historial de versiones de plantillas; guardar
   // una plantilla desde Configuración → Plantillas escribe aquí.
   'template_versions',
@@ -643,6 +668,25 @@ const REQUIRED_TABLES = [
   'workflow_entry_claims',
   // QUI-1113 FQ8 — gestiones de cobro de cartera (20270228090000).
   'ar_collection_activities',
+  // QUI-1380 — WhatsApp propio de Vendix (20270505090100).
+  'platform_whatsapp_links',
+  'platform_whatsapp_link_codes',
+  'platform_whatsapp_consents',
+  'platform_whatsapp_messages',
+  'platform_whatsapp_preferences',
+  'platform_whatsapp_store_settings',
+  'platform_whatsapp_usage',
+  'platform_whatsapp_templates',
+  // QUI-1385 — conexión de una IA externa (20270604110000).
+  'store_mcp_settings',
+  'mcp_activity',
+  // QUI-1385 — cambios propuestos por una IA externa (20270604140100).
+  'mcp_change_requests',
+  // QUI-1385 — conectar una IA iniciando sesión (20270604130000).
+  'mcp_oauth_clients',
+  'mcp_oauth_records',
+  // QUI-1380 — cambios aprobados por WhatsApp (20270602110000).
+  'platform_whatsapp_approvals',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */
@@ -685,7 +729,9 @@ const REQUIRED_ENUM_VALUES = {
   product_type_enum: ['manufactured', 'semi_finished'],
   // CRM PR 6: aviso del tope de SMS (20261106100300) y reclamo de la fila
   // antes de enviar (20261106100400).
-  notification_type_enum: ['crm_sms_spend_limit_reached'],
+  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval'],
+  // QUI-1380 (20270505090000).
+  notification_channel_enum: ['vendix_whatsapp'],
   crm_message_status_enum: ['sending'],
   // Transferencias: recepción parcial y cierre con pérdida (20261215090000).
   transfer_status_enum: ['partially_received', 'closed_with_loss'],
@@ -698,6 +744,9 @@ const REQUIRED_INDEXES = [
   'refunds_ar_payment_id_key',
   // QUI-1258: sin el índice único, dos eventos simultáneos entran dos veces.
   'workflow_entry_claims_store_id_definition_id_entity_entity_key',
+  // QUI-1380: un celular activo por usuario y un usuario por celular.
+  'platform_whatsapp_links_active_user_key',
+  'platform_whatsapp_links_active_phone_key',
 ];
 const REQUIRED_FOREIGN_KEYS = [
   'refunds_ar_payment_id_fkey',

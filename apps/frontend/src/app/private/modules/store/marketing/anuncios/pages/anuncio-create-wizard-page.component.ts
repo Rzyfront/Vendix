@@ -48,6 +48,10 @@ import {
   MarketingAdReferenceImageDto,
 } from '../anuncios.interface';
 import { AnunciosService } from '../anuncios.service';
+import { referenceImagesToSend } from '../services/ad-reference-images';
+import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../../shared/utils/image-sizes.util';
 
 interface WizardFormControls {
   intent: FormControl<string>;
@@ -81,6 +85,7 @@ interface SelectedResourcePreview {
   selector: 'app-anuncio-create-page',
   standalone: true,
   imports: [
+    AppImageDirective,
     CommonModule,
     ReactiveFormsModule,
     AiJobProgressComponent,
@@ -864,7 +869,9 @@ interface SelectedResourcePreview {
                         @if (productPreview(product)) {
                           <img
                             class="h-full w-full object-cover"
-                            [src]="productPreview(product)"
+                            [appImage]="productPreview(product)"
+                            [display]="IMAGE_DISPLAY.card"
+                            [coverRatio]="1"
                             [alt]="product.name"
                             (error)="hideBrokenImage($event)"
                           />
@@ -1781,7 +1788,12 @@ interface SelectedResourcePreview {
   ],
 })
 export class AnuncioCreateWizardPageComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   private readonly anunciosService = inject(AnunciosService);
+  private readonly imageUploads = inject(ImageUploadService);
+  /** Clave de cada foto ya subida: reintentar no la sube otra vez. */
+  private readonly uploadedReferences = new Map<string, string>();
   private readonly productsService = inject(ProductsService);
   private readonly ecommerceService = inject(EcommerceService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
@@ -2245,12 +2257,11 @@ export class AnuncioCreateWizardPageComponent {
         format: raw.format,
         product_ids: this.selectedProductIds(),
         product_image_ids: this.selectedImageIds(),
-        reference_images: this.selectedReferenceResources().map((resource) => ({
-          image_url: resource.image_url,
-          image_base64: resource.image_base64,
-          source_type: resource.source_type,
-          label: resource.label,
-        })),
+        reference_images: await referenceImagesToSend(
+          this.selectedReferenceResources(),
+          this.imageUploads,
+          this.uploadedReferences,
+        ),
       };
       const response = await firstValueFrom(
         this.anunciosService.createAnuncio(dto),

@@ -22,6 +22,12 @@ import {
   PRINT_FISCAL_WATERMARK_MAX_OPACITY,
   fiscalMisplacedImageSections,
 } from '../lib/print-fiscal-images';
+import {
+  inBothGroupsNote,
+  REVERSALS_FAILED_NOTE,
+  unassignedNote,
+  uncertainNote,
+} from '../../cash-registers/sessions/blind-close-email.template';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 
@@ -58,6 +64,8 @@ interface ComposerRefundsSection {
     refunded_amount_formatted?: string;
     /** Parte de líneas canceladas antes de entregar: ya no está en el total. */
     refunded_on_cancelled_amount?: number;
+    /** El total ya bajó por dinero devuelto como descuento (solo el tiquete de venta). */
+    discounted_from_total?: boolean;
     nc_covered_amount: number;
     nc_covered_amount_formatted?: string;
     /** QUI-1300 — desglose acumulado (opcional: ausente en fixtures de paridad). */
@@ -170,6 +178,24 @@ export class PrintLayoutComposerService {
   constructor(private readonly compiler: PrintTemplateCompilerService) {}
 
   /**
+   * Con varios cobros en efectivo, el texto propio de la tienda imprime recibido
+   * y vuelto con la aclaración de cuál son. Con uno solo, los datos no cambian.
+   */
+  private withCashTenderNote(data: StandardPrintDataModel): StandardPrintDataModel {
+    const doc = data?.document;
+    if (!doc?.cash_tender_note) return data;
+    const noted = (value?: string) => (value ? `${value} (${doc.cash_tender_note})` : value);
+    return {
+      ...data,
+      document: {
+        ...doc,
+        amount_received_formatted: noted(doc.amount_received_formatted),
+        change_due_formatted: noted(doc.change_due_formatted),
+      },
+    };
+  }
+
+  /**
    * Genera el HTML completo con CSS para imprimir o mostrar en preview
    */
   compose(
@@ -181,7 +207,7 @@ export class PrintLayoutComposerService {
   ): string {
     // Si la definición incluye una plantilla custom completa, se compila directamente
     if (definition.custom_template && definition.custom_template.trim().length > 0) {
-      const compiledCustom = this.compiler.compile(definition.custom_template, data, mode, tz);
+      const compiledCustom = this.compiler.compile(definition.custom_template, this.withCashTenderNote(data), mode, tz);
       return this.wrapInHtmlDocument(definition, compiledCustom.compiled);
     }
 
@@ -407,7 +433,7 @@ export class PrintLayoutComposerService {
     images?: PrintImageRenderContext,
   ): string {
     if (section.custom_content) {
-      return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
+      return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, this.withCashTenderNote(data), mode, tz).compiled}</div>`;
     }
 
     switch (section.type) {
@@ -1326,6 +1352,63 @@ export class PrintLayoutComposerService {
     `;
   }
 
+  /**
+   * Tiquete de despacho en rollo: en 58 mm la columna de cantidad (15 %) partía
+   * «1.500 g» en «1.5 / 00 / g». Se ensancha lo justo para que ningún número ni
+   * unidad se parta, y el espacio sale de la descripción (mínimo 30 %). Si todo
+   * cabe, los anchos configurados quedan intactos.
+   */
+  private fitDispatchQuantityColumns(
+    columns: NonNullable<PrintFormatDefinition['columns']>,
+    section: any,
+    definition: PrintFormatDefinition,
+    items: StandardPrintDataModel['items'],
+  ): NonNullable<PrintFormatDefinition['columns']> {
+    const geometry = this.resolveDocumentGeometry(definition.paper);
+    const description = columns.find((c) => c.key === 'product_name');
+    if (!geometry.is_roll || !description || !columns.some((c) => c.key === 'dispatched_qty')) {
+      return columns;
+    }
+    const fontPt =
+      Number(this.resolveSectionStyle(section)?.fontSize) ||
+      definition.styles?.font_size_base_pt ||
+      9;
+    // Arial negrita (la del rollo): separador 0,28 em, dígito 0,56 em, letra hasta 0,89 em.
+    const wordMm = (word: string) =>
+      [...word].reduce((em, ch) => em + (/[.,]/.test(ch) ? 0.28 : /\d/.test(ch) ? 0.56 : 0.89), 0) *
+      fontPt *
+      0.3528;
+    const total = columns.reduce((sum, c) => sum + Number(c.width_percent || 0), 0);
+    const missing = (col: (typeof columns)[number]): number => {
+      const texts = items.map((item) =>
+        String(
+          col.key === 'quantity'
+            ? (item.quantity_formatted ?? item.quantity ?? '')
+            : (item.dispatched_qty_formatted ?? item.dispatched_qty ?? ''),
+        ),
+      );
+      const widest = Math.max(0, ...texts.flatMap((t) => t.split(/\s+/)).map(wordMm));
+      // 1,4 mm: relleno lateral de la celda (2 px por lado) más holgura.
+      const needed = Math.ceil(((widest + 1.4) / geometry.content_width_mm) * total);
+      return Math.max(0, needed - Number(col.width_percent || 0));
+    };
+    const extra = new Map(
+      columns
+        .filter((c) => c.key === 'quantity' || c.key === 'dispatched_qty')
+        .map((c) => [c.id, missing(c)] as const),
+    );
+    const wanted = [...extra.values()].reduce((sum, n) => sum + n, 0);
+    const available = Math.max(0, Number(description.width_percent || 0) - total * 0.3);
+    if (wanted === 0 || available === 0) return columns;
+    const share = Math.min(1, available / wanted);
+    const widen = (value: number) => Math.round(value * 100) / 100;
+    return columns.map((c) =>
+      c === description
+        ? { ...c, width_percent: widen(Number(c.width_percent) - wanted * share) }
+        : { ...c, width_percent: widen(Number(c.width_percent) + (extra.get(c.id) ?? 0) * share) },
+    );
+  }
+
   private renderItemsTableSection(
     section: any,
     definition: PrintFormatDefinition,
@@ -1333,7 +1416,12 @@ export class PrintLayoutComposerService {
     mode: 'dummy' | 'tokenized' = 'dummy',
   ): string {
     const items = data.items || [];
-    const columns = (definition.columns || []).filter((c) => c.enabled);
+    const columns = this.fitDispatchQuantityColumns(
+      (definition.columns || []).filter((c) => c.enabled),
+      section,
+      definition,
+      items,
+    );
 
     const theadThs = columns
       .map(
@@ -1405,6 +1493,9 @@ export class PrintLayoutComposerService {
                     if (showVariantAttr && item.variant_attributes) {
                       sublines += `<br><small class="item-sub item-variants">${this.compiler.escapeHtml(item.variant_attributes)}</small>`;
                     }
+                    if (item.package_label) {
+                      sublines += `<br><small class="item-sub item-package">${this.compiler.escapeHtml(item.package_label)}</small>`;
+                    }
                     if (isKitchen && item.packaging_label) {
                       sublines += `<br><strong class="item-packaging">${this.compiler.escapeHtml(String(item.packaging_label).toUpperCase())}</strong>`;
                     }
@@ -1431,7 +1522,7 @@ export class PrintLayoutComposerService {
                       }
                     }
                     if (showItemDiscounts && item.discount_amount && Number(item.discount_amount) > 0) {
-                      sublines += `<br><small class="item-sub item-discount">Desc: -${item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`}</small>`;
+                      sublines += `<br><small class="item-sub item-discount">Desc: -${String(item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`).replace(/^[-−]/, '')}</small>`;
                     }
                     if (showItemTaxes && item.tax_rate !== undefined && Number(item.tax_rate) > 0) {
                       sublines += `<br><small class="item-sub item-tax">${this.resolveTaxCode(item.tax_type)}: ${item.tax_rate}%</small>`;
@@ -1444,6 +1535,9 @@ export class PrintLayoutComposerService {
                     break;
                   case 'quantity':
                     val = item.quantity_formatted ?? item.quantity;
+                    break;
+                  case 'dispatched_qty':
+                    val = item.dispatched_qty_formatted ?? item.dispatched_qty ?? '';
                     break;
                   case 'unit_price':
                     val = item.unit_price_formatted || `$${Number(item.unit_price).toLocaleString('es-CO')}`;
@@ -1556,9 +1650,19 @@ export class PrintLayoutComposerService {
       ? '<span class="vendix-token-pill" data-token="order.grand_total">&#123;&#123; money order.grand_total &#125;&#125;</span>'
       : this.compiler.escapeHtml(totals.grand_total_formatted || `$${Number(totals.grand_total || 0).toLocaleString('es-CO')}`);
 
-    const paymVal = mode === 'tokenized'
+    const recvVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.amount_received">&#123;&#123; money order.amount_received &#125;&#125;</span>'
       : this.compiler.escapeHtml(doc.amount_received_formatted || `$${Number(doc.amount_received || totals.grand_total).toLocaleString('es-CO')}`);
+
+    // Lo pagado es lo que suman los cobros. Un documento que no lo declara
+    // (facturas y notas) conserva la cifra de siempre.
+    const paymVal =
+      mode !== 'tokenized' && doc.amount_paid_formatted
+        ? this.compiler.escapeHtml(doc.amount_paid_formatted)
+        : recvVal;
+
+    const tenderNote =
+      mode !== 'tokenized' && doc.cash_tender_note ? ` (${doc.cash_tender_note})` : '';
 
     const chgVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.change_due">&#123;&#123; money order.change_due &#125;&#125;</span>'
@@ -1663,12 +1767,12 @@ export class PrintLayoutComposerService {
             </tr>` : ''}
             ${showRecv && (mode === 'tokenized' || Number(doc.amount_received) > 0) ? `
             <tr class="payment-info-row" data-element-id="f_recv" data-section-id="sec_totals" data-token="order.amount_received">
-              <td class="total-label">${this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_recv', 'Recibido'))}:</td>
-              <td class="total-val">${paymVal}</td>
+              <td class="total-label">${this.compiler.escapeHtml(`${this.getFieldCustomLabel(section, 'f_recv', 'Recibido')}${tenderNote}`)}:</td>
+              <td class="total-val">${recvVal}</td>
             </tr>` : ''}
             ${showChg && (mode === 'tokenized' || Number(doc.change_due) > 0) ? `
             <tr class="change-info-row" data-element-id="f_chg" data-section-id="sec_totals" data-token="order.change_due">
-              <td class="total-label">${this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_chg', 'Cambio'))}:</td>
+              <td class="total-label">${this.compiler.escapeHtml(`${this.getFieldCustomLabel(section, 'f_chg', 'Cambio')}${tenderNote}`)}:</td>
               <td class="total-val">${chgVal}</td>
             </tr>` : ''}
           </table>
@@ -1743,6 +1847,15 @@ export class PrintLayoutComposerService {
     const netTotal =
       grandTotal - (refundedAmount - Number(totals.refunded_on_cancelled_amount || 0));
     const netFormatted = `$${netTotal.toLocaleString('es-CO')}`;
+    // El total impreso ya trae el descuento: se parte del valor anterior para que
+    // «Reembolsado» y «Neto» sumen.
+    const beforeRow = totals.discounted_from_total
+      ? `<tr data-element-id="rf_before" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+            <td class="total-label">Total antes de devoluciones:</td>
+            <td class="total-val">${esc(money(undefined, netTotal + refundedAmount))}</td>
+          </tr>
+          `
+      : '';
 
     const headerLines = headers
       .map((h) => {
@@ -1837,7 +1950,7 @@ export class PrintLayoutComposerService {
         <div class="section-label">REEMBOLSOS</div>
         ${productsTable}${headerLines}
         <table class="totals-table">
-          ${breakdownRows.length > 0 ? `${breakdownRows.join('')}\n          ` : ''}<tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+          ${breakdownRows.length > 0 ? `${breakdownRows.join('')}\n          ` : ''}${beforeRow}<tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
             <td class="total-label">Reembolsado:</td>
             <td class="total-val discount">-${esc(money(totals.refunded_amount_formatted, refundedAmount))}</td>
           </tr>
@@ -2265,6 +2378,29 @@ export class PrintLayoutComposerService {
     return `<div class="dt-dispatch-route" data-element-id="f_route" data-section-id="sec_footer" data-token="custom_variables.route_number">${parts.join(' · ')}</div>`;
   }
 
+  /**
+   * Variante, caja, adiciones y nota bajo el nombre, con las mismas banderas
+   * que la tabla genérica de productos. Sin datos devuelve '' (línea de hoy).
+   */
+  private renderDispatchItemDetails(
+    section: any,
+    item: StandardPrintDataModel['items'][number],
+  ): string {
+    const showNotes = section?.show_notes !== false;
+    const lines = [
+      section?.show_variant_attributes !== false ? item.variant_attributes : undefined,
+      item.package_label,
+      ...(item.addons ?? []).map(
+        (addon) => `+ ${addon.name}${showNotes && addon.note ? ` — ${addon.note}` : ''}`,
+      ),
+      showNotes && item.notes ? `Nota: ${item.notes}` : undefined,
+    ];
+    return lines
+      .filter((line): line is string => !!line)
+      .map((line) => `<div class="item-sub item-note">${this.compiler.escapeHtml(line)}</div>`)
+      .join('');
+  }
+
   private renderDispatchTicketSection(
     section: any,
     data: StandardPrintDataModel,
@@ -2326,10 +2462,10 @@ export class PrintLayoutComposerService {
                 <td class="col-idx">${this.compiler.escapeHtml(String(it.index ?? ''))}</td>
                 <td class="col-desc">
                   ${it.variant_sku && showSku ? `<div class="dt-sku">${this.compiler.escapeHtml(it.variant_sku)}</div>` : ''}
-                  <div>${this.compiler.escapeHtml(it.product_name || '')}</div>
+                  <div>${this.compiler.escapeHtml(it.product_name || '')}</div>${this.renderDispatchItemDetails(section, it)}
                 </td>
-                <td class="col-qty">${this.compiler.escapeHtml(String(it.quantity ?? 0))}</td>
-                <td class="col-qty">${this.compiler.escapeHtml(String(it.dispatched_qty ?? 0))}</td>
+                <td class="col-qty">${this.compiler.escapeHtml(String(it.quantity_formatted ?? it.quantity ?? 0))}</td>
+                <td class="col-qty">${this.compiler.escapeHtml(String(it.dispatched_qty_formatted ?? it.dispatched_qty ?? 0))}</td>
               </tr>`,
               )
               .join('')}
@@ -2413,7 +2549,7 @@ export class PrintLayoutComposerService {
     const row = (label: string, amount: string, cls = ''): string =>
       `<tr class="${cls}"><td class="csr-label">${esc(label)}</td><td class="csr-amt">${amount}</td></tr>`;
     const table = (rows: string): string =>
-      `<table class="csr-table">${rows}</table>`;
+      rows ? `<table class="csr-table">${rows}</table>` : '';
     const empty = (text: string): string =>
       `<div class="csr-empty">${esc(text)}</div>`;
     // Mantener alineado con `cashMovementDetail` del frontend
@@ -2452,7 +2588,10 @@ export class PrintLayoutComposerService {
         row('Total cobrado', fmt(sl.grand_total), 'csr-strong') +
         row('Ticket promedio', fmt(sl.average_ticket)) +
         (cancelled && cancelled.count > 0
-          ? row(`Canceladas / reembolsadas (${cancelled.count})`, fmt(cancelled.total))
+          ? row(
+              `${r.reversals ? 'Cobradas y luego anuladas' : 'Canceladas / reembolsadas'} (${cancelled.count})`,
+              fmt(cancelled.total),
+            )
           : ''),
     );
 
@@ -2656,11 +2795,70 @@ export class PrintLayoutComposerService {
           )
         : '';
 
+    // QUI-1378 — en 0 si no hubo nada cancelado ni devuelto; no llega si
+    // no se pudo leer. Mantener alineado con `reversalsSection` del frontend
+    // (apps/frontend/.../pos/services/cash-session-report-print.service.ts).
+    const rv = r.reversals;
+    const reversalRows = (kind: string): string =>
+      rv.rows
+        .filter((o: any) => o.kind === kind)
+        .map(
+          (o: any) =>
+            table(row(`${o.unexplained > 0 ? '(!) ' : ''}#${o.order_number}`, fmt(o.total))) +
+            `<div class="csr-empty">${esc(o.reason || 'Sin motivo')}${o.unexplained > 0 ? ' · Sin explicación' : ''}</div>`,
+        )
+        .join('');
+    const reversalGroup = (label: string, group: any, kind: 'cancellation' | 'refund'): string =>
+      group.count > 0
+        ? table(
+            row(`${label} (${group.count})`, fmt(group.total), 'csr-strong') +
+              row('Impuesto', fmt(group.tax), 'csr-sub'),
+          ) + (rv.show_detail ? reversalRows(kind) : '')
+        : rv.uncertain?.includes(kind)
+          ? empty(uncertainNote(kind, rv.refunds_elsewhere))
+          : table(row(`${label} (0)`, fmt(0), 'csr-strong'));
+    const reversalsHtml = rv
+      ? block(
+          'Canceladas y devueltas',
+          reversalGroup('Canceladas', rv.cancellations, 'cancellation') +
+            reversalGroup('Devueltas', rv.refunds, 'refund') +
+            (rv.show_detail && rv.more > 0 ? empty(`y ${rv.more} más`) : '') +
+            (rv.in_both > 0 ? empty(inBothGroupsNote(rv.in_both)) : '') +
+            (rv.unassigned > 0 ? empty(unassignedNote(rv.unassigned)) : '') +
+            table(
+              (rv.money.cash_out > 0
+                ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out))
+                : '') +
+                (rv.money.other_out > 0
+                  ? row('Devuelto por otros medios', fmt(rv.money.other_out))
+                  : '') +
+                (rv.money.cash_due > 0
+                  ? row('Efectivo por salir de caja', fmt(rv.money.cash_due))
+                  : '') +
+                (rv.money.to_return > 0
+                  ? row('Pendiente por devolver', fmt(rv.money.to_return))
+                  : '') +
+                (rv.money.unrecorded_cash > 0
+                  ? row('Efectivo devuelto sin salida de caja registrada', fmt(rv.money.unrecorded_cash))
+                  : '') +
+                (rv.money.never_entered > 0
+                  ? row('Cancelado sin cobrar (nunca entró)', fmt(rv.money.never_entered))
+                  : ''),
+            ) +
+            (rv.unexplained.count > 0
+              ? `<div class="csr-note">${esc(
+                  `(!) ${rv.unexplained.count} ${rv.unexplained.count === 1 ? 'entregado' : 'entregados'} sin explicación: `,
+                )}${fmt(rv.unexplained.total)}</div>`
+              : ''),
+        )
+      : r.reversals_failed
+        ? block('Canceladas y devueltas', empty(REVERSALS_FAILED_NOTE))
+        : '';
+
     return `
       <div class="print-section section-cash-session-report" data-section-id="${esc(sid)}">
         ${header}
-        ${top}
-        ${productsHtml}
+        ${top}${reversalsHtml}${productsHtml}
         ${block('Descuentos', discounts)}
         <div class="csr-meta csr-printed">Impreso: ${esc(r.printed_at_formatted || '')}</div>
         <div class="csr-sign"><div>Firma cajero</div><div>Firma supervisor</div></div>

@@ -130,11 +130,12 @@ export class PosSellerCodeService {
     let seller: { name: string } | null = null;
     try {
       const { data } = await firstValueFrom(
-        this.http.get<ApiEnvelope<{ seller?: { name: string } | null }>>(
+        this.http.get<ApiEnvelope<{ seller?: { name: string } | null; seller_inactive?: boolean }>>(
           `${environment.apiUrl}/store/orders/${orderId}`,
         ),
       );
-      seller = data.seller ?? null;
+      // QUI-1341 — un vendedor inactivo no pasa a la venta que reemplaza esta orden.
+      seller = data.seller_inactive ? null : (data.seller ?? null);
     } catch {
       // Sin respuesta se ofrece el campo: el servidor ignora el código si la
       // orden ya tiene vendedor.

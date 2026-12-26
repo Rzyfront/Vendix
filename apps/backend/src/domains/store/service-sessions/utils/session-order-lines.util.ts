@@ -51,6 +51,8 @@ export function buildSessionGrossTaxedLine(gross: number, quantity: number, rows
 export interface SessionOrderTotals {
   subtotal: number;
   tax: number;
+  /** Tip stored on the order; already inside `grandTotal`. */
+  tip: number;
   grandTotal: number;
   remaining: number;
 }
@@ -58,8 +60,9 @@ export interface SessionOrderTotals {
 /**
  * Totales de la cuenta SVC con el mismo criterio que la cuenta de mesa:
  * subtotal = suma de bases, IVA = suma de `order_item_taxes` (o `tax_amount_item`
- * por unidad si la línea no tiene desglose), total = subtotal + IVA - descuento
- * (misma convención que `orders.service`: `subtotal + tax - discount`).
+ * por unidad si la línea no tiene desglose), total = subtotal + IVA - descuento + propina.
+ * QUI-1362: la propina guardada va en el total, como en el resto de órdenes: `payOrder` la
+ * descuenta antes de poner la nueva, así que sin ella se cobraba de menos.
  */
 export async function computeSessionOrderTotals(
   tx: Prisma.TransactionClient,
@@ -77,7 +80,7 @@ export async function computeSessionOrderTotals(
         order_item_taxes: { select: { tax_amount: true } },
       },
     }),
-    tx.orders.findUnique({ where: { id: orderId }, select: { total_paid: true, discount_amount: true } }),
+    tx.orders.findUnique({ where: { id: orderId }, select: { total_paid: true, discount_amount: true, tip_amount: true } }),
   ]);
   const subtotal = roundMoney2(items.reduce((acc, it) => acc + Number(it.total_price), 0));
   const tax = roundMoney2(
@@ -94,9 +97,10 @@ export async function computeSessionOrderTotals(
     }, 0),
   );
   const discount = roundMoney2(Math.max(0, Number(order?.discount_amount ?? 0)));
-  const grandTotal = roundMoney2(Math.max(0, subtotal + tax - discount));
+  const tip = roundMoney2(Math.max(0, Number(order?.tip_amount ?? 0)));
+  const grandTotal = roundMoney2(Math.max(0, subtotal + tax - discount) + tip);
   const remaining = roundMoney2(Math.max(0, grandTotal - Number(order?.total_paid ?? 0)));
-  return { subtotal, tax, grandTotal, remaining };
+  return { subtotal, tax, tip, grandTotal, remaining };
 }
 
 /** Recalcula y persiste los totales de la orden; devuelve a qué tienda/sesión pertenece. */

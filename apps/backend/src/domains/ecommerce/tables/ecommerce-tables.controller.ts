@@ -15,6 +15,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Request } from 'express';
 import { randomUUID } from 'crypto';
@@ -74,6 +75,7 @@ const DINER_KDS_MAP: Record<string, string> = {
  * `DomainResolverMiddleware` and populated in `RequestContextService`.
  */
 @Controller('ecommerce/tables')
+@UseInterceptors(ImageSizesInterceptor)
 @UseGuards(JwtAuthGuard)
 export class EcommerceTablesController {
   private readonly logger = new Logger(EcommerceTablesController.name);
@@ -96,6 +98,9 @@ export class EcommerceTablesController {
   async resolve(
     @Query('token') token: string,
     @Query('session_id') sessionId?: string,
+    // Recarga de una visita en curso: devuelve el estado sin repetir los
+    // efectos del escaneo.
+    @Query('resume') resume?: string,
   ) {
     // HIGH-6 — `session_id` es OPCIONAL y su ausencia preserva exactamente el
     // contrato anterior (hay clientes viejos en la calle). Cuando el comensal
@@ -109,7 +114,11 @@ export class EcommerceTablesController {
     const parsed = Number.parseInt(String(sessionId ?? ''), 10);
     const knownSessionId =
       Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-    const data = await this.service.resolveByToken(token, knownSessionId);
+    const data = await this.service.resolveByToken(
+      token,
+      knownSessionId,
+      resume === '1',
+    );
     return { success: true, data };
   }
 

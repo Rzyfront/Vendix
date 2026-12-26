@@ -16,6 +16,7 @@ import {
   applyCustomerParam,
   CLEAR_CUSTOMER_PARAM_EXTRAS,
   readCustomerParam,
+  resolveCustomerParamAction,
 } from './utils/pos-customer-param.util';
 import { FormsModule } from '@angular/forms';
 import type {
@@ -88,7 +89,12 @@ import {
 import { PosServiceStationIntegrationService } from './services/pos-service-station-integration.service';
 import type { SplitResult, SplitSourceItem } from '../restaurant-ops/tables/interfaces';
 import { PosCustomItemModalComponent } from './components/pos-custom-item-modal/pos-custom-item-modal.component';
-import { resolveSaleQuantity } from './utils/line-units.util';
+import {
+  PRESENTATION_ON_TABLE_MESSAGE,
+  isPresentationLine,
+  resolveSaleQuantity,
+  scannedBarcodeOf,
+} from './utils/line-units.util';
 import {
   PosCustomerService,
   PosCustomer,
@@ -106,11 +112,25 @@ import {
 } from './services/pos-product.service';
 import { PosCustomerModalComponent } from './components/pos-customer-modal.component';
 import { PosHolderWarningComponent } from './components/pos-holder-warning.component';
+import { PosSaleReplacementNoticeComponent } from './components/pos-sale-replacement-notice.component';
+import { ERROR_MESSAGES } from '../../../../core/utils/error-messages';
+import {
+  PosSaleReplacementService,
+  replacedSaleCustomerMessage,
+} from './services/pos-sale-replacement.service';
+import {
+  REPLACE_ORDER_PARAM,
+  toCreditSaleReplacement,
+} from './utils/credit-sale-replacement.util';
 import {
   PosCheckoutShellComponent,
   type EntregaChoice,
 } from './components/pos-checkout-shell/pos-checkout-shell.component';
 import { PosOrderConfirmationComponent } from './components/pos-order-confirmation.component';
+import { resolvePosLayout } from '../../../../core/utils/layout-mode.util';
+import { PosDocumentComponent } from './components/pos-document/pos-document.component';
+import { PosDocumentSearchComponent } from './components/pos-document-search/pos-document-search.component';
+import { PosSellerCodeService } from './services/pos-seller-code.service';
 import { PosCartComponent } from './cart/pos-cart.component';
 import { PosMobileFooterComponent } from './components/pos-mobile-footer.component';
 import { PosCartModalComponent } from './components/pos-cart-modal.component';
@@ -121,6 +141,10 @@ import { StoreSettingsFacade } from '../../../../core/store/store-settings/store
 import { KitchenTicketPrintService } from '../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { DispatchTicketPrintService } from '../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { DispatchTicketData } from '../dispatch-ticket/models/dispatch-ticket-data.model';
+import {
+  cartDispatchLineTexts,
+  dispatchTicketLineTexts,
+} from '../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { PaymentMethodsCatalogService } from '../../../../shared/services/payment-methods-catalog.service';
 import { OrderPaymentModalComponent } from '../orders/components/order-payment-modal/order-payment-modal.component';
 import type { Order } from '../orders/interfaces/order.interface';
@@ -141,6 +165,7 @@ import { CreateLayawayRequest } from '../layaway/interfaces/layaway.interface';
 import {
   PosCashRegisterService,
   CashRegisterSession,
+  cashDifferenceWord,
 } from './services/pos-cash-register.service';
 import { PosQueueService } from './services/pos-queue.service';
 import { PosSessionOpenModalComponent } from './components/pos-session-open-modal.component';
@@ -208,6 +233,17 @@ export function resolvePosPaymentCustomerName(
     (selectedCustomer ? `${selectedCustomer.first_name} ${selectedCustomer.last_name}` : '');
 }
 
+/** Teclas de la vista en tabla (QUI-1224). */
+const DOCUMENT_SHORTCUT_KEYS = new Set([
+  'F2',
+  'F4',
+  'F8',
+  'F9',
+  'ArrowUp',
+  'ArrowDown',
+  'Delete',
+]);
+
 @Component({
   selector: 'app-pos',
   standalone: true,
@@ -226,8 +262,11 @@ export function resolvePosPaymentCustomerName(
     SpinnerComponent,
     CardComponent,
     PosProductSelectionComponent,
+    PosDocumentComponent,
+    PosDocumentSearchComponent,
     PosCustomerModalComponent,
     PosHolderWarningComponent,
+    PosSaleReplacementNoticeComponent,
     PosCheckoutShellComponent,
     PosOrderConfirmationComponent,
     PosCartComponent,
@@ -265,6 +304,11 @@ export function resolvePosPaymentCustomerName(
           <app-button variant="outline" size="sm" (clicked)="showSplitAccounts.set(true)">Dividir / cobrar cuentas</app-button>
         </div>
       }
+      <app-pos-sale-replacement-notice
+        [unread]="replacedSaleUnread()"
+        (retried)="retrySaleReplacement()"
+        (dismissed)="dropSaleReplacement()"
+      ></app-pos-sale-replacement-notice>
       <app-pos-charge-station-modal
         [isOpen]="showChargeStationModal()"
         [cartItems]="cartItems()"
@@ -356,6 +400,68 @@ export function resolvePosPaymentCustomerName(
           </div>
         }
 
+        <!-- QUI-1224 — POS en tabla: la orden como documento. Misma lógica del
+             carrito y del catálogo, otra plantilla; una sola instancia para
+             escritorio, tableta y celular. -->
+        @if (tableLayout()) {
+          <app-pos-document
+            class="flex-1 min-w-0"
+            [documentDate]="documentDate()"
+            [cashierName]="cashierName()"
+            [orderNumber]="editingOrderNumber()"
+            [sellerOrderId]="documentSellerOrderId()"
+            [askSellerWithoutOwner]="documentAsksSellerWithoutOwner()"
+            [defaultSaleType]="defaultSaleType()"
+            [(saleType)]="saleType"
+            [(paymentMethodId)]="preferredPaymentMethodId"
+            (codeScanned)="addByBarcode($event)"
+            [isEditMode]="isEditMode()"
+            [isQuotationMode]="isQuotationMode()"
+            [isLayawayMode]="isLayawayMode()"
+            [readyToPayOrder]="readyToPayOrder()"
+            [hasFinancialSplit]="hasFinancialSplit()"
+            [isCharging]="isCharging()"
+            [cashRegisterEnabled]="cashRegisterEnabled()"
+            [showChargeToStation]="showChargeToStation()"
+            [editCustomerLoading]="editCustomerLoading()"
+            [customerTier]="customerTier()"
+            (cashOpenClicked)="showSessionOpenModal.set(true)"
+            (cashCloseClicked)="showSessionCloseModal.set(true)"
+            (cashMovementClicked)="showCashMovementModal.set(true)"
+            (cashDetailClicked)="showSessionDetailModal.set(true)"
+            (create)="onOpenCreateModal()"
+            (saveDraft)="onSaveDraft()"
+            (checkout)="onCheckout()"
+            (charge)="onCharge()"
+            (chargeAccounts)="showSplitAccounts.set(true)"
+            (chargeToStation)="onOpenChargeStation()"
+            (quote)="onQuote()"
+            (layaway)="onLayaway()"
+            (customerSelected)="onCustomerSelected($event)"
+            (bookingsChanged)="onBookingsChanged($event)"
+            (openCustomerModal)="onOpenCustomerModal()"
+            (clearCustomer)="onClearCustomer()"
+            (editCustomer)="onEditCustomer()"
+            (applyCustomerTier)="onApplyCustomerTier()"
+          >
+            <app-pos-document-search
+              [refreshTrigger]="productRefreshCounter()"
+              [selectedCustomer]="selectedCustomer()"
+              [queueEnabled]="queueEnabled()"
+              [queueCount]="queueCount()"
+              [canCreateCustomItems]="canCreateCustomItems()"
+              [excludePlans]="isEditMode()"
+              [isReservationOpen]="showReservationModal"
+              (codeEntered)="onDocumentCodeEntered($event)"
+              (productSelected)="onProductSelected($event)"
+              (productAddedToCart)="onProductAddedToCart($event)"
+              (bookingRequired)="onBookingRequired($event)"
+              (openCustomerModal)="onOpenCustomerModal()"
+              (openQueueModal)="onOpenQueueModal()"
+              (openCustomItemModal)="openCustomItemModal()"
+            ></app-pos-document-search>
+          </app-pos-document>
+        } @else {
         <!-- DESKTOP LEFT COLUMN: Catalog Area (Stitch CenterCatalog) -->
         <div class="hidden lg:flex flex-1 min-h-0 min-w-0 overflow-hidden h-full flex-col bg-slate-50">
           <!-- Catalog Header (Stitch CenterCatalog) -->
@@ -519,10 +625,11 @@ export function resolvePosPaymentCustomerName(
             ></app-pos-product-selection>
           </div>
         </div>
+        }
       </div>
 
       <!-- Mobile Footer (visible on mobile and tablet for sidebar sync) -->
-      @if (isMobile() || isTablet()) {
+      @if (usesMobileCart()) {
         <app-pos-mobile-footer
           [cartSummary]="cartSummary()"
           [itemCount]="cartItems().length"
@@ -545,7 +652,7 @@ export function resolvePosPaymentCustomerName(
 
       <!-- Mobile Cart Modal -->
       <app-pos-cart-modal
-        [isOpen]="showCartModal() && (isMobile() || isTablet())"
+        [isOpen]="showCartModal() && usesMobileCart()"
         [cartState]="cartState()"
         [canCreateCustomItems]="canCreateCustomItems()"
         [canOverridePrices]="canOverridePrices()"
@@ -614,6 +721,9 @@ export function resolvePosPaymentCustomerName(
         [isOpen]="showCheckoutModal()"
         [cartState]="cartState()"
         [initialEntrega]="initialEntrega()"
+        [headerEntrega]="tableLayout() ? saleType() : null"
+        [headerPaymentMethodId]="tableLayout() ? preferredPaymentMethodId() : null"
+        [keepSellerCode]="tableLayout()"
         [isRestaurantWithPrepared]="isRestaurantWithPrepared()"
         [tableId]="restaurantIntegration.currentTableSession()?.table_id ?? null"
         [mode]="checkoutMode()"
@@ -681,7 +791,7 @@ export function resolvePosPaymentCustomerName(
         @defer (when showSessionDetailModal()) {
           <app-pos-session-detail-modal
             [isOpen]="showSessionDetailModal()"
-            [session]="activeSession()"
+            [session]="returnedSession() ?? activeSession()"
             [applyBlindClose]="true"
             (isOpenChange)="onSessionDetailChange($event)"
           ></app-pos-session-detail-modal>
@@ -982,6 +1092,52 @@ export class PosComponent {
    */
   showCheckoutModal = signal(false);
   readonly initialEntrega = signal<EntregaChoice>('llevar');
+
+  // ── QUI-1224 · POS en tabla ─────────────────────────────────────────────
+  /** Lo decide la tienda en Configuración; el cajero no lo cambia (32A). */
+  readonly tableLayout = computed(
+    () => resolvePosLayout(this.settingsFacade.pos()) === 'table',
+  );
+  /** El carrito aparte y su barra inferior solo existen en la vista gráfica. */
+  readonly usesMobileCart = computed(
+    () => !this.tableLayout() && (this.isMobile() || this.isTablet()),
+  );
+  /** Elegidos en el encabezado de la orden; `null` = el cobro abre como siempre. */
+  readonly saleType = signal<EntregaChoice | null>(null);
+  /** Con una mesa abierta el cobro abre en «Mesa»; el encabezado lo muestra igual. */
+  readonly defaultSaleType = computed(() => this.resolveDefaultEntrega());
+  readonly preferredPaymentMethodId = signal<string | null>(null);
+  readonly documentDate = computed(() => {
+    // Se recalcula con cada cambio de la venta: la pantalla puede quedar abierta de un día para otro.
+    this.cartState();
+    return new Intl.DateTimeFormat('es-CO', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: this.storeTimezone(),
+    }).format(new Date());
+  });
+  private readonly documentSavedOrderId = computed<number | null>(
+    () => this.editingOrderIdAsNumber() ?? this.cartState()?.linkedOrderId ?? null,
+  );
+  // Mismo criterio que el cobro (`sellerOrderId` y `askSellerWithoutOwner` del
+  // shell): los dos campos comparten el estado del vendedor.
+  readonly documentSellerOrderId = computed<number | null>(
+    () =>
+      this.documentSavedOrderId() ??
+      this.restaurantIntegration.currentTableSession()?.order_id ??
+      // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza.
+      this.saleReplacement.replacedIdFor(this.cartState()),
+  );
+  readonly documentAsksSellerWithoutOwner = computed<boolean>(
+    () =>
+      this.documentSavedOrderId() == null &&
+      (this.restaurantIntegration.currentTableSession() != null ||
+        this.saleReplacement.matches(this.cartState())),
+  );
+  private readonly documentView = viewChild(PosDocumentComponent);
+  private readonly documentSearch = viewChild(PosDocumentSearchComponent);
+  private readonly checkoutShell = viewChild(PosCheckoutShellComponent);
   /** Fulfillment type chosen for the current payment. Mirrors the
    *  payment-modal selector so the parent can react when the modal closes. */
   paymentFulfillment = signal<'consumo' | 'entrega' | null>(null);
@@ -1024,6 +1180,8 @@ export class PosComponent {
       this.showChargeStationModal.set(true);
       return;
     }
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
+    if (this.waitsForPrices(() => this.onOpenChargeStation())) return;
     this.chargeStationStartMode.set('charge');
     if (this.cartState()?.linkedOrderId != null) {
       this.toastService.warning(
@@ -1140,6 +1298,8 @@ export class PosComponent {
   showSessionCloseModal = signal(false);
   showCashMovementModal = signal(false);
   showSessionDetailModal = signal(false);
+  /** QUI-1378 — cierre al que se vuelve desde una orden (ya no es la caja activa). */
+  readonly returnedSession = signal<CashRegisterSession | null>(null);
   showAISummaryModal = signal(false);
   closedSessionIdForSummary = signal<number | null>(null);
 
@@ -1229,12 +1389,25 @@ export class PosComponent {
   // Store domain for QR URL construction
   private storeDomainHostname: string | null = null;
   private posSettingsHydrationRequested = false;
+  /** The login copy lacks POS sections and waits for the read on open. */
+  private posSettingsMissing = false;
   private queueSubscriptionInitialized = false;
   private cashRegisterSessionInitialized = false;
   private validatedAdoptedOrderId: number | null = null;
 
   private destroyRef = inject(DestroyRef);
   private cartService = inject(PosCartService);
+  protected readonly saleReplacement = inject(PosSaleReplacementService);
+  /** QUI-1341 — frena el cobro; una cotización, un plan separé o una edición no reemplazan. */
+  readonly replacedSaleUnread = computed<boolean>(
+    () =>
+      !this.isQuotationMode() &&
+      !this.isLayawayMode() &&
+      !this.isEditMode() &&
+      this.saleReplacement.isUnread(this.cartService.cartState()),
+  );
+  /** Lee la venta por reemplazar: al entrar, al volver y con «Reintentar». */
+  private readRequestedSale?: (orderId: number) => void;
   private barcodeService = inject(PosBarcodeService);
   private productService = inject(PosProductService);
 
@@ -1303,6 +1476,7 @@ export class PosComponent {
   protected restaurantIntegration = inject(PosRestaurantIntegrationService);
   // Phase D.3 — settings facade + payment catalog are read-only inputs here.
   private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly sellerCode = inject(PosSellerCodeService);
   private readonly customerLocations = inject(CustomerLocationsService);
   readonly showQuoteLocationModal = signal(false);
   readonly quoteLocations = signal<CustomerAddressPickerAddress[]>([]);
@@ -1396,6 +1570,22 @@ export class PosComponent {
   constructor() {
     afterNextRender(() => this.focusSearchOnEntry());
 
+    // QUI-1224 — venta cobrada, guardada o vaciada: la siguiente orden empieza
+    // con el encabezado en blanco.
+    let hadItems = false;
+    effect(() => {
+      const hasItems = this.cartItems().length > 0;
+      const table = this.tableLayout();
+      untracked(() => {
+        if (table && hadItems && !hasItems) {
+          this.saleType.set(null);
+          this.preferredPaymentMethodId.set(null);
+          this.sellerCode.clear();
+        }
+        hadItems = hasItems;
+      });
+    });
+
     // QUI-1288 — de vuelta de una orden abierta desde el detalle de la sesión
     // de caja: se reabre el detalle cuando la sesión activa es esa.
     const returnSessionId = signal(takeCashSessionReturnParam());
@@ -1408,6 +1598,23 @@ export class PosComponent {
         });
       }
     });
+    // QUI-1378 — si la orden se abrió desde el resumen del cierre, la caja ya no
+    // está activa: se vuelve a ese mismo cierre.
+    const closedId = untracked(returnSessionId);
+    if (closedId != null) {
+      this.cashRegisterService
+        .getSessionDetail(closedId)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (session) => {
+            if (session?.status !== 'closed') return;
+            returnSessionId.set(null);
+            this.returnedSession.set(session);
+            this.showSessionDetailModal.set(true);
+          },
+          error: () => undefined,
+        });
+    }
 
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL
@@ -1520,9 +1727,11 @@ export class PosComponent {
           error: () => { this.validatedAdoptedOrderId = null; },
         });
     });
+    this.setupOrderEditEnd();
     this.checkQuotationMode();
     this.checkLayawayMode();
     this.checkCustomerParam();
+    this.setupSaleReplacement();
     this.validateScheduleOnInit();
     this.loadTaxCategories();
 
@@ -1581,6 +1790,21 @@ export class PosComponent {
   onWindowKeydown(event: KeyboardEvent): void {
     this.handleTypeToSearch(event);
     this.handleCheckoutShortcut(event);
+    if (this.tableLayout()) this.handleDocumentShortcut(event);
+  }
+
+  /** QUI-1224 — vender sin mouse en la vista en tabla. Con una ventana abierta manda la ventana. */
+  private handleDocumentShortcut(event: KeyboardEvent): void {
+    if (event.defaultPrevented || !DOCUMENT_SHORTCUT_KEYS.has(event.key)) return;
+    // F9 mientras se guarda un precio: la orden lo atiende cuando termina.
+    const waitsForSave = event.key === 'F9' && this.cartService.loading();
+    if (this.hasAnyModalOpen(waitsForSave)) return;
+    if (event.key === 'F2') {
+      event.preventDefault();
+      this.documentSearch()?.openPicker();
+      return;
+    }
+    if (this.documentView()?.handleShortcut(event)) event.preventDefault();
   }
 
   /**
@@ -1595,12 +1819,16 @@ export class PosComponent {
   private handleCheckoutShortcut(event: KeyboardEvent): void {
     if (event.key !== 'Enter' || event.repeat || event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-    if (this.isEmpty || this.hasAnyModalOpen()) return;
+    // QUI-1224 — en la tabla espera lo que se está guardando y la lista de precios, como F9.
+    const saleDocument = this.tableLayout() ? this.documentView() : undefined;
+    const waitsForSave = !!saleDocument && this.cartService.loading();
+    if (this.isEmpty || this.hasAnyModalOpen(waitsForSave)) return;
     if (this.isQuotationMode() || this.isLayawayMode() || this.isCharging()) return;
     const consumed = this.visibleProductSelection()?.consumedQuery() ?? null;
     if (!isCheckoutShortcutTarget(event.target, consumed)) return;
     event.preventDefault();
-    this.onCheckout();
+    if (saleDocument) saleDocument.proceedToPayment();
+    else this.onCheckout();
   }
 
   /**
@@ -1680,7 +1908,7 @@ export class PosComponent {
     return children.find((c) => c?.isVisible()) ?? children[0];
   }
 
-  private hasAnyModalOpen(): boolean {
+  private hasAnyModalOpen(ignoreLoading = false): boolean {
     // Señales de modales en el shell POS:
     if (
       this.showCartModal() ||
@@ -1698,7 +1926,7 @@ export class PosComponent {
       this.showLayawayConfigModal() ||
       this.kitchenConfirmOpen() ||
       this.chargeModalOpen() ||
-      this.loading()
+      (!ignoreLoading && this.loading())
     ) {
       return true;
     }
@@ -1772,7 +2000,7 @@ export class PosComponent {
   }
 
   goToSettings(): void {
-    this.router.navigate(['/admin/settings/general']);
+    this.router.navigate(['/admin/settings/general/venta'], { fragment: 'section-hours' });
   }
 
   goToDashboard(): void {
@@ -1924,6 +2152,8 @@ export class PosComponent {
     itemIds: string[],
   ): Observable<unknown> {
     const followUp = followUpRestorePrompt(prompt, itemIds);
+    // Un precio escrito mientras se consulta la tarifa manda sobre ella.
+    const since = this.cartService.getCurrentState().items;
 
     const tier$: Observable<PriceTier | null | undefined> =
       prompt.mode === 'restore'
@@ -1942,13 +2172,16 @@ export class PosComponent {
         if (tier === undefined) {
           throw new Error(`La tarifa ${prompt.tier.name} ya no está activa`);
         }
-        return this.cartService.applyTierToCartItems(itemIds, tier);
+        return this.cartService.applyTierToCartItems(itemIds, tier, since);
       }),
       tap(() => {
         this.toastService.success(
           prompt.mode === 'restore'
             ? 'Precio regular restaurado'
             : `Tarifa "${prompt.tier.name}" aplicada a ${itemIds.length} producto(s)`,
+        );
+        this.documentView()?.onCustomerTierApplied(
+          prompt.mode === 'restore' ? null : prompt.tier.id,
         );
         if (followUp) this.customerTierPromptState.set(followUp);
       }),
@@ -2120,6 +2353,7 @@ export class PosComponent {
 
   onProductAddedToCart(event: { product: any; quantity: number }): void {
     // Toast is already handled in the child component
+    this.documentView()?.onProductAdded(event.product.id);
   }
 
   /**
@@ -2187,14 +2421,37 @@ export class PosComponent {
     if (!this.barcodeService.enabled()) {
       return;
     }
+    this.addByBarcode(code);
+  }
 
+  /**
+   * QUI-1224 — código leído en la vista en tabla con el lector apagado: entra
+   * igual que una lectura. Si nadie tiene ese código quedan los resultados de
+   * la búsqueda, como con cualquier texto.
+   */
+  onDocumentCodeEntered(code: string): void {
+    const search = this.documentSearch();
+    if (!search) return;
+    this.addByBarcode(code, {
+      settled: () => search.codeSettled(),
+      showsCode: () => search.holdsCode(code),
+    });
+  }
+
+  addByBarcode(
+    code: string,
+    typed?: { settled: () => void; showsCode: () => boolean },
+  ): void {
+    const settled = () => typed?.settled();
     const child = this.productSelectionList()[0];
     if (!child) {
+      settled();
       return;
     }
     // QUI-1006 — "Bodega de la caja" sin caja abierta: el escaneo no agrega
     // nada (ni consulta), igual que tocar un producto.
     if (child.blockedWithoutRegister()) {
+      settled();
       return;
     }
 
@@ -2203,7 +2460,8 @@ export class PosComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((result: BarcodeLookupResult) => {
         if (result.status === 'not_found') {
-          this.tryVariableBarcodeFallback(code, child);
+          if (typed) settled();
+          else this.tryVariableBarcodeFallback(code, child);
           return;
         }
 
@@ -2214,12 +2472,16 @@ export class PosComponent {
             `El código ${code} está repetido en: ${result.matches.join(', ')}. ` +
               'Búscalo por nombre para agregar el correcto y corrige el código en Productos.',
           );
+          settled();
           return;
         }
 
         const product = result.product;
 
-        this.visibleProductSelection()?.showScannedProduct(product.name);
+        // Con otra lectura ya entrando en la barra no se le escribe encima.
+        if (!typed || typed.showsCode()) {
+          this.visibleProductSelection()?.showScannedProduct(product.name);
+        }
 
         const variants = product.product_variants ?? [];
 
@@ -2229,17 +2491,15 @@ export class PosComponent {
           );
 
           if (matchedVariant) {
-            // Exact variant scanned: add that variant directly. The child reads
-            // `selectedProductForVariant` inside onVariantSelected, so seed it
-            // before invoking the existing variant-add path.
-            child.selectedProductForVariant.set(product);
-            void child.onVariantSelected(matchedVariant);
+            // Exact variant scanned: add one unit of it, without touching the
+            // variant selector the cashier may have open.
+            void child.onVariantSelected(matchedVariant, product).finally(settled);
             return;
           }
 
           // Product-level barcode on a variant product: let the child open its
           // existing variant-selection modal so the cashier picks the variant.
-          void child.onAddToCart(product);
+          void child.onAddToCart(product).finally(settled);
           return;
         }
 
@@ -2250,7 +2510,7 @@ export class PosComponent {
         // `onAddToCart` lo agrega con esa presentación ya aplicada. No se
         // ramifica acá a propósito: todo add sigue pasando por el hijo, que es
         // el que valida stock y emite los toasts.
-        void child.onAddToCart(product);
+        void child.onAddToCart(product).finally(settled);
       });
   }
 
@@ -2269,12 +2529,51 @@ export class PosComponent {
       });
   }
 
+  /** Vacía el carrito sin cancelar la orden guardada que pudiera tener cargada. */
+  private emptyCartKeepingOrder(): void {
+    this.clearCartAfterCompletedSale();
+    this.toastService.success('Carrito vaciado');
+  }
+
   /** Payment success must never reuse the abandonment path that cancels an adopted order. */
   private clearCartAfterCompletedSale(): void {
     this.cartService
       .clearCartAfterCompletedSale()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe();
+  }
+
+  private waitingForPrices = false;
+
+  /** Una caja recién leída o una lista de precios que aún no tiene su precio. */
+  private pricesInFlight(): boolean {
+    return this.cartService.loading() || this.cartService.applyingTier();
+  }
+
+  /** `false` si mientras tanto se rechazó algo: el cajero lo revisa antes de seguir. */
+  private async pricesReady(): Promise<boolean> {
+    const rejected = this.cartService.rejectedSaveCount();
+    while (this.pricesInFlight()) {
+      if (this.destroyRef.destroyed) return false;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return !this.destroyRef.destroyed && this.cartService.rejectedSaveCount() === rejected;
+  }
+
+  /**
+   * `true` si hay precios en camino: `action` sigue sola cuando lleguen, para no
+   * cobrar una caja a precio de unidad. La vista en tabla ya espera por su lado.
+   */
+  private waitsForPrices(action: () => void): boolean {
+    if (!this.pricesInFlight()) return false;
+    if (!this.waitingForPrices) {
+      this.waitingForPrices = true;
+      void this.pricesReady().then((ready) => {
+        this.waitingForPrices = false;
+        if (ready) action();
+      });
+    }
+    return true;
   }
 
   /**
@@ -2301,11 +2600,14 @@ export class PosComponent {
     // create-draft flow. In particular, do not show the initial customer /
     // delivery wizard or call saveDraft (which cancels/recreates the draft).
     if (this.isEditMode()) {
-      if (this.loading()) return;
+      // El servicio, no la copia: la copia se actualiza después del toque.
+      if (this.loading() || this.cartService.loading()) return;
+      if (this.waitsForPrices(() => this.onSaveDraft())) return;
       this.showCartModal.set(false);
       this.updateExistingOrder();
       return;
     }
+    if (this.waitsForPrices(() => this.onSaveDraft())) return;
     // Close the mobile cart modal so the checkout shell is the only
     // full-screen dialog open at a time.
     this.showCartModal.set(false);
@@ -2330,6 +2632,7 @@ export class PosComponent {
       this.onSaveDraft();
       return;
     }
+    if (this.waitsForPrices(() => this.onOpenCreateModal())) return;
     // Close the mobile cart modal so the checkout shell is the only
     // full-screen dialog open at a time.
     this.showCartModal.set(false);
@@ -2401,6 +2704,8 @@ export class PosComponent {
         option_ids: it.option_ids,
         option_labels: it.option_labels,
         option_notes: it.option_notes,
+        // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
+        dispatch_texts: cartDispatchLineTexts(it),
       })) ?? [],
     });
     this.showOrderConfirmation.set(true);
@@ -2415,6 +2720,7 @@ export class PosComponent {
   }
 
   onQuote(): void {
+    if (this.waitsForPrices(() => this.onQuote())) return;
     if (!this.selectedCustomer()) {
       this.toastService.warning(
         'Debes asignar un cliente para crear una cotización',
@@ -2464,7 +2770,8 @@ export class PosComponent {
   private submitQuote(customerAddressId: number | null): void {
     if (!this.cartState() || this.isEmpty) return;
     this.loading.set(true);
-    const items = this.cartState()!.items.map((item) => ({
+    // Del servicio: la copia aún no trae el precio escrito en este mismo toque.
+    const items = this.cartService.getCurrentState().items.map((item) => ({
       product_id:
         typeof item.product.id === 'string'
           ? parseInt(item.product.id, 10)
@@ -2517,7 +2824,7 @@ export class PosComponent {
             ? `Cotización ${qNumber} actualizada correctamente`
             : `Cotización ${qNumber} creada correctamente`,
         );
-        this.onClearCart();
+        this.emptyCartKeepingOrder();
         if (this.isQuotationMode()) {
           this.router.navigate(['/admin/orders/quotations']);
         }
@@ -2532,6 +2839,7 @@ export class PosComponent {
   }
 
   onLayaway(): void {
+    if (this.waitsForPrices(() => this.onLayaway())) return;
     if (!this.selectedCustomer()) {
       this.toastService.warning(
         'Debes asignar un cliente para crear un plan separé',
@@ -2601,6 +2909,8 @@ export class PosComponent {
   }
 
   onFireKitchen(): void {
+    // QUI-1341 — la comanda deja los platos en un borrador o en la mesa y vacía el carrito.
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
     const session = this.restaurantIntegration.currentTableSession();
     // No open table → counter / takeaway flow (mostrador / para llevar).
     if (!session?.order_id) {
@@ -2609,6 +2919,10 @@ export class PosComponent {
     }
 
     const cart = this.cartState();
+    if (cart?.items.some(isPresentationLine)) {
+      this.toastService.warning(PRESENTATION_ON_TABLE_MESSAGE);
+      return;
+    }
     const items: Array<{
       product_id: number;
       quantity: number;
@@ -2664,8 +2978,7 @@ export class PosComponent {
         line.notes = trimmedNote;
       }
       // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
-      // Solo viaja con adiciones (ver `tableLineOptionIds`).
-      Object.assign(line, tableLineOptionIds(it.option_ids));
+      Object.assign(line, tableLineOptionIds(it));
       if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }
@@ -2854,7 +3167,17 @@ export class PosComponent {
   /** Espejo del anterior para el output `isOpenChange` del shell. */
   onCheckoutOpenChange(open: boolean): void {
     this.showCheckoutModal.set(open);
+    if (!open) this.keepCheckoutSaleType();
     if (!open) this.focusSearchSoon();
+  }
+
+  /** QUI-1224 — el tipo de venta que se cambió dentro del cobro queda en el encabezado. */
+  private keepCheckoutSaleType(): void {
+    if (!this.tableLayout() || this.isEmpty || this.isEditMode()) return;
+    const chosen = this.checkoutShell()?.entregaChoice();
+    if (chosen && chosen !== (this.saleType() ?? this.defaultSaleType())) {
+      this.saleType.set(chosen);
+    }
   }
 
   /**
@@ -2919,6 +3242,7 @@ export class PosComponent {
       return;
     }
     if (!this.cartState() || this.isEmpty) return;
+    if (this.waitsForPrices(() => this.onCheckout())) return;
 
     // CP-POS-MODAL-SCOPE-001 / Phase A.4 — edit mode now opens the shell
     // with `mode='edit'` (full wizard: Cliente + Cobro). The shell emits
@@ -2929,6 +3253,10 @@ export class PosComponent {
       this.mode.set('edit');
       this.initialEntrega.set(this.entregaChoiceForEditingOrder());
       this.showCheckoutModal.set(true);
+      return;
+    }
+
+    if (this.replacedSaleUnread() && this.saleReplacement.blocksUnread(this.cartService.cartState())) {
       return;
     }
 
@@ -2958,7 +3286,7 @@ export class PosComponent {
     this.readyToPayOrder.set(updatedOrder);
     this.editingOrder.set(updatedOrder);
     // QUI-1324 — guardado: «Imprimir ticket» vuelve a la orden.
-    this.cartService.markSaved();
+    this.cartService.markSaved(updatedOrder);
     this.currentOrderId.set(String(updatedOrder.id));
     this.currentOrderNumber.set(updatedOrder.order_number ?? null);
     // Keep the cart in sync with the persisted order — items/prices/
@@ -2983,6 +3311,7 @@ export class PosComponent {
       this.showSplitAccounts.set(true);
       return;
     }
+    if (this.waitsForPrices(() => this.onCharge())) return;
     // CP-POS-MODAL-SCOPE-001 / Phase A.4 — when editing, route the Cobrar
     // CTA through the shell (mode='edit') so the cashier re-validates
     // cliente + payment before POST flow/pay. The shell still falls back to
@@ -3056,20 +3385,26 @@ export class PosComponent {
     }));
   }
 
-  /**
-   * Phase D.3 — modal close (Cancel / Escape / backdrop). Clearing
-   * `readyToPayOrder` here would lose the next-step context; we keep it so the
-   * cashier can reopen the modal until they leave the POS or pick a fresh
-   * order. Only an explicit success clears it.
-   */
+  /** Phase D.3 — modal close (Cancel / Escape / backdrop). */
   onChargeModalClosed(): void {
     this.chargeModalOpen.set(false);
+    this.releaseCollectedOrder();
     this.focusSearchSoon();
+  }
+
+  /**
+   * Fuera de la edición, `readyToPayOrder` solo la pone «Cobrar saldo»: al salir
+   * de ese cobro se suelta, o la venta siguiente ofrecería cobrar la anterior.
+   * Con el pago en camino la suelta `refreshReadyToPayOrder`.
+   */
+  private releaseCollectedOrder(): void {
+    if (!this.isEditMode() && !this.isCharging()) this.readyToPayOrder.set(null);
   }
 
   /** Espejo del anterior para el output `isOpenChange` del modal de cobro. */
   onChargeOpenChange(open: boolean): void {
     this.chargeModalOpen.set(open);
+    if (!open) this.releaseCollectedOrder();
     if (!open) this.focusSearchSoon();
   }
 
@@ -3107,7 +3442,10 @@ export class PosComponent {
       ...(submit.amountReceived != null
         ? { amount_received: Number(submit.amountReceived) }
         : {}),
-      ...(submit.amount != null ? { amount: Number(submit.amount) } : {}),
+      // Al quitar la propina se cobra el saldo completo: `amount` aún la trae.
+      ...(submit.amount != null && !submit.removesPriorTip
+        ? { amount: Number(submit.amount) }
+        : {}),
       ...(submit.reference ? { payment_reference: submit.reference } : {}),
       ...(submit.tip != null && submit.tip > 0
         ? {
@@ -3120,7 +3458,9 @@ export class PosComponent {
               ? { tip_waiter_id: Number(submit.tipWaiterId) }
               : {}),
           }
-        : {}),
+        : submit.removesPriorTip
+          ? { tip_amount: 0 } // QUI-1362 — quita la propina del cobro anulado.
+          : {}),
       ...(submit.bankAccountId != null
         ? { bank_account_id: Number(submit.bankAccountId) }
         : {}),
@@ -3146,21 +3486,26 @@ export class PosComponent {
           // `readyToPayOrder` en null si la red fallaba — el cajero perdía
           // el rastro de la orden sin saber por qué. Ahora el toast sólo
           // se dispara si el refresh confirma el estado final. Si el refresh
-          // falla, conservamos `readyToPayOrder` para que pueda re-abrir el
-          // modal y le decimos qué pasó.
+          // falla, le decimos qué pasó y dónde verlo.
           this.refreshReadyToPayOrder({
             onRefreshOk: () => {
-              this.toastService.success('Pago registrado correctamente');
+              this.toastService.success(
+                response?.payment_recorded === false
+                  ? 'Queda por cobrar al entregar'
+                  : 'Pago registrado correctamente',
+              );
             },
             onRefreshFail: () => {
               this.toastService.warning(
-                'Pago aplicado, no se pudo refrescar el detalle. Reabre el cobro para ver el estado.',
+                'Pago aplicado, no se pudo refrescar el detalle. Revisa la orden en Órdenes.',
               );
             },
           });
         },
         error: (err) => {
           this.isCharging.set(false);
+          // Cerró el cobro mientras viajaba: ya no hay ventana donde reintentar.
+          if (!this.chargeModalOpen()) this.releaseCollectedOrder();
           const parsed = this.ordersService.extractApiError(err);
           this.toastService.error(
             parsed.message || 'No se pudo registrar el cobro',
@@ -3175,8 +3520,7 @@ export class PosComponent {
    * signal so the `Cobrar` CTA hides.
    *
    * `onRefreshOk` / `onRefreshFail` decouple the post-payment toast from the
-   * refresh outcome: when the GET fails, the cashier still sees a hint AND the
-   * signal is preserved so they can re-open the modal and recover.
+   * refresh outcome: when the GET fails, the cashier still sees a hint.
    */
   private refreshReadyToPayOrder(callbacks?: {
     onRefreshOk?: () => void;
@@ -3206,13 +3550,15 @@ export class PosComponent {
           ) {
             this.readyToPayOrder.set(null);
           }
+          this.releaseCollectedOrder();
           callbacks?.onRefreshOk?.();
         },
         error: () => {
           // QUI-audit-round-1: antes esto era `readyToPayOrder.set(null)`
           // ciego. Si el GET de refresh falla después de un cobro exitoso, el
-          // cajero pierde la orden sin entender por qué. Conservamos la señal
-          // para que pueda re-abrir el modal y le avisamos vía callback.
+          // cajero pierde la orden sin entender por qué: le avisamos vía callback.
+          // El pago ya quedó, así que no se ofrece cobrarla otra vez.
+          this.releaseCollectedOrder();
           callbacks?.onRefreshFail?.();
         },
       });
@@ -3342,6 +3688,8 @@ export class PosComponent {
             option_ids: item.option_ids,
             option_labels: item.option_labels,
             option_notes: item.option_notes,
+            // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
+            dispatch_texts: cartDispatchLineTexts(item),
           })),
         subtotal: paymentData.order?.subtotal || csm.subtotal,
         tax_amount: paymentData.order?.tax_amount || csm.taxAmount,
@@ -3404,8 +3752,7 @@ export class PosComponent {
       // (the edit-mode label) on the next sale. Without this, after paying an
       // edited order the cashier sees the shell in `mode='edit'` (button still
       // reads Actualizar) until Nueva compra runs the F.7 reset.
-      this.editingOrderId.set(null);
-      this.editingOrder.set(null);
+      this.endOrderEdit();
       this.readyToPayOrder.set(null);
       this.mode.set('create-draft');
       this.initialEntrega.set(this.resolveDefaultEntrega());
@@ -3452,7 +3799,7 @@ export class PosComponent {
    */
   onEditReservation(item: CartItem): void {
     this.showCheckoutModal.set(false);
-    if (this.isMobile() || this.isTablet()) {
+    if (this.usesMobileCart()) {
       this.showCartModal.set(true);
       // The modal mounts on the next render; open its scheduler for the line right after.
       setTimeout(() => this.mobileCartModal()?.openScheduler(item), 0);
@@ -3479,11 +3826,9 @@ export class PosComponent {
     // `linkedOrderNumber`, the shell `mode`, the parent's `readyToPayOrder`.
     // Without a reset, the next sale hits `PUT /store/orders/:id/items` on
     // the previous order's id and silently edits the previous order again.
-    this.editingOrderId.set(null);
-    this.editingOrder.set(null);
+    this.resetEditState();
     this.currentOrderId.set(null);
     this.currentOrderNumber.set(null);
-    this.readyToPayOrder.set(null);
     this.mode.set('create-draft');
     this.initialEntrega.set(this.resolveDefaultEntrega());
     this.showCheckoutModal.set(false);
@@ -3503,7 +3848,7 @@ export class PosComponent {
       { queryParams: { editOrder: null }, queryParamsHandling: 'merge' },
     );
 
-    this.onClearCart();
+    this.emptyCartKeepingOrder();
     this.focusSearchSoon();
   }
 
@@ -3820,7 +4165,7 @@ export class PosComponent {
           this.customItemModalOpen.set(false);
           // Solo móvil/tablet: en PC el carrito ya está visible al lado y
           // abrir el estado del modal-cart dejaría un signal rancio.
-          if (this.isMobile() || this.isTablet()) {
+          if (this.usesMobileCart()) {
             this.showCartModal.set(true);
           }
           this.toastService.success('Ítem personalizado agregado');
@@ -4261,6 +4606,13 @@ export class PosComponent {
       };
     }
 
+    if (this.pricesInFlight() && !(await this.pricesReady())) {
+      return {
+        status: 'error',
+        message: 'Un producto no se pudo agregar a la venta. Revísala antes de cobrar.',
+      };
+    }
+
     const cart = this.vexiReadCart();
     const orderBefore = this.currentOrderNumber();
 
@@ -4393,6 +4745,7 @@ export class PosComponent {
         // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
         kitchenExpected: this.hasUnfiredPreparedItems(),
         isShippingSale: true,
+        isPickupSale: shippingData.deliveryType === 'pickup',
         items:
           shippingData.order?.items ||
           cs?.items.map((item) => ({
@@ -4419,6 +4772,8 @@ export class PosComponent {
             option_ids: item.option_ids,
             option_labels: item.option_labels,
             option_notes: item.option_notes,
+            // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
+            dispatch_texts: cartDispatchLineTexts(item),
           })),
         subtotal: shippingData.order?.subtotal || csm.subtotal,
         tax_amount: shippingData.order?.tax_amount || csm.taxAmount,
@@ -4438,7 +4793,11 @@ export class PosComponent {
       });
 
       this.showOrderConfirmation.set(true);
-      this.toastService.success('Orden con envío creada correctamente');
+      this.toastService.success(
+        shippingData.deliveryType === 'pickup'
+          ? 'Pedido para recoger creado correctamente'
+          : 'Orden con envío creada correctamente',
+      );
       this.clearCartAfterCompletedSale();
       this.productRefreshCounter.update((v) => v + 1);
 
@@ -4456,6 +4815,7 @@ export class PosComponent {
       this.selectedCustomer.set(null);
       this.paymentFulfillment.set(null);
       this.paymentTableId.set(null);
+      this.endOrderEdit();
       if (shippingData.order) {
         void this.printDispatchTicketIfNeededForOrder(shippingData.order);
       }
@@ -4517,6 +4877,178 @@ export class PosComponent {
     });
   }
 
+  /**
+   * QUI-1341 · `?replaceOrder=<id>` («Hacer venta nueva para este cliente» en una
+   * venta a crédito sin productos) abre la venta con ese cliente, su vendedor y
+   * sus condiciones de crédito. La anterior no cambia hasta confirmar esta. El
+   * parámetro se queda mientras el reemplazo siga vigente, así recargar no lo pierde.
+   * El carrito también la recuerda: al volver al POS por el menú se retoma.
+   */
+  private setupSaleReplacement(): void {
+    const reset = () => {
+      this.saleReplacement.clear();
+      this.saleReplacement.reading.set(false);
+    };
+    this.destroyRef.onDestroy(reset);
+    reset();
+    const params = this.route.snapshot.queryParamMap;
+    const orderId = Number(params.get(REPLACE_ORDER_PARAM));
+    const fromParam =
+      Number.isInteger(orderId) && orderId > 0 && !params.has('editOrder') && !params.has('mode');
+    /** La anterior se está pidiendo (o no se pudo leer): no se vuelve a pedir. */
+    const requested = signal(fromParam || params.has('editOrder'));
+
+    let replacing = false;
+    effect(() => {
+      const active = this.saleReplacement.active();
+      const cart = this.cartService.cartState();
+      // Otro cliente, carrito vacío de nuevo o venta terminada: ya no reemplaza.
+      if (active && !this.saleReplacement.matches(cart)) {
+        untracked(() => this.saleReplacement.clear());
+        return;
+      }
+      if (active) {
+        replacing = true;
+        untracked(() => this.cartService.setReplacedOrder(active.id));
+        return;
+      }
+      if (replacing) {
+        replacing = false;
+        untracked(() => {
+          this.cartService.setReplacedOrder(null);
+          this.clearReplaceOrderParam();
+        });
+        return;
+      }
+      const remembered = cart.replacesOrderId;
+      if (remembered == null || requested() || this.isQuotationMode() || this.isLayawayMode()) return;
+      untracked(() => {
+        requested.set(true);
+        this.readRequestedSale?.(remembered);
+      });
+    });
+
+    // Entrar con el parámetro y volver por el menú se leen igual: eligen al cliente
+    // si el carrito está vacío y siguen frenados si hay productos sin cliente.
+    this.readRequestedSale = (id) => this.loadRequestedSale(id, () => requested.set(false));
+    if (fromParam) this.readRequestedSale(orderId);
+  }
+
+  /**
+   * Lee la venta por reemplazar (la de `?replaceOrder=` o la que recuerda el
+   * carrito) y elige a su cliente. Hasta lograrlo no se
+   * cobra; si falla, queda pedida para «Reintentar» o «Quitar».
+   */
+  private loadRequestedSale(orderId: number, settled: () => void): void {
+    const cart = () => this.cartService.getCurrentState();
+    // El carrito también la recuerda, por si se sale del POS antes de leerla.
+    const remember = () => {
+      const { linkedOrderId, replacesOrderId } = cart();
+      if (linkedOrderId == null && replacesOrderId == null) this.cartService.setReplacedOrder(orderId);
+    };
+    const release = () => {
+      this.saleReplacement.clear();
+      if (cart().replacesOrderId === orderId) this.cartService.setReplacedOrder(null);
+      this.clearReplaceOrderParam();
+      settled();
+    };
+    const keepWaiting = () => {
+      this.saleReplacement.reading.set(false);
+      remember();
+    };
+
+    this.saleReplacement.requested.set(orderId);
+    this.saleReplacement.customerPendingOf.set(null);
+    this.saleReplacement.reading.set(true);
+    remember();
+    this.ordersService
+      .getOrderById(String(orderId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order) => {
+          // «Quitar» mientras respondía.
+          if (!this.saleReplacement.reading()) return;
+          const replacement = toCreditSaleReplacement(order);
+          if (!replacement) {
+            this.saleReplacement.reading.set(false);
+            this.toastService.warning(ERROR_MESSAGES['ORD_REPLACE_NOT_AVAILABLE_001']);
+            release();
+            return;
+          }
+          let customerFailed = false;
+          const action = () => resolveCustomerParamAction(cart(), replacement.customer_id);
+          /** Productos sin cliente: no se le asignan solos, los elige la persona. */
+          const needsCustomer = () =>
+            action() === 'blocked' && cart().linkedOrderId == null && cart().customer == null;
+          const settle = () => {
+            if (!this.saleReplacement.reading()) return;
+            if (needsCustomer() || (customerFailed && action() === 'apply')) {
+              keepWaiting();
+              if (needsCustomer()) this.saleReplacement.customerPendingOf.set(replacement.order_number);
+              return;
+            }
+            this.saleReplacement.reading.set(false);
+            // `start` va después del cliente: el efecto suelta un reemplazo ajeno.
+            if (action() === 'skip-same') {
+              this.saleReplacement.start(replacement);
+              settled();
+            } else {
+              release();
+            }
+          };
+          applyCustomerParam<PosCustomer>(replacement.customer_id, {
+            getCartState: cart,
+            fetchCustomer: (id) =>
+              this.customerService.lookupCustomerById(id).pipe(
+                tap((lookup) => (customerFailed = lookup.status === 'error')),
+                takeUntilDestroyed(this.destroyRef),
+              ),
+            selectCustomer: (customer) => this.onCustomerSelected(customer),
+            warn: (message) =>
+              this.toastService.warning(
+                this.saleReplacement.reading() && needsCustomer()
+                  ? replacedSaleCustomerMessage(replacement.order_number)
+                  : message,
+              ),
+            clearParam: settle,
+          });
+        },
+        error: () => {
+          if (!this.saleReplacement.reading()) return;
+          keepWaiting();
+          this.toastService.error(
+            'No se pudo cargar la venta anterior que esta reemplaza. Usa «Reintentar» antes de cobrar.',
+          );
+        },
+      });
+  }
+
+  retrySaleReplacement(): void {
+    if (this.saleReplacement.reading()) return;
+    const orderId =
+      this.saleReplacement.requested() ?? this.cartService.getCurrentState().replacesOrderId;
+    if (orderId != null) this.readRequestedSale?.(orderId);
+  }
+
+  /** «Quitar»: la venta sigue sin reemplazar a ninguna, se haya leído o no. */
+  dropSaleReplacement(): void {
+    if (this.saleReplacement.reading() || this.saleReplacement.requested() != null) {
+      this.saleReplacement.reading.set(false);
+      this.clearReplaceOrderParam();
+    }
+    this.saleReplacement.clear();
+    this.cartService.setReplacedOrder(null);
+  }
+
+  private clearReplaceOrderParam(): void {
+    this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { [REPLACE_ORDER_PARAM]: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+  }
+
   private clearCustomerParam(): void {
     this.router.navigate([], { relativeTo: this.route, ...CLEAR_CUSTOMER_PARAM_EXTRAS });
   }
@@ -4558,8 +5090,9 @@ export class PosComponent {
             taxAmount: item.tax_amount_item || 0,
           }));
 
+          // Solo local: `clearCart` cancelaría la orden guardada que estuviera cargada.
           this.cartService
-            .clearCart()
+            .clearCartAfterCompletedSale()
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe(() => {
               items.forEach((item: any) => {
@@ -4613,6 +5146,8 @@ export class PosComponent {
     // de error resetea todas las señales de edición y limpia el queryParam
     // `editOrder`. Antes, si la respuesta llegaba pero el load fallaba, el
     // shell quedaba colgado con `isEditMode` parcialmente verdadero.
+    // Antes se suelta la orden que se estuviera editando.
+    this.resetEditState();
     this.isEditMode.set(true);
     this.ordersService
       .getOrderById(orderId)
@@ -4736,6 +5271,34 @@ export class PosComponent {
     }
   }
 
+  /**
+   * La edición dura lo que el carrito siga atado a esa orden: si se cobró, se
+   * vació, se quitó la última línea o entró otra venta, lo siguiente es nuevo.
+   */
+  private setupOrderEditEnd(): void {
+    effect(() => {
+      const editingId = this.editingOrderIdAsNumber();
+      if (editingId == null) return;
+      if (Number(this.cartService.cartState().linkedOrderId) === editingId) return;
+      untracked(() => this.endOrderEdit());
+    });
+  }
+
+  /**
+   * Termina la edición de una orden guardada: la venta siguiente es nueva. Quita
+   * `editOrder` sin dejarlo en el historial, para que «atrás» no la reabra.
+   */
+  private endOrderEdit(): void {
+    this.resetEditState();
+    if (!this.route.snapshot.queryParamMap.has('editOrder')) return;
+    this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { editOrder: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+  }
+
   private clearEditOrderQueryParam(): void {
     this.router.navigate(
       ['/admin/pos'],
@@ -4763,7 +5326,8 @@ export class PosComponent {
    */
   private updateExistingOrder(): void {
     const orderId = this.editingOrderId();
-    const state = this.cartState();
+    // El carrito del servicio: la copia aún no trae lo escrito en este toque.
+    const state = this.cartService.getCurrentState();
     if (!state || !orderId) return;
     if (!state.items || state.items.length === 0) {
       this.toastService.warning(EMPTY_CART_MESSAGE);
@@ -4786,8 +5350,8 @@ export class PosComponent {
       }
       throw err;
     }
-    this.ordersService
-      .updateOrderFromEditor(orderId, dto)
+    this.cartService
+      .saveOrder(() => this.ordersService.updateOrderFromEditor(orderId, dto))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (updatedOrder: Order) => {
@@ -4797,7 +5361,7 @@ export class PosComponent {
           this.editingOrder.set(updatedOrder);
           this.readyToPayOrder.set(updatedOrder);
           // QUI-1324 — guardado: «Imprimir ticket» vuelve a la orden.
-          this.cartService.markSaved();
+          this.cartService.markSaved(updatedOrder);
           // Stay in POS and keep the original draft identity. The cashier may
           // keep editing or choose Cobrar separately.
           this.toastService.success(
@@ -4928,6 +5492,7 @@ export class PosComponent {
           : {}),
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
+        ...scannedBarcodeOf(item ?? {}),
         // QUI-1357 — motivo del cambio de precio (solo auditoría: el servidor
         // calcula la línea igual que sin él).
         ...(item?.isPriceOverridden === true && item?.priceOverrideReason
@@ -4978,6 +5543,9 @@ export class PosComponent {
   }
 
   private loadStoreSettings(): void {
+    // The read below already brings any section the login copy lacks: one
+    // request on open, not two.
+    this.posSettingsHydrationRequested = true;
     this.store
       .select(selectStoreSettings)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -5003,8 +5571,18 @@ export class PosComponent {
       .getSettings({ forceRefresh: true })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
+        next: (response) => {
+          if (this.posSettingsMissing && response?.data?.pos) {
+            this.applyPosSettings(response.data);
+          }
+        },
         error: () => {
-          /* best-effort: the login snapshot stays in place */
+          // best-effort: the login snapshot stays in place, and an incomplete
+          // one gets its own attempt.
+          this.posSettingsHydrationRequested = false;
+          if (this.posSettingsMissing) {
+            this.hydrateMissingPosSettings();
+          }
         },
       });
   }
@@ -5062,6 +5640,7 @@ export class PosComponent {
   }
 
   private hydrateMissingPosSettings(): void {
+    this.posSettingsMissing = true;
     if (this.posSettingsHydrationRequested) {
       return;
     }
@@ -5324,10 +5903,10 @@ export class PosComponent {
     this.showAISummaryModal.set(true);
 
     const diff = Number(session.difference || 0);
-    const diffStr =
-      diff >= 0 ? `+$${diff.toFixed(2)}` : `-$${Math.abs(diff).toFixed(2)}`;
+    const word = cashDifferenceWord(diff);
+    const diffStr = `${word === 'sobra' ? '+' : ''}${this.currencyService.format(diff)}`;
     this.toastService.info(
-      `Caja cerrada. Diferencia: ${diffStr}`,
+      `Caja cerrada. Diferencia: ${diffStr}${word ? ` (${word})` : ''}`,
       'Cierre de Caja',
       6000,
     );
@@ -5360,6 +5939,7 @@ export class PosComponent {
 
   onSessionDetailChange(open: boolean): void {
     this.showSessionDetailModal.set(open);
+    if (!open) this.returnedSession.set(null);
     if (!open) this.focusSearchSoon();
   }
 
@@ -5481,7 +6061,10 @@ export class PosComponent {
     const counterEnabled =
       receipts?.print_dispatch_ticket_on_counter ?? false;
 
-    const items = (order.items || order.order_items || []).map(
+    // El cobro no devuelve las líneas: se toman de la venta recién cerrada.
+    const lines =
+      order.items || order.order_items || this.completedOrder()?.items || [];
+    const items = lines.map(
       (item: any) => ({
         sku:
           item.sku ||
@@ -5493,6 +6076,7 @@ export class PosComponent {
         productName: item.product_name || item.name || 'Producto',
         orderedQty: Number(item.quantity || 0),
         dispatchedQty: Number(item.quantity || 0),
+        ...(item.dispatch_texts ?? dispatchTicketLineTexts(item)),
       }),
     );
     const address =

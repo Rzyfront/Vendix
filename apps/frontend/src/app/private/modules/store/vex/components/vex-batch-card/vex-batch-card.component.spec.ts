@@ -1,9 +1,10 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   NO_ERRORS_SCHEMA,
   provideZonelessChangeDetection,
 } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -73,7 +74,12 @@ describe('VexBatchCardComponent · aviso de responsabilidad (TV0.2)', () => {
     })
       .overrideComponent(VexBatchCardComponent, {
         set: {
-          imports: [IconComponent, ButtonComponent, VexResponsibilityNoticeComponent],
+          imports: [
+            IconComponent,
+            ButtonComponent,
+            NgTemplateOutlet,
+            VexResponsibilityNoticeComponent,
+          ],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })
@@ -114,6 +120,29 @@ describe('VexBatchCardComponent · aviso de responsabilidad (TV0.2)', () => {
   it('lote sin escrituras fiscales: sin aviso', async () => {
     const el = await render(batch([batchStep(1), batchStep(2)]));
     expect(notice(el)).toBeNull();
+  });
+
+  // QUI-1209: un paso con decenas de productos no puede tapar el resumen.
+  it('hasta 6 cambios se ven de una; con más, el detalle queda plegado', async () => {
+    const withChanges = (count: number) => {
+      const step = batchStep(1);
+      step.preview.changes = Array.from({ length: count }, (_, i) => ({
+        field: `p${i}`,
+        label: `Producto ${i}`,
+        from: 'IVA 19 %',
+        to: 'Exento',
+      }));
+      return batch([step]);
+    };
+    const short = await render(withChanges(6));
+    expect(short.querySelector('details')).toBeNull();
+    expect(short.textContent).toContain('Producto 5');
+
+    const long = await render(withChanges(7));
+    const details = long.querySelector('details');
+    expect(details?.open).toBeFalse();
+    expect(details?.querySelector('summary')?.textContent).toContain('Ver detalle (7)');
+    expect(details?.querySelectorAll('strong').length).toBe(7);
   });
 
   it('lote ya aplicado: el aviso no se repite', async () => {
@@ -160,6 +189,8 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
     };
     const chatStore = {
       continueBatchDecision: jasmine.createSpy('continueBatchDecision'),
+      decisionStarted: jasmine.createSpy('decisionStarted'),
+      decisionEnded: jasmine.createSpy('decisionEnded'),
     };
     TestBed.configureTestingModule({
       imports: [VexBatchCardComponent],
@@ -203,6 +234,17 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
     );
   });
 
+  it('mientras se aplica, el chat sabe que Vex sigue trabajando aunque se cierre', () => {
+    const { fixture, api, chatStore } = setup({});
+    const answer = new Subject<{ batch: VexWriteBatch; replayed: boolean }>();
+    api.approveBatch.and.returnValue(answer);
+    (fixture.componentInstance as any).approve();
+    expect(chatStore.decisionStarted).toHaveBeenCalledOnceWith('b-1');
+    fixture.destroy();
+    expect(chatStore.decisionEnded).not.toHaveBeenCalled();
+    expect(chatStore.continueBatchDecision).not.toHaveBeenCalled();
+  });
+
   it('al cancelar notifica a VexChatStore con decisión rejected', () => {
     const { fixture, chatStore } = setup({});
     (fixture.componentInstance as any).reject();
@@ -211,6 +253,24 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
       'rejected',
       445,
     );
+  });
+
+  it('si los datos cambiaron mientras esperaba, dice ese motivo y no que venció', () => {
+    const message = 'Los datos cambiaron mientras esto esperaba.';
+    const stale = {
+      ...batch([batchStep(1)], 'expired'),
+      summary: { applied: 0, failed: 0, unknown: 0, skipped: 0, message },
+    } as unknown as VexWriteBatch;
+    const { fixture, toast } = setup({
+      approveResult: { batch: stale, replayed: true },
+    });
+    (fixture.componentInstance as any).approve();
+    fixture.detectChanges();
+    expect(toast.warning).toHaveBeenCalledWith(message);
+    const shown = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(shown.split(message).length).toBe(2);
+    expect(shown).not.toContain(VEX_COPY.blocks.write_batch.expired);
+    expect(shown).not.toContain(VEX_COPY.blocks.write_batch.counts(0, 0, 0));
   });
 
   it('una tarjeta vencida o replayed informa y no reactiva la continuación', () => {

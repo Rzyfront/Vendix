@@ -1,3 +1,4 @@
+import { ORDER_LINK_EVENTS, continuesInNewOrder, isEmptiedOrder, readOrderLinks, retainedMoney } from './shared/emptied-order.util';
 import {
   ORDER_CREATOR_SELECT,
   ORDER_PERSON_SELECT,
@@ -7,8 +8,9 @@ import {
   personName,
   receivableCollector,
 } from '../sellers/order-people.util';
+import { SURPLUS_ABONO_REFERENCE } from '../payments/utils/credit-payment-legs.util';
 import { readSellerCodePolicy } from '../sellers/pos-seller.util';
-import { findActiveSellerById } from '../sellers/seller-code.util';
+import { activeSellerOrNull, findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
@@ -20,10 +22,22 @@ import {
 } from '../scheduled-orders/scheduled-orders.service';
 import { loadSessionIntakeAnswers } from '../service-sessions/utils/session-intake-answers.util';
 import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
-import { resolveKitchenMode } from '../kitchen-fire/kitchen-mode.util';
+import { normalizeKitchenMode } from '../kitchen-fire/kitchen-mode.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
-import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from './utils/invoice-lock.util';
+import {
+  assertOrderNotInvoiceLocked,
+  findReopenInvoiceBlock,
+  findReplacementInvoiceBlock,
+  isLockingInvoice,
+  isTitularInvoice,
+} from './utils/invoice-lock.util';
+import {
+  hasUndeliveredDispatchNote,
+  UNDELIVERED_DISPATCH_NOTE_WHERE,
+} from './utils/undelivered-dispatch-note.util';
+import { hasOpenServiceSession } from './utils/open-service-session.util';
+import { findUncreditedInvoices } from './utils/uncredited-invoices.util';
 import { executeApplyOrderCoupon } from './utils/apply-order-coupon.util';
 import type { OrderItemOptionSnapshot } from '../product-options/option-pricing.service';
 import {
@@ -53,10 +67,23 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   DEFAULT_STORE_TIMEZONE,
+  isLocalRangeEnd,
+  localCivil,
+  localInstantFilter,
   resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
   zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
+import { computeGrowth } from '../analytics/analytics-metrics.contract';
 import { OrderStatsDto } from './dto/order-stats.dto';
+import { buildReportBuffer } from '@common/reports/report-builder';
+import { buildReportFilename } from '@common/reports/report-response.util';
+import {
+  MAX_ORDERS_EXPORT_ROWS,
+  ORDERS_EXPORT_SELECT,
+  orderExportColumns,
+  toOrderExportRow,
+} from './utils/orders-export.util';
 import { S3Service } from '@common/services/s3.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { OnEvent } from '@nestjs/event-emitter';
@@ -78,7 +105,12 @@ import {
 } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
 import { ShippingCalculatorService } from '../shipping/shipping-calculator.service';
-import { resolveTierSnapshotsForItems } from '../products/services/tier-snapshot.util';
+import { shippingQuoteItemsOf } from '../shipping/shipping-quote-items.util';
+import {
+  resolveTierSnapshotsForItems,
+  type TierSnapshot,
+} from '../products/services/tier-snapshot.util';
+import { resolvePresentationPrice } from '../products/services/scanned-presentation.util';
 import {
   buildOrderLineBreakdown,
   buildOrderTotalsBreakdown,
@@ -109,8 +141,10 @@ import {
   isVatResponsible,
 } from '@common/helpers/vat-responsibility.helper';
 import { OrderFlowService } from './order-flow/order-flow.service';
+import { assertNotCancelledCreditSale } from './order-flow/credit-sale-closed.util';
 import {
   getOrderCancellationPolicy,
+  type OrderCancellationPolicy,
   SETTLED_PAYMENT_STATES,
 } from './order-flow/order-cancellation-policy.util';
 import {
@@ -121,6 +155,7 @@ import {
   canPay,
   canCancelPaymentAsRole,
   canCancel,
+  getEmptiedCancelBlocker,
   canAssignShipping,
   canConfirmDelivery,
   canRefund,
@@ -133,6 +168,7 @@ import {
   canCreditPayment,
   requiresPaymentRegistration,
   canEditOrder,
+  pushEmptiedOrderExits,
   canDispatchOrder,
   canManualShip,
   canReadyForPickupBeforePayment,
@@ -148,6 +184,7 @@ import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.
 import { findZeroTotalDraftOwner } from './order-flow/utils/zero-total-draft-owner.util';
 import {
   computeOrderPendingBalance,
+  orderBalanceDue,
   pendingBalanceOrderWhere,
 } from './shared/pending-balance.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
@@ -225,8 +262,11 @@ import {
  * el llamador).
  */
 import {
+  COMPLETED_REFUNDS_NET_SELECT,
   REFUND_ITEMS_NET_SELECT,
+  RETURNED_DISCOUNT_EDIT_MESSAGE,
   refundedOnCancelledLines,
+  staysOwed,
 } from './shared/refund-cancelled-lines.util';
 
 type ResolvedLineTax = {
@@ -269,6 +309,23 @@ export type PlannedOrderLine = {
   }>;
   source: ServerLinePriceSource | 'custom_client' | 'preserved_snapshot';
 };
+
+/** Renglón simple para `OrdersService.quoteLines`. */
+export interface OrderLineToQuote {
+  product_id: number | null;
+  product_variant_id: number | null;
+  quantity: number;
+  unit_price: number;
+  total_price: number;
+  tax_rate: number | null;
+}
+
+export interface OrderLinesQuote {
+  /** `total` lleva los impuestos incluidos; el precio va por cada `price_unit_quantity`. */
+  lines: { total: number; tax: number; price_unit_quantity: number }[];
+  shipping: number;
+  total: number;
+}
 
 /** Fila previa de `order_items` con su desglose, candidata a conservarse. */
 type PersistedOrderLineSnapshot = {
@@ -355,8 +412,6 @@ export function splitTaxSnapshotAcrossRates(
 
 export { SORTABLE_COLUMNS, type SortableOrderColumn } from './dto/order-query.dto';
 
-const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-
 /**
  * QUI-1063 — local projection of the `lodging_folio.reservation` read by
  * `findOne` (deposit ledger + what the detail adds on top of it).
@@ -371,6 +426,24 @@ interface LodgingDepositProjection {
   created_at: Date | string | null;
 }
 
+/** Anticipos de una reserva, solo los de la tienda: los leen `findOne` y el historial. */
+const lodgingDepositsArgs = (store_id: number | undefined) =>
+  ({
+    ...(store_id ? { where: { store_id } } : {}),
+    select: {
+      id: true,
+      kind: true,
+      status: true,
+      amount: true,
+      method: true,
+      // QUI-1063 — cruza la fila `applied` con su `payment_registered` en el
+      // historial.
+      payment_id: true,
+      created_at: true,
+    },
+    orderBy: { id: 'asc' },
+  }) satisfies Prisma.lodging_reservations$depositsArgs;
+
 interface LodgingOrderProjection {
   grand_total: Prisma.Decimal | number | string | null;
   total_paid: Prisma.Decimal | number | string | null;
@@ -384,6 +457,12 @@ interface LodgingOrderProjection {
     } | null;
   } | null;
 }
+
+/** QUI-1311 — datos de una orden vaciada que deciden si se puede cancelar. */
+type EmptiedCancelFacts = Pick<
+  OrderActionSnapshot,
+  'refunds' | 'undeliveredDispatchNote' | 'lodging_folio' | 'payments'
+>;
 
 @Injectable()
 export class OrdersService {
@@ -796,7 +875,11 @@ export class OrdersService {
      * (`enforceDeclaredPriceOverrides`). Internal callers apply their own rule first
      * (quotation conversion: the quoted price; Reservas: the POS price-override rule).
      */
-    options: { enforcePriceOverridePermission?: boolean } = {},
+    options: {
+      enforcePriceOverridePermission?: boolean;
+      /** La creó Vexi: elige su aviso. El canal guardado no cambia (de él dependen cobro, inventario y factura). */
+      created_by_agent?: boolean;
+    } = {},
   ) {
     // Enforce store context
     const context = RequestContextService.getContext();
@@ -902,6 +985,12 @@ export class OrdersService {
         );
       }
     }
+
+    const presentationShelf = await this.applyScannedPresentationPrices(
+      store_id,
+      createOrderDto.items,
+      tierSnapshots,
+    );
 
     // Validar horario de atención antes de crear la orden
     if (!createOrderDto.skip_schedule_validation) {
@@ -1013,6 +1102,7 @@ export class OrdersService {
       createOrderDto.items,
       lineTaxByProductId,
     );
+    presentationShelf.forEach((price, index) => shelfByIndex.set(index, price));
     const stationRentalRatesByIndex = await this.resolveStationRentalLineRates(
       createOrderDto.items,
       stationRateProductIds,
@@ -1362,6 +1452,7 @@ export class OrdersService {
           grand_total: order.grand_total,
           currency: order.currency,
           channel: order.channel,
+          ...(options.created_by_agent && { created_by_agent: true }),
         });
 
         // QUI-995: one production order per `production` product of the sale.
@@ -1400,44 +1491,33 @@ export class OrdersService {
    * (only `gte`, only `lte`, both or none). A date-only value (`YYYY-MM-DD`, the
    * bulk-operations date filter) is a CALENDAR day in the store timezone: from
    * local 00:00 to local 23:59:59.999, so «hoy a hoy» is the whole local day
-   * instead of the empty `[00:00Z, 00:00Z]`. A full ISO instant (the main list
-   * presets) is applied as is.
+   * instead of the empty `[00:00Z, 00:00Z]`; `YYYY-MM-DDTHH:mm` narrows it to
+   * that minute. A full ISO instant (other clients) is applied as is.
    */
   private async createdAtRange(
     date_from?: string,
     date_to?: string,
   ): Promise<Prisma.DateTimeFilter | undefined> {
     if (!date_from && !date_to) return undefined;
-    const isDateOnly = (v?: string) => !!v && DATE_ONLY_PATTERN.test(v);
     let tz = DEFAULT_STORE_TIMEZONE;
-    if (isDateOnly(date_from) || isDateOnly(date_to)) {
+    if (isLocalRangeEnd(date_from) || isLocalRangeEnd(date_to)) {
       const store_id = RequestContextService.getContext()?.store_id;
       if (store_id) tz = await resolveStoreTimezone(this.prisma, store_id);
     }
-    const bound = (v: string, endOfDay: boolean): Date => {
-      if (!isDateOnly(v)) return new Date(v);
-      const [y, m, d] = v.split('-').map(Number);
-      return endOfDay
-        ? zonedWallClockToUtc(y, m, d, 23, 59, 59, 999, tz)
-        : zonedWallClockToUtc(y, m, d, 0, 0, 0, 0, tz);
-    };
-    return {
-      ...(date_from && { gte: bound(date_from, false) }),
-      ...(date_to && { lte: bound(date_to, true) }),
-    };
+    return localInstantFilter(date_from, date_to, tz);
   }
 
-  async findAll(query: OrderQueryDto) {
+  /**
+   * Filters of the orders list. `findAll` and `exportReport` share it, so the
+   * Excel always holds the same orders as the screen.
+   */
+  private async listWhere(query: OrderQueryDto): Promise<Prisma.ordersWhereInput> {
     const {
-      page = 1,
-      limit = 10,
       search,
       status,
       customer_id,
       table_id,
       // store_id removed: StorePrismaService auto-scopes /store/* queries.
-      sort_by,
-      sort_order,
       date_from,
       date_to,
       channel,
@@ -1459,7 +1539,6 @@ export class OrdersService {
       has_customer,
       pending_balance,
     } = query;
-    const skip = (page - 1) * limit;
 
     // Context validation handled by StorePrismaService auto-scoping
     const createdAt = await this.createdAtRange(date_from, date_to);
@@ -1619,12 +1698,90 @@ export class OrdersService {
       ];
     }
 
-    const orderBy: Prisma.ordersOrderByWithRelationInput = {};
-    if (sort_by) {
-      orderBy[sort_by] = sort_order === 'desc' ? 'desc' : 'asc';
-    } else {
-      orderBy.created_at = 'desc';
+    return where;
+  }
+
+  /** Order of the list and of its Excel: the chosen column or newest first. */
+  private listOrderBy(query: OrderQueryDto): Prisma.ordersOrderByWithRelationInput {
+    const { sort_by, sort_order } = query;
+    if (!sort_by) return { created_at: 'desc' };
+    return { [sort_by]: sort_order === 'desc' ? 'desc' : 'asc' };
+  }
+
+  /**
+   * «Neto actual»: total minus completed refunds, except the money the customer still
+   * owes (QUI-1397, shown as balance). Same figure on screen and Excel.
+   */
+  private listNetTotal(order: {
+    state?: string | null;
+    grand_total: Prisma.Decimal | number | null;
+    refunds?: Array<
+      {
+        amount: Prisma.Decimal | number;
+        order_effect?: string | null;
+      } & Parameters<typeof refundedOnCancelledLines>[0][number]
+    >;
+  }) {
+    const refunds = order.refunds ?? [];
+    const sum = (rows: typeof refunds) =>
+      rows.reduce((total, refund) => total.plus(refund.amount), new Prisma.Decimal(0));
+    const offSale = refunds.filter((refund) => !staysOwed(refund, order.state));
+    const refundedOffSale = sum(offSale);
+    const net = Prisma.Decimal.max(
+      new Prisma.Decimal(0),
+      new Prisma.Decimal(order.grand_total ?? 0)
+        .minus(refundedOffSale)
+        .plus(refundedOnCancelledLines(offSale).amount),
+    );
+    return {
+      refunded: sum(refunds),
+      net,
+      is_partially_refunded: refundedOffSale.gt(0) && net.gt(0),
+    };
+  }
+
+  /**
+   * Excel of the filtered list: every order of the filters, not only the page.
+   * Above {@link MAX_ORDERS_EXPORT_ROWS} it refuses instead of truncating.
+   */
+  async exportReport(
+    query: OrderQueryDto,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const where = await this.listWhere(query);
+    const total = await this.prisma.orders.count({ where });
+    if (total === 0) throw new VendixHttpException(ErrorCodes.REPORT_EXPORT_EMPTY);
+    if (total > MAX_ORDERS_EXPORT_ROWS) {
+      throw new VendixHttpException(ErrorCodes.ORD_EXPORT_TOO_LARGE);
     }
+    const store_id = RequestContextService.getContext()?.store_id;
+    const tz = store_id
+      ? await resolveStoreTimezone(this.prisma, store_id)
+      : DEFAULT_STORE_TIMEZONE;
+    const orders = await this.prisma.orders.findMany({
+      where,
+      orderBy: [this.listOrderBy(query), { id: 'desc' }],
+      take: MAX_ORDERS_EXPORT_ROWS,
+      select: ORDERS_EXPORT_SELECT,
+    });
+    const rows = orders.map((order) => {
+      const { net, is_partially_refunded } = this.listNetTotal(order);
+      return toOrderExportRow(order, {
+        net_total: net.toNumber(),
+        pending_balance: computeOrderPendingBalance(order),
+        is_partially_refunded,
+      });
+    });
+    const buffer = await buildReportBuffer({
+      sheets: [{ name: 'Órdenes', tz, columns: orderExportColumns(rows), rows }],
+    });
+    return { buffer, filename: buildReportFilename('ordenes', { tz }) };
+  }
+
+  async findAll(query: OrderQueryDto) {
+    const { page = 1, limit = 10 } = query;
+    const skip = (page - 1) * limit;
+    const where = await this.listWhere(query);
+    const orderBy = this.listOrderBy(query);
 
     const [orders, total] = await Promise.all([
       this.prisma.orders.findMany({
@@ -1645,6 +1802,8 @@ export class OrdersService {
               inventory_committed: true,
               inventory_consumed_at_fire: true,
               delivered_at: true,
+              // QUI-1311 — orden sin ítems activos: se puede cancelar.
+              refunded_qty: true,
               products: { select: { product_type: true } },
               // Keep all real KDS attempts for this order line. Consumers
               // prefer an in-flight attempt over an older terminal attempt.
@@ -1658,6 +1817,7 @@ export class OrdersService {
           // A state such as processing alone cannot prove cancellation is safe.
           payments: {
             select: {
+              id: true,
               state: true,
               transaction_id: true,
               // QUI-1314 — saldo por cobrar de la fila (`pending_balance`).
@@ -1672,10 +1832,7 @@ export class OrdersService {
               },
             },
           },
-          refunds: {
-            where: { state: 'completed' },
-            select: { amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
-          },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
           // Cliente para la columna "Cliente" de los listados (wizard de
           // remisiones, lista de órdenes). findAll ya FILTRA por users en la
           // búsqueda pero no los devolvía → "No data" en la lista. Select
@@ -1726,36 +1883,112 @@ export class OrdersService {
       this.prisma.orders.count({ where }),
     ]);
 
+    const emptiedFacts = await this.loadEmptiedCancelFacts(orders);
+
     return {
       data: orders.map((order) => {
-        const cancellation_policy = getOrderCancellationPolicy(order);
+        const cancellation_policy = this.listCancellationPolicy(
+          order,
+          emptiedFacts.get(order.id),
+        );
         // The minimal payment projection is policy input, not a partial
         // Payment[] response that consumers could mistake for receipt data.
-        const completedRefundTotal = (order.refunds ?? []).reduce(
-          (sum, refund) => sum.plus(refund.amount),
-          new Prisma.Decimal(0),
-        );
-        const netTotal = Prisma.Decimal.max(
-          new Prisma.Decimal(0),
-          new Prisma.Decimal(order.grand_total ?? 0)
-            .minus(completedRefundTotal)
-            .plus(refundedOnCancelledLines(order.refunds ?? []).amount),
-        );
+        const {
+          refunded: completedRefundTotal,
+          net: netTotal,
+          is_partially_refunded,
+        } = this.listNetTotal(order);
         // Neither the policy-only payments nor raw refund rows are part of
         // the list contract. Project only the aggregate read model.
         const { payments: _policyPayments, refunds: _completedRefunds, ...listOrder } = order;
+        const facts = emptiedFacts.get(order.id);
+        const wompiMoney = (order.payments ?? [])
+          .filter(
+            (p) =>
+              (p.state === 'succeeded' || p.state === 'captured') &&
+              p.store_payment_method?.system_payment_method?.type === 'wompi',
+          )
+          .reduce((sum, p) => sum.plus(p.amount ?? 0), new Prisma.Decimal(0));
         return {
           ...listOrder,
           cancellation_policy,
+          // Lo que «Cancelar» le pedirá devolver a Wompi.
+          ...(wompiMoney.gt(0) ? { wompi_money: wompiMoney.toNumber() } : {}),
+          // QUI-1311 — lo que «Cancelar» le devolverá al cliente.
+          ...(facts
+            ? { retained_money: retainedMoney({ ...order, ...facts }).toNumber() }
+            : {}),
           net_total: netTotal.toNumber(),
           completed_refund_amount: completedRefundTotal.toNumber(),
-          is_partially_refunded: completedRefundTotal.gt(0) && netTotal.gt(0),
+          is_partially_refunded,
           // QUI-1314 — lo que falta por cobrar (0 si está paga o anulada).
           pending_balance: computeOrderPendingBalance(order),
+          // QUI-1371 — el saldo del detalle, para Vex.
+          balance_due: orderBalanceDue(order),
         };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
+  }
+
+  /**
+   * QUI-1311 — lo que `cancelOrder` revisa en una orden sin ítems activos y la
+   * fila no trae. Una consulta por dato para toda la página, y ninguna si no
+   * hay órdenes vaciadas.
+   */
+  private async loadEmptiedCancelFacts(
+    orders: ReadonlyArray<
+      Parameters<typeof isEmptiedOrder>[0] &
+        Pick<OrderActionSnapshot, 'payments'> & { id: number }
+    >,
+  ) {
+    const ids = orders.filter((order) => isEmptiedOrder(order)).map((order) => order.id);
+    if (ids.length === 0) return new Map<number, EmptiedCancelFacts>();
+    const [refunds, notes, folios, payments] = await Promise.all([
+      this.prisma.refunds.findMany({
+        where: { order_id: { in: ids } },
+        select: { order_id: true, state: true, amount: true, payment_id: true, notes: true },
+      }),
+      this.prisma.dispatch_notes.findMany({
+        where: { ...UNDELIVERED_DISPATCH_NOTE_WHERE, order_id: { in: ids } },
+        select: { order_id: true },
+      }),
+      this.prisma.lodging_folios.findMany({
+        where: { order_id: { in: ids } },
+        select: { id: true, order_id: true },
+      }),
+      // El sobrante de un abono en línea no se devuelve: solo está en este dato.
+      this.prisma.payments.findMany({
+        where: { order_id: { in: ids } },
+        select: { id: true, gateway_response: true },
+      }),
+    ]);
+    const responses = new Map(payments.map((row) => [row.id, row.gateway_response]));
+    return new Map<number, EmptiedCancelFacts>(
+      ids.map((id) => [
+        id,
+        {
+          payments: orders
+            .find((order) => order.id === id)
+            ?.payments?.map((p) => ({ ...p, gateway_response: responses.get(p.id ?? 0) })),
+          refunds: refunds.filter((refund) => refund.order_id === id),
+          undeliveredDispatchNote: notes.some((note) => note.order_id === id),
+          lodging_folio: folios.find((folio) => folio.order_id === id) ?? null,
+        },
+      ]),
+    );
+  }
+
+  /** Política de la fila: en una orden vaciada, la misma respuesta que `cancelOrder`. */
+  private listCancellationPolicy(
+    order: OrderActionSnapshot,
+    facts: EmptiedCancelFacts | undefined,
+  ): OrderCancellationPolicy {
+    if (!facts) return getOrderCancellationPolicy(order);
+    const snapshot = { ...order, ...facts };
+    const policy = getOrderCancellationPolicy(snapshot);
+    const blocker = getEmptiedCancelBlocker(snapshot);
+    return blocker ? { ...policy, can_cancel: false, reason_code: blocker } : policy;
   }
 
   /** Store-scoped labels for the sales-list payment-method filter. */
@@ -2003,6 +2236,8 @@ export class OrdersService {
               },
             },
             product_variants: true,
+            // Si la caja guardada sigue activa: el POS la reenvía como caja.
+            applied_price_tier: { select: { is_active: true } },
             // Desglose por línea: el `pos_sale_ticket` y el detalle de
             // orden necesitan las filas de `order_item_taxes` para
             // pintar el IVA. Sin esto, la cabecera trae `tax_amount` pero
@@ -2120,9 +2355,12 @@ export class OrdersService {
         // devueltos, que solo están en `amount`.
         refunds: {
           select: {
-            state: true,
-            amount: true,
-            refund_items: { select: { refund_amount: true } },
+            ...COMPLETED_REFUNDS_NET_SELECT.select,
+            order_effect_at: true,
+            // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
+            refund_method: true,
+            withholding_reversed: true,
+            notes: true,
           },
         },
         // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor
@@ -2201,23 +2439,7 @@ export class OrdersService {
                 arrival_date: true,
                 departure_date: true,
                 total_amount: true,
-                deposits: {
-                  ...(context?.store_id
-                    ? { where: { store_id: context.store_id } }
-                    : {}),
-                  select: {
-                    id: true,
-                    kind: true,
-                    status: true,
-                    amount: true,
-                    method: true,
-                    // QUI-1063 — cruza la fila `applied` con su
-                    // `payment_registered` en el historial.
-                    payment_id: true,
-                    created_at: true,
-                  },
-                  orderBy: { id: 'asc' },
-                },
+                deposits: lodgingDepositsArgs(context?.store_id),
               },
             },
           },
@@ -2328,6 +2550,13 @@ export class OrdersService {
             status: true,
           },
         },
+        // QUI-1311 — orden anterior o nueva cuando una vaciada con dinero siguió en otra.
+        // Y lo que una ruta condonó por no entregado (`balance_adjusted`).
+        order_events: {
+          ...ORDER_LINK_EVENTS,
+          where: { event_type: { in: [ORDER_LINK_EVENTS.where.event_type, 'balance_adjusted'] } },
+          select: { ...ORDER_LINK_EVENTS.select, event_type: true, amount: true },
+        },
         // S23 — scheduled order: "Enviar a cocina" is offered on this page.
         // + horario para el aviso de programación del detalle.
         fulfillment_schedule: {
@@ -2373,15 +2602,65 @@ export class OrdersService {
       throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
     }
 
-    // Sign S3 image URLs for order items products
-    await this.signOrderItemImages(order);
-
     this.attachOrderPeople(order);
-    await this.attachReceivableCollections(order);
-
     this.attachProductionInfo(order);
-    await this.attachProductionRecipeStates(order);
-    await this.attachScheduledKitchenInfo(order);
+
+    // QUI-1396 — ninguna de estas lecturas necesita el resultado de otra: van
+    // juntas y no en cadena. Todo lo que calcula con ellas corre después, en el
+    // mismo orden de siempre.
+    const canSeePrices = !!order.order_items?.length && !this.isKitchenRole();
+    const [
+      priceOverrideNames,
+      ratesByProductId,
+      promotionLabels,
+      invoiceFacts,
+      hasLiveAdvance,
+      emptiedReads,
+      uncredited_invoices,
+      sellerIsActive,
+      zeroTotalDraftOwner,
+      kitchenReads,
+      service_session,
+      forced_transition,
+      receiptUploaders,
+    ] = await Promise.all([
+      canSeePrices
+        ? loadPriceOverrideUserNames(
+            this.prisma as unknown as Prisma.TransactionClient,
+            order.order_items,
+          )
+        : null,
+      canSeePrices ? this.loadLineTaxRates(order.order_items) : null,
+      canSeePrices ? this.loadOrderPromotionLabels(order) : null,
+      this.loadOrderInvoiceFacts(order),
+      REFUNDABLE_ORDER_STATES.includes(order.state)
+        ? hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
+        : false,
+      isEmptiedOrder(order) ? this.loadEmptiedOrderFacts(order) : null,
+      // La confirmación de «Cancelar» avisa cuánto falta por acreditar.
+      isEmptiedOrder(order)
+        ? findUncreditedInvoices(this.prisma, { id, store_id: order.store_id })
+        : null,
+      // QUI-1341 — la venta que reemplace este crédito no hereda a un vendedor inactivo.
+      this.isReplaceableSellerActive(order),
+      // QUI-1307 — «Finalizar Orden» de una orden de $0 solo si ningún otro
+      // flujo gestiona el borrador (misma consulta que la guarda del endpoint).
+      isZeroTotalFinishCandidate(order)
+        ? findZeroTotalDraftOwner(this.prisma, order)
+        : null,
+      this.loadOrderKitchenReads(order),
+      order.service_session_id
+        ? this.loadServiceSessionSummary(order.store_id, order.service_session_id)
+        : null,
+      this.loadForcedTransition(order.id, order.internal_notes),
+      // QUI-1351 — la ventana de confirmar un pago dice quién subió su comprobante.
+      loadReceiptUploaders(this.prisma, order.store_id, order.payments ?? []),
+      // Estas cuatro escriben su resultado en la orden, cada una en campos propios.
+      this.signOrderItemImages(order),
+      this.attachReceivableCollections(order),
+      this.attachProductionRecipeStates(order),
+      this.attachScheduledKitchenInfo(order),
+    ]);
 
     // QUI-1063 — `lodging_deposits` es un libro mayor: `applied` (check-in) y
     // `retained` (penalidad) son débitos del mismo dinero recibido. «Anticipos
@@ -2408,13 +2687,9 @@ export class OrdersService {
     // QUI-1357 — motivo del cambio de precio, precio anterior y quién lo hizo.
     // Va ANTES de los finales: compara contra el `final_unit_price` persistido.
     // Cocina no lo recibe (ADR-10).
-    if (order.order_items?.length && !this.isKitchenRole()) {
-      const names = await loadPriceOverrideUserNames(
-        this.prisma as unknown as Prisma.TransactionClient,
-        order.order_items,
-      );
+    if (priceOverrideNames) {
       for (const item of order.order_items) {
-        const priceOverride = toPriceOverrideView(item, names);
+        const priceOverride = toPriceOverrideView(item, priceOverrideNames);
         if (priceOverride) item.price_override = priceOverride;
       }
     }
@@ -2425,25 +2700,7 @@ export class OrdersService {
     // para que ambas pantallas muestren lo mismo. Deriva en memoria (no
     // persiste): sombrea la columna `final_unit_price` solo en la respuesta.
     // Cocina NO recibe finales (ADR-10): su payload sale como hoy.
-    if (order.order_items?.length && !this.isKitchenRole()) {
-      const productIds = [
-        ...new Set(
-          order.order_items
-            .map((item: any) => item?.product_id)
-            .filter((id: any) => id != null),
-        ),
-      ];
-      const ratesByProductId =
-        productIds.length > 0
-          ? groupRatesByProductId(
-              (await this.prisma.product_tax_assignments.findMany({
-                where: { product_id: { in: productIds } },
-                include: {
-                  tax_categories: { include: { tax_rates: true } },
-                },
-              })) as any,
-            )
-          : new Map();
+    if (ratesByProductId) {
       for (const item of order.order_items) {
         const rates =
           item.product_id != null
@@ -2484,38 +2741,19 @@ export class OrdersService {
         item.line_breakdown = buildOrderLineBreakdown(item);
       }
       order.totals_breakdown = buildOrderTotalsBreakdown(order);
-      // Etiqueta de la promo por línea (display-only, ADITIVO): `order_items`
-      // guarda el descuento, no qué promoción lo produjo. Solo se etiquetan
-      // líneas con descuento; si el motor falla, el detalle sigue saliendo
-      // con el fallback y no se rompe.
-      try {
-        const labels = await loadLinePromotionLabels(
-          this.prisma as any,
-          order.id,
-          order.order_items.map((item: any) => ({
-            id: item.id,
-            product_id: item.product_id ?? null,
-            discount_amount: item.discount_amount,
-            unit_price: item.unit_price,
-          })),
-          (products) =>
-            this.promotionEngine.findActiveAutoPromotionsForProducts(products),
-        );
-        for (const item of order.order_items) {
-          const label = labels.get(item.id);
-          if (label) item.promotion_label = label;
-        }
-      } catch {
-        // La etiqueta es cosmética: nunca tumba el detalle de la orden.
+      for (const item of order.order_items) {
+        const label = promotionLabels?.get(item.id);
+        if (label) item.promotion_label = label;
       }
     }
 
     // Mirrors `findBlockingSalesInvoiceForPaymentCancel`'s exact semantics
     // (`OrderFlowService`, order-flow.service.ts) — a `draft` sales invoice
     // was never transmitted, so it does not block a local payment cancel.
-    // Scoped to `sales_invoice` ONLY — see `findActiveSalesInvoice`'s
-    // docblock; do not widen this one.
-    const activeSalesInvoice = await this.findActiveSalesInvoice(id);
+    // Scoped to `sales_invoice` ONLY (mirror of the payment-cancel guard); do
+    // not widen this one.
+    const { activeSalesInvoice, activeTitularInvoice, accountInvoiceRows, accountLabelById } =
+      invoiceFacts;
     const hasIssuedSalesInvoice =
       !!activeSalesInvoice && activeSalesInvoice.status !== 'draft';
 
@@ -2525,38 +2763,10 @@ export class OrdersService {
     // CUALQUIER tipo (lo necesita la tarjeta del detalle); este campo
     // responde otra pregunta: ¿hay un documento electrónico
     // (`sales_invoice`/`export_invoice`/`pos_equivalent_document`) vigente
-    // que bloquee el cambio de titular? Deliberadamente una consulta aparte
-    // de `activeSalesInvoice` de arriba — comparten forma pero no filtro,
-    // y mezclarlas cambiaría silenciosamente `hasIssuedSalesInvoice`.
-    const activeTitularInvoice = await this.findActiveTitularInvoice(id);
+    // que bloquee el cambio de titular? No es `activeSalesInvoice`: comparten
+    // forma pero no filtro (`loadOrderInvoiceFacts` aplica cada uno por aparte).
 
     // División financiera: facturas y pagos por cuenta, en la misma llamada.
-    const financialAccounts = await this.prisma.order_financial_accounts.findMany(
-      {
-        where: { split: { source_order_id: id } },
-        select: { id: true, label: true },
-      },
-    );
-    const accountLabelById = new Map<number, string>(
-      financialAccounts.map((a: any) => [a.id, a.label]),
-    );
-    const accountInvoiceRows = await this.prisma.invoices.findMany({
-      where: {
-        order_id: id,
-        financial_account_id: { not: null },
-        status: { notIn: ['voided', 'cancelled'] },
-      },
-      select: {
-        id: true,
-        invoice_number: true,
-        status: true,
-        dian_status: true,
-        total_amount: true,
-        financial_account_id: true,
-        customer_name: true,
-      },
-      orderBy: { id: 'asc' },
-    });
     const account_invoices = accountInvoiceRows.map((inv: any) => ({
       id: inv.id,
       invoice_number: inv.invoice_number ?? null,
@@ -2576,20 +2786,16 @@ export class OrdersService {
     // reachable from either GET endpoint without a second round-trip. Built
     // entirely from data this query already loaded (plus the `refunds`
     // include added above) — no extra queries.
-    const hasLiveAdvance =
-      REFUNDABLE_ORDER_STATES.includes(order.state)
-        ? await hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
-        : false;
-    const refundInvoiceLocked = isPreDeliveryRefundState(order.state)
-      ? await isOrderInvoiceLocked(this.prisma, id)
-      : false;
-    // QUI-1307 — «Finalizar Orden» de una orden de $0 solo si ningún otro
-    // flujo gestiona el borrador (misma consulta que la guarda del endpoint).
-    const zeroTotalDraftOwned = isZeroTotalFinishCandidate(order)
-      ? !!(await findZeroTotalDraftOwner(this.prisma, order))
-      : false;
+    const refundInvoiceLocked =
+      isPreDeliveryRefundState(order.state) && invoiceFacts.invoiceLocked;
+    const links = readOrderLinks(order.order_events);
+    // QUI-1311 — solo los leen las dos salidas de una orden sin ítems activos.
+    // QUI-1341 — una venta reemplazada por otra no se reactiva.
+    const emptiedFacts = { continues_in: links.continues_in, ...emptiedReads };
+    const seller_inactive = !sellerIsActive;
+    const zeroTotalDraftOwned = !!zeroTotalDraftOwner;
     const available_actions = this.buildOrderAvailableActions(
-      order,
+      { ...order, ...emptiedFacts },
       hasIssuedSalesInvoice,
       hasLiveAdvance,
       refundInvoiceLocked,
@@ -2604,10 +2810,7 @@ export class OrdersService {
     );
     // Modo cocina: UNA lectura por orden (no por item). Solo gobierna la
     // elegibilidad de `deliver` (fisico: sin KDS, entregable desde pending).
-    const kitchenMode = await resolveKitchenMode(
-      this.prisma,
-      (order as any).store_id,
-    );
+    const { kitchenMode, kds_delivery_pending_item_ids } = kitchenReads;
     const orderItemsWithActions = (order.order_items ?? []).map((item: any) => ({
       ...item,
       available_actions: computeItemActions({
@@ -2634,37 +2837,6 @@ export class OrdersService {
       }),
     }));
 
-    const service_session = (order as any).service_session_id
-      ? await this.loadServiceSessionSummary((order as any).store_id, (order as any).service_session_id)
-      : null;
-
-    const forced_transition = await this.loadForcedTransition(
-      order.id,
-      order.internal_notes,
-    );
-
-    // QUI-1278 — líneas con entrega por KDS aún sin enviar (pedido en línea o
-    // programado sin platos): habilitan «Enviar a cocina». Con «No», vacío.
-    // Lectura informativa: si falla, el detalle se muestra igual.
-    const kds_delivery_pending_item_ids = await loadPendingKdsDeliveryLines(
-      this.prisma,
-      (order as any).store_id,
-      order.id,
-      { allowScheduled: true },
-    )
-      .then((pending) => pending?.lines.map((line) => line.id) ?? [])
-      .catch((err: Error): number[] => {
-        this.logger.warn(`QUI-1278: pending KDS delivery lines of order #${order.id}: ${err.message}`);
-        return [];
-      });
-
-    // QUI-1351 — la ventana de confirmar un pago dice quién subió su comprobante.
-    const receiptUploaders = await loadReceiptUploaders(
-      this.prisma,
-      (order as any).store_id,
-      order.payments ?? [],
-    );
-
     return {
       ...order,
       service_session,
@@ -2680,11 +2852,19 @@ export class OrdersService {
         receipt_uploaded_by: receiptUploaders.get(p.id) ?? null,
       })),
       account_invoices,
+      ...links,
+      ...(uncredited_invoices ? { uncredited_invoices } : {}),
+      ...(seller_inactive ? { seller_inactive } : {}),
+      order_events: undefined,
       order_items: orderItemsWithActions,
-      cancellation_policy: getOrderCancellationPolicy(order),
+      cancellation_policy: getOrderCancellationPolicy({ ...order, ...emptiedFacts }),
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),
+      // La ventana de cobro no pide lo que la ruta condonó.
+      written_off_amount: (order.order_events ?? [])
+        .filter((event) => event.event_type === 'balance_adjusted')
+        .reduce((sum, event) => sum + Number(event.amount ?? 0), 0),
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.
@@ -2692,12 +2872,180 @@ export class OrdersService {
         ? {
             id: activeTitularInvoice.id,
             status: activeTitularInvoice.status,
-            fully_reversed: await this.isTitularInvoiceFullyReversed(
-              activeTitularInvoice,
-            ),
+            fully_reversed: invoiceFacts.titularFullyReversed,
           }
         : null,
       available_actions,
+    };
+  }
+
+  /** Tasas vigentes de los productos de la orden: una lectura, no una por línea. */
+  private async loadLineTaxRates(items: Array<{ product_id: number | null }>) {
+    const productIds = [
+      ...new Set(
+        items
+          .map((item) => item?.product_id)
+          .filter((id): id is number => id != null),
+      ),
+    ];
+    return groupRatesByProductId(
+      productIds.length > 0
+        ? ((await this.prisma.product_tax_assignments.findMany({
+            where: { product_id: { in: productIds } },
+            include: { tax_categories: { include: { tax_rates: true } } },
+          })) as any)
+        : [],
+    );
+  }
+
+  /**
+   * Etiqueta de la promo por línea (display-only, ADITIVO): `order_items` guarda
+   * el descuento, no qué promoción lo produjo. Solo se etiquetan líneas con
+   * descuento. Es cosmética: si el motor falla, el detalle sale sin etiquetas.
+   */
+  private async loadOrderPromotionLabels(order: {
+    id: number;
+    order_items: any[];
+  }): Promise<Map<number, string>> {
+    try {
+      return await loadLinePromotionLabels(
+        this.prisma as any,
+        order.id,
+        order.order_items.map((item: any) => ({
+          id: item.id,
+          product_id: item.product_id ?? null,
+          discount_amount: item.discount_amount,
+          unit_price: item.unit_price,
+        })),
+        (products) =>
+          this.promotionEngine.findActiveAutoPromotionsForProducts(products),
+      );
+    } catch {
+      return new Map();
+    }
+  }
+
+  /**
+   * QUI-1396 — las facturas vigentes de la orden en UNA lectura. Cada respuesta
+   * sale de esas filas con su propio filtro:
+   *  - `activeSalesInvoice`: solo `sales_invoice`, espejo exacto de
+   *    `OrderFlowService.findBlockingSalesInvoiceForPaymentCancel`. NO ampliarlo
+   *    a otros tipos: alimenta `available_actions` y la anulación de pagos.
+   *  - `activeTitularInvoice`: el mismo criterio de `findActiveTitularInvoice`.
+   *  - `invoiceLocked`: el mismo criterio de `isOrderInvoiceLocked`.
+   *  - `accountInvoiceRows`: las facturas por cuenta de una división.
+   * Los nombres de las cuentas solo se leen si la orden tiene pagos o facturas
+   * de una cuenta dividida.
+   */
+  private async loadOrderInvoiceFacts(order: {
+    id: number;
+    payments?: Array<{ financial_account_id?: number | null }> | null;
+  }) {
+    const rows = await this.prisma.invoices.findMany({
+      where: { order_id: order.id, status: { notIn: ['voided', 'cancelled'] } },
+      select: {
+        id: true,
+        invoice_type: true,
+        invoice_number: true,
+        status: true,
+        dian_status: true,
+        total_amount: true,
+        financial_account_id: true,
+        customer_id: true,
+        customer_name: true,
+      },
+      orderBy: { id: 'desc' },
+    });
+    const activeSalesInvoice =
+      rows.find((row) => row.invoice_type === 'sales_invoice') ?? null;
+    const activeTitularInvoice = rows.find(isTitularInvoice) ?? null;
+    const accountInvoiceRows = rows
+      .filter((row) => row.financial_account_id != null)
+      .reverse();
+    const hasAccounts =
+      accountInvoiceRows.length > 0 ||
+      (order.payments ?? []).some((p) => p.financial_account_id != null);
+    const [accounts, titularFullyReversed] = await Promise.all([
+      hasAccounts
+        ? this.prisma.order_financial_accounts.findMany({
+            where: { split: { source_order_id: order.id } },
+            select: { id: true, label: true },
+          })
+        : [],
+      activeTitularInvoice
+        ? this.isTitularInvoiceFullyReversed(activeTitularInvoice)
+        : false,
+    ]);
+    return {
+      activeSalesInvoice,
+      activeTitularInvoice,
+      titularFullyReversed,
+      invoiceLocked: rows.some(isLockingInvoice),
+      accountInvoiceRows,
+      accountLabelById: new Map<number, string>(
+        accounts.map((a) => [a.id, a.label]),
+      ),
+    };
+  }
+
+  /** QUI-1311 — lo que solo leen las dos salidas de una orden sin ítems activos. */
+  private async loadEmptiedOrderFacts(order: {
+    id: number;
+    store_id: number;
+    payment_form?: string | null;
+  }) {
+    const [reopenInvoiceBlock, undeliveredDispatchNote, openServiceSession, replacementInvoiceBlock] =
+      await Promise.all([
+        findReopenInvoiceBlock(this.prisma, order.id),
+        hasUndeliveredDispatchNote(this.prisma, order.id),
+        hasOpenServiceSession(this.prisma, order.id),
+        order.payment_form === '2' ? findReplacementInvoiceBlock(this.prisma, order) : undefined,
+      ]);
+    return {
+      reopenInvoiceBlock,
+      undeliveredDispatchNote,
+      openServiceSession,
+      ...(order.payment_form === '2' ? { replacementInvoiceBlock } : {}),
+    };
+  }
+
+  /** `true` también cuando la pregunta no aplica (no es un crédito por reemplazar). */
+  private async isReplaceableSellerActive(order: any): Promise<boolean> {
+    if (order.seller == null || order.payment_form !== '2' || !isEmptiedOrder(order)) {
+      return true;
+    }
+    return !!(await activeSellerOrNull(this.prisma, order.store_id, order.seller.user_id));
+  }
+
+  /**
+   * Modo de cocina y líneas con entrega por KDS aún sin enviar, con UNA lectura
+   * de los ajustes de la tienda.
+   *
+   * QUI-1278 — esas líneas (pedido en línea o programado sin platos) habilitan
+   * «Enviar a cocina». Con «No», vacío. Es informativo: si falla, el detalle se
+   * muestra igual.
+   */
+  private async loadOrderKitchenReads(order: { id: number; store_id: number }) {
+    const row = await this.prisma.store_settings.findFirst({
+      where: { store_id: order.store_id },
+      select: { settings: true },
+    });
+    const settings: unknown = row?.settings ?? null;
+    const kds_delivery_pending_item_ids = await loadPendingKdsDeliveryLines(
+      this.prisma,
+      order.store_id,
+      order.id,
+      { allowScheduled: true, settings },
+    )
+      .then((pending) => pending?.lines.map((line) => line.id) ?? [])
+      .catch((err: Error): number[] => {
+        this.logger.warn(`QUI-1278: pending KDS delivery lines of order #${order.id}: ${err.message}`);
+        return [];
+      });
+    const restaurant = (settings as { restaurant?: { kitchen_mode?: unknown } } | null)?.restaurant;
+    return {
+      kitchenMode: normalizeKitchenMode(restaurant?.kitchen_mode),
+      kds_delivery_pending_item_ids,
     };
   }
 
@@ -2824,16 +3172,20 @@ export class OrdersService {
    * customer data). Lightweight projection for `compactOrder`, null when
    * missing — never throws, unlike `findOne`.
    */
-  async findOrderByIdForAgent(orderId: number) {
-    return this.prisma.orders.findFirst({
+  async findOrderByIdForAgent(orderId: number): Promise<any | null> {
+    const order = await this.prisma.orders.findFirst({
       where: { id: orderId, ...this.agentStoreAnchor() },
       include: {
         users: {
           select: { id: true, first_name: true, last_name: true, email: true },
         },
         order_items: { select: { id: true } },
+        // QUI-1371 — `remaining_balance` solo no es el saldo (`orderBalanceDue`).
+        payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
-    }) as Promise<any | null>;
+    });
+    return order && { ...order, balance_due: orderBalanceDue(order) };
   }
 
   /** `get_dispatch_status` header projection (lines + fulfillment flag). */
@@ -2983,6 +3335,8 @@ export class OrdersService {
       invoiceLocked,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
+    // QUI-1311 — espejo de `OrderFlowService.getAvailableActions`.
+    pushEmptiedOrderExits(actions, snapshot, roleCtx);
 
     if (state === 'draft' || state === 'created') {
       actions.push({
@@ -3543,6 +3897,8 @@ export class OrdersService {
      * forzada auditada en `internal_notes._flow_metadata.forced_transition`.
      */
     const targetState = updateOrderDto.state;
+    // QUI-1361 — antes de escribir nada: el resto del PATCH tampoco se guarda.
+    if (targetState && targetState !== order.state) assertNotCancelledCreditSale(order);
 
     // El motivo no es columna de orders. En esta arista NO se puede usar el
     // motivo sintético histórico del PATCH: debe venir del operador.
@@ -3861,42 +4217,13 @@ export class OrdersService {
   }
 
   /**
-   * Release-854 follow-up paso 2 — `sales_invoice` vigente de la orden,
-   * exclusivamente. Alimenta `hasIssuedSalesInvoice` en `findOne()`, que
-   * mantiene la MISMA semántica de `OrderFlowService
-   * .findBlockingSalesInvoiceForPaymentCancel` (mirror exacto, documentado
-   * en `buildOrderAvailableActions`). NO ampliar este filtro a otros
-   * `invoice_type`: eso divergiría de ese mirror y de
-   * `available_actions`/pago-cancelación, fuera del alcance de la regla de
-   * titular. La guarda de titular y la proyección `active_sales_invoice`
-   * usan `findActiveTitularInvoice` (más abajo), que sí cubre los tres
-   * tipos de documento electrónico.
-   */
-  private async findActiveSalesInvoice(orderId: number): Promise<{
-    id: number;
-    status: string;
-    customer_id: number | null;
-  } | null> {
-    return this.prisma.invoices.findFirst({
-      where: {
-        order_id: orderId,
-        invoice_type: 'sales_invoice',
-        status: { notIn: ['voided', 'cancelled'] },
-      },
-      select: { id: true, status: true, customer_id: true },
-      orderBy: { id: 'desc' },
-    });
-  }
-
-  /**
    * Guarda de titular (regla vigente) — a diferencia de
-   * `findActiveSalesInvoice` (solo `sales_invoice`, ver arriba), este
+   * `activeSalesInvoice` (solo `sales_invoice`, `loadOrderInvoiceFacts`), este
    * helper cubre los TRES tipos de documento que pueden llevar un CUFE/CUDE
    * transmitido a la DIAN: `sales_invoice`, `export_invoice` y
    * `pos_equivalent_document`. La más reciente, sin anular/cancelar. Se
-   * comparte entre la guarda de `update()` y la proyección
-   * `active_sales_invoice` de `findOne()` para que la regla viva en un solo
-   * lugar. `customer_id` viaja solo para la compensación del borrador; el
+   * usa en la guarda de `update()`; `findOne()` proyecta la misma factura en
+   * `active_sales_invoice` con `isTitularInvoice` sobre filas ya leídas. `customer_id` viaja solo para la compensación del borrador; el
    * campo público `active_sales_invoice` proyecta únicamente
    * `{ id, status }` — el frontend decide `sent`/`accepted` (transmitido,
    * bloqueo firme) vs `validated`/`rejected` (en proceso) a partir del
@@ -4021,8 +4348,16 @@ export class OrdersService {
     // que el neto resta los reembolsos completados de la orden.
     const refunds = await tx.refunds.findMany({
       where: { order_id: orderId, state: 'completed' },
-      select: { amount: true },
+      select: { amount: true, order_discount_amount: true },
     });
+    // QUI-1397 — editar recalcula el descuento desde los productos: volvería a cobrar
+    // lo que ya se perdonó.
+    if (refunds.some((r) => Number(r.order_discount_amount ?? 0) > 0)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_EDIT_NOT_ALLOWED_001,
+        RETURNED_DISCOUNT_EDIT_MESSAGE,
+      );
+    }
     const refunded = refunds.reduce(
       (sum, r) => sum.plus(new Prisma.Decimal(r.amount ?? 0)),
       new Prisma.Decimal(0),
@@ -4070,15 +4405,19 @@ export class OrdersService {
    * Same POS price-override permission check as `PaymentsService.requireActivePermission`
    * and `ServiceSessionsService.requirePosPriceOverridePermission`.
    */
-  private requirePosPriceOverridePermission(): void {
+  private canOverridePosPrice(): boolean {
     const ctx = RequestContextService.getContext();
     const roles = ctx?.roles || [];
-    const allowed =
+    return (
       ctx?.is_super_admin === true ||
       roles.includes('super_admin') ||
       roles.includes('SUPER_ADMIN') ||
-      (ctx?.permissions || []).includes('store:pos:price_override');
-    if (!allowed) {
+      (ctx?.permissions || []).includes('store:pos:price_override')
+    );
+  }
+
+  private requirePosPriceOverridePermission(): void {
+    if (!this.canOverridePosPrice()) {
       throw new VendixHttpException(
         ErrorCodes.AUTH_PERM_001,
         'No tienes permiso para realizar esta operación en POS.',
@@ -4468,6 +4807,107 @@ export class OrdersService {
     }
   }
 
+  /**
+   * QUI-1311 — una orden sin ítems activos que ya tuvo dinero o tiene un cobro en
+   * línea sigue en otra orden (R32): «Modificar» la crea, estas rutas no. A
+   * crédito solo se cancela (R1).
+   */
+  private async assertNotContinuedElsewhere(
+    orderId: number,
+    order: { state: string; payment_form?: string | null },
+  ): Promise<void> {
+    const order_items = await this.prisma.order_items.findMany({
+      where: { order_id: orderId },
+      select: { cancelled_at: true, quantity: true, refunded_qty: true },
+    });
+    if (!isEmptiedOrder({ state: order.state, order_items })) return;
+    if (order.payment_form === '2') {
+      throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_CREDIT_001);
+    }
+    const payments = await this.prisma.payments.findMany({
+      where: { order_id: orderId },
+      select: {
+        state: true,
+        paid_at: true,
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true, processing_mode: true } } },
+        },
+      },
+    });
+    if (continuesInNewOrder(payments)) {
+      throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NEW_ORDER_001);
+    }
+  }
+
+  /**
+   * QUI-1380 — lo que cobraría `create` (sin `order_id`) o `updateOrderItems`
+   * (con él) por estos renglones, con el mismo plan de precios e impuestos y
+   * sin guardar nada. Solo para renglones simples, sin tarifa, peso ni reserva.
+   * Igual que `updateOrderItems` sin `discount_amount`, no conserva descuento
+   * ni propina: quien llama debe descartar antes esas órdenes.
+   * `null`: la orden no es de esta tienda.
+   */
+  async quoteLines(
+    lines: OrderLineToQuote[],
+    order_id?: number,
+  ): Promise<OrderLinesQuote | null> {
+    const order =
+      order_id === undefined
+        ? null
+        : await this.prisma.orders.findFirst({
+            where: { id: order_id },
+            select: {
+              shipping_cost: true,
+              order_items: { include: { order_item_taxes: true } },
+            },
+          });
+    if (order_id !== undefined && !order) return null;
+    // `normalizePriceUnitLines` corrige sobre la misma línea.
+    const items = lines.map((line) => ({ ...line }));
+    const { priceUnitByIndex } = await normalizePriceUnitLines(
+      this.prisma as any,
+      items,
+    );
+    const product_ids = [
+      ...new Set(
+        items
+          .map(({ product_id }) => product_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+    const rates =
+      product_ids.length > 0
+        ? await this.resolveLineTaxesForOrder(product_ids)
+        : new Map<number, ResolvedLineTax[]>();
+    const shelf = await this.resolveCatalogShelfPrices(items, rates);
+    const persisted = [
+      ...((order?.order_items ?? []) as unknown as PersistedOrderLineSnapshot[]),
+    ];
+    const planned = items.map(
+      (item, index) =>
+        this.preservePersistedOrderLine(item, priceUnitByIndex[index], persisted) ??
+        this.planServerOrderLine(
+          item,
+          priceUnitByIndex[index],
+          rates,
+          new Map(),
+          shelf.get(index),
+          'orders.quoteLines',
+        ),
+    );
+    const { subtotal, tax } = this.sumPlannedOrderLines(planned);
+    const shipping = roundMoney(Number(order?.shipping_cost ?? 0));
+    return {
+      lines: planned.map((line, index) => ({
+        total: roundMoney(line.total_price + line.line_tax_total),
+        tax: line.line_tax_total,
+        price_unit_quantity: priceUnitByIndex[index] ?? 1,
+      })),
+      shipping,
+      total: Math.max(0, roundMoney(subtotal + tax + shipping)),
+    };
+  }
+
   async updateOrderItems(id: number, dto: UpdateOrderItemsDto) {
     this.assertNoNewDraftOptions(dto.items);
     // PR #1004: Insumo y Uso interno nunca se venden; mismo guard que el
@@ -4481,6 +4921,7 @@ export class OrdersService {
     }
 
     await this.assertTableOrderEditable(id, order.store_id);
+    await this.assertNotContinuedElsewhere(id, order);
     await this.assertOrderNotInvoiceLocked(id);
     // QUI-1259: el saldo, las cuotas y la CxC de un crédito no siguen al total.
     await this.orderFlowService.assertNoCreditAbono(
@@ -4502,6 +4943,7 @@ export class OrdersService {
       this.prisma,
       dto.items,
       ctx,
+      () => this.savedOrderLines(id),
     );
     // PESO legado: unidades de stock de cada pesada, calculadas por el
     // servidor con la unidad de stock del producto (nunca 0 con peso > 0).
@@ -4550,6 +4992,13 @@ export class OrdersService {
         );
       }
     }
+
+    const presentationShelf = await this.applyScannedPresentationPrices(
+      order.store_id,
+      dto.items,
+      tierSnapshots,
+      id,
+    );
 
     // P0-4 (auditoría impuestos por producto) — el desglose fiscal lo
     // reescribe el SERVIDOR: tasas del catálogo por línea (mismo plan que
@@ -4622,6 +5071,7 @@ export class OrdersService {
       dto.items,
       updateItemsRatesByProductId,
     );
+    presentationShelf.forEach((price, index) => updateItemsShelfByIndex.set(index, price));
     const discountAmount = roundMoney(Number(dto.discount_amount ?? 0));
     await this.assertApiDiscountNotGoverned(
       discountAmount,
@@ -4637,6 +5087,7 @@ export class OrdersService {
     const stockWarnings: InsufficientStockItem[] = [];
     // QUI-1089: bookings created in the transaction, announced after commit.
     let createdLineBookingIds: number[] = [];
+    let cancelledLineBookingIds: number[] = [];
     const finalOrder = await this.prisma.$transaction(async (tx) => {
       // ERR-07 / DB-14 — invariante "prepared + variantes exige variante".
       // Único enforcement centralizado (mismo helper que `create` y
@@ -4677,7 +5128,7 @@ export class OrdersService {
         .map((item) => item.booking_id)
         .filter((bookingId): bookingId is number => typeof bookingId === 'number');
       if (this.orderLineBookings) {
-        await this.orderLineBookings.cancelOrderBookings(tx, {
+        const released = await this.orderLineBookings.cancelOrderBookings(tx, {
           storeId: order.store_id,
           orderId: id,
           keepBookingIds: retainedBookingIds,
@@ -4686,6 +5137,7 @@ export class OrdersService {
           ),
           rejectWithDeposit: true,
         });
+        cancelledLineBookingIds = released?.cancelled ?? [];
       } else {
         const existingStationBookings = await tx.bookings.findMany({
           where: { store_id: order.store_id, order_id: id, product: { requires_station: true }, status: { in: ['pending', 'confirmed'] } },
@@ -5171,6 +5623,9 @@ export class OrdersService {
     });
     // QUI-1089: "Nueva Reserva" only once the bookings are committed.
     await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
+    if (cancelledLineBookingIds.length > 0) {
+      await this.orderLineBookings?.announceCancelledTables(cancelledLineBookingIds, this.prisma);
+    }
     // QUI-995: lines added or removed -> re-sync the linked production orders.
     await requestProductionSaleSync(
       this.eventEmitter as any,
@@ -5260,6 +5715,7 @@ export class OrdersService {
 
     // ADR-07: protege ambos escritores de ítems con la misma regla.
     await this.assertTableOrderEditable(orderId, storeId);
+    await this.assertNotContinuedElsewhere(orderId, existingOrder);
     await this.assertOrderNotInvoiceLocked(orderId);
     await this.assertNoEditorPlanBookings(storeId, dto.items);
 
@@ -5393,6 +5849,7 @@ export class OrdersService {
       this.prisma,
       dto.items,
       context,
+      () => this.savedOrderLines(orderId),
     );
     // PESO legado: unidades de stock de cada pesada, calculadas por el
     // servidor con la unidad de stock del producto (nunca 0 con peso > 0).
@@ -5417,6 +5874,14 @@ export class OrdersService {
             tierSnapshots[index]?.override_units_per_package,
           ) > 1,
       },
+    );
+
+    // 7b) La caja leída con su código la cobra el servidor a su precio.
+    const presentationShelf = await this.applyScannedPresentationPrices(
+      storeId,
+      dto.items,
+      tierSnapshots,
+      orderId,
     );
 
     // 8) Shipping validation (precio, método, rate, dirección). El servidor
@@ -5996,6 +6461,7 @@ export class OrdersService {
       dto.items,
       editorRatesByProductId,
     );
+    presentationShelf.forEach((price, index) => editorShelfByIndex.set(index, price));
     const planEditorLines = (
       candidates: PersistedOrderLineSnapshot[] | null,
       keptByIndex?: Map<number, PersistedOrderLineSnapshot>,
@@ -7924,23 +8390,7 @@ export class OrdersService {
       orderForCalc?.addresses_orders_shipping_address_idToaddresses;
     if (!address || !address.country_code) return null;
 
-    const items = (orderForCalc?.order_items ?? []).map((it: any) => {
-      const lineTax = (it.order_item_taxes ?? []).reduce(
-        (sum: number, t: any) => sum + Number(t.tax_amount || 0),
-        0,
-      );
-      return {
-        product_id: it.product_id,
-        quantity: Number(it.quantity),
-        price: roundMoney(Number(it.total_price) + lineTax),
-        weight: it.weight
-          ? Number(it.weight)
-          : it.products?.weight
-            ? Number(it.products.weight) * Number(it.quantity)
-            : undefined,
-        product_type: it.products?.product_type || undefined,
-      };
-    });
+    const items = shippingQuoteItemsOf(orderForCalc?.order_items);
 
     try {
       return await this.shippingCalculatorService.calculateRates(
@@ -8072,6 +8522,35 @@ export class OrdersService {
     return `${prefix}${sequence.toString().padStart(4, '0')}`;
   }
 
+  /**
+   * Órdenes creadas en lo corrido del mes contra el mismo tramo del mes anterior
+   * (días en la zona de la tienda). Dos conteos por el índice
+   * `(store_id, created_at)`. `null` si el mes anterior no tuvo órdenes.
+   */
+  private async ordersMonthGrowth(): Promise<number | null> {
+    const tz = await resolveStoreTimezoneOrDefault(
+      this.prisma,
+      RequestContextService.getContext()?.store_id,
+    );
+    const now = new Date();
+    const { year, month } = localCivil(now, tz);
+    const monthStart = zonedWallClockToUtc(year, month, 1, 0, 0, 0, 0, tz);
+    // `Date.UTC` normaliza el mes 0 a diciembre del año anterior.
+    const previousStart = zonedWallClockToUtc(year, month - 1, 1, 0, 0, 0, 0, tz);
+    // Un mes anterior más corto termina donde empieza este.
+    const previousEnd = new Date(
+      Math.min(
+        previousStart.getTime() + (now.getTime() - monthStart.getTime()),
+        monthStart.getTime(),
+      ),
+    );
+    const [current, previous] = await Promise.all([
+      this.prisma.orders.count({ where: { created_at: { gte: monthStart, lte: now } } }),
+      this.prisma.orders.count({ where: { created_at: { gte: previousStart, lt: previousEnd } } }),
+    ]);
+    return computeGrowth(current, previous);
+  }
+
   async getStats(): Promise<OrderStatsDto> {
     // Auto-scoped
     const where: Prisma.ordersWhereInput = {};
@@ -8083,6 +8562,7 @@ export class OrdersService {
       completedOrders,
       cancelledOrders,
       refundedOrders,
+      ordersGrowthRate,
     ] =
       await Promise.all([
         this.prisma.orders.count({ where }),
@@ -8127,6 +8607,7 @@ export class OrdersService {
             state: 'refunded' as order_state_enum,
           },
         }),
+        this.ordersMonthGrowth(),
       ]);
 
     const averageOrderValue =
@@ -8140,6 +8621,7 @@ export class OrdersService {
       cancelled_orders: cancelledOrders,
       refunded_orders: refundedOrders,
       average_order_value: averageOrderValue,
+      orders_growth_rate: ordersGrowthRate,
     };
   }
 
@@ -8183,6 +8665,7 @@ export class OrdersService {
         amount: true,
         payment_date: true,
         payment_method: true,
+        reference: true,
         created_by: true,
       },
       orderBy: { id: 'asc' },
@@ -8207,6 +8690,9 @@ export class OrdersService {
       collector: receivableCollector(
         row.created_by ? byId.get(row.created_by) : null,
       ),
+      // QUI-1360 — se abonó con saldo a favor: esa persona no recibió dinero.
+      from_customer_credit:
+        !row.payment_method && !!row.reference?.startsWith(SURPLUS_ABONO_REFERENCE),
     }));
   }
 
@@ -8259,6 +8745,40 @@ export class OrdersService {
   }
 
   /**
+   * QUI-1396 — reserva de hotel de la orden con sus anticipos ya repartidos,
+   * igual que en `findOne`. Lanza si la orden no existe o es de otra tienda.
+   */
+  private async loadTimelineReservation(orderId: number) {
+    const store_id = RequestContextService.getContext()?.store_id;
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId, ...(store_id ? { store_id } : {}) },
+      select: {
+        id: true,
+        lodging_folio: {
+          select: {
+            reservation: {
+              select: {
+                reservation_number: true,
+                deposits: lodgingDepositsArgs(store_id),
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+    const reservation = order.lodging_folio?.reservation;
+    if (!reservation) return null;
+    const { received, movements } =
+      splitDepositsForOrderDetail<LodgingDepositProjection>(reservation.deposits);
+    return {
+      reservation_number: reservation.reservation_number,
+      deposits: received,
+      deposit_movements: movements,
+    };
+  }
+
+  /**
    * Plan order-truth-and-invoice-tz — Paso 7.
    *
    * Fuente única: si la orden ya tiene `order_events` (escritos por
@@ -8270,15 +8790,16 @@ export class OrdersService {
   async getTimeline(
     orderId: number,
   ): Promise<{ legacy: boolean; events: unknown[] }> {
-    // Ensure order exists and belongs to store (handled by findOne/scoped prisma)
-    const order = (await this.findOne(
-      orderId,
-    )) as unknown as LodgingOrderProjection;
+    // QUI-1396 — el historial solo necesita saber que la orden es de esta tienda
+    // y los anticipos de su reserva: no arma el detalle completo (`findOne`).
+    const [reservation, events] = await Promise.all([
+      this.loadTimelineReservation(orderId),
+      this.orderHistoryService?.listForOrder(orderId) ?? [],
+    ]);
 
     // QUI-1063 — pasos de solo lectura derivados del libro de anticipos de la
     // reserva (recibido / aplicado / retenido). No se escriben en
     // `order_events` ni `audit_logs`; ids string que no chocan con los reales.
-    const reservation = order?.lodging_folio?.reservation;
     const depositRows = reservation
       ? [...(reservation.deposits ?? []), ...(reservation.deposit_movements ?? [])]
       : [];
@@ -8323,85 +8844,82 @@ export class OrdersService {
         },
       });
 
-    if (this.orderHistoryService) {
-      const events = await this.orderHistoryService.listForOrder(orderId);
-      if (events.length > 0) {
-        // QUI-1063 — `applyDeposit` registra a la vez la fila `applied` y un
-        // `payment_registered` con el mismo `payment_id`: no se duplica el
-        // paso; el evento real se anota (solo en la respuesta) con la reserva.
-        const appliedByPayment = new Map<number, string>();
-        for (const row of depositRows) {
-          if (
-            reservation &&
-            row.kind === 'applied' &&
-            row.status === 'completed' &&
-            row.payment_id != null
-          ) {
-            appliedByPayment.set(row.payment_id, reservation.reservation_number);
-          }
+    if (events.length > 0) {
+      // QUI-1063 — `applyDeposit` registra a la vez la fila `applied` y un
+      // `payment_registered` con el mismo `payment_id`: no se duplica el
+      // paso; el evento real se anota (solo en la respuesta) con la reserva.
+      const appliedByPayment = new Map<number, string>();
+      for (const row of depositRows) {
+        if (
+          reservation &&
+          row.kind === 'applied' &&
+          row.status === 'completed' &&
+          row.payment_id != null
+        ) {
+          appliedByPayment.set(row.payment_id, reservation.reservation_number);
         }
-        const annotated = new Set<number>();
-        const mapped: Array<{ created_at: unknown }> = events.map((evt) => {
-          const reservationNumber =
-            evt.event_type === 'payment_registered' && evt.payment_id != null
-              ? appliedByPayment.get(evt.payment_id)
-              : undefined;
-          if (reservationNumber && evt.payment_id != null) {
-            annotated.add(evt.payment_id);
-          }
-          return {
-            id: evt.id,
-            event_type: evt.event_type,
-            from_state: evt.from_state,
-            to_state: evt.to_state,
-            // El nombre congelado en el evento (`actor_label`, inmutable)
-            // manda: el historial no cambia si el usuario se renombra o se
-            // borra. El nombre vivo solo cubre filas sin etiqueta.
-            actor:
-              evt.actor_label || evt.users
-                ? {
-                    user_id: evt.actor_user_id ?? evt.users?.id ?? null,
-                    name:
-                      evt.actor_label ??
-                      `${evt.users?.first_name ?? ''} ${evt.users?.last_name ?? ''}`.trim(),
-                    type: evt.actor_type ?? null,
-                  }
-                : null,
-            actor_source: evt.actor_source,
-            actor_type: evt.actor_type ?? null,
-            payment_id: evt.payment_id,
-            order_item_id: evt.order_item_id,
-            amount: evt.amount,
-            payload: reservationNumber
-              ? {
-                  ...((evt.payload as Record<string, unknown> | null) ?? {}),
-                  lodging_deposit_applied: { reservation_number: reservationNumber },
-                }
-              : evt.payload,
-            created_at: evt.created_at,
-          };
-        });
-        const depositEvents = toDepositEvents(
-          depositRows.filter(
-            (row) =>
-              !(row.kind === 'applied' && row.payment_id != null && annotated.has(row.payment_id)),
-          ),
-        );
-        // Orden anterior al historial inmutable (sin `order_created`): su
-        // historial previo vive solo en `audit_logs`. Se antepone lo anterior
-        // al primer evento para no perderlo al editarla ahora (sin duplicar).
-        const priorAudit = events.some((evt) => evt.event_type === 'order_created')
-          ? []
-          : (
-              await loadAuditLogs(
-                new Date(Math.min(...events.map((evt) => time(evt.created_at)))),
-              )
-            ).map((log) => legacyAuditTimelineEvent(log));
-        return {
-          legacy: false,
-          events: [...priorAudit, ...mapped, ...depositEvents].sort(byDate),
-        };
       }
+      const annotated = new Set<number>();
+      const mapped: Array<{ created_at: unknown }> = events.map((evt) => {
+        const reservationNumber =
+          evt.event_type === 'payment_registered' && evt.payment_id != null
+            ? appliedByPayment.get(evt.payment_id)
+            : undefined;
+        if (reservationNumber && evt.payment_id != null) {
+          annotated.add(evt.payment_id);
+        }
+        return {
+          id: evt.id,
+          event_type: evt.event_type,
+          from_state: evt.from_state,
+          to_state: evt.to_state,
+          // El nombre congelado en el evento (`actor_label`, inmutable)
+          // manda: el historial no cambia si el usuario se renombra o se
+          // borra. El nombre vivo solo cubre filas sin etiqueta.
+          actor:
+            evt.actor_label || evt.users
+              ? {
+                  user_id: evt.actor_user_id ?? evt.users?.id ?? null,
+                  name:
+                    evt.actor_label ??
+                    `${evt.users?.first_name ?? ''} ${evt.users?.last_name ?? ''}`.trim(),
+                  type: evt.actor_type ?? null,
+                }
+              : null,
+          actor_source: evt.actor_source,
+          actor_type: evt.actor_type ?? null,
+          payment_id: evt.payment_id,
+          order_item_id: evt.order_item_id,
+          amount: evt.amount,
+          payload: reservationNumber
+            ? {
+                ...((evt.payload as Record<string, unknown> | null) ?? {}),
+                lodging_deposit_applied: { reservation_number: reservationNumber },
+              }
+            : evt.payload,
+          created_at: evt.created_at,
+        };
+      });
+      const depositEvents = toDepositEvents(
+        depositRows.filter(
+          (row) =>
+            !(row.kind === 'applied' && row.payment_id != null && annotated.has(row.payment_id)),
+        ),
+      );
+      // Orden anterior al historial inmutable (sin `order_created`): su
+      // historial previo vive solo en `audit_logs`. Se antepone lo anterior
+      // al primer evento para no perderlo al editarla ahora (sin duplicar).
+      const priorAudit = events.some((evt) => evt.event_type === 'order_created')
+        ? []
+        : (
+            await loadAuditLogs(
+              new Date(Math.min(...events.map((evt) => time(evt.created_at)))),
+            )
+          ).map((log) => legacyAuditTimelineEvent(log));
+      return {
+        legacy: false,
+        events: [...priorAudit, ...mapped, ...depositEvents].sort(byDate),
+      };
     }
 
     const logs = await loadAuditLogs();
@@ -9255,6 +9773,174 @@ export class OrdersService {
       if (Number.isFinite(shelf) && shelf > 0) byIndex.set(index, shelf);
     }
     return byIndex;
+  }
+
+  private savedOrderLines(orderId: number) {
+    return this.prisma.order_items.findMany({
+      where: { order_id: orderId },
+      select: {
+        product_id: true,
+        product_variant_id: true,
+        applied_price_tier_id: true,
+        unit_price: true,
+        tax_amount_item: true,
+        final_unit_price: true,
+      },
+    });
+  }
+
+  /**
+   * Una caja leída con su código la cobra el servidor: recalcula el precio de
+   * la presentación y pisa el que mandó la pantalla. Igual con la caja guardada
+   * que conserva quien no puede elegir listas. Se respetan el precio que esa
+   * línea ya tenía guardado y el editado a mano por quien puede editarlo.
+   *
+   * Devuelve el precio de presentación por índice, para que el plan fiscal y el
+   * control de precio editado comparen contra la caja y no contra la unidad.
+   */
+  private async applyScannedPresentationPrices(
+    storeId: number,
+    items: Array<{
+      product_id?: number | null;
+      product_variant_id?: number | null;
+      product_name?: string;
+      applied_price_tier_id?: number | null;
+      quantity: number;
+      weight?: number | null;
+      unit_price: number;
+      final_unit_price?: number | null;
+      total_price?: number;
+      tax_amount_item?: number | null;
+      is_price_overridden?: boolean;
+      price_override_reason?: string;
+    }>,
+    tierSnapshots: Array<TierSnapshot | null>,
+    orderId?: number,
+  ): Promise<Map<number, number>> {
+    const shelfByIndex = new Map<number, number>();
+    const lines = items.flatMap((item, index) => {
+      const tier = tierSnapshots[index];
+      return tier &&
+        item.product_id != null &&
+        (tier.scanned || tier.without_permission) &&
+        planLineShelfPrice(item) == null
+        ? [{ item, index, tier, productId: Number(item.product_id) }]
+        : [];
+    });
+    if (lines.length === 0) return shelfByIndex;
+
+    const productIds = [...new Set(lines.map(({ productId }) => productId))];
+    const variantIds = lines
+      .map(({ item }) => item.product_variant_id)
+      .filter((id): id is number => typeof id === 'number');
+    const [products, variants, saved, rates] = await Promise.all([
+      this.prisma.products.findMany({
+        where: { id: { in: productIds }, store_id: storeId },
+        select: {
+          id: true,
+          base_price: true,
+          price_unit_quantity: true,
+          allow_pos_price_override: true,
+          product_type: true,
+          service_pricing_type: true,
+          service_duration_minutes: true,
+        },
+      }),
+      variantIds.length > 0
+        ? this.prisma.product_variants.findMany({
+            where: { id: { in: variantIds }, product_id: { in: productIds } },
+            select: {
+              id: true,
+              product_id: true,
+              price_override: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
+            },
+          })
+        : [],
+      orderId != null ? this.savedOrderLines(orderId) : [],
+      this.resolveLineTaxesForOrder(productIds),
+    ]);
+
+    for (const { item, index, tier, productId } of lines) {
+      const product = products.find((row) => row.id === productId);
+      if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+      const variant =
+        item.product_variant_id != null
+          ? variants.find(
+              (row) => row.id === item.product_variant_id && row.product_id === productId,
+            )
+          : undefined;
+      if (item.product_variant_id != null && !variant) {
+        throw new VendixHttpException(ErrorCodes.PRODUCT_VARIANT_MISMATCH);
+      }
+      const shelf = roundMoney(resolvePresentationPrice(product, variant, tier));
+      const lineRates = rates.get(productId) ?? [];
+      const catalog = resolveLineTotals(
+        shelf,
+        lineRates.map((r) => ({
+          rate: Number(r.rate) > 0 ? Number(r.rate) : 0,
+          is_inclusive: r.is_inclusive === true,
+        })),
+      );
+      const catalogFinal = roundMoney(catalog.total);
+      const sent =
+        item.final_unit_price != null ? roundMoney(Number(item.final_unit_price)) : null;
+      const keepsSavedPrice =
+        sent !== null &&
+        saved.some(
+          (row) =>
+            row.product_id === productId &&
+            (row.product_variant_id ?? null) === (item.product_variant_id ?? null) &&
+            row.applied_price_tier_id === tier.tier_id &&
+            !differsByAtLeastCents(
+              row.final_unit_price != null
+                ? Number(row.final_unit_price)
+                : Number(row.unit_price) + Number(row.tax_amount_item ?? 0),
+              sent,
+              1,
+            ) &&
+            !differsByAtLeastCents(Number(row.unit_price), Number(item.unit_price), 1),
+        );
+      if (keepsSavedPrice) continue;
+
+      shelfByIndex.set(index, shelf);
+      const claimsEdit =
+        item.is_price_overridden === true || Boolean(item.price_override_reason);
+      if (claimsEdit && sent !== null && differsByAtLeastCents(sent, catalogFinal, 1)) {
+        if (tier.without_permission) {
+          await this.assertProductAllowsPriceOverride(storeId, productId, item.product_name);
+        }
+        continue;
+      }
+      // El motivo es opcional y el editor no marca el precio escrito a mano: el de
+      // quien puede editarlo en este producto se respeta, no se borra callado.
+      if (
+        sent !== null &&
+        differsByAtLeastCents(sent, catalogFinal, 1) &&
+        product.allow_pos_price_override === true &&
+        this.canOverridePosPrice()
+      ) {
+        continue;
+      }
+      item.unit_price = roundMoney(catalog.base);
+      item.final_unit_price = catalogFinal;
+      item.total_price = roundMoney(
+        catalog.base *
+          resolveLineUnits({
+            quantity: item.quantity,
+            weight: item.weight,
+            price_unit_quantity:
+              resolvePackSize(tier.units_per_package, tier.override_units_per_package) > 1
+                ? 1
+                : product.price_unit_quantity,
+          }),
+      );
+      item.tax_amount_item = undefined;
+      item.is_price_overridden = false;
+      item.price_override_reason = undefined;
+    }
+    return shelfByIndex;
   }
 
   /** Impuesto PRE-descuento de una línea planificada: `tax_rate × base`. */

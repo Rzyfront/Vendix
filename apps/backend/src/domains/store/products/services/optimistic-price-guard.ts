@@ -4,7 +4,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 /** Values the caller based its write on (field → value read before). */
 export type OptimisticExpectedValues = Record<
   string,
-  Prisma.Decimal | number | string | null
+  Prisma.Decimal | number | string | boolean | null
 >;
 
 /** Minimal transaction client the guard needs. */
@@ -16,6 +16,12 @@ interface GuardTx {
     }): PromiseLike<{ count: number }>;
   };
 }
+
+const conflict = () =>
+  new VendixHttpException(
+    ErrorCodes.SYS_CONFLICT_001,
+    'El precio de este producto cambió mientras se aplicaba el ajuste. Vuelve a previsualizar.',
+  );
 
 /**
  * Optimistic guard (bulk relative price adjustments, QUI-754):
@@ -40,9 +46,26 @@ export async function assertOptimisticPriceGuard(
     data: { updated_at: new Date() },
   });
   if (guard.count === 0) {
-    throw new VendixHttpException(
-      ErrorCodes.SYS_CONFLICT_001,
-      'El precio de este producto cambió mientras se aplicaba el ajuste. Vuelve a previsualizar.',
-    );
+    throw conflict();
   }
+}
+
+/** Same guard for a variant row; the caller already resolved it in its store. */
+export async function assertOptimisticVariantPriceGuard(
+  tx: {
+    product_variants: {
+      updateMany(args: {
+        where: Prisma.product_variantsWhereInput;
+        data: Prisma.product_variantsUpdateManyMutationInput;
+      }): PromiseLike<{ count: number }>;
+    };
+  },
+  variantId: number,
+  expected: OptimisticExpectedValues,
+): Promise<void> {
+  const guard = await tx.product_variants.updateMany({
+    where: { ...expected, id: variantId } as Prisma.product_variantsWhereInput,
+    data: { updated_at: new Date() },
+  });
+  if (guard.count === 0) throw conflict();
 }

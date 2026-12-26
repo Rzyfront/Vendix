@@ -26,6 +26,7 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './crm-tools.shared';
+import { readBack } from './read-back';
 
 /**
  * CRM tasks and campaigns for Vex and Vexi (QUI-1042, S6 tasks + S7).
@@ -139,8 +140,8 @@ function compactCampaign(campaign: CampaignView) {
 
 /** Readable refusal text for a preview card (keeps the domain error code). */
 function failureText(action: string, error: unknown): string {
-  const { code, message } = describeError(error);
-  return `No se pudo ${action}${code ? ` (${code})` : ''}: ${message}`;
+  const { message } = describeError(error);
+  return `No se pudo ${action}: ${message}`;
 }
 
 function nextStepForRefusal(): string {
@@ -156,6 +157,42 @@ export function createCrmTaskCampaignTools(
     crmSegmentsService,
     customersService,
   } = deps;
+
+  function readSavedTask(id: number) {
+    return readBack(
+      () => crmTasksService.findOne(id),
+      (saved) => ({
+        task_id: saved.id,
+        titulo: saved.title,
+        estado: saved.status,
+        vence: isoOrNull(saved.due_at),
+        cliente: personName(saved.customer),
+        responsable: personName(saved.assigned_user),
+      }),
+      'list_crm_tasks',
+    );
+  }
+
+  function readSavedCampaign(id: number) {
+    return readBack(
+      () => crmCampaignsService.get(id),
+      (row) => {
+        const saved = row as CampaignView;
+        return {
+          campaign_id: saved.id,
+          nombre: saved.name,
+          estado: saved.status,
+          canal: saved.channel,
+          segmento: saved.segment?.name ?? null,
+          programada_para: isoOrNull(saved.scheduled_at),
+          destinatarios: saved.recipients_total ?? null,
+          costo_estimado:
+            saved.estimated_cost == null ? null : Number(saved.estimated_cost),
+        };
+      },
+      'list_crm_campaigns',
+    );
+  }
 
   // ─── Tasks ──────────────────────────────────────────────────────────
 
@@ -201,7 +238,7 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Lista las tareas del CRM (llamadas, seguimientos, recordatorios). Úsala para «qué tareas tengo», «tareas vencidas de hoy» o «tareas pendientes de un cliente». Por defecto muestra las asignadas a quien pregunta; un vendedor solo ve las suyas. Si filtras por cliente, obtén antes el customer_id con find_customer.',
+      'Lista las tareas de seguimiento a clientes (llamadas, recordatorios). Úsala para «qué tareas tengo» o «tareas vencidas de hoy». No la uses para recordatorios personales que no son de clientes (list_reminders) ni para oportunidades de venta (list_crm_opportunities). No tiene requisitos; para filtrar por cliente saca antes su customer_id con find_customer. Por defecto muestra las tuyas; un vendedor solo ve las suyas. Devuelve por páginas título, estado, vencimiento, cliente y responsable, con el total.',
     parameters: {
       type: 'object',
       properties: {
@@ -222,12 +259,12 @@ export function createCrmTaskCampaignTools(
         assigned: {
           type: 'string',
           description:
-            '«me» (default), «unassigned», «all» o el id numérico de un usuario.',
+            '«me» (las tuyas, por defecto), «unassigned» (sin responsable), «all» (todas) o el id numérico de un usuario.',
         },
-        page: { type: 'number', description: 'Página (default 1).' },
+        page: { type: 'number', description: 'Página (por defecto 1).' },
         limit: {
           type: 'number',
-          description: 'Filas por página (máx. 100, default 20).',
+          description: 'Filas por página (por defecto 20, máximo 100).',
         },
       },
     },
@@ -282,7 +319,7 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Crea una tarea de CRM (llamar, hacer seguimiento, recordar algo) opcionalmente ligada a un cliente u oportunidad. Úsala para «recuérdame llamar a Ana el viernes». Si hay cliente, obtén antes su customer_id con find_customer. Convierte fechas habladas («el viernes a las 3») a ISO 8601 en la zona horaria de la tienda (ej. 2026-11-20T15:00:00 con el desfase de la tienda). Sin assigned_user_id queda asignada a quien la pide; un vendedor solo puede asignársela a sí mismo.',
+      'Crea una tarea de seguimiento, ligada o no a un cliente u oportunidad. Úsala para «recuérdame llamar a Ana el viernes». No la uses para un recordatorio que no es de clientes (create_reminder) ni para una nota en su ficha (add_customer_note). Requiere que el responsable, si lo pones, sea personal activo de la tienda (list_store_users); el cliente sácalo con find_customer. Convierte «el viernes a las 3» a ISO 8601 con la zona horaria de la tienda (ej. 2026-11-20T15:00:00 con su desfase). Sin responsable queda para quien la pide; un vendedor solo se la puede asignar a sí mismo. Devuelve la tarea creada.',
     parameters: {
       type: 'object',
       properties: {
@@ -388,9 +425,17 @@ export function createCrmTaskCampaignTools(
         return crmToolSuccess(
           `Tarea «${task.title}» creada${customer.label ? ` para ${customer.label}` : ''}.`,
           { task: compactTask(task) },
+          undefined,
+          await readSavedTask(task.id),
         );
       } catch (error) {
-        return crmToolFailure('crear la tarea', error, nextStepForRefusal());
+        return crmToolFailure(
+          'crear la tarea',
+          error,
+          (error as { errorCode?: string })?.errorCode === 'CRM_STAFF_001'
+            ? 'Busca el personal activo con list_store_users y usa uno de esos ids, o deja la tarea sin assigned_user_id.'
+            : nextStepForRefusal(),
+        );
       }
     },
   };
@@ -400,7 +445,7 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Marca como hecha una tarea pendiente del CRM. Úsala para «ya llamé a Ana, cierra esa tarea». Obtén antes el task_id con list_crm_tasks.',
+      'Marca como hecha una tarea de seguimiento pendiente. Úsala para «ya llamé a Ana, cierra esa tarea». No la uses para recordatorios (complete_reminder) ni para crear una nueva (create_crm_task). Requiere que la tarea esté pendiente; saca el task_id con list_crm_tasks. Devuelve la tarea ya hecha.',
     parameters: {
       type: 'object',
       properties: {
@@ -475,9 +520,12 @@ export function createCrmTaskCampaignTools(
           );
         }
         const task = await crmTasksService.complete(taskId);
-        return crmToolSuccess(`Tarea «${task.title}» marcada como hecha.`, {
-          task: compactTask(task),
-        });
+        return crmToolSuccess(
+          `Tarea «${task.title}» marcada como hecha.`,
+          { task: compactTask(task) },
+          undefined,
+          await readSavedTask(taskId),
+        );
       } catch (error) {
         return crmToolFailure(
           'completar la tarea',
@@ -495,18 +543,18 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Consulta las campañas de mensajería (WhatsApp, SMS, correo). Sin campaign_id lista las más recientes con estado, canal y segmento; con campaign_id devuelve el detalle y las métricas de entrega. Úsala antes de send_crm_campaign para conocer el id de un borrador.',
+      'Muestra las campañas de mensajes (WhatsApp, SMS, correo) y sus resultados. Úsala para «qué campañas tengo» o «cómo le fue a la campaña». No la uses para promociones o cupones (list_promotions, list_coupons) ni para enviar (send_crm_campaign). No tiene requisitos. Devuelve las más recientes con estado, canal y segmento; con campaign_id, el detalle y las métricas de entrega. Úsala antes de enviar para conocer el id del borrador.',
     parameters: {
       type: 'object',
       properties: {
         campaign_id: {
           type: 'number',
-          description: 'Id de una campaña para ver su detalle.',
+          description: 'Id de una campaña para ver su detalle (por defecto lista todas).',
         },
-        page: { type: 'number', description: 'Página (default 1).' },
+        page: { type: 'number', description: 'Página (por defecto 1).' },
         limit: {
           type: 'number',
-          description: 'Filas por página (máx. 100, default 25).',
+          description: 'Filas por página (por defecto 25, máximo 100).',
         },
       },
     },
@@ -602,7 +650,7 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Prepara una campaña masiva como BORRADOR sobre un segmento: no envía nada. Úsala para «prepara una campaña de WhatsApp para los VIP». Obtén antes el segment_id con list_crm_segments. WhatsApp solo admite plantilla aprobada (template); SMS necesita body; correo necesita subject y body. Marcadores permitidos: {first_name}, {last_name}, {store_name}. Devuelve el costo estimado; el envío real es send_crm_campaign.',
+      'Prepara una campaña masiva como borrador sobre un segmento; no envía nada. Úsala para «prepara una campaña de WhatsApp para los VIP». No la uses para enviarla (send_crm_campaign) ni para crear una promoción (create_promotion). Requiere segment_id (list_crm_segments) y, según el canal: WhatsApp solo con plantilla aprobada (template), SMS con body, correo con subject y body. Marcadores permitidos: {first_name}, {last_name}, {store_name}. Devuelve el id del borrador, destinatarios y costo estimado.',
     parameters: {
       type: 'object',
       properties: {
@@ -614,16 +662,24 @@ export function createCrmTaskCampaignTools(
           type: 'number',
           description: 'Segmento destino (de list_crm_segments).',
         },
-        channel: { type: 'string', enum: ['whatsapp', 'sms', 'email'] },
+        channel: {
+          type: 'string',
+          enum: ['whatsapp', 'sms', 'email'],
+          description: 'Canal del envío: whatsapp, sms o email (correo).',
+        },
         body: { type: 'string', description: 'Texto de SMS o correo.' },
         subject: { type: 'string', description: 'Asunto (solo correo).' },
         template: {
           type: 'object',
           description: 'Plantilla aprobada en Meta (solo WhatsApp).',
           properties: {
-            name: { type: 'string' },
+            name: { type: 'string', description: 'Nombre de la plantilla.' },
             language: { type: 'string', description: 'Ej. es_CO.' },
-            variables: { type: 'array', items: { type: 'string' } },
+            variables: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Valores de las variables, en orden.',
+            },
           },
           required: ['name', 'language'],
         },
@@ -737,6 +793,7 @@ export function createCrmTaskCampaignTools(
             currency: estimate.currency,
           },
           `Para enviarla, pide aprobación y llama send_crm_campaign con campaign_id=${created.id} y confirm_estimated_cost=${estimate.estimated_cost}.`,
+          await readSavedCampaign(created.id),
         );
       } catch (error) {
         return crmToolFailure(
@@ -781,7 +838,7 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'ENVÍA (o programa) un borrador de campaña a todo su segmento. Irreversible: los mensajes ya entregados no se pueden retirar. Úsala solo cuando la persona pidió enviar, con el campaign_id de create_crm_campaign_draft o list_crm_campaigns y el costo estimado vigente en confirm_estimated_cost. Si el costo cambió, vuelve a leerlo (list_crm_campaigns) antes de reintentar.',
+      'Envía o programa un borrador de campaña a todo su segmento; lo entregado no se puede retirar. Úsala solo para «envía la campaña». No la uses para prepararla (create_crm_campaign_draft) ni para ver cómo va (list_crm_campaigns). Requiere un borrador no prediseñado, el canal conectado en la tienda y, en confirm_estimated_cost, el costo vigente que la persona aprobó; el campaign_id sale de create_crm_campaign_draft o list_crm_campaigns. Si el costo cambió, vuelve a leerlo antes de reintentar. Devuelve estado, destinatarios y métricas.',
     parameters: {
       type: 'object',
       properties: {
@@ -909,12 +966,18 @@ export function createCrmTaskCampaignTools(
           scheduled
             ? undefined
             : 'Consulta el avance con list_crm_campaigns (campaign_id).',
+          await readSavedCampaign(parsed.id),
         );
       } catch (error) {
+        const code = (error as { errorCode?: string })?.errorCode;
         return crmToolFailure(
           'enviar la campaña',
           error,
-          'Si el costo cambió, vuelve a leerlo con list_crm_campaigns y pide la aprobación otra vez.',
+          code === 'CRM_CAMPAIGN_006'
+            ? 'La persona conecta el canal en Configuración → Conectores y luego se envía.'
+            : code === 'CRM_CAMPAIGN_008'
+              ? 'Una campaña prediseñada se lanza desde la pantalla de campañas, con «Lanzar campaña».'
+              : 'Si el costo cambió, vuelve a leerlo con list_crm_campaigns y pide la aprobación otra vez.',
         );
       }
     },

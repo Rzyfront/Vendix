@@ -59,6 +59,19 @@ describe('invoice-calculation-persistence.util', () => {
     });
   });
 
+  it('congela «excluido» solo en la línea sin tributo; con IVA 0 % es exenta (QUI-1208)', () => {
+    const build = (taxes: unknown[], iva_excluded: boolean) =>
+      buildInvoiceItemCreateInput(
+        { quantity: 1, unit_price: 500, description: 'Arroz' },
+        { discount_amount: '0', tax_amount: '0', is_inclusive: false, total_amount: '500', taxes },
+        { iva_excluded },
+      ).iva_excluded;
+
+    expect(build([], true)).toBe(true);
+    expect(build([{ tax_type: 'iva', tax_rate: '0.00' }], true)).toBeUndefined();
+    expect(build([], false)).toBeUndefined();
+  });
+
   describe('buildInvoiceTaxCreateInput', () => {
     it('preserves an already-resolved fiscal type and inclusive tax semantics', () => {
       const result = buildInvoiceTaxCreateInput({
@@ -104,6 +117,27 @@ describe('invoice-calculation-persistence.util', () => {
 
       expect(needsPersistedLineTaxes([{}], ordinaryLine)).toBe(false);
       expect(needsPersistedLineTaxes([{}, {}], ordinaryLine)).toBe(true);
+    });
+
+    it('guarda el desglose cuando hay exento (IVA 0 %) junto a una línea excluida (QUI-1208)', () => {
+      const line = (taxes: unknown[], iva_excluded = false) => ({
+        taxable_amount: '100',
+        line_extension_amount: '100',
+        taxes,
+        iva_excluded,
+      });
+      const exempt = { tax_type: 'iva', tax_rate: '0.00' };
+      const taxed = { tax_type: 'iva', tax_rate: '19.00' };
+
+      expect(needsPersistedLineTaxes([exempt], [line([exempt]), line([], true)])).toBe(true);
+      // Sin marca (envío, ítem libre, todo lo de antes): igual que siempre.
+      expect(needsPersistedLineTaxes([exempt], [line([exempt]), line([])])).toBe(false);
+      // Todo exento, o gravado con excluido: igual que siempre.
+      expect(needsPersistedLineTaxes([exempt], [line([exempt])])).toBe(false);
+      expect(needsPersistedLineTaxes([taxed], [line([taxed]), line([], true)])).toBe(false);
+      expect(
+        needsPersistedLineTaxes([exempt], [line([exempt]), { ...line([], true), omit_tax_total: true }]),
+      ).toBe(false);
     });
 
     it('splits a single-tax line when its AIU taxable base differs from its extension', () => {

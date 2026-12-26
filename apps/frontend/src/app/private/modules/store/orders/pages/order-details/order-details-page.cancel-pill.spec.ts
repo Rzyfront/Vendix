@@ -21,6 +21,8 @@ import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/p
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
 import { OrderDetailsPageComponent, orderEventActorLabel } from './order-details-page.component';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Píldora roja «Cancelar» en los avisos del ítem. Pinta la plantilla REAL del
@@ -86,7 +88,7 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
         {
           provide: OrderDetailSseService,
-          useValue: { connect: () => undefined, disconnect: () => undefined, lastRelevantEvent: signal(null) },
+          useValue: { connect: () => undefined, disconnect: () => undefined, lastRelevantEvent: signal(null), kitchenChange: signal(0) },
         },
       ],
     });
@@ -98,6 +100,8 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
           CdkOverlayOrigin,
           CurrencyPipe,
           DatePipe,
+          PanelClockPipe,
+          PanelDatePipe,
           IconComponent,
           NgClass,
           NgTemplateOutlet,

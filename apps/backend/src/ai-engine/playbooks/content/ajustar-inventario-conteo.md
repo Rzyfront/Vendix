@@ -3,7 +3,7 @@
   "name": "ajustar-inventario-conteo",
   "description": "Cuadrar las existencias de un producto en una bodega con el conteo físico de la persona, revisar antes la causa de la diferencia y demostrar la cantidad final.",
   "metadata": {
-    "version": "1.0.0",
+    "version": "1.1.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -11,7 +11,7 @@
     "workflow_key": "ajustar-inventario-conteo",
     "tool_contracts": [
       {
-        "name": "find_product",
+        "name": "find_products",
         "version": "1"
       },
       {
@@ -82,7 +82,7 @@
       {
         "id": "find",
         "section": "steps",
-        "tool": "find_product",
+        "tool": "find_products",
         "instruction": "Resolver el producto y su variante; con varias coincidencias preguntar cuál.",
         "depends_on": [],
         "approval": "none",
@@ -280,7 +280,7 @@
 
 ## activation
 Cuadrar las existencias de un producto en una bodega con el conteo físico de la persona, revisar antes la causa de la diferencia y demostrar la cantidad final.
-Guía, no aprobación ni autoridad. Usar solo para un conteo o corrección explícita; no para entrada de mercancía nueva (eso es compra o recepción) ni para traslados.
+Guía, no aprobación ni autoridad. Usar solo para el conteo de UN producto; una lista de varios se carga completa con `find_products` y una sola llamada de `adjust_stock`. No es para entrada de mercancía comprada (compra o recepción) ni para traslados.
 
 ## inputs
 - `product_query` — obligatorio, confirmado por persona: Nombre, SKU o código del producto.
@@ -292,7 +292,7 @@ Guía, no aprobación ni autoridad. Usar solo para un conteo o corrección expl�
 Si falta un campo obligatorio pedir exactamente ese campo. Los fixtures numéricos son sintéticos y nunca argumentos por defecto.
 
 ## setup
-Resolver permisos actuales, tools/versiones del metadata y bodega. Nunca almacenar usuarios, tiendas, tokens ni IDs comerciales en este documento. El ajuste recibe la cantidad FINAL contada, no la diferencia; deja traza, recalcula costo y genera asiento. No editar el producto para corregir existencias.
+Resolver permisos actuales, tools/versiones del metadata y bodega. Nunca almacenar usuarios, tiendas, tokens ni IDs comerciales en este documento. El ajuste recibe la cantidad FINAL contada, no la diferencia; deja traza, recalcula costo y genera asiento. No editar el producto para corregir existencias. Si el producto no maneja inventario, la misma propuesta enciende el control y lo explica: no hacerlo aparte.
 
 ## steps
 Resolver producto, variante y bodega. Pedir la cantidad contada; no estimar. Leer existencias del sistema y comparar con el conteo. Si difieren, cargar discrepancy-preflight antes de adjust.

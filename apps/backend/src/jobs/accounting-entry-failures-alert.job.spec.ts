@@ -92,6 +92,18 @@ describe('AccountingEntryFailuresAlertJob', () => {
     expect(notificationsCreate).not.toHaveBeenCalled();
   });
 
+  it('QUI-1397: no cuenta las devoluciones sin asiento porque la tienda apagó esa contabilidad', async () => {
+    await job.handleAccountingEntryFailuresAlert();
+
+    expect(failuresFindMany.mock.calls[0][0].where).toEqual({
+      resolved_at: null,
+      NOT: {
+        handler_key: 'manual_refund_delivery_v1',
+        error_message: { startsWith: 'SKIPPED_FLOW_DISABLED' },
+      },
+    });
+  });
+
   it('N filas de UNA tienda ⇒ UNA notificación con el conteo correcto', async () => {
     failuresFindMany.mockResolvedValue([
       buildRow({ id: 1, created_at: new Date('2026-01-01T00:00:00Z') }),

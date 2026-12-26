@@ -1,4 +1,3 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
@@ -7,7 +6,9 @@ import {
   vehicle_type_enum,
 } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { computeCashCollected } from '../../../domains/store/analytics/analytics-metrics.contract';
+import { readBack } from './read-back';
+import { confirmGone, stillExists } from './read-back-existence';
 import { DispatchRoutesService } from '../../../domains/store/dispatch-routes/dispatch-routes.service';
 import { RouteFlowService } from '../../../domains/store/dispatch-routes/route-flow/route-flow.service';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
@@ -25,6 +26,8 @@ import { UpdateDispatchRouteDto } from '../../../domains/store/dispatch-routes/d
 import { AddStopsDto } from '../../../domains/store/dispatch-routes/dto/add-stops.dto';
 import { CreateVehicleDto } from '../../../domains/store/dispatch-routes/dto/create-vehicle.dto';
 import { UpdateVehicleDto } from '../../../domains/store/dispatch-routes/dto/update-vehicle.dto';
+import { describeToolError, toolNextStep } from '../tool-error-guide';
+import { pageInfo, pageRows } from '../tool-page';
 
 export interface DispatchToolDeps {
   dispatchRoutesService: DispatchRoutesService;
@@ -55,6 +58,7 @@ const NOTE_ACTIONS = [
 const ROUTE_ACTIONS = ['create', 'update', 'add-stops', 'remove'];
 const VEHICLE_ACTIONS = ['create', 'update', 'remove'];
 const NOTE_STATUSES = Object.values(dispatch_note_status_enum);
+const MAX_DETAIL_ROWS = 50;
 const VEHICLE_TYPES = Object.values(vehicle_type_enum);
 
 function toolError(
@@ -96,35 +100,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 function toPositiveInt(value: unknown): number | null {
@@ -231,7 +206,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       const route = await dispatchRoutesService.findOne(routeId);
       return { ok: true, route };
     } catch (error) {
-      const info = describeError(error);
+      const info = describeToolError(error);
       return {
         ok: false,
         preview: previewError(
@@ -255,6 +230,91 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
     );
   }
 
+  /** La planilla leída de nuevo tras una transición: lo que quedó de verdad. */
+  function routeNow(routeId: number, stopId?: number) {
+    return readBack(
+      () => dispatchRoutesService.findOne(routeId),
+      (fresh: any) => {
+        const stop = stopId === undefined ? null : findStop(fresh, stopId);
+        return {
+          planilla: compactRoute(fresh),
+          ...(fresh.notes ? { notas: fresh.notes } : {}),
+          ...(stop ? { parada: compactStop(stop) } : {}),
+          paradas_sin_liquidar: nonTerminalStops(fresh).length,
+        };
+      },
+      `list_dispatch_routes con route_id ${routeId}`,
+    );
+  }
+
+  function noteNow(noteId: number) {
+    return readBack(
+      () => dispatchNotesService.findOne(noteId),
+      (fresh: any) => ({
+        ...compactNote(fresh),
+        notas: fresh.notes ?? null,
+        notas_internas: fresh.internal_notes ?? null,
+        dispatch_location_id: fresh.dispatch_location_id ?? null,
+      }),
+      `list_dispatch_notes`,
+    );
+  }
+
+  function vehicleNow(vehicleId: number) {
+    return readBack(
+      () => vehiclesService.findOne(vehicleId),
+      (fresh: any) => ({
+        vehicle_id: fresh.id,
+        placa: fresh.plate,
+        tipo: fresh.type,
+        marca: fresh.brand ?? null,
+        modelo: fresh.model_name ?? null,
+        capacidad_kg: toNumberOrNull(fresh.capacity_kg),
+        capacidad_unidades: toNumberOrNull(fresh.capacity_units),
+        conductor_id: fresh.primary_driver_id ?? null,
+        activo: fresh.is_active,
+        notas: fresh.notes ?? null,
+      }),
+      'list_dispatch_routes',
+    );
+  }
+
+  /**
+   * La caja contra la que se asienta el recaudo al cerrar. Si la tienda la
+   * exige, el servicio rechaza el cierre sin ella: se pide antes de aprobar.
+   */
+  async function resolveCloseSession(
+    routeId: number,
+    raw: unknown,
+  ): Promise<
+    { ok: true; session: { id: number; name: string } | null } | { ok: false; message: string }
+  > {
+    const { cash_required, sessions } =
+      await routeFlowService.getCloseOptions(routeId);
+    const named = sessions.map((s) => ({
+      id: Number(s.id),
+      name: s.register_name ?? `Caja #${s.register_id}`,
+    }));
+    const options = named.length
+      ? `Cajas abiertas de quien liquida: ${named.map((s) => `${s.name} (cash_register_session_id ${s.id})`).join(', ')}.`
+      : 'Quien liquida no tiene ninguna caja abierta: ábrela primero con open_cash_session.';
+    if (raw === undefined || raw === null) {
+      return cash_required
+        ? {
+            ok: false,
+            message: `Esta tienda exige elegir la caja que recibe el recaudo. ${options}`,
+          }
+        : { ok: true, session: null };
+    }
+    const session = named.find((s) => s.id === Number(raw));
+    return session
+      ? { ok: true, session }
+      : {
+          ok: false,
+          message: `La caja elegida no está abierta a nombre de quien liquida. ${options}`,
+        };
+  }
+
   return [
     // ─── D-1: list_dispatch_routes (READ) ────────────────────────────────
     {
@@ -263,7 +323,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       domain: 'dispatch',
       readOnly: true,
       description:
-        'Lista planillas de despacho (rutas DSD) con filtros por estado, conductor, vehículo o fecha, o devuelve el detalle de una planilla (paradas + conciliación) cuando pasas route_id. Con include_stats agrega el conteo por estado y con include_monitor el monitor económico por ruta (recaudo, flete, margen). Es la cadena obligatoria antes de transition_route_stop: lee primero el estado de la ruta y sus paradas.',
+        'Lista las planillas de reparto o muestra el detalle de una (paradas, cobros y cuadre) si pasas route_id. Úsala para «¿qué rutas hay hoy?» o «¿cómo va la planilla 12?», y siempre antes de transition_route_stop o manage_dispatch_route. No la uses para remisiones sueltas (list_dispatch_notes) ni para ver el mapa (get_route_map). No tiene requisitos. Devuelve hasta 10 planillas por página (máximo 50) con total y si hay más; el detalle trae todas las paradas y dice cuántas quedan sin liquidar. Con include_stats agrega el conteo por estado y con include_monitor el recaudo, flete y margen por ruta.',
       parameters: {
         type: 'object',
         properties: {
@@ -300,7 +360,13 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 10, máximo 50).',
+            description:
+              'Filas por página (por defecto 10, máximo 50). En el detalle, paradas a mostrar (por defecto todas, máximo 500 si lo envías).',
+          },
+          offset: {
+            type: 'number',
+            description:
+              'Solo en el detalle: desde qué parada seguir (por defecto 0).',
           },
           include_stats: {
             type: 'boolean',
@@ -319,7 +385,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
             error:
-              'Sin tienda ni organización en contexto: las planillas están acotadas por tenant.',
+              'No sé en qué tienda estás: abre la tienda en el panel y pide de nuevo las planillas.',
           });
         }
 
@@ -329,13 +395,17 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         ) {
           return JSON.stringify({
             error: `status "${args.status}" inválido. Valores válidos: ${ROUTE_STATUSES.join(', ')}.`,
+            next_step: 'Repite list_dispatch_routes con uno de esos estados.',
           });
         }
 
         try {
           const routeId = toPositiveInt(args.route_id);
           if (args.route_id !== undefined && !routeId) {
-            return JSON.stringify({ error: 'route_id inválido.' });
+            return JSON.stringify({
+              error: 'route_id debe ser un número entero mayor a cero.',
+              next_step: 'Búscalo con list_dispatch_routes sin route_id.',
+            });
           }
 
           // Detalle: la cadena de validación de D-3.
@@ -345,13 +415,22 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             const pendientes = stops.filter(
               (s: any) => !TERMINAL_STOP_STATUSES.includes(String(s.status)),
             ).length;
+            const { rows: shownStops, page: stopsPage } = pageRows(
+              stops,
+              args,
+              // Every stop by default: the server check of a route needs the
+              // whole read, and one stop per page would never certify it.
+              stops.length,
+              500,
+            );
             return JSON.stringify({
+              ...stopsPage,
               planilla: {
                 ...compactRoute(route),
                 dispatch_started_at: route.dispatch_started_at ?? null,
                 closed_at: route.closed_at ?? null,
                 declared_cash: toNumberOrNull(route.declared_cash),
-                paradas: stops,
+                paradas: shownStops,
                 paradas_sin_liquidar: pendientes,
                 conciliacion: route.reconciliation ?? null,
               },
@@ -386,8 +465,15 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           ]);
           const rows = (result.data ?? []).map(compactRoute);
 
+          const total = result.pagination?.total ?? rows.length;
           return JSON.stringify({
-            resumen: `${rows.length} planilla(s) de ${result.pagination?.total ?? rows.length} en total`,
+            resumen: `${rows.length} planilla(s) de ${total} en total`,
+            ...pageInfo({
+              shown: rows.length,
+              total,
+              offset: (query.page! - 1) * query.limit!,
+              next: `page=${query.page! + 1}`,
+            }),
             pagina: result.pagination?.page ?? 1,
             paginas: result.pagination?.totalPages ?? 1,
             planillas: rows,
@@ -402,7 +488,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo leer las planillas: ${info.message}`,
             next_step:
@@ -418,7 +504,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'dispatch',
       description:
-        'Arma y edita planillas en borrador: create (ruta + paradas iniciales con conductor/vehículo), update (cabecera en draft), add-stops (agrega remisiones como paradas) y remove (elimina en draft). Lee PRIMERO con list_dispatch_routes (+ route_id): el preview lista paradas afectadas y el handler re-verifica que la ruta siga en draft antes de mutar. Despachar, liquidar y cerrar van por transition_route_stop.',
+        'Arma y edita planillas de reparto en borrador: create (ruta con conductor y paradas), update (cabecera), add-stops (agrega remisiones como paradas) y remove (elimina el borrador). Úsala para «arma la ruta de mañana con estas remisiones». No la uses para despachar, liquidar o cerrar (transition_route_stop) ni para crear las remisiones (manage_dispatch_notes). Requiere permisos de crear, editar y eliminar planillas, una planilla en borrador para editar y, en create, un conductor interno (driver_user_id): con conductor externo créala desde la pantalla de planillas. Lee antes con list_dispatch_routes; las remisiones salen de list_dispatch_notes. Devuelve el resumen y el route_id. Ejemplo: action="create", planned_date="2026-12-28", driver_user_id=12, stops=[{"dispatch_note_id":101}].',
       parameters: {
         type: 'object',
         properties: {
@@ -440,7 +526,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             type: 'string',
             description: 'Fecha planeada de despacho (YYYY-MM-DD).',
           },
-          vehicle_id: { type: 'number', description: 'Vehículo asignado.' },
+          vehicle_id: { type: 'number', description: 'Vehículo asignado (sale de list_vehicles).' },
           driver_user_id: {
             type: 'number',
             description: 'Conductor interno (usuario de la tienda).',
@@ -488,7 +574,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return previewError(
             'Planilla',
-            'Sin tienda ni organización en contexto.',
+            'No sé en qué tienda estás: abre la tienda en el panel antes de seguir.',
           );
         }
 
@@ -570,7 +656,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             if (!stops.length) {
               return previewError(
                 label,
-                'add-stops exige al menos 1 parada en stops (dispatch_note_id).',
+                'add-stops exige al menos 1 parada en stops (dispatch_note_id). Búscalas con list_dispatch_notes.',
               );
             }
             return {
@@ -603,7 +689,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           if (!fields.length) {
             return previewError(
               label,
-              'update exige al menos un campo de cabecera.',
+              'update exige al menos un campo de cabecera (fecha, código, vehículo, conductor o notas): pregunta a la persona qué cambiar.',
             );
           }
           return {
@@ -618,14 +704,14 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             domain: 'dispatch',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Planilla', info.message);
         }
       },
       handler: async (args, context) => {
         if (!context.store_id && !context.organization_id) {
           return toolError(
-            'Sin tienda ni organización en contexto: las planillas están acotadas por tenant.',
+            'No sé en qué tienda estás: abre la tienda en el panel y pide de nuevo las planillas.',
           );
         }
         const action = String(args.action ?? '');
@@ -672,11 +758,17 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   }
                 : {}),
             });
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) {
+              return toolError(
+                checked.message,
+                'Corrige esos datos y vuelve a proponer con manage_dispatch_route.',
+              );
+            }
             const created = await dispatchRoutesService.create(checked.dto);
             return JSON.stringify({
               resumen: `Planilla ${(created as any)?.route_number ?? `#${(created as any)?.id}`} creada en borrador con ${((created as any)?.stops ?? []).length} parada(s). Despáchala con transition_route_stop(dispatch).`,
               route_id: (created as any)?.id,
+              ...(await routeNow(Number((created as any)?.id))),
             });
           }
 
@@ -702,12 +794,20 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: planilla eliminada.`,
               route_id: routeId,
+              ...confirmGone(await readBack(
+                () => stillExists(() => dispatchRoutesService.findOne(routeId)),
+                (fresh) => fresh,
+                'list_dispatch_routes',
+              )),
             });
           }
           if (action === 'add-stops') {
             const stops = Array.isArray(args.stops) ? args.stops : [];
             if (!stops.length) {
-              return toolError('add-stops exige al menos 1 parada en stops.');
+              return toolError(
+                'add-stops exige al menos 1 parada en stops.',
+                'Busca las remisiones con list_dispatch_notes y pasa su dispatch_note_id.',
+              );
             }
             const checked = toValidatedDto(AddStopsDto, {
               stops: stops.map((stop: any) => ({
@@ -717,7 +817,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   : {}),
               })),
             });
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) {
+              return toolError(
+                checked.message,
+                'Verifica las remisiones con list_dispatch_notes.',
+              );
+            }
             const updated = await dispatchRoutesService.addStops(
               routeId,
               checked.dto,
@@ -725,6 +830,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: ${stops.length} parada(s) agregada(s) (${((updated as any)?.stops ?? []).length} en total).`,
               route_id: routeId,
+              ...(await routeNow(routeId)),
             });
           }
           if (action === 'update') {
@@ -757,11 +863,17 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 ? { notes: String(args.notes) }
                 : {}),
             });
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) {
+              return toolError(
+                checked.message,
+                'Corrige esos datos y vuelve a proponer con manage_dispatch_route.',
+              );
+            }
             await dispatchRoutesService.update(routeId, checked.dto);
             return JSON.stringify({
               resumen: `${label}: cabecera actualizada (sigue en borrador).`,
               route_id: routeId,
+              ...(await routeNow(routeId)),
             });
           }
 
@@ -769,10 +881,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${ROUTE_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No pude gestionar la planilla: ${info.message}`,
-            'Lee la planilla con list_dispatch_routes para ver su estado actual y reintenta.',
+            'Revisa con list_dispatch_routes cómo quedó la planilla antes de repetir nada. El conductor se busca con list_store_users y las remisiones con list_dispatch_notes.',
             info.code,
           );
         }
@@ -785,7 +897,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'dispatch',
       description:
-        'Avanza una planilla por su máquina de estados: dispatch (draft→dispatched), start (parada pending→in_progress), settle (liquida con delivered/rejected + montos), release (libera la remisión para reasignarla), close (cierra con declared_cash y calcula cash_variance) y void (anula). Lee PRIMERO la planilla con list_dispatch_routes + route_id. La parada es binaria: pago TOTAL o rejected — partial se rechaza y en ruta no hay crédito.',
+        'Avanza una planilla de reparto. Úsala para «ya salió la ruta» o «el cliente pagó, liquida la parada». Acciones: dispatch (sale a ruta), start (inicia una parada), settle (la liquida como delivered o rejected con montos), release (libera la remisión para otra planilla), close (cierra con el efectivo entregado y calcula la diferencia) y void (anula). No la uses para armar o editar la planilla (manage_dispatch_route) ni para cerrar la caja del punto de venta (close_cash_session). Requiere los cinco permisos de ruta, dirección de entrega en cada parada para despachar y, al cerrar, declared_cash y la caja abierta de quien liquida si la tienda la exige. Lee antes con list_dispatch_routes y su route_id. La parada es de pago total o rejected: no hay parciales ni crédito en ruta. Devuelve la transición y cómo quedó la planilla.',
       parameters: {
         type: 'object',
         properties: {
@@ -853,6 +965,11 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             description:
               'Efectivo físico que trae el conductor (requerido para close, ≥0).',
           },
+          cash_register_session_id: {
+            type: 'number',
+            description:
+              'Caja abierta de quien liquida que recibe el recaudo (close). Obligatoria si la tienda exige caja: si falta, la propuesta responde cuáles hay para preguntar.',
+          },
         },
         required: ['action', 'route_id'],
       },
@@ -883,12 +1000,15 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return previewError(
             'Planilla',
-            'Sin tienda ni organización en contexto.',
+            'No sé en qué tienda estás: abre la tienda en el panel antes de seguir.',
           );
         }
         const routeId = toPositiveInt(args.route_id);
         if (!routeId) {
-          return previewError('Planilla', 'route_id inválido.');
+          return previewError(
+            'Planilla',
+            'route_id debe ser un número entero mayor a cero. Búscalo con list_dispatch_routes.',
+          );
         }
 
         try {
@@ -910,7 +1030,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             if (!stop) {
               return previewError(
                 subject,
-                `La parada ${stopId} no pertenece a esta planilla.`,
+                `La parada ${stopId} no pertenece a esta planilla. Revisa sus paradas con list_dispatch_routes y route_id ${routeId}.`,
               );
             }
           }
@@ -927,7 +1047,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 );
               }
               if ((route.stops ?? []).length === 0) {
-                return previewError(subject, 'La planilla no tiene paradas.');
+                return previewError(
+                  subject,
+                  'La planilla no tiene paradas. Agrégalas con manage_dispatch_route (add-stops).',
+                );
               }
               return {
                 status: 'ok',
@@ -1084,7 +1207,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               if (!reason) {
                 return previewError(
                   `${subject}${stopSubject}`,
-                  'release exige reason: el motivo queda en la auditoría.',
+                  'release exige reason: el motivo queda en la auditoría. Pregúntaselo a la persona.',
                 );
               }
               return {
@@ -1121,16 +1244,16 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               if (declared === null || declared < 0) {
                 return previewError(
                   subject,
-                  'close exige declared_cash (efectivo físico del conductor, ≥0).',
+                  'close exige declared_cash (efectivo físico del conductor, ≥0). Pregunta cuánto entregó.',
                 );
               }
-              const cashCollected = (route.stops ?? [])
-                .filter((s: any) => (s.payment_method ?? 'cash') === 'cash')
-                .reduce(
-                  (sum: number, s: any) =>
-                    sum + Number(s.collected_amount ?? 0),
-                  0,
-                );
+              const cash = await resolveCloseSession(
+                routeId,
+                args.cash_register_session_id,
+              );
+              if (!cash.ok) return previewError(subject, cash.message);
+              // La misma fórmula con la que cierra el servicio.
+              const cashCollected = computeCashCollected(route.stops ?? []);
               const variance =
                 Math.round((declared - cashCollected) * 100) / 100;
               return {
@@ -1149,6 +1272,16 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                     from: null,
                     to: declared,
                   },
+                  ...(cash.session
+                    ? [
+                        {
+                          field: 'cash_register_session_id',
+                          label: 'Caja que recibe el recaudo',
+                          from: null,
+                          to: cash.session.name,
+                        },
+                      ]
+                    : []),
                   {
                     field: 'cash_variance',
                     label: 'Varianza proyectada',
@@ -1176,7 +1309,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               if (reason.length < 3) {
                 return previewError(
                   subject,
-                  'void exige reason de al menos 3 caracteres.',
+                  'void exige reason de al menos 3 caracteres. Pregúntale el motivo a la persona.',
                 );
               }
               return {
@@ -1198,7 +1331,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               return previewError(subject, `action "${action}" no soportada.`);
           }
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError(
             `Planilla #${routeId}`,
             `No se pudo proyectar la transición: ${info.message}`,
@@ -1221,11 +1354,16 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         }
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
-            error: 'Sin tienda ni organización en contexto.',
+            error: 'No sé en qué tienda estás: abre la tienda en el panel antes de seguir.',
           });
         }
         const routeId = toPositiveInt(args.route_id);
-        if (!routeId) return JSON.stringify({ error: 'route_id inválido.' });
+        if (!routeId) {
+          return JSON.stringify({
+            error: 'route_id debe ser un número entero mayor a cero.',
+            next_step: 'Búscalo con list_dispatch_routes.',
+          });
+        }
 
         try {
           // Re-verificación: el preview es proyección, no transacción — el
@@ -1284,12 +1422,14 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 paradas: (updated.stops ?? []).length,
                 next_step:
                   'En ruta, marca cada parada con start y liquídala con settle (o libérala con release).',
+                ...(await routeNow(routeId)),
               });
             }
             case 'start': {
               if (!['dispatched', 'in_transit'].includes(route.status)) {
                 return toolError(
                   `La planilla está '${route.status}': primero despáchala.`,
+                  'Revisa su estado con list_dispatch_routes y propone dispatch con transition_route_stop.',
                 );
               }
               const updated = await routeFlowService.startStop(
@@ -1304,18 +1444,21 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 ...(route.status === 'dispatched'
                   ? { planilla_auto: 'dispatched → in_transit' }
                   : {}),
+                ...(await routeNow(routeId, Number(stop.id))),
               });
             }
             case 'settle': {
               if (!['dispatched', 'in_transit'].includes(route.status)) {
                 return toolError(
                   `La planilla está '${route.status}': no se puede liquidar.`,
+                  'Revisa su estado con list_dispatch_routes.',
                 );
               }
               const result = String(args.result ?? '');
               if (!SETTLE_RESULTS.includes(result)) {
                 return toolError(
                   `result "${result || '—'}" inválido: usa delivered o rejected.`,
+                  'Vuelve a proponer settle con uno de esos dos.',
                 );
               }
               const validated = toValidatedDto(SettleStopDto, {
@@ -1340,7 +1483,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   : {}),
                 ...(args.notes ? { notes: String(args.notes) } : {}),
               });
-              if (!validated.ok) return toolError(validated.message);
+              if (!validated.ok) {
+                return toolError(
+                  validated.message,
+                  'Corrige esos datos y vuelve a proponer settle.',
+                );
+              }
               const updated = await routeFlowService.settleStop(
                 routeId,
                 Number(stop.id),
@@ -1356,15 +1504,24 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 retencion: Number(updated.withholding_amount ?? 0),
                 next_step:
                   'Cuando todas las paradas estén liquidadas o liberadas, cierra con close + declared_cash.',
+                ...(await routeNow(routeId, Number(stop.id))),
               });
             }
             case 'release': {
               const reason = String(args.reason ?? '').trim();
               if (!reason) {
-                return toolError('release exige reason con el motivo.');
+                return toolError(
+                  'release exige reason con el motivo.',
+                  'Pregunta el motivo y vuelve a proponer release.',
+                );
               }
               const validated = toValidatedDto(ReleaseStopDto, { reason });
-              if (!validated.ok) return toolError(validated.message);
+              if (!validated.ok) {
+                return toolError(
+                  validated.message,
+                  'Corrige el motivo y vuelve a proponer release.',
+                );
+              }
               await routeFlowService.releaseStop(
                 routeId,
                 Number(stop.id),
@@ -1377,6 +1534,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 transicion: `${stop.status} → released`,
                 next_step:
                   'La remisión quedó libre: puedes asignarla a otra planilla en borrador.',
+                ...(await routeNow(routeId, Number(stop.id))),
               });
             }
             case 'close': {
@@ -1392,13 +1550,31 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   'Lista las paradas pendientes con list_dispatch_routes + route_id.',
                 );
               }
+              const cash = await resolveCloseSession(
+                routeId,
+                args.cash_register_session_id,
+              );
+              if (!cash.ok) {
+                return toolError(
+                  cash.message,
+                  'Pregunta qué caja recibe el recaudo y vuelve a proponer el cierre.',
+                );
+              }
               const validated = toValidatedDto(CloseDispatchRouteDto, {
+                ...(cash.session
+                  ? { cash_register_session_id: cash.session.id }
+                  : {}),
                 ...(args.declared_cash !== undefined
                   ? { declared_cash: args.declared_cash }
                   : {}),
                 ...(args.notes ? { notes: String(args.notes) } : {}),
               });
-              if (!validated.ok) return toolError(validated.message);
+              if (!validated.ok) {
+                return toolError(
+                  validated.message,
+                  'Corrige declared_cash y vuelve a proponer el cierre.',
+                );
+              }
               const updated = await routeFlowService.close(
                 routeId,
                 validated.dto,
@@ -1409,12 +1585,14 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 declarado: Number(updated.declared_cash ?? 0),
                 recaudado: Number(updated.total_collected ?? 0),
                 varianza: Number(updated.cash_variance ?? 0),
+                ...(await routeNow(routeId)),
               });
             }
             case 'void': {
               if (['closed', 'voided'].includes(route.status)) {
                 return toolError(
                   `No se puede anular una planilla '${route.status}'.`,
+                  'Revisa su estado con list_dispatch_routes.',
                 );
               }
               const validated = toValidatedDto(VoidDispatchRouteDto, {
@@ -1423,7 +1601,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   : {}),
                 ...(args.notes ? { notes: String(args.notes) } : {}),
               });
-              if (!validated.ok) return toolError(validated.message);
+              if (!validated.ok) {
+                return toolError(
+                  validated.message,
+                  'Pregunta el motivo y vuelve a proponer void.',
+                );
+              }
               const updated = await routeFlowService.void(
                 routeId,
                 validated.dto,
@@ -1431,16 +1614,18 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 planilla: updated.route_number ?? routeId,
                 transicion: '→ voided',
+                ...(await routeNow(routeId)),
               });
             }
             default:
               return toolError(`action "${action}" no soportada.`);
           }
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No se pudo ejecutar ${action} sobre la planilla ${routeId}: ${info.message}`,
-            'Re-lee la planilla con list_dispatch_routes + route_id y ajusta la propuesta a su estado actual.',
+            toolNextStep(info.code) ??
+              'Revisa la planilla con list_dispatch_routes y su route_id antes de proponer nada. Una dirección faltante se corrige en la remisión (pantalla de Remisiones).',
             info.code,
           );
         }
@@ -1453,7 +1638,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'dispatch',
       description:
-        'Gestiona remisiones (dispatch_notes): create_from_order crea una remisión desde UNA orden con sus líneas, create_from_orders_batch crea remisiones en lote (quick-accept de lo pendiente por defecto, resultado parcial por orden), update edita una remisión en borrador y remove elimina una remisión en borrador. La lectura previa vive en el preview (lee la remisión/órdenes antes de proponer) y el handler la re-verifica.',
+        'Gestiona remisiones: create_from_order (desde una orden, eligiendo líneas y cantidades), create_from_orders_batch (varias órdenes a la vez, por defecto todo lo pendiente), update y remove (solo en borrador). Úsala para «haz la remisión de 5 unidades del pedido 55» o «remisiona estos pedidos». No la uses para remisionar de una todo lo pendiente de una sola orden (create_dispatch_note) ni para consultar remisiones (list_dispatch_notes). Requiere permisos de crear, editar y eliminar remisiones y, para crear, una orden en preparación o pendiente de pago, con envío y dirección de entrega, que no sea de entrega inmediata ni tenga platos pendientes en cocina. Devuelve la remisión o, en lote, cuántas se crearon y el resultado por orden (máximo 50, primero las fallidas). Ejemplo: action="create_from_order", order_id=55, items=[{"order_item_id":7,"dispatched_quantity":3}].',
       parameters: {
         type: 'object',
         properties: {
@@ -1567,7 +1752,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return previewError(
             'Remisión',
-            'Sin tienda ni organización en contexto.',
+            'No sé en qué tienda estás: abre la tienda en el panel antes de seguir.',
           );
         }
 
@@ -1578,14 +1763,14 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               if (!orderId) {
                 return previewError(
                   'Nueva remisión',
-                  'create_from_order exige order_id.',
+                  'create_from_order exige order_id. Búscalo con find_order.',
                 );
               }
               const items = Array.isArray(args.items) ? args.items : [];
               if (!items.length) {
                 return previewError(
                   'Nueva remisión',
-                  'create_from_order exige items con order_item_id + dispatched_quantity.',
+                  'create_from_order exige items con order_item_id + dispatched_quantity. Las líneas salen de get_order.',
                 );
               }
               const validated = toValidatedDto(CreateFromOrderDto, {
@@ -1654,7 +1839,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               if (!orders.length || orders.length > 100) {
                 return previewError(
                   'Lote de remisiones',
-                  'create_from_orders_batch exige orders con 1 a 100 IDs.',
+                  'create_from_orders_batch exige orders con 1 a 100 IDs. Búscalos con list_orders.',
                 );
               }
               const validated = toValidatedDto(CreateFromOrdersBatchDto, {
@@ -1720,14 +1905,14 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               if (!noteId) {
                 return previewError(
                   'Remisión',
-                  `${action} exige dispatch_note_id.`,
+                  `${action} exige dispatch_note_id. Búscalo con list_dispatch_notes.`,
                 );
               }
               let note: any;
               try {
                 note = await dispatchNotesService.findOne(noteId);
               } catch (error) {
-                const info = describeError(error);
+                const info = describeToolError(error);
                 return previewError(
                   `Remisión #${noteId}`,
                   info.message ||
@@ -1737,7 +1922,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               if (note.status !== 'draft') {
                 return previewError(
                   `Remisión ${note.dispatch_number ?? `#${noteId}`}`,
-                  `Solo se puede ${action === 'update' ? 'editar' : 'eliminar'} en borrador (actual: '${note.status}').`,
+                  `Solo se puede ${action === 'update' ? 'editar' : 'eliminar'} en borrador (actual: '${note.status}'). Una confirmada se anula desde la pantalla de Remisiones.`,
                 );
               }
               if (action === 'remove') {
@@ -1805,7 +1990,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               return previewError('Remisión', `action "${action}" no soportada.`);
           }
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError(
             'Remisión',
             `No se pudo proyectar la operación: ${info.message}`,
@@ -1821,7 +2006,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         }
         if (!context.store_id && !context.organization_id) {
           return JSON.stringify({
-            error: 'Sin tienda ni organización en contexto.',
+            error: 'No sé en qué tienda estás: abre la tienda en el panel antes de seguir.',
           });
         }
 
@@ -1830,7 +2015,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             case 'create_from_order': {
               const orderId = toPositiveInt(args.order_id);
               if (!orderId) {
-                return toolError('create_from_order exige order_id.');
+                return toolError(
+                  'create_from_order exige order_id.',
+                  'Búscalo con find_order.',
+                );
               }
               const validated = toValidatedDto(CreateFromOrderDto, {
                 ...(args.direction
@@ -1850,7 +2038,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   : {}),
                 ...(args.items !== undefined ? { items: args.items } : {}),
               });
-              if (!validated.ok) return toolError(validated.message);
+              if (!validated.ok) {
+                return toolError(
+                  validated.message,
+                  'Revisa la orden y sus líneas con get_order y corrige los datos.',
+                );
+              }
               const created = await dispatchNotesService.createFromOrder(
                 orderId,
                 validated.dto,
@@ -1859,6 +2052,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 remision: compactNote(created),
                 next_step:
                   'La remisión quedó disponible para asignarla a una planilla en borrador.',
+                ...(await noteNow(Number((created as any)?.id))),
               });
             }
             case 'create_from_orders_batch': {
@@ -1878,7 +2072,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   ? { route_assignment: args.route_assignment }
                   : {}),
               });
-              if (!validated.ok) return toolError(validated.message);
+              if (!validated.ok) {
+                return toolError(
+                  validated.message,
+                  'Revisa las órdenes con list_orders y corrige los datos.',
+                );
+              }
               const batch = await dispatchNotesService.createFromOrdersBatch(
                 validated.dto,
               );
@@ -1888,14 +2087,46 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               const failed = batch.results.filter(
                 (r) => r.status === 'failed',
               );
+              const createdIds = batch.results.flatMap((r) =>
+                r.status === 'created' ? [r.dispatch_note_id] : [],
+              );
+              const checkedIds = createdIds.slice(0, 25);
               return JSON.stringify({
+                ...(checkedIds.length
+                  ? await readBack(
+                      () =>
+                        Promise.all(
+                          checkedIds.map((id) =>
+                            dispatchNotesService.findOne(id),
+                          ),
+                        ),
+                      (notes: any[]) => ({
+                        comprobadas: notes.length,
+                        de: createdIds.length,
+                        remisiones: notes.map((n) => ({
+                          dispatch_note_id: n.id,
+                          numero: n.dispatch_number,
+                          estado: n.status,
+                        })),
+                      }),
+                      'list_dispatch_notes',
+                    )
+                  : {}),
                 creadas: created,
                 de: batch.results.length,
                 parcial: batch.partial,
-                resultados: batch.results,
+                resultados: [
+                  ...failed,
+                  ...batch.results.filter((r) => r.status !== 'failed'),
+                ].slice(0, MAX_DETAIL_ROWS),
+                ...pageInfo({
+                  shown: Math.min(batch.results.length, MAX_DETAIL_ROWS),
+                  total: batch.results.length,
+                  next: 'list_dispatch_notes para ver las demás',
+                }),
                 ...(failed.length
                   ? {
-                      next_step: `Revisa ${failed.length} orden(es) fallida(s) en resultados y corrige stock o datos antes de reintentar.`,
+                      next_step: `Revisa ${failed.length} orden(es) fallida(s) en resultados y corrige stock o datos antes de proponer solo esas órdenes otra vez.`,
                     }
                   : {}),
               });
@@ -1904,7 +2135,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             case 'remove': {
               const noteId = toPositiveInt(args.dispatch_note_id);
               if (!noteId) {
-                return toolError(`${action} exige dispatch_note_id.`);
+                return toolError(
+                  `${action} exige dispatch_note_id.`,
+                  'Búscalo con list_dispatch_notes.',
+                );
               }
               // Re-verificación: la remisión pudo salir de borrador (confirmar,
               // asignar a ruta) entre el preview y el apply.
@@ -1912,7 +2146,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               if (note.status !== 'draft') {
                 return toolError(
                   `La remisión ${note.dispatch_number ?? noteId} ya no está en borrador (actual: '${note.status}').`,
-                  'Las remisiones confirmadas no se editan ni eliminan: anúlalas por el flujo de remisiones si aplica.',
+                  'Las remisiones confirmadas no se editan ni eliminan: se anulan desde la pantalla de Remisiones si aplica.',
                 );
               }
               if (action === 'remove') {
@@ -1920,6 +2154,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 return JSON.stringify({
                   remision: note.dispatch_number ?? noteId,
                   eliminada: true,
+                  ...confirmGone(await readBack(
+                    () =>
+                      stillExists(() => dispatchNotesService.findOne(noteId)),
+                    (fresh) => fresh,
+                    'list_dispatch_notes',
+                  )),
                 });
               }
               const validated = toValidatedDto(UpdateDispatchNoteDto, {
@@ -1936,21 +2176,29 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   ? { dispatch_location_id: args.dispatch_location_id }
                   : {}),
               });
-              if (!validated.ok) return toolError(validated.message);
+              if (!validated.ok) {
+                return toolError(
+                  validated.message,
+                  'Corrige esos datos y vuelve a proponer update.',
+                );
+              }
               const updated = await dispatchNotesService.update(
                 noteId,
                 validated.dto,
               );
-              return JSON.stringify({ remision: compactNote(updated) });
+              return JSON.stringify({
+                remision: compactNote(updated),
+                ...(await noteNow(noteId)),
+              });
             }
             default:
               return toolError(`action "${action}" no soportada.`);
           }
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No se pudo ejecutar ${action}: ${info.message}`,
-            'Verifica los IDs y el estado borrador de la remisión antes de reintentar.',
+            'Revisa con list_dispatch_notes qué quedó hecho antes de repetir nada. Estado, dirección y entrega de la orden se miran con get_order y las comandas con list_kitchen_tickets.',
             info.code,
           );
         }
@@ -1964,7 +2212,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       domain: 'dispatch',
       readOnly: true,
       description:
-        'Lee el mapa de una planilla: origen, paradas ubicadas con coordenadas, entregadas y no-ubicadas (con el motivo para fijarlas en el mapa). Con include_pdf devuelve además la ficha del PDF de la planilla (listo para descargar y su tamaño). Solo lectura: para corregir una parada sin ubicación edita la dirección de su remisión.',
+        'Muestra el mapa de una planilla: punto de salida, paradas ubicadas con coordenadas, cuántas ya se entregaron y cuáles no se pudieron ubicar. Úsala para «muéstrame la ruta en el mapa» o «¿qué paradas no tienen ubicación?». No la uses para los cobros o el estado de la planilla (list_dispatch_routes) ni para cambiar paradas (manage_dispatch_route). No tiene requisitos. Devuelve hasta 50 paradas y 50 sin ubicar, con el total y si hay más; con include_pdf agrega el nombre y tamaño del PDF imprimible. Una parada sin ubicación se corrige en la dirección de su remisión.',
       parameters: {
         type: 'object',
         properties: {
@@ -1972,6 +2220,15 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             type: 'number',
             description:
               'ID de la planilla (resuélvelo con list_dispatch_routes).',
+          },
+          limit: {
+            type: 'number',
+            description:
+              'Cuántas paradas mostrar (por defecto y máximo 50).',
+          },
+          offset: {
+            type: 'number',
+            description: 'Desde qué parada seguir (por defecto 0).',
           },
           include_pdf: {
             type: 'boolean',
@@ -1985,31 +2242,50 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       handler: async (args, context) => {
         if (!context.store_id && !context.organization_id) {
           return toolError(
-            'Sin tienda ni organización en contexto: las planillas están acotadas por tenant.',
+            'No sé en qué tienda estás: abre la tienda en el panel y pide de nuevo las planillas.',
           );
         }
         const routeId = toPositiveInt(args.route_id);
         if (!routeId) {
           return toolError(
-            'route_id inválido.',
+            'route_id debe ser un número entero mayor a cero.',
             'Lee la planilla con list_dispatch_routes y pasa su route_id.',
           );
         }
 
         try {
           const map = await dispatchRoutesService.getMapStops(routeId);
+          const located = pageRows<any>(
+            (map as any)?.stops ?? [],
+            args,
+            MAX_DETAIL_ROWS,
+            MAX_DETAIL_ROWS,
+          );
+          const unlocated = pageRows<any>(
+            (map as any)?.unlocated ?? [],
+            args,
+            MAX_DETAIL_ROWS,
+            MAX_DETAIL_ROWS,
+          );
           const payload: Record<string, unknown> = {
             planilla: `Planilla #${routeId}`,
+            ...located.page,
             origen: (map as any)?.origin ?? null,
-            paradas: ((map as any)?.stops ?? []).map((stop: any) => ({
-              stop_id: stop.stop_id ?? stop.id,
+            paradas: located.rows.map((stop) => ({
+              stop_id: stop.stopId ?? stop.stop_id ?? stop.id,
               sequence: stop.stop_sequence ?? stop.sequence,
               lat: stop.lat ?? stop.latitude,
               lng: stop.lng ?? stop.longitude,
-              customer: stop.customer ?? stop.customer_name ?? null,
+              customer:
+                stop.customerName ??
+                stop.customer ??
+                stop.customer_name ??
+                null,
             })),
             entregadas: ((map as any)?.delivered ?? []).length,
-            sin_ubicar: ((map as any)?.unlocated ?? []).map((stop: any) => ({
+            total_sin_ubicar: unlocated.page.total,
+            hay_mas_sin_ubicar: unlocated.page.has_more,
+            sin_ubicar: unlocated.rows.map((stop) => ({
               dispatch_note_id:
                 stop.dispatchNoteId ?? stop.dispatch_note_id,
               customer_address:
@@ -2030,7 +2306,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           }
           return JSON.stringify(payload);
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No pude leer el mapa: ${info.message}`,
             'Verifica el route_id con list_dispatch_routes.',
@@ -2047,7 +2323,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       domain: 'dispatch',
       readOnly: true,
       description:
-        'Lista remisiones (despachos) con filtros por estado o texto, o devuelve el detalle de UNA remisión (líneas, cliente, dirección snapshot, orden vinculada) cuando pasas dispatch_note_id. Con include_stats agrega el conteo por estado. Es la lectura habilitante antes de manage_dispatch_notes y de armar paradas en manage_dispatch_route.',
+        'Lista las remisiones o muestra el detalle de una (líneas, cliente y dirección) si pasas dispatch_note_id. Úsala para «¿qué remisiones están por despachar?» o «muéstrame la remisión 101», y antes de manage_dispatch_notes o de armar paradas. No la uses para planillas de reparto (list_dispatch_routes) ni para órdenes de venta (list_orders). No tiene requisitos. Devuelve hasta 10 por página (máximo 50) con total y si hay más; el detalle trae hasta 50 líneas. Con include_stats agrega el conteo por estado.',
       parameters: {
         type: 'object',
         properties: {
@@ -2069,7 +2345,13 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 10, máximo 50).',
+            description:
+              'Filas por página (por defecto 10, máximo 50). En el detalle, líneas a mostrar (por defecto y máximo 50).',
+          },
+          offset: {
+            type: 'number',
+            description:
+              'Solo en el detalle: desde qué línea seguir (por defecto 0).',
           },
           include_stats: {
             type: 'boolean',
@@ -2082,7 +2364,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       handler: async (args, context) => {
         if (!context.store_id && !context.organization_id) {
           return toolError(
-            'Sin tienda ni organización en contexto: las remisiones están acotadas por tenant.',
+            'No sé en qué tienda estás: abre la tienda en el panel y pide de nuevo las remisiones.',
           );
         }
         if (
@@ -2091,27 +2373,38 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         ) {
           return toolError(
             `status "${args.status}" inválido. Valores válidos: ${NOTE_STATUSES.join(', ')}.`,
+            'Repite list_dispatch_notes con uno de esos estados.',
           );
         }
 
         try {
           const noteId = toPositiveInt(args.dispatch_note_id);
           if (args.dispatch_note_id !== undefined && !noteId) {
-            return toolError('dispatch_note_id inválido.');
+            return toolError(
+              'dispatch_note_id debe ser un número entero mayor a cero.',
+              'Búscalo con list_dispatch_notes sin dispatch_note_id.',
+            );
           }
           if (noteId) {
             const note = await dispatchNotesService.findOne(noteId);
+            const lines = Array.isArray((note as any)?.dispatch_note_items)
+              ? pageRows<any>(
+                  (note as any).dispatch_note_items,
+                  args,
+                  MAX_DETAIL_ROWS,
+                  MAX_DETAIL_ROWS,
+                )
+              : null;
             return JSON.stringify({
+              ...(lines?.page ?? {}),
               remision: {
                 ...compactNote(note),
                 customer_address:
                   (note as any)?.customer_address ?? null,
-                items: Array.isArray((note as any)?.dispatch_note_items)
-                  ? (note as any).dispatch_note_items.map((line: any) => ({
-                      product: line.product_name ?? `#${line.product_id}`,
-                      quantity: toNumberOrNull(line.dispatched_quantity),
-                    }))
-                  : undefined,
+                items: lines?.rows.map((line) => ({
+                  product: line.product_name ?? `#${line.product_id}`,
+                  quantity: toNumberOrNull(line.dispatched_quantity),
+                })),
               },
               next_step:
                 'Para mutarla usa manage_dispatch_notes; para subirla a una planilla usa manage_dispatch_route(add-stops).',
@@ -2130,15 +2423,24 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               : Promise.resolve(null),
           ]);
           const rows = (result.data ?? []).map(compactNote);
+          const total = result.pagination?.total ?? rows.length;
+          const page = Math.max(Number(args.page) || 1, 1);
+          const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 50);
           return JSON.stringify({
-            resumen: `${rows.length} remisión(es) de ${result.pagination?.total ?? rows.length} en total`,
+            resumen: `${rows.length} remisión(es) de ${total} en total`,
+            ...pageInfo({
+              shown: rows.length,
+              total,
+              offset: (page - 1) * limit,
+              next: `page=${page + 1}`,
+            }),
             pagina: result.pagination?.page ?? 1,
             paginas: result.pagination?.totalPages ?? 1,
             remisiones: rows,
             ...(stats ? { stats } : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No pude leer las remisiones: ${info.message}`,
             'Verifica el dispatch_note_id con list_dispatch_notes sin filtros.',
@@ -2154,7 +2456,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'dispatch',
       description:
-        'Crea, edita o retira vehículos de la flota: create (placa + marca/modelo + capacidad + conductor principal), update (cambia datos o desactiva con is_active=false) y remove (retira; un vehículo en planilla no cerrada no se elimina: se desactiva). El preview muestra el cambio from→to con la placa como sujeto y el handler re-verifica el vehículo antes de mutar.',
+        'Crea, edita o retira vehículos de reparto: create (placa, marca, modelo, capacidad y conductor principal), update (cambia datos o desactiva con is_active=false) y remove (elimina). Úsala para «registra la moto con placa ABC123» o «saca de servicio el camión». No la uses para armar rutas (manage_dispatch_route) ni para crear el usuario del conductor (invite_store_user). Requiere permisos de crear, editar y eliminar flota; create exige conductor principal (búscalo con list_store_users). remove solo funciona si el vehículo no está en ninguna planilla no anulada, incluidas las cerradas: si no, desactívalo. Devuelve el resumen y el vehicle_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -2165,7 +2467,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           },
           vehicle_id: {
             type: 'number',
-            description: 'ID del vehículo (requerido en update y remove).',
+            description: 'ID del vehículo, de list_vehicles (requerido en update y remove).',
           },
           plate: {
             type: 'string',
@@ -2220,7 +2522,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return previewError(
             'Flota',
-            'Sin tienda ni organización en contexto.',
+            'No sé en qué tienda estás: abre la tienda en el panel antes de seguir.',
           );
         }
 
@@ -2228,7 +2530,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           if (action === 'create') {
             const plate = String(args.plate ?? '').trim();
             if (!plate) {
-              return previewError('Alta de vehículo', 'create exige plate.');
+              return previewError(
+                'Alta de vehículo',
+                'create exige plate. Pregunta la placa a la persona.',
+              );
             }
             return {
               status: 'ok',
@@ -2261,7 +2566,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
 
           const vehicleId = toPositiveInt(args.vehicle_id);
           if (!vehicleId) {
-            return previewError('Flota', `${action} exige vehicle_id.`);
+            return previewError(
+              'Flota',
+              `${action} exige vehicle_id. Lo trae la planilla (list_dispatch_routes) o la pantalla de Flota.`,
+            );
           }
           const vehicle = await vehiclesService.findOne(vehicleId);
           const label = `Vehículo ${(vehicle as any)?.plate ?? `#${vehicleId}`}`;
@@ -2278,7 +2586,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 },
               ],
               message:
-                'Si el vehículo está en una planilla no cerrada, el retiro se rechaza: desactívalo con update(is_active=false) en su lugar.',
+                'Si el vehículo está en alguna planilla no anulada (incluso cerrada), el retiro se rechaza: desactívalo con update y is_active=false.',
               domain: 'dispatch',
             };
           }
@@ -2294,7 +2602,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             'notes',
           ].filter((field) => args[field] !== undefined);
           if (!fields.length) {
-            return previewError(label, 'update exige al menos un campo.');
+            return previewError(
+              label,
+              'update exige al menos un campo: pregunta a la persona qué cambiar.',
+            );
           }
           return {
             status: 'ok',
@@ -2308,14 +2619,14 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             domain: 'dispatch',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Flota', info.message);
         }
       },
       handler: async (args, context) => {
         if (!context.store_id && !context.organization_id) {
           return toolError(
-            'Sin tienda ni organización en contexto: la flota está acotada por tenant.',
+            'No sé en qué tienda estás: abre la tienda en el panel antes de cambiar la flota.',
           );
         }
         const action = String(args.action ?? '');
@@ -2343,17 +2654,26 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 : {}),
               ...(args.notes ? { notes: String(args.notes) } : {}),
             });
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) {
+              return toolError(
+                checked.message,
+                'Corrige esos datos; el conductor se busca con list_store_users.',
+              );
+            }
             const created = await vehiclesService.create(checked.dto);
             return JSON.stringify({
               resumen: `Vehículo placa ${(created as any)?.plate} dado de alta (#${(created as any)?.id}).`,
               vehicle_id: (created as any)?.id,
+              ...(await vehicleNow(Number((created as any)?.id))),
             });
           }
 
           const vehicleId = toPositiveInt(args.vehicle_id);
           if (!vehicleId) {
-            return toolError(`${action} exige vehicle_id.`);
+            return toolError(
+              `${action} exige vehicle_id.`,
+              'Lo trae la planilla (list_dispatch_routes) o la pantalla de Flota.',
+            );
           }
           // Re-verificación: el vehículo pudo cambiar tras el preview.
           const current = await vehiclesService.findOne(vehicleId);
@@ -2364,6 +2684,11 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: vehículo retirado de la flota.`,
               vehicle_id: vehicleId,
+              ...confirmGone(await readBack(
+                () => stillExists(() => vehiclesService.findOne(vehicleId)),
+                (fresh) => fresh,
+                'list_dispatch_routes',
+              )),
             });
           }
           if (action === 'update') {
@@ -2396,11 +2721,17 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 ? { notes: String(args.notes) }
                 : {}),
             });
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) {
+              return toolError(
+                checked.message,
+                'Corrige esos datos y vuelve a proponer update.',
+              );
+            }
             await vehiclesService.update(vehicleId, checked.dto);
             return JSON.stringify({
               resumen: `${label}: vehículo actualizado.`,
               vehicle_id: vehicleId,
+              ...(await vehicleNow(vehicleId)),
             });
           }
 
@@ -2408,10 +2739,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${VEHICLE_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return toolError(
             `No pude gestionar el vehículo: ${info.message}`,
-            'Si está en una planilla no cerrada, desactívalo con update(is_active=false) en vez de retirarlo.',
+            action === 'remove'
+              ? 'Si está en alguna planilla no anulada, desactívalo con update y is_active=false en vez de retirarlo.'
+              : 'Revisa en la pantalla de Flota cómo quedó antes de repetir nada; el conductor se busca con list_store_users.',
             info.code,
           );
         }

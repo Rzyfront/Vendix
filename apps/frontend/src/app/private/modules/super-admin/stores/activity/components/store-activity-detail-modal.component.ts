@@ -191,6 +191,7 @@ function defaultTo(): string {
         <!-- Filtros propios en dropdown -->
         <div class="mt-3 flex items-center justify-end">
           <app-options-dropdown
+            [adaptive]="true"
             [filters]="filterConfigs"
             [filterValues]="filterValues()"
             title="Filtros"
@@ -247,6 +248,7 @@ export class StoreActivityDetailModalComponent {
       key: 'range',
       label: 'Rango de fechas',
       type: 'date-range',
+      calendar: true,
     },
     {
       key: 'channel',

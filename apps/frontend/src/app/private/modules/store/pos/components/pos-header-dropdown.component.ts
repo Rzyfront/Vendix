@@ -5,16 +5,18 @@ import {
   signal,
   HostListener,
 } from '@angular/core';
-import { NgClass, DatePipe } from '@angular/common';
+import { NgClass } from '@angular/common';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import type { BusinessHours } from '../../../../../core/models/store-settings.interface';
 import { CashRegisterSession } from '../services/pos-cash-register.service';
 import { PosCustomer } from '../models/customer.model';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
+import { panelClock } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-pos-header-dropdown',
   standalone: true,
-  imports: [NgClass, DatePipe, IconComponent],
+  imports: [PanelDatePipe, NgClass, IconComponent],
   template: `
     <!-- Stitch paso 11 — chrome desktop del POS: píldora de estado con
          trigger 44px, panel menu con filas-botón 44px, foco 3px primary,
@@ -177,7 +179,7 @@ import { PosCustomer } from '../models/customer.model';
                   cashSession()!.register?.name || 'Caja'
                 }}</span>
                 <span class="text-neutral-600 text-xs">{{
-                  cashSession()!.opened_at | date: 'shortTime'
+                  cashSession()!.opened_at | panelDate: 'shortTime'
                 }}</span>
               </div>
               <div class="flex items-center gap-1.5" role="group" aria-label="Acciones de caja">
@@ -272,10 +274,10 @@ export class PosHeaderDropdownComponent {
     if (hours.blocks && hours.blocks.length > 0) {
       return hours.blocks
         .filter(b => b.open !== 'closed' && b.close !== 'closed')
-        .map(b => `${b.open} – ${b.close}`)
+        .map(b => `${panelClock(b.open)} – ${panelClock(b.close)}`)
         .join(', ');
     }
-    return `${hours.open} – ${hours.close}`;
+    return `${panelClock(hours.open)} – ${panelClock(hours.close)}`;
   }
 
   customerDisplayName(customer: PosCustomer | null | undefined): string {

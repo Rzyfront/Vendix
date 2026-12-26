@@ -37,7 +37,7 @@ export const CONNECTOR_FIX_LINK: Partial<Record<ConnectorKey, { route: string; l
   outbound_webhook: { route: '/admin/workflows/integrations', label: 'Ir a Integraciones' },
   inbound_webhook: { route: '/admin/workflows', label: 'Abrir mis flujos' },
   email_in: { route: '/admin/workflows', label: 'Abrir mis flujos' },
-  whatsapp: { route: '/admin/integrations/channels', label: 'Conectar WhatsApp' },
+  whatsapp: { route: '/admin/integrations/connectors', label: 'Conectar WhatsApp' },
   dian: { route: '/admin/invoicing/dian-config', label: 'Configurar facturación' },
   wompi: { route: '/admin/settings/payments', label: 'Configurar pagos' },
   telegram: { route: '/admin/workflows/integrations', label: 'Crear la API key' },

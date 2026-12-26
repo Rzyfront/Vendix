@@ -1,6 +1,10 @@
 import { createHash } from 'crypto';
 import { dianAmount, dianSum } from './dian-money.util';
-import { dianPartyId, onlyDigits } from '../../../../common/utils/nit.util';
+import {
+  dianPartyId,
+  dianSellerId,
+  onlyDigits,
+} from '../../../../common/utils/nit.util';
 
 /**
  * CUFE / CUDE / CUDS calculator (Codigo Unico de Facturacion / Documento
@@ -87,7 +91,7 @@ export class CufeCalculator {
       '01', // CodImp — fixed by the annex
       dianAmount(params.tax_iva),
       dianAmount(params.total_amount),
-      dianPartyId(params.seller_id, params.seller_document_type),
+      dianSellerId(params.seller_id, params.seller_document_type),
       // El ABS que expide el documento es siempre NIT: su DV se recorta.
       dianPartyId(params.buyer_nit, params.buyer_document_type ?? '31'),
       params.software_pin,
@@ -214,7 +218,10 @@ export class CufeCalculator {
       `FecFac: ${params.issue_date}`,
       `HorFac: ${params.issue_time}`,
       `NitFac: ${dianPartyId(params.issuer_nit, params.issuer_document_type ?? '31')}`,
-      `DocAdq: ${dianPartyId(params.customer_nit, params.customer_document_type)}`,
+      `DocAdq: ${(params.customer_is_seller ? dianSellerId : dianPartyId)(
+        params.customer_nit,
+        params.customer_document_type,
+      )}`,
       `ValFac: ${dianAmount(params.total_before_tax)}`,
       `ValIva: ${dianAmount(params.tax_iva)}`,
       `ValOtroIm: ${dianSum([params.tax_inc, params.tax_ica, params.tax_other])}`,
@@ -237,6 +244,8 @@ export interface QrContentParams {
   customer_nit: string;
   /** Código DIAN del tipo de identificación del adquiriente (`'13'` CC, `'31'` NIT…). */
   customer_document_type?: string | null;
+  /** Documento soporte y su nota: la contraparte es el vendedor (admite letras). */
+  customer_is_seller?: boolean;
   total_before_tax: string;
   tax_iva: string;
   tax_inc?: string;

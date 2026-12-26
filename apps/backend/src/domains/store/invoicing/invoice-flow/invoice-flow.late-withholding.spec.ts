@@ -15,7 +15,11 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
     };
     const lateWithholding = { registerPending: jest.fn().mockResolvedValue(undefined) };
     const service = new InvoiceFlowService(
-      {} as never,
+      {
+        products: {
+          findMany: jest.fn().mockResolvedValue([{ id: 9, product_type: 'service' }]),
+        },
+      } as never,
       {} as never,
       {} as never,
       {} as never,
@@ -72,6 +76,25 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
     });
   });
 
+  it('una nota de ajuste no se envía si no se pudo leer lo retenido en la compra', async () => {
+    const { service } = build(jest.fn());
+    service.prisma.invoices = { findFirst: jest.fn().mockResolvedValue({}) };
+    service.prisma.withholding_calculations = {
+      findMany: jest.fn().mockRejectedValue(new Error('connection reset')),
+    };
+    await expect(
+      service.resolveWithholdingBatches(
+        { ...invoice, invoice_type: 'support_adjustment_note', related_invoice_id: 9 },
+        true,
+      ),
+    ).rejects.toMatchObject({ errorCode: 'SYS_BUSY_001' });
+  });
+
+  it('un documento soporte sigue su curso si falla el cálculo automático', async () => {
+    const { service } = build(jest.fn().mockRejectedValue(new Error('connection reset')));
+    await expect(service.resolveWithholdingBatches(invoice, true)).resolves.toEqual([]);
+  });
+
   it('QUI-1207: un documento de 2025 se calcula y se guarda con el año 2025', async () => {
     const lines = [{ concept_id: 1, amount: 25_000 }];
     const { service, withholdingFlow } = build(
@@ -92,6 +115,26 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
     expect(withholdingFlow.persistWithholdingLines).toHaveBeenCalledWith(
       expect.objectContaining({ year: 2025, uvt_value_used: 49799 }),
     );
+  });
+
+  it('QUI-1208: el documento soporte dice si cada línea es un bien o un servicio', async () => {
+    const { service, withholdingFlow } = build(
+      jest.fn().mockResolvedValue({ lines: [], uvt_value_used: 0, counterparty_type: null }),
+    );
+    await service.resolveWithholdingBatches(
+      {
+        ...invoice,
+        invoice_items: [
+          { product_id: 9, total_amount: '1190.00', tax_amount: '190.00' },
+          { product_id: null, total_amount: '500.00', tax_amount: '0' },
+        ],
+      },
+      true,
+    );
+    expect(withholdingFlow.resolvePracticed.mock.calls[0][0].items).toEqual([
+      { product_type: 'service', base: 1000, ivaAmount: 190 },
+      { product_type: null, base: 500, ivaAmount: 0 },
+    ]);
   });
 
   it('otro error de retención sigue degradando a vacío sin pendiente', async () => {

@@ -90,7 +90,8 @@
                    nombre. Placeholder neutro si el producto no tiene foto. -->
               @if (item.product?.product_images?.[0]?.image_url; as photo) {
                 <img
-                  [src]="photo"
+                  [appImage]="photo"
+                  display="112px"
                   [alt]="'Foto de ' + (item.product?.name || 'plato')"
                   class="h-10 w-10 shrink-0 rounded-xl object-cover border border-border"
                   loading="lazy"
@@ -167,7 +168,7 @@
             }
             @if (canDeliverItem(item)) {
               <div class="mt-2">
-                <app-button class="w-full" variant="success" size="md" [fullWidth]="true" [customClasses]="deliveryButtonClasses" (clicked)="onDeliverItem(item)" [disabled]="isMutating()" data-testid="kds-detail-item-deliver">
+                <app-button class="w-full" variant="success" size="md" [fullWidth]="true" [customClasses]="deliveryButtonClasses" (clicked)="onDeliverItem(item)" [disabled]="isDeliverLocked(item)" data-testid="kds-detail-item-deliver">
                   <app-icon slot="icon" name="package-check" [size]="18" />
                   Entregar
                 </app-button>
@@ -201,7 +202,8 @@
                     <li class="flex items-start gap-2">
                       @if (addon.image_url) {
                         <img
-                          [src]="addon.image_url"
+                          [appImage]="addon.image_url"
+                          display="112px"
                           [alt]="'Foto de ' + addon.name"
                           class="h-8 w-8 shrink-0 rounded-lg object-cover border border-border"
                           loading="lazy"
@@ -397,6 +399,7 @@
         <app-button
           variant="ghost"
           class="mr-auto"
+          [customClasses]="actionButtonClasses"
           (clicked)="onRevert()"
           [disabled]="isMutating()"
         >
@@ -408,6 +411,7 @@
         <app-button
           variant="outline"
           [class.mr-auto]="!canRevert()"
+          [customClasses]="actionButtonClasses"
           (clicked)="onReprint()"
           data-testid="kds-detail-reprint"
         >
@@ -425,11 +429,12 @@
           </app-button>
         }
       } @else if (t.status === 'pending') {
-        <app-button variant="outline-danger" (clicked)="onCancel()" [disabled]="isMutating() || !canCancelTicket()" [attr.title]="canCancelTicket() ? null : cancelDisabledReason">
+        <app-button variant="outline-danger" [customClasses]="actionButtonClasses" (clicked)="onCancel()" [disabled]="isMutating() || !canCancelTicket()" [attr.title]="canCancelTicket() ? null : cancelDisabledReason">
           <app-icon slot="icon" name="x" [size]="14" /> Cancelar
         </app-button>
         <app-button
           variant="primary"
+          [customClasses]="actionButtonClasses"
           (clicked)="onStart()"
           [disabled]="isMutating() || !canStart()"
           [loading]="isMutating()"
@@ -438,14 +443,14 @@
           <app-icon slot="icon" name="play" [size]="14" /> Iniciar
         </app-button>
       } @else if (t.status === 'in_preparation') {
-        <app-button variant="outline-danger" (clicked)="onCancel()" [disabled]="isMutating() || !canCancelTicket()" [attr.title]="canCancelTicket() ? null : cancelDisabledReason">
+        <app-button variant="outline-danger" [customClasses]="actionButtonClasses" (clicked)="onCancel()" [disabled]="isMutating() || !canCancelTicket()" [attr.title]="canCancelTicket() ? null : cancelDisabledReason">
           <app-icon slot="icon" name="x" [size]="14" /> Cancelar
         </app-button>
-        <app-button variant="success" (clicked)="onReady()" [disabled]="isMutating()" [loading]="isMutating()">
+        <app-button variant="success" [customClasses]="actionButtonClasses" (clicked)="onReady()" [disabled]="isMutating()" [loading]="isMutating()">
           <app-icon slot="icon" name="check" [size]="14" /> Listo
         </app-button>
       } @else if (t.status === 'ready') {
-        <app-button variant="outline-danger" (clicked)="onCancel()" [disabled]="isMutating() || !canCancelTicket()" [attr.title]="canCancelTicket() ? null : cancelDisabledReason">
+        <app-button variant="outline-danger" [customClasses]="actionButtonClasses" (clicked)="onCancel()" [disabled]="isMutating() || !canCancelTicket()" [attr.title]="canCancelTicket() ? null : cancelDisabledReason">
           <app-icon slot="icon" name="x" [size]="14" /> Cancelar
         </app-button>
         <!--
@@ -455,6 +460,7 @@
         -->
         <app-button
           variant="primary"
+          [customClasses]="actionButtonClasses"
           (clicked)="onDeliver()"
           [disabled]="isMutating() || !allTakeaway()"
           [loading]="isMutating()"

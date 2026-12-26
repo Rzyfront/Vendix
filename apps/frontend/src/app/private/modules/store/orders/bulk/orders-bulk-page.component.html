@@ -83,6 +83,7 @@
             (input)="onSearchChange($any($event.target).value)"
           />
           <app-options-dropdown
+            [adaptive]="true"
             [filters]="filterConfigs"
             [filterValues]="filterValues()"
             [isLoading]="fetching()"
@@ -108,7 +109,7 @@
         } @else {
           <!-- Tabla de resultados con checkboxes -->
           <div class="overflow-hidden rounded-lg border border-border bg-surface">
-            <table class="w-full text-left text-xs md:text-sm">
+            <table class="panel-list-table w-full text-left text-xs md:text-sm">
               <thead class="border-b border-border bg-background/50 text-[11px] uppercase tracking-wide text-text-secondary">
                 <tr>
                   <th class="w-10 px-3 py-2">

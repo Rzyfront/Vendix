@@ -1,4 +1,9 @@
 import { Prisma } from '@prisma/client';
+import {
+  mergeReturnedRows,
+  undeliveredRows,
+  type OrderRouteReturns,
+} from '../../dispatch-routes/utils/route-returned-units.util';
 import { prorateShippingTaxRefundCents } from '../../shipping/utils/shipping-tax.util';
 import {
   OrderInvoiceLineSource,
@@ -20,6 +25,9 @@ export const KEPT_LINE_REFUNDS = {
     refund_amount: true,
     tax_amount: true,
     serial_numbers_snapshot: true,
+    // De cuáles unidades es: de las que volvieron con la ruta o del cliente.
+    route_returned_quantity: true,
+    created_at: true,
   },
 } satisfies Prisma.order_items$refund_itemsArgs;
 
@@ -31,6 +39,9 @@ export const KEPT_SHIPPING_REFUNDS = {
 } satisfies Prisma.orders$refundsArgs;
 
 interface KeptLineSource extends OrderInvoiceLineSource {
+  id?: number;
+  product_id?: number | null;
+  product_variant_id?: number | null;
   unit_price?: unknown;
   stock_units_consumed?: number | null;
   serial_numbers_snapshot?: string | null;
@@ -39,10 +50,12 @@ interface KeptLineSource extends OrderInvoiceLineSource {
     refund_amount?: unknown;
     tax_amount?: unknown;
     serial_numbers_snapshot?: string | null;
+    route_returned_quantity?: number | null;
+    created_at?: Date | null;
   }> | null;
 }
 
-interface KeptOrderSource {
+interface KeptOrderSource extends OrderRouteReturns {
   discount_amount?: unknown;
   shipping_cost?: unknown;
   shipping_tax_amount?: unknown;
@@ -88,10 +101,18 @@ function keptTotalPrice(line: KeptLineSource, kept: number, quantity: number) {
  *   with the same projection, so order, refund and invoice add up;
  * - refunded shipping leaves `shipping_cost`, with its share of tax.
  *
+ * QUI-1376 — units a route brought back without charging them («recaudar solo lo
+ * entregado») leave the invoice the same way (`ORDER_ROUTE_RETURNS`). When an
+ * advance had paid them and they were refunded later, they leave only once.
+ *
  * A projection that fails is returned untouched: `createFromOrder` reports it.
  */
 export function keepUnrefundedOrderUnits<T extends KeptOrderSource>(order: T): T {
-  const items = order.order_items ?? [];
+  const undelivered = undeliveredRows(order, order.order_items ?? []);
+  const items = (order.order_items ?? []).map((line) => {
+    const rows = line.id != null ? undelivered.get(line.id) : undefined;
+    return rows ? { ...line, refund_items: mergeReturnedRows(line.refund_items ?? [], rows) } : line;
+  });
   const shipping_refunds = (order.refunds ?? [])
     .map((refund) => cents(refund.shipping_refund))
     .filter((amount) => amount > 0);

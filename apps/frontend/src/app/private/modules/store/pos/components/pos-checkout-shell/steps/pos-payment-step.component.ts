@@ -80,17 +80,21 @@ import {
   stationDepositSkippedMessage,
   withStationDeposits,
 } from '../../../utils/pos-station-deposit.util';
+import { PosSaleReplacementService } from '../../../services/pos-sale-replacement.service';
+import { PosSaleReplacementNoticeComponent } from '../../pos-sale-replacement-notice.component';
 import { PosSellerCodeService } from '../../../services/pos-seller-code.service';
 import { PosSellerCodeFieldComponent } from '../../pos-seller-code-field/pos-seller-code-field.component';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
 import { resolveStockUnitsConsumed } from '../../../utils/line-units.util';
+import { grossBeforeDiscount, unsavedOrderTipBase } from '../../../utils/pos-discount-tax.util';
 import {
   COD_FREE_CREDIT_NOTICE,
   shouldSwitchCodToFreeCredit,
 } from '../../../utils/cod-free-credit.util';
 import { MultiSelectorOption } from '../../../../../../../shared/components/multi-selector/multi-selector.component';
 import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Cobro multimétodo de contado: traduce los tramos del collector al DTO del
@@ -198,6 +202,7 @@ export function isAdoptedOrEditedOrder(
     PosRegisterConfigModalComponent,
     DepositPaymentModalComponent,
     PosSellerCodeFieldComponent,
+    PosSaleReplacementNoticeComponent,
   ],
   templateUrl: './pos-payment-step.component.html',
   styleUrl: './pos-payment-step.component.scss',
@@ -256,6 +261,8 @@ export class PosPaymentStepComponent implements OnInit {
   readonly sessionId = input<number | null>(null);
   /** QUI-1284 — orden guardada que se cobra, para mostrar su vendedor (null = venta nueva). */
   readonly sellerOrderId = input<number | null>(null);
+  /** QUI-1224 — forma de pago elegida en el encabezado de la orden; `null` = la de siempre. */
+  readonly preferredMethodId = input<string | null>(null);
   /** QUI-1284 — pedir el código si esa orden no tiene vendedor (mesa abierta por el comensal). */
   readonly askSellerWithoutOwner = input<boolean>(false);
   /** Anonymous-sale flag owned by the shell (drives collector requireCustomer). */
@@ -328,6 +335,12 @@ export class PosPaymentStepComponent implements OnInit {
   private readonly sellerCodeField = viewChild(PosSellerCodeFieldComponent);
 
   private readonly sellerCode = inject(PosSellerCodeService);
+  /** QUI-1341 — venta a crédito que reemplaza este cobro. */
+  protected readonly saleReplacement = inject(PosSaleReplacementService);
+  protected readonly replacesCreditSale = computed(
+    () =>
+      !this.isAnonymous() && !this.isAlias() && this.saleReplacement.matches(this.cartState()),
+  );
   private readonly paymentService = inject(PosPaymentService);
   private readonly serialNumbersService = inject(SerialNumbersService);
   private readonly cashRegisterService = inject(PosCashRegisterService);
@@ -457,7 +470,7 @@ export class PosPaymentStepComponent implements OnInit {
     this.depositModalAmount.set(minimum);
     this.depositModalTitle.set(stationChargeLegend(item)?.title ?? 'Anticipo de la estación');
     this.depositModalSubtitle.set(
-      [booking?.station_name, booking?.date ? `${booking.date} ${String(booking.start_time ?? '').slice(0, 5)}`.trim() : null]
+      [booking?.station_name, booking?.date ? `${booking.date} ${panelClock(String(booking.start_time ?? '').slice(0, 5))}`.trim() : null]
         .filter((part): part is string => !!part)
         .join(' · ') || null,
     );
@@ -775,6 +788,8 @@ export class PosPaymentStepComponent implements OnInit {
    * read it defensively.
    */
   readonly defaultPaymentForm = computed<PaymentMode>(() => {
+    // Conserva las condiciones de la venta a crédito que reemplaza.
+    if (this.replacesCreditSale()) return 'credito';
     const form = (
       this.settingsFacade.pos() as { default_payment_form?: string } | null
     )?.default_payment_form;
@@ -857,10 +872,25 @@ export class PosPaymentStepComponent implements OnInit {
   });
   /** True while the collector is on the «Sin costo» step (nothing to charge). */
   readonly noCharge = computed<boolean>(() => this.collector()?.noChargeActive() ?? false);
-  /** Backend `resolveTip` uses gross products, never discounted total or shipping. */
+  /**
+   * Base de la propina, la misma del servidor según a dónde va el cobro. La
+   * venta nueva usa los productos con impuesto antes del descuento; una orden ya
+   * guardada (`flow/pay`), su subtotal + impuesto guardados.
+   */
   readonly tipBase = computed<number>(() => {
-    const summary = this.cartState()?.summary;
-    return (summary?.subtotal ?? 0) + (summary?.taxAmount ?? 0);
+    const cart = this.cartState();
+    const collector = this.collector();
+    const legs = collector?.multiEnabled() ? collector.legs() : [];
+    const { route } = this.resolveChargeRoute({
+      mode: collector?.mode() ?? null,
+      multiLegs: legs.length >= 2 ? legs : null,
+      // La propina no decide entre venta nueva y orden guardada.
+      tip: 0,
+      methodType: legs.length === 1 ? legs[0].methodType : collector?.selectedMethod()?.type,
+    });
+    return route === 'pos_payments'
+      ? grossBeforeDiscount(cart?.summary)
+      : (cart?.savedTipBase ?? unsavedOrderTipBase(cart?.summary));
   });
 
   // ── Footer-facing collector projections (read by the shell) ──────────────
@@ -1070,12 +1100,52 @@ export class PosPaymentStepComponent implements OnInit {
       untracked(() => {
         const enabled = methods.filter((m) => m.enabled !== false);
         const pick =
+          this.preferredMethod(enabled) ??
           enabled.find((m) => m.type === PaymentMethodType.CASH) ??
           enabled.find((m) => m.type === PaymentMethodType.BANK_TRANSFER) ??
           null;
         if (pick) collector.selectMethod(pick, { advance: false });
       });
     });
+
+    // QUI-1224 — con el cobro ya abierto antes, cambiar la forma de pago en el
+    // encabezado la cambia también aquí. Se aplica una vez por elección: lo que
+    // el cajero escoja después dentro del cobro se respeta.
+    let appliedPreferredId: string | null = null;
+    effect(() => {
+      const preferredId = this.preferredMethodId();
+      const collector = this.collector();
+      const methods = this.paymentMethods();
+      if (preferredId === null) {
+        // «Se elige al cobrar» en la misma venta: se suelta la que puso el
+        // encabezado y el efecto anterior propone la de siempre.
+        untracked(() => {
+          const appliedId = appliedPreferredId;
+          appliedPreferredId = null;
+          if (
+            appliedId !== null &&
+            this.cartState()?.items?.length &&
+            String(collector?.selectedMethod()?.id) === appliedId
+          ) {
+            collector?.selectedMethod.set(null);
+          }
+        });
+        return;
+      }
+      if (!collector || methods.length === 0 || preferredId === appliedPreferredId) return;
+      untracked(() => {
+        appliedPreferredId = preferredId;
+        const pick = this.preferredMethod(methods.filter((m) => m.enabled !== false));
+        if (pick && String(collector.selectedMethod()?.id) !== preferredId) {
+          collector.selectMethod(pick, { advance: false });
+        }
+      });
+    });
+  }
+
+  private preferredMethod(methods: PaymentMethod[]): PaymentMethod | null {
+    const id = this.preferredMethodId();
+    return id === null ? null : (methods.find((m) => String(m.id) === id) ?? null);
   }
 
   ngOnInit(): void {

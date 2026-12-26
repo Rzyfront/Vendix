@@ -1,6 +1,8 @@
 jest.mock('./sessions.service', () => ({ SessionsService: class {} }));
 jest.mock('../movements/movements.service', () => ({ MovementsService: class {} }));
+jest.mock('./session-reversals.service', () => ({ SessionReversalsService: class {} }));
 
+import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
 import { SessionsController } from './sessions.controller';
 import { ResponseService } from '../../../../common/responses/response.service';
 
@@ -38,6 +40,8 @@ describe('SessionsController — Cierre de caja ciego (QUI-1171)', () => {
       getCashSummary: jest.fn().mockResolvedValue({ expected_cash_total: 910000 }),
       findOne: jest.fn(),
       getSessionStatus: jest.fn(),
+      getVisibleSessionMovements: jest.fn(),
+      assertCloseReportAvailable: jest.fn().mockResolvedValue(undefined),
       visibleMovements: jest.fn(
         async (status: string, movements: { type: string }[]) =>
           blind && status !== 'closed'
@@ -46,12 +50,17 @@ describe('SessionsController — Cierre de caja ciego (QUI-1171)', () => {
       ),
     };
     const movementsService = { findBySession: jest.fn() };
+    const reversals = {
+      list: jest.fn().mockResolvedValue({ data: [{ amount: 910000 }] }),
+      explain: jest.fn().mockResolvedValue(undefined),
+    };
     const controller = new SessionsController(
       sessions as any,
       movementsService as any,
       new ResponseService(),
+      reversals as any,
     );
-    return { controller, sessions, movementsService };
+    return { controller, sessions, movementsService, reversals };
   };
 
   it('flag activo: el cierre responde sin esperado, contado, diferencia ni resumen', async () => {
@@ -115,20 +124,35 @@ describe('SessionsController — Cierre de caja ciego (QUI-1171)', () => {
     expect(res.data.movements).toHaveLength(5);
   });
 
-  it('GET :sessionId/movements de una caja abierta con el flag: solo manuales', async () => {
+  it('GET :sessionId/movements entrega solo lo que la regla del cierre ciego deja ver', async () => {
     const { controller, sessions, movementsService } = build(true);
-    sessions.getSessionStatus.mockResolvedValue('open');
-    movementsService.findBySession.mockResolvedValue(MOVEMENTS);
+    const visible = MOVEMENTS.filter((m) => m.type.startsWith('cash_'));
+    sessions.getVisibleSessionMovements.mockResolvedValue(visible);
     const res: any = await controller.getMovements('80');
-    expect(sessions.getSessionStatus).toHaveBeenCalledWith(80);
-    expect(res.data.map((m: any) => m.type)).toEqual(['cash_in', 'cash_out']);
+    expect(sessions.getVisibleSessionMovements).toHaveBeenCalledWith(80);
+    expect(res.data).toEqual(visible);
+    // Nunca la lista cruda.
+    expect(movementsService.findBySession).not.toHaveBeenCalled();
   });
 
-  it('GET :sessionId/movements con el flag apagado: todos, como hoy', async () => {
-    const { controller, sessions, movementsService } = build(false);
+  it('canceladas y devueltas: con la caja abierta y el flag, ni se leen ni se aclaran (QUI-1378)', async () => {
+    const { controller, sessions, reversals } = build(true);
+    const denied = new Error('CASH_SESSION_BLIND_CLOSE_001');
     sessions.getSessionStatus.mockResolvedValue('open');
-    movementsService.findBySession.mockResolvedValue(MOVEMENTS);
-    const res: any = await controller.getMovements('80');
-    expect(res.data).toEqual(MOVEMENTS);
+    sessions.assertCloseReportAvailable.mockRejectedValue(denied);
+    await expect(controller.getReversals('80', { kind: 'refund' })).rejects.toBe(denied);
+    await expect(
+      controller.explainReversal('80', 'item:1', { outcome: 'lost' }),
+    ).rejects.toBe(denied);
+    expect(sessions.assertCloseReportAvailable).toHaveBeenCalledWith('open');
+    expect(reversals.list).not.toHaveBeenCalled();
+    expect(reversals.explain).not.toHaveBeenCalled();
+  });
+
+  it('aclarar pide el mismo permiso que cancelar un producto entregado (QUI-1378)', () => {
+    const permissions = (name: 'getReversals' | 'explainReversal') =>
+      Reflect.getMetadata(PERMISSIONS_KEY, SessionsController.prototype[name]);
+    expect(permissions('getReversals')).toEqual(['store:cash_registers:read']);
+    expect(permissions('explainReversal')).toEqual(['store:orders:order_flow:cancel_delivered']);
   });
 });

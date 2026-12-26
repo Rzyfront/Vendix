@@ -1,8 +1,8 @@
-import { Component, DestroyRef, OnInit, inject, computed, signal  } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
 import {
   FilterConfig,
   FilterValues,
-  DropdownAction } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute } from '@angular/router';
@@ -23,11 +23,16 @@ import type { TableColumn, ItemListCardConfig } from '../../../../../../shared/c
 
 import {
   OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-purchases-by-supplier',
   standalone: true,
-  imports: [CommonModule, RouterModule, CardComponent, ChartComponent, StatsComponent, IconComponent, CurrencyPipe, ResponsiveDataViewComponent,
+  imports: [
+    ExportButtonComponent,
+    CommonModule, RouterModule, CardComponent, ChartComponent, StatsComponent, IconComponent, CurrencyPipe, ResponsiveDataViewComponent,
     OptionsDropdownComponent,],
   styles: [
     `
@@ -86,19 +91,17 @@ import {
           <span class="results-header__title text-base md:text-lg font-bold text-[var(--color-text-primary)] leading-tight whitespace-nowrap">Compras por Proveedor</span>
         </div>
         <div class="flex items-end gap-2 flex-wrap shrink-0">
+          <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
           <app-options-dropdown
+            [adaptive]="true"
             class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
             [filters]="filterConfigs"
             [filterValues]="filterValues"
-            [actions]="dropdownActions()"
-            [showActions]="true"
-            triggerLabel="Acciones"
-            triggerIcon="plus"
+            triggerLabel="Filtros"
+            triggerIcon="filter"
             [debounceMs]="350"
-            [isLoading]="exporting()"
             (filterChange)="onFiltersDropdownChange($event)"
             (clearAllFilters)="onFiltersDropdownClearAll()"
-            (actionClick)="onActionsDropdownClick($event)"
           ></app-options-dropdown>
         </div>
       </div>
@@ -171,6 +174,7 @@ import {
 `,
 })
 export class PurchasesBySupplierComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private readonly route = inject(ActivatedRoute);
@@ -182,23 +186,20 @@ export class PurchasesBySupplierComponent implements OnInit {
   chartOptions = signal<EChartsOption>({});
   exporting = signal(false);
   private chartQueryKey = signal<string | null>(null);
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth'
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   filterConfigs: FilterConfig[] = [
     {
       key: 'date_range',
       label: 'Período',
-      type: 'date-range' },
+      type: 'date-range', calendar: true, withTime: true },
   ];
 
   filterValues: FilterValues = {
-    date_range_start: getDefaultStartDate(),
-    date_range_end: getDefaultEndDate(),
-    date_range_preset: 'thisMonth',
+    date_range_start: this.dateRange().start_date,
+    date_range_end: this.dateRange().end_date,
+    date_range_preset: this.dateRange().preset ?? null,
   };
 
   ngOnInit(): void {
@@ -243,7 +244,6 @@ export class PurchasesBySupplierComponent implements OnInit {
   private buildQuery() {
     return {
       date_range: this.dateRange(),
-      limit: 10,
     };
   }
 
@@ -254,7 +254,7 @@ export class PurchasesBySupplierComponent implements OnInit {
   }
 
   private updateChart(data: PurchasesBySupplier[]): void {
-    const sorted = [...data].sort((a, b) => b.total_spent - a.total_spent);
+    const sorted = [...data].sort((a, b) => b.total_spent - a.total_spent).slice(0, 10);
     const suppliers = sorted.map(s => s.supplier_name);
     const values = sorted.map(s => s.total_spent);
     const colors = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4'];
@@ -464,39 +464,14 @@ legend: {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportPurchasesAnalytics({ date_range: this.dateRange() })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `compras_proveedor_${new Date().toISOString().split('T')[0]}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.exporting.set(false);
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportReport('purchases/by-supplier', { date_range: this.dateRange() }),
+      { base: 'compras_por_proveedor', range: this.dateRange() },
+      this.exporting,
+    );
   }
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
   onFiltersDropdownChange(values: FilterValues): void {
     const dateFrom = values['date_range_start'] as string;

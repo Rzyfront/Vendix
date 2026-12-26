@@ -119,6 +119,51 @@ describe('receivables-payables.tools · cartera y CxP', () => {
     );
   });
 
+  it('list_payables dice el total real cuando hay más páginas', async () => {
+    const { byName } = buildTools({
+      accountsPayableService: {
+        findAll: jest.fn().mockResolvedValue({
+          data: [AP],
+          meta: { total: 3, page: 1, limit: 1, totalPages: 3 },
+        }),
+      },
+    });
+    const out = await run(byName.list_payables, { limit: 1 });
+    expect(out.total).toBe(3);
+    expect(out.has_more).toBe(true);
+    expect(out.aviso).toContain('page=2');
+  });
+
+  it('los datos bancarios y de contacto solo salen con detail', async () => {
+    const { byName } = buildTools({
+      accountsPayableService: {
+        findOne: jest.fn().mockResolvedValue({
+          ...AP,
+          supplier: {
+            id: 2,
+            name: 'Distribuidora Andina',
+            bank_account_number: '123456789',
+          },
+        }),
+      },
+      accountsReceivableService: {
+        findOne: jest.fn().mockResolvedValue({
+          ...AR,
+          customer: { id: 4, name: 'Juan', email: 'juan@example.com' },
+        }),
+      },
+    });
+    const ap = await run(byName.get_payable, { payable_id: 12 });
+    expect(ap.supplier).toEqual({ id: 2, name: 'Distribuidora Andina' });
+    const ar = await run(byName.get_receivable, { receivable_id: 31 });
+    expect(ar.customer).toEqual({ id: 4, name: 'Juan' });
+    const full = await run(byName.get_payable, {
+      payable_id: 12,
+      detail: true,
+    });
+    expect(full.supplier.bank_account_number).toBe('123456789');
+  });
+
   it('collect_receivable abona dentro del saldo', async () => {
     const { deps, byName } = buildTools();
     const args = { receivable_id: 31, amount: 100000 };

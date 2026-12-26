@@ -8,11 +8,13 @@ import {
 import { buildInvoice } from '../../../../testing/money-fixtures';
 import { InvoiceCalculatorService } from '../services/invoice-calculator.service';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { enforceApproval, operationIsGoverned } from '../../workflows/gates/approval-gate';
 
 // Flujos P1.3: no flow governs operations in these unit doubles.
 jest.mock('../../workflows/gates/approval-gate', () => ({
   ...jest.requireActual('../../workflows/gates/approval-gate'),
   operationIsGoverned: jest.fn(async () => false),
+  enforceApproval: jest.fn(),
 }));
 
 jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({
@@ -47,6 +49,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
       invoice_items: ['createMany', 'findMany'],
       invoice_taxes: ['createMany'],
       dian_document_events: ['findFirst'],
+      dispatch_route_stops: ['findMany'],
       products: ['findMany'],
       product_variants: ['findMany'],
       store_settings: ['findFirst'],
@@ -98,6 +101,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     prisma.store_settings.findFirst.mockResolvedValue(null);
     prisma.tax_rates.findMany.mockResolvedValue([]);
     prisma.dian_document_events.findFirst.mockResolvedValue(null);
+    prisma.dispatch_route_stops.findMany.mockResolvedValue([]);
     prisma.products.findMany.mockImplementation(async ({ where }: any) =>
       ((where?.id?.in ?? []) as number[]).map((id) => ({ id })),
     );
@@ -143,6 +147,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
       remaining: jest.fn().mockResolvedValue(null),
       ...balanceOverrides,
     };
+    const emission_gate = { assertAreaActive: jest.fn(async (): Promise<void> => undefined) };
     const service = new CreditNotesService(
       prisma as never,
       invoice_number_generator as never,
@@ -150,13 +155,13 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
       {
         findFiscalAccountingEntityId: jest.fn(async () => ENTITY_ID),
       } as never,
-      { assertAreaActive: jest.fn(async () => undefined) } as never,
+      emission_gate as never,
       {} as never,
       new InvoiceCalculatorService(),
       credit_note_balance as never,
     );
 
-    return { service, prisma, created, created_items, created_taxes, invoice_number_generator, credit_note_balance };
+    return { service, prisma, created, created_items, created_taxes, invoice_number_generator, credit_note_balance, emission_gate };
   }
 
   const baseParent = (overrides: Record<string, any> = {}) => {
@@ -210,6 +215,349 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
         event_code: { in: ['033', '034'] }, status: 'accepted',
       }),
     }));
+  });
+
+  describe('QUI-1370 — reembolsos que la venta ya tenía', () => {
+    const PARENT_ID = 7370;
+    /** Venta de 10 unidades a $100 más IVA, con un reembolso de `units`. */
+    const sale = (units = 2) => {
+      const h = setup({
+        ...baseParent({
+          id: PARENT_ID,
+          order_id: 70,
+          subtotal_amount: money(1000),
+          tax_amount: money(190),
+          total_amount: money(1190),
+          invoice_items: [{
+            id: 1, product_id: 5, product_variant_id: null, description: 'Camisa',
+            quantity: money(10), unit_price: money(100), discount_amount: money(0),
+            tax_amount: money(190), total_amount: money(1190), is_inclusive: false,
+          }],
+          invoice_taxes: [{
+            invoice_item_id: 1, tax_rate_id: 1, tax_name: 'IVA', tax_rate: money(19),
+            taxable_amount: money(1000), tax_amount: money(190), tax_type: 'iva', is_inclusive: false,
+          }],
+        }),
+        order_id: 70,
+        financial_account_id: null,
+        created_at: null,
+      });
+      const refunds = [{
+        id: 31, state: 'completed', refund_method: 'cash', gateway_response: null,
+        amount: money(units * 119), subtotal_refund: money(units * 100), tax_refund: money(units * 19),
+        shipping_refund: money(0), created_at: new Date('2026-12-20T15:00:00Z'),
+        refund_items: [{
+          order_item_id: 11, quantity: units, refund_amount: money(units * 119),
+          order_items: { product_id: 5, product_variant_id: null, product_name: 'Camisa' },
+        }],
+      }];
+      const answers = { createMany: jest.fn(async () => ({ count: 1 })) };
+      Object.assign(h.prisma, {
+        refunds: { findMany: jest.fn(async () => refunds) },
+        order_items: { findMany: jest.fn(async () => [
+          { id: 11, product_id: 5, product_variant_id: null, product_name: 'Camisa', refund_items: [] },
+          { id: 12, product_id: 6, product_variant_id: null, product_name: 'Gorra', refund_items: [] },
+        ]) },
+        credit_note_refund_answers: answers,
+      });
+      const create = (quantity: number, refund_answers?: unknown) =>
+        h.service.createCreditNote({
+          related_invoice_id: PARENT_ID,
+          reason: 'Devolución',
+          items: [noteLine(1, quantity, 100, { unit_code: 'NIU' })],
+          ...(refund_answers === undefined ? {} : { refund_answers }),
+        } as unknown as CreateCreditNoteDto);
+      return { ...h, refunds, answers, create };
+    };
+
+    it('muestra el reembolso con su fecha, valor y productos', async () => {
+      expect(await sale().service.getRefundOptions(PARENT_ID)).toEqual([{
+        id: 31, created_at: new Date('2026-12-20T15:00:00Z'), amount: '238.00',
+        items: [{ product_name: 'Camisa', quantity: 2 }], included_in: null,
+      }]);
+    });
+
+    it('sin reembolsos no hay nada que preguntar', async () => {
+      const h = sale();
+      h.refunds.length = 0;
+      expect(await h.service.getRefundOptions(PARENT_ID)).toEqual([]);
+    });
+
+    it('no pregunta por el que ya tiene su nota ni por el que espera a la pasarela', async () => {
+      const linked = sale();
+      linked.prisma.invoices.findMany.mockResolvedValue([
+        { id: 20, invoice_number: 'NC-20', refund_id: 31, refund_answers: [] },
+      ]);
+      expect(await linked.service.getRefundOptions(PARENT_ID)).toEqual([]);
+
+      const waiting = sale();
+      Object.assign(waiting.refunds[0], { state: 'processing', gateway_response: { awaiting_gateway: true } });
+      expect(await waiting.service.getRefundOptions(PARENT_ID)).toEqual([]);
+    });
+
+    it('avisa cuando otra nota manual ya lo incluye', async () => {
+      const h = sale();
+      h.prisma.invoices.findMany.mockResolvedValue([
+        { id: 20, invoice_number: 'NC-20', refund_id: null, refund_answers: [{ refund_id: 31 }] },
+      ]);
+      expect(await h.service.getRefundOptions(PARENT_ID)).toEqual([
+        expect.objectContaining({ id: 31, included_in: 'NC-20' }),
+      ]);
+    });
+
+    it.each([true, false])('guarda la respuesta con la nota (incluye: %s)', async (is_included) => {
+      const h = sale();
+      const note = await h.create(3, [{ refund_id: 31, is_included }]);
+      expect(note.total_amount.toString()).toBe('357');
+      expect(h.answers.createMany).toHaveBeenCalledWith({
+        data: [{ credit_note_id: NOTE_ID, refund_id: 31, is_included }],
+      });
+    });
+
+    it('sin respuesta la nota se crea igual que siempre', async () => {
+      const h = sale();
+      await h.create(3);
+      expect(h.answers.createMany).not.toHaveBeenCalled();
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('«otra devolución» que junto al reembolso pasa de lo vendido no se crea', async () => {
+      const h = sale(3);
+      await expect(h.create(8, [{ refund_id: 31, is_included: false }])).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_002',
+      });
+      expect(h.invoice_number_generator.generateNextNumber).not.toHaveBeenCalled();
+      await h.create(7, [{ refund_id: 31, is_included: false }]);
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('si el reembolso elegido ya no está, pide elegir de nuevo', async () => {
+      const h = sale();
+      await expect(h.create(3, [{ refund_id: 99, is_included: true }])).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_001',
+      });
+      expect(h.created).toHaveLength(0);
+    });
+
+    it.each([
+      { name: 'se respondió por otro', answers: [{ refund_id: 31, is_included: true }] },
+      { name: 'al abrir la nota no había ninguno', answers: [] },
+    ])('si aparece un reembolso con la nota abierta, pregunta por él ($name)', async ({ answers }) => {
+      const h = sale();
+      h.refunds.push({ ...h.refunds[0], id: 32 });
+      await expect(h.create(3, answers)).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_001',
+      });
+      expect(h.created).toHaveLength(0);
+    });
+
+    it('respuesta vacía y sin reembolsos: la nota se crea y no guarda respuestas', async () => {
+      const h = sale();
+      h.refunds.length = 0;
+      await h.create(3, []);
+      expect(h.created).toHaveLength(1);
+      expect(h.answers.createMany).not.toHaveBeenCalled();
+    });
+
+    it('no puede incluir un reembolso de productos que la nota no tiene', async () => {
+      const h = sale();
+      Object.assign(h.refunds[0].refund_items[0], {
+        order_item_id: 12,
+        order_items: { product_id: 6, product_variant_id: null, product_name: 'Gorra' },
+      });
+      await expect(h.create(3, [{ refund_id: 31, is_included: true }])).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_004',
+      });
+      expect(h.created).toHaveLength(0);
+      await h.create(3, [{ refund_id: 31, is_included: false }]);
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('un reembolso por valor, sin productos, sí se puede incluir', async () => {
+      const h = sale();
+      h.refunds[0].refund_items = [];
+      await h.create(3, [{ refund_id: 31, is_included: true }]);
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('un reembolso sin productos anterior a la factura no se ofrece ni se puede incluir', async () => {
+      const h = sale();
+      const parent = await h.prisma.invoices.findFirst({ where: { id: PARENT_ID } });
+      h.refunds[0].refund_items = [];
+      parent.created_at = new Date('2026-12-20T14:00:00Z');
+      expect(await h.service.getRefundOptions(PARENT_ID)).toHaveLength(1);
+
+      parent.created_at = new Date('2026-12-20T16:00:00Z');
+      expect(await h.service.getRefundOptions(PARENT_ID)).toEqual([]);
+      await expect(h.create(3, [{ refund_id: 31, is_included: true }])).rejects.toMatchObject({
+        errorCode: 'INVOICING_NOTE_REFUND_001',
+      });
+      expect(h.created).toHaveLength(0);
+    });
+
+    it('tampoco se ofrece el de solo envío anterior a la factura', async () => {
+      const h = sale();
+      const parent = await h.prisma.invoices.findFirst({ where: { id: PARENT_ID } });
+      Object.assign(h.refunds[0], {
+        refund_items: [], subtotal_refund: money(0), tax_refund: money(0), shipping_refund: money(50),
+      });
+      parent.created_at = new Date('2026-12-20T16:00:00Z');
+      expect(await h.service.getRefundOptions(PARENT_ID)).toEqual([]);
+    });
+
+    describe('dos personas a la vez', () => {
+      /** La otra persona guarda su nota después de la revisión y antes de guardar esta. */
+      const whileSaving = (h: ReturnType<typeof sale>, other: () => void) =>
+        h.prisma.$transaction.mockImplementation(async (work: any) => {
+          h.prisma.$queryRaw.mockImplementation(async () => {
+            other();
+            return [{ id: 70 }];
+          });
+          return work(h.prisma);
+        });
+      const lock = (h: ReturnType<typeof sale>) =>
+        h.prisma.$queryRaw.mock.calls.map(([sql]: any) => sql.join('?')).join();
+
+      it('la nota manual no se crea si la guiada ya acreditó el reembolso', async () => {
+        const h = sale();
+        whileSaving(h, () => h.prisma.invoices.findMany.mockResolvedValue([
+          { id: 20, invoice_number: 'NC-20', refund_id: 31, refund_answers: [] },
+        ]));
+        await expect(h.create(3, [{ refund_id: 31, is_included: true }])).rejects.toMatchObject({
+          errorCode: 'INVOICING_NOTE_REFUND_001',
+        });
+        expect(h.created).toHaveLength(0);
+        expect(lock(h)).toMatch(/FROM orders .*FOR UPDATE/);
+      });
+
+      it('la nota manual no se crea si mientras tanto se hizo otro reembolso', async () => {
+        const h = sale();
+        whileSaving(h, () => h.refunds.push({ ...h.refunds[0], id: 32 }));
+        await expect(h.create(3, [{ refund_id: 31, is_included: false }])).rejects.toMatchObject({
+          errorCode: 'INVOICING_NOTE_REFUND_001',
+        });
+        expect(h.created).toHaveLength(0);
+      });
+
+      it.each([
+        { name: 'manual que lo incluye', field: 'refund_answers', errorCode: 'INVOICING_NOTE_REFUND_003' },
+        { name: 'guiada', field: 'refund_id', errorCode: 'INVOICING_CALC_001' },
+      ])('la guiada no se crea si ya hay una nota $name', async ({ field, errorCode }) => {
+        const h = sale();
+        Object.assign(h.prisma.refunds, {
+          findFirst: jest.fn(async () => ({
+            ...h.refunds[0], order_id: 70, reason: null,
+            refund_items: [{
+              id: 201, order_item_id: 11, quantity: money(2), refund_amount: money(238),
+              discount_amount: money(0), tax_amount: money(38),
+            }],
+          })),
+        });
+        h.prisma.order_items.findMany.mockResolvedValue([
+          { id: 11, product_id: 5, product_variant_id: null, product_name: 'Camisa', quantity: 10 },
+        ]);
+        Object.assign(h.prisma, {
+          credit_note_refund_items: { createMany: jest.fn() },
+          dispatch_route_stops: { findMany: jest.fn(async () => []) },
+        });
+        const guided = () => h.service.createCreditNote({
+          related_invoice_id: PARENT_ID, refund_id: 31, reason: 'Devolución',
+        } as unknown as CreateCreditNoteDto);
+        const read = h.prisma.invoices.findFirst.getMockImplementation()!;
+
+        await guided();
+        expect(h.created).toHaveLength(1);
+
+        whileSaving(h, () => h.prisma.invoices.findFirst.mockImplementation(async (args: any) =>
+          args.where[field] ? { id: 20, invoice_number: 'NC-20', status: 'draft' } : read(args),
+        ));
+        await expect(guided()).rejects.toMatchObject({ errorCode });
+        expect(h.created).toHaveLength(1);
+        expect(lock(h)).toMatch(/FROM orders .*FOR UPDATE/);
+      });
+    });
+
+    describe('con aprobación de notas activa', () => {
+      const pending = Object.assign(new Error('pendiente'), { errorCode: 'WORKFLOW_APPROVAL_PENDING' });
+      beforeEach(() => {
+        jest.mocked(operationIsGoverned).mockResolvedValue(true);
+        jest.mocked(enforceApproval).mockReset().mockRejectedValue(pending);
+      });
+      afterEach(() => jest.mocked(operationIsGoverned).mockResolvedValue(false));
+      const governed = () => {
+        const h = sale(3);
+        Object.assign(h.prisma, { users: { findFirst: jest.fn(async () => null) } });
+        return h;
+      };
+
+      it('una respuesta que no cabe se rechaza antes de pedir la aprobación', async () => {
+        const h = governed();
+        await expect(h.create(8, [{ refund_id: 31, is_included: false }])).rejects.toMatchObject({
+          errorCode: 'INVOICING_NOTE_REFUND_002',
+        });
+        expect(enforceApproval).not.toHaveBeenCalled();
+      });
+
+      it('una respuesta válida pide la aprobación y no numera ni crea la nota', async () => {
+        const h = governed();
+        await expect(h.create(7, [{ refund_id: 31, is_included: false }])).rejects.toBe(pending);
+        expect(enforceApproval).toHaveBeenCalledTimes(1);
+        expect(h.invoice_number_generator.generateNextNumber).not.toHaveBeenCalled();
+        expect(h.created).toHaveLength(0);
+      });
+
+      it.each(['pendiente', 'aprobada'])('con el área fiscal apagada se rechaza sin tocar la aprobación (%s)', async (state) => {
+        const h = governed();
+        const consume = jest.fn(async () => ({ count: 1 }));
+        Object.assign(h.prisma, { workflow_approval_gates: { updateMany: consume } });
+        if (state === 'aprobada') {
+          jest.mocked(enforceApproval).mockResolvedValue({ status: 'approved', gate: { id: 55 } } as never);
+        }
+        const area_off = Object.assign(new Error('área apagada'), { errorCode: 'INVOICING_AREA_001' });
+        h.emission_gate.assertAreaActive.mockRejectedValue(area_off);
+
+        await expect(h.create(7, [{ refund_id: 31, is_included: false }])).rejects.toBe(area_off);
+        expect(enforceApproval).not.toHaveBeenCalled();
+        expect(consume).not.toHaveBeenCalled();
+        expect(h.invoice_number_generator.generateNextNumber).not.toHaveBeenCalled();
+        expect(h.created).toHaveLength(0);
+      });
+
+      it('con el área encendida y aprobada: área, aprobación, número y un solo consumo en la transacción', async () => {
+        const h = governed();
+        const steps: string[] = [];
+        jest.mocked(enforceApproval).mockImplementation(async () => {
+          steps.push('aprobación');
+          return { status: 'approved', gate: { id: 55 } } as never;
+        });
+        h.emission_gate.assertAreaActive.mockImplementation(async () => { steps.push('área'); });
+        h.invoice_number_generator.generateNextNumber.mockImplementation(async () => {
+          steps.push('número');
+          return { invoice_number: 'NC1', resolution_id: 40 };
+        });
+        const consume = jest.fn(async () => { steps.push('consumo'); return { count: 1 }; });
+        Object.assign(h.prisma, { workflow_approval_gates: { updateMany: consume } });
+        const run = h.prisma.$transaction.getMockImplementation()!;
+        h.prisma.$transaction.mockImplementation(async (...args: unknown[]) => {
+          steps.push('transacción');
+          return run(...args);
+        });
+
+        await h.create(7, [{ refund_id: 31, is_included: false }]);
+        expect(steps).toEqual(['área', 'aprobación', 'número', 'transacción', 'consumo']);
+        expect(consume).toHaveBeenCalledWith(expect.objectContaining({
+          where: { id: 55, status: 'approved', consumed_at: null },
+        }));
+        expect(h.created).toHaveLength(1);
+      });
+    });
+
+    it('la nota guiada por un reembolso no admite además la respuesta', async () => {
+      await expect(sale().service.createCreditNote({
+        related_invoice_id: PARENT_ID, refund_id: 31,
+        refund_answers: [{ refund_id: 31, is_included: true }],
+      } as unknown as CreateCreditNoteDto)).rejects.toMatchObject({ errorCode: 'INVOICING_NOTE_SOURCE_001' });
+    });
   });
 
   it('P0 — 3×1300 INC: aplica el truncamiento fiscal canónico de las cuotas', async () => {

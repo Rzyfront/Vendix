@@ -158,6 +158,41 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     expect(lines.find((l: any) => l.account_code === '251010')).toBeUndefined();
   });
 
+  it('lleva el auxilio de los días pendientes a la cuenta que usa la nómina (QUI-1126)', async () => {
+    const pending = {
+      ...settlement,
+      severance: 0,
+      severance_interest: 0,
+      pending_salary: 1_000_000,
+    };
+    const split = build({});
+    await split.service.onSettlementApproved({
+      ...pending,
+      pending_transport_subsidy: 124_547.5,
+    });
+    const { lines } = split.create.mock.calls[0][0] as any;
+    expect(
+      lines.map((l: any) => [l.account_code, l.debit_amount, l.credit_amount]),
+    ).toEqual([
+      ['510506', 875_452.5, 0],
+      ['510527', 124_547.5, 0],
+      ['250505', 0, 1_000_000],
+    ]);
+
+    // Without the breakdown the whole amount stays on salaries, as before.
+    const whole = build({});
+    await whole.service.onSettlementApproved(pending);
+    expect(
+      (whole.create.mock.calls[0][0] as any).lines.map((l: any) => [
+        l.account_code,
+        l.debit_amount,
+      ]),
+    ).toEqual([
+      ['510506', 1_000_000],
+      ['250505', 0],
+    ]);
+  });
+
   it('drains the provision on the account the payroll accrual credited when the merchant remapped it', async () => {
     // Payroll accrued severance on 251095 (merchant row on
     // `payroll.approved.severance_payable`); the settlement must drain that

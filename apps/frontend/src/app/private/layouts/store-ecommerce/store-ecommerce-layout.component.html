@@ -10,7 +10,7 @@
       <!-- Mobile Logo -->
       <a routerLink="/" class="mobile-logo">
         @if (store_logo()) {
-        <img [src]="store_logo()" [alt]="store_name()" class="mobile-logo-img" />
+        <img [appImage]="store_logo()" [imageSizes]="store_logo_sizes()" [fixedWidth]="logoWidth" [eager]="true" [alt]="store_name()" class="mobile-logo-img" />
         } @else {
         <div class="mobile-logo-fallback">
           <app-icon name="shopping-bag" [size]="22"></app-icon>
@@ -22,7 +22,7 @@
         <!-- Logo (Desktop) -->
         <a routerLink="/" class="logo desktop-logo">
           @if (store_logo()) {
-          <img [src]="store_logo()" [alt]="store_name()" class="logo-img" />
+          <img [appImage]="store_logo()" [imageSizes]="store_logo_sizes()" [fixedWidth]="logoWidth" [eager]="true" [alt]="store_name()" class="logo-img" />
           } @else {
           <div class="logo-fallback">
             <app-icon name="shopping-bag" [size]="24" class="logo-icon"></app-icon>
@@ -677,17 +677,25 @@
 <!-- QR-de-mesa welcome wizard (Step 6/7): shown after resolve when a table is
      active and the diner has not settled an identity yet. Mounted BEFORE the
      auth-modal so the auth-modal paints above it when the diner picks login. -->
-@if (table_context.isActive() && !table_context.identityChosen()) {
+@if (table_context.isActive() && !table_context.resuming() && !table_context.sessionMoved() && !table_context.identityChosen()) {
 <app-table-welcome-wizard
   [storeLogo]="store_logo()"
+  [storeLogoSizes]="store_logo_sizes()"
   [storeName]="store_name()"
   [isAuthenticated]="is_authenticated()"
   [authName]="user_name()"
   (loginRequested)="onWizardLoginRequested()"></app-table-welcome-wizard>
 }
 
+<!-- Baja cuando la página ya está quieta, o de una vez si la persona la abre. -->
+@defer (when is_auth_modal_open(); prefetch on idle) {
 <app-auth-modal [isOpen]="is_auth_modal_open()" [initialMode]="auth_modal_mode()" [storeLogo]="store_logo()"
-  [storeName]="store_name()" (closed)="closeAuthModal()"></app-auth-modal>
+  [storeLogoSizes]="store_logo_sizes()" [storeName]="store_name()" (closed)="closeAuthModal()"></app-auth-modal>
+} @loading (after 150ms) {
+  <div class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40" role="status" aria-label="Cargando">
+    <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-white"></div>
+  </div>
+}
 
 <!-- Footer Modals -->
 @if (show_about_modal()) {
@@ -756,7 +764,7 @@
           <li class="bill-panel__item">
             <div class="bill-panel__item-media">
               @if (item.image_url) {
-              <img [src]="item.image_url" [alt]="item.name" loading="lazy" />
+              <img [appImage]="item.image_url" [imageSizes]="item.image_url_sizes" [thumbnail]="item.thumbnail_url" [display]="thumbDisplay" [alt]="item.name" />
               } @else {
               <div class="bill-panel__item-placeholder">
                 <app-icon name="utensils" [size]="20"></app-icon>

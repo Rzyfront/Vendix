@@ -4,6 +4,7 @@ import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { OrderFlowService } from './order-flow/order-flow.service';
+import { ORDER_STATE_LABELS } from './utils/order-labels.util';
 import { OrdersService } from './orders.service';
 import { PRINTABLE_ORDER_INVOICE_WHERE } from '../print-formats/lib/printable-order-invoice';
 import { DispatchNotesService } from '../dispatch-notes/dispatch-notes.service';
@@ -18,8 +19,10 @@ import {
   computePendingOrderFingerprint,
   describeKitchenHandoffBlocker,
   getUnpaidBalanceForFinish,
+  isEmptiedOnlyCancelable,
   kitchenHandoffBlocker,
 } from './order-flow/order-action-policy.util';
+import { isCancelledCreditSale } from './order-flow/credit-sale-closed.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { OrderLeaseService } from '@common/locks/order-lease.service';
@@ -54,12 +57,13 @@ interface CashPreviewOrderRow {
   shipping_method_id: number | null;
   delivery_type: string | null;
   dispatch_fulfillment: string;
-  payments: Array<{ state: string; amount: unknown }>;
+  payments: Array<{ state: string; amount: unknown; gateway_response: unknown }>;
   order_items: Array<{
     id: number;
     product_id: number | null;
     product_variant_id: number | null;
-    quantity: unknown;
+    quantity: number;
+    refunded_qty: number | null;
     product_name: string | null;
     cancelled_at: Date | null;
     skip_kds: boolean | null;
@@ -82,12 +86,6 @@ interface CashPreviewRequestOrder {
 }
 
 /**
- * Etiquetas en español de los estados de orden, para los mensajes del dry-run.
- * Duplica a propósito el mapa que el frontend tiene en `formatStatus`: el
- * backend redacta el motivo completo (el modal solo lo pinta), así que no puede
- * depender de que el cliente sepa traducir el enum.
- */
-/**
  * Formas de fila de los dos dry-runs.
  *
  * Los delegates de `StorePrismaService` no propagan la inferencia de `select`
@@ -101,6 +99,10 @@ interface PreviewOrderRow {
   id: number;
   order_number: string;
   state: order_state_enum;
+}
+
+interface PreviewTransitionOrderRow extends PreviewOrderRow {
+  payment_form: string | null;
 }
 
 interface PreviewDispatchOrderRow extends PreviewOrderRow {
@@ -125,18 +127,6 @@ const NON_PRINTABLE_ORDER_STATES: ReadonlySet<order_state_enum> = new Set([
   order_state_enum.cancelled,
   order_state_enum.refunded,
 ]);
-
-const STATE_LABELS: Record<string, string> = {
-  draft: 'Borrador',
-  created: 'Creada',
-  pending_payment: 'Pago Pendiente',
-  processing: 'Procesando',
-  shipped: 'Enviada',
-  delivered: 'Entregada',
-  cancelled: 'Cancelada',
-  refunded: 'Reembolsada',
-  finished: 'Finalizada',
-};
 
 /**
  * Orquestación de operaciones masivas sobre órdenes (QUI-599).
@@ -240,15 +230,18 @@ export class OrdersBulkService {
         shipping_method_id: true,
         delivery_type: true,
         dispatch_fulfillment: true,
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        payments: {
+          select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
+        },
         stores: { select: { industries: true } },
+        // Con las canceladas: sin ellas no se reconoce una orden sin ítems (QUI-1311).
         order_items: {
-          where: { cancelled_at: null },
           select: {
             id: true,
             product_id: true,
             product_variant_id: true,
             quantity: true,
+            refunded_qty: true,
             product_name: true,
             cancelled_at: true,
             skip_kds: true,
@@ -313,6 +306,11 @@ export class OrdersBulkService {
       if (['finished', 'delivered', 'cancelled', 'refunded'].includes(from)) {
         reasons.push('La orden está en un estado terminal.');
       }
+      if (isEmptiedOnlyCancelable(row)) {
+        reasons.push(
+          'La orden no tiene ítems activos: cancélala para anular la deuda o devolver el dinero.',
+        );
+      }
 
       const unpaid = Math.max(
         Number(row.remaining_balance ?? 0),
@@ -327,7 +325,8 @@ export class OrdersBulkService {
         reasons.push(`Saldo pendiente de ${unpaid.toFixed(2)}.`);
       }
 
-      const lines = row.order_items.map((line) => ({
+      const liveItems = row.order_items.filter((line) => line.cancelled_at == null);
+      const lines = liveItems.map((line) => ({
         ...line,
         products: line.products
           ? { product_type: line.products.product_type }
@@ -358,7 +357,7 @@ export class OrdersBulkService {
         );
       }
 
-      const inventoryLines = row.order_items
+      const inventoryLines = liveItems
         .filter((line) => !line.inventory_committed)
         .map((line) => ({
           product_id: line.product_id,
@@ -374,7 +373,7 @@ export class OrdersBulkService {
           'No se puede verificar el inventario de una o más líneas.',
         );
       } else {
-        const serializedUncommitted = row.order_items.some(
+        const serializedUncommitted = liveItems.some(
           (line) =>
             !line.inventory_committed &&
             line.products?.requires_serial_numbers === true,
@@ -592,8 +591,8 @@ export class OrdersBulkService {
   ): Promise<BulkOrdersPreviewResultDto> {
     const orders = (await this.prisma.orders.findMany({
       where: { id: { in: dto.ids } },
-      select: { id: true, order_number: true, state: true },
-    })) as PreviewOrderRow[];
+      select: { id: true, order_number: true, state: true, payment_form: true },
+    })) as PreviewTransitionOrderRow[];
     // `as const` para que el callback devuelva una TUPLA y no `(number | T)[]`:
     // sin él, `new Map` infiere `Map<number | T, number | T>` y el valor que
     // sale de `.get()` pierde la forma de la orden.
@@ -627,8 +626,14 @@ export class OrdersBulkService {
           ...base,
           status: 'skipped' as const,
           code: 'ORD_BULK_ALREADY_IN_STATE',
-          message: `Ya está en ${STATE_LABELS[dto.targetState] ?? dto.targetState}`,
+          message: `Ya está en ${ORDER_STATE_LABELS[dto.targetState] ?? dto.targetState}`,
         };
+      }
+
+      // QUI-1361 — `forceOrderState` la rechaza: solo vuelve con «Reactivar».
+      if (isCancelledCreditSale(order)) {
+        const { code, devMessage } = ErrorCodes.ORD_CREDIT_REACTIVATE_REQUIRED_001;
+        return { ...base, status: 'error' as const, code, message: devMessage };
       }
 
       const canonical = (VALID_TRANSITIONS[from] ?? []).includes(
@@ -638,7 +643,7 @@ export class OrdersBulkService {
         return {
           ...base,
           status: 'ok' as const,
-          message: `${STATE_LABELS[from] ?? from} → ${STATE_LABELS[dto.targetState] ?? dto.targetState}`,
+          message: `${ORDER_STATE_LABELS[from] ?? from} → ${ORDER_STATE_LABELS[dto.targetState] ?? dto.targetState}`,
         };
       }
 
@@ -650,7 +655,7 @@ export class OrdersBulkService {
         ...base,
         status: 'warning' as const,
         code: 'ORD_BULK_FORCED_TRANSITION',
-        message: `Transición forzada: ${STATE_LABELS[from] ?? from} → ${STATE_LABELS[dto.targetState] ?? dto.targetState} no es un paso válido y quedará auditada como forzada`,
+        message: `Transición forzada: ${ORDER_STATE_LABELS[from] ?? from} → ${ORDER_STATE_LABELS[dto.targetState] ?? dto.targetState} no es un paso válido y quedará auditada como forzada`,
       };
     });
 
@@ -741,7 +746,7 @@ export class OrdersBulkService {
           ...base,
           status: 'error' as const,
           code: 'DSP_ORDER_STATE_001',
-          message: `Solo se remiten órdenes en Procesando o Pago Pendiente (está en ${STATE_LABELS[order.state] ?? order.state})`,
+          message: `Solo se remiten órdenes en Procesando o Pago Pendiente (está en ${ORDER_STATE_LABELS[order.state] ?? order.state})`,
         };
       }
 
@@ -1129,8 +1134,17 @@ export class OrdersBulkService {
           select: {
             state: true,
             amount: true,
+            order_effect: true,
+            order_discount_amount: true,
+            order_effect_at: true,
             refund_items: { select: { refund_amount: true } },
           },
+        },
+        // Solo cuándo nació el crédito (`credit_since`): el plan no viaja.
+        order_installments: {
+          select: { created_at: true },
+          orderBy: { installment_number: 'asc' },
+          take: 1,
         },
         // `id` + `name`, nada más. El emisor (razón social, NIT, dirección) y
         // el logo los resuelve `PosTicketService.generateTicketHTML` por su
@@ -1170,7 +1184,12 @@ export class OrdersBulkService {
     return {
       total: dto.ids.length,
       printable: printable.length,
-      orders: printable,
+      orders: printable.map(({ order_installments, ...order }) => ({
+        ...order,
+        ...(order_installments?.length
+          ? { credit_since: order_installments[0].created_at }
+          : {}),
+      })),
       skipped,
       pos_ticket_format,
       pos_ticket_copies,
@@ -1216,7 +1235,7 @@ export class OrdersBulkService {
           id,
           order_number: order.order_number,
           reason: 'non_printable_state',
-          message: `${order.order_number}: ${STATE_LABELS[order.state] ?? order.state} — no se imprime`,
+          message: `${order.order_number}: ${ORDER_STATE_LABELS[order.state] ?? order.state} — no se imprime`,
         });
         continue;
       }

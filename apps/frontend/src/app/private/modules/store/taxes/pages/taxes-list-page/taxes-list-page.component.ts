@@ -24,6 +24,7 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { EMBEDDED_FRAME } from '../../../../../../shared/components/sticky-header/embedded-frame.token';
 
 import {
   TaxCategory,
@@ -38,11 +39,14 @@ import { TaxesService } from '../../services';
 import { taxErrorView } from '../../services/tax-request-error';
 import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
+import { ReferenceDocumentsCardComponent } from '../../components/reference-documents-card/reference-documents-card.component';
+import { TaxExcelModalComponent } from '../../../products/components/tax-excel-modal/tax-excel-modal.component';
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
 import { OrgFiscalSetupNoticeComponent } from '../../../../organization/shared/components/org-fiscal-setup-notice.component';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 type TaxesStats = TaxCategoryStats;
 
@@ -67,6 +71,8 @@ type TaxesStats = TaxCategoryStats;
     PaginationComponent,
     EmptyStateComponent,
     TaxFormModalComponent,
+    TaxExcelModalComponent,
+    ReferenceDocumentsCardComponent,
   ],
   templateUrl: './taxes-list-page.component.html',
   styleUrl: './taxes-list-page.component.scss',
@@ -102,6 +108,19 @@ export class TaxesListPageComponent implements OnInit {
       (!this.isOrganization || this.auth.hasPermission('organization:taxes:delete')),
   );
 
+  /**
+   * T37.5: the accountant approves product taxes but has no product list, so
+   * the Excel lives here too. Store panel only: it works on store products.
+   */
+  readonly canUseTaxExcel = computed(
+    () =>
+      !this.readOnly &&
+      !this.isOrganization &&
+      (this.auth.isOwner() ||
+        this.auth.hasPermission('store:products:taxes:approve')),
+  );
+  readonly taxExcelOpen = signal(false);
+
   readonly taxes = signal<TaxCategory[]>([]);
   readonly stats = signal<TaxesStats>({
     total: 0,
@@ -112,7 +131,7 @@ export class TaxesListPageComponent implements OnInit {
     inclusive: 0,
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
   /** Fallo de la última carga de la lista (`null` = cargó bien). */
@@ -145,6 +164,13 @@ export class TaxesListPageComponent implements OnInit {
         ? { label: 'Ver activos', icon: 'list', action: 'toggle-archived' }
         : { label: 'Ver archivados', icon: 'archive', action: 'toggle-archived' },
     );
+    if (this.canUseTaxExcel()) {
+      actions.push({
+        label: 'Impuestos por Excel',
+        icon: 'percent',
+        action: 'tax-excel',
+      });
+    }
     if (this.canCreate()) {
       actions.push(
         { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
@@ -154,9 +180,12 @@ export class TaxesListPageComponent implements OnInit {
     return actions;
   });
 
+  /** Inside Facturación «Acciones» already creates; one button is enough. */
+  private readonly embedded = inject(EMBEDDED_FRAME, { optional: true }) === true;
+
   /** Header actions: none when the user cannot create. */
   readonly headerActions = computed(() =>
-    this.canCreate()
+    this.canCreate() && !this.embedded
       ? [{ id: 'create', label: 'Nuevo impuesto de venta', icon: 'plus', variant: 'primary' as const }]
       : [],
   );
@@ -358,6 +387,9 @@ export class TaxesListPageComponent implements OnInit {
         break;
       case 'seed':
         if (this.canCreate()) this.seedDefaults();
+        break;
+      case 'tax-excel':
+        if (this.canUseTaxExcel()) this.taxExcelOpen.set(true);
         break;
       case 'toggle-archived':
         if (this.readOnly) break;

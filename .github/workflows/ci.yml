@@ -19,9 +19,13 @@ permissions:
 
 # Cada PR/rama cancela sólo sus corridas anteriores, no las de otro evento.
 # Audits omite el push cuando un PR abierto ya cubre esta rama.
+# Develop nunca corta una corrida en curso: es la red de seguridad de los PR,
+# que solo corren lo que les toca. Si entran varios cambios seguidos, espera el
+# último, que los trae todos. Salvo «Backend Tests (PR regressions)»: mira solo
+# las pruebas que cambió ese último push; las demás ya corrieron en su PR.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.head_ref != 'develop' }}
 
 env:
   NODE_VERSION: '24'
@@ -36,6 +40,10 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       mobile: ${{ steps.filter.outputs.mobile }}
       backend: ${{ steps.filter.outputs.backend }}
+      guard: ${{ steps.filter.outputs.guard }}
+      importador: ${{ steps.filter.outputs.importador }}
+      pwa: ${{ steps.filter.outputs.pwa }}
+      workflows: ${{ steps.filter.outputs.workflows }}
     env:
       BASE_REF: ${{ github.event.pull_request.base.ref }}
     steps:
@@ -58,49 +66,33 @@ jobs:
             fi
           fi
           echo "run_ci=$run_ci" >> "$GITHUB_OUTPUT"
-      # F-193: paths-filter necesita checkout en push (diff con git local).
-      # Historia completa también para state-refresh (origin/BASE_REF...HEAD).
-      # Sin base explícita se conserva la resolución histórica de paths-filter.
+      # Historia completa: el selector compara con la base y state-refresh usa
+      # origin/BASE_REF...HEAD.
       - uses: actions/checkout@v4
         if: steps.ci_gate.outputs.run_ci == 'true'
         with:
           fetch-depth: 0
-      - uses: dorny/paths-filter@v3
-        id: filter
-        if: steps.ci_gate.outputs.run_ci == 'true'
-        with:
-          # Entradas compartidas gatean las tres apps; cada app conserva su filtro.
-          filters: |
-            shared: &shared
-              - 'package.json'
-              - 'package-lock.json'
-              - 'libs/**'
-              - 'tsconfig*.json'
-              - '.npmrc'
-              - '.github/workflows/ci.yml'
-              - '.github/workflows/backend-full-tests.yml'
-            frontend:
-              - *shared
-              - 'apps/frontend/**'
-              - 'scripts/zoneless-audit.sh'
-              - 'scripts/state-refresh-audit.sh'
-              - 'scripts/industry-parity-audit.sh'
-            mobile:
-              - *shared
-              - 'apps/mobile/**'
-            backend:
-              - *shared
-              - 'apps/backend/**'
-              - 'scripts/tz-audit.sh'
-              - 'scripts/tenant-host-audit.sh'
-              - 'scripts/prisma-singleton-audit.sh'
-              - 'scripts/industry-parity-audit.sh'
-              - 'scripts/check-tools-no-prisma.sh'
       - uses: actions/setup-node@v4
         if: steps.ci_gate.outputs.run_ci == 'true'
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
+      # Qué trabajos corren en un PR a develop: los que dependen de lo que cambió
+      # (imports de sus pruebas + lo que leen). En push y en PR a main, todos.
+      - name: Elegir los trabajos de este cambio
+        id: filter
+        if: steps.ci_gate.outputs.run_ci == 'true'
+        run: node scripts/ci/specs.cjs elegir
+      # Las pruebas de cada trabajo viven en .github/ci-specs/<lista>.txt.
+      - name: Listas de pruebas (existen y no se repiten)
+        if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' }}
+        run: node scripts/ci/specs.cjs validar
+      # En todo PR (toma segundos): miran imports reales del repositorio, así que
+      # fallan en el PR que los cambia y no después, en develop, donde un fallo
+      # de Audits deja sin correr todos los demás trabajos.
+      - name: Pruebas del selector
+        if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' }}
+        run: node --test scripts/ci/specs.test.cjs
       # Las ocho auditorías sólo requieren bash/grep/node, no npm ci ni build.
       # !cancelled() ejecuta las siguientes aunque otra falle; sin
       # continue-on-error, cualquier fallo conserva el job rojo.
@@ -135,15 +127,19 @@ jobs:
         if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && steps.filter.outputs.frontend == 'true' }}
         run: |
           node --test apps/frontend/scripts/app-version.test.cjs
+          node --test apps/frontend/scripts/bundle-budget.test.cjs
           node infra/cloudfront/spa-rewrite.test.cjs
+          node --test infra/cloudfront/images/images.test.cjs
+          node --test infra/s3/merge-lifecycle.test.cjs
+          node --test apps/frontend/scripts/domain-preload.test.cjs
 
   backend-build:
     name: Backend Build (prisma + nest)
     runs-on: ubuntu-latest
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
-    # Última corrida: ~4 min, secuencia de producción intacta.
-    timeout-minutes: 10
+    # Última corrida: ~8 min, secuencia de producción intacta.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -158,10 +154,10 @@ jobs:
       # nest build excluye specs; este paso mantiene el gate de tipos de tests.
       - name: Typecheck de specs (buildcheck:types)
         working-directory: apps/backend
-        # 8 GB: el cliente Prisma (más de 400 modelos) ya ponía el chequeo
-        # completo al borde de 6 GB; el runner ubuntu-latest tiene 16 GB.
+        # 12 GB: el cliente Prisma (más de 400 modelos) y los specs ya agotaron
+        # 8 GB; el runner ubuntu-latest tiene 16 GB.
         env:
-          NODE_OPTIONS: --max-old-space-size=8192
+          NODE_OPTIONS: --max-old-space-size=12288
         run: npm run buildcheck:types
       - name: nest build
         working-directory: apps/backend
@@ -292,8 +288,10 @@ jobs:
     name: Backend Guard Specs
     runs-on: ubuntu-latest
     needs: audits
-    if: needs.audits.outputs.run_ci == 'true' && (needs.audits.outputs.backend == 'true' || needs.audits.outputs.frontend == 'true')
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.guard == 'true'
     timeout-minutes: 8
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -304,73 +302,20 @@ jobs:
       - name: Generar Prisma Client
         working-directory: apps/backend
         run: npx prisma generate
-      # QUI-1363: «Permitir sobreventa» en la tienda en línea. Va en lista fija
-      # porque «PR regressions» no corre en los PR hacia main.
-      - name: Jest — sobreventa en la tienda en línea
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js
-          --runTestsByPath
-          src/domains/ecommerce/cart/cart-oversell.spec.ts
-          src/domains/ecommerce/catalog/catalog.service.spec.ts
-          src/domains/ecommerce/checkout/checkout.service.spec.ts
-          src/domains/ecommerce/wishlist/wishlist.service.spec.ts
       # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
       # pasos de Jest): con el cliente Prisma generado, el typecheck por
       # archivo de ts-jest pasaba los ~4 GB de heap por defecto en CADA spec
       # de esta lista, incluso solo (medido: pico 4,2 GB y OOM; aislado:
       # 0,2-0,5 GB y menos de 3 s). Los tipos de los specs siguen cubiertos
       # por buildcheck:types en "Backend Build".
-      - name: Jest — specs de guardia (lista fija)
+      - name: Jest — specs de guardia (.github/ci-specs/backend-guard.txt)
         working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js
-          --runTestsByPath
-          src/common/workflows/contract/workflow-contract.parity.spec.ts
-          src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
-          src/common/constants/document-types.spec.ts
-          src/domains/store/data-collection/template-json/template-json.contract.spec.ts
-          src/domains/auth/permission-role-coverage.guard.spec.ts
-          src/testing/permission-decorator-scan.spec.ts
-          src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
-          src/domains/auth/waiter-address-permissions.spec.ts
-          src/domains/auth/cashier-kitchen-print-mark.spec.ts
-          src/domains/store/addresses/addresses.store-permissions.spec.ts
-          src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
-          src/domains/store/imports/architecture.spec.ts
-          src/domains/auth/accountant-role.spec.ts
-          src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
-          src/domains/fiscal-operations/services/fiscal-close.service.spec.ts
-          src/domains/fiscal-operations/services/fiscal-close.lifecycle-integration.spec.ts
-          src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
-          src/domains/store/taxes/utils/sales-tax-type.util.spec.ts
-          src/domains/store/taxes/taxes.service.sales-tax-type.spec.ts
-          src/domains/store/products/services/product-tax-combination.util.spec.ts
-          src/domains/store/taxes/ica.service.spec.ts
-          src/common/services/default-taxes-seeder.service.spec.ts
-          src/common/services/fiscal-status.ciiu.spec.ts
-          src/common/helpers/fiscal-identity.helper.pairs.spec.ts
-          src/common/helpers/organization-fiscal-columns.helper.spec.ts
-          src/domains/store/settings/settings.service.ciiu.spec.ts
-          src/domains/organization/settings/settings.service.ciiu.spec.ts
-          src/domains/store/settings/settings.service.dian-nit-warning.spec.ts
-          src/domains/organization/settings/settings.service.dian-nit-warning.spec.ts
-          src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
-          src/domains/superadmin/stores/stores.service.identity.spec.ts
-          src/domains/superadmin/organizations/organizations.service.identity.spec.ts
-          src/domains/organization/accounting/fiscal-periods/fiscal-periods.service.spec.ts
-          src/domains/store/accounting/auto-entries/auto-entry.year-locked-period.spec.ts
-          src/domains/store/accounting/auto-entries/auto-entry.year-locked-null-entity.spec.ts
-          src/domains/fiscal-operations/services/fiscal-close.service.r4-c1.spec.ts
-          src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
-          src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
-          src/domains/fiscal-operations/services/tax-declaration-draft.service.spec.ts
-          src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.r5-single-close.spec.ts
-          src/domains/fiscal-operations/services/fiscal-close.service.r5-single-close.spec.ts
-          src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
-          src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
-          src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
-          src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ../../scripts/ci/specs.cjs lista backend-guard > "$RUNNER_TEMP/specs.txt"
+          mapfile -t specs < "$RUNNER_TEMP/specs.txt"
+          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath "${specs[@]}"
 
   # Carril «Importador» (u0-07, ODD importador-universal S22): cada fase
   # O0…O5 llega a develop como PR de feat/importador-universal, que cambia
@@ -388,9 +333,9 @@ jobs:
   # cada fase exige `gh pr checks` sin fallos. No cambies el `name` sin
   # actualizar el ruleset: un nombre distinto deja de ser requerido en silencio.
   #
-  # Corre también en PR solo de frontend, pero ahí solo la selección: así la
-  # guarda del glob de Karma de settings/imports no depende del filtro backend.
-  # Jest (npm ci + prisma + specs) solo con cambios de backend.
+  # En un PR a develop corre si cambia algo que sus specs importan o leen
+  # (scripts/ci/specs.cjs). El glob de Karma de settings/imports está en
+  # .github/ci-specs/frontend.txt y «Audits» falla si no encuentra nada.
   #
   # Duración: hoy ~3 min (31 specs runInBand, el mayor 42 tests en <1 s). Medir
   # en el PR de O0; si el paso Jest se acerca a 5 min (tope 7), pasar a
@@ -399,7 +344,7 @@ jobs:
     name: Backend Importador
     runs-on: ubuntu-latest
     needs: audits
-    if: needs.audits.outputs.run_ci == 'true' && (needs.audits.outputs.backend == 'true' || needs.audits.outputs.frontend == 'true')
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.importador == 'true'
     timeout-minutes: 10
     env:
       NODE_OPTIONS: --max-old-space-size=6144
@@ -472,14 +417,11 @@ jobs:
           done
           echo "Importador: ${#imports_specs[@]} specs de imports + ${#characterization_specs[@]} de caracterización (sin tope)." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
-        if: needs.audits.outputs.backend == 'true'
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
-      - if: needs.audits.outputs.backend == 'true'
-        run: npm ci
+      - run: npm ci
       - name: Generar Prisma Client
-        if: needs.audits.outputs.backend == 'true'
         working-directory: apps/backend
         run: npx prisma generate
       # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
@@ -487,7 +429,6 @@ jobs:
       # "Backend Build". Como en las regresiones (F1), Jest debe descubrir
       # TODAS las rutas antes de ejecutar: una ruta ignorada no queda verde.
       - name: Importador — Jest (imports + caracterización u0-06)
-        if: needs.audits.outputs.backend == 'true'
         working-directory: apps/backend
         shell: bash
         timeout-minutes: 7
@@ -509,14 +450,14 @@ jobs:
 
   # GUARDIA OBLIGATORIA (pedido de Rafael, 2026-11-24): el ícono dinámico de la
   # app instalada (PWA) por tienda. Check requerido en develop y main; el job,
-  # el spec y el código que protege están bajo CODEOWNERS de Rafael. Corre en
-  # TODO PR (sin filtro de rutas): un cambio en cualquier parte que rompa el
-  # manifest o la caché de los íconos debe fallar aquí.
+  # el spec y el código que protege están bajo CODEOWNERS de Rafael. En un PR a
+  # develop corre si cambia algo que sus specs importan o leen (main.ts,
+  # index.html, caché, S3…); en cada push a develop y PR a main, siempre.
   pwa-manifest-guard:
     name: PWA Manifest Guard
     runs-on: ubuntu-latest
     needs: audits
-    if: needs.audits.outputs.run_ci == 'true'
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.pwa == 'true'
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -528,40 +469,14 @@ jobs:
       - name: Generar Prisma Client
         working-directory: apps/backend
         run: npx prisma generate
-      - name: Jest — ícono dinámico del manifest
+      - name: Jest — ícono dinámico del manifest (.github/ci-specs/pwa.txt)
         working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js
-          --runTestsByPath
-          src/domains/public/pwa/public-pwa.manifest-guard.spec.ts
-          src/domains/public/pwa/public-pwa.service.spec.ts
-
-  # QUI-1196: un tipo de notification_type_enum sin flujo en el catálogo no se
-  # envía (D149). Este spec cruza el enum del schema con el catálogo y los
-  # emisores de src: corre en todo PR de backend, aunque solo cambie el enum
-  # o un emisor y no el spec, para que un aviso nuevo nunca se pierda en silencio.
-  notification-flow-catalog-guard:
-    name: Notification Flow Catalog Guard
-    runs-on: ubuntu-latest
-    needs: audits
-    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-      - run: npm ci
-      - name: Generar Prisma Client
-        working-directory: apps/backend
-        run: npx prisma generate
-      - name: Jest — cobertura del catálogo de flujos de notificaciones
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js
-          --runTestsByPath
-          src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ../../scripts/ci/specs.cjs lista pwa > "$RUNNER_TEMP/specs.txt"
+          mapfile -t specs < "$RUNNER_TEMP/specs.txt"
+          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath "${specs[@]}"
 
   # Lo que un doble en memoria no prueba del motor de Flujos: concurrencia,
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.
@@ -571,7 +486,7 @@ jobs:
     name: Backend Workflows Postgres
     runs-on: ubuntu-latest
     needs: audits
-    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.workflows == 'true'
     timeout-minutes: 20
     services:
       postgres:
@@ -587,7 +502,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      # Solo lo usa «Topes de consultas» (src/testing/query-budget), que arranca
+      # la app completa. Puerto propio: las demás pruebas siguen sin Redis.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6399:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
+      QUERY_BUDGET_REDIS_PORT: '6399'
       DATABASE_URL: postgresql://vendix:vendix@localhost:5432/vendix_test?schema=public
       VENDIX_DESTRUCTIVE_E2E: '1'
       PGPASSWORD: vendix
@@ -602,374 +529,51 @@ jobs:
         working-directory: apps/backend
         run: npx prisma generate
       - name: Crear el esquema
+        id: esquema
         working-directory: apps/backend
         run: |
           set -euo pipefail
           psql -h localhost -U vendix -d vendix_test -c 'CREATE EXTENSION IF NOT EXISTS vector'
           npx prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script > "$RUNNER_TEMP/schema.sql"
           psql -h localhost -U vendix -d vendix_test -v ON_ERROR_STOP=1 -q -f "$RUNNER_TEMP/schema.sql"
-      # Lista fija: "PR regressions" se omite cuando un PR cambia más de 25 specs.
-      - name: Jest — specs del motor y del fan-out
+      # Fija y no por diff: "PR regressions" se omite con más de 25 specs. Ninguna
+      # usa la base, así que van en 3 procesos (el runner tiene 4 núcleos).
+      - name: Jest — flujos, Vex y servicios (.github/ci-specs/backend-workflows.txt)
+        working-directory: apps/backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ../../scripts/ci/specs.cjs lista backend-workflows > "$RUNNER_TEMP/specs.txt"
+          mapfile -t specs < "$RUNNER_TEMP/specs.txt"
+          npx jest --ci --maxWorkers=3 --config jest.isolated.config.js --runTestsByPath "${specs[@]}"
+      # Vive fuera de `src`: sin `--roots`, Jest la ignora sin avisar. Sin base de datos ni gasto de IA.
+      - name: Jest — Vex, ejecución de varios pasos
         working-directory: apps/backend
         run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/domains/store/workflows/engine/workflow-engine.spec.ts
-          src/domains/store/workflows/engine/workflow-assignment.spec.ts
-          src/domains/store/workflows/engine/workflow-trigger.fanout.spec.ts
-          src/domains/store/workflows/engine/workflow-trigger.real-fire.spec.ts
-          src/domains/store/workflows/engine/workflow-entry-claims.spec.ts
-          src/common/workflows/contract/workflow-triggers.spec.ts
-          src/domains/store/workflows/engine/workflow-trigger.emitters.spec.ts
-          src/domains/store/workflows/engine/workflow-timers.cron.spec.ts
-          src/domains/store/workflows/engine/workflow-actions.spec.ts
-          src/domains/store/workflows/gates/approval-gate.spec.ts
-          src/domains/store/workflows/gates/gated-services.spec.ts
-      # Motor avanzado (Flujos P2): contrato, expresiones, paralelo, subflujos,
-      # esperas, bucles, guardas, política de error, migración y programación.
-      - name: Jest — motor avanzado (Flujos P2)
+          npx jest --ci --runInBand --config jest.isolated.config.js --roots ../test/agentic --runTestsByPath
+          test/agentic/d2-execution.spec.ts
+      # Bloqueos, triggers, carreras y cuentas que solo la base real muestra. Una
+      # por una, cada una en su proceso y con una copia limpia de la base: sin
+      # eso, el resultado dependía de qué pruebas hubieran corrido antes.
+      - name: Jest — contra Postgres (.github/ci-specs/backend-workflows-postgres.txt)
+        if: ${{ !cancelled() && steps.esquema.outcome == 'success' }}
         working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/common/workflows/contract/workflow-expression.spec.ts
-          src/common/workflows/contract/workflow-validator.p2.spec.ts
-          src/common/workflows/contract/workflow-contract.parity.spec.ts
-          src/domains/store/workflows/engine/workflow-advanced-engine.spec.ts
-          src/domains/store/workflows/engine/workflow-outbox.dispatcher.spec.ts
-          src/domains/store/workflows/engine/workflow-system-start.spec.ts
-          src/domains/store/workflows/definitions/workflow-simulator.service.spec.ts
-          src/domains/store/workflows/definitions/workflow-definitions.service.spec.ts
-          src/domains/store/workflows/instances/workflow-instances.service.spec.ts
-          src/domains/store/workflows/inbox/workflow-inbox.service.spec.ts
-          src/domains/ecommerce/workflows-public/workflow-public-form.service.spec.ts
-      # Externos e inéditos (Flujos P3): webhook de entrada, nodo HTTP y
-      # secretos, conectores, formularios públicos con subida por partes y
-      # captcha, portal de seguimiento y registros personalizados.
-      - name: Jest — externos e inéditos (Flujos P3)
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/common/services/s3.service.multipart.spec.ts
-          src/common/workflows/contract/workflow-validator.p3.spec.ts
-          src/common/workflows/contract/workflow-validator.spec.ts
-          src/domains/ecommerce/workflows-public/workflow-public-captcha.service.spec.ts
-          src/domains/ecommerce/workflows-public/workflow-public-form.p3.spec.ts
-          src/domains/ecommerce/workflows-public/workflow-public-form.service.spec.ts
-          src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
-          src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
-          src/domains/store/workflows/connectors/connectors.controller.spec.ts
-          src/domains/store/workflows/connectors/connectors.service.spec.ts
-          src/domains/store/workflows/connectors/external-connectors.client.spec.ts
-          src/domains/store/workflows/connectors/external-connectors.batch2.client.spec.ts
-          src/domains/store/workflows/definitions/workflow-definitions.service.spec.ts
-          src/domains/store/workflows/engine/actions/connectors.actions.spec.ts
-          src/domains/store/workflows/engine/actions/external-connectors.actions.spec.ts
-          src/domains/store/workflows/engine/actions/external-connectors.batch2.actions.spec.ts
-          src/email/outbound-log/delivery-reason.spec.ts
-          src/email/outbound-log/email-send-sites.audit.spec.ts
-          src/email/outbound-log/outbound-email-recorder.service.spec.ts
-          src/domains/store/payment-links/payment-links.service.spec.ts
-          src/domains/store/workflows/engine/actions/http.actions.spec.ts
-          src/domains/store/workflows/engine/workflow-action-registry.spec.ts
-          src/domains/store/workflows/engine/workflow-actions.spec.ts
-          src/domains/store/workflows/engine/workflow-external-start.spec.ts
-          src/domains/store/workflows/engine/workflow-http-output.spec.ts
-          src/domains/store/workflows/engine/workflow-record-date.cron.spec.ts
-          src/domains/store/workflows/inbound/workflow-inbound-admin.spec.ts
-          src/domains/store/workflows/inbound/workflow-inbound-receiver.service.spec.ts
-          src/domains/store/workflows/inbound/workflow-inbound.controller.spec.ts
-          src/domains/store/workflows/inbound/workflow-mailbox-receiver.service.spec.ts
-          src/domains/store/workflows/public-link/workflow-public-links.service.spec.ts
-          src/domains/store/workflows/records/workflow-collections.service.spec.ts
-          src/domains/store/workflows/records/workflow-records.dto.spec.ts
-          src/domains/store/workflows/records/workflow-records.service.spec.ts
-          src/domains/store/workflows/secrets/workflow-http-test.service.spec.ts
-          src/domains/store/workflows/secrets/workflow-secrets.service.spec.ts
-          src/prisma/services/store-prisma.workflows.spec.ts
-      # Documental completo (Flujos P4): plantillas y render PDF, firma
-      # electrónica simple con evidencia, lectura con IA, retención y purga,
-      # vencimientos, búsqueda y carpetas.
-      - name: Jest — documental completo (Flujos P4)
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/common/workflows/contract/workflow-contract.parity.spec.ts
-          src/domains/ecommerce/workflows-public/ecommerce-documents-signing.controller.spec.ts
-          src/common/ai-ingest/documents/document-pages.service.spec.ts
-          src/common/ai-ingest/documents/page-content.spec.ts
-          src/common/ai-ingest/documents/merge-answers.spec.ts
-          src/common/ai-ingest/images/image-prep.spec.ts
-          src/common/ai-ingest/documents/queued-document.spec.ts
-          src/ai-engine/toolbox/ai-toolbox.service.spec.ts
-          src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
-          src/common/ai-ingest/extraction/ai-extraction.log-context.spec.ts
-          src/ai-engine/ai-engine.run-log-annotations.spec.ts
-          src/ai-engine/ai-logging.app-health.spec.ts
-          src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
-          src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
-          src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
-          src/domains/received-documents/services/received-document-pages.service.spec.ts
-          src/domains/store/documents/checks/document-check-normalizers.spec.ts
-          src/domains/store/documents/checks/document-checks.service.spec.ts
-          src/domains/store/documents/dossiers.service.spec.ts
-          src/domains/store/documents/profiles/document-expiry.service.spec.ts
-          src/domains/store/documents/profiles/document-file-profiles.service.spec.ts
-          src/domains/store/documents/retention/document-retention.cron.spec.ts
-          src/domains/store/documents/retention/document-retention.service.spec.ts
-          src/domains/store/documents/search/document-library.controllers.spec.ts
-          src/domains/store/documents/search/document-search.service.spec.ts
-          src/domains/store/documents/signatures/signature-evidence.service.spec.ts
-          src/domains/store/documents/signatures/signature-public.service.spec.ts
-          src/domains/store/documents/signatures/signature-requests.service.spec.ts
-          src/domains/store/documents/stored-files.service.spec.ts
-          src/domains/store/documents/templates/base-pdf-pages.service.spec.ts
-          src/domains/store/documents/templates/document-templates.service.spec.ts
-          src/domains/store/documents/templates/issued-document-renderer.impl.spec.ts
-          src/domains/store/documents/templates/issued-documents.queue.spec.ts
-          src/domains/store/documents/templates/issued-documents.service.spec.ts
-          src/domains/store/documents/templates/template-body.spec.ts
-          src/domains/store/documents/templates/template-pdf.spec.ts
-          src/domains/store/documents/templates/template-tokens.spec.ts
-          src/domains/store/workflows/definitions/workflow-definitions.service.spec.ts
-          src/domains/store/workflows/engine/actions/documents-issue.actions.spec.ts
-          src/domains/store/workflows/engine/actions/documents-sign.actions.spec.ts
-          src/domains/store/workflows/engine/workflow-action-registry.spec.ts
-          src/domains/store/workflows/engine/workflow-actions.spec.ts
-          src/domains/store/workflows/engine/workflow-document-stage.spec.ts
-          src/domains/store/workflows/engine/workflow-engine.spec.ts
-          src/domains/store/workflows/engine/workflow-http-output.spec.ts
-          src/domains/store/workflows/engine/workflow-requirements.service.spec.ts
-          src/domains/store/workflows/engine/workflow-trigger.events.spec.ts
-          src/prisma/services/store-prisma.workflows.spec.ts
-      # Constructor visual y experiencia (Flujos P5): lienzo y contrato, galería
-      # de plantillas, simulador y depurador, probar acción, tablero multi-flujo,
-      # bandeja móvil y actualización en vivo.
-      - name: Jest — constructor visual y experiencia (Flujos P5)
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/common/workflows/contract/workflow-contract.parity.spec.ts
-          src/common/workflows/contract/workflow-validator.spec.ts
-          src/domains/store/workflows/board/workflow-board.service.spec.ts
-          src/domains/store/workflows/definitions/workflow-action-test.service.spec.ts
-          src/domains/store/workflows/definitions/workflow-definitions.service.spec.ts
-          src/domains/store/workflows/definitions/workflow-simulator.service.spec.ts
-          src/domains/store/workflows/engine/workflow-events.service.spec.ts
-          src/domains/store/workflows/engine/workflow-rules.spec.ts
-          src/domains/store/workflows/engine/workflow-system-start.spec.ts
-          src/domains/store/workflows/inbox/workflow-inbox.service.spec.ts
-          src/domains/store/workflows/instances/workflow-instance-debug.service.spec.ts
-          src/domains/store/workflows/instances/workflow-instances.service.spec.ts
-          src/domains/store/workflows/live/workflow-live.controller.spec.ts
-          src/domains/store/workflows/live/workflow-live.listener.spec.ts
-          src/domains/store/workflows/templates/workflow-templates.catalog.spec.ts
-          src/domains/store/workflows/templates/workflow-templates.service.spec.ts
-          src/domains/store/workflows/workflows.controllers.spec.ts
-      # IA dentro de Flujos (Flujos P6): paso de IA en el motor y su prueba,
-      # herramientas de Vex con confirmación, consumo de IA por tienda y flujo
-      # con aviso al 80 % y bloqueo suave al 100 %, y resumen semanal.
-      - name: Jest — IA dentro de Flujos (Flujos P6)
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/ai-engine/tools/domains/workflows.tools.spec.ts
-          src/common/access/module-industries.parity.spec.ts
-          src/common/workflows/contract/workflow-validator.p6.spec.ts
-          src/domains/store/workflows/ai/workflow-ai.service.spec.ts
-          src/domains/store/workflows/ai/workflow-ai-usage.service.spec.ts
-          src/domains/store/workflows/ai/workflow-insights.controller.spec.ts
-          src/domains/store/workflows/ai/workflow-insights.cron.spec.ts
-          src/domains/store/workflows/ai/workflow-insights.service.spec.ts
-          src/domains/store/workflows/definitions/workflow-ai-step-test.service.spec.ts
-          src/domains/store/workflows/engine/workflow-ai-step.spec.ts
-      # Operación de producción (Flujos P7): límites por plan con paywall,
-      # auditoría append-only con cadena de hashes, permisos por flujo y por
-      # etapa, observabilidad del outbox para Quickss y exportación ZIP.
-      - name: Jest — operación de producción (Flujos P7)
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/domains/store/workflows/access/workflow-access.service.spec.ts
-          src/domains/store/workflows/access/workflow-access.types.spec.ts
-          src/domains/store/workflows/audit/workflow-audit.controller.spec.ts
-          src/domains/store/workflows/audit/workflow-audit.interceptor.spec.ts
-          src/domains/store/workflows/audit/workflow-audit.service.spec.ts
-          src/domains/store/workflows/definitions/workflow-migration.service.spec.ts
-          src/domains/store/workflows/engine/workflow-assignment.access.spec.ts
-          src/domains/store/workflows/engine/workflow-complete.audit.spec.ts
-          src/domains/store/workflows/engine/workflow-engine.audit.spec.ts
-          src/domains/store/workflows/engine/workflow-outbox.heartbeat.spec.ts
-          src/domains/store/workflows/engine/workflow-start.limits.spec.ts
-          src/domains/store/workflows/export/workflow-export.service.spec.ts
-          src/domains/store/workflows/files/workflow-files.service.spec.ts
-          src/domains/store/workflows/limits/workflow-limits.service.spec.ts
-          src/domains/store/workflows/limits/workflow-usage.service.spec.ts
-          src/domains/store/workflows/metrics/workflow-analytics.service.spec.ts
-          src/domains/store/workflows/metrics/workflow-metrics.service.spec.ts
-          src/domains/store/workflows/public-link/workflow-public-uploads.service.spec.ts
-          src/domains/superadmin/subscriptions/services/plans.service.spec.ts
-          src/domains/superadmin/workflows-ops/workflows-ops-alerts.service.spec.ts
-          src/domains/superadmin/workflows-ops/workflows-ops-metrics.service.spec.ts
-          src/domains/superadmin/workflows-ops/workflows-ops.controller.spec.ts
-      # Specs que toca la fase P1 de Flujos (acciones, productores y servicios
-      # de dominio gobernados): con más de 25 specs cambiados el job de
-      # regresiones los omite, así que corren aquí, de forma explícita.
-      - name: Jest — acciones, productores y servicios gobernados (Flujos P1)
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/common/workflows/contract/workflow-validator.spec.ts
-          src/domains/store/cash-registers/sessions/sessions.service.spec.ts
-          src/domains/store/inventory/adjustments/inventory-adjustments.service.spec.ts
-          src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
-          src/domains/store/inventory/shared/services/stock-level-manager-negative-available.spec.ts
-          src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
-          src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
-          src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
-          src/domains/store/inventory/shared/services/order-stock-commit.service.spec.ts
-          src/domains/store/inventory/adjustments/product-reservations.service.spec.ts
-          src/domains/store/inventory/adjustments/inventory-adjustments.release-by-product.spec.ts
-          src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
-          src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
-          src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
-          src/domains/store/invoicing/credit-notes/credit-notes.tax-type.spec.ts
-          src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec.ts
-          src/domains/store/invoicing/invoicing.service.calculator-wiring.spec.ts
-          src/domains/store/invoicing/invoicing.service.line-taxes.spec.ts
-          src/domains/store/invoicing/invoicing.service.spec.ts
-          src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
-          src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
-          src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
-          src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
-          src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
-          src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
-          src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
-          src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
-          src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
-          src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
-          src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
-          src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
-          src/domains/store/orders/order-flow/order-flow.history.spec.ts
-          src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
-          src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
-          src/domains/store/orders/order-flow/order-flow.service.spec.ts
-          src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
-          src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
-          src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
-          src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
-          src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
-          src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
-          src/domains/store/orders/order-flow/services/refund-dish.spec.ts
-          src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
-          src/domains/ecommerce/account/account.service.spec.ts
-          src/domains/store/orders/order-history/item-price-override.util.spec.ts
-          src/domains/store/orders/orders.editor-discount.spec.ts
-          src/domains/store/orders/orders.service.spec.ts
-          src/domains/store/orders/services/order-sse.service.spec.ts
-          src/domains/store/tables/table-sessions.controller.spec.ts
-          src/domains/store/payments/guards/payment-confirm.guard.spec.ts
-          src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
-          src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
-          src/domains/store/tables/table-sessions.service.spec.ts
-          src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
-          src/common/access/home-panels.parity.spec.ts
-          src/domains/store/orders/purchase-orders/purchase-orders.attachments.spec.ts
-          src/domains/store/orders/purchase-orders/purchase-invoice-ingest.profile.spec.ts
-          src/domains/store/orders/purchase-orders/invoice-scanner.ingest.spec.ts
-          src/domains/store/expenses/expense-scanner.ingest.spec.ts
-          src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
-          src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.service.spec.ts
-          src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
-          src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
-          src/domains/store/settings/rut-scanner.service.spec.ts
-          src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
-          src/domains/store/invoicing/dian-config/dian-habilitation-scanner.service.spec.ts
-          src/domains/store/expenses/expense-scan.processor.spec.ts
-          src/domains/store/inventory/adjustments/inventory-count-scanner.service.spec.ts
-          src/domains/store/dispatch-routes/route-flow/route-sheet-scanner.service.spec.ts
-          src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
-          src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
-          src/domains/store/orders/purchase-orders/purchase-orders.multi-tax.spec.ts
-          src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
-          src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
-          src/domains/store/payments/payments.service.spec.ts
-          src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
-          src/jobs/payment-timeout-cleanup.job.spec.ts
-          src/domains/store/payroll/employees/employees.service.email.spec.ts
-          src/domains/store/payroll/employees/employees.service.spec.ts
-          src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
-          src/domains/store/products/products-bulk.service.spec.ts
-          src/domains/store/products/products.service.spec.ts
-          src/domains/store/products/services/product-variant.service.spec.ts
-          src/domains/store/reservations/reservations.service.spec.ts
-          src/domains/store/workflows/engine/actions/operations.actions.spec.ts
-          src/domains/store/workflows/engine/actions/people.actions.spec.ts
-          src/domains/store/workflows/engine/actions/purchasing.actions.spec.ts
-          src/domains/store/workflows/engine/producers/finance.producers.spec.ts
-          src/domains/store/workflows/engine/producers/inventory.producers.spec.ts
-          src/domains/store/workflows/engine/producers/invoice-void.producers.spec.ts
-          src/domains/store/workflows/engine/producers/order-status.producers.spec.ts
-          src/domains/store/workflows/engine/producers/purchase-payment.producers.spec.ts
-          src/domains/store/workflows/engine/workflow-outbox.dispatcher.kinds.spec.ts
-          src/domains/store/workflows/engine/workflow-outbox.dispatcher.spec.ts
-          src/domains/store/workflows/engine/workflow-trigger.events.spec.ts
-          src/domains/store/workflows/instances/workflow-instances.service.spec.ts
-      - name: Jest — motor de Flujos contra Postgres
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
-          src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
-          src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts
-      # Edición masiva de productos (QUI-754): la guardia optimista de los
-      # ajustes relativos compara Decimal(12,2) e IS NULL en Postgres real.
-      - name: Jest — guardia optimista de precios contra Postgres
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
-          src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
-      # QUI-1261: validar la factura de una orden numera y guarda desde varias
-      # conexiones; solo con el trigger real se ve si se espera a sí misma.
-      - name: Jest — numeración de facturas de orden contra Postgres
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
-          src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
-      # QUI-1343: dos equipos sobre la misma mesa; solo con el bloqueo real se ve
-      # que entra un único pago.
-      - name: Jest — cobro simultáneo de una mesa contra Postgres
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
-          src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
-      # QUI-1269: los límites del cambio de modo operativo los aplica la base;
-      # solo con esperas reales se ve que cortan y que no queda nada a medias.
-      - name: Jest — límites del cambio de modo operativo contra Postgres
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
-          src/common/services/operating-scope-migration.postgres.integration.spec.ts
-      # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
-      # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
-      # Postgres, el trigger del candado, los únicos parciales y la carrera.
-      - name: Jest — enlace CRM de Vendix Platform
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
-          src/domains/platform-crm/platform-crm-links.controller.spec.ts
-          src/domains/platform-crm/platform-crm-links.service.spec.ts
-          src/domains/platform-crm/platform-crm-account.service.spec.ts
-          src/domains/platform-crm/platform-crm.seed.spec.ts
-          src/domains/platform-crm/platform-permission-assignment.spec.ts
-          src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
-          src/domains/platform-crm/platform-crm-links.postgres.integration.spec.ts
-      # «Crear plantilla con IA (PDF/foto)»: sus imports llegan al cliente de
-      # Prisma (vía @common/errors), por eso corren aquí, tras prisma generate,
-      # y no en «Backend Guard Specs». Sin base de datos.
-      - name: Jest — plantillas con IA (recolección de datos)
-        working-directory: apps/backend
-        run: >-
-          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath
-          src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
-          src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ../../scripts/ci/specs.cjs lista backend-workflows-postgres > "$RUNNER_TEMP/specs.txt"
+          mapfile -t specs < "$RUNNER_TEMP/specs.txt"
+          admin() { psql -h localhost -U vendix -d postgres -v ON_ERROR_STOP=1 -q "$@"; }
+          admin -c 'CREATE DATABASE vendix_limpia TEMPLATE vendix_test'
+          failed=()
+          for spec in "${specs[@]}"; do
+            echo "::group::$spec"
+            admin -c 'DROP DATABASE vendix_test WITH (FORCE)' -c 'CREATE DATABASE vendix_test TEMPLATE vendix_limpia'
+            npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath "$spec" || failed+=("$spec")
+            echo '::endgroup::'
+          done
+          for spec in "${failed[@]}"; do echo "::error::Falló $spec"; done
+          (( ${#failed[@]} == 0 ))
 
   frontend:
     name: Frontend
@@ -980,7 +584,9 @@ jobs:
     # ~4m30s = 9m15s-9m20s; con 10 min el job se cancelaba con todos los specs
     # en verde. 15 min deja margen sin abrir la puerta a la suite global: se
     # conserva el subconjunto zoneless ya acotado.
-    timeout-minutes: 15
+    # 23-dic-2026: con ~9.400 specs los 15 min cortaban el job sin ninguna
+    # prueba fallida (8.604 y 8.910 ejecutadas). Rafael aprobó subirlo a 20.
+    timeout-minutes: 20
     # El build AOT de producción supera el heap por defecto de Node desde
     # #1871 («Worker terminated due to reaching memory limit: JS heap out of
     # memory» en todos los PR). Mismo tope que los demás jobs.
@@ -1001,636 +607,24 @@ jobs:
         # forma intermitente; el runner ubuntu-latest tiene 16 GB.
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-        run: npm run build:prod
-      # Sin Zone.js; watch=false para terminar y launcher CI sin sandbox.
-      - name: Karma zoneless (subconjunto de regresiones)
+        run: npm run build:prod -- --stats-json
+      # Falla si tienda, ingreso o panel pasan su límite de peso, o si la tienda
+      # o el ingreso vuelven a cargar gráficos, mapas o DIAN.
+      - name: Límite de peso por pantalla
         working-directory: apps/frontend
-        run: >-
-          npx ng test --watch=false --browsers=ChromeHeadlessNoSandbox
-          --progress=false
-          --include='**/core/app-update/*.spec.ts'
-          --include='**/shared/components/update-notice/update-notice.component.spec.ts'
-          --include='**/shared/components/list-search-bar/list-search-bar.component.spec.ts' --include='**/shared/components/table/table.component.spec.ts'
-          --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
-          --include='**/invoice-sections/invoice-section-aiu.logic.spec.ts'
-          --include='**/interceptors/auth.interceptor.spec.ts'
-          --include='**/core/store/auth/auth.reducer.spec.ts'
-          --include='**/core/store/notifications/notifications.effects.spec.ts'
-          --include='**/core/services/environment-switch.service.spec.ts'
-          --include='**/core/services/ui-scale.service.spec.ts'
-          --include='**/core/services/ui-scale.mobile.spec.ts'
-          --include='**/core/services/browser-speech.service.spec.ts'
-          --include='**/core/services/panel-voice-preferences.service.spec.ts'
-          --include='**/core/services/panel-voice-test.service.spec.ts'
-          --include='**/core/services/panel-message-readout.service.spec.ts'
-          --include='**/core/services/vexi-voice-consent.service.spec.ts'
-          --include='**/core/store/vexi/vexi-voice.effects.spec.ts'
-          --include='**/core/store/auth/auth.effects.ui-scale.spec.ts'
-          --include='**/settings-modal/settings-modal.ui-scale.spec.ts'
-          --include='**/routes/private/ui-scale-shells.spec.ts'
-          --include='**/selector/selector.ui-scale.spec.ts'
-          --include='**/store/my-notifications/my-notifications.component.spec.ts'
-          --include='**/core/utils/store-scoped-cache.spec.ts'
-          --include='**/core/utils/color-contrast.spec.ts'
-          --include='**/core/services/theme.service.readable-tones.spec.ts'
-          --include='**/core/utils/marketing-surface.util.spec.ts'
-          --include='**/core/utils/keyboard-modality.util.spec.ts'
-          --include='**/store/store-scoped-stats-caches.spec.ts'
-          --include='**/core/services/breadcrumb.service.super-admin.spec.ts'
-          --include='**/core/services/breadcrumb.service.org-admin.spec.ts'
-          --include='**/legal/document-viewer/legal-document-metadata.spec.ts'
-          --include='**/pos/utils/document-format-hint.util.spec.ts'
-          --include='**/customers/components/customer-modal/customer-document-error.spec.ts'
-          --include='**/pos/utils/customer-document-requirement.util.spec.ts'
-          --include='**/pos/utils/cod-free-credit.util.spec.ts'
-          --include='**/pos/utils/register-stock-gate.util.spec.ts'
-          --include='**/pos/utils/phone-format-hint.util.spec.ts'
-          --include='**/pos/services/pos-cart.service.spec.ts'
-          --include='**/pos/services/pos-restaurant-integration.service.spec.ts'
-          --include='**/pos/components/pos-manual-weight-modal.component.spec.ts'
-          --include='**/pos/utils/manual-weigh.util.spec.ts'
-          --include='**/pos/utils/line-units.util.spec.ts'
-          --include='**/pos/utils/pos-date-time.util.spec.ts'
-          --include='**/pos/services/pos-payment.service.spec.ts'
-          --include='**/pos/services/pos-service-station-integration.service.spec.ts'
-          --include='**/pos/services/pos-order.service.spec.ts'
-          --include='**/pos/services/pos-scheduled-order.service.spec.ts'
-          --include='**/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts'
-          --include='**/pos/components/pos-variant-selector/pos-variant-selector.component.spec.ts'
-          --include='**/pos/components/pos-option-selector/pos-option-selector.component.spec.ts'
-          --include='**/pos/services/pos-cash-register.service.spec.ts'
-          --include='**/pos/services/pos-ticket.service.spec.ts'
-          --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
-          --include='**/pos/components/pos-order-confirmation.component.spec.ts'
-          --include='**/invoicing-not-configured/invoicing-not-configured.component.spec.ts'
-          --include='**/pos/components/pos-session-open-modal.component.spec.ts'
-          --include='**/pos/components/pos-cash-movement-modal.component.spec.ts'
-          --include='**/pos/cart/pos-cart.component.spec.ts'
-          --include='**/pos/components/pos-cart-modal.component.spec.ts'
-          --include='**/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts'
-          --include='**/pos/components/pos-category-pills/pos-category-pills.component.spec.ts'
-          --include='**/pos/components/pos-product-selection.category-pills.spec.ts'
-          --include='**/reservation-form-modal/reservation-form-modal.price-edit.spec.ts'
-          --include='**/shared/services/print/document-print.service.spec.ts'
-          --include='**/shared/services/print/print-gateway-client.service.spec.ts'
-          --include='**/analytics/config/analytics-registry.spec.ts'
-          --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
-          --include='**/orders/pages/order-details/can-resend.spec.ts'
-          --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
-          --include='**/accounting/components/accounting-flows/accounting-flows.component.spec.ts'
-          --include='**/shared/utils/account-mapping-defaults.util.spec.ts'
-          --include='**/pages/categories-page/components/category-form-modal.component.spec.ts'
-          --include='**/shared/services/account-mapping-defaults.service.spec.ts'
-          --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
-          --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
-          --include='**/orders/utils/order-settlement.util.spec.ts'
-          --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
-          --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'
-          --include='**/orders/pages/order-details/cancel-order-default-disposition.spec.ts'
-          --include='**/orders/pages/order-details/lodging-order-deposit.util.spec.ts'
-          --include='**/orders/pages/order-details/order-details-page.item-menu.spec.ts'
-          --include='**/orders/pages/order-details/order-details-page.cancel-pill.spec.ts'
-          --include='**/orders/pages/order-details/order-details-page.print-ticket.spec.ts'
-          --include='**/shared/utils/booking-note.util.spec.ts'
-          --include='**/orders/pages/order-details/order-item-row-summary.util.spec.ts'
-          --include='**/shared/utils/status-tone.util.spec.ts'
-          --include='**/shared/components/modal/modal.component.spec.ts'
-          --include='**/shared/components/sticky-header/sticky-header.component.spec.ts'
-          --include='**/shared/components/badge/badge.component.spec.ts'
-          --include='**/shared/components/scrollable-tabs/scrollable-tabs.component.spec.ts'
-          --include='**/scheduled-orders/pages/production-list-page/production-list-page.notes.spec.ts'
-          --include='**/ecommerce/services/guest-order-print.service.spec.ts'
-          --include='**/shared/components/item-cancellation-modal/item-cancellation-modal.component.spec.ts'
-          --include='**/shared/components/item-cancellation-modal/item-cancellation-modal.quantity.spec.ts'
-          --include='**/orders/pages/order-details/order-details-page.partial-cancel.spec.ts'
-          --include='**/orders/pages/order-details/order-history-audit.util.spec.ts'
-          --include='**/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.cancelled-units.spec.ts'
-          --include='**/dispatch-notes/components/wizard/route-step.component.spec.ts'
-          --include='**/orders/utils/fiscal-alert-dictionary.spec.ts'
-          --include='**/orders/utils/cancel-credit-note.util.spec.ts'
-          --include='**/pos/components/pos-checkout-shell/pos-checkout-shell.component.spec.ts'
-          --include='**/pos/components/pos-checkout-shell/pos-checkout-shell.pedido-motor.spec.ts'
-          --include='**/shared/utils/option-pricing.util.spec.ts'
-          --include='**/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts'
-          --include='**/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts'
-          --include='**/shared/utils/home-delivery-location.util.spec.ts'
-          --include='**/print-formats/services/print-annex-validator.service.spec.ts'
-          --include='**/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts'
-          --include='**/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts'
-          --include='**/shared/components/payment-collector/payment-collector.component.spec.ts'
-          --include='**/shared/components/payment-collector/payment-wompi-fields.component.spec.ts'
-          --include='**/store/inventory/pop/**/*.spec.ts'
-          --include='**/shared/components/item-list/item-list.tooltip.spec.ts'
-          --include='**/orders/components/orders-list/orders-list.kds.spec.ts'
-          --include='**/shared/components/selector/selector.remote-search.spec.ts'
-          --include='**/shared/components/selector/selector.escape.spec.ts'
-          --include='**/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts'
-          --include='**/shared/components/button/button.component.icon-slot.spec.ts'
-          --include='**/workflows/editor/components/vex-flow-chat-panel.component.spec.ts'
-          --include='**/service-stations/catalog-search.util.spec.ts'
-          --include='**/service-stations/checkin-draft.util.spec.ts'
-          --include='**/super-admin/dashboard/dashboard.stats-layout.spec.ts'
-          --include='**/orders/services/orders-list-sse.service.spec.ts'
-          --include='**/restaurant-ops/production/services/production-sse.service.spec.ts'
-          --include='**/restaurant-ops/production/services/production-clock.service.spec.ts'
-          --include='**/restaurant-ops/production/utils/production-day-pager.spec.ts'
-          --include='**/restaurant-ops/production/utils/production-session.util.spec.ts'
-          --include='**/restaurant-ops/production/utils/production-plant-groups.util.spec.ts'
-          --include='**/restaurant-ops/production/services/production-orders.service.spec.ts'
-          --include='**/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts'
-          --include='**/restaurant-ops/production/components/production-order-detail/production-order-detail.component.spec.ts'
-          --include='**/restaurant-ops/production/components/production-sale-lines/production-sale-lines.component.spec.ts'
-          --include='**/restaurant-ops/kds/utils/kds-addon.util.spec.ts'
-          --include='**/restaurant-ops/kds/components/kds-ticket-detail-modal/kds-ticket-detail-modal.addons.spec.ts'
-          --include='**/restaurant-ops/kds/components/kitchen-confirm-modal/kitchen-confirm-modal.addons.spec.ts'
-          --include='**/restaurant-ops/kds/services/kds-voice.service.spec.ts'
-          --include='**/restaurant-ops/kds/utils/kds-voice.util.spec.ts'
-          --include='**/restaurant-ops/kds/components/kds-voice-bar/kds-voice-bar.component.spec.ts'
-          --include='**/restaurant-ops/kds/components/kds-item-ready.spec.ts'
-          --include='**/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts'
-          --include='**/session-items-panel/session-items-panel.component.spec.ts'
-          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.item-ready.spec.ts'
-          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.fullscreen.spec.ts'
-          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.hybrid-print.spec.ts'
-          --include='**/restaurant-ops/kds/services/kitchen-ticket-print.service.spec.ts'
-          --include='**/restaurant-ops/kds/services/kds-sse.service.spec.ts'
-          --include='**/restaurant-ops/kds/utils/kds-ticket-times.util.spec.ts'
-          --include='**/restaurant-ops/kds/utils/kds-closed-tickets.util.spec.ts'
-          --include='**/restaurant-ops/kds/components/kds-elapsed/kds-elapsed.component.spec.ts'
-          --include='**/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts'
-          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.closed.spec.ts'
-          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.voice.spec.ts'
-          --include='**/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts'
-          --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
-          --include='**/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts'
-          --include='**/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts'
-          --include='**/ecommerce/services/table-context.service.payment.spec.ts'
-          --include='**/orders/pages/order-details/order-details-page.payment-receipt.spec.ts'
-          --include='**/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts'
-          --include='**/restaurant-ops/recipes/pages/recipe-form-page/recipe-form-page.component.spec.ts'
-          --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'
-          --include='**/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts'
-          --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
-          --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts'
-          --include='**/restaurant-ops/tables/components/occupied-tables-board/occupied-tables-board.component.spec.ts'
-          --include='**/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts'
-          --include='**/restaurant-ops/tables/components/table-item-line/table-item-line.component.spec.ts'
-          --include='**/restaurant-ops/tables/components/table-item-groups/table-item-groups.component.spec.ts'
-          --include='**/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts'
-          --include='**/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts'
-          --include='**/restaurant-ops/tables/components/table-floor-map/table-floor-map.component.spec.ts'
-          --include='**/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts'
-          --include='**/restaurant-ops/tables/components/table-form-modal/table-form-modal.component.spec.ts'
-          --include='**/shared/components/store-user-multi-select/store-user-multi-select.component.spec.ts'
-          --include='**/manufacturing/orders/pages/order-detail-page/order-detail-page.component.spec.ts'
-          --include='**/manufacturing/orders/pages/orders-list-page/orders-list-page.plant-url.spec.ts'
-          --include='**/manufacturing/orders/components/complete-order-modal/complete-order-modal.component.spec.ts'
-          --include='**/manufacturing/services/plant-selection.util.spec.ts'
-          --include='**/manufacturing/services/manufacturing-plants.service.spec.ts'
-          --include='**/manufacturing/settings/components/plant-form-modal/plant-form.util.spec.ts'
-          --include='**/orders/components/orders-list/order-kitchen-summary.util.spec.ts'
-          --include='**/shared/components/item-list/item-list.component.spec.ts'
-          --include='**/orders/components/orders-list/orders-list.component.spec.ts'
-          --include='**/orders/components/orders-list/orders-list.embedded.spec.ts'
-          --include='**/shared/components/reason-chips/reason-chips.component.spec.ts'
-          --include='**/shared/components/prompt-modal/prompt-modal.suggestions.spec.ts'
-          --include='**/shared/components/item-cancellation-modal/item-cancellation-modal.reason-chips.spec.ts'
-          --include='**/session-page/components/session-cancel-modal/session-cancel-modal.reason-chips.spec.ts'
-          --include='**/inventory/inventory-dashboard.component.spec.ts'
-          --include='**/ecommerce/pages/guest-order-summary/guest-order-summary.component.spec.ts'
-          --include='**/workflow-public-form/workflow-public-form.component.spec.ts'
-          --include='**/layaway/pages/layaway-detail-page/layaway-detail-page.component.spec.ts'
-          --include='**/workflows/pages/inbox-page/inbox-page.component.spec.ts'
-          --include='**/workflows/pages/workflows-page/workflows-page.component.spec.ts'
-          --include='**/workflows/services/workflows-api.service.spec.ts'
-          --include='**/workflows/components/instance-debugger/instance-debugger.component.spec.ts'
-          --include='**/workflows/components/instance-debugger/instance-debugger.utils.spec.ts'
-          --include='**/workflows/components/new-definition-modal.component.spec.ts'
-          --include='**/workflows/editor/components/action-output/action-output-map.component.spec.ts'
-          --include='**/workflows/editor/components/credential-picker/stored-credential-picker.component.spec.ts'
-          --include='**/workflows/connectors/components/connector-test-modal.component.spec.ts'
-          --include='**/workflows/editor/components/action-map-editor.component.spec.ts'
-          --include='**/workflows/secrets/secret-form-modal.component.spec.ts'
-          --include='**/workflows/editor/components/action-test/action-test-button.component.spec.ts'
-          --include='**/workflows/editor/components/action-test/action-test.utils.spec.ts'
-          --include='**/workflows/editor/components/canvas/canvas.utils.spec.ts'
-          --include='**/workflows/editor/components/canvas/workflow-canvas.triggers.spec.ts'
-          --include='**/workflows/editor/components/library/trigger-library.utils.spec.ts'
-          --include='**/workflows/editor/components/trigger-properties.component.spec.ts'
-          --include='**/workflows/editor/components/library/node-library.utils.spec.ts'
-          --include='**/workflows/editor/components/library/node-library.registry.spec.ts'
-          --include='**/workflows/editor/components/library/workflow-node-library.component.spec.ts'
-          --include='**/workflows/editor/components/simulator-panel.component.spec.ts'
-          --include='**/workflows/editor/components/variable-picker/variable-picker.utils.spec.ts'
-          --include='**/workflows/editor/workflow-editor.store.spec.ts'
-          --include='**/workflows/editor/workflow-editor.utils.spec.ts'
-          --include='**/general/components/scheduled-orders-settings-form/scheduled-orders-settings-form.component.spec.ts'
-          --include='**/ecommerce/utils/online-product-options.util.spec.ts'
-          --include='**/ecommerce/utils/service-booking-cta.util.spec.ts'
-          --include='**/ecommerce/utils/cart-tax.util.spec.ts'
-          --include='**/ecommerce/utils/guest-contact-memory.util.spec.ts'
-          --include='**/ecommerce/components/cart-bar/cart-bar.component.spec.ts'
-          --include='**/ecommerce/components/order-detail-sheet/order-detail-sheet.component.spec.ts'
-          --include='**/ecommerce/components/checkout-cross-sell-panel/checkout-cross-sell-panel.component.spec.ts'
-          --include='**/ecommerce/services/cart-line-edit.service.spec.ts'
-          --include='**/ecommerce/services/store-scroll-memory.service.spec.ts'
-          --include='**/ecommerce/pages/catalog/catalog.url-state.spec.ts'
-          --include='**/ecommerce/pages/catalog/catalog.all-categories.spec.ts'
-          --include='**/ecommerce/components/guest-checkout-form/guest-checkout-form.component.spec.ts'
-          --include='**/ecommerce/pages/checkout/checkout.guest-inline.spec.ts'
-          --include='**/ecommerce/pages/checkout/checkout.bottom-bar.spec.ts'
-          --include='**/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component.spec.ts'
-          --include='**/shared/components/dialog/dialog.service.confirm-choice.spec.ts'
-          --include='**/ecommerce/components/guest-checkout-data-modal/guest-checkout-data-modal.component.spec.ts'
-          --include='**/ecommerce/pages/cart/cart.whatsapp-direct.spec.ts'
-          --include='**/ecommerce/services/whatsapp-order-message.service.spec.ts'
-          --include='**/ecommerce/services/cart.service.options.spec.ts'
-          --include='**/layouts/store-ecommerce/store-ecommerce-layout.bottom-bar.spec.ts'
-          --include='**/ecommerce/pages/checkout/checkout.delivery-scroll.spec.ts'
-          --include='**/ecommerce/pages/checkout/checkout.fixed-rate-shipping.spec.ts'
-          --include='**/ecommerce/pages/checkout/checkout.fixed-rate-typing.spec.ts'
-          --include='**/ecommerce/pages/checkout/checkout.cross-sell.spec.ts'
-          --include='**/ecommerce/components/order-experience-review-modal/order-experience-review-modal.component.spec.ts'
-          --include='**/ecommerce/components/product-card/product-card.component.spec.ts'
-          --include='**/ecommerce/components/menus-showcase/menus-showcase.component.spec.ts'
-          --include='**/ecommerce/components/see-all-buttons.solid.spec.ts'
-          --include='**/shared/components/button/button.component.spec.ts'
-          --include='**/ecommerce/pages/menus/menus-page.component.spec.ts'
-          --include='**/ecommerce/pages/product-detail/product-detail.component.spec.ts'
-          --include='**/ecommerce/components/hero-banner/hero-banner.component.spec.ts'
-          --include='**/ecommerce/pages/home/home.component.spec.ts'
-          --include='**/ecommerce/utils/slider-profile-logo.util.spec.ts'
-          --include='**/store/ecommerce/slider-profile-logo-save.spec.ts'
-          --include='**/workflows/pages/board-all-page/board-all-page.component.spec.ts'
-          --include='**/workflows/pages/board-all-page/board-all.utils.spec.ts'
-          --include='**/workflows/pages/templates-gallery-page/templates-gallery-page.component.spec.ts'
-          --include='**/workflows/pages/templates-gallery-page/templates-gallery.util.spec.ts'
-          --include='**/workflows/services/workflow-board-api.service.spec.ts'
-          --include='**/workflows/services/workflow-debug-api.service.spec.ts'
-          --include='**/workflows/services/workflow-live.service.spec.ts'
-          --include='**/store/dashboard/utils/auto-rotator.util.spec.ts'
-          --include='**/store/dashboard/components/channels-log-card/channels-log-card.component.spec.ts'
-          --include='**/store/dashboard/dashboard.component.spec.ts'
-          --include='**/store/dashboard/components/fiscal-setup-banner/fiscal-setup-banner.component.spec.ts'
-          --include='**/fiscal-operations/utils/fiscal-checklist-route.util.spec.ts'
-          --include='**/fiscal-operations/components/fiscal-dashboard.component.spec.ts'
-          --include='**/super-admin/official-uvt/official-uvt.component.spec.ts'
-          --include='**/core/models/fiscal-status.model.spec.ts'
-          --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
-          --include='**/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts'
-          --include='**/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts'
-          --include='**/store/exogenous/exogenous.component.spec.ts'
-          --include='**/dian-config/dian-config-wizard.component.identity.spec.ts'
-          --include='**/fiscal-operations/fiscal-operations.component.spec.ts'
-          --include='**/fiscal-operations/fiscal-core-shell.component.spec.ts'
-          --include='**/fiscal-operations/fiscal-operations-org-amounts.component.spec.ts'
-          --include='**/organization-admin/organization-fiscal-menu.spec.ts'
-          --include='**/taxes/components/tax-form-modal/tax-form-modal.component.spec.ts'
-          --include='**/products/components/tax-quick-create.component.spec.ts'
-          --include='**/forms/default-taxes-form/default-taxes-form.component.spec.ts'
-          --include='**/fiscal-activation-wizard/steps/fiscal-default-taxes-step.component.spec.ts'
-          --include='**/fiscal-management-panel/fiscal-management-panel.component.spec.ts'
-          --include='**/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts'
-          --include='**/organization/accounting/accounting.component.spec.ts'
-          --include='**/store/accounting/accounting.component.spec.ts'
-          --include='**/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts'
-          --include='**/private/layouts/store-admin/store-admin-accountant-menu.spec.ts'
-          --include='**/shared/utils/role-label.util.spec.ts'
-          --include='**/shared/components/user-dropdown/user-dropdown.component.spec.ts'
-          --include='**/store/invoicing/components/activation-wizard/steps/activation-software-step.component.spec.ts'
-          --include='**/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts'
-          --include='**/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts'
-          --include='**/products/pages/product-create-page/product-create-page.legacy-ica-estimate.spec.ts'
-          --include='**/shared/utils/settings-warnings.util.spec.ts'
-          --include='**/fiscal-activation-wizard/steps/fiscal-legal-data-step.component.spec.ts'
-          --include='**/store/invoicing/components/activation-wizard/steps/activation-company-step.component.spec.ts'
-          --include='**/core/services/organization-store-fiscal-status.service.spec.ts'
-          --include='**/private/layouts/store-admin/store-admin-supervisor-menu.spec.ts'
-          --include='**/private/layouts/store-admin/store-admin-employee-menu.spec.ts'
-          --include='**/core/services/breadcrumb.service.accounting-taxes.spec.ts'
-          --include='**/analytics/pages/financial/profit-loss.component.spec.ts'
-          --include='**/store/shared/utils/analytics-load-error.util.spec.ts'
-          --include='**/store/vex/state/vex-reminders.util.spec.ts'
-          --include='**/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts'
-          --include='**/store/vex/state/vex-chat.store.spec.ts'
-          --include='**/store/vex/components/vex-batch-card/vex-batch-card.component.spec.ts'
-          --include='**/store/vex/components/vex-composer/vex-composer.component.spec.ts'
-          --include='**/store/apps/page-builder/vex-design-chat-panel.component.spec.ts'
-          --include='**/store/vex/state/vex-voice-mode.spec.ts'
-          --include='**/store/vex/state/vex-conversation-groups.util.spec.ts'
-          --include='**/store/vex/state/vex-conversation-purge.util.spec.ts'
-          --include='**/store/vex/state/vex-context-meter.util.spec.ts'
-          --include='**/store/vex/state/vex-presence.state.spec.ts'
-          --include='**/store/vex/state/vex-suggestions.util.spec.ts'
-          --include='**/store/vex/components/vex-followup-chip/vex-followup-chip.spec.ts'
-          --include='**/store/vex/components/vex-markdown/vex-code-highlight.util.spec.ts'
-          --include='**/store/vex/components/vex-blocks/vex-block-export.util.spec.ts'
-          --include='**/store/vex/components/vex-blocks/vex-block-registry.spec.ts'
-          --include='**/store/settings/ai-agents/memory/store-memory.component.spec.ts'
-          --include='**/workflows/services/workflow-templates-api.service.spec.ts'
-          --include='**/workflows/editor/components/tabs/config/stage-ai-config.utils.spec.ts'
-          --include='**/workflows/editor/components/tabs/config/stage-ai-test.component.spec.ts'
-          --include='**/workflows/editor/components/tabs/config/stage-agent-config.component.spec.ts'
-          --include='**/workflows/editor/components/tabs/config/stage-agent-test.component.spec.ts'
-          --include='**/workflows/editor/components/tabs/config/stage-ai-tools.component.spec.ts'
-          --include='**/workflows/editor/components/tabs/config/stage-ai-tools.utils.spec.ts'
-          --include='**/workflows/editor/components/trigger-whatsapp-config.component.spec.ts'
-          --include='**/workflows/editor/components/trigger-config.component.spec.ts'
-          --include='**/workflows/editor/workflow-editor-triggers.utils.spec.ts'
-          --include='**/workflows/pages/workflows-page/whatsapp-priority-modal.component.spec.ts'
-          --include='**/workflows/utils/workflow-labels.util.spec.ts'
-          --include='**/workflows/utils/workflow-insights.util.spec.ts'
-          --include='**/workflows/services/workflow-insights-api.service.spec.ts'
-          --include='**/workflows/pages/insights-page/insights-page.component.spec.ts'
-          --include='**/workflows/pages/analytics-page/analytics-page.component.spec.ts'
-          --include='**/integrations-page/integrations-page.component.spec.ts'
-          --include='**/ecommerce/services/checkout-payment-receipt.spec.ts'
-          --include='**/ecommerce/pages/account/order-detail/order-detail.component.spec.ts'
-          --include='**/reports/services/reports-data.service.spec.ts'
-          --include='**/reports/state/reports.effects.spec.ts'
-          --include='**/reports/services/report-data-adapter.service.spec.ts'
-          --include='**/reports/components/report-viewer/report-viewer.component.spec.ts'
-          --include='**/reports/pages/support-documents/support-documents-report-page.component.spec.ts'
-          --include='**/shared/directives/pull-to-refresh.directive.spec.ts'
-          --include='**/reviews/review-summary.component.spec.ts'
-          --include='**/products/utils/product.utils.spec.ts'
-          --include='**/core/utils/signup-attribution.spec.ts'
-          --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
-          --include='**/products/components/product-list/product-list.component.spec.ts'
-          --include='**/products/products.component.url-filters.spec.ts'
-          --include='**/products/utils/product-list-url.util.spec.ts'
-          --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
-          --include='**/products/utils/reserved-inventory-change.util.spec.ts'
-          --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
-          --include='**/products/utils/variant-stock-requirements.util.spec.ts'
-          --include='**/products/utils/variant-price-inheritance.util.spec.ts'
-          --include='**/products/utils/sale-uom-principal.util.spec.ts'
-          --include='**/shared/utils/production-site.util.spec.ts'
-          --include='**/products/utils/sale-unit-form.util.spec.ts'
-          --include='**/products/utils/unit-cost.util.spec.ts'
-          --include='**/products/utils/service-agenda-visibility.util.spec.ts'
-          --include='**/products/components/sale-unit-section/*.spec.ts'
-          --include='**/shared/services/pricing/price-resolver.service.spec.ts'
-          --include='**/price-tiers/utils/price-tier-rule.util.spec.ts'
-          --include='**/price-tier-form-page/price-tier-form-page.component.spec.ts'
-          --include='**/customers/customers.component.spec.ts'
-          --include='**/customers/components/customer-modal/customer-modal.component.spec.ts'
-          --include='**/customers/components/customer-list/crm-filters.util.spec.ts'
-          --include='**/customers/crm/segments/segment-members.utils.spec.ts'
-          --include='**/customers/crm/inbox/crm-inbox.utils.spec.ts'
-          --include='**/shared/utils/whatsapp-username.util.spec.ts'
-          --include='**/customers/crm/inbox/inbox.component.spec.ts'
-          --include='**/customers/crm/inbox/fill-screen.directive.spec.ts'
-          --include='**/customers/crm/inbox/components/inbox-header.component.spec.ts'
-          --include='**/customers/crm/inbox/components/email-preview-frame.component.spec.ts'
-          --include='**/customers/crm/inbox/components/email-message-card.component.spec.ts'
-          --include='**/customers/crm/sent-emails/sent-emails.component.spec.ts'
-          --include='**/customers/crm/inbox/components/email-detail-modal.component.spec.ts'
-          --include='**/customers/crm/inbox/components/agent-pending-actions.component.spec.ts'
-          --include='**/customers/crm/inbox/components/agent-status-chip.component.spec.ts'
-          --include='**/customers/crm/inbox/components/conversation-list.component.spec.ts'
-          --include='**/customers/crm/inbox/components/conversation-thread.component.spec.ts'
-          --include='**/customers/crm/inbox/components/conversation-customer.component.spec.ts'
-          --include='**/customers/crm/inbox/crm-inbox.service.spec.ts'
-          --include='**/customers/crm/inbox/components/message-composer.component.spec.ts'
-          --include='**/customers/crm/inbox/components/template-picker-modal.component.spec.ts'
-          --include='**/customers/details/customer-details.component.spec.ts'
-          --include='**/customers/details/profile/customer-profile.store.spec.ts'
-          --include='**/customers/details/profile/header/profile-header.component.spec.ts'
-          --include='**/customers/details/profile/header/profile-header.layout.spec.ts'
-          --include='**/customers/details/profile/header/profile-actions-bar.component.spec.ts'
-          --include='**/customers/details/profile/center/profile-summary.component.spec.ts'
-          --include='**/customers/details/profile/sidebar/profile-sidebar.component.spec.ts'
-          --include='**/customers/details/profile/sidebar/profile-side-group.component.spec.ts'
-          --include='**/shared/components/dropdown/dropdown.component.spec.ts'
-          --include='**/pos/utils/customer-tier-prompt.util.spec.ts'
-          --include='**/pos/components/pos-customer-tier-modal.component.spec.ts'
-          --include='**/orders/utils/order-customer-tier-prompt.util.spec.ts'
-          --include='**/customer-holder-completion-modal/holder-issue.model.spec.ts'
-          --include='**/orders/bulk/orders-bulk-invoice.util.spec.ts'
-          --include='**/orders/bulk/orders-bulk-confirm-modal.component.spec.ts'
-          --include='**/credit-invoice-modal/credit-invoice-modal.component.spec.ts'
-          --include='**/core/services/fiscal-activation-wizard.service.spec.ts'
-          --include='**/integrations/meta-whatsapp/services/meta-whatsapp-config.service.spec.ts'
-          --include='**/integrations/meta-whatsapp/meta-whatsapp-config.component.spec.ts'
-          --include='**/integrations/messaging-prices/services/messaging-prices.service.spec.ts'
-          --include='**/integrations/messaging-prices/messaging-prices.component.spec.ts'
-          --include='**/integrations/channels/embedded-signup-flow.spec.ts'
-          --include='**/integrations/channels/whatsapp-signup-bridge.spec.ts'
-          --include='**/integrations/channels/channels-coexistence.spec.ts'
-          --include='**/whatsapp-signup-bridge/whatsapp-signup-bridge.routes.spec.ts'
-          --include='**/store/apps/**/*.spec.ts'
-          --include='**/store/settings/domains/components/domain-form-modal.component.spec.ts'
-          --include='**/public/landing-page/landing-offer.component.spec.ts'
-          --include='**/public/pricing/pricing.cycle.spec.ts'
-          --include='**/public/landing/help-center/help-center-faqs.spec.ts'
-          --include='**/public/pricing/pricing.offers.spec.ts'
-          --include='**/public/sectors/sector-pages.content.spec.ts'
-          --include='**/public/implementation/implementation-page.component.spec.ts'
-          --include='**/public/comparisons/comparison-page.component.spec.ts'
-          --include='**/public/tools/margin-calculator/margin-calculator.spec.ts'
-          --include='**/public/tools/margin-calculator/margin-calculator-page.component.spec.ts'
-          --include='**/public/landing-page/landing-page.service.spec.ts'
-          --include='**/shared/services/dian-municipality-lookup.service.spec.ts'
-          --include='**/address-form-fields/address-form-fields.component.spec.ts'
-          --include='**/core/guards/panel-ui.guard.spec.ts'
-          --include='**/core/guards/store-dashboard.guard.spec.ts'
-          --include='**/dashboard/home-panels/home-panel.service.spec.ts'
-          --include='**/dashboard/home-panels/home-panel-host.component.spec.ts'
-          --include='**/dashboard/home-panels/home-panel-memory.service.spec.ts'
-          --include='**/rack-page/rack-page.memory.spec.ts'
-          --include='**/dashboard/home-panels/my-restaurant/my-restaurant.component.spec.ts'
-          --include='**/home-panel-settings-form/home-panel-settings-form.component.spec.ts'
-          --include='**/provider-day-agenda/provider-day-agenda.component.spec.ts'
-          --include='**/production-day-list/production-day-list.component.spec.ts'
-          --include='**/core/services/menu-filter.service.spec.ts'
-          --include='**/core/interceptors/subscription-paywall.plan-sale.spec.ts'
-          --include='**/private/layouts/store-admin/apps-menu.util.spec.ts'
-          --include='**/private/layouts/store-admin/store-admin-menu-items.spec.ts'
-          --include='**/public/app-page/app-page-view.component.spec.ts'
-          --include='**/public/booking-page/booking-page-home.component.spec.ts'
-          --include='**/public/product-page/product-page-layout.component.spec.ts'
-          --include='**/public/service-page/service-page-home.component.spec.ts'
-          --include='**/public/store-home/store-home.component.spec.ts'
-          --include='**/public/dynamic-landing/**/*.spec.ts'
-          --include='**/routes/private/route-gate-coverage.spec.ts'
-          --include='**/routes/private/store-admin-rutas-routes.spec.ts'
-          --include='**/shared/constants/module-industries.spec.ts'
-          --include='**/core/services/plan-paywall.service.spec.ts'
-          --include='**/subscription/pages/plans/plan-catalog.preselect.spec.ts'
-          --include='**/core/interceptors/subscription-paywall.interceptor.spec.ts'
-          --include='**/core/services/subscription-access.service.spec.ts'
-          --include='**/workflows/components/workflow-access-panel/workflow-access-panel.component.spec.ts'
-          --include='**/workflows/editor/components/http-action/http-action-editor.component.spec.ts'
-          --include='**/workflows/editor/components/http-action/http-action-test.component.spec.ts'
-          --include='**/workflows/pages/audit-page/audit-page.component.spec.ts'
-          --include='**/workflows/pages/export-page/export-page.component.spec.ts'
-          --include='**/workflows/pages/help-page/help-page.component.spec.ts'
-          --include='**/workflows/pages/plan-usage-page/plan-usage-page.component.spec.ts'
-          --include='**/workflows/services/workflow-audit-api.service.spec.ts'
-          --include='**/workflows/services/workflow-export-api.service.spec.ts'
-          --include='**/workflows/services/workflow-limits-api.service.spec.ts'
-          --include='**/workflows/utils/workflow-errors.util.spec.ts'
-          --include='**/customers/crm/shared/task-form-modal.component.spec.ts'
-          --include='**/customers/crm/shared/task-complete-modal.component.spec.ts'
-          --include='**/customers/crm/tasks/tasks.component.spec.ts'
-          --include='**/customers/crm/shared/crm-tags-manager-modal.component.spec.ts'
-          --include='**/customers/crm/pipeline/opportunity-form-modal.component.spec.ts'
-          --include='**/customers/crm/pipeline/pipeline.component.spec.ts'
-          --include='**/customers/crm/shared/crm-compact-header.component.spec.ts'
-          --include='**/customers/crm/profile/customer-crm-panel.component.spec.ts'
-          --include='**/workflows/records/pages/record-detail-page/record-detail-page.component.spec.ts'
-          --include='**/documents/pages/templates-editor/templates-editor-page.component.spec.ts'
-          --include='**/super-admin/subscriptions/pages/plans/plan-form.component.spec.ts'
-          --include='**/super-admin/subscriptions/pages/plans/workflow-limits.util.spec.ts'
-          --include='**/super-admin/workflows-ops/**/*.spec.ts'
-          --include='**/organization/stores/utils/collect-all-pages.util.spec.ts'
-          --include='**/organization/stores/stores.component.spec.ts'
-          --include='**/invoicing/components/support-documents/support-document-detail.component.spec.ts'
-          --include='**/invoicing/components/support-documents/support-document-create.component.spec.ts'
-          --include='**/invoicing/components/support-documents/support-document-list.component.spec.ts'
-          --include='**/invoicing/components/support-documents/support-document-status.util.spec.ts'
-          --include='**/invoicing/components/support-documents/support-documents-page.component.spec.ts'
-          --include='**/invoicing/services/support-document.service.spec.ts'
-          --include='**/orders/purchase-orders/pages/detail/purchase-order-detail.support-action.spec.ts'
-          --include='**/orders/purchase-orders/pages/detail/purchase-order-support-document-card.component.spec.ts'
-          --include='**/inventory/suppliers/components/supplier-form-modal.component.spec.ts'
-          --include='**/dashboard/components/reminders-log/reminders-log.component.spec.ts'
-          --include='**/fiscal-operations/components/fiscal-identity-panel.component.spec.ts'
-          --include='**/shared/components/forms/legal-data-form/legal-data-form.component.spec.ts'
-          --include='**/fiscal-operations/components/fiscal-calendar-change-dialog.component.spec.ts'
-          --include='**/store/platform-crm/*.spec.ts'
-          --include='**/core/utils/async-job-poll.util.spec.ts'
-          --include='**/core/utils/ai-job-error.spec.ts'
-          --include='**/core/services/ai-scan-job.service.spec.ts'
-          --include='**/shared/utils/ai-job-progress.spec.ts'
-          --include='**/shared/components/ai-job-progress/ai-job-progress.component.spec.ts'
-          --include='**/crm/pages/crm-main-page/crm-main-page.component.spec.ts'
-          --include='**/fiscal-activation-wizard/components/rut-scanner-modal.component.spec.ts'
-          --include='**/invoice-create/invoice-draft-scan-modal.component.spec.ts'
-          --include='**/invoicing/services/invoice-draft-scanner.service.spec.ts'
-          --include='**/apps/landing-builder/landing-builder-page.component.spec.ts'
-          --include='**/shared/utils/batch-progress-clock.spec.ts'
-          --include='**/products/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts'
-          --include='**/customers/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts'
-          --include='**/bulk-uploads/services/bulk-upload-job.service.spec.ts'
-          --include='**/employees/bulk-upload-modal/employee-bulk-upload-modal.component.spec.ts'
-          --include='**/inventory/operations/components/bulk-adjustment-modal.component.spec.ts'
-          --include='**/bulk-uploads/pages/bulk-upload-history-page.component.spec.ts'
-          --include='**/super-admin/monitoring/services/monitoring-alerts.service.spec.ts'
-          --include='**/super-admin/monitoring/pages/alerts/monitoring-alerts.page.spec.ts'
-          --include='**/store/platform-crm/*.spec.ts'
-          --include='**/shared/components/store-activity-charts/*.spec.ts'
-          --include='**/super-admin/stores/activity/components/store-activity-detail-modal.component.spec.ts'
-          --include='**/super-admin/roles/utils/superadmin-assignable-roles.spec.ts'
-          --include='**/pop/utils/receipt-uom-block.util.spec.ts'
-          --include='**/shared/utils/compact-money.util.spec.ts'
-          --include='**/shared/pipes/currency/currency.pipe.spec.ts'
-          --include='**/housekeeping/components/checkout-clean-suggestion/checkout-clean-suggestion.component.spec.ts'
-          --include='**/reservations/components/check-out-modal/check-out-modal.component.spec.ts'
-          --include='**/data-collection/utils/template-json.contract.spec.ts'
-          --include='**/data-collection/utils/template-editor.util.spec.ts'
-          --include='**/template-editor/template-editor.return-to.spec.ts'
-          --include='**/data-collection/utils/template-json-import.util.spec.ts'
-          --include='**/data-collection/utils/template-ai-draft.util.spec.ts'
-          --include='**/data-collection/utils/document-responses.util.spec.ts'
-          --include='**/data-collection/utils/submission-attachments.util.spec.ts'
-          --include='**/shared/components/attachment-list/attachment-list.util.spec.ts'
-          --include='**/shared/utils/customer-establishment-rows.util.spec.ts'
-          --include='**/pos/components/pos-customer-selector/pos-customer-selector.component.spec.ts'
-          --include='**/pos/components/pos-customer-selector/pos-customer-selector.delivery-address.spec.ts'
-          --include='**/pos/components/pos-customer-modal.component.spec.ts'
-          --include='**/pos/components/pos-customer-quick-edit/pos-customer-quick-edit.component.spec.ts'
-          --include='**/pos/utils/customer-quick-edit.util.spec.ts'
-          --include='**/pos/services/pos-customer.service.spec.ts'
-          --include='**/pos/components/pos-holder-warning.component.spec.ts'
-          --include='**/pos/pos.component.spec.ts'
-          --include='**/pos/pos.component.customer-edit.spec.ts'
-          --include='**/pos/pos.component.mark-saved.spec.ts'
-          --include='**/pos/pos-checkout-shortcut.spec.ts'
-          --include='**/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts'
-          --include='**/core/utils/backend-availability.util.spec.ts'
-          --include='**/store/scheduling/utils/scheduling-calendar.util.spec.ts'
-          --include='**/store/scheduling/pages/scheduling-pages.component.spec.ts'
-          --include='**/store/scheduling/components/event-calendar/event-calendar.component.spec.ts'
-          --include='**/shared/components/weekly-hours-editor/weekly-hours.util.spec.ts'
-          --include='**/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts'
-          --include='**/store/reservations/components/schedule-management/weekly-schedule-editor/weekly-schedule-editor.component.spec.ts'
-          --include='**/store/reservations/components/schedule-management/schedule-management.component.spec.ts'
-          --include='**/store/reservations/components/calendar/calendar-range.util.spec.ts'
-          --include='**/store/reservations/components/calendar/calendar-scroll.util.spec.ts'
-          --include='**/store/reservations/components/calendar/calendar-item-layout.util.spec.ts'
-          --include='**/store/reservations/components/calendar/booking-stack.util.spec.ts'
-          --include='**/store/reservations/components/calendar/booking-day-span.util.spec.ts'
-          --include='**/store/reservations/components/calendar/calendar-week-view/calendar-week-view.component.spec.ts'
-          --include='**/store/reservations/components/calendar/calendar-day-view/calendar-day-view.component.spec.ts'
-          --include='**/store/reservations/components/calendar/calendar-container/calendar-container.component.spec.ts'
-          --include='**/store/reservations/utils/booking-order-cancelled.util.spec.ts'
-          --include='**/store/reservations/utils/booking-display.util.spec.ts'
-          --include='**/store/scheduling/components/agenda-queue-board/agenda-queue-board.component.spec.ts'
-          --include='**/store/reservations/components/reservation-form-modal/reservation-form-modal.component.spec.ts'
-          --include='**/store/reservations/components/calendar/quick-book-from-slot-modal/quick-book-from-slot-modal.free-providers.spec.ts'
-          --include='**/shared/components/booking-scheduler-modal/booking-scheduler-modal.component.spec.ts'
-          --include='**/ecommerce/pages/booking/booking.component.spec.ts'
-          --include='**/shared/utils/schedule-window.util.spec.ts'
-          --include='**/store/scheduling/pages/agenda-shell/agenda-shell.component.spec.ts'
-          --include='**/store/scheduling/agenda-access.guard.spec.ts'
-          --include='**/store/scheduling/services/scheduling-api.service.spec.ts'
-          --include='**/shared/components/date-range-filter/date-range-filter.component.spec.ts'
-          --include='**/app/app-init-boot.spec.ts'
-          --include='**/super-admin/ai-engine/ai-engine.component.spec.ts'
-          --include='**/planillas-rutas/components/planilla-wizard/planilla-wizard.component.spec.ts'
-          --include='**/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts'
-          --include='**/planillas-rutas/utils/dispatchable-orders-picker.spec.ts'
-          --include='**/dispatch-notes/utils/active-route-stop.util.spec.ts'
-          --include='**/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts'
-          --include='**/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts'
-          --include='**/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts'
-          --include='**/reports/config/report-industries.spec.ts'
-          --include='**/reports/config/report-formatters.spec.ts'
-          --include='**/reports/guards/report-industry.guard.spec.ts'
-          --include='**/reports/components/reports-catalog/reports-catalog.component.spec.ts'
-          --include='**/reports/hotel-night-audit-access.spec.ts'
-          --include='**/payment-requests/payment-requests-access.spec.ts'
-          --include='**/analytics/components/analytics-shell/analytics-shell.component.spec.ts'
-          --include='**/analytics/utils/stock-movement-format.util.spec.ts'
-          --include='**/reservations/utils/plan-pricing.util.spec.ts'
-          --include='**/reservations/utils/plan-receipt.util.spec.ts'
-          --include='**/reservations/utils/plan-tasks.util.spec.ts'
-          --include='**/reservations/utils/scheduler-booking.util.spec.ts'
-          --include='**/shared/utils/booking-price-edit.util.spec.ts'
-          --include='**/shared/utils/free-service.util.spec.ts'
-          --include='**/store/orders/components/order-complete-modal.component.spec.ts'
-          --include='**/reservations/components/calendar/quick-book-from-slot-modal/quick-book-from-slot-modal.component.spec.ts'
-          --include='**/shared/utils/plan-itinerary.util.spec.ts'
-          --include='**/public/service-page/service-page.util.spec.ts'
-          --include='**/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts'
-          --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
-          --include='**/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts'
-          --include='**/store/payment-requests/interfaces/payment-request.interface.spec.ts'
-          --include='**/public/payment-request/return-path.util.spec.ts'
-          --include='**/public/payment-request/payment-request-page.component.spec.ts'
-          --include='**/store-delivery/state/active-route.store.spec.ts'
-          --include='**/core/services/auth.service.environment-access.spec.ts'
-          --include='**/core/services/plan-intent-redirect.service.spec.ts'
-          --include='**/core/services/app-config.service.spec.ts'
-          --include='**/core/guards/auth.guard.spec.ts'
-          --include='**/layouts/organization-admin/organization-admin-layout.component.spec.ts'
-          --include='**/routes/private/api_partner.routes.spec.ts'
-          --include='**/stores/components/store-edit-modal/store-edit-modal.component.spec.ts'
-          --include='**/general/components/general-settings-form/general-settings-form.component.spec.ts'
-          --include='**/shared/utils/store-slug-availability.validator.spec.ts'
-          --include='**/stores/utils/store-update-payload.util.spec.ts'
-          --include='**/stores/components/store-create-modal/store-create-modal.component.spec.ts'
-          --include='**/general/services/general-settings.store.spec.ts'
-          --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
-          --include='**/settings/imports/**/*.spec.ts'
-          --include='**/settings/templates/shared/template-editor-layout.component.spec.ts'
-          --include='**/settings/templates/email/email-template-draft.spec.ts'
-          --include='**/settings/templates/email/email-template-editor.page.spec.ts'
-          --include='**/templates/email/lib/utils/email-designer-blocks.spec.ts'
-          --include='**/templates/email/lib/components/email-designer.component.spec.ts'
-          --include='**/templates/email/lib/utils/email-base-templates.spec.ts'
+        run: node scripts/bundle-budget.cjs dist/vendix
+      # Aquí y no en Audits: karma.conf.js carga sus plugins de node_modules.
+      - name: Configuración de Karma en CI
+        run: node --test apps/frontend/scripts/karma-ci.test.cjs
+      # Sin Zone.js; watch=false para terminar y launcher CI sin sandbox.
+      - name: Karma zoneless (.github/ci-specs/frontend.txt)
+        working-directory: apps/frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ../../scripts/ci/specs.cjs lista frontend > "$RUNNER_TEMP/specs.txt"
+          mapfile -t specs < "$RUNNER_TEMP/specs.txt"
+          npx ng test --watch=false --browsers=ChromeHeadlessNoSandbox --progress=false "${specs[@]/#/--include=}"
 
   mobile:
     name: Mobile

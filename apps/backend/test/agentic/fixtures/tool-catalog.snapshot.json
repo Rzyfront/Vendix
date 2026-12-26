@@ -64,36 +64,109 @@
 {
 "name": "adjust_stock",
 "domain": "inventory",
-"description": "Corrige las existencias físicas de un producto en una bodega: conteo que no cuadra, mercancía averiada, perdida, robada o vencida. Se le pasa la cantidad FINAL que quedó en la bodega, no la diferencia. Deja traza de auditoría, recalcula el costo del inventario y genera el asiento contable, así que es la única forma correcta de cuadrar stock — nunca edites el producto para \"corregir\" existencias. Requiere product_id: obtenlo con find_product. Si el producto maneja variantes hay que indicar la var",
+"description": "Única forma de cambiar existencias en una bodega, de uno o de hasta 100 productos en UNA sola aprobación (items). Sirve para: carga inicial de lo que nunca ha tenido existencias; conteo físico; avería, pérdida, robo o vencimiento. Si el producto no maneja inventario, la misma aprobación le enciende el control: no hay que editarlo antes. Mercancía comprada a un proveedor NO va aquí: se recibe con su orden de compra (approve_receive_purchase_order). Mover entre bodegas es un traslado (create_stock",
 "readOnly": false,
 "requiresConfirmation": true,
 "clientSide": false,
 "parameters": {
 "type": "object",
 "properties": {
+"items": {
+"type": "array",
+"minItems": 1,
+"maxItems": 100,
+"description": "Lista de productos a ajustar juntos. Con items no se usan product_id ni quantity_after de afuera; location_id, adjustment_type y reason de afuera valen para tod",
+"items": {
+"type": "object",
+"properties": {
+"product_id": {
+"type": "number"
+},
+"product_variant_id": {
+"type": "number",
+"description": "Obligatorio si el producto tiene variantes."
+},
+"quantity_after": {
+"type": "number",
+"description": "Total físico que queda en la bodega."
+},
+"quantity_change": {
+"type": "number",
+"description": "Alternativa a quantity_after cuando la persona dice cuánto entró o salió («se dañaron 3» = -3) y no cuánto quedó."
+},
+"unit_cost": {
+"type": "number",
+"description": "Costo por unidad, solo para carga inicial y si la persona lo dijo."
+},
+"adjustment_type": {
+"type": "string",
+"enum": [
+"damage",
+"loss",
+"theft",
+"expiration",
+"count_variance",
+"manual_correction",
+"initial_load"
+]
+},
+"location_id": {
+"type": "number"
+}
+},
+"required": [
+"product_id"
+]
+}
+},
 "product_id": {
 "type": "number",
-"description": "ID del producto, obtenido con find_product."
+"description": "ID del producto, para ajustar uno solo."
 },
 "quantity_after": {
 "type": "number",
 "description": "Unidades que quedan físicamente en la bodega DESPUÉS del ajuste (el conteo real), no la diferencia. Entero, mayor o igual a cero."
 },
+"quantity_change": {
+"type": "number",
+"description": "Alternativa a quantity_after cuando la persona dice cuánto entró o salió («se dañaron 3» = -3) y no cuánto quedó."
+},
 "location_id": {
 "type": "number",
-"description": "Bodega donde está la mercancía. Se puede omitir si el producto solo tiene existencias en una; si tiene en varias, es obligatorio."
+"description": "Bodega donde está la mercancía. Se omite si la tienda o el producto solo tiene una; si no, es obligatorio."
 },
 "product_variant_id": {
 "type": "number",
 "description": "Variante a ajustar. Obligatorio cuando el producto maneja variantes."
 },
+"unit_cost": {
+"type": "number",
+"description": "Costo por unidad, solo para carga inicial. Si se omite se usa el costo del producto."
+},
 "adjustment_type": {
 "type": "string",
-"description": "Motivo del ajuste: damage (avería), loss (pérdida), theft (robo), expiration (vencimiento), count_variance (diferencia de conteo), manual_correction (corrección"
+"enum": [
+"damage",
+"loss",
+"theft",
+"expiration",
+"count_variance",
+"manual_correction",
+"initial_load"
+],
+"description": "initial_load (carga inicial), count_variance (conteo), damage (avería), loss (pérdida), theft (robo), expiration (vencimiento), manual_correction (corrección). "
 },
 "reason": {
 "type": "string",
 "description": "Descripción libre para la traza de auditoría. Recomendado: quién contó, cuándo, qué pasó."
+},
+"discrepancy_reviewed": {
+"type": "boolean",
+"description": "true SOLO después de haber guiado a la persona por la revisión de la diferencia (o si ella insiste en continuar sin revisar). Nunca lo pongas en la primera llam"
+},
+"discrepancy_reason": {
+"type": "string",
+"description": "Motivo de la diferencia en palabras de la persona (o que decidió continuar sin conocerlo). Obligatorio con discrepancy_reviewed=true; queda registrado. No lo in"
 }
 }
 },
@@ -350,7 +423,7 @@
 {
 "name": "approve_receive_purchase_order",
 "domain": "purchasing",
-"description": "Aprueba una OC en borrador y/o recibe mercancía contra ella. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda PO_VARIANT_001: una línea base sobre un producto con variantes se rechaza (cancela la OC y recrérala con variante). Lee primero con get_purchase_order.",
+"description": "Entrada por compra: aprueba una OC en borrador y/o recibe mercancía contra ella. Es la vía para cargar lo que llegó de un proveedor; adjust_stock no lleva factura ni proveedor. Si un producto no maneja inventario, sus unidades no entran: ANTES de recibir, carga con adjust_stock lo que ya hay en la bodega sin contar lo que llega (0 si no hay nada); esa aprobación enciende el control y la recepción suma. La recepción mueve stock real y recalcula costos: exige líneas con cantidad recibida. Guarda P",
 "readOnly": false,
 "requiresConfirmation": true,
 "clientSide": false,
@@ -363,11 +436,43 @@
 },
 "action": {
 "type": "string",
+"enum": [
+"approve",
+"receive",
+"approve_and_receive"
+],
 "description": "approve: draft→approved. receive: registra ingreso de mercancía (mueve stock). approve_and_receive: ambas en secuencia."
 },
 "items": {
 "type": "array",
-"description": "Líneas a recibir (requerido para receive): id de la línea de la OC y quantity_received en unidades de stock."
+"description": "Líneas a recibir (requerido para receive): id de la línea de la OC y quantity_received en unidades de stock.",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "number"
+},
+"quantity_received": {
+"type": "number"
+},
+"serial_numbers": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"new_base_price": {
+"type": "number"
+},
+"new_profit_margin": {
+"type": "number"
+}
+},
+"required": [
+"id",
+"quantity_received"
+]
+}
 },
 "notes": {
 "type": "string",
@@ -381,7 +486,11 @@
 "type": "string",
 "description": "Fecha de la factura del proveedor (YYYY-MM-DD): ubica el IVA descontable en el periodo correcto."
 }
-}
+},
+"required": [
+"purchase_order_id",
+"action"
+]
 },
 "synonyms": []
 },
@@ -816,7 +925,7 @@
 {
 "name": "check_stock_availability",
 "domain": "inventory",
-"description": "Check if sufficient stock is available for a product across all locations. Returns availability status, total available quantity, per-location breakdown, and suggested allocation.",
+"description": "Dice si alcanza una cantidad de un producto sumando todas las bodegas: disponible total, detalle por bodega y de dónde tomarla. Si el producto no maneja inventario lo dice (manages_inventory): en ese caso la venta no depende de existencias.",
 "readOnly": true,
 "requiresConfirmation": false,
 "clientSide": false,
@@ -825,17 +934,21 @@
 "properties": {
 "product_id": {
 "type": "number",
-"description": "Product ID to check availability for"
+"description": "ID del producto."
 },
 "quantity": {
 "type": "number",
-"description": "Required quantity"
+"description": "Cantidad que se necesita."
 },
 "product_variant_id": {
 "type": "number",
-"description": "Product variant ID (if checking a specific variant)"
+"description": "ID de la variante, si se pregunta por una."
 }
-}
+},
+"required": [
+"product_id",
+"quantity"
+]
 },
 "synonyms": []
 },
@@ -1568,44 +1681,6 @@
 "synonyms": []
 },
 {
-"name": "create_stock_adjustment",
-"domain": "inventory",
-"description": "Create an inventory stock adjustment for damage, loss, theft, expiration, count variance, or manual correction. This changes the stock quantity at a specific location.",
-"readOnly": false,
-"requiresConfirmation": true,
-"clientSide": false,
-"parameters": {
-"type": "object",
-"properties": {
-"product_id": {
-"type": "number",
-"description": "Product ID to adjust"
-},
-"location_id": {
-"type": "number",
-"description": "Location ID where stock resides. Use get_inventory_locations to find IDs."
-},
-"quantity_after": {
-"type": "number",
-"description": "The new total quantity on hand after the adjustment (not the delta)"
-},
-"adjustment_type": {
-"type": "string",
-"description": "Type of adjustment"
-},
-"reason": {
-"type": "string",
-"description": "Description/reason for the adjustment (recommended for audit trail)"
-},
-"product_variant_id": {
-"type": "number",
-"description": "Product variant ID (if adjusting a specific variant)"
-}
-}
-},
-"synonyms": []
-},
-{
 "name": "create_store_role",
 "domain": "settings-admin",
 "description": "Crea un rol personalizado de tienda con nombre (2-50 caracteres) y descripción opcional. Cadena: list_store_roles (F-87) para verificar que el nombre no colisione con un rol visible (sistema, heredado o de tienda). Los permisos se otorgan después con assign_role_permissions (F-90).",
@@ -1978,6 +2053,49 @@
 "description": "Incluir productos archivados. Por defecto false; úsalo solo si el usuario pregunta expresamente por uno dado de baja."
 }
 }
+},
+"synonyms": []
+},
+{
+"name": "find_products",
+"domain": "inventory",
+"description": "Busca hasta 100 productos de una sola vez por nombre, SKU o código de barras, tal como los dictó la persona. Úsala siempre que haya más de un producto (conteo, carga de existencias, lista de precios) en vez de repetir find_product. Por cada uno dice si lo encontró, si es dudoso (con opciones) o si no existe, con precio base, existencias, bodega y si maneja inventario. También junta en questions las dudas de bodega, repetidos y diferencias de conteo, para hacer UNA sola ronda de preguntas.",
+"readOnly": true,
+"requiresConfirmation": false,
+"clientSide": false,
+"parameters": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"minItems": 1,
+"maxItems": 100,
+"description": "La lista completa, en una sola llamada.",
+"items": {
+"type": "object",
+"properties": {
+"name": {
+"type": "string",
+"description": "Nombre tal como lo dijo la persona, con tamaño o presentación; o SKU o código de barras."
+},
+"quantity": {
+"type": "number",
+"description": "Cantidad dictada, si es un conteo o una carga."
+}
+},
+"required": [
+"name"
+]
+}
+},
+"location_id": {
+"type": "number",
+"description": "Bodega, si la persona ya la dijo."
+}
+},
+"required": [
+"items"
+]
 },
 "synonyms": []
 },
@@ -3405,7 +3523,7 @@
 {
 "name": "get_stock_levels",
 "domain": "inventory",
-"description": "Get current stock levels for products, optionally filtered by product, location, or low-stock status. Returns on_hand, reserved, and available quantities per location.",
+"description": "Existencias actuales por producto, variante y bodega: físicas, apartadas y disponibles, y si el producto maneja inventario (manages_inventory). Con manages_inventory en false esas cantidades están guardadas pero no se descuentan al vender. Sirve también para «qué productos tienen cantidad pero no se controlan» (untracked_with_stock). Para una lista de nombres usa find_products.",
 "readOnly": true,
 "requiresConfirmation": false,
 "clientSide": false,
@@ -3414,15 +3532,19 @@
 "properties": {
 "product_id": {
 "type": "number",
-"description": "Filter by specific product ID"
+"description": "ID del producto."
 },
 "location_id": {
 "type": "number",
-"description": "Filter by specific inventory location ID"
+"description": "ID de la bodega. Si se omite puede mostrar solo la bodega principal; la respuesta lo dice."
 },
 "low_stock_only": {
 "type": "boolean",
-"description": "Only show products below their reorder point (default: false)"
+"description": "Solo los que están en su mínimo o por debajo (por defecto false)."
+},
+"untracked_with_stock": {
+"type": "boolean",
+"description": "Solo productos con existencias guardadas y el control de inventario apagado (por defecto false)."
 }
 }
 },
@@ -6325,7 +6447,7 @@
 {
 "name": "manage_stock_transfers",
 "domain": "inventory",
-"description": "Crea, edita, aprueba, completa o cancela transferencias de stock entre bodegas. Flujo: create (borrador) → approve (reserva en origen, pasa a tránsito) → complete (mueve el stock a destino) o cancel (libera reservas). Lee primero get_stock_levels y resuelve bodegas con get_inventory_locations.",
+"description": "Edita, aprueba, completa o cancela transferencias de stock existentes entre bodegas. Flujo: approve (reserva en origen, pasa a tránsito) → complete (mueve el stock a destino) o cancel (libera reservas). Para crear una transferencia nueva (uno o varios productos, mover ya o dejarla pendiente) usa create_stock_transfer; create aquí queda solo por compatibilidad. Lee primero get_stock_levels y resuelve bodegas con get_inventory_locations.",
 "readOnly": false,
 "requiresConfirmation": true,
 "clientSide": false,
@@ -6334,6 +6456,13 @@
 "properties": {
 "action": {
 "type": "string",
+"enum": [
+"create",
+"update",
+"approve",
+"complete",
+"cancel"
+],
 "description": "Acción sobre la transferencia."
 },
 "transfer_id": {
@@ -6350,7 +6479,33 @@
 },
 "items": {
 "type": "array",
-"description": "Líneas (requerido para create): product_id, quantity y product_variant_id opcional. Para complete: id de línea + quantity_received."
+"description": "Líneas (requerido para create): product_id, quantity y product_variant_id opcional. Para complete: id de línea + quantity_received.",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "number"
+},
+"product_id": {
+"type": "number"
+},
+"product_variant_id": {
+"type": "number"
+},
+"quantity": {
+"type": "number"
+},
+"quantity_received": {
+"type": "number"
+},
+"cost_per_unit": {
+"type": "number"
+},
+"notes": {
+"type": "string"
+}
+}
+}
 },
 "notes": {
 "type": "string",
@@ -6360,7 +6515,10 @@
 "type": "string",
 "description": "Fecha esperada (YYYY-MM-DD, create/update)."
 }
-}
+},
+"required": [
+"action"
+]
 },
 "synonyms": []
 },
@@ -6700,7 +6858,7 @@
 },
 "amount": {
 "type": "number",
-"description": "Monto a cobrar. Si es menor que el saldo queda como pago parcial; si no viene se cobra el saldo total."
+"description": "Monto a cobrar; si no viene se cobra el saldo total. Uno menor es un abono: solo con payment_type direct y la orden en pending_payment."
 },
 "amount_received": {
 "type": "number",

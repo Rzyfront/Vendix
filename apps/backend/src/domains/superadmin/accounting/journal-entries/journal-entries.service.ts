@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import {
+  mixedDateFilter,
+  resolveOrganizationTimezoneOrDefault,
+} from '../../../../common/utils/store-timezone.util';
 import { CreateJournalEntryDto } from './dto/create-journal-entry.dto';
 import { QueryJournalEntryDto } from './dto/query-journal-entry.dto';
 import { entryLineStoreId } from '../../../store/accounting/shared/entry-line-store';
@@ -102,6 +106,18 @@ export class JournalEntriesService {
       }
     }
 
+    // Los asientos mezclan días sin hora (manuales) e instantes (automáticos):
+    // el último día entra completo en ambos.
+    const entry_date =
+      date_from || date_to
+        ? mixedDateFilter(
+            'entry_date',
+            date_from,
+            date_to,
+            await resolveOrganizationTimezoneOrDefault(this.prisma, ctx.organization_id),
+          )
+        : undefined;
+
     const where: Prisma.accounting_entriesWhereInput = {
       accounting_entity_id: ctx.accounting_entity_id,
       organization_id: ctx.organization_id,
@@ -115,12 +131,8 @@ export class JournalEntriesService {
       ...(entry_type && { entry_type: entry_type as any }),
       ...(status && { status: status as any }),
       ...(source_type && { source_type }),
-      ...(date_from && {
-        entry_date: {
-          gte: new Date(date_from),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
-      }),
+      // `AND`: el `OR` ya es de la búsqueda.
+      ...(entry_date && { AND: [entry_date] }),
       ...(entry_ids_for_account && { id: { in: entry_ids_for_account } }),
     };
 

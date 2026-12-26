@@ -1,5 +1,9 @@
 import { Routes } from '@angular/router';
 import { AuthGuard } from '../../core/guards/auth.guard';
+import {
+  MY_PROFILE_ROUTE,
+  legacyMyProfileLinkGuard,
+} from '../../shared/components/my-profile/my-profile.routes';
 
 export const superAdminRoutes: Routes = [
   {
@@ -9,12 +13,14 @@ export const superAdminRoutes: Routes = [
         '../../private/layouts/super-admin/super-admin-layout.component'
       ).then((c) => c.SuperAdminLayoutComponent),
     canActivate: [AuthGuard], // O un guardia específico para Super Admin
+    canActivateChild: [legacyMyProfileLinkGuard],
     children: [
       {
         path: '',
         pathMatch: 'full',
         redirectTo: 'dashboard',
       },
+      MY_PROFILE_ROUTE,
       {
         path: 'dashboard',
         loadComponent: () =>
@@ -93,6 +99,20 @@ export const superAdminRoutes: Routes = [
           import(
             '../../private/modules/super-admin/integrations/meta-whatsapp/meta-whatsapp-config.component'
           ).then((c) => c.MetaWhatsappConfigComponent),
+      },
+      {
+        path: 'system/integrations/vendix-whatsapp',
+        loadComponent: () =>
+          import(
+            '../../private/modules/super-admin/integrations/vendix-whatsapp/vendix-whatsapp-admin.component'
+          ).then((c) => c.VendixWhatsappAdminComponent),
+      },
+      {
+        path: 'system/integrations/mcp',
+        loadComponent: () =>
+          import(
+            '../../private/modules/super-admin/integrations/mcp/mcp-admin.component'
+          ).then((c) => c.McpAdminComponent),
       },
       {
         path: 'system/integrations/messaging-prices',

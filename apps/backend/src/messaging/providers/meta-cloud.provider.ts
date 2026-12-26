@@ -252,7 +252,9 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
       } = message.template;
       const components: Record<string, unknown>[] = [];
       if (header_media) {
-        const media: Record<string, unknown> = { link: header_media.url };
+        const media: Record<string, unknown> = header_media.media_id
+          ? { id: header_media.media_id }
+          : { link: header_media.url };
         if (header_media.type === 'document' && header_media.filename) {
           media['filename'] = header_media.filename;
         }
@@ -291,7 +293,9 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
           parameters: [
             button.sub_type === 'copy_code'
               ? { type: 'coupon_code', coupon_code: button.value }
-              : { type: 'text', text: button.value },
+              : button.sub_type === 'quick_reply'
+                ? { type: 'payload', payload: button.value }
+                : { type: 'text', text: button.value },
           ],
         });
       }
@@ -348,6 +352,23 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
     }
 
     if (!message.body?.trim()) return { error: 'Message body is empty' };
+    if (message.interactive) {
+      const { interactive } = message;
+      return {
+        body: {
+          ...base,
+          type: 'interactive',
+          interactive: {
+            type: interactive.type === 'buttons' ? 'button' : 'list',
+            body: { text: message.body },
+            action:
+              interactive.type === 'buttons'
+                ? { buttons: interactive.buttons.map((reply) => ({ type: 'reply', reply })) }
+                : { button: interactive.button, sections: [{ rows: interactive.rows }] },
+          },
+        },
+      };
+    }
     return {
       body: {
         ...base,

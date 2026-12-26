@@ -238,6 +238,10 @@ export interface SliderImage {
   key?: string; // S3 key
   thumbnail?: string;
   uploading?: boolean;
+  /** Presente mientras la foto no está subida: así no se guarda a medias. */
+  upload_id?: string;
+  /** No se pudo subir: se ofrece reintentar. */
+  failed?: boolean;
   title?: string;
   caption?: string;
   action_type?: SliderActionType;
@@ -280,6 +284,12 @@ export interface EcommerceQrCodeResponse {
 export interface UpdateEcommerceSettingsDto {
   ecommerce: EcommerceSettings;
 }
+
+/** Operating rules shared by every sales app of the store (QUI-1228). */
+export type EcommerceRules = Pick<
+  EcommerceSettings,
+  'general' | 'catalog' | 'cart' | 'checkout' | 'orders'
+>;
 
 /**
  * Upload response from S3

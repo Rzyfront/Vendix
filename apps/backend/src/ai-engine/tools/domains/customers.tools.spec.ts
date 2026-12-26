@@ -104,12 +104,14 @@ describe('customers.tools · contrato T4', () => {
     it('declara requeridos y enums del JSON Schema', () => {
       const { tools } = buildTools();
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
-      expect(byName.get('find_customer')!.parameters.required).toEqual([
+      expect(byName.get('find_customer')!.requiredAlone).toEqual([
         'query',
       ]);
-      expect(byName.get('get_customer_history')!.parameters.required).toEqual([
-        'customer_id',
-      ]);
+      // Uno (customer_id) o varios (customer_ids): el handler exige que llegue alguno.
+      expect(byName.get('get_customer_history')!.parameters.required).toEqual([]);
+      expect(
+        Object.keys(byName.get('get_customer_history')!.parameters.properties),
+      ).toEqual(expect.arrayContaining(['customer_id', 'customer_ids']));
       expect(
         byName.get('get_customer_segments')!.parameters.required ?? [],
       ).toEqual([]);
@@ -122,7 +124,7 @@ describe('customers.tools · contrato T4', () => {
       ).toEqual([]);
       expect(
         Object.keys(byName.get('lookup_customer')!.parameters.properties),
-      ).toEqual(['documento', 'telefono', 'email']);
+      ).toEqual(['documento', 'telefono', 'email', 'detail']);
       expect(
         byName.get('get_customer_stats')!.parameters.required ?? [],
       ).toEqual([]);
@@ -183,7 +185,6 @@ describe('customers.tools · contrato T4', () => {
             name: 'Marcela Ríos',
             document: 'CC 12345678',
             phone: '3001234567',
-            email: 'marcela@example.com',
             city: 'Bogotá',
             state: 'active',
             finished_orders: 3,
@@ -195,6 +196,40 @@ describe('customers.tools · contrato T4', () => {
         next_step:
           'Usa customer_id con get_customer_history para ver su historial de compras.',
       });
+    });
+
+    it('el correo solo sale con detail, también al comprobar un dato y en la ficha', async () => {
+      const { deps, tools } = buildTools();
+      deps.customersService.searchCustomerCardsForAgent.mockResolvedValue([
+        USER_ROW,
+      ]);
+      deps.customersService.findCustomerCitiesForAgent.mockResolvedValue([]);
+      deps.customersService.getPurchaseStatsForAgent.mockResolvedValue([]);
+      deps.customersService.findAll.mockResolvedValue({ data: [USER_ROW] });
+      deps.customersService.findOne.mockResolvedValue({
+        ...USER_ROW,
+        addresses: [],
+      });
+      deps.customersService.getRecentOrdersForAgent.mockResolvedValue([]);
+      deps.customersService.getOpenBalanceForAgent.mockResolvedValue({
+        orders: 0,
+        amount: 0,
+      });
+      deps.customersService.getTopProductsForAgent.mockResolvedValue([]);
+
+      for (const [name, args] of [
+        // Buscar por el correo sigue encontrando al cliente.
+        ['find_customer', { query: 'marcela@example.com' }],
+        ['lookup_customer', { telefono: '3001234567' }],
+        ['get_customer_history', { customer_id: 501 }],
+      ] as const) {
+        const card = (answer: any) => answer.customer ?? answer.customers[0];
+        const plain = card(await run(tools, name, args));
+        expect(plain.customer_id).toBe(501);
+        expect(plain).not.toHaveProperty('email');
+        const detailed = card(await run(tools, name, { ...args, detail: true }));
+        expect(detailed.email).toBe('marcela@example.com');
+      }
     });
 
     it('(a) sad: sin tienda → error y cero queries', async () => {
@@ -278,6 +313,7 @@ describe('customers.tools · contrato T4', () => {
           grand_total: 100000,
           total_paid: 100000,
           remaining_balance: 0,
+          payments: [{ state: 'succeeded', amount: 100000 }],
           currency: 'COP',
           created_at: new Date('2026-08-20T10:00:00.000Z'),
           completed_at: new Date('2026-08-20T11:00:00.000Z'),
@@ -290,6 +326,7 @@ describe('customers.tools · contrato T4', () => {
           grand_total: 50000,
           total_paid: 25000,
           remaining_balance: 25000,
+          payments: [{ state: 'succeeded', amount: 25000 }],
           currency: 'COP',
           created_at: new Date('2026-08-25T10:00:00.000Z'),
           completed_at: null,
@@ -302,8 +339,8 @@ describe('customers.tools · contrato T4', () => {
         _min: { created_at: new Date('2026-06-01T10:00:00.000Z') },
       });
       deps.customersService.getOpenBalanceForAgent.mockResolvedValue({
-        _count: { _all: 1 },
-        _sum: { remaining_balance: 25000 },
+        orders: 1,
+        amount: 25000,
       });
       deps.customersService.getBookingsCountForAgent.mockResolvedValue(2);
       deps.customersService.getTopProductsForAgent.mockResolvedValue([
@@ -326,7 +363,6 @@ describe('customers.tools · contrato T4', () => {
           name: 'Marcela Ríos',
           document: 'CC 12345678',
           phone: '3001234567',
-          email: 'marcela@example.com',
           state: 'active',
           person_type: 'natural',
           tax_regime: 'responsable_iva',
@@ -347,7 +383,7 @@ describe('customers.tools · contrato T4', () => {
         open_balance: {
           orders_with_balance: 1,
           amount_due: 25000,
-          note: 'Suma de remaining_balance de órdenes vivas (excluye canceladas, reembolsadas y borradores).',
+          note: 'Suma del saldo por cobrar de órdenes vivas (excluye canceladas, reembolsadas y borradores).',
         },
         bookings_count: 2,
         recent_orders: [
@@ -588,7 +624,6 @@ describe('customers.tools · contrato T4', () => {
             name: 'Marcela Ríos',
             document: 'CC 12345678',
             phone: '3001234567',
-            email: 'marcela@example.com',
             city: 'Medellín',
             state: 'active',
             matched_by: '3001234567',

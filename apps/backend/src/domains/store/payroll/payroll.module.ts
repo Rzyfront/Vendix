@@ -48,6 +48,7 @@ import { PilaReportService } from './pila/pila-report.service';
 import { BANK_BATCH_BUILDER_REGISTRY } from './bank-export/interfaces/bank-batch-builder.interface';
 import { BancolombiaBatchBuilder } from './bank-export/builders/bancolombia-batch.builder';
 import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.builder';
+import { createSettlementListTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
 
 @Module({
   imports: [
@@ -198,6 +199,11 @@ export class PayrollModule implements OnModuleInit {
         payrollReports: this.payrollReports,
         payrollReportsExport: this.payrollReportsExport,
         s3: this.s3,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createSettlementListTools({
+        settlementsService: this.settlementsService,
       }),
     );
   }

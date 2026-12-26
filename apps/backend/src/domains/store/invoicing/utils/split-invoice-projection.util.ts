@@ -26,6 +26,7 @@ interface FinancialLine {
   tax_amount: Prisma.Decimal | string;
   total_amount: Prisma.Decimal | string;
   taxes: FinancialTax[];
+  source_order_item?: { products?: { iva_excluded: boolean } | null } | null;
 }
 interface FinancialAccountProjection {
   id: number;
@@ -216,6 +217,10 @@ export function projectFinancialAccountInvoice(
         tax_amount: tax,
         total_amount: net.plus(tax),
         is_inclusive: false,
+        // Excluido no es lo mismo que exento (QUI-1208): manda lo vendido.
+        ...(line.source_order_item?.products?.iva_excluded && line.taxes.length === 0
+          ? { iva_excluded: true }
+          : {}),
         unit_code: 'EA',
         // No stock quantity/serial claims: those belong to the original sale.
         stock_units_consumed: null,

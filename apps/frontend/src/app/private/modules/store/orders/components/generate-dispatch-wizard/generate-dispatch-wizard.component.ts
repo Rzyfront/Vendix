@@ -8,6 +8,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -28,6 +29,7 @@ import { SelectorOption } from '../../../../../../shared/components/selector/sel
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 
 import { Address, Order, OrderItem } from '../../interfaces/order.interface';
+import { dispatchLineValue, dispatchPriceRatio } from '../../utils/dispatch-line-value.util';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
 import {
@@ -50,6 +52,10 @@ interface DispatchItemRow {
   /** Pending quantity available to dispatch (currently the full ordered qty). */
   pending_quantity: number;
   unit_price: number;
+  /** Unidades de precio por unidad despachada (`dispatchPriceRatio`). */
+  price_ratio: number;
+  /** "kg" cuando el precio no es el de la unidad despachada. */
+  price_unit: string | null;
   // F-004 (C.8, blocker) — este campo existía pero nunca se leía (ni en el
   // template ni en `totalToDispatch()`, que recalcula `qty × unit_price` por
   // su cuenta): se eliminó en vez de "arreglarlo", porque su valor
@@ -210,7 +216,8 @@ export class GenerateDispatchWizardComponent {
   readonly totalToDispatch = computed(() => {
     const qty = this.quantities();
     return this.itemRows().reduce(
-      (sum, row) => sum + (qty[row.order_item_id] ?? 0) * row.unit_price,
+      (sum, row) =>
+        sum + dispatchLineValue(row.unit_price, qty[row.order_item_id] ?? 0, row.price_ratio),
       0,
     );
   });
@@ -304,14 +311,31 @@ export class GenerateDispatchWizardComponent {
   readonly showVehicleModal = signal<boolean>(false);
   readonly savingVehicle = signal<boolean>(false);
 
+  /** Orden ya cargada en el asistente; `undefined` con la ventana cerrada. */
+  private loadedOrderId: number | null | undefined;
+
   constructor() {
-    // Reset + hydrate every time the wizard opens.
+    // Reset + hydrate when the wizard opens or the order changes. A live re-read
+    // of the same order keeps the step and form, but its lines and quantities
+    // follow the order so nothing extra is dispatched (QUI-1368).
     effect(() => {
-      if (this.isOpen()) {
-        this.resetWizard();
-        this.hydrateItems();
-        this.loadLocations();
+      const orderId = this.order()?.id ?? null;
+      if (!this.isOpen()) {
+        this.loadedOrderId = undefined;
+        return;
       }
+      // Lee la orden completa: también cambia cuando cambian sus líneas.
+      const rows = this.buildItemRows();
+      untracked(() => {
+        if (this.loadedOrderId === orderId) {
+          this.syncItems(rows);
+          return;
+        }
+        this.loadedOrderId = orderId;
+        this.resetWizard();
+        this.hydrateItems(rows);
+        this.loadLocations();
+      });
     });
   }
 
@@ -340,23 +364,57 @@ export class GenerateDispatchWizardComponent {
     });
   }
 
-  private hydrateItems(): void {
-    const order = this.order();
-    const rows: DispatchItemRow[] = (order?.order_items ?? [])
-      .filter((it: OrderItem) => Number(it.quantity) > 0)
-      .map((it: OrderItem) => ({
-        order_item_id: it.id,
-        product_name: it.product_name,
-        pending_quantity: Number(it.quantity),
-        // Contexto de venta: el wizard muestra el valor de la mercancía al
-        // precio del cliente (display-only; el DTO solo envía ids+cantidades).
-        unit_price: Number(it.final_unit_price ?? it.unit_price) || 0,
-      }));
+  private buildItemRows(): DispatchItemRow[] {
+    return (this.order()?.order_items ?? [])
+      // Una línea cancelada conserva su cantidad: se excluye por `cancelled_at`.
+      .filter((it: OrderItem) => !it.cancelled_at && Number(it.quantity) > 0)
+      .map((it: OrderItem) => {
+        const ratio = dispatchPriceRatio(it);
+        return {
+          order_item_id: it.id,
+          product_name: it.product_name,
+          pending_quantity: Number(it.quantity),
+          // Contexto de venta: el wizard muestra el valor de la mercancía al
+          // precio del cliente (display-only; el DTO solo envía ids+cantidades).
+          unit_price: Number(it.final_unit_price ?? it.unit_price) || 0,
+          price_ratio: ratio,
+          price_unit: ratio === 1 ? null : it.price_unit_code_snapshot || null,
+        };
+      });
+  }
+
+  private hydrateItems(rows: DispatchItemRow[]): void {
     this.itemRows.set(rows);
     // Default each line to its full pending quantity.
     const qty: Record<number, number> = {};
     for (const row of rows) qty[row.order_item_id] = row.pending_quantity;
     this.quantities.set(qty);
+  }
+
+  /**
+   * Pone las líneas al día sin perder lo escrito: una cantidad parcial solo baja
+   * si supera el nuevo máximo; una línea completa sigue completa.
+   */
+  private syncItems(rows: DispatchItemRow[]): void {
+    const typed = this.quantities();
+    const previousMax = new Map(
+      this.itemRows().map((row) => [row.order_item_id, row.pending_quantity]),
+    );
+    const qty: Record<number, number> = {};
+    for (const row of rows) {
+      const id = row.order_item_id;
+      const current = typed[id];
+      qty[id] =
+        current === undefined || current === previousMax.get(id)
+          ? row.pending_quantity
+          : Math.min(current, row.pending_quantity);
+    }
+    const ids = new Set([...Object.keys(typed), ...Object.keys(qty)].map(Number));
+    const changed = [...ids].some((id) => (typed[id] ?? 0) !== (qty[id] ?? 0));
+    this.itemRows.set(rows);
+    this.quantities.set(qty);
+    // Puede estar en un paso donde las cantidades no se ven.
+    if (changed) this.toast.warning('La orden cambió. Revisa las cantidades a despachar.');
   }
 
   private loadLocations(): void {

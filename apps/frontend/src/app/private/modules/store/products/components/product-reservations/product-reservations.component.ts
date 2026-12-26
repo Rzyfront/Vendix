@@ -27,7 +27,7 @@ import type {
   TableColumn,
 } from '../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import type {
   ProductReservationRefType,
@@ -642,6 +642,6 @@ export class ProductReservationsComponent {
   }
 
   private formatDate(value: string | null): string {
-    return value ? formatStoreDateTime(value, this.timezone()) : '—';
+    return value ? formatPanelDateTime(value, this.timezone()) : '—';
   }
 }

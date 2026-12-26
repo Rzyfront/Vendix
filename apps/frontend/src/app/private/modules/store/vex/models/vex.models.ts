@@ -351,6 +351,8 @@ export interface VexMessage {
   attachment_ids?: string[];
   /** The answer was cut: offer «Reintentar» (resends the last user message). */
   can_retry?: boolean;
+  /** Vex was cut while going on after a card: offer «Continuar». */
+  can_continue?: boolean;
   /**
    * The turn closed without doing what it announced (backend turn-close
    * contract, `pending_continuation`): offer «Continuar».

@@ -1,5 +1,4 @@
 import { Component, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import {
   ModalComponent,
   ButtonComponent,
@@ -17,6 +16,7 @@ import {
   PaymentPendingView,
   TablePaymentLeg,
 } from '../../interfaces/table.interface';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Restaurant Suite — table checkout / payment-confirmation modal.
@@ -127,7 +127,7 @@ export type TablePaymentMode = 'pos' | 'confirm';
   selector: 'app-table-payment-modal',
   standalone: true,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     ModalComponent,
     ButtonComponent,
     IconComponent,
@@ -155,6 +155,8 @@ export class TablePaymentModalComponent {
    * misma base que usa el backend). `null` → el collector usa su fallback.
    */
   readonly tipBase = input<number | null>(null);
+  /** QUI-1362 — propina de un cobro anulado, incluida en `total`. */
+  readonly replaceableTip = input<number>(0);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   /** Política de propina configurada; el `allowTip` del contexto es el techo. */
   protected readonly tipPolicy = this.settingsFacade.tipPolicy;
@@ -252,7 +254,9 @@ export class TablePaymentModalComponent {
             tip_value: submit.tipValue ?? submit.tip,
             tip_waiter_id: submit.tipWaiterId ?? null,
           }
-        : {}),
+        : submit.removesPriorTip
+          ? { tip_amount: 0 } // QUI-1362 — quita la propina del cobro anulado.
+          : {}),
       // QUI-728 (E.1) — el selector de cuentas del collector emite bankAccountId.
       ...(submit.bankAccountId != null
         ? { bank_account_id: submit.bankAccountId }

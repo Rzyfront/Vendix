@@ -1,4 +1,3 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
@@ -6,7 +5,15 @@ import {
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { toolErrorMessage } from '../tool-error-guide';
+import { pageInfo, pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
+import {
+  ADVANCE_STATUS_LABELS,
+  NOVELTY_STATUS_LABELS,
+  PAYROLL_STATUS_LABELS,
+  statusLabel,
+} from './status-labels';
 import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
 import { PayrollRunsService } from '../../../domains/store/payroll/payroll-runs/payroll-runs.service';
 import { PayrollFlowService } from '../../../domains/store/payroll/payroll-runs/payroll-flow.service';
@@ -93,6 +100,14 @@ const PAYROLL_IRREVERSIBLE_PHRASE =
 const PILA_LAYOUT_WARNING =
   'El layout del archivo plano PILA (Res. 2388/2016) aún no está validado contra un operador certificado (SOI / Aportes en Línea): valida el archivo con el operador antes de usarlo en producción.';
 
+/** Textos del validador bancario, que los entrega en inglés. */
+const BANK_DATA_ERRORS_ES: Record<string, string> = {
+  'Missing bank account number': 'falta el número de cuenta',
+  'Missing bank account type': 'falta el tipo de cuenta',
+  'Missing bank name': 'falta el banco',
+  'Invalid net pay amount': 'el neto a pagar no es mayor que cero',
+};
+
 type PayrollRunListItem = Awaited<
   ReturnType<PayrollRunsService['findAll']>
 >['data'][number];
@@ -149,24 +164,7 @@ function toValidatedDto<T extends object>(
 
 /** Traduce una excepción del dominio a texto que el modelo pueda narrar. */
 function describeReadError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return response;
-    const raw = response?.message;
-    return Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-  }
-  if (error instanceof Error) return error.message;
-  return 'Error desconocido';
+  return toolErrorMessage(error);
 }
 
 /** Respuesta de fallo de un handler de lectura. Nunca se lanza. */
@@ -283,20 +281,26 @@ function projectEmployeeListItem(employee: EmployeeRow) {
   };
 }
 
-function projectEmployeeDetail(employee: EmployeeRow) {
+function projectEmployeeDetail(employee: EmployeeRow, detail: boolean) {
   return {
     ...projectEmployeeListItem(employee),
     document_type: (employee as any).document_type ?? null,
-    email: (employee as any).email ?? null,
-    phone: (employee as any).phone ?? null,
     salary_type: (employee as any).salary_type ?? null,
     contract_end_date: toDateOnly((employee as any).contract_end_date),
     termination_date: toDateOnly((employee as any).termination_date),
     termination_reason: (employee as any).termination_reason ?? null,
     cost_center: (employee as any).cost_center ?? null,
-    bank_name: (employee as any).bank_name ?? null,
-    bank_account_type: (employee as any).bank_account_type ?? null,
-    bank_account_number: (employee as any).bank_account_number ?? null,
+    ...(detail
+      ? {
+          email: (employee as any).email ?? null,
+          phone: (employee as any).phone ?? null,
+          bank_name: (employee as any).bank_name ?? null,
+          bank_account_type: (employee as any).bank_account_type ?? null,
+          bank_account_number: (employee as any).bank_account_number ?? null,
+        }
+      : {
+          disponible_con_detail: 'correo, teléfono y cuenta bancaria',
+        }),
   };
 }
 
@@ -376,6 +380,8 @@ function projectSettlement(settlement: SettlementRow) {
     },
     gross_settlement: toNumberOrNull(row.gross_settlement),
     net_settlement: toNumberOrNull(row.net_settlement),
+    calculation_steps: row.calculation_detail?.steps ?? [],
+    warnings: row.calculation_detail?.warnings ?? [],
     approved_at: toIsoDate(row.approved_at),
     notes: row.notes ?? null,
   };
@@ -436,7 +442,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       return {
         ok: false,
         message: `No pude leer la nómina #${runId}: ${describeReadError(error)}`,
-        next_step: 'Verifica el ID con list_payroll_runs (F-50).',
+        next_step: 'Verifica el ID con list_payroll_runs.',
       };
     }
     if (!allowed.includes(run.status)) {
@@ -446,11 +452,43 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           `La nómina ${run.payroll_number} está en '${run.status}' y esta ` +
           `operación exige '${allowed.join("' o '")}'.`,
         next_step:
-          'Consulta el estado actual con get_payroll_run (F-51) y sigue el flujo draft → calculated → approved → paid.',
+          'Consulta el estado actual con get_payroll_run y sigue el flujo draft → calculated → approved → paid.',
       };
     }
     return { ok: true, run };
   };
+
+  /** Lo que quedó guardado de la nómina, leído de nuevo. */
+  const readSavedRun = (runId: number) =>
+    readBack(
+      () => payrollRunsService.findOne(runId),
+      (saved: any) => ({
+        numero: saved.payroll_number,
+        estado: statusLabel(PAYROLL_STATUS_LABELS, saved.status),
+        empleados: (saved.payroll_items ?? []).length,
+        totales: projectRunTotals(saved),
+        aprobada_el: toIsoDate(saved.approved_at),
+        pagada_el: toIsoDate(saved.payment_date),
+        cune: saved.cune ?? null,
+        estado_dian: saved.dian_status ?? null,
+      }),
+      'get_payroll_run',
+    );
+
+  /** Lo que quedó guardado de la liquidación, sin repetir el paso a paso. */
+  const readSavedSettlement = (settlementId: number) =>
+    readBack(
+      () => settlementsService.findOne(settlementId),
+      (saved) => {
+        const { calculation_steps, warnings, ...settlement } =
+          projectSettlement(saved);
+        return {
+          ...settlement,
+          status: statusLabel(PAYROLL_STATUS_LABELS, settlement.status),
+        };
+      },
+      'Nómina › Liquidaciones',
+    );
 
   return [
     // ─── F-50: list_payroll_runs ─────────────────────────────────────────
@@ -460,7 +498,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Lista las nóminas (payroll_runs) de la tienda con estado, período, estado DIAN y totales. Solo lectura, tenant-scoped. Es el read habilitante de calculate/approve/pay (F-52..F-54): cada write exige el estado previo visible aquí.',
+        'Muestra las nóminas de la tienda con estado, período, estado ante la DIAN y totales. Úsala para «cuánto costó la última nómina» o «cuál falta por pagar». No la uses para ver el detalle por empleado (get_payroll_run) ni para la respuesta de la DIAN de una ya enviada (get_payroll_dian_status). No tiene requisitos. Devuelve las nóminas por páginas (10 por defecto) con el total; se calculan con calculate_payroll, se aprueban con approve_payroll y se pagan con pay_payroll.',
       parameters: {
         type: 'object',
         properties: {
@@ -483,10 +521,13 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           },
           search: {
             type: 'string',
-            description: 'Busca por número de nómina (payroll_number).',
+            description: 'Busca por número de nómina.',
           },
-          page: { type: 'number', description: 'Página (base 1).' },
-          limit: { type: 'number', description: 'Registros por página.' },
+          page: { type: 'number', description: 'Página (por defecto 1).' },
+          limit: {
+            type: 'number',
+            description: 'Registros por página (por defecto 10).',
+          },
         },
         required: [],
       },
@@ -529,13 +570,22 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Detalle de una nómina: estado, período, estado DIAN/CUNE y totales (devengos, deducciones, costo empleador, neto a pagar) más el resumen por empleado. Solo lectura. Habilita calculate (draft), approve (calculated) y pay (approved/sent).',
+        'Muestra el detalle de una nómina. Úsala para «cuánto le toca a cada uno» o «revisemos la nómina antes de aprobarla». No la uses para buscar cuál nómina es (list_payroll_runs) ni para la respuesta de la DIAN (get_payroll_dian_status). Requiere el id de la nómina. Devuelve estado, período, estado DIAN y CUNE, totales (devengos, deducciones, costo del empleador y neto), número de empleados y lo de cada uno; con limit lo trae por partes.',
       parameters: {
         type: 'object',
         properties: {
           payroll_run_id: {
             type: 'number',
             description: 'ID de la nómina.',
+          },
+          limit: {
+            type: 'number',
+            description:
+              'Cuántos empleados traer (por defecto todos, máximo 500 si lo envías).',
+          },
+          offset: {
+            type: 'number',
+            description: 'Desde cuál seguir (por defecto 0).',
           },
         },
         required: ['payroll_run_id'],
@@ -551,6 +601,14 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         }
         try {
           const run = await payrollRunsService.findOne(runId);
+          const { rows, page } = pageRows<PayrollRunItem>(
+            run.payroll_items,
+            args,
+            // Everyone by default: the server check of an approved payroll
+            // compares the rows with employee_count.
+            run.payroll_items.length,
+            500,
+          );
           return JSON.stringify({
             id: run.id,
             payroll_number: run.payroll_number,
@@ -564,7 +622,8 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             accounting_status: run.accounting_status,
             totals: projectRunTotals(run),
             employee_count: run.payroll_items.length,
-            items: run.payroll_items.map(projectRunItem),
+            items: rows.map(projectRunItem),
+            ...page,
           });
         } catch (error) {
           return readToolError(
@@ -582,13 +641,18 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Estado DIAN (DSPNE) de una nómina enviada: consulta con el CUNE almacenado y devuelve el estado actual más la respuesta del proveedor. Solo lectura (misma lectura que GET :id/dian-status; si la DIAN ya respondió, el service dueño sincroniza sent→accepted/rejected como en el HTTP). Habilita send_payroll_dian junto con F-51.',
+        'Consulta en la DIAN cómo va una nómina electrónica ya enviada. Úsala para «¿la DIAN aceptó la nómina?». No la uses para ver valores por empleado (get_payroll_run) ni para enviarla (send_payroll_dian). Requiere que la nómina ya se haya enviado a la DIAN y tenga su código CUNE. Si la DIAN ya respondió, la nómina pasa a aceptada o rechazada. Devuelve el estado actual y el mensaje de la DIAN; con detail=true, además su respuesta completa recortada.',
       parameters: {
         type: 'object',
         properties: {
           payroll_run_id: {
             type: 'number',
             description: 'ID de la nómina enviada a la DIAN.',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye la respuesta completa de la DIAN, recortada (por defecto false).',
           },
         },
         required: ['payroll_run_id'],
@@ -604,7 +668,21 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         }
         try {
           const status = await payrollFlowService.getDianStatus(runId);
-          return JSON.stringify(status);
+          const { raw_response, ...dian } = (status.dian_status ??
+            {}) as unknown as Record<string, unknown>;
+          return JSON.stringify({
+            payroll_run_id: status.payroll_run_id,
+            payroll_number: status.payroll_number,
+            current_status: status.current_status,
+            dian_status: {
+              ...dian,
+              status_code: (raw_response as any)?.status_code,
+            },
+            ...(args.detail === true &&
+              raw_response !== undefined && {
+                respuesta_completa: JSON.stringify(raw_response).slice(0, 4000),
+              }),
+          });
         } catch (error) {
           return readToolError(
             `No pude consultar el estado DIAN de la nómina #${runId}: ${describeReadError(error)}`,
@@ -621,7 +699,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Reporte PILA del período (aportes a seguridad social por cotizante + totales): IBC topado, salud/pensión/ARL/parafiscales y novedades. Solo lectura, sin efectos secundarios (no registra en pila_submissions). Advierte que el layout del plano (Res. 2388/2016) no está validado contra un operador certificado.',
+        'Calcula los aportes a seguridad social (PILA) de un mes, por persona y en total. Úsala para «cuánto hay que pagar de seguridad social en agosto». No la uses para sacar el archivo del operador (get_pila_flatfile) ni para ver planillas ya generadas (list_pila_submissions). Requiere año y mes; solo cuentan nóminas que no estén en borrador ni anuladas. Devuelve totales y detalle por cotizante por páginas (30 por defecto). El formato del archivo plano aún no está validado contra un operador certificado.',
       parameters: {
         type: 'object',
         properties: {
@@ -633,6 +711,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             type: 'number',
             description: 'Mes del período (1-12).',
           },
+          ...pageParameters(30),
         },
         required: ['year', 'month'],
       },
@@ -656,12 +735,14 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             validated.dto.year,
             validated.dto.month,
           );
+          const { rows, page } = pageRows(report.employees, args, 30);
           return JSON.stringify({
             year: report.year,
             month: report.month,
             employee_count: report.employees.length,
             totals: report.totals,
-            employees: report.employees,
+            employees: rows,
+            ...page,
             layout_warning: PILA_LAYOUT_WARNING,
           });
         } catch (error) {
@@ -679,7 +760,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'Calcula una nómina en borrador (draft → calculated): liquida IBC, aportes, provisiones y retefuente de cada empleado con las reglas del año. Cadena: exige get_payroll_run (F-51) en draft; la transición la valida el flow service.',
+        'Calcula una nómina en borrador: salud, pensión, ARL, provisiones y retención de cada empleado con las reglas del año. Úsala para «liquida la nómina de este mes». No la uses para crear el período (create_payroll_run), aprobarla (approve_payroll) ni liquidar a quien se retira (calculate_settlement). Requiere que la nómina esté en borrador (míralo con get_payroll_run) y que haya empleados activos. Devuelve el estado nuevo, cuántos empleados entraron y los totales.',
       parameters: {
         type: 'object',
         properties: {
@@ -701,7 +782,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             target: 'Calcular nómina',
             changes: [],
             message:
-              'payroll_run_id inválido: debe ser un entero positivo. Lista las nóminas con list_payroll_runs (F-50).',
+              'payroll_run_id inválido: debe ser un entero positivo. Lista las nóminas con list_payroll_runs.',
           };
         }
         const gate = await resolveRunGate(runId, ['draft']);
@@ -726,7 +807,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             },
           ],
           message:
-            'Cadena verificada: F-51 (get_payroll_run) en draft. El cálculo congela las reglas del año como snapshot de auditoría.',
+            'La nómina está en borrador. Al calcularla quedan guardadas las reglas del año usadas, como soporte.',
           domain: 'payroll',
         };
       },
@@ -735,7 +816,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!runId) {
           return writeToolError(
             'payroll_run_id inválido: debe ser un entero positivo.',
-            'Lista las nóminas con list_payroll_runs (F-50).',
+            'Lista las nóminas con list_payroll_runs.',
           );
         }
         const gate = await resolveRunGate(runId, ['draft']);
@@ -750,11 +831,12 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             employee_count: (updated.payroll_items ?? []).length,
             totals: projectRunTotals(updated),
+            ...(await readSavedRun(runId)),
           });
         } catch (error) {
           return writeToolError(
             `No pude calcular la nómina #${runId}: ${describeReadError(error)}`,
-            'Revisa el estado con get_payroll_run (F-51); si sigue en draft, reintenta.',
+            'Antes de hacer nada más, revisa en qué estado quedó con get_payroll_run.',
           );
         }
       },
@@ -767,7 +849,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       irreversible: true,
       description:
-        'Aprueba una nómina calculada (calculated → approved): estampa aprobador y fecha. Cadena: exige get_payroll_run (F-51) en calculated; la transición la valida el flow service.',
+        'Aprueba una nómina ya calculada y deja registrado quién y cuándo; no se puede deshacer. Úsala para «aprueba la nómina». No la uses para calcularla (calculate_payroll) ni para pagarla (pay_payroll). Requiere que la nómina esté calculada (míralo con get_payroll_run) y, si la tienda exige autorización para aprobar nómina, que esa solicitud ya esté aprobada. Devuelve estado, fecha de aprobación y totales.',
       parameters: {
         type: 'object',
         properties: {
@@ -789,7 +871,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             target: 'Aprobar nómina',
             changes: [],
             message:
-              'payroll_run_id inválido: debe ser un entero positivo. Lista las nóminas con list_payroll_runs (F-50).',
+              'payroll_run_id inválido: debe ser un entero positivo. Lista las nóminas con list_payroll_runs.',
           };
         }
         const gate = await resolveRunGate(runId, ['calculated']);
@@ -825,7 +907,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             },
           ],
           message:
-            'Cadena verificada: F-51 (get_payroll_run) en calculated. La aprobación estampa tu usuario y la fecha.',
+            'La nómina está calculada. Al aprobarla quedan tu usuario y la fecha.',
           domain: 'payroll',
         };
       },
@@ -834,7 +916,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!runId) {
           return writeToolError(
             'payroll_run_id inválido: debe ser un entero positivo.',
-            'Lista las nóminas con list_payroll_runs (F-50).',
+            'Lista las nóminas con list_payroll_runs.',
           );
         }
         const gate = await resolveRunGate(runId, ['calculated']);
@@ -849,11 +931,12 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
+            ...(await readSavedRun(runId)),
           });
         } catch (error) {
           return writeToolError(
             `No pude aprobar la nómina #${runId}: ${describeReadError(error)}`,
-            'Revisa el estado con get_payroll_run (F-51); si sigue en calculated, reintenta.',
+            'Antes de hacer nada más, revisa en qué estado quedó con get_payroll_run.',
           );
         }
       },
@@ -865,7 +948,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'Marca una nómina como pagada (approved/sent → paid): estampa fecha de pago y dispara la contabilización del pago. Cadena: exige get_payroll_run (F-51) en approved o sent.',
+        'Marca una nómina como pagada, con su fecha y el asiento contable del pago; no mueve dinero del banco. Úsala para «ya pagué la nómina». No la uses para generar el archivo del banco (export_payroll_ach) ni para aprobarla (approve_payroll). Requiere que la nómina esté aprobada o enviada; una aprobada antes del control de retenciones debe regularizarla primero el contador. No se puede deshacer. Devuelve estado, fecha de pago y totales.',
       parameters: {
         type: 'object',
         properties: {
@@ -888,7 +971,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             target: 'Pagar nómina',
             changes: [],
             message:
-              'payroll_run_id inválido: debe ser un entero positivo. Lista las nóminas con list_payroll_runs (F-50).',
+              'payroll_run_id inválido: debe ser un entero positivo. Lista las nóminas con list_payroll_runs.',
           };
         }
         const gate = await resolveRunGate(runId, ['approved', 'sent']);
@@ -924,7 +1007,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             },
           ],
           message:
-            'Cadena verificada: F-51 (get_payroll_run) en approved/sent. El pago genera el asiento contable del desembolso.',
+            'La nómina está aprobada o enviada. El pago genera el asiento contable del desembolso.',
           domain: 'payroll',
         };
       },
@@ -933,7 +1016,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!runId) {
           return writeToolError(
             'payroll_run_id inválido: debe ser un entero positivo.',
-            'Lista las nóminas con list_payroll_runs (F-50).',
+            'Lista las nóminas con list_payroll_runs.',
           );
         }
         const gate = await resolveRunGate(runId, ['approved', 'sent']);
@@ -948,11 +1031,12 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
+            ...(await readSavedRun(runId)),
           });
         } catch (error) {
           return writeToolError(
             `No pude marcar como pagada la nómina #${runId}: ${describeReadError(error)}`,
-            'Revisa el estado con get_payroll_run (F-51); si sigue aprobada, reintenta.',
+            'Antes de hacer nada más, revisa en qué estado quedó con get_payroll_run.',
           );
         }
       },
@@ -964,7 +1048,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'IRREVERSIBLE: transmite una nómina aprobada a la DIAN (DSPNE, Nómina Individual 102) y persiste CUNE por empleado. Cadena: exige get_payroll_run (F-51) en approved/paid con ítems; tras enviar, consulta get_payroll_dian_status (F-56).',
+        'IRREVERSIBLE: transmite una nómina a la DIAN como nómina electrónica y guarda el código CUNE. Úsala para «envía la nómina a la DIAN». No la uses para consultar si la aceptó (get_payroll_dian_status) ni para pagarla (pay_payroll). Requiere que esté aprobada o pagada y con empleados calculados, que el plan incluya nómina electrónica y que la tienda esté habilitada ante la DIAN. Devuelve cuántos empleados se enviaron y cuántos fallaron; después consulta get_payroll_dian_status.',
       parameters: {
         type: 'object',
         properties: {
@@ -995,7 +1079,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             target: 'Transmitir nómina a la DIAN',
             changes: [],
             message:
-              'payroll_run_id inválido: debe ser un entero positivo. Lista las nóminas con list_payroll_runs (F-50).',
+              'payroll_run_id inválido: debe ser un entero positivo. Lista las nóminas con list_payroll_runs.',
           };
         }
         const gate = await resolveRunGate(runId, ['approved', 'paid']);
@@ -1013,8 +1097,8 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             target: 'Transmitir nómina a la DIAN',
             changes: [],
             message:
-              `La nómina ${gate.run.payroll_number} no tiene ítems liquidados: calcula primero con calculate_payroll (F-52). ` +
-              'Consulta el estado con get_payroll_run (F-51).',
+              `La nómina ${gate.run.payroll_number} no tiene ítems liquidados: calcula primero con calculate_payroll. ` +
+              'Consulta el estado con get_payroll_run.',
           };
         }
         return {
@@ -1040,7 +1124,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               to: toNumberOrNull(gate.run.total_net_pay),
             },
           ],
-          message: `${PAYROLL_IRREVERSIBLE_PHRASE} Cadena verificada: F-51 en approved/paid con ítems; tras enviar, verifica con F-56 (get_payroll_dian_status).`,
+          message: `${PAYROLL_IRREVERSIBLE_PHRASE} Después de enviar, verifica con get_payroll_dian_status.`,
           domain: 'payroll',
         };
       },
@@ -1049,7 +1133,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!runId) {
           return writeToolError(
             'payroll_run_id inválido: debe ser un entero positivo.',
-            'Lista las nóminas con list_payroll_runs (F-50).',
+            'Lista las nóminas con list_payroll_runs.',
           );
         }
         const gate = await resolveRunGate(runId, ['approved', 'paid']);
@@ -1059,7 +1143,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (gate.run.payroll_items.length === 0) {
           return writeToolError(
             `La nómina ${gate.run.payroll_number} no tiene ítems liquidados.`,
-            'Calcula primero con calculate_payroll (F-52).',
+            'Calcula primero con calculate_payroll.',
           );
         }
         try {
@@ -1085,13 +1169,14 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: result.dian_summary.all_success,
               message: result.dian_summary.message ?? null,
             },
+            ...(await readSavedRun(runId)),
             next_step:
-              'Verifica el estado con get_payroll_dian_status (F-56).',
+              'Verifica el estado con get_payroll_dian_status.',
           });
         } catch (error) {
           return writeToolError(
             `No pude transmitir la nómina #${runId} a la DIAN: ${describeReadError(error)}`,
-            'Revisa el estado con get_payroll_run (F-51) y F-56 antes de reintentar.',
+            'Antes de hacer nada más, revisa con get_payroll_run y get_payroll_dian_status.',
           );
         }
       },
@@ -1104,7 +1189,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Genera el archivo plano ACH de dispersión bancaria de una nómina aprobada/pagada (Bancolombia/Davivienda): valida los datos bancarios de cada empleado y devuelve la URL de descarga. Solo lectura de dominio (genera un archivo como un reporte; el service dueño lo sube al storage, igual que POST :id/export-ach).',
+        'Genera el archivo del banco para pagar la nómina y devuelve el enlace de descarga. Úsala para «sácame el archivo de Bancolombia para pagar la nómina». No la uses para marcarla como pagada (pay_payroll) ni para el archivo de seguridad social (get_pila_flatfile). Requiere que la nómina esté aprobada o pagada, el banco (bancolombia o davivienda) y que cada empleado tenga banco, tipo y número de cuenta y un neto mayor que cero. Devuelve enlace, nombre del archivo, número de pagos y total.',
       parameters: {
         type: 'object',
         properties: {
@@ -1114,7 +1199,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           },
           bank: {
             type: 'string',
-            description: 'Banco destino (código del builder, ej. bancolombia).',
+            description: 'Banco destino: bancolombia o davivienda.',
           },
           source_account: {
             type: 'string',
@@ -1133,13 +1218,13 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!runId) {
           return readToolError(
             'payroll_run_id inválido: debe ser un entero positivo.',
-            'Lista las nóminas con list_payroll_runs (F-50).',
+            'Lista las nóminas con list_payroll_runs.',
           );
         }
         if (typeof args.bank !== 'string' || !args.bank.trim()) {
           return readToolError(
             'bank inválido: indica el banco destino.',
-            'Consulta los bancos disponibles en el módulo de nómina (exportación bancaria).',
+            'Pregunta a la persona con cuál banco paga: bancolombia o davivienda.',
           );
         }
         try {
@@ -1148,11 +1233,14 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           if (validation.invalid.length > 0) {
             const detail = validation.invalid
               .slice(0, 5)
-              .map((entry) => `${entry.name}: ${entry.errors.join(', ')}`)
+              .map(
+                (entry) =>
+                  `${entry.name}: ${entry.errors.map((e) => BANK_DATA_ERRORS_ES[e] ?? e).join(', ')}`,
+              )
               .join('; ');
             return readToolError(
               `No se puede generar el ACH: ${validation.invalid.length} empleado(s) con datos bancarios incompletos (${detail}).`,
-              'Completa cuenta, tipo de cuenta y banco de cada empleado en su ficha y reintenta.',
+              'Completa banco, tipo y número de cuenta en la ficha de cada uno (Nómina › Empleados) y vuelve a pedir el archivo; si el neto es cero, revisa la nómina con get_payroll_run.',
             );
           }
           const batch = await payrollBankExportService.exportBatch(
@@ -1171,7 +1259,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         } catch (error) {
           return readToolError(
             `No pude generar el ACH de la nómina #${runId}: ${describeReadError(error)}`,
-            'Verifica con get_payroll_run (F-51) que esté aprobada o pagada y que el banco sea soportado.',
+            'Verifica con get_payroll_run que esté aprobada o pagada y que el banco sea soportado.',
           );
         }
       },
@@ -1184,7 +1272,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Lista los empleados de la tienda (tenant-scoped) con código, documento, estado, contrato y salario base. Solo lectura. Habilita get_employee (F-59) y las cadenas de novedades, anticipos y liquidaciones.',
+        'Lista los empleados de la tienda con código, documento, estado, contrato y salario base. Úsala para «quiero ver todos los empleados» o «busca a Marta». No la uses para la ficha completa de uno (get_employee) ni para los usuarios que entran al sistema (list_store_users). No tiene requisitos. Devuelve los empleados por páginas (10 por defecto) con el total.',
       parameters: {
         type: 'object',
         properties: {
@@ -1200,8 +1288,11 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             type: 'string',
             description: 'Filtra por dependencia.',
           },
-          page: { type: 'number', description: 'Página (base 1).' },
-          limit: { type: 'number', description: 'Registros por página.' },
+          page: { type: 'number', description: 'Página (por defecto 1).' },
+          limit: {
+            type: 'number',
+            description: 'Registros por página (por defecto 10).',
+          },
         },
         required: [],
       },
@@ -1242,11 +1333,16 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Ficha completa de un empleado: contrato, salario, fechas, datos bancarios y tiendas. Solo lectura. Habilita calculate/approve/pay_settlement (contrato + termination_reason).',
+        'Muestra la ficha completa de un empleado: contrato, salario, fechas, centro de costo y tiendas. Úsala para «qué contrato tiene Marta» o «cuánto gana Juan»; también antes de liquidarlo, para revisar contrato y estado. No la uses para buscarlo por nombre (list_employees) ni para sus deducciones de retención (get_employee_fiscal_profile). Requiere el id del empleado. Devuelve la ficha sin correo, teléfono ni cuenta bancaria; salen con detail=true, solo si la persona los pide.',
       parameters: {
         type: 'object',
         properties: {
           employee_id: { type: 'number', description: 'ID del empleado.' },
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye correo, teléfono y cuenta bancaria (por defecto false).',
+          },
         },
         required: ['employee_id'],
       },
@@ -1256,16 +1352,18 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!employeeId) {
           return readToolError(
             'employee_id inválido: debe ser un entero positivo.',
-            'Lista los empleados con list_employees (F-58).',
+            'Lista los empleados con list_employees.',
           );
         }
         try {
           const employee = await employeesService.findOne(employeeId);
-          return JSON.stringify(projectEmployeeDetail(employee));
+          return JSON.stringify(
+            projectEmployeeDetail(employee, args.detail === true),
+          );
         } catch (error) {
           return readToolError(
             `No pude leer el empleado #${employeeId}: ${describeReadError(error)}`,
-            'Verifica el ID con list_employees (F-58).',
+            'Verifica el ID con list_employees.',
           );
         }
       },
@@ -1278,7 +1376,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Perfil fiscal del empleado (art. 387 ET): dependientes, deducciones mensuales (vivienda, medicina prepagada, pensión voluntaria, AFC) y procedimiento de retención. Solo lectura (misma lectura que GET :id/fiscal-profile; si no existe, el service dueño crea el perfil vacío por defecto como en el HTTP).',
+        'Muestra los datos de retención de un empleado (art. 387 ET). Úsala para «qué deducciones tiene Marta» o «cuántos dependientes declaró». No la uses para cambiarlos (update_employee_fiscal_profile) ni para ver su contrato (get_employee). Requiere el id del empleado. Devuelve dependientes, deducciones mensuales (vivienda, medicina prepagada, pensión voluntaria, AFC) y procedimiento de retención; sin perfil guardado, los valores por defecto con guardado=false, sin crear nada.',
       parameters: {
         type: 'object',
         properties: {
@@ -1292,17 +1390,33 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!employeeId) {
           return readToolError(
             'employee_id inválido: debe ser un entero positivo.',
-            'Lista los empleados con list_employees (F-58).',
+            'Lista los empleados con list_employees.',
           );
         }
         try {
           const profile =
-            await employeeFiscalProfileService.getOrCreate(employeeId);
-          return JSON.stringify(projectFiscalProfile(profile as any));
+            await employeeFiscalProfileService.findCurrent(employeeId);
+          if (!profile) {
+            return JSON.stringify({
+              ...projectFiscalProfile({
+                employee_id: employeeId,
+                certificate_year: new Date().getFullYear(),
+                dependents_count: 0,
+                retention_procedure: 'proc1',
+                housing_interest_monthly: 0,
+                prepaid_medicine_monthly: 0,
+                voluntary_pension_monthly: 0,
+                afc_monthly: 0,
+              }),
+              guardado: false,
+              nota: 'Este empleado aún no tiene perfil fiscal guardado: estos son los valores por defecto que usaría la nómina.',
+            });
+          }
+          return JSON.stringify(projectFiscalProfile(profile));
         } catch (error) {
           return readToolError(
             `No pude leer el perfil fiscal del empleado #${employeeId}: ${describeReadError(error)}`,
-            'Verifica el ID con list_employees (F-58).',
+            'Verifica el ID con list_employees.',
           );
         }
       },
@@ -1315,7 +1429,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Lista las novedades de nómina (horas extra, recargos, incapacidades, vacaciones, licencias, bonos, deducciones) con estado pending/applied/cancelled. Solo lectura.',
+        'Lista las novedades de nómina: horas extra, recargos, incapacidades, vacaciones, licencias, bonos y deducciones. Úsala para «qué horas extra hay este mes». No la uses para registrar una (create_payroll_novelty) ni para anticipos de sueldo (list_employee_advances). No tiene requisitos. Devuelve las novedades por páginas (10 por defecto) con su estado (pendiente, aplicada o anulada) y el total.',
       parameters: {
         type: 'object',
         properties: {
@@ -1339,8 +1453,11 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             type: 'string',
             description: 'Fecha final (ISO 8601).',
           },
-          page: { type: 'number', description: 'Página (base 1).' },
-          limit: { type: 'number', description: 'Registros por página.' },
+          page: { type: 'number', description: 'Página (por defecto 1).' },
+          limit: {
+            type: 'number',
+            description: 'Registros por página (por defecto 10).',
+          },
         },
         required: [],
       },
@@ -1386,7 +1503,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'Registra una novedad de nómina en estado pending para un empleado activo (horas extra, recargos, incapacidades, vacaciones, licencias, bonos, deducciones). El service dueño valida la cantidad según el tipo. Cadena: el empleado debe existir y estar activo (F-59).',
+        'Registra una novedad de nómina para un empleado; queda pendiente y entra en la próxima nómina del período. Úsala para «anótale 4 horas extra a Juan» o «Marta estuvo incapacitada 3 días». No la uses para decidir anticipos (approve_advance) ni para el retiro de alguien (calculate_settlement). Requiere que el empleado esté activo (míralo con get_employee) y la cantidad según el tipo: horas, días o valor. Devuelve la novedad creada.',
       parameters: {
         type: 'object',
         properties: {
@@ -1442,7 +1559,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Registrar novedad de nómina',
             changes: [],
-            message: `${validated.message} Revisa employee_id, novelty_type (${NOVELTY_TYPES.join(', ')}) y date_start ISO.`,
+            message: `${validated.message} Revisa employee_id, novelty_type (${NOVELTY_TYPES.join(', ')}) y date_start ISO. Busca al empleado con list_employees.`,
           };
         }
         let employee: EmployeeRow;
@@ -1455,7 +1572,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Registrar novedad de nómina',
             changes: [],
-            message: `No pude leer el empleado #${validated.dto.employee_id}: ${describeReadError(error)} Verifica el ID con list_employees (F-58).`,
+            message: `No pude leer el empleado #${validated.dto.employee_id}: ${describeReadError(error)} Verifica el ID con list_employees.`,
           };
         }
         if ((employee as any).status !== 'active') {
@@ -1463,7 +1580,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Registrar novedad de nómina',
             changes: [],
-            message: `${employeeDisplayName(employee)} no está activo (estado '${(employee as any).status}'): las novedades exigen empleado activo. Verifica la ficha con get_employee (F-59).`,
+            message: `${employeeDisplayName(employee)} no está activo (estado '${(employee as any).status}'): las novedades exigen empleado activo. Verifica la ficha con get_employee.`,
           };
         }
         const dto = validated.dto;
@@ -1496,7 +1613,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               : []),
           ],
           message:
-            'Cadena verificada: empleado activo (F-59). La novedad nace en pending y se liquida en la próxima nómina del período.',
+            'El empleado está activo. La novedad queda pendiente y se liquida en la próxima nómina del período.',
           domain: 'payroll',
         };
       },
@@ -1527,15 +1644,28 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           if ((employee as any).status !== 'active') {
             return writeToolError(
               `${employeeDisplayName(employee)} ya no está activo (estado '${(employee as any).status}').`,
-              'Verifica la ficha con get_employee (F-59).',
+              'Verifica la ficha con get_employee.',
             );
           }
           const created = await noveltiesService.create(validated.dto);
-          return JSON.stringify(projectNovelty(created));
+          return JSON.stringify({
+            ...projectNovelty(created),
+            ...(await readBack(
+              () => noveltiesService.findOne(created.id),
+              (saved) => {
+                const novelty = projectNovelty(saved);
+                return {
+                  ...novelty,
+                  status: statusLabel(NOVELTY_STATUS_LABELS, novelty.status),
+                };
+              },
+              'list_payroll_novelties',
+            )),
+          });
         } catch (error) {
           return writeToolError(
             `No pude registrar la novedad: ${describeReadError(error)}`,
-            'Verifica el empleado con get_employee (F-59) y la cantidad según el tipo.',
+            'Verifica el empleado con get_employee y la cantidad según el tipo.',
           );
         }
       },
@@ -1548,7 +1678,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Lista los anticipos a empleados con estado (pending/approved/repaying/paid/rejected/cancelled) y saldos solicitado/aprobado/pagado/pendiente. Solo lectura. Habilita approve_advance (F-64).',
+        'Lista los anticipos de sueldo con lo solicitado, aprobado, pagado y pendiente. Úsala para «cuánto debe Juan de anticipos» o «qué anticipos hay por aprobar». No la uses para aprobar o rechazar uno (approve_advance) ni para novedades de nómina (list_payroll_novelties). No tiene requisitos. Devuelve los anticipos por páginas (10 por defecto) con su estado y el total.',
       parameters: {
         type: 'object',
         properties: {
@@ -1569,8 +1699,11 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             type: 'string',
             description: 'Fecha final (ISO 8601).',
           },
-          page: { type: 'number', description: 'Página (base 1).' },
-          limit: { type: 'number', description: 'Registros por página.' },
+          page: { type: 'number', description: 'Página (por defecto 1).' },
+          limit: {
+            type: 'number',
+            description: 'Registros por página (por defecto 10).',
+          },
         },
         required: [],
       },
@@ -1613,25 +1746,28 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'Decide un anticipo: approve (genera el plan de cuotas), reject o cancel. Cadena: exige list_employee_advances (F-63) en pending para approve/reject; cancel admite anticipos no terminales. El service dueño re-valida la transición (ADV_STATUS_001).',
+        'Aprueba, rechaza o anula un anticipo de sueldo; al aprobar arma las cuotas que se descuentan en nómina. Úsala para «apruébale el anticipo a Juan en 3 cuotas». No la uses para ver los anticipos (list_employee_advances) ni para registrar una deducción suelta (create_payroll_novelty). Requiere que esté pendiente para aprobar o rechazar; anular sirve si está pendiente, aprobado o en cobro. Las notas solo se guardan al aprobar. Devuelve el anticipo actualizado.',
       parameters: {
         type: 'object',
         properties: {
           advance_id: { type: 'number', description: 'ID del anticipo.' },
           action: {
             type: 'string',
-            description: 'Decisión: approve, reject o cancel.',
+            description: 'Decisión: approve (aprobar), reject (rechazar) o cancel (anular).',
           },
           amount_approved: {
             type: 'number',
             description:
-              'Monto aprobado (approve; por defecto el solicitado).',
+              'Monto aprobado (solo al aprobar; por defecto el solicitado).',
           },
           installments: {
             type: 'number',
-            description: 'N.º de cuotas (approve; por defecto las pedidas).',
+            description: 'Número de cuotas (solo al aprobar; por defecto las pedidas).',
           },
-          notes: { type: 'string', description: 'Notas (opcional).' },
+          notes: {
+            type: 'string',
+            description: 'Notas (opcional; solo se guardan al aprobar).',
+          },
         },
         required: ['advance_id', 'action'],
       },
@@ -1646,7 +1782,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             target: 'Decidir anticipo',
             changes: [],
             message:
-              'advance_id inválido: debe ser un entero positivo. Lista los anticipos con list_employee_advances (F-63).',
+              'advance_id inválido: debe ser un entero positivo. Lista los anticipos con list_employee_advances.',
           };
         }
         if (!['approve', 'reject', 'cancel'].includes(args.action)) {
@@ -1655,7 +1791,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             target: 'Decidir anticipo',
             changes: [],
             message:
-              'action inválida: usa approve, reject o cancel. Revisa el anticipo con list_employee_advances (F-63).',
+              'action inválida: usa approve, reject o cancel. Revisa el anticipo con list_employee_advances.',
           };
         }
         const validated = toValidatedDto(ApproveAdvanceDto, {
@@ -1683,7 +1819,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Decidir anticipo',
             changes: [],
-            message: `No pude leer el anticipo #${advanceId}: ${describeReadError(error)} Verifica el ID con list_employee_advances (F-63).`,
+            message: `No pude leer el anticipo #${advanceId}: ${describeReadError(error)} Verifica el ID con list_employee_advances.`,
           };
         }
         const needsPending = args.action !== 'cancel';
@@ -1700,7 +1836,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               (needsPending
                 ? 'exige pending.'
                 : 'exige un anticipo no terminal (pending/approved/repaying).') +
-              ' Revisa el estado con list_employee_advances (F-63).',
+              ' Revisa el estado con list_employee_advances.',
           };
         }
         const actionLabel =
@@ -1746,7 +1882,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               : []),
           ],
           message:
-            'Cadena verificada: F-63 (list_employee_advances) en estado válido. Aprobar genera el plan de cuotas para descuento por nómina.',
+            'El anticipo admite esta decisión. Aprobar arma las cuotas que se descuentan por nómina.',
           domain: 'payroll',
         };
       },
@@ -1755,13 +1891,13 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!advanceId) {
           return writeToolError(
             'advance_id inválido: debe ser un entero positivo.',
-            'Lista los anticipos con list_employee_advances (F-63).',
+            'Lista los anticipos con list_employee_advances.',
           );
         }
         if (!['approve', 'reject', 'cancel'].includes(args.action)) {
           return writeToolError(
             'action inválida: usa approve, reject o cancel.',
-            'Revisa el anticipo con list_employee_advances (F-63).',
+            'Revisa el anticipo con list_employee_advances.',
           );
         }
         const validated = toValidatedDto(ApproveAdvanceDto, {
@@ -1791,7 +1927,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           ) {
             return writeToolError(
               `El anticipo #${advanceId} ya está en '${advance.status}': '${args.action}' ya no aplica.`,
-              'Revisa el estado con list_employee_advances (F-63).',
+              'Revisa el estado con list_employee_advances.',
             );
           }
           const updated =
@@ -1800,11 +1936,24 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               : args.action === 'reject'
                 ? await advancesService.reject(advanceId)
                 : await advancesService.cancel(advanceId);
-          return JSON.stringify(projectAdvance(updated));
+          return JSON.stringify({
+            ...projectAdvance(updated),
+            ...(await readBack(
+              () => advancesService.findOne(advanceId),
+              (saved) => {
+                const advance = projectAdvance(saved);
+                return {
+                  ...advance,
+                  status: statusLabel(ADVANCE_STATUS_LABELS, advance.status),
+                };
+              },
+              'list_employee_advances',
+            )),
+          });
         } catch (error) {
           return writeToolError(
             `No pude decidir el anticipo #${advanceId}: ${describeReadError(error)}`,
-            'Revisa el estado con list_employee_advances (F-63).',
+            'Revisa el estado con list_employee_advances.',
           );
         }
       },
@@ -1816,7 +1965,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'Crea y calcula la liquidación final de un empleado activo (prestaciones, vacaciones, indemnización si aplica). Cadena: exige get_employee (F-59) activo y sin liquidación abierta; aprobar (F-66) y pagar (F-67) son pasos aparte.',
+        'Calcula la liquidación final de un empleado que se retira: prestaciones, vacaciones e indemnización si aplica. Úsala para «liquida a Marta, renunció el 15». No la uses para la nómina del mes (calculate_payroll) ni para aprobar la liquidación (approve_settlement). Requiere empleado activo (míralo con get_employee) y sin otra liquidación en curso. Queda calculada; aprobar y pagar (pay_settlement) son pasos aparte. Devuelve valores, deducciones, neto, pasos del cálculo y alertas.',
       parameters: {
         type: 'object',
         properties: {
@@ -1833,6 +1982,11 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           pending_salary_days: {
             type: 'number',
             description: 'Días de salario pendientes (opcional).',
+          },
+          vacation_days_taken: {
+            type: 'number',
+            description:
+              'Días hábiles de vacaciones ya disfrutados o pagados en todo el contrato (opcional). Sin él se restan los registrados en la nómina.',
           },
           contract_end_date: {
             type: 'string',
@@ -1853,6 +2007,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           termination_reason: args.termination_reason,
           ...(args.pending_salary_days !== undefined && {
             pending_salary_days: args.pending_salary_days,
+          }),
+          ...(args.vacation_days_taken !== undefined && {
+            vacation_days_taken: args.vacation_days_taken,
           }),
           ...(args.contract_end_date !== undefined && {
             contract_end_date: args.contract_end_date,
@@ -1877,7 +2034,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Liquidar empleado',
             changes: [],
-            message: `No pude leer el empleado #${validated.dto.employee_id}: ${describeReadError(error)} Verifica el ID con list_employees (F-58).`,
+            message: `No pude leer el empleado #${validated.dto.employee_id}: ${describeReadError(error)} Verifica el ID con list_employees.`,
           };
         }
         if ((employee as any).status !== 'active') {
@@ -1885,7 +2042,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Liquidar empleado',
             changes: [],
-            message: `${employeeDisplayName(employee)} no está activo (estado '${(employee as any).status}'): solo se liquida personal activo. Verifica la ficha con get_employee (F-59).`,
+            message: `${employeeDisplayName(employee)} no está activo (estado '${(employee as any).status}'): solo se liquida personal activo. Verifica la ficha con get_employee.`,
           };
         }
         const dto = validated.dto;
@@ -1911,9 +2068,19 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               from: null,
               to: toNumberOrNull((employee as any).base_salary),
             },
+            ...(dto.vacation_days_taken !== undefined
+              ? [
+                  {
+                    field: 'vacaciones_disfrutadas',
+                    label: 'Días de vacaciones ya disfrutados',
+                    from: null,
+                    to: dto.vacation_days_taken,
+                  },
+                ]
+              : []),
           ],
           message:
-            'Cadena verificada: empleado activo (F-59). Crea la liquidación calculada; aprobar (F-66) y pagar (F-67) son pasos aparte.',
+            'El empleado está activo. La liquidación queda calculada; aprobarla y pagarla son pasos aparte.',
           domain: 'payroll',
         };
       },
@@ -1924,6 +2091,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           termination_reason: args.termination_reason,
           ...(args.pending_salary_days !== undefined && {
             pending_salary_days: args.pending_salary_days,
+          }),
+          ...(args.vacation_days_taken !== undefined && {
+            vacation_days_taken: args.vacation_days_taken,
           }),
           ...(args.contract_end_date !== undefined && {
             contract_end_date: args.contract_end_date,
@@ -1943,17 +2113,20 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           if ((employee as any).status !== 'active') {
             return writeToolError(
               `${employeeDisplayName(employee)} ya no está activo (estado '${(employee as any).status}').`,
-              'Verifica la ficha con get_employee (F-59).',
+              'Verifica la ficha con get_employee.',
             );
           }
           const created = await settlementFlowService.createAndCalculate(
             validated.dto,
           );
-          return JSON.stringify(projectSettlement(created));
+          return JSON.stringify({
+            ...projectSettlement(created),
+            ...(await readSavedSettlement(created.id)),
+          });
         } catch (error) {
           return writeToolError(
             `No pude calcular la liquidación: ${describeReadError(error)}`,
-            'Verifica que el empleado esté activo y sin liquidación abierta (get_employee F-59).',
+            'Verifica que el empleado esté activo y sin liquidación abierta (get_employee).',
           );
         }
       },
@@ -1966,13 +2139,13 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       irreversible: true,
       description:
-        'Aprueba una liquidación calculada (calculated → approved). Cadena: la liquidación debe estar calculada y el contrato/motivo verificados vía get_employee (F-59); la transición la valida el flow service.',
+        'Aprueba una liquidación ya calculada; no se puede deshacer. Úsala para «aprueba la liquidación de Marta». No la uses para calcularla (calculate_settlement) ni para pagarla (pay_settlement). Requiere que esté calculada y que hayas revisado contrato y motivo de retiro (get_employee); si se calculó con reglas anteriores hay que recalcularla en Nómina › Liquidaciones. Devuelve la liquidación aprobada.',
       parameters: {
         type: 'object',
         properties: {
           settlement_id: {
             type: 'number',
-            description: 'ID de la liquidación calculada.',
+            description: 'ID de la liquidación calculada (sale de list_settlements).',
           },
           notes: { type: 'string', description: 'Notas (opcional).' },
         },
@@ -1989,7 +2162,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             target: 'Aprobar liquidación',
             changes: [],
             message:
-              'settlement_id inválido: debe ser un entero positivo.',
+              'settlement_id inválido: debe ser un entero positivo. Búscala en Nómina › Liquidaciones.',
           };
         }
         let settlement: SettlementRow;
@@ -2000,7 +2173,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Aprobar liquidación',
             changes: [],
-            message: `No pude leer la liquidación #${settlementId}: ${describeReadError(error)} Calcúlala primero con calculate_settlement (F-65).`,
+            message: `No pude leer la liquidación #${settlementId}: ${describeReadError(error)} Revísala en Nómina › Liquidaciones o calcúlala con calculate_settlement.`,
           };
         }
         const row = settlement as any;
@@ -2009,7 +2182,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Aprobar liquidación',
             changes: [],
-            message: `La liquidación ${row.settlement_number ?? `#${settlementId}`} está en '${row.status}' y aprobar exige 'calculated'. Calcúlala con calculate_settlement (F-65).`,
+            message: `La liquidación ${row.settlement_number ?? `#${settlementId}`} está en '${row.status}' y aprobar exige 'calculated'. Calcúlala con calculate_settlement.`,
           };
         }
         return {
@@ -2041,7 +2214,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               : []),
           ],
           message:
-            'Cadena verificada: liquidación calculada (contrato + motivo vía F-59). Pagar (F-67) es el paso siguiente.',
+            'La liquidación está calculada. Pagarla es el paso siguiente.',
           domain: 'payroll',
         };
       },
@@ -2050,13 +2223,14 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!settlementId) {
           return writeToolError(
             'settlement_id inválido: debe ser un entero positivo.',
+            'Busca la liquidación en Nómina › Liquidaciones.',
           );
         }
         const validated = toValidatedDto(ApproveSettlementDto, {
           ...(args.notes !== undefined && { notes: args.notes }),
         });
         if (!validated.ok) {
-          return writeToolError(validated.message, 'Revisa notes.');
+          return writeToolError(validated.message, 'Revisa las notas.');
         }
         try {
           const settlement = (await settlementsService.findOne(
@@ -2065,18 +2239,21 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           if (settlement.status !== 'calculated') {
             return writeToolError(
               `La liquidación ${settlement.settlement_number ?? `#${settlementId}`} ya está en '${settlement.status}': aprobar exige 'calculated'.`,
-              'Calcúlala con calculate_settlement (F-65).',
+              'Calcúlala con calculate_settlement.',
             );
           }
           const updated = await settlementFlowService.approve(
             settlementId,
             validated.dto,
           );
-          return JSON.stringify(projectSettlement(updated));
+          return JSON.stringify({
+            ...projectSettlement(updated),
+            ...(await readSavedSettlement(settlementId)),
+          });
         } catch (error) {
           return writeToolError(
             `No pude aprobar la liquidación #${settlementId}: ${describeReadError(error)}`,
-            'Verifica que siga calculada; si cambió, calcúlala de nuevo (F-65).',
+            'Antes de hacer nada más, revisa en qué estado quedó en Nómina › Liquidaciones.',
           );
         }
       },
@@ -2088,13 +2265,13 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'Paga una liquidación aprobada (approved → paid) y termina al empleado en la misma transacción. Cadena: la liquidación debe estar aprobada (F-66); la transición la valida el flow service.',
+        'Paga una liquidación aprobada y en la misma operación deja al empleado retirado; no se puede deshacer. Úsala para «paga la liquidación de Marta». No la uses para aprobarla (approve_settlement) ni para pagar la nómina del mes (pay_payroll). Requiere que la liquidación esté aprobada. Devuelve la liquidación pagada.',
       parameters: {
         type: 'object',
         properties: {
           settlement_id: {
             type: 'number',
-            description: 'ID de la liquidación aprobada a pagar.',
+            description: 'ID de la liquidación aprobada a pagar (sale de list_settlements).',
           },
         },
         required: ['settlement_id'],
@@ -2110,7 +2287,8 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Pagar liquidación',
             changes: [],
-            message: 'settlement_id inválido: debe ser un entero positivo.',
+            message:
+              'settlement_id inválido: debe ser un entero positivo. Búscala en Nómina › Liquidaciones.',
           };
         }
         let settlement: SettlementRow;
@@ -2121,7 +2299,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Pagar liquidación',
             changes: [],
-            message: `No pude leer la liquidación #${settlementId}: ${describeReadError(error)} Apruébala primero con approve_settlement (F-66).`,
+            message: `No pude leer la liquidación #${settlementId}: ${describeReadError(error)} Revísala en Nómina › Liquidaciones.`,
           };
         }
         const row = settlement as any;
@@ -2130,7 +2308,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Pagar liquidación',
             changes: [],
-            message: `La liquidación ${row.settlement_number ?? `#${settlementId}`} está en '${row.status}' y pagar exige 'approved'. Apruébala con approve_settlement (F-66).`,
+            message: `La liquidación ${row.settlement_number ?? `#${settlementId}`} está en '${row.status}' y pagar exige 'approved'. Apruébala con approve_settlement.`,
           };
         }
         return {
@@ -2157,7 +2335,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             },
           ],
           message:
-            'Cadena verificada: liquidación aprobada (F-66). Al pagar, el empleado queda terminado en la misma transacción.',
+            'La liquidación está aprobada. Al pagar, el empleado queda retirado en la misma operación.',
           domain: 'payroll',
         };
       },
@@ -2166,6 +2344,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         if (!settlementId) {
           return writeToolError(
             'settlement_id inválido: debe ser un entero positivo.',
+            'Busca la liquidación en Nómina › Liquidaciones.',
           );
         }
         try {
@@ -2175,15 +2354,18 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           if (settlement.status !== 'approved') {
             return writeToolError(
               `La liquidación ${settlement.settlement_number ?? `#${settlementId}`} ya está en '${settlement.status}': pagar exige 'approved'.`,
-              'Apruébala con approve_settlement (F-66).',
+              'Apruébala con approve_settlement.',
             );
           }
           const updated = await settlementFlowService.pay(settlementId);
-          return JSON.stringify(projectSettlement(updated));
+          return JSON.stringify({
+            ...projectSettlement(updated),
+            ...(await readSavedSettlement(settlementId)),
+          });
         } catch (error) {
           return writeToolError(
             `No pude pagar la liquidación #${settlementId}: ${describeReadError(error)}`,
-            'Verifica que siga aprobada; si cambió, apruébala de nuevo (F-66).',
+            'Antes de hacer nada más, revisa en qué estado quedó en Nómina › Liquidaciones.',
           );
         }
       },
@@ -2196,7 +2378,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Archivo plano PILA del período (Res. 2388/2016): devuelve filename, contenido de ancho fijo y n.º de cotizantes. Solo lectura (misma generación que GET flat-file; el service dueño registra la exportación en pila_submissions como en el HTTP). Advierte que el layout no está validado contra un operador certificado.',
+        'Genera el archivo plano PILA del mes para subirlo al operador de seguridad social. Úsala para «sácame el archivo PILA de agosto». No la uses para solo ver cuánto hay que pagar (get_pila_report) ni para el archivo del banco (export_payroll_ach). Requiere año y mes. Cada vez queda registrado en el historial y anula el registro anterior del mismo mes. Devuelve nombre, número de cotizantes y contenido. El formato aún no está validado contra un operador certificado: valídalo antes de usarlo.',
       parameters: {
         type: 'object',
         properties: {
@@ -2232,6 +2414,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           return JSON.stringify({
             filename: flat.filename,
             cotizantes: flat.cotizantes,
+            // Always whole: asking again would register the file twice.
             content: flat.content,
             layout_warning: PILA_LAYOUT_WARNING,
           });
@@ -2251,7 +2434,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       domain: 'payroll',
       readOnly: true,
       description:
-        'Historial de planillas PILA generadas/exportadas por período y estado (generated/exported/void), scoped a la entidad contable fiscal. Solo lectura.',
+        'Muestra el historial de planillas PILA generadas. Úsala para «¿ya saqué la PILA de julio?». No la uses para calcular aportes (get_pila_report) ni para generar el archivo (get_pila_flatfile). No tiene requisitos; si la tienda no tiene entidad fiscal configurada sale vacío. Devuelve cada planilla con período, estado (generada, exportada o anulada), número de empleados y totales, por páginas (10 por defecto, máximo 100).',
       parameters: {
         type: 'object',
         properties: {
@@ -2267,8 +2450,11 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             type: 'string',
             description: 'Filtra por estado: generated, exported, void.',
           },
-          page: { type: 'number', description: 'Página (base 1).' },
-          limit: { type: 'number', description: 'Registros por página.' },
+          page: { type: 'number', description: 'Página (por defecto 1).' },
+          limit: {
+            type: 'number',
+            description: 'Registros por página (por defecto 10).',
+          },
         },
         required: [],
       },
@@ -2290,7 +2476,29 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
         try {
           const history =
             await pilaReportService.getSubmissionHistory(validated.dto);
-          return JSON.stringify(JSON.parse(JSON.stringify(history)));
+          const offset = (history.page - 1) * history.limit;
+          return JSON.stringify({
+            data: history.data.map((row) => ({
+              id: row.id,
+              period_year: row.period_year,
+              period_month: row.period_month,
+              status: row.status,
+              employees_count: row.employees_count,
+              total_earnings: row.total_earnings,
+              total_contributions: row.total_contributions,
+              exported_at: row.exported_at,
+              voided_at: row.voided_at,
+              void_reason: row.void_reason,
+            })),
+            page: history.page,
+            limit: history.limit,
+            ...pageInfo({
+              shown: history.data.length,
+              total: history.total,
+              offset,
+              next: `page=${history.page + 1}`,
+            }),
+          });
         } catch (error) {
           return readToolError(
             `No pude listar las planillas PILA: ${describeReadError(error)}`,

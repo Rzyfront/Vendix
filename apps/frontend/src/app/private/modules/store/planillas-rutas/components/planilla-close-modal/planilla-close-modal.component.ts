@@ -36,19 +36,23 @@ import { PlanillasRutasService } from '../../services/planillas-rutas.service';
             </strong>
           </div>
           <div class="flex justify-between">
-            <span>Total retenciones:</span>
-            <strong>{{ +route().total_withholdings | currency }}</strong>
+            <span>Efectivo a entregar:</span>
+            <strong data-testid="cash-collected">{{ cashCollected() | currency }}</strong>
           </div>
-          <div class="flex justify-between">
-            <span>Total a crédito:</span>
-            <strong class="text-yellow-600">
-              {{ +route().total_credit | currency }}
-            </strong>
-          </div>
-          <div class="flex justify-between">
-            <span>Total cambios/devoluciones:</span>
-            <strong>{{ +route().total_changes | currency }}</strong>
-          </div>
+          @if (+route().total_withholdings > 0) {
+            <div class="flex justify-between">
+              <span>Total retenciones:</span>
+              <strong>{{ +route().total_withholdings | currency }}</strong>
+            </div>
+          }
+          @if (+route().total_credit > 0) {
+            <div class="flex justify-between">
+              <span>Total a crédito:</span>
+              <strong class="text-yellow-600">
+                {{ +route().total_credit | currency }}
+              </strong>
+            </div>
+          }
         </div>
 
         <app-input
@@ -112,8 +116,12 @@ import { PlanillasRutasService } from '../../services/planillas-rutas.service';
         }
 
         <div>
-          <label class="block text-sm font-medium mb-1">Notas (opcional)</label>
+          <label for="close-notes" class="block text-sm font-medium mb-1">
+            {{ variance() === 0 ? 'Notas (opcional)' : 'Motivo de la diferencia' }}
+            @if (variance() !== 0) { <span class="text-red-600">*</span> }
+          </label>
           <textarea
+            id="close-notes"
             class="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm"
             rows="2"
             [(ngModel)]="notes"
@@ -160,10 +168,22 @@ export class PlanillaCloseModalComponent implements OnInit {
   notes = '';
 
   readonly variance = signal(0);
-  /** Cash actually collected so far (from the route's persisted totals). */
-  readonly cashCollected = computed(
-    () => Number(this.route()?.total_collected ?? 0) || 0,
-  );
+  /**
+   * Cash the driver hands in: what was collected in cash (transfers and cards
+   * never pass through the driver's hands). Same rule as the backend close
+   * (`computeCashCollected`).
+   */
+  readonly cashCollected = computed(() => {
+    const cents = (v: unknown) => Math.round((Number(v) || 0) * 100);
+    const total = (this.route()?.stops ?? [])
+      .filter((stop) => !stop.is_prepaid)
+      .reduce((sum, stop) => {
+        if (stop.payment_breakdown) return sum + cents(stop.payment_breakdown.cash);
+        if (stop.payment_method && stop.payment_method !== 'cash') return sum;
+        return sum + cents(stop.collected_amount) + cents(stop.anticipo_amount);
+      }, 0);
+    return total / 100;
+  });
 
   readonly varianceClass = computed(() => {
     const v = this.variance();
@@ -209,8 +229,9 @@ export class PlanillaCloseModalComponent implements OnInit {
   }
 
   recalcVariance() {
-    // variance = declared - cash collected (assuming all collected is cash)
-    this.variance.set(Number(this.declaredCash) - this.cashCollected());
+    this.variance.set(
+      Math.round((Number(this.declaredCash) - this.cashCollected()) * 100) / 100,
+    );
   }
 
   canSubmit(): boolean {
@@ -218,6 +239,8 @@ export class PlanillaCloseModalComponent implements OnInit {
     const opts = this.options();
     if (!opts) return false;
     if (opts.cash_required && this.selectedSessionId() === null) return false;
+    // A difference is never closed without saying why.
+    if (this.variance() !== 0 && !this.notes.trim()) return false;
     return Number(this.declaredCash) >= 0;
   }
 

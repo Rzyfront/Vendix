@@ -404,6 +404,10 @@ export interface PopCartSummary {
   withholding_amount?: number;
   /** Resolved withholding lines for display/breakdown (preview, informative). */
   withholding_lines?: WithholdingLine[];
+  /** Conceptos de honorarios o arriendo que la compra no aplicó (QUI-1208). */
+  withholding_review?: string[];
+  /** La mercancía va sin retefuente: falta un concepto de «Compras» (QUI-1208). */
+  withholding_missing_purchase?: boolean;
   /**
    * QUI-855 — desglose por impuesto (tipo + tasa + al-costo) para el resumen.
    * Suma de `tax_amount` por grupo = `tax_amount`. Vacío ⇒ sin impuesto.
@@ -448,6 +452,11 @@ export interface PopCartState {
    * header). El escáner de facturas lo enciende al detectar IVA.
    */
   has_vat: boolean;
+  /**
+   * La persona (o la factura escaneada) ya dijo si la compra lleva IVA. Sin
+   * esto, `has_vat: false` es solo el valor inicial, no una respuesta.
+   */
+  vat_declared?: boolean;
   /**
    * QUI-855 — factura escaneada adjunta (una por OC; un re-escaneo la
    * reemplaza). Vive en el estado que se persiste en localStorage y viaja en el

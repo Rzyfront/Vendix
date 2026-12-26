@@ -1,0 +1,211 @@
+<button
+  type="button"
+  class="range-trigger"
+  [class.range-trigger--block]="block()"
+  [disabled]="disabled()"
+  (click)="open()"
+  aria-haspopup="dialog"
+  [attr.aria-expanded]="isOpen()"
+  [attr.aria-label]="'Período: ' + triggerLabel() + '. Cambiar fechas'"
+  data-testid="date-range-trigger"
+>
+  <app-icon name="calendar-days" [size]="16" class="range-trigger__icon"></app-icon>
+  <span class="range-trigger__text">{{ triggerLabel() }}</span>
+  <app-icon name="chevron-down" [size]="14" class="range-trigger__chevron"></app-icon>
+</button>
+
+<dialog
+  #dialog
+  class="range-dialog"
+  [attr.aria-labelledby]="dialogId"
+  (close)="onClosed()"
+  (click)="onDialogClick($event)"
+  (keydown.escape)="$event.stopPropagation()"
+>
+  @if (isOpen()) {
+    <div class="range-panel">
+      <header class="range-header">
+        <h2 class="range-title" [id]="dialogId">Elige las fechas</h2>
+        <button type="button" class="range-icon-button" (click)="close()" aria-label="Cerrar sin aplicar">
+          <app-icon name="x" [size]="16"></app-icon>
+        </button>
+      </header>
+
+      <div class="range-body">
+        <div class="range-shortcuts" role="group" aria-label="Atajos de fechas">
+          @for (shortcut of shortcuts; track shortcut.label) {
+            <button
+              type="button"
+              class="range-shortcut"
+              [class.range-shortcut--active]="activeShortcut() === shortcut.label"
+              [attr.aria-pressed]="activeShortcut() === shortcut.label"
+              (click)="selectShortcut(shortcut)"
+            >
+              {{ shortcut.label }}
+            </button>
+          }
+        </div>
+
+        <div class="range-main">
+          @if (openEnded()) {
+            <div class="range-ends" role="group" aria-label="Límites del rango">
+              <div class="range-end-field" [class.range-end-field--active]="activeEdge() === 'start'">
+                <button
+                  #startField
+                  type="button"
+                  class="range-end-field__pick"
+                  [attr.aria-pressed]="activeEdge() === 'start'"
+                  (click)="pickEdge('start')"
+                  data-testid="date-range-pick-start"
+                >
+                  <span>Desde</span>
+                  <strong>{{ startLabel() }}</strong>
+                </button>
+                @if (start()) {
+                  <button
+                    type="button"
+                    class="range-icon-button"
+                    aria-label="Quitar la fecha inicial"
+                    (click)="clearEdge('start'); startField.focus()"
+                    data-testid="date-range-clear-start"
+                  >
+                    <app-icon name="x" [size]="14"></app-icon>
+                  </button>
+                }
+              </div>
+              <div class="range-end-field" [class.range-end-field--active]="activeEdge() === 'end'">
+                <button
+                  #endField
+                  type="button"
+                  class="range-end-field__pick"
+                  [attr.aria-pressed]="activeEdge() === 'end'"
+                  (click)="pickEdge('end')"
+                  data-testid="date-range-pick-end"
+                >
+                  <span>Hasta</span>
+                  <strong>{{ endLabel() }}</strong>
+                </button>
+                @if (end()) {
+                  <button
+                    type="button"
+                    class="range-icon-button"
+                    aria-label="Quitar la fecha final"
+                    (click)="clearEdge('end'); endField.focus()"
+                    data-testid="date-range-clear-end"
+                  >
+                    <app-icon name="x" [size]="14"></app-icon>
+                  </button>
+                }
+              </div>
+            </div>
+          }
+          <div class="range-calendar">
+            <button type="button" class="range-icon-button range-nav range-nav--prev" (click)="moveMonths(-1)" aria-label="Mes anterior">
+              <app-icon name="chevron-left" [size]="16"></app-icon>
+            </button>
+            <button type="button" class="range-icon-button range-nav range-nav--next" (click)="moveMonths(1)" aria-label="Mes siguiente">
+              <app-icon name="chevron-right" [size]="16"></app-icon>
+            </button>
+
+            <div class="range-months" (keydown)="onGridKeydown($event)" (mouseleave)="hoverDay(null)">
+              @for (month of months(); track month.key) {
+                <table class="range-month" role="grid" [attr.aria-label]="month.title">
+                  <caption class="range-month__title" aria-live="polite">{{ month.title }}</caption>
+                  <thead>
+                    <tr>
+                      @for (weekday of weekdays; track weekday.name) {
+                        <th scope="col" [attr.abbr]="weekday.name">{{ weekday.short }}</th>
+                      }
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (week of month.weeks; track $index) {
+                      <tr>
+                        @for (day of week; track $index) {
+                          <td
+                            [class.in-range]="day && isInRange(day.key)"
+                            [class.range-start]="day && day.key === (start() ?? end())"
+                            [class.range-end]="day && day.key === (end() ?? start())"
+                            [attr.aria-selected]="day ? isInRange(day.key) || isEdge(day.key) : null"
+                          >
+                            @if (day) {
+                              <button
+                                type="button"
+                                class="range-day"
+                                [class.range-day--edge]="isEdge(day.key)"
+                                [class.range-day--today]="day.key === today()"
+                                [attr.data-day]="day.key"
+                                [attr.tabindex]="day.key === focusedDay() ? 0 : -1"
+                                [attr.aria-label]="day.label + (day.key === start() ? ', inicio' : '') + (day.key === end() ? ', fin' : '')"
+                                [attr.aria-current]="day.key === today() ? 'date' : null"
+                                (click)="selectDay(day.key)"
+                                (mouseenter)="hoverDay(day.key)"
+                              >
+                                {{ day.number }}
+                              </button>
+                            }
+                          </td>
+                        }
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              }
+            </div>
+          </div>
+
+          @if (withTime()) {
+            <div class="range-times">
+              <label class="range-time">
+                <span>Hora inicial</span>
+                <input
+                  type="time"
+                  [ngModel]="startTime()"
+                  [disabled]="openEnded() && !start()"
+                  (ngModelChange)="startTime.set($event)"
+                  [attr.aria-invalid]="inverted()"
+                  data-testid="date-range-start-time"
+                />
+              </label>
+              <label class="range-time">
+                <span>Hora final</span>
+                <input
+                  type="time"
+                  [ngModel]="endTime()"
+                  [disabled]="openEnded() && !end()"
+                  (ngModelChange)="endTime.set($event)"
+                  [attr.aria-invalid]="inverted()"
+                  data-testid="date-range-end-time"
+                />
+              </label>
+            </div>
+          }
+          @if (note()) {
+            <p class="range-note">{{ note() }}</p>
+          }
+        </div>
+      </div>
+
+      <footer class="range-footer">
+        <p class="range-summary" aria-live="polite" data-testid="date-range-summary">{{ summary() }}</p>
+        @if (inverted()) {
+          <p class="range-error" role="alert" data-testid="date-range-inverted">
+            La fecha y hora de inicio no puede ser posterior a la de fin.
+          </p>
+        }
+        <div class="range-actions">
+          <button type="button" class="range-button" (click)="clear()">Limpiar</button>
+          <button
+            type="button"
+            class="range-button range-button--primary"
+            [disabled]="!canApply()"
+            (click)="apply()"
+            data-testid="date-range-apply"
+          >
+            Aplicar
+          </button>
+        </div>
+      </footer>
+    </div>
+  }
+</dialog>

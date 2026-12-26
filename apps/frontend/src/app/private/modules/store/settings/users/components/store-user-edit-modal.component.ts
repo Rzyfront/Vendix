@@ -53,6 +53,7 @@ import {
   ScrollableTab,
 } from '../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import { getModulesHiddenByIndustries } from '../../../../../../shared/constants/industry-modules.constant';
+import { modulesHiddenByKitchen } from '../../../../../../shared/constants/store-type-modules.constant';
 import {
   RoleScope,
   ROLE_SCOPE_COLOR_MAP,
@@ -68,6 +69,8 @@ import {
   usernameAvailabilityValidator,
   USERNAME_INVALID_MESSAGE_STORE,
 } from '../../../../../../shared/utils/username-availability.validator';
+import { ATTENDANCE_CONFIGURE } from '../../../attendance/attendance.models';
+import { AttendanceExclusionsComponent } from '../../../attendance/components/attendance-exclusions.component';
 import {
   Role,
   StoreUser,
@@ -115,6 +118,7 @@ interface RoleScopeGroup {
     BadgeComponent,
     SelectorComponent,
     PasswordRequirementsComponent,
+    AttendanceExclusionsComponent,
   ],
   template: `
     @if (isOpen()) {
@@ -324,7 +328,7 @@ interface RoleScopeGroup {
                         No hay roles disponibles
                       </p>
                       <p class="text-xs text-text-secondary mt-1">
-                        Crea roles desde Configuración → Roles
+                        Crea roles desde Configuración → Equipo y acceso → Roles
                       </p>
                     </div>
                   }
@@ -520,7 +524,7 @@ interface RoleScopeGroup {
                     [hiddenByIndustry]="hiddenByIndustry()"
                     [hiddenByStore]="hiddenByStore()"
                     [searchable]="true"
-                    [parentSync]="true"
+                    [appsEnabled]="appsEnabled()"
                     [readOnly]="!canManageUsers()"
                     (valueChange)="onEditorValueChange($event)"
                   />
@@ -660,6 +664,13 @@ interface RoleScopeGroup {
                   </div>
                 </div>
               }
+
+              <!-- ── Asistencia (QUI-1375) ───────────────────────── -->
+              @case ('attendance') {
+                <div class="rounded-2xl border border-border">
+                  <app-attendance-exclusions [userId]="user()!.id" />
+                </div>
+              }
             }
           </div>
         }
@@ -671,7 +682,8 @@ interface RoleScopeGroup {
           <app-button variant="outline" size="sm" (clicked)="onCancel()"
             >Cerrar</app-button
           >
-          @if (userDetail()) {
+          <!-- Las exclusiones de asistencia se guardan una por una. -->
+          @if (userDetail() && activeTab() !== 'attendance') {
             <app-button
               variant="primary"
               size="sm"
@@ -787,6 +799,12 @@ export class StoreUserEditModalComponent implements OnChanges {
     ];
     if (this.isCarrierUser()) {
       base.push({ id: 'carrier_tariff', label: 'Tarifa', icon: 'coins' });
+    }
+    if (
+      this.authFacade.storeSettings?.()?.attendance?.enabled === true &&
+      this.authFacade.hasPermission(ATTENDANCE_CONFIGURE)
+    ) {
+      base.push({ id: 'attendance', label: 'Asistencia', icon: 'calendar-check' });
     }
     return base;
   });
@@ -907,14 +925,18 @@ export class StoreUserEditModalComponent implements OnChanges {
     return getModulesHiddenByIndustries(this.authFacade.userIndustries());
   });
 
+  protected readonly appsEnabled = computed(
+    () => this.authFacade.storeSettings()?.apps?.enabled === true,
+  );
+
   readonly hiddenByStore = computed<string[]>(() => {
     if (this.activePanelUITab() !== 'STORE_ADMIN') return [];
-    const storePanelMap: Record<string, boolean> | undefined =
-      this.authFacade.storeSettings()?.panel_ui?.STORE_ADMIN;
-    if (!storePanelMap) return [];
-    return Object.keys(storePanelMap).filter(
-      (k) => storePanelMap[k] === false,
-    );
+    const settings = this.authFacade.storeSettings();
+    const storePanelMap: Record<string, boolean> = settings?.panel_ui?.STORE_ADMIN ?? {};
+    return [
+      ...Object.keys(storePanelMap).filter((k) => storePanelMap[k] === false),
+      ...modulesHiddenByKitchen(settings?.restaurant?.kitchen_mode),
+    ];
   });
 
   /** Per-key gating helper used by `buildPanelUIDiff` to mirror the

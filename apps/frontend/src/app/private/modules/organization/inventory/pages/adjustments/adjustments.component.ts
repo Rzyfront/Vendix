@@ -32,6 +32,7 @@ import {
 import { OrgAdjustmentListComponent } from './components/adjustment-list.component';
 import { OrgAdjustmentFormModalComponent } from './components/adjustment-form-modal.component';
 import { OrgAdjustmentDetailModalComponent } from './components/adjustment-detail-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface AdjustmentStats {
   total: number;
@@ -89,7 +90,7 @@ interface AdjustmentStats {
         <app-stats
           title="Aprobados"
           [value]="stats().approved"
-          smallText="Stock ya aplicado"
+          smallText="Ya revisados"
           iconName="check-circle"
           iconBgColor="bg-emerald-100"
           iconColor="text-emerald-500"
@@ -181,7 +182,7 @@ export class OrgAdjustmentsComponent implements OnInit {
   readonly locationOptions = signal<SelectorOption[]>([]);
   readonly pagination = signal({
     page: 1,
-    limit: 25,
+    limit: initialPageSize(25),
     total: 0,
     totalPages: 0,
   });
@@ -331,8 +332,8 @@ export class OrgAdjustmentsComponent implements OnInit {
         next: () => {
           this.toast.success(
             dto.auto_approve
-              ? 'Ajustes creados y aplicados al inventario'
-              : 'Ajustes creados como pendientes',
+              ? 'Existencias actualizadas y ajuste aprobado.'
+              : 'Existencias actualizadas. Solo falta la aprobación.',
           );
           this.showCreateModal.set(false);
           this.isSubmitting.set(false);
@@ -356,7 +357,7 @@ export class OrgAdjustmentsComponent implements OnInit {
         adjustment.products?.name || 'producto'
       } (${adjustment.quantity_change > 0 ? '+' : ''}${
         adjustment.quantity_change
-      })? Se aplicará el movimiento al inventario.`,
+      })? Las existencias ya cambiaron; aprobar no las mueve.`,
       confirmText: 'Aprobar',
       cancelText: 'Cancelar',
     });

@@ -203,7 +203,7 @@
           <p class="text-sm text-text-secondary">Conecta WhatsApp para usar este canal</p>
           <a
             class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary hover:underline"
-            routerLink="/admin/integrations/channels"
+            routerLink="/admin/integrations/connectors"
           >
             <app-icon name="external-link" [size]="12" />
             Conectar WhatsApp
@@ -317,7 +317,11 @@
     }
 
     <!-- Quién lo recibe (personal) -->
-    @if (isAdmin()) {
+    @if (f.external_recipients) {
+      <section class="rounded-xl border border-border p-3 lg:col-span-2">
+        <app-notice-recipients [flowKey]="f.key" [readOnly]="readOnly()" />
+      </section>
+    } @else if (isAdmin()) {
       <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
         <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
           <app-icon name="users" [size]="14" class="text-text-secondary" />

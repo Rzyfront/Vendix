@@ -1,0 +1,8 @@
+{
+  "Sid": "PublicImagesReadFromCloudFront",
+  "Effect": "Allow",
+  "Principal": { "Service": "cloudfront.amazonaws.com" },
+  "Action": "s3:GetObject",
+  "Resource": "arn:aws:s3:::__BUCKET__/public/img/*",
+  "Condition": { "StringEquals": { "AWS:SourceArn": "__DISTRIBUTION_ARN__" } }
+}

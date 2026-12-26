@@ -40,6 +40,9 @@ export interface CrmInsightToolDeps {
 
 const DAY_MS = 86_400_000;
 
+const STORE_NEXT_STEP =
+  'Pide al usuario entrar a la tienda (panel de tienda) y repetir la consulta.';
+
 export const PROPOSAL_GOALS = [
   'promocion',
   'reactivacion',
@@ -331,7 +334,7 @@ export function createCrmInsightTools(
     domain: CRM_TOOL_DOMAIN,
     version: '1',
     description:
-      'Analiza los clientes de la tienda (RFM: qué tan reciente, qué tan seguido y cuánto compran; gasto, número de compras y última compra) y PROPONE segmentos CRM listos para crear, cada uno con su explicación, su tamaño real (cuántos clientes tendría hoy), una acción sugerida y el filtro exacto. No guarda nada. Úsala para "analiza mis clientes y propón segmentos para una promoción", "qué grupos de clientes me sirven para reactivar", "propón segmentos". Para crear el que elija el usuario, llama save_crm_segment con su name y su filter tal cual.',
+      'Analiza cómo compran tus clientes y propone grupos listos para guardar como segmentos, con cuántos tendría cada uno, por qué, qué hacer con él y sus reglas. Úsala para «propón segmentos para una promoción» o «qué clientes puedo recuperar». No la uses para ver en qué grupo cae hoy cada cliente (get_customer_segments) ni los segmentos ya guardados (list_crm_segments). No tiene requisitos. No guarda nada; para crear el que elija el usuario llama save_crm_segment con su name y su filter sin cambiarlos. Devuelve hasta 6 propuestas (3 por defecto). Ejemplo: {"goal":"reactivacion"}',
     parameters: {
       type: 'object',
       properties: {
@@ -360,7 +363,7 @@ export function createCrmInsightTools(
     },
     handler: async (args, context) => {
       const store = requireStoreId(context);
-      if (!store.ok) return crmToolError(store.message);
+      if (!store.ok) return crmToolError(store.message, STORE_NEXT_STEP);
       const rawGoal = cleanString(args.goal)?.toLowerCase();
       const goal: ProposalGoal = PROPOSAL_GOALS.includes(rawGoal as ProposalGoal)
         ? (rawGoal as ProposalGoal)
@@ -430,7 +433,11 @@ export function createCrmInsightTools(
           'Muestra cada propuesta con su nombre, tamaño, explicación y acción sugerida, y pregunta cuál crear. Para crearla llama save_crm_segment con su name y su filter sin cambiarlo (pide confirmación).',
         );
       } catch (error) {
-        return crmToolFailure('analizar los clientes', error);
+        return crmToolFailure(
+          'analizar los clientes',
+          error,
+          'Consulta los grupos de clientes con get_customer_segments, o avisa al usuario que el análisis falló.',
+        );
       }
     },
   };
@@ -441,18 +448,18 @@ export function createCrmInsightTools(
     domain: CRM_TOOL_DOMAIN,
     version: '1',
     description:
-      'Analiza las oportunidades ABIERTAS de un pipeline del CRM y señala: estancadas (llevan más días sin movimiento de lo normal en su etapa), en riesgo (su fecha de cierre esperada ya pasó) y con más probabilidad de cerrarse (etapa con probabilidad alta y al día), cada una con la acción sugerida. Úsala para "qué oportunidades están estancadas", "qué negocios están en riesgo", "cuáles están por cerrarse", "qué hago con mis oportunidades". Un vendedor solo ve las suyas. No modifica nada.',
+      'Revisa las oportunidades abiertas de un embudo de ventas y separa las estancadas, las de cierre vencido y las que más probablemente se cierren, cada una con la acción sugerida. Úsala para «qué negocios están quietos» o «qué hago con mis oportunidades». No la uses para ver totales por etapa (get_crm_pipeline) ni para listarlas o filtrarlas (list_crm_opportunities). Requiere un embudo de ventas, el principal si no indicas otro. Un vendedor solo ve las suyas y no modifica nada. Devuelve tres grupos con hasta 10 por grupo (máximo 25) y avisa si algo quedó recortado.',
     parameters: {
       type: 'object',
       properties: {
         pipeline_id: {
           type: 'integer',
           description:
-            'Id del pipeline (obtenlo con get_crm_pipeline). Por defecto, el principal.',
+            'Id del embudo (obtenlo con get_crm_pipeline). Por defecto, el principal.',
         },
         min_days: {
           type: 'integer',
-          description: `Días sin movimiento desde los que una oportunidad abierta se considera estancada (por defecto ${STALLED_MIN_DAYS_DEFAULT}). Primero salen las que más superan lo normal en su etapa.`,
+          description: `Días sin movimiento desde los que una oportunidad abierta se considera estancada (por defecto ${STALLED_MIN_DAYS_DEFAULT}). Máximo ${STALLED_MIN_DAYS_MAX}. Primero salen las que más superan lo normal en su etapa.`,
         },
         limit: {
           type: 'integer',
@@ -473,12 +480,17 @@ export function createCrmInsightTools(
     },
     handler: async (args, context) => {
       const store = requireStoreId(context);
-      if (!store.ok) return crmToolError(store.message);
+      if (!store.ok) return crmToolError(store.message, STORE_NEXT_STEP);
       const query = toValidatedDto(CrmOpportunitiesQueryDto, {
         pipeline_id: toPositiveInt(args.pipeline_id) ?? undefined,
         status: 'open',
       });
-      if (!query.ok) return crmToolError(query.message);
+      if (!query.ok) {
+        return crmToolError(
+          query.message,
+          'Toma el pipeline_id de get_crm_pipeline o no lo envíes.',
+        );
+      }
       const minDays = Math.min(
         toPositiveInt(args.min_days) ?? STALLED_MIN_DAYS_DEFAULT,
         STALLED_MIN_DAYS_MAX,
@@ -608,7 +620,11 @@ export function createCrmInsightTools(
             : 'No hay oportunidades abiertas en este pipeline: díselo al usuario.',
         );
       } catch (error) {
-        return crmToolFailure('analizar las oportunidades', error);
+        return crmToolFailure(
+          'analizar las oportunidades',
+          error,
+          'Consulta los embudos disponibles con get_crm_pipeline y repite con uno de esos pipeline_id, o sin él.',
+        );
       }
     },
   };

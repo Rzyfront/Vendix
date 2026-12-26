@@ -9,6 +9,7 @@ import {
 } from '../../../../../shared/components/index';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { registerEmbeddedDraft } from '../center/settings-embedded-draft';
 import { StoreSettingsService } from '../general/services/store-settings.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { SubscriptionAccessService } from '../../../../../core/services/subscription-access.service';
@@ -18,6 +19,7 @@ import { AgentStatusService, AgentStatusView } from './agent-status.service';
 import { AgentUsageMetersComponent } from './agent-usage-meters.component';
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
 import { PanelVoiceTestService } from '../../../../../core/services/panel-voice-test.service';
+import { VexWhatsappComponent } from './vex-whatsapp.component';
 import { VoiceModeSelectorComponent } from '../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
 
 type VexSwitch = 'enabled' | 'floating_avatar';
@@ -45,6 +47,7 @@ type VexSwitch = 'enabled' | 'floating_avatar';
     IconComponent,
     AgentUsageMetersComponent,
     VoiceModeSelectorComponent,
+    VexWhatsappComponent,
   ],
   template: `
     <app-card
@@ -169,6 +172,8 @@ type VexSwitch = 'enabled' | 'floating_avatar';
         </div>
       </div>
 
+      <app-vex-whatsapp [vexOn]="enabled()" />
+
       <section
         class="mt-6 rounded-lg border border-[var(--color-border)] bg-surface p-4 sm:p-5 space-y-3"
         aria-labelledby="panel-voice-settings-title"
@@ -248,10 +253,16 @@ export class VexSettingsComponent {
   /** The stored flag, independent from `vex.enabled` (the facade's
    * `vexFloatingAvatar` also requires Vex on: that is what the layout shows). */
   readonly floatingAvatar = computed(
-    () =>
-      this.avatarOverride() ??
-      this.settingsFacade.settings()?.vex?.floating_avatar === true,
+    () => this.avatarOverride() ?? this.storedAvatar(),
   );
+
+  /** In Configuración the switches wait for the common bar; here they save at once. */
+  private readonly embedded = registerEmbeddedDraft({
+    dirty: computed(() => this.enabledOverride() !== null || this.avatarOverride() !== null),
+    saving: computed(() => this.saving() !== null),
+    save: () => this.saveDraft(),
+    discard: () => this.clearOverrides(),
+  });
 
   /**
    * The plan only blocks turning Vex ON: a Vex left on after the plan dropped
@@ -289,6 +300,13 @@ export class VexSettingsComponent {
     }
 
     const override = key === 'enabled' ? this.enabledOverride : this.avatarOverride;
+    if (this.embedded) {
+      const stored = key === 'enabled' ? this.settingsFacade.vexEnabled() : this.storedAvatar();
+      override.set(next === stored ? null : next);
+      // An avatar turned on but not saved goes with Vex: alone it would be saved unseen.
+      if (key === 'enabled' && !next && this.avatarOverride()) this.avatarOverride.set(null);
+      return;
+    }
     override.set(next);
     this.saving.set(key);
 
@@ -315,6 +333,41 @@ export class VexSettingsComponent {
     } finally {
       this.saving.set(null);
     }
+  }
+
+  /** Both switches in one save, only the moved ones. The notice comes from the settings store. */
+  private async saveDraft(): Promise<boolean> {
+    if (this.saving() !== null) return false;
+    const enabled = this.enabledOverride();
+    const avatar = this.avatarOverride();
+    this.saving.set(enabled !== null ? 'enabled' : 'floating_avatar');
+    try {
+      await firstValueFrom(
+        this.settingsService.saveSettingsNow({
+          vex: {
+            ...(enabled !== null ? { enabled } : {}),
+            ...(avatar !== null ? { floating_avatar: avatar } : {}),
+          },
+        }),
+      );
+      this.clearOverrides();
+      if (enabled !== null) void this.statusService.loadFor('vex').then((s) => this.status.set(s));
+      return true;
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+      return false;
+    } finally {
+      this.saving.set(null);
+    }
+  }
+
+  private clearOverrides(): void {
+    this.enabledOverride.set(null);
+    this.avatarOverride.set(null);
+  }
+
+  private storedAvatar(): boolean {
+    return this.settingsFacade.settings()?.vex?.floating_avatar === true;
   }
 
   private successMessage(key: VexSwitch, next: boolean): string {

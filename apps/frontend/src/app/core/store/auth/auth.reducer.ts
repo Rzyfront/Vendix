@@ -39,6 +39,16 @@ export const initialAuthState: AuthState = {
   password_reset_email_sent: false,
 };
 
+/**
+ * QUI-1375 · Guardar otra sección responde sin `attendance` (no vive en el JSON
+ * de ajustes): se conserva lo que ya se sabía en vez de apagar la función.
+ */
+function keepAttendance<T>(current: { attendance?: unknown } | null, next: T): T {
+  return next && typeof next === 'object' && !('attendance' in next) && current?.attendance
+    ? { ...next, attendance: current.attendance }
+    : next;
+}
+
 export const authReducer = createReducer(
   initialAuthState,
 
@@ -114,9 +124,27 @@ export const authReducer = createReducer(
     loading: true,
   })),
 
-  on(AuthActions.refreshTokenSuccess, (state, { tokens }) => {
+  on(AuthActions.refreshTokenSuccess, (state, { tokens, attendance_enabled, panel_order }) => {
+    const settings = state.store_settings;
+    // La configuración solo se copia si el dato cambió: quien la lee no se entera de cada renovación.
+    const attendanceChanged =
+      !!settings &&
+      attendance_enabled !== undefined &&
+      attendance_enabled !== (settings.attendance?.enabled === true);
+    // QUI-1392: la sesión abierta recibe el orden de la tienda sin volver a entrar.
+    const orderChanged =
+      !!settings &&
+      panel_order !== undefined &&
+      JSON.stringify(panel_order) !== JSON.stringify(settings.panel_order ?? null);
     const newState = {
       ...state,
+      ...((attendanceChanged || orderChanged) && {
+        store_settings: {
+          ...settings,
+          ...(attendanceChanged && { attendance: { enabled: attendance_enabled } }),
+          ...(orderChanged && { panel_order: panel_order ?? undefined }),
+        },
+      }),
       tokens,
       loading: false,
       error: null,
@@ -491,6 +519,36 @@ export const authReducer = createReducer(
 
   on(AuthActions.markPanelUiSeenFailure, (state) => state),
 
+  // QUI-1395: solo cambia inicio y favoritos; el resto de la config queda.
+  on(AuthActions.startMenuSynced, (state, { preference }) => {
+    if (!state.user) return state;
+    const currentSettings = state.user_settings || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: { ...(currentSettings.config || {}), start_menu: { STORE_ADMIN: preference } },
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
+  // QUI-1395: solo cambia «Lectura y listas»; el resto de la config queda.
+  on(AuthActions.readingPreferencesSynced, (state, { reading }) => {
+    if (!state.user) return state;
+    const currentSettings = state.user_settings || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: { ...(currentSettings.config || {}), reading },
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   // QUI-1286: solo reemplaza el mapa de banners; el resto de la config queda.
   on(AuthActions.bannerDismissalsSynced, (state, { banner_dismissals }) => {
     const currentSettings = state.user_settings || {};
@@ -502,6 +560,36 @@ export const authReducer = createReducer(
           ...(currentSettings.config || {}),
           banner_dismissals,
         },
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
+  // QUI-1392: solo cambia el orden propio; el resto de la config queda.
+  on(AuthActions.panelOrderSynced, (state, { panel_order }) => {
+    const currentSettings = state.user_settings || {};
+    const { panel_order: _previous, ...config } = currentSettings.config || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: panel_order ? { ...config, panel_order } : config,
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
+  // QUI-1392: solo cambia lo que la persona ocultó; `panel_ui` y el resto quedan.
+  on(AuthActions.panelHiddenSynced, (state, { panel_hidden }) => {
+    const currentSettings = state.user_settings || {};
+    const { panel_hidden: _previous, ...config } = currentSettings.config || {};
+    const newState = {
+      ...state,
+      user_settings: {
+        ...currentSettings,
+        config: panel_hidden ? { ...config, panel_hidden } : config,
       },
     };
     saveAuthState(newState);
@@ -580,7 +668,7 @@ export const authReducer = createReducer(
   on(AuthActions.updateStoreSettings, (state, { store_settings }) => {
     const newState = {
       ...state,
-      store_settings,
+      store_settings: keepAttendance(state.store_settings, store_settings),
       loading: false,
       error: null,
     };
@@ -592,7 +680,7 @@ export const authReducer = createReducer(
   on(AuthActions.updateStoreSettingsSuccess, (state, { store_settings }) => {
     const newState = {
       ...state,
-      store_settings,
+      store_settings: keepAttendance(state.store_settings, store_settings),
       loading: false,
       error: null,
     };

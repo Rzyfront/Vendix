@@ -3,8 +3,10 @@
 ## Mesas y cuenta abierta
 
 - `tables` (por tienda: `pos_x`, `pos_y`, `status`). `table_sessions` = cuenta abierta: abrir crea una orden `draft` (`orders.service.create`) enlazada por `order_id`; agregar ítems añade `order_items` (sin fire automático).
+- **Orden de las mesas (QUI-1386):** un solo criterio, `sortTables` (`tables/utils/table-order.util.ts`): zona → `tables.sort_order` («Reordenar mesas») → número. Nunca `orderBy: { name }` (Mesa 10 quedaría antes que Mesa 2) ni reordenar en el frontend. Dentro de `$transaction` el cliente no filtra por tienda: pasar `store_id`.
 - Cerrar sesión marca `closed_at`; no finaliza la orden (la finaliza el pago).
 - Split (`split-order.service.ts`: `splitOrderByItems`, `splitOrderByAmount`) es solo financiero: sub-órdenes propagan `inventory_consumed_at_fire=true`; nunca crea movimientos de consumo.
+- Plano (`table-floor-map`): tamaño, espacio propio, «Alinear mesas» y guías viven en `tables/utils/floor-layout.util.ts` (puro). Las posiciones se guardan juntas con `PATCH /store/tables/positions` (todas o ninguna).
 
 ## Cliente opcional
 

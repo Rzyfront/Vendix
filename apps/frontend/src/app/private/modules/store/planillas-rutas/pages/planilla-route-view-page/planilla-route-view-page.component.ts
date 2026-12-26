@@ -7,6 +7,7 @@ import {
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -35,8 +36,12 @@ import {
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
-import { DispatchNote } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
+import {
+  ConfirmDispatchNoteItemSerialsDto,
+  DispatchNote,
+} from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import { CARD_TERMINAL_DUE_LABEL, stopCardTerminalDue } from '../../utils/card-terminal-due.util';
+import { RouteSerialsComponent } from '../../components/route-serials/route-serials.component';
 import { StopSettleModalComponent } from '../../components/stop-settle-modal/stop-settle-modal.component';
 import { StopReleaseModalComponent } from '../../components/stop-release-modal/stop-release-modal.component';
 import { StopDetailModalComponent } from '../../components/stop-detail-modal/stop-detail-modal.component';
@@ -93,6 +98,7 @@ const ROUTE_STATUS_LABEL: Record<string, string> = {
     StopSettleModalComponent,
     StopReleaseModalComponent,
     StopDetailModalComponent,
+    RouteSerialsComponent,
   ],
   host: {
     class: 'block',
@@ -440,9 +446,12 @@ const ROUTE_STATUS_LABEL: Record<string, string> = {
         (refresh)="reloadAll()"
       ></app-stop-detail-modal>
     }
+
+    <app-route-serials></app-route-serials>
   `,
 })
 export class PlanillaRouteViewPageComponent {
+  private readonly serials = viewChild(RouteSerialsComponent);
   private readonly service = inject(PlanillasRutasService);
   private readonly trackingService = inject(RouteTrackingService);
   private readonly optimizer = inject(RouteOptimizerService);
@@ -910,10 +919,10 @@ export class PlanillaRouteViewPageComponent {
       });
   }
 
-  private runDispatch(): void {
+  private runDispatch(item_serials?: ConfirmDispatchNoteItemSerialsDto[]): void {
     this.actionLoading.set(true);
     this.service
-      .dispatch(this.routeId())
+      .dispatch(this.routeId(), item_serials)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (r) => {
@@ -926,6 +935,7 @@ export class PlanillaRouteViewPageComponent {
         },
         error: (e: Error) => {
           this.actionLoading.set(false);
+          if (this.serials()?.ask(e, (s) => this.runDispatch(s))) return;
           this.toast.error(e?.message || 'Error al despachar la ruta');
         },
       });

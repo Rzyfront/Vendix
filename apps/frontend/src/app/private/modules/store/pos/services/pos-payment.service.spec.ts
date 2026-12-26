@@ -46,6 +46,25 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(post.calls.mostRecent().args[1].order_id).toBe(41);
   });
 
+  it('el cobro lleva el código de la caja leída, y la unidad suelta no', async () => {
+    const line = (extra: object) => ({
+      itemType: 'product', product: { id: '7', name: 'Cerveza', tax_assignments: [] }, quantity: 1,
+      unitPrice: 6000, finalPrice: 6000, totalPrice: 6000, taxAmount: 0, ...extra,
+    });
+    const items = [
+      line({ unitPrice: 30000, finalPrice: 30000, totalPrice: 30000, applied_price_tier_id: 5, scanned_barcode: '7700000000066', is_package_unit: true, units_per_package: 6 }),
+      line({}),
+    ];
+    await firstValueFrom(
+      service.processShippingSale({ ...cart(null), items } as unknown as CartState, shipping, null, 'current_user'),
+    );
+    const sent = post.calls.mostRecent().args[1].items;
+    expect(sent.map((item: any) => [item.applied_price_tier_id, item.scanned_barcode ?? null])).toEqual([
+      [5, '7700000000066'],
+      [null, null],
+    ]);
+  });
+
   it('QUI-1284: venta con envío, crédito y borrador llevan el código de vendedor; sin código no viaja la llave', async () => {
     const send = async (payload: object) => {
       const withCode = new PosPaymentService(
@@ -246,6 +265,18 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(payload.customer_id).toBeUndefined();
     expect(payload.shipping_address_id).toBeUndefined();
     expect(payload.shipping_address_snapshot).toEqual(shipping.shippingAddress);
+  });
+
+  it('QUI-1312: «para llevar» marca cada línea del borrador solo cuando se pide', () => {
+    const line = (id: string) => ({
+      id: `line-${id}`, itemType: 'product', product: { id, name: 'Hamburguesa' },
+      quantity: 1, unitPrice: 500, finalPrice: 500, totalPrice: 500, taxAmount: 0,
+    });
+    const state = { ...cart(null), items: [line('77'), line('78')] } as unknown as CartState;
+    const marks = (takeaway?: boolean) =>
+      service.buildDraftPayload(state, 1, undefined, null, takeaway)['items'].map((item: any) => item.is_takeaway);
+    expect(marks(true)).toEqual([true, true]);
+    expect(marks()).toEqual([undefined, undefined]);
   });
 
   it('routes a serialized adopted takeaway through POS tx with exact serial selection', async () => {
@@ -682,6 +713,53 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     }));
     expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
   });
+
+  for (const [label, request] of [
+    ['efectivo', { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 1000 }],
+    ['efectivo con propina', { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 1100, tip_amount: 100 }],
+    ['datáfono con propina', { paymentMethod: { id: '2', type: 'card' }, tip_amount: 100 }],
+    ['billetera con propina', { paymentMethod: { id: '4', type: 'wallet' }, metadata: { walletId: 88 }, tip_amount: 100 }],
+    ['dos medios', { paymentMethod: { id: '1', type: 'cash' }, payments: [
+      { store_payment_method_id: 1, amount: 600 }, { store_payment_method_id: 2, amount: 400 },
+    ] }],
+  ] as const) {
+    it(`un carrito atado a una orden con un abono devuelto en parte no se cobra (${label})`, async () => {
+      getOrderById.and.returnValue(of({
+        order_number: 'ORD-41', tip_amount: 0, payments: [{ id: 1, state: 'partially_refunded' }],
+      }));
+      await expectAsync(firstValueFrom(service.processSaleWithPayment(cart, request as any, 'current_user')))
+        .toBeRejectedWithError(/ORD-41 tiene un abono devuelto en parte. Cobra lo que falta desde el detalle/);
+      expect(flowPayOrder).not.toHaveBeenCalled();
+      expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+    });
+
+    it(`con el abono devuelto completo como descuento tampoco se cobra (${label})`, async () => {
+      getOrderById.and.returnValue(of({
+        order_number: 'ORD-41', tip_amount: 0, payments: [{ id: 1, state: 'refunded' }],
+        refunds: [{ state: 'completed', order_effect: 'discount' }],
+      }));
+      await expectAsync(firstValueFrom(service.processSaleWithPayment(cart, request as any, 'current_user')))
+        .toBeRejectedWithError(/ORD-41 tiene un descuento por una devolución. Cobra lo que falta desde el detalle/);
+      expect(flowPayOrder).not.toHaveBeenCalled();
+      expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const refund of [
+    { state: 'completed', order_effect: 'owed' },
+    { state: 'completed', order_effect: null },
+    { state: 'failed', order_effect: 'discount' },
+  ]) {
+    it(`una devolución ${refund.state} con efecto «${refund.order_effect ?? 'ninguno'}» se cobra igual que siempre`, async () => {
+      getOrderById.and.returnValue(of({
+        order_number: 'ORD-41', tip_amount: 0, payments: [{ id: 1, state: 'refunded' }], refunds: [refund],
+      }));
+      await firstValueFrom(service.processSaleWithPayment(cart, {
+        paymentMethod: { id: '2', type: 'card' }, tip_amount: 100,
+      } as any, 'current_user'));
+      expect(flowPayOrder).toHaveBeenCalledTimes(1);
+    });
+  }
 
   it('clears a persisted adopted-order tip through flow/pay, not the untipped legacy payment API', async () => {
     getOrderById.and.returnValue(of({ tip_amount: 100, payments: [] }));

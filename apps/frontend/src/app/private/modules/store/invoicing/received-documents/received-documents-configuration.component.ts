@@ -5,7 +5,7 @@ import { Subscription } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { ButtonComponent, CardComponent, IconComponent } from '../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
 import { DocumentReceptionConnectionsComponent } from './document-reception-connections.component';
 import { ReceivedBuyerEventActivationComponent } from './received-buyer-event-activation.component';
@@ -44,7 +44,7 @@ import type { ReceivedDocumentReceptionStatus, ReceivedDocumentsScope } from './
                 <span class="rounded-lg bg-primary/10 p-2 text-primary" aria-hidden="true"><app-icon name="inbox" [size]="18" /></span>
                 <div class="min-w-0">
                   <h2 id="reception-connections-title" class="text-base font-semibold text-text-primary">Recepción de facturas</h2>
-                  <p class="mt-1 text-sm text-text-secondary">Conecta un proveedor API o un webhook firmado. La operación diaria y la revisión de documentos están en el buzón; Vendix no descarga una bandeja universal desde la DIAN.</p>
+                  <p class="mt-1 text-sm text-text-secondary">Conecta un proveedor API o un webhook firmado. Vendix no descarga una bandeja universal desde la DIAN.</p>
                 </div>
               </div>
               <a routerLink="/admin/invoicing/received-documents" [queryParams]="receptionQuery()" class="shrink-0 font-medium text-primary underline focus-visible:ring-2 focus-visible:ring-primary/50">Abrir buzón</a>
@@ -243,7 +243,7 @@ export class ReceivedDocumentsConfigurationComponent {
 
   formatActivityDate(value: string | null): string {
     if (!value) return 'Sin registro';
-    return formatStoreDateTime(value, this.storeSettings.settings()?.general?.timezone ?? 'America/Bogota', { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha no disponible';
+    return formatPanelDateTime(value, this.storeSettings.settings()?.general?.timezone ?? 'America/Bogota', { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha no disponible';
   }
 
   runStatusLabel(value: string): string {

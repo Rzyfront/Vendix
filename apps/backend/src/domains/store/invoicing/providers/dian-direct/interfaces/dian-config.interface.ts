@@ -82,6 +82,8 @@ export interface DianIssuerData {
   department_code: string;
   department_name: string;
   country_code: string;
+  /** Solo el vendedor de un documento soporte con datos propios (DSAJ17b). */
+  country_name?: string;
   postal_code?: string;
   phone?: string;
   email: string;

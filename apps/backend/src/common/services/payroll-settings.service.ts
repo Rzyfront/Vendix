@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../prisma/services/organization-prisma.service';
+import { lockStoreSettings } from '../utils/store-settings-lock.util';
 import { RequestContextService } from '../context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../errors';
 import {
@@ -131,22 +132,25 @@ export class PayrollSettingsService {
           'Payroll settings are managed at organization level for this organization.',
         );
       }
-      const existing = await this.storePrisma.withoutScope().store_settings.findUnique({
-        where: { store_id: target.store_id },
-      });
-      const currentSettings = (existing?.settings ?? {}) as Record<string, any>;
-      const currentPayroll = (currentSettings.payroll ?? {}) as Record<string, any>;
-      const nextSettings = {
-        ...currentSettings,
-        payroll: {
-          ...currentPayroll,
-          minimal,
-        },
-      };
-      await this.storePrisma.withoutScope().store_settings.upsert({
-        where: { store_id: target.store_id },
-        create: { store_id: target.store_id, settings: nextSettings as any },
-        update: { settings: nextSettings as any, updated_at: new Date() },
+      await this.storePrisma.withoutScope().$transaction(async (tx) => {
+        await lockStoreSettings(tx, target.store_id);
+        const existing = await tx.store_settings.findUnique({
+          where: { store_id: target.store_id },
+        });
+        const currentSettings = (existing?.settings ?? {}) as Record<string, any>;
+        const currentPayroll = (currentSettings.payroll ?? {}) as Record<string, any>;
+        const nextSettings = {
+          ...currentSettings,
+          payroll: {
+            ...currentPayroll,
+            minimal,
+          },
+        };
+        await tx.store_settings.upsert({
+          where: { store_id: target.store_id },
+          create: { store_id: target.store_id, settings: nextSettings as any },
+          update: { settings: nextSettings as any, updated_at: new Date() },
+        });
       });
       return;
     }

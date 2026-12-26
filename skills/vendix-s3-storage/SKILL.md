@@ -38,6 +38,8 @@ Use `S3Service.sanitizeForStorage(urlOrKey)` before saving image/logo/favicon fi
 - Use `@IsSafeS3Key` for DTO fields that should contain S3 keys.
 - Centralize upload paths with `S3PathHelper`; do not hand-build ad-hoc key prefixes in services.
 - Use image contexts/presets from `image-presets.ts` for resizing/optimization behavior.
+- New photos keep no private high-quality copy (`original_…`) unless `KEEP_ORIGINAL_IMAGES=on`; existing copies are still used and never purged.
+- Admin forms upload a photo when it is chosen and save only its key. A photo that fails is left out, the saved one stays, and a short notice offers «Reintentar» (`ProductMissingPhotos`). Never send the whole photo inside a save.
 - Allow external absolute URLs only when the owning flow explicitly supports external assets.
 
 ## Save Pattern

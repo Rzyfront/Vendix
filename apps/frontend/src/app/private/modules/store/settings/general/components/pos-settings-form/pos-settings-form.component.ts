@@ -27,10 +27,12 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import {
   PosSettings,
   BusinessHours,
+  LayoutMode,
   ScaleSettings,
   ScaleDeviceConfig,
   VariableBarcodeFormat,
 } from '../../../../../../../core/models/store-settings.interface';
+import { resolvePosLayout } from '../../../../../../../core/utils/layout-mode.util';
 import { PosScaleService } from '../../../../pos/services/pos-scale.service';
 import { PosCashRegisterService } from '../../../../pos/services/pos-cash-register.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -46,7 +48,6 @@ import {
   weekToPosHours,
 } from '../../../../../../../shared/components/weekly-hours-editor/weekly-hours.util';
 import { agendaQueryParams, AGENDA_ROUTE } from '../../../../scheduling/scheduling-tabs';
-import { printTemplateEditorUrl } from '../../../../../../../shared/constants/templates-module.constant';
 
 @Component({
   selector: 'app-pos-settings-form',
@@ -140,6 +141,7 @@ export class PosSettingsForm implements OnInit {
             business_hours: current.business_hours || this.getDefaultBusinessHours(),
             seller_code_enabled: current.seller_code_enabled ?? false,
             seller_code_required: current.seller_code_required ?? false,
+            layout_mode: resolvePosLayout(current),
             barcode_scanner: {
               enabled: current.barcode_scanner?.enabled ?? null,
               variable_barcodes: {
@@ -155,6 +157,8 @@ export class PosSettingsForm implements OnInit {
               // QUI-1288 — apagado por defecto: el cierre impreso no cambia.
               include_products_in_close:
                 current.cash_register?.include_products_in_close ?? false,
+              reversals_detail_in_close:
+                current.cash_register?.reversals_detail_in_close ?? true,
             },
             tips: {
               enabled: current.tips?.enabled ?? this.authFacade.isRestaurant(),
@@ -185,6 +189,7 @@ export class PosSettingsForm implements OnInit {
     schedule_mode: new FormControl<'continuous' | 'custom'>('continuous'),
     enable_schedule_validation: new FormControl<boolean | null>(null),
     show_onscreen_keypad: new FormControl<boolean | null>(null),
+    layout_mode: new FormControl<LayoutMode>('graphic'),
     auto_print_receipt: new FormControl<boolean | null>(null),
     allow_price_edit: new FormControl<boolean | null>(null),
     allow_discount: new FormControl<boolean | null>(null),
@@ -211,6 +216,7 @@ export class PosSettingsForm implements OnInit {
       track_non_cash_payments: new FormControl<boolean | null>(null),
       blind_close: new FormControl<boolean | null>(null),
       include_products_in_close: new FormControl<boolean | null>(null),
+      reversals_detail_in_close: new FormControl<boolean | null>(null),
     }),
     barcode_scanner: new FormGroup({
       enabled: new FormControl<boolean | null>(null),
@@ -232,6 +238,12 @@ export class PosSettingsForm implements OnInit {
       suggested_value: new FormControl<number | null>(null),
     }),
   });
+
+  /** QUI-1224 — vista con la que abre el POS de esta tienda. */
+  readonly layoutOptions: SelectorOption[] = [
+    { value: 'graphic', label: 'POS gráfico (con fotos)' },
+    { value: 'table', label: 'POS no gráfico (orden y tabla)' },
+  ];
 
   tipTypeOptions: SelectorOption[] = [
     { value: 'percentage', label: 'Porcentaje' },
@@ -261,6 +273,10 @@ export class PosSettingsForm implements OnInit {
 
   get showOnscreenKeypadControl(): FormControl<boolean> {
     return this.form.get('show_onscreen_keypad') as FormControl<boolean>;
+  }
+
+  get layoutModeControl(): FormControl<LayoutMode> {
+    return this.form.get('layout_mode') as FormControl<LayoutMode>;
   }
 
   get barcodeScannerEnabledControl(): FormControl<boolean> {
@@ -373,6 +389,12 @@ export class PosSettingsForm implements OnInit {
   get includeProductsInCloseControl(): FormControl<boolean> {
     return this.form.get(
       'cash_register.include_products_in_close',
+    ) as FormControl<boolean>;
+  }
+
+  get reversalsDetailInCloseControl(): FormControl<boolean> {
+    return this.form.get(
+      'cash_register.reversals_detail_in_close',
     ) as FormControl<boolean>;
   }
 
@@ -611,7 +633,7 @@ export class PosSettingsForm implements OnInit {
         `${sessions.length} ${plural}` +
         `${names.length ? ` en ${names.join(', ')}` : ''}. ` +
         `Ciérralas con su conteo antes de apagar el módulo.`,
-      confirmText: 'Ir a Caja Registradora',
+      confirmText: 'Ir a Cajas',
       cancelText: 'Entendido',
     });
 
@@ -629,8 +651,6 @@ export class PosSettingsForm implements OnInit {
   /** Agenda → Configuración → Horario: the same store schedule, editable there. */
   readonly agendaHoursRoute = AGENDA_ROUTE;
   readonly agendaHoursParams = agendaQueryParams('configuracion', 'horario');
-  /** The POS ticket format editor: the paper size this note points to lives there. */
-  protected readonly posTicketEditorRoute = printTemplateEditorUrl('pos_sale_ticket');
 
   /**
    * The store schedule edited with the shared weekly editor (same component as

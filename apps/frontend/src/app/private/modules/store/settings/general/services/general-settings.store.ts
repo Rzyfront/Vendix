@@ -25,7 +25,7 @@ import {
   confirmStoreSlugChange,
   detectStoreSlugChange,
 } from '../../../../../../shared/utils/store-slug-change-confirm';
-import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { DialogService, UNSAVED_CHANGES_DIALOG } from '../../../../../../shared/components/dialog/dialog.service';
 import type {
   StickyHeaderActionButton,
   StickyHeaderBadgeColor,
@@ -33,6 +33,7 @@ import type {
 import { ConfigFacade } from '../../../../../../core/store/config';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Estado compartido de Configuración General.
@@ -493,7 +494,7 @@ export class GeneralSettingsStore {
       confirmText: 'Salir sin guardar',
       cancelText: 'Seguir editando',
       confirmVariant: 'danger',
-    });
+    }, UNSAVED_CHANGES_DIALOG);
     // The count is not reset here: another guard may still cancel the
     // navigation, and the next attempt must ask again. The flows screen sets
     // it to 0 when it is destroyed.
@@ -932,10 +933,10 @@ export class GeneralSettingsStore {
     const lastSaved = this.lastSaved();
     if (!lastSaved) return '';
     const date = new Date(lastSaved);
-    return date.toLocaleTimeString('es-ES', {
+    return date.toLocaleTimeString('es-ES', panelHour({
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
-    });
+    }));
   }
 }

@@ -26,13 +26,11 @@ import type {
   BankAccountSelectOption,
   CreditTerms,
 } from './payment-collector.model';
-
-type Frequency = 'weekly' | 'biweekly' | 'monthly';
-
-interface InstallmentPreview {
-  amount: number;
-  due_date: string;
-}
+import {
+  previewInstallments,
+  type InstallmentFrequency as Frequency,
+  type InstallmentPreview,
+} from './installment-schedule.util';
 
 /**
  * Credit slice of the payment collector — isolates all installment-plan state
@@ -70,6 +68,8 @@ export class PaymentCreditFieldsComponent implements OnInit {
   readonly paymentMethods = input<PaymentMethod[]>([]);
   /** Credit shape to open with; the cashier can still toggle it. */
   readonly initialCreditType = input<'installments' | 'free'>('installments');
+  /** QUI-1341 — terms the plan opens with (credit sale that replaces another one). */
+  readonly initialTerms = input<Partial<CreditTerms> | null>(null);
   readonly currencyDecimals = input<number>();
   /**
    * QUI-1159 — destination accounts per `bank_transfer` method id. Includes
@@ -198,7 +198,10 @@ export class PaymentCreditFieldsComponent implements OnInit {
 
   /** Base actually financed after the down payment. */
   readonly remainingToFinance = computed(() =>
-    Math.max(0, (this.financeBase() || 0) - (this.initialPayment() || 0)),
+    Math.max(
+      0,
+      Math.round(((this.financeBase() || 0) - (this.initialPayment() || 0)) * 100) / 100,
+    ),
   );
 
   /** Live, display-only installment schedule. */
@@ -207,38 +210,24 @@ export class PaymentCreditFieldsComponent implements OnInit {
     const n = this.numInstallments();
     if (this.numInstallmentsError() || total <= 0) return [];
 
-    const freqDays: Record<Frequency, number> = { weekly: 7, biweekly: 14, monthly: 30 };
-    const periodsPerYear: Record<Frequency, number> = { weekly: 52, biweekly: 26, monthly: 12 };
-    const freq = this.frequency();
-    const startDate = this.firstDate()
-      ? new Date(this.firstDate() + 'T12:00:00')
-      : new Date();
-
-    const rawRate = this.interestRate() || 0;
-    const annualRate = rawRate > 1 ? rawRate / 100 : rawRate;
-
-    let scheduleTotal = total;
-    if (annualRate > 0) {
-      const r = annualRate / periodsPerYear[freq];
-      scheduleTotal =
-        this.interestType() === 'compound'
-          ? Math.round(total * Math.pow(1 + r, n) * 100) / 100
-          : Math.round((total + total * r * n) * 100) / 100;
-    }
-
-    const base = Math.round((scheduleTotal / n) * 100) / 100;
-    return Array.from({ length: n }, (_, i) => {
-      const due = new Date(startDate);
-      due.setDate(due.getDate() + freqDays[freq] * i);
-      return {
-        amount:
-          i === n - 1
-            ? Math.round((scheduleTotal - base * (n - 1)) * 100) / 100
-            : base,
-        due_date: toLocalDateString(due),
-      };
+    return previewInstallments({
+      total,
+      count: n,
+      frequency: this.frequency(),
+      firstDate: this.firstDate() || toLocalDateString(new Date()),
+      interestRate: this.interestRate() || 0,
+      interestType: this.interestType(),
     });
   });
+
+  /**
+   * Con centavos en alguna cuota se muestran los dos decimales: así lo que se
+   * lee en pantalla suma exactamente la deuda. Sin centavos, el formato de la
+   * tienda.
+   */
+  readonly previewDecimals = computed<number | undefined>(() =>
+    this.installmentsPreview().some((row) => !Number.isInteger(row.amount)) ? 2 : undefined,
+  );
 
   /** Pure derivation of the emitted terms. */
   private readonly computedTerms = computed<CreditTerms | null>(() => {
@@ -295,7 +284,14 @@ export class PaymentCreditFieldsComponent implements OnInit {
   });
 
   ngOnInit(): void {
-    this.creditType.set(this.initialCreditType());
+    const seed = this.initialTerms();
+    const type = this.initialCreditType();
+    // A forced 'free' (cash-on-delivery debt) wins over the seed.
+    this.creditType.set(type === 'free' ? type : (seed?.type ?? type));
+    if (seed?.numInstallments != null) this.numInstallments.set(seed.numInstallments);
+    if (seed?.frequency) this.frequency.set(seed.frequency);
+    if (seed?.interestRate != null) this.interestRate.set(seed.interestRate);
+    if (seed?.interestType) this.interestType.set(seed.interestType);
   }
 
   constructor() {

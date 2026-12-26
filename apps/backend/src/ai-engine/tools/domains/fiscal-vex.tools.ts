@@ -26,6 +26,9 @@ import { CreateWithholdingConceptDto } from '../../../domains/store/withholding-
 import { UpdateWithholdingConceptDto } from '../../../domains/store/withholding-tax/dto/update-withholding-concept.dto';
 import { fiscalObligationLabel } from '../../../domains/fiscal-operations/services/fiscal-calendar-labels.util';
 import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * FV1 · TV1 (R1, R5, R10 · RV1.1, RV0.7) — Vex en obligaciones, impuestos y
@@ -170,11 +173,6 @@ const APPLIES_TO_LABELS: Record<string, string> = {
   other: 'Otros',
 };
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -189,7 +187,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'fiscal'));
     }
   };
 
@@ -266,11 +264,15 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
    */
   async function resolveGuardedContext(
     context: ToolExecutionContext,
-  ): Promise<{ fiscalCtx: FiscalOperationsContext } | { error: string }> {
+  ): Promise<
+    | { fiscalCtx: FiscalOperationsContext }
+    | { error: string; next_step: string }
+  > {
     if (!context?.organization_id || !context?.store_id) {
       return {
         error:
           'Sin tienda en contexto: lo fiscal se consulta y se registra siempre dentro de una tienda.',
+        next_step: 'Abre la tienda y pide esto desde su chat.',
       };
     }
     const fiscalCtx = await deps.contextResolver.resolveForStore();
@@ -283,12 +285,16 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       return {
         error:
           'La tienda no tiene entidad contable fiscal: completa primero su configuración fiscal (NIT y responsabilidades).',
+        next_step:
+          'Mira qué falta con get_fiscal_status y complétalo con update_fiscal_data o en la pantalla «Asistente fiscal».',
       };
     }
     if (accounting_entity_id !== fiscalCtx.accounting_entity_id) {
       return {
         error:
-          'La entidad fiscal no coincide con la tienda; por seguridad no se continúa. Reintenta o revisa el alcance fiscal con un administrador.',
+          'La entidad fiscal no coincide con la tienda; por seguridad no se continúa.',
+        next_step:
+          'Pide a un administrador revisar la configuración fiscal en la pantalla «Asistente fiscal».',
       };
     }
     return { fiscalCtx };
@@ -339,7 +345,9 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
     }
 
     const resolved = await resolveGuardedContext(context);
-    if ('error' in resolved) return { ok: false, message: resolved.error };
+    if ('error' in resolved) {
+      return { ok: false, message: `${resolved.error} ${resolved.next_step}` };
+    }
 
     let obligation: any = null;
     try {
@@ -354,7 +362,7 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       return {
         ok: false,
         message:
-          'No encontré esa obligación en el NIT de esta tienda. Revisa la lista de obligaciones antes de registrar.',
+          'No encontré esa obligación en el NIT de esta tienda. Búscala con list_fiscal_obligations antes de registrar.',
       };
     }
     const label = fiscalObligationLabel({
@@ -393,13 +401,13 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
     if (mismatch) {
       return {
         ok: false,
-        message: `La obligación encontrada es «${label}», que no corresponde al período o impuesto que pediste. Confirma con el usuario cuál es antes de registrar.`,
+        message: `La obligación encontrada es «${label}», que no corresponde al período o impuesto que pediste. Confirma con el usuario cuál es (míralas con list_fiscal_obligations) antes de registrar.`,
       };
     }
     if (TERMINAL_STATUSES.includes(obligation.status)) {
       return {
         ok: false,
-        message: `«${label}» ya está ${STATUS_LABELS[obligation.status]?.toLowerCase() ?? 'cerrada'}: no admite más registros.`,
+        message: `«${label}» ya está ${STATUS_LABELS[obligation.status]?.toLowerCase() ?? 'cerrada'}: no admite más registros. Si te referías a otra, búscala con list_fiscal_obligations.`,
       };
     }
 
@@ -412,26 +420,26 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
     if (!PAYABLE_STATUSES.includes(obligation.status)) {
       return {
         ok: false,
-        message: `«${label}» está ${STATUS_LABELS[obligation.status]?.toLowerCase() ?? obligation.status}: solo se registra el pago de una obligación presentada o aceptada. Márcala presentada primero.`,
+        message: `«${label}» está ${STATUS_LABELS[obligation.status]?.toLowerCase() ?? obligation.status}: solo se registra el pago de una obligación presentada o aceptada. Márcala presentada primero en «Operación fiscal».`,
       };
     }
     const amount = Number(args.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
-      return { ok: false, message: 'Indica el valor pagado (mayor que cero).' };
+      return { ok: false, message: 'Indica el valor pagado (mayor que cero), tal como aparece en el comprobante.' };
     }
     const paid_at = isoDay(args.paid_at);
     if (!paid_at || !/^\d{4}-\d{2}-\d{2}$/.test(String(args.paid_at))) {
-      return { ok: false, message: 'Indica la fecha del pago en formato AAAA-MM-DD.' };
+      return { ok: false, message: 'Indica la fecha del pago del comprobante en formato AAAA-MM-DD.' };
     }
     const today = new Date().toISOString().slice(0, 10);
     if (paid_at > today) {
-      return { ok: false, message: 'La fecha del pago no puede ser futura.' };
+      return { ok: false, message: 'La fecha del pago no puede ser futura. Pide la fecha que aparece en el comprobante.' };
     }
     const periodStart = isoDay(obligation.period_start);
     if (periodStart && paid_at < periodStart) {
       return {
         ok: false,
-        message: `La fecha del pago (${paid_at}) es anterior al período de «${label}». Revisa la fecha o la obligación.`,
+        message: `La fecha del pago (${paid_at}) es anterior al período de «${label}». Revisa la fecha o busca la obligación correcta con list_fiscal_obligations.`,
       };
     }
     return {
@@ -457,6 +465,8 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
         concept: any;
         dto: UpdateWithholdingConceptDto;
         changes: ToolPreview['changes'];
+        /** El cambio saca al concepto de la tabla oficial (QUI-1208). */
+        unfollows_official: boolean;
       }
     | {
         ok: true;
@@ -475,6 +485,50 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
     account_code: 'Cuenta contable',
     is_active: 'Activo',
   };
+
+  /** Lo que fija la tabla oficial: cambiarlo a mano deja de seguirla. */
+  const OFFICIAL_FIELDS = [
+    'rate',
+    'min_uvt_threshold',
+    'applies_to',
+    'supplier_type_filter',
+    'withholding_type',
+  ];
+
+  /** Valor que se aplica hoy: el oficial si el concepto lo sigue (QUI-1208). */
+  function currentConceptValue(concept: any, field: string): unknown {
+    return field === 'rate' || field === 'min_uvt_threshold'
+      ? (concept.official?.[field] ?? concept[field])
+      : concept[field];
+  }
+
+  /** Lo que quedó guardado de la obligación, leído de nuevo. */
+  const readSavedObligation = (
+    fiscalCtx: FiscalOperationsContext,
+    obligation_id: number,
+    evidence_id: number | undefined,
+  ) =>
+    readBack(
+      async () => {
+        const saved: any = await deps.obligationsService.findOne(
+          [fiscalCtx],
+          obligation_id,
+        );
+        // Sin el soporte recién adjuntado no se da por comprobado.
+        return evidence_id !== undefined && saved?.evidence_id === evidence_id
+          ? saved
+          : null;
+      },
+      (saved: any) => ({
+        estado: STATUS_LABELS[saved.status] ?? saved.status,
+        soporte:
+          EVIDENCE_LABELS[saved.evidence?.evidence_type as EvidenceType] ??
+          'Adjunto',
+        valor_del_soporte: saved.evidence?.metadata?.amount ?? null,
+        fecha_del_soporte: saved.evidence?.metadata?.paid_at ?? null,
+      }),
+      'list_fiscal_obligations',
+    );
 
   function formatConceptValue(field: string, value: unknown): unknown {
     if (value === null || value === undefined || value === '') return '(vacío)';
@@ -510,11 +564,11 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
     context: ToolExecutionContext,
   ): Promise<ConceptPlan> {
     if (!context?.organization_id || !context?.store_id) {
-      return { ok: false, message: 'Sin tienda en contexto: las retenciones se configuran dentro de una tienda.' };
+      return { ok: false, message: 'Sin tienda en contexto: las retenciones se configuran dentro de una tienda. Abre la tienda y pide esto desde su chat.' };
     }
     const code = cleanString(args.concept_code);
     if (!code) {
-      return { ok: false, message: 'Indica el código del concepto de retención (lo ves en la pantalla de retenciones).' };
+      return { ok: false, message: 'Indica el código del concepto de retención (lo ves en Contabilidad › Impuestos › Retenciones).' };
     }
     const patch = conceptPatch(args);
     if (Object.keys(patch).length === 0) {
@@ -529,29 +583,52 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
     if (concept) {
       const validated = toValidatedDto(UpdateWithholdingConceptDto, patch);
       if (!validated.ok) return { ok: false, message: validated.message };
-      // `PartialType` hereda los valores por defecto del DTO de creación
-      // (retefuente, base 0, «any»): solo viajan las llaves pedidas, o una
-      // edición de reteICA la volvería retefuente.
-      const dto = Object.fromEntries(
-        Object.keys(patch).map((k) => [k, (validated.dto as Record<string, unknown>)[k]]),
-      ) as UpdateWithholdingConceptDto;
-      const changes = Object.entries(patch)
-        .filter(([field, to]) => {
-          const from = concept[field];
-          return field === 'rate' || field === 'min_uvt_threshold'
-            ? Number(from) !== Number(to)
-            : from !== to;
-        })
-        .map(([field, to]) => ({
-          field,
-          label: CONCEPT_FIELD_LABELS[field] ?? field,
-          from: formatConceptValue(field, concept[field]),
-          to: formatConceptValue(field, to),
-        }));
-      if (changes.length === 0) {
+      const differs = (field: string, to: unknown) => {
+        const from = currentConceptValue(concept, field);
+        return field === 'rate' || field === 'min_uvt_threshold'
+          ? Number(from) !== Number(to)
+          : from !== to;
+      };
+      const change = (field: string, to: unknown) => ({
+        field,
+        label: CONCEPT_FIELD_LABELS[field] ?? field,
+        from: formatConceptValue(field, currentConceptValue(concept, field)),
+        to: formatConceptValue(field, to),
+      });
+      const changed = Object.keys(patch).filter((field) => differs(field, patch[field]));
+      if (changed.length === 0) {
         return { ok: false, message: `El concepto «${concept.name}» ya tiene esos valores: no hay nada que cambiar.` };
       }
-      return { ok: true, mode: 'update', concept, dto, changes };
+      const unfollows_official =
+        !!concept.official_code && changed.some((field) => OFFICIAL_FIELDS.includes(field));
+      // Al soltar la tabla, la tarifa o la base que no se pidió cambiar vuelve
+      // a la propia: también se muestra.
+      const reverted = unfollows_official
+        ? ['rate', 'min_uvt_threshold'].filter(
+            (field) => patch[field] === undefined && differs(field, concept[field]),
+          )
+        : [];
+      // `PartialType` hereda los valores por defecto del DTO de creación
+      // (retefuente, base 0, «any»): solo viaja lo que cambia, o una edición de
+      // reteICA la volvería retefuente. Al soltar la tabla viaja todo lo pedido:
+      // lo que coincide con el oficial puede no coincidir con lo propio.
+      const dto = Object.fromEntries(
+        (unfollows_official ? Object.keys(patch) : changed).map((k) => [
+          k,
+          (validated.dto as Record<string, unknown>)[k],
+        ]),
+      ) as UpdateWithholdingConceptDto;
+      return {
+        ok: true,
+        mode: 'update',
+        concept,
+        dto,
+        changes: [
+          ...changed.map((field) => change(field, patch[field])),
+          ...reverted.map((field) => change(field, concept[field])),
+        ],
+        unfollows_official,
+      };
     }
 
     const missingForCreate = ['name', 'rate', 'applies_to', 'withholding_type'].filter(
@@ -617,11 +694,16 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       version: '1',
       domain: 'fiscal',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_fiscal_overview',
+        preset: { view: 'pending' },
+        when: (args) => args.view === 'pending',
+      },
       description:
-        'Responde «¿qué me falta para facturar?» con la lista de pendientes del asistente fiscal (la misma que muestran el asistente, la banda del módulo y el aviso al emitir): por área (facturación electrónica, contabilidad, nómina), cada pendiente con su nombre, detalle, si bloquea la emisión y la pantalla donde se resuelve. No calcula nada por su cuenta.',
-      parameters: { type: 'object', properties: {} },
+        'Lista lo que el asistente fiscal marca como pendiente, con los mismos textos que ve el usuario en pantalla. Úsala para «¿qué me falta para facturar?» o «¿por qué no puedo emitir?». No la uses para el estado de cada área fiscal (get_fiscal_status) ni para obligaciones por vencer (list_fiscal_obligations). No tiene requisitos. Devuelve si ya puedes facturar, un resumen, el aviso de plan si no incluye emisión y, por área, cada pendiente con su nombre, detalle, si bloquea y la pantalla donde se resuelve.',
+      parameters: { type: 'object', properties: { ...pageParameters(30) } },
       requiredPermissions: [PERM_DASHBOARD],
-      handler: guard(async (_args, context) => {
+      handler: guard(async (args, context) => {
         if (!context?.organization_id || !context?.store_id) {
           return {
             error:
@@ -640,12 +722,21 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
           organization_id: context.organization_id,
           store_id: context.store_id,
         });
-        const families = FAMILY_ORDER.filter((f) => (all[f]?.length ?? 0) > 0).map(
-          (f) => ({
-            area: FAMILY_LABELS[f],
-            items: (all[f] ?? []).map(presentPending),
-          }),
+        const { rows, page } = pageRows(
+          FAMILY_ORDER.flatMap((family) =>
+            (all[family] ?? []).map((item) => ({ family, item })),
+          ),
+          args,
+          30,
         );
+        const families = FAMILY_ORDER.filter((f) =>
+          rows.some((r) => r.family === f),
+        ).map((f) => ({
+          area: FAMILY_LABELS[f],
+          items: rows
+            .filter((r) => r.family === f)
+            .map((r) => presentPending(r.item)),
+        }));
         const blocking = (all.invoicing ?? []).filter((i) => i.blocks_emission);
         const wizardSummary =
           blocking.length === 0
@@ -660,12 +751,14 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
                 ? planLock.message
                 : `${planLock.message} Además, según el asistente: ${wizardSummary}`,
             areas: families,
+            ...page,
           };
         }
         return {
           can_invoice: blocking.length === 0,
           summary: wizardSummary,
           areas: families,
+          ...page,
         };
       }),
     },
@@ -677,12 +770,12 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Diagnostica qué obligaciones tributarias le aplican a la tienda según su régimen (ordinario, Simple o especial), su responsabilidad de IVA e impuesto al consumo, si es gran contribuyente y la periodicidad del IVA, para un mes o un año. Usa la misma regla que «Generar obligaciones», sin crear ni cambiar nada.',
+        'Dice qué obligaciones tributarias le aplican a la tienda según su régimen, para un mes o un año, con la misma regla de «Generar obligaciones» y sin crear ni cambiar nada. Úsala para «¿qué impuestos me toca declarar?» o «¿qué debo presentar este año?». No la uses para ver obligaciones ya creadas y sus vencimientos (list_fiscal_obligations) ni para calcular una declaración (get_declaration_draft). Requiere que la tienda tenga su entidad contable fiscal configurada. Devuelve el régimen, IVA y periodicidad, impuesto al consumo, gran contribuyente, tipo de persona, las obligaciones que aplican y notas.',
       parameters: {
         type: 'object',
         properties: {
-          period_year: { type: 'number', description: 'Año a diagnosticar (por defecto, el actual).' },
-          period_month: { type: 'number', description: 'Mes 1-12 (opcional). Sin mes, el diagnóstico es anual.' },
+          period_year: { type: 'number', description: 'Año a revisar, entre 2000 y 2100 (por defecto el actual).' },
+          period_month: { type: 'number', description: 'Mes de 1 a 12 (opcional). Sin mes, se revisa el año completo.' },
         },
       },
       requiredPermissions: [PERM_OBLIGATIONS_READ],
@@ -691,10 +784,19 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
         if ('error' in resolved) return resolved;
         const year =
           args.period_year === undefined ? new Date().getUTCFullYear() : toPositiveInt(args.period_year);
-        if (!year || year < 2000 || year > 2100) return { error: 'Año no válido.' };
+        if (!year || year < 2000 || year > 2100) {
+          return {
+            error: 'Año no válido.',
+            next_step: 'Usa diagnose_tax_obligations_by_regime con un año entre 2000 y 2100.',
+          };
+        }
         const month = args.period_month === undefined ? undefined : toPositiveInt(args.period_month);
         if (args.period_month !== undefined && (!month || month > 12)) {
-          return { error: 'Mes no válido: usa un número de 1 a 12.' };
+          return {
+            error: 'Mes no válido: usa un número de 1 a 12.',
+            next_step:
+              'Usa diagnose_tax_obligations_by_regime con period_month entre 1 y 12, o sin mes.',
+          };
         }
 
         const profile: TaxpayerProfile = await deps.obligationsService.taxpayerProfile(
@@ -749,21 +851,30 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       version: '1',
       domain: 'withholding',
       description:
-        'Configura un concepto de retención de la tienda: retención en la fuente, retención de IVA o retención de ICA (reteICA). Edita la tarifa (en porcentaje), la base mínima en UVT, la cuenta contable o si está activo; si el código no existe, lo crea (con nombre, tarifa, a qué aplica y tipo). Se identifica por el código del concepto, nunca por un id. Requiere plan con emisión electrónica.',
+        'Crea o edita un concepto de retención (en la fuente, de IVA o reteICA). Úsala para «sube la retefuente de compras al 2,5 %» o «crea el reteICA de Bogotá». Cambia tarifa en porcentaje, base mínima en UVT, cuenta contable o si está activo; lo busca por su código y, si no existe, lo crea con nombre, tarifa, a qué aplica y tipo. No la uses para calcular cuánto retener (calculate_withholding) ni para proyectar las retenciones de una operación (preview_withholding). Requiere un plan con emisión electrónica. Devuelve el concepto guardado con código, nombre, tarifa, base, tipo y si está activo. Los cambios rigen desde ahora.',
       parameters: {
         type: 'object',
         properties: {
           concept_code: { type: 'string', description: 'Código del concepto (ej. RF-COMPRAS, RETEICA-BOG).' },
           rate_percent: { type: 'number', description: 'Tarifa en porcentaje: 2.5 = 2,5 %.' },
           min_uvt_threshold: { type: 'number', description: 'Base mínima en UVT desde la que se retiene.' },
-          is_active: { type: 'boolean' },
+          is_active: { type: 'boolean', description: 'Si el concepto queda activo.' },
           account_code: { type: 'string', description: 'Cuenta del PUC donde se contabiliza.' },
           name: { type: 'string', description: 'Nombre (obligatorio al crear).' },
-          applies_to: { type: 'string', enum: ['purchase', 'service', 'rent', 'fees', 'other'] },
-          withholding_type: { type: 'string', enum: ['retefuente', 'reteiva', 'reteica'] },
+          applies_to: {
+            type: 'string',
+            enum: ['purchase', 'service', 'rent', 'fees', 'other'],
+            description: 'A qué aplica: compras, servicios, arrendamientos, honorarios u otros (obligatorio al crear).',
+          },
+          withholding_type: {
+            type: 'string',
+            enum: ['retefuente', 'reteiva', 'reteica'],
+            description: 'Tipo de retención (obligatorio al crear).',
+          },
           supplier_type_filter: {
             type: 'string',
             enum: ['gran_contribuyente', 'regimen_simple', 'persona_natural', 'any'],
+            description: 'Tipo de proveedor al que se retiene (al crear, por defecto cualquiera).',
           },
         },
         required: ['concept_code'],
@@ -791,32 +902,83 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
               ? `Concepto de retención «${name}»`
               : `Nuevo concepto de retención «${name}»`,
           changes: plan.changes,
-          message:
+          message: [
+            plan.mode === 'update' && plan.unfollows_official
+              ? `«${name}» sigue la tabla oficial. Si confirmas, deja de seguirla: usará tus propios valores y no se actualizará sola cuando cambie la ley.`
+              : '',
             'Afecta las retenciones que se calculen desde ahora; las ya practicadas no cambian.',
+          ]
+            .filter(Boolean)
+            .join(' '),
           domain: 'withholding',
         };
       },
       handler: guard(async (args, context) => {
         const planBlocked = await assertPlanInHandler(context);
-        if (planBlocked) return { error: planBlocked };
+        if (planBlocked) {
+          return {
+            error: planBlocked,
+            next_step: 'El plan se revisa y cambia en la pantalla de suscripción de la tienda.',
+          };
+        }
         const plan = await planConcept(args ?? {}, context);
         if (!plan.ok) return { error: plan.message };
         const saved: any =
           plan.mode === 'update'
-            ? await deps.withholdingTaxService.updateConcept(plan.concept.id, plan.dto)
+            ? plan.unfollows_official
+              ? await deps.withholdingTaxService.updateConcept(plan.concept.id, plan.dto, {
+                  unfollow_official: true,
+                })
+              : await deps.withholdingTaxService.updateConcept(plan.concept.id, plan.dto)
             : await deps.withholdingTaxService.createConcept(plan.dto);
+        // Si sigue la tabla, la respuesta dice el valor oficial, que es el que rige.
+        const effective = {
+          ...saved,
+          official:
+            plan.mode === 'update' && !plan.unfollows_official ? plan.concept.official : null,
+        };
         return {
           applied: true,
           action: plan.mode === 'update' ? 'Concepto actualizado' : 'Concepto creado',
           concept: {
             code: saved?.code,
             name: saved?.name,
-            rate: percent(saved?.rate),
-            min_uvt_threshold: Number(saved?.min_uvt_threshold ?? 0),
+            rate: percent(currentConceptValue(effective, 'rate')),
+            min_uvt_threshold: Number(currentConceptValue(effective, 'min_uvt_threshold') ?? 0),
             withholding_type:
               WITHHOLDING_TYPE_LABELS[String(saved?.withholding_type)] ?? null,
             is_active: saved?.is_active !== false,
           },
+          // Cambiar «Aplica a» puede mover la cuenta del asiento sin pedirlo.
+          ...(saved?.account_notice ? { aviso_cuenta: saved.account_notice } : {}),
+          ...(await readBack(
+            async () =>
+              (await deps.withholdingTaxService.findAllConcepts()).find(
+                (concept: any) => concept.id === saved?.id,
+              ),
+            (concept: any) => ({
+              codigo: concept.code,
+              nombre: concept.name,
+              tarifa: percent(currentConceptValue(concept, 'rate')),
+              base_minima_uvt: Number(
+                currentConceptValue(concept, 'min_uvt_threshold') ?? 0,
+              ),
+              tipo:
+                WITHHOLDING_TYPE_LABELS[String(concept.withholding_type)] ??
+                null,
+              aplica_a: formatConceptValue('applies_to', concept.applies_to),
+              tipo_de_proveedor: formatConceptValue(
+                'supplier_type_filter',
+                concept.supplier_type_filter,
+              ),
+              cuenta_contable: formatConceptValue(
+                'account_code',
+                concept.account_code,
+              ),
+              activo: concept.is_active !== false,
+            }),
+            'Contabilidad › Impuestos › Retenciones',
+          )),
         };
       }),
     },
@@ -827,20 +989,20 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       version: '1',
       domain: 'fiscal',
       description:
-        'Registra el pago o una evidencia (recibo, comprobante bancario, formulario, respuesta de la DIAN) de una obligación fiscal real de la tienda. Busca antes la obligación con list_fiscal_obligations; pasa el año, mes e impuesto que dijo el usuario para no registrar sobre otra. El pago solo procede si la obligación está presentada o aceptada y la deja pagada: no se puede deshacer.',
+        'Registra el pago o una evidencia de una obligación fiscal real. Úsala para «ya pagué el IVA» o «adjunta el comprobante de la retención» (recibo, comprobante bancario, formulario, respuesta de la DIAN). Busca antes la obligación con list_fiscal_obligations y pasa el año, mes e impuesto que dijo el usuario para no registrar sobre otra. No la uses para consultar obligaciones (list_fiscal_obligations) ni para calcular la declaración (get_declaration_draft). Requiere entidad contable fiscal configurada y una obligación no pagada ni cancelada; el pago exige que esté presentada o aceptada y una fecha ni futura ni anterior al período. Devuelve lo registrado; el pago la deja pagada y no se puede deshacer.',
       parameters: {
         type: 'object',
         properties: {
-          kind: { type: 'string', enum: ['payment', 'evidence'] },
+          kind: { type: 'string', enum: ['payment', 'evidence'], description: 'payment registra un pago; evidence solo adjunta una evidencia.' },
           obligation_id: { type: 'number', description: 'Obligación elegida de list_fiscal_obligations (uso interno, no se muestra).' },
           expected_period_year: { type: 'number', description: 'Año del período que nombró el usuario.' },
           expected_period_month: { type: 'number', description: 'Mes del período que nombró el usuario.' },
           expected_type: { type: 'string', description: 'Tipo de obligación que nombró el usuario (ej. vat_return).' },
-          evidence_type: { type: 'string', enum: [...EVIDENCE_TYPES] },
+          evidence_type: { type: 'string', enum: [...EVIDENCE_TYPES], description: 'Qué soporte es; en un pago, por defecto recibo de pago.' },
           reference: { type: 'string', description: 'Número de formulario, referencia bancaria o radicado.' },
           amount: { type: 'number', description: 'Valor pagado (solo pago).' },
           paid_at: { type: 'string', description: 'Fecha del pago según el comprobante, AAAA-MM-DD (solo pago). Queda en la evidencia; la obligación se marca pagada con la fecha del registro.' },
-          notes: { type: 'string' },
+          notes: { type: 'string', description: 'Nota opcional.' },
         },
         required: ['kind', 'obligation_id'],
       },
@@ -894,7 +1056,12 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
           } as any,
         );
         if (plan.kind === 'evidence') {
-          return { applied: true, obligation: plan.label, evidence: EVIDENCE_LABELS[plan.evidence_type] };
+          return {
+            applied: true,
+            obligation: plan.label,
+            evidence: EVIDENCE_LABELS[plan.evidence_type],
+            ...(await readSavedObligation(plan.fiscalCtx, plan.obligation.id, evidence?.id)),
+          };
         }
         try {
           const updated: any = await deps.obligationsService.updateStatus(
@@ -918,6 +1085,7 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
             amount: plan.amount,
             receipt_paid_at: plan.paid_at,
             note: PAYMENT_DATE_NOTE,
+            ...(await readSavedObligation(plan.fiscalCtx, plan.obligation.id, evidence?.id)),
           };
         } catch (error) {
           // La evidencia ya quedó guardada: se informa y se audita.
@@ -927,7 +1095,8 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
             obligation: plan.label,
             error:
               'Se guardó la evidencia, pero la obligación no quedó pagada. Revisa su estado en Obligaciones fiscales antes de reintentar.',
-            detail: describeError(error),
+            detail: toolErrorMessage(error),
+            ...(await readSavedObligation(plan.fiscalCtx, plan.obligation.id, evidence?.id)),
           };
         }
       }),

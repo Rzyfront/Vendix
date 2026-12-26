@@ -82,6 +82,14 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         findMany: jest.fn().mockResolvedValue(REPRO_MOVEMENTS),
         create: jest.fn().mockResolvedValue({}),
       },
+      users: {
+        findMany: jest.fn(async ({ where }: any) =>
+          [
+            { id: USER_ID, first_name: 'Luz', last_name: 'Gil' },
+            { id: 9, first_name: 'Ana', last_name: 'Paz' },
+          ].filter((u) => where.id.in.includes(u.id)),
+        ),
+      },
       stores: {
         findUnique: jest
           .fn()
@@ -283,6 +291,26 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
           orderBy: [{ opened_at: 'desc' }, { id: 'desc' }],
         }),
       );
+    });
+  });
+
+  describe('getDifferenceTotal', () => {
+    it('suma en la base todos los cierres y conserva el signo del faltante', async () => {
+      prismaMock.cash_register_sessions.aggregate = jest
+        .fn()
+        .mockResolvedValue({ _sum: { difference: '-22552826.00' } });
+      expect(await service.getDifferenceTotal()).toEqual({ total: -22552826 });
+      // Sin límite ni página: son todos, no los últimos 50.
+      expect(prismaMock.cash_register_sessions.aggregate).toHaveBeenCalledWith({
+        _sum: { difference: true },
+      });
+    });
+
+    it('sin cierres es cero', async () => {
+      prismaMock.cash_register_sessions.aggregate = jest
+        .fn()
+        .mockResolvedValue({ _sum: { difference: null } });
+      expect(await service.getDifferenceTotal()).toEqual({ total: 0 });
     });
   });
 
@@ -1010,8 +1038,8 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
 
   describe('QUI-1171 — Cierre de caja ciego', () => {
     const blindSettings = (blind_close: unknown) =>
-      (service as any).settingsService.getSettings.mockResolvedValue({
-        pos: { cash_register: { enabled: true, blind_close } },
+      prismaMock.store_settings.findUnique.mockResolvedValue({
+        settings: { pos: { cash_register: { enabled: true, blind_close } } },
       });
 
     it('solo `blind_close: true` activa el cierre ciego (apagado por defecto)', async () => {
@@ -1108,12 +1136,10 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
 
     it('con el flag activo, el reporte de una sesión cerrada sigue completo (Cajas y correo)', async () => {
       blindSettings(true);
-      const getSettings = (service as any).settingsService.getSettings;
-      getSettings.mockClear();
       await expect(
         service.assertCloseReportAvailable('closed'),
       ).resolves.toBeUndefined();
-      expect(getSettings).not.toHaveBeenCalled();
+      expect(prismaMock.store_settings.findUnique).not.toHaveBeenCalled();
       await expect(
         service.assertCloseReportAvailable('suspended'),
       ).rejects.toMatchObject({ errorCode: 'CASH_SESSION_BLIND_CLOSE_001' });
@@ -1158,6 +1184,71 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       ).resolves.toBe(movements);
     });
 
+    describe('movimientos de la sesión (QUI-1396)', () => {
+      const MOVEMENTS = [
+        { id: 1, type: 'opening_balance' },
+        { id: 2, type: 'sale' },
+        { id: 3, type: 'cash_in' },
+        { id: 4, type: 'cash_out' },
+      ];
+      const session = (status: string | null) =>
+        prismaMock.cash_register_sessions.findFirst.mockResolvedValue(
+          status && { status },
+        );
+      beforeEach(() => {
+        (service as any).movements_service = {
+          findBySession: jest.fn().mockResolvedValue(MOVEMENTS),
+        };
+      });
+
+      it.each(['open', 'suspended'])(
+        'caja %s con cierre ciego: solo los manuales',
+        async (status) => {
+          blindSettings(true);
+          session(status);
+          const rows = await service.getVisibleSessionMovements(SESSION_ID);
+          expect(rows.map((m) => m.id)).toEqual([3, 4]);
+        },
+      );
+
+      it('caja cerrada o cierre normal: todos, en el mismo orden', async () => {
+        blindSettings(true);
+        session('closed');
+        await expect(
+          service.getVisibleSessionMovements(SESSION_ID),
+        ).resolves.toEqual(MOVEMENTS);
+        blindSettings(false);
+        session('open');
+        await expect(
+          service.getVisibleSessionMovements(SESSION_ID),
+        ).resolves.toEqual(MOVEMENTS);
+      });
+
+      it('sesión de otra tienda: 404, sin entregar movimientos', async () => {
+        session(null);
+        await expect(
+          service.getVisibleSessionMovements(SESSION_ID),
+        ).rejects.toMatchObject({ status: 404 });
+      });
+
+      it('si no se puede leer la regla, no se entrega nada', async () => {
+        session('open');
+        prismaMock.store_settings.findUnique.mockRejectedValue(new Error('db'));
+        await expect(
+          service.getVisibleSessionMovements(SESSION_ID),
+        ).rejects.toThrow('db');
+      });
+
+      it('mira el interruptor sin armar toda la configuración', async () => {
+        blindSettings(true);
+        session('open');
+        await service.getVisibleSessionMovements(SESSION_ID);
+        expect(
+          (service as any).settingsService.getSettings,
+        ).not.toHaveBeenCalled();
+      });
+    });
+
     it('con el flag apagado, el resumen de efectivo sigue disponible', async () => {
       blindSettings(false);
       await expect(service.assertCashSummaryAvailable()).resolves.toBeUndefined();
@@ -1184,6 +1275,8 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
             expected_closing_amount: EXPECTED_FRESH,
             actual_closing_amount: actual,
             difference: actual - EXPECTED_FRESH,
+            // Con el cierre queda guardado que falta avisarlo y con qué modo.
+            summary: expect.objectContaining({ close_notice: { blind_close: true } }),
           }),
         }),
       );
@@ -1474,6 +1567,199 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
     });
   });
 
+  describe('QUI-1396 — resumen con IA: reutilizar, regenerar y reconectar', () => {
+    type Chunk = { type: string; content?: string; error?: string };
+    let row: Record<string, unknown>;
+    let runStream: jest.Mock;
+
+    /** IA de mentira: un texto distinto por llamada, con pausa opcional. */
+    const aiAnswering = (gate: Promise<void> = Promise.resolve()) => {
+      let calls = 0;
+      runStream = jest.fn(async function* () {
+        const n = ++calls;
+        yield { type: 'text', content: `Resumen ${n} ` };
+        await gate;
+        yield { type: 'text', content: 'listo.' };
+        yield { type: 'done' };
+      });
+      (service as any).aiEngine = { runStream, run: jest.fn() };
+    };
+    const collect = (options?: { regenerate?: boolean }): Promise<Chunk[]> =>
+      new Promise((resolve) => {
+        const acc: Chunk[] = [];
+        service.streamClosingSummary(SESSION_ID, options).subscribe({
+          next: (e) => acc.push(JSON.parse(e.data as string)),
+          complete: () => resolve(acc),
+        });
+      });
+    const text = (chunks: Chunk[]) => chunks.map((c) => c.content ?? '').join('');
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+    beforeEach(() => {
+      row = {
+        ...OPEN_SESSION,
+        status: 'closed',
+        actual_closing_amount: 127000,
+        movements: REPRO_MOVEMENTS,
+        ai_summary: null,
+        ai_summary_fingerprint: null,
+      };
+      // La fila «vive»: lo que se guarda es lo que lee la siguiente apertura.
+      prismaMock.cash_register_sessions.findFirst.mockImplementation(async () => ({ ...row }));
+      prismaMock.cash_register_sessions.updateMany.mockImplementation(async ({ data }: any) => {
+        Object.assign(row, data);
+        return { count: 1 };
+      });
+      aiAnswering();
+    });
+
+    it('volver a abrirlo muestra el guardado, idéntico, sin llamar a la IA', async () => {
+      const first = await collect();
+      const second = await collect();
+
+      expect(runStream).toHaveBeenCalledTimes(1);
+      expect(text(first)).toBe('Resumen 1 listo.');
+      expect(second).toEqual([
+        { type: 'text', content: 'Resumen 1 listo.' },
+        { type: 'done' },
+      ]);
+    });
+
+    it('«Generar de nuevo» llama a la IA y reemplaza el guardado', async () => {
+      await collect();
+      const again = await collect({ regenerate: true });
+
+      expect(runStream).toHaveBeenCalledTimes(2);
+      expect(text(again)).toBe('Resumen 2 listo.');
+      expect(row.ai_summary).toBe('Resumen 2 listo.');
+    });
+
+    it('si el cierre cambió (o el resumen es anterior a la huella) se genera otro', async () => {
+      await collect();
+      row.movements = [
+        ...REPRO_MOVEMENTS,
+        { type: 'refund', amount: 5000, payment_method: 'cash' },
+      ];
+      expect(text(await collect())).toBe('Resumen 2 listo.');
+
+      row.ai_summary_fingerprint = null;
+      expect(text(await collect())).toBe('Resumen 3 listo.');
+    });
+
+    it('una conexión que se corta y vuelve se une a la misma generación, que igual se guarda', async () => {
+      let release!: () => void;
+      aiAnswering(new Promise<void>((resolve) => (release = resolve)));
+
+      const cut = service.streamClosingSummary(SESSION_ID).subscribe();
+      await settle();
+      cut.unsubscribe();
+      const back = collect();
+      await settle();
+      release();
+
+      expect(text(await back)).toBe('Resumen 1 listo.');
+      expect(runStream).toHaveBeenCalledTimes(1);
+      expect(row.ai_summary).toBe('Resumen 1 listo.');
+    });
+
+    it('un resumen sin texto de la IA no se reutiliza', async () => {
+      row.summary = { pending_orders_snapshot: { status: 'tracked', rows: [] } };
+      runStream = jest.fn(async function* () {
+        yield { type: 'done' };
+      });
+      (service as any).aiEngine = { runStream, run: jest.fn() };
+
+      await collect();
+      expect(row.ai_summary).toContain('No quedaron órdenes pendientes.');
+      expect(row.ai_summary_fingerprint).toBeNull();
+      await collect();
+      expect(runStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('un error de la IA llega a la pantalla y no se guarda', async () => {
+      runStream = jest.fn(async function* () {
+        yield { type: 'error', error: 'Sin cupo' };
+      });
+      (service as any).aiEngine = { runStream, run: jest.fn() };
+
+      expect(await collect()).toEqual([{ type: 'error', error: 'Sin cupo' }]);
+      expect(row.ai_summary).toBeNull();
+    });
+
+    it('reconectar mientras se regenera sigue el nuevo, no el guardado', async () => {
+      await collect();
+      let release!: () => void;
+      aiAnswering(new Promise<void>((resolve) => (release = resolve)));
+
+      const cut = service.streamClosingSummary(SESSION_ID, { regenerate: true }).subscribe();
+      await settle();
+      cut.unsubscribe();
+      row.ai_summary = 'Resumen viejo';
+      const back = collect();
+      await settle();
+      release();
+
+      expect(text(await back)).toBe('Resumen 1 listo.');
+      expect(runStream).toHaveBeenCalledTimes(1);
+    });
+
+    describe('IA colgada', () => {
+      const STALLED = expect.stringContaining('tardó demasiado');
+      beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate'] }));
+      afterEach(() => jest.useRealTimers());
+
+      it('avisa al minuto, cancela la llamada y reintentar empieza de nuevo', async () => {
+        aiAnswering(new Promise<void>(() => undefined));
+        const run = (service as any).aiEngine.run;
+
+        const hung = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(60_000);
+
+        expect((await hung).at(-1)).toEqual({ type: 'error', error: STALLED });
+        expect((runStream.mock.calls[0] as any[])[3].signal.aborted).toBe(true);
+        expect(run).not.toHaveBeenCalled();
+        expect(row.ai_summary).toBeNull();
+
+        aiAnswering();
+        expect(text(await collect())).toBe('Resumen 1 listo.');
+        expect(runStream).toHaveBeenCalledTimes(1);
+      });
+
+      it('el plazo vuelve a empezar con cada texto: uno lento pero vivo termina', async () => {
+        runStream = jest.fn(async function* () {
+          for (const content of ['a', 'b', 'c']) {
+            await new Promise((resolve) => setTimeout(resolve, 45_000));
+            yield { type: 'text', content };
+          }
+          yield { type: 'done' };
+        });
+        (service as any).aiEngine = { runStream, run: jest.fn() };
+
+        const slow = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(135_000);
+
+        expect(text(await slow)).toBe('abc');
+      });
+
+      it('el intento sin streaming tiene el mismo plazo', async () => {
+        runStream = jest.fn(async function* () {
+          throw new Error('sin streaming');
+        });
+        const run = jest.fn(() => new Promise(() => undefined));
+        (service as any).aiEngine = { runStream, run };
+
+        const hung = collect();
+        await settle();
+        await jest.advanceTimersByTimeAsync(60_000);
+
+        expect(await hung).toEqual([{ type: 'error', error: STALLED }]);
+        expect(run).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
   describe('getCloseReport — cierre consolidado', () => {
     const ORDER_A = 501; // con domicilio con impuesto
     const ORDER_B = 502; // reembolsada
@@ -1512,8 +1798,6 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         opened_by: USER_ID,
         closed_by: null,
         register: null,
-        opened_by_user: null,
-        closed_by_user: null,
       });
       prismaMock.cash_register_movements.findMany.mockResolvedValue([
         { id: 1, type: 'sale', amount: 110000, payment_method: 'cash', order_id: ORDER_A, session_id: SESSION_ID, created_at: new Date('2026-09-28T14:00:00Z') },
@@ -1598,6 +1882,37 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(report.returns).toMatchObject({ refunds_total: 56700, refunds_tax: 4200 });
     });
 
+    it('QUI-1397: net no resta otra vez lo devuelto que quedó como descuento', async () => {
+      // El total de ORDER_A ya bajó 2.700; ORDER_B devolvió 5.000 que el cliente debe.
+      prismaMock.refunds.findMany.mockResolvedValue([
+        { id: 9, amount: 2700, tax_refund: 0, refund_method: 'cash', order_discount_amount: 2700, refund_items: [] },
+        { id: 10, amount: 5000, tax_refund: 0, refund_method: 'cash', order_discount_amount: 0, refund_items: [] },
+      ]);
+
+      const report = await service.getCloseReport(SESSION_ID);
+
+      expect(report.net.net_sales).toBe(164000 - 5000 - 1000);
+      expect(report.returns).toMatchObject({ refunds_total: 7700 });
+    });
+
+    it('QUI-1397: lo que el cliente quedó debiendo no baja la venta neta; en un pedido cancelado, sí', async () => {
+      const owed = (id: number, order_id: number, amount: number) => ({
+        id, order_id, amount, tax_refund: 0, refund_method: 'cash', order_effect: 'owed', order_discount_amount: 0, refund_items: [],
+      });
+      const others = [{ id: 77, state: 'cancelled' }, { id: 78, state: 'finished' }];
+      prismaMock.orders.findMany.mockImplementation(async (args: any) =>
+        args?.where?.remaining_balance ? [] : args?.where?.id?.in?.includes(77) ? others : rows.orders);
+      prismaMock.refunds.findMany.mockResolvedValue([
+        owed(9, ORDER_A, 20000), owed(10, 77, 3000), owed(11, 78, 4000),
+      ]);
+
+      const report = await service.getCloseReport(SESSION_ID);
+
+      expect(report.net.net_sales).toBe(164000 - 3000 - 1000);
+      // El dinero que salió se sigue informando completo.
+      expect(report.returns).toMatchObject({ refunds_total: 27000 });
+    });
+
     it('pending_collection cuenta órdenes shipped/delivered con saldo', async () => {
       const report = await service.getCloseReport(SESSION_ID);
 
@@ -1626,8 +1941,6 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         opened_by: USER_ID,
         closed_by: USER_ID,
         register: null,
-        opened_by_user: null,
-        closed_by_user: null,
       });
 
       const report = await service.getCloseReport(SESSION_ID);
@@ -1650,14 +1963,12 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       opened_by: USER_ID,
       closed_by: null,
       register: null,
-      opened_by_user: null,
-      closed_by_user: null,
     };
     const movs = [
       { id: 1, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) },
       { id: 2, type: 'sale', amount: 60000, payment_method: 'card', order_id: 2, session_id: SESSION_ID, created_at: T(14) },
       { id: 3, type: 'sale', amount: 40000, payment_method: 'bank_transfer', order_id: 3, session_id: SESSION_ID, created_at: T(15) },
-      { id: 4, type: 'refund', amount: 5000, payment_method: 'cash', reference: 'refund:9', order_id: 1, notes: null, created_at: T(16), user: { first_name: 'Ana', last_name: 'Paz' } },
+      { id: 4, type: 'refund', amount: 5000, payment_method: 'cash', reference: 'refund:9', order_id: 1, notes: null, created_at: T(16), user_id: 9 },
       { id: 5, type: 'refund', amount: 60000, payment_method: 'card', reference: 'payment_cancelled', order_id: 2, created_at: T(17) },
       { id: 6, type: 'cash_out', amount: 7000, payment_method: 'cash', reference: 'Cancelación orden #X', notes: 'Devolución de efectivo por cancelación de la orden #X', order_id: 3, created_at: T(18) },
       { id: 7, type: 'cash_out', amount: 3000, payment_method: 'cash', reference: null, notes: 'Compra hielo', created_at: T(19) },
@@ -1722,6 +2033,8 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         [7, 'withdrawal', 'cash', 3000],
       ]);
       expect(outflows[0]).toMatchObject({ reason: 'Producto dañado', user_name: 'Ana Paz', order_number: 'ORD-1' });
+      // Quien abrió y quien movió dinero salen de una sola lectura.
+      expect(prismaMock.users.findMany).toHaveBeenCalledTimes(1);
       expect(outflows[3].reason).toBe('Compra hielo');
     });
 
@@ -1786,7 +2099,7 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
     it('inflows lista los cash_in con reference/notes ordenados', async () => {
       wire(base, [ord(1, 100000)]);
       prismaMock.cash_register_movements.findMany.mockResolvedValue([
-        { id: 21, type: 'cash_in', amount: 500, payment_method: 'cash', reference: 'Cambio', notes: 'Billetes', created_at: T(22), user: { first_name: 'Ana', last_name: 'Paz' } },
+        { id: 21, type: 'cash_in', amount: 500, payment_method: 'cash', reference: 'Cambio', notes: 'Billetes', created_at: T(22), user_id: 9 },
         ...movs,
         { id: 20, type: 'cash_in', amount: 300.456, payment_method: 'cash', reference: 'refund:3', notes: null, created_at: T(20) },
       ]);
@@ -1837,6 +2150,44 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(r.integrity.notes.join(' ')).toContain('ORD-1');
     });
 
+    it('QUI-1397: lo devuelto como descuento ya salió del total: sin aviso de exceso', async () => {
+      wire(base, [{ ...ord(1, 80000), refunds: [{ order_discount_amount: 20000 }] }]);
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([
+        { id: 40, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) },
+      ]);
+      const r = await service.getCloseReport(SESSION_ID);
+      expect(r.integrity).toEqual({ sales_match: true, notes: [] });
+    });
+
+    it('QUI-1397: lo que el cliente quedó debiendo sale como saldo pendiente, y deja de salir si lo vuelve a pagar', async () => {
+      const sale = { id: 40, type: 'sale', amount: 100000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) };
+      wire(base, [{ ...ord(1, 100000), refunds: [{ amount: 20000, order_effect: 'owed', order_discount_amount: 0 }] }]);
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([sale]);
+      const owing = await service.getCloseReport(SESSION_ID);
+      expect(owing.integrity.sales_match).toBe(false);
+      expect(owing.integrity.notes).toEqual([expect.stringContaining('cobrado 80000 de 100000')]);
+
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([sale, { ...sale, id: 41, amount: 20000, created_at: T(15) }]);
+      expect((await service.getCloseReport(SESSION_ID)).integrity).toEqual({ sales_match: true, notes: [] });
+    });
+
+    it('un cobro anulado no cuenta como pagado: sin aviso de exceso, ni al volver a cobrar', async () => {
+      const paid = { id: 40, type: 'sale', amount: 110000, payment_method: 'cash', order_id: 1, session_id: SESSION_ID, created_at: T(14) };
+      const voided = { id: 41, type: 'refund', amount: 110000, payment_method: 'cash', reference: 'payment_cancelled', order_id: 1, session_id: SESSION_ID, created_at: T(15) };
+      const again = { ...paid, id: 42, amount: 100000, created_at: T(16) };
+      wire(base, [ord(1, 100000)]);
+
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([paid, voided]);
+      const pending = await service.getCloseReport(SESSION_ID);
+      expect(pending.integrity.notes).toEqual([
+        'Orden #ORD-1: cobrado 0 de 100000 (pago parcial o saldo pendiente).',
+      ]);
+
+      prismaMock.cash_register_movements.findMany.mockResolvedValue([paid, voided, again]);
+      const recharged = await service.getCloseReport(SESSION_ID);
+      expect(recharged.integrity).toEqual({ sales_match: true, notes: [] });
+    });
+
     it('sesión cerrada con snapshot: usa el snapshot, no recalcula', async () => {
       const snapshot = {
         consolidated: { rows: [], totals: { entered: 1, exited: 2, expected: 3 } },
@@ -1848,6 +2199,57 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(r.consolidated).toEqual(snapshot.consolidated);
       expect(r.cash_breakdown).toEqual(snapshot.cash_breakdown);
       expect(r.outflows).toEqual([]);
+    });
+
+    describe('devolución con saldo a favor', () => {
+      const walletBack = {
+        id: 10, type: 'refund', amount: 9000, payment_method: 'wallet', reference: 'refund:11', order_id: 1, created_at: T(20),
+      };
+
+      it('no aparece sola como salida ni baja el total; el efectivo esperado no cambia', async () => {
+        wire(base, [ord(1, 100000)]);
+        const before = await service.getCloseReport(SESSION_ID);
+        for (const payment_method of ['wallet', 'store_credit']) {
+          wire(base, [ord(1, 100000)]);
+          prismaMock.cash_register_movements.findMany.mockResolvedValue([...movs, { ...walletBack, payment_method }]);
+          const after = await service.getCloseReport(SESSION_ID);
+          expect(after.consolidated).toEqual(before.consolidated);
+          expect(after.outflows).toEqual(before.outflows);
+          expect(after.cash.expected).toBe(before.cash.expected);
+        }
+      });
+
+      it('si el saldo a favor también entró en esa caja, se ven las dos', async () => {
+        wire(base, [ord(1, 100000)]);
+        prismaMock.cash_register_movements.findMany.mockResolvedValue([
+          ...movs, { ...walletBack, id: 11, type: 'sale', reference: null }, walletBack,
+        ]);
+        const report = await service.getCloseReport(SESSION_ID);
+        expect(report.consolidated.rows.find((r) => r.method === 'wallet')).toMatchObject({
+          entered: 9000, exited: 9000, expected: 0,
+        });
+      });
+
+      it('un cierre anterior sigue mostrando lo mismo', async () => {
+        wire({ ...base, status: 'closed', closed_at: T(21), actual_closing_amount: 187000, summary: {} }, [ord(1, 100000)]);
+        prismaMock.cash_register_movements.findMany.mockResolvedValue([...movs, walletBack]);
+        const report = await service.getCloseReport(SESSION_ID);
+        expect(report.consolidated.rows.find((r) => r.method === 'wallet')).toMatchObject({ exited: 9000 });
+      });
+
+      it('cerrar la caja guarda el resumen sin esa salida', async () => {
+        prismaMock.cash_register_sessions.findFirst
+          .mockResolvedValueOnce({ ...OPEN_SESSION })
+          .mockResolvedValueOnce({ ...OPEN_SESSION, status: 'closed' });
+        prismaMock.cash_register_movements.findMany.mockResolvedValue([...movs, walletBack]);
+        prismaMock.orders = { findMany: jest.fn().mockResolvedValue([]) };
+        prismaMock.refunds = { findMany: jest.fn().mockResolvedValue([]) };
+        await service.closeSession(SESSION_ID, { actual_closing_amount: 187000 } as any);
+        const { data } = prismaMock.cash_register_sessions.updateMany.mock.calls[0][0];
+        expect(data.summary.consolidated.rows.map((r: any) => r.method)).not.toContain('wallet');
+        expect(data.summary.outflows).toHaveLength(4);
+        expect(data.expected_closing_amount).toBe(187000);
+      });
     });
 
     it('sesión cerrada sin snapshot (vieja): calcula en vivo con counted', async () => {

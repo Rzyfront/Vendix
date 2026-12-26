@@ -68,6 +68,9 @@ export function ticketDeliveryRank(ticket: KitchenTicket): number {
 export const DELIVERY_BUTTON_CLASSES =
   '!h-12 !text-base !font-bold !bg-[var(--color-success-700)] !text-[color:var(--color-surface)]';
 
+/** QUI-1368 — botones del pie de una comanda con platos: 44px, para tocarlos con el dedo. */
+export const ACTION_BUTTON_CLASSES = '!h-11';
+
 /** El producto ya salió de la estación: listo, o listo y entregado por el mesero. */
 export function isDishDone(item: KitchenTicketItem): boolean {
   return item.status === 'ready' || item.status === 'delivered';

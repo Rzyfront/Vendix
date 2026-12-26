@@ -276,7 +276,7 @@ function build() {
     redeem: jest.fn().mockResolvedValue('ok'),
   };
   const registry = new AIToolRegistry(confirmations as any, events);
-  registry.registerMany(createFiscalImportVexTools({ bulkImport, s3 }));
+  registry.registerMany(createFiscalImportVexTools({ bulkImport, s3, journalEntries: journal }));
 
   const attach = (rows: Array<Record<string, unknown>>, name = 'Asientos enero.xlsx') =>
     attachments.read.mockResolvedValue({
@@ -457,7 +457,7 @@ describe('prepare_fiscal_import · valida sin escribir', () => {
       expect(out.revision_de_cuadre.asientos[0]).toMatchObject({
         asiento: 'B-001', debitos: 500000, creditos: 400000, diferencia: 100000, cuadra: 'No cuadra',
       });
-      expect(out.por_que_no).toBe('Hay 12 filas con error: no se importa nada hasta corregirlas.');
+      expect(out.por_que_no).toMatch(/^Hay 12 filas con error: no se importa nada hasta corregirlas/);
       expect(out.note).toMatch(/nunca se importa a medias/);
     }));
 
@@ -615,6 +615,24 @@ describe('apply_fiscal_import · solo tras vista previa y confirmación', () => 
       expect(ctx.db.tables.accounting_entries).toHaveLength(2);
     }));
 
+  it('más de 60 asientos: importa todos, detalla 60 y dice cuántos quedan', () =>
+    scope(async () => {
+      const ctx = build();
+      ctx.attach(
+        Array.from({ length: 61 }, (_, i) => [
+          line(`L-${i}`, '110505', 10, ''),
+          line(`L-${i}`, '111005', '', 10),
+        ]).flat(),
+      );
+      const prep = await read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_l' });
+
+      const out = await confirm(ctx.registry, { import_reference: prep.import_reference });
+
+      expect(out.total.asientos).toBe(61);
+      expect(out.asientos).toHaveLength(60);
+      expect(out).toMatchObject({ has_more: true, asientos_no_mostrados: 1 });
+    }));
+
   it('saldos iniciales: un solo asiento en la fecha de corte', () =>
     scope(async () => {
       const ctx = build();
@@ -647,12 +665,12 @@ describe('apply_fiscal_import · solo tras vista previa y confirmación', () => 
       expect(ctx.confirmations.issue).not.toHaveBeenCalled();
       expect(error).toBeTruthy();
       expect(JSON.stringify(error?.getResponse?.() ?? error?.message)).toContain(
-        'Hay 2 filas con error: no se importa nada hasta corregirlas.',
+        'Hay 2 filas con error: no se importa nada hasta corregirlas y revisar de nuevo con prepare_fiscal_import.',
       );
       void preview;
 
       const out = await confirm(ctx.registry, { import_reference: prep.import_reference });
-      expect(out.error).toBe('Hay 2 filas con error: no se importa nada hasta corregirlas.');
+      expect(out.error).toBe('Hay 2 filas con error: no se importa nada hasta corregirlas y revisar de nuevo con prepare_fiscal_import.');
       expect(ctx.importEntries).not.toHaveBeenCalled();
       expect(ctx.db.writes).toEqual([]);
       expect(ctx.db.tables.accounting_entries).toEqual([]);

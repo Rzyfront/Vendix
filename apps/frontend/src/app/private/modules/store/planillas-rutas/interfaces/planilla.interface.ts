@@ -1,3 +1,5 @@
+import { ConfirmDispatchNoteItemSerialsDto } from '../../dispatch-notes/interfaces/dispatch-note.interface';
+
 export type DispatchRouteStatus =
   | 'draft'
   | 'dispatched'
@@ -91,6 +93,15 @@ export interface DispatchNoteItemSummary {
   total_price: string | number;
   product?: { id: number; name: string } | null;
   product_variant?: { id: number; name?: string | null; sku?: string | null } | null;
+  /** Serials dispatched on the line (absent when it has none). */
+  serials?: Array<{ id: number; serial_number: string }>;
+}
+
+/** Combined collection: amount per payment method. */
+export interface StopPaymentBreakdown {
+  cash?: number;
+  transfer?: number;
+  card?: number;
 }
 
 export interface DispatchNoteSummary {
@@ -169,6 +180,8 @@ export interface DispatchRouteStop {
   withholding_breakdown?: { retefuente?: number; reteiva?: number; reteica?: number } | null;
   credit_amount: string | number;
   payment_method?: string | null;
+  /** Set only when the customer paid with several methods. */
+  payment_breakdown?: StopPaymentBreakdown | null;
   notes?: string | null;
   settled_at?: string | null;
   released_at?: string | null;
@@ -315,6 +328,8 @@ export interface PartialStopItemDto {
   reason_note?: string;
   disposition: PartialItemDisposition;
   disposition_reason?: string;
+  /** Serials that were not delivered (lines dispatched with serials). */
+  serial_number_ids?: number[];
 }
 
 export interface SettleStopDto {
@@ -327,7 +342,10 @@ export interface SettleStopDto {
   withholding_amount?: number;
   withholding_breakdown?: { retefuente?: number; reteiva?: number; reteica?: number };
   payment_method?: string;
+  payment_breakdown?: StopPaymentBreakdown;
   notes?: string;
+  /** Why the customer rejected it. */
+  reason?: string;
 }
 
 export interface CreateStopDto {
@@ -378,6 +396,8 @@ export interface CloseDispatchRouteDto {
   /** Open cash-register session that receives the collection (D7/D9). */
   cash_register_session_id?: number;
   notes?: string;
+  /** Units that stayed out on a route that left without serials. */
+  item_serials?: ConfirmDispatchNoteItemSerialsDto[];
 }
 
 /** `GET /store/dispatch-routes/:id/close-options` → `data`. */
@@ -390,6 +410,113 @@ export interface RouteCloseOptions {
     opened_by: { id: number; name: string };
     opened_at: string;
   }>;
+}
+
+// ============================================================================
+// Quick close (QUI-1376)
+// ============================================================================
+
+/** `release`: not delivered, free for another route. `reject`: back to stock. */
+export type QuickCloseAction = 'deliver' | 'release' | 'reject';
+export type QuickCloseMethod = 'cash' | 'transfer' | 'card';
+
+export interface QuickCloseWithholding {
+  retefuente?: number;
+  reteiva?: number;
+  reteica?: number;
+}
+
+export interface QuickCloseStopDto {
+  stop_id: number;
+  action: QuickCloseAction;
+  payment_method?: QuickCloseMethod;
+  items?: Array<{
+    dispatch_note_item_id: number;
+    undelivered_quantity: number;
+    /** Which units come back, when only part of a line with serials does. */
+    serial_number_ids?: number[];
+  }>;
+  withholding_breakdown?: QuickCloseWithholding;
+  /** Installments credit only: what the customer paid. */
+  collected_amount?: number;
+}
+
+export interface QuickCloseItemRow {
+  id: number;
+  name: string;
+  sku: string | null;
+  dispatched_quantity: number;
+  undelivered_quantity: number;
+  delivered_quantity: number;
+  total: number;
+  undelivered_amount: number;
+  /** Only lines dispatched with serials. */
+  serials?: Array<{ id: number; serial_number: string }>;
+}
+
+export interface QuickCloseRow {
+  stop_id: number;
+  stop_sequence: number;
+  /** `registered`: settled before with the detailed close; read-only. */
+  source: 'registered' | 'quick';
+  action: QuickCloseAction;
+  dispatch_note_id: number;
+  dispatch_number: string;
+  order_number: string | null;
+  customer_name: string;
+  grand_total: number;
+  delivered_amount: number;
+  undelivered_amount: number;
+  already_paid: number;
+  collected_amount: number;
+  max_collected: number;
+  withholding_amount: number;
+  payment_method: string;
+  is_prepaid: boolean;
+  is_installments: boolean;
+  needs_withholding: boolean;
+  card_due_amount: number;
+  refund_due: number;
+  /** Credit sale: value that came back and the debt still includes. */
+  credit_undiscounted: number;
+  /** Value that came back and the pending datáfono payment still includes. */
+  card_undiscounted: number;
+  items: QuickCloseItemRow[];
+  error: string | null;
+}
+
+export interface QuickCloseSummary {
+  stops_count: number;
+  delivered_count: number;
+  removed_count: number;
+  items_delivered: number;
+  items_returned: number;
+  delivered_amount: number;
+  already_paid: number;
+  withholding_total: number;
+  refund_due_total: number;
+  expected_total: number;
+  expected_cash: number;
+  by_method: Array<{ method: string; amount: number; stops: number }>;
+  errors_count: number;
+}
+
+/** `POST /store/dispatch-routes/:id/quick-close/preview` → `data`. */
+export interface QuickClosePreview {
+  route: { id: number; route_number: string; status: DispatchRouteStatus };
+  stops: QuickCloseRow[];
+  summary: QuickCloseSummary;
+  /** What the user confirms; any later change makes it stale. */
+  token: string;
+}
+
+export interface QuickCloseDto {
+  stops: QuickCloseStopDto[];
+  preview_token: string;
+  received_total: number;
+  difference_reason?: string;
+  cash_register_session_id?: number;
+  item_serials?: ConfirmDispatchNoteItemSerialsDto[];
 }
 
 export interface VoidDispatchRouteDto {
@@ -504,6 +631,9 @@ export interface RouteSheetCurrentStop {
   is_prepaid?: boolean;
   /** Live amount still owed on the stop (0 when prepaid). */
   pending_amount?: number;
+  /** Order of the remisión and what it owes now, shared by all its rows. */
+  order_id?: number | null;
+  order_balance?: number | null;
   /** «Por cobrar con datáfono»: pending card-terminal payment (0 when none). */
   card_due_amount?: number;
 }

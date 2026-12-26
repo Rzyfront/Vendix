@@ -10,6 +10,7 @@ import {
   Delete,
   Body,
   Param,
+  ParseIntPipe,
   Query,
   HttpCode,
   HttpStatus,
@@ -22,6 +23,7 @@ import { LEGACY_AI_SOURCES } from '../../../common/ai-scan-jobs/ai-scan-sources'
 import { ExpensesService } from './expenses.service';
 import { ExpenseFlowService } from './expense-flow/expense-flow.service';
 import { ExpenseScannerService } from './expense-scanner.service';
+import { ExpenseReceiptService } from './expense-receipt.service';
 import { S3Service } from '../../../common/services/s3.service';
 import {
   discardQueuedDocument,
@@ -54,6 +56,7 @@ export class ExpensesController {
     private readonly response_service: ResponseService,
     private readonly ai_monitor: AiJobMonitorService,
     private readonly s3_service: S3Service,
+    private readonly expense_receipt_service: ExpenseReceiptService,
   ) {}
 
   @Get()
@@ -223,6 +226,25 @@ export class ExpensesController {
   @Permissions('store:expenses:read')
   async findOne(@Param('id') id: string) {
     const result = await this.expenses_service.findOne(+id);
+    return this.response_service.success(result);
+  }
+
+  /** QUI-1369: short-lived private link to the receipt of an expense. */
+  @Get(':id/receipt')
+  @Permissions('store:expenses:read')
+  async getReceipt(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.expense_receipt_service.getReceipt(id);
+    return this.response_service.success(result);
+  }
+
+  /** QUI-1369: one page of a PDF receipt as an image, for the in-app viewer. */
+  @Get(':id/receipt/pages/:page')
+  @Permissions('store:expenses:read')
+  async getReceiptPage(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('page', ParseIntPipe) page: number,
+  ) {
+    const result = await this.expense_receipt_service.getPage(id, page);
     return this.response_service.success(result);
   }
 

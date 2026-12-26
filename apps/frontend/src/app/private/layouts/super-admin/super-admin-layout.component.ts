@@ -20,12 +20,15 @@ import { ActiveTenantContextService } from '../../../core/services/active-tenant
 import { PaywallOutletComponent } from '../../../shared/components/ai-paywall-modal/paywall-outlet.component';
 import { FiscalGateOutletComponent } from '../../../core/components/fiscal-gate-outlet.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { MenuCompactService } from '../../../core/services/menu-compact.service';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
 import { SupportService } from '../../modules/super-admin/support/services/support.service';
 import { timer } from 'rxjs';
 import { switchMap, filter } from 'rxjs/operators';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
+import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-super-admin-layout',
@@ -49,7 +52,8 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
         subtitle="Super Administrador"
         [vlink]="organizationSlug() || currentVlink"
         [collapsed]="sidebarCollapsed()"
-        (expandSidebar)="toggleSidebar()"
+        (expandSidebar)="menuCompact.expandForNow()"
+        (itemChosen)="menuCompact.restore()"
       >
       </app-sidebar>
 
@@ -179,7 +183,9 @@ export class SuperAdminLayoutComponent {
   });
 
   // --- Local state signals ---
-  readonly sidebarCollapsed = signal(false);
+  /** QUI-1395: amplio o compacto, recordado en este equipo. */
+  protected readonly menuCompact = inject(MenuCompactService);
+  readonly sidebarCollapsed = this.menuCompact.collapsed;
 
   // --- Support tickets open count ---
   private readonly openTicketsCount = signal(0);
@@ -257,6 +263,7 @@ export class SuperAdminLayoutComponent {
     '/super-admin/fiscal/accounting': 'Contabilidad',
     '/super-admin/fiscal/onboarding': 'Onboarding fiscal',
     '/super-admin/fiscal/uvt': 'UVT por año',
+    '/super-admin/fiscal/official-table': 'Tabla oficial fiscal',
     '/super-admin/fiscal/accounting/chart-of-accounts': 'Plan de Cuentas',
     '/super-admin/fiscal/accounting/journal-entries': 'Asientos Contables',
     '/super-admin/fiscal/accounting/account-mappings': 'Mapeos Contables',
@@ -265,6 +272,10 @@ export class SuperAdminLayoutComponent {
     '/super-admin/system/ai-engine': 'AI Engine',
     '/super-admin/system/integrations/meta-whatsapp':
       'Integraciones / Meta / WhatsApp',
+    '/super-admin/system/integrations/vendix-whatsapp':
+      'Integraciones / WhatsApp de Vendix',
+    '/super-admin/system/integrations/mcp':
+      'Integraciones / Inteligencia artificial (MCP)',
     '/super-admin/system/integrations/messaging-prices':
       'Integraciones / Precios de mensajería',
     '/super-admin/system/templates': 'Plantillas',
@@ -442,6 +453,16 @@ export class SuperAdminLayoutComponent {
             route: '/super-admin/system/integrations/meta-whatsapp',
           },
           {
+            label: 'Integraciones · WhatsApp de Vendix',
+            icon: 'circle',
+            route: '/super-admin/system/integrations/vendix-whatsapp',
+          },
+          {
+            label: 'Integraciones · Inteligencia artificial (MCP)',
+            icon: 'circle',
+            route: '/super-admin/system/integrations/mcp',
+          },
+          {
             label: 'Integraciones · Precios de mensajería',
             icon: 'circle',
             route: '/super-admin/system/integrations/messaging-prices',
@@ -500,6 +521,11 @@ export class SuperAdminLayoutComponent {
             icon: 'calculator',
             route: '/super-admin/fiscal/uvt',
           },
+          {
+            label: 'Tabla oficial fiscal',
+            icon: 'landmark',
+            route: '/super-admin/fiscal/official-table',
+          },
         ],
       },
     ];
@@ -508,6 +534,9 @@ export class SuperAdminLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    inject(ReadingPreferencesService).applyWhile(this.destroyRef);
+    // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
+    inject(PanelHistoryService).attach('super-admin', this.destroyRef);
 
     // El shell admin scrollea solo en su contenedor interno: se bloquea el
     // scroll de html/body mientras este layout vive (las paginas publicas no
@@ -576,7 +605,7 @@ export class SuperAdminLayoutComponent {
     if (this.sidebarRef?.isMobile()) {
       this.sidebarRef.toggleSidebarState();
     } else {
-      this.sidebarCollapsed.update((v) => !v);
+      this.menuCompact.toggle();
     }
   }
 
@@ -589,6 +618,9 @@ export class SuperAdminLayoutComponent {
     let title = this.routeTitles[path];
     if (!title && path.startsWith('/super-admin/video-library/') && path.endsWith('/edit')) {
       title = 'Editar Video';
+    }
+    if (!title && path.startsWith('/super-admin/mi-perfil')) {
+      title = 'Mi perfil';
     }
     if (title) {
       this.breadcrumb.set({ parent: 'Super Administrador', current: title });

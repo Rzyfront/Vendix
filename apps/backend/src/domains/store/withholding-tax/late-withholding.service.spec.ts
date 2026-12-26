@@ -155,8 +155,17 @@ function buildDb() {
   };
 
   const client = {
+    $queryRaw: jest.fn(async (_sql: TemplateStringsArray, org: number, invoice_id: number) =>
+      lates.filter((r) => r.organization_id === org && r.invoice_id === invoice_id),
+    ),
     late_withholdings,
     withholding_calculations,
+    // Documento soporte: 31-dic 23:30 en Bogotá ya es 1-ene en UTC.
+    invoices: {
+      findFirst: jest.fn(async (): Promise<{ issue_date: Date } | null> => ({
+        issue_date: new Date('2027-01-01T04:30:00Z'),
+      })),
+    },
     purchase_orders: {
       findFirst: jest.fn(async ({ where }: any) => {
         const po = orders.get(where.id);
@@ -239,6 +248,83 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
       payment_amount: amount,
     });
 
+  describe('lo que descontaría un pago, antes de hacerlo (QUI-1380)', () => {
+    const quote = (payment_amount: number) =>
+      service.previewOnPayment({
+        organization_id: ORG,
+        purchase_order_id: 100,
+        supplier_id: SUPPLIER,
+        payment_amount,
+      });
+
+    it.each([1_190_000, 25_000, 24_999])('dice lo mismo que descuenta el pago de %d', async (amount) => {
+      await seedPending();
+      const quoted = await quote(amount);
+      // Preguntar no aplica nada.
+      expect(db.lates[0].status).toBe('pending');
+      expect(db.calculations).toHaveLength(0);
+      expect((await pay(100, 900, amount)).withholding_amount).toBe(quoted);
+      expect(quoted).toBe(amount >= 25_000 ? 25_000 : 0);
+    });
+
+    it('sin retención pendiente o sin la UVT del año no descuenta', async () => {
+      expect(await quote(500_000)).toBe(0);
+      await seedPending();
+      resolvePracticed.mockRejectedValue(uvtMissing());
+      expect(await quote(500_000)).toBe(0);
+    });
+  });
+
+  describe('nota de ajuste sobre el documento que la dejó pendiente (QUI-1382)', () => {
+    const adjust = (subtotal_amount: number, tax_amount: number) =>
+      service.adjustForSupportNote(db.client as any, {
+        organization_id: ORG,
+        related_invoice_id: 55,
+        invoice_number: 'NA1',
+        subtotal_amount,
+        tax_amount,
+      });
+
+    it('una nota parcial baja la base y el pago retiene sobre lo que queda', async () => {
+      await seedPending();
+      await expect(adjust(400_000, 76_000)).resolves.toBeNull();
+      expect(db.lates[0].status).toBe('pending');
+
+      await pay(100, 900, 500_000);
+      const { base, ivaAmount } = resolvePracticed.mock.calls[0][0];
+      expect([Number(base), Number(ivaAmount)]).toEqual([600_000, 114_000]);
+    });
+
+    it('una nota total la cierra: el pago ya no retiene', async () => {
+      await seedPending();
+      await adjust(1_000_000, 190_000);
+      expect(db.lates[0].status).toBe('not_applicable');
+      expect((await pay(100, 900, 1_190_000)).withholding_amount).toBe(0);
+    });
+
+    it('si un pago ya la descontó, la entrega para devolverla y no la cambia', async () => {
+      await seedPending();
+      await pay(100, 900, 1_190_000);
+      await expect(adjust(400_000, 76_000)).resolves.toEqual({
+        purchase_order_id: 100,
+        subtotal_amount: 1_000_000,
+        tax_amount: 190_000,
+      });
+      expect(db.lates[0]).toMatchObject({ status: 'applied', base_amount: 1_000_000 });
+    });
+
+    it('si la base bajó mientras se calculaba el pago, ese pago no la descuenta', async () => {
+      await seedPending();
+      resolvePracticed.mockImplementationOnce(async () => {
+        await adjust(400_000, 76_000);
+        return { lines: [LINE], uvt_value_used: 49_799, counterparty_type: 'juridica' };
+      });
+      expect((await pay(100, 900, 1_190_000)).withholding_amount).toBe(0);
+      expect(db.lates[0].status).toBe('pending');
+      expect(db.calculations).toHaveLength(0);
+    });
+  });
+
   describe('(a) pago de una compra con saldo → se aplica sola y una vez', () => {
     it('descuenta la retención del pago, la registra en la compra y la marca aplicada', async () => {
       await seedPending();
@@ -266,8 +352,53 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
           base: 1_000_000,
           ivaAmount: 190_000,
           year: 2027,
+          // Fecha civil de Colombia: decide la versión oficial (QUI-1208).
+          on_date: '2026-12-31',
         }),
       );
+    });
+
+    it.each([
+      ['la de la factura del proveedor', { supplier_invoice_date: new Date('2027-03-10T00:00:00Z'), order_date: new Date('2027-02-01T15:00:00Z') }, '2027-03-10'],
+      ['la del pedido', { supplier_invoice_date: null, order_date: new Date('2027-02-02T03:00:00Z') }, '2027-02-01'],
+      ['ninguna si es de otro año gravable', { supplier_invoice_date: null, order_date: new Date('2026-11-01T15:00:00Z') }, undefined],
+    ])('sin documento soporte usa la fecha de la compra: %s (QUI-1208)', async (_case, purchase, on_date) => {
+      await seedPending();
+      db.client.invoices.findFirst.mockResolvedValueOnce(null);
+      db.client.purchase_orders.findFirst.mockResolvedValueOnce(purchase as any);
+
+      await pay(100, 900, 500_000);
+
+      expect(resolvePracticed.mock.calls[0][0].on_date).toBe(on_date);
+    });
+
+    it('dice al motor qué se compró: del documento soporte o de la compra (QUI-1208)', async () => {
+      await seedPending();
+      db.client.invoices.findFirst.mockResolvedValueOnce({
+        issue_date: new Date('2027-03-10T00:00:00Z'),
+        invoice_items: [
+          { total_amount: 1190, tax_amount: 190, product: { product_type: 'service' } },
+          { total_amount: 500, tax_amount: 0, product: null },
+        ],
+      } as any);
+      await pay(100, 900, 10_000);
+      expect(resolvePracticed.mock.calls[0][0].items).toEqual([
+        { product_type: 'service', base: 1000, ivaAmount: 190 },
+        { product_type: null, base: 500, ivaAmount: 0 },
+      ]);
+
+      db.client.invoices.findFirst.mockResolvedValueOnce(null);
+      db.client.purchase_orders.findFirst.mockResolvedValueOnce({
+        supplier_invoice_date: null,
+        order_date: new Date('2027-02-02T15:00:00Z'),
+        purchase_order_items: [
+          { quantity_ordered: 3, unit_cost: 200, tax_amount: 114, products: { product_type: 'physical' } },
+        ],
+      } as any);
+      await pay(100, 901, 10_000);
+      expect(resolvePracticed.mock.calls[1][0].items).toEqual([
+        { product_type: 'physical', base: 600, ivaAmount: 114 },
+      ]);
     });
 
     it('si aún falta la UVT, el pago sigue sin descuento y la retención queda pendiente', async () => {
@@ -748,6 +879,15 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
       });
 
       it('NIT de organización: el pago de la tienda A al mismo proveedor descuenta la aplazada de la tienda B, una sola vez', async () => {
+        // `invoices` solo se lee desde su propia tienda, como en producción.
+        const invoice_stores: unknown[] = [];
+        db.client.invoices.findFirst.mockImplementation(async () => {
+          const store_id = RequestContextService.getContext()?.store_id;
+          invoice_stores.push(store_id);
+          return store_id === STORE_B
+            ? { issue_date: new Date('2027-01-01T04:30:00Z') }
+            : null;
+        });
         const deduction = await payFrom(STORE_A, STORE_A_PURCHASE, 901);
 
         expect(deduction).toMatchObject({
@@ -767,6 +907,11 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
             role: 'practiced',
           }),
         ]);
+        // Con la fecha del documento de B, que la tienda A no puede ver.
+        expect(invoice_stores).toEqual([STORE_B]);
+        expect(resolvePracticed).toHaveBeenCalledWith(
+          expect.objectContaining({ on_date: '2026-12-31' }),
+        );
         // La pendiente de OTRA compra (la 100) no la toma este pago.
         expect(db.lates[0].status).toBe('pending');
 

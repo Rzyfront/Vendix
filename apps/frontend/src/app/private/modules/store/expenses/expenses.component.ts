@@ -34,6 +34,7 @@ import { ExpenseScannerModalComponent } from './components/expense-scanner/expen
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { openDocumentFromQuery } from '../../../../shared/utils/open-document-from-query.util';
 import { ExpensesService } from './services/expenses.service';
+import { reloadOnPageSizeChange } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-expenses',
@@ -128,6 +129,7 @@ export class ExpensesComponent implements VexiUiHost, OnDestroy {
   constructor() {
     this.currencyService.loadCurrency();
     this.store.dispatch(loadExpenses());
+    reloadOnPageSizeChange(() => this.store.dispatch(loadExpenses()));
     this.store.dispatch(loadExpensesSummary());
     this.store.dispatch(loadExpenseCategories());
     this.vexiHosts.register(this);

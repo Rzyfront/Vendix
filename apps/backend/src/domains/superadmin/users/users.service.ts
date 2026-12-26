@@ -15,6 +15,7 @@ import * as bcrypt from 'bcrypt';
 import { DefaultPanelUIService } from '../../../common/services/default-panel-ui.service';
 import { StaffProvisioningService } from '../../../common/services/staff-provisioning.service';
 import { toTitleCase } from '@common/utils/format.util';
+import { changeUserConfig } from '@common/utils/user-config.util';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { SyncPanelUiDto } from './dto/sync-panel-ui.dto';
@@ -378,16 +379,25 @@ export class UsersService {
     }
 
     // Check if user has important data that shouldn't be deleted
-    const [ordersCount, auditLogsCount] = await Promise.all([
+    const [ordersCount, auditLogsCount, ...attendanceCounts] = await Promise.all([
       this.prisma.orders.count({
         where: { customer_id: id },
       }),
       this.prisma.audit_logs.count({
         where: { user_id: id },
       }),
+      // QUI-1375: el historial de asistencia nunca se borra.
+      this.prisma.attendance_records.count({ where: { user_id: id } }),
+      this.prisma.attendance_marks.count({ where: { actor_user_id: id } }),
+      this.prisma.attendance_exclusions.count({ where: { user_id: id } }),
+      this.prisma.attendance_consents.count({ where: { user_id: id } }),
     ]);
 
-    if (ordersCount > 0 || auditLogsCount > 0) {
+    if (
+      ordersCount > 0 ||
+      auditLogsCount > 0 ||
+      attendanceCounts.some((count) => count > 0)
+    ) {
       // Instead of deleting, deactivate the user
       return this.deactivateUser(id);
     }
@@ -819,52 +829,39 @@ export class UsersService {
 
     for (const settings of settings_list) {
       try {
-        const config = (settings.config as any) || {};
-        const current_panel_ui = config.panel_ui || {};
         let changed = false;
+        // Se vuelve a leer con la fila bloqueada: la lista de arriba pudo quedar
+        // vieja y guardaría encima de lo que la persona acaba de cambiar.
+        await changeUserConfig(this.prisma, settings.user_id, (config) => {
+          const current_panel_ui = config.panel_ui || {};
+          const new_panel_ui = { ...current_panel_ui };
 
-        const new_panel_ui = { ...current_panel_ui };
+          for (const app_type of target_app_types) {
+            if (!default_panel_ui[app_type]) continue;
 
-        for (const app_type of target_app_types) {
-          if (!default_panel_ui[app_type]) continue;
-
-          if (strategy === 'replace') {
-            new_panel_ui[app_type] = { ...default_panel_ui[app_type] };
-            changed = true;
-          } else {
-            // merge: add missing keys, keep existing values
-            const current_app = current_panel_ui[app_type] || {};
-            const merged = { ...current_app };
-
-            for (const [key, value] of Object.entries(
-              default_panel_ui[app_type],
-            )) {
-              if (!(key in merged)) {
-                merged[key] = value;
-                changed = true;
+            if (strategy === 'replace') {
+              new_panel_ui[app_type] = { ...default_panel_ui[app_type] };
+              changed = true;
+            } else {
+              // merge: add missing keys, keep existing values
+              const merged = { ...(current_panel_ui[app_type] || {}) };
+              for (const [key, value] of Object.entries(default_panel_ui[app_type])) {
+                if (!(key in merged)) {
+                  merged[key] = value;
+                  changed = true;
+                }
               }
+              new_panel_ui[app_type] = merged;
             }
-
-            new_panel_ui[app_type] = merged;
           }
-        }
 
-        if (!changed && strategy === 'merge') {
+          return changed ? { ...config, panel_ui: new_panel_ui } : null;
+        });
+
+        if (!changed) {
           skipped++;
           continue;
         }
-
-        // Update user_settings
-        await this.prisma.user_settings.update({
-          where: { id: settings.id },
-          data: {
-            config: {
-              ...config,
-              panel_ui: new_panel_ui,
-            },
-            updated_at: new Date(),
-          },
-        });
 
         updated++;
       } catch (error) {

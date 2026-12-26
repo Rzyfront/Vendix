@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, signal, inject } from '@angular/core';
+import { Component, DestroyRef, computed, effect, signal, inject } from '@angular/core';
 
 import {
   AbstractControl,
@@ -15,16 +15,9 @@ import {
   DragDropModule,
   moveItemInArray,
 } from '@angular/cdk/drag-drop';
-import {
-  catchError,
-  forkJoin,
-  map,
-  of,
-  startWith,
-  firstValueFrom,
-} from 'rxjs';
+import { startWith, firstValueFrom } from 'rxjs';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import {
   selectStoreSettings,
@@ -46,6 +39,7 @@ import {
   SliderImage,
   SliderPhoto,
 } from './interfaces';
+import { crossSellProductOptions$ } from './utils/cross-sell-product-options.util';
 import { catalogPayload } from './utils/quick-filters-payload.util';
 import type { SliderActionType } from './interfaces';
 import { FooterSettingsFormComponent } from './components/footer-settings-form';
@@ -67,7 +61,8 @@ import {
 import { dataUrlToFile } from '../../../../shared/utils';
 import { SelectorOption } from '../../../../shared/components/selector/selector.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
-import { Product, ProductState } from '../products/interfaces';
+import { ProductState } from '../products/interfaces';
+import { panelHour } from '../../../../shared/utils/panel-reading.util';
 
 type HomeSectionKey =
   | 'slider'
@@ -401,7 +396,9 @@ export class EcommerceComponent {
   // Slider images
   readonly sliderImages = signal<SliderImage[]>([]);
   readonly activeImageIndex = signal(0);
-  readonly isUploadingImage = signal(false);
+  readonly isUploadingImage = computed(() =>
+    this.sliderImages().some((image) => image.uploading),
+  );
   readonly sliderProductOptions = signal<SelectorOption[]>([]);
   readonly sliderCategoryOptions = signal<SelectorOption[]>([]);
   readonly sliderBrandOptions = signal<SelectorOption[]>([]);
@@ -484,10 +481,18 @@ export class EcommerceComponent {
   // Logo state
   readonly isUploadingLogo = signal(false);
   readonly logoPreview = signal<string | null>(null);
+  /** El que no se pudo subir, para reintentar sin volver a elegirlo. */
+  readonly failedLogo = signal<string | null>(null);
   logoKey: string | null = null;
   readonly isUploadingFavicon = signal(false);
   readonly faviconPreview = signal<string | null>(null);
+  /** El que no se pudo subir, para reintentar sin volver a elegirlo. */
+  readonly failedFavicon = signal<string | null>(null);
   faviconKey: string | null = null;
+  /** Una foto que ya se ve pero aún sube: guardar ahora la dejaría por fuera. */
+  readonly isUploadingAnyImage = computed(
+    () => this.isUploadingImage() || this.isUploadingLogo() || this.isUploadingFavicon(),
+  );
 
   // Image source modal state (slider multi / logo single / favicon single)
   readonly MAX_SLIDER_IMAGES = 5;
@@ -527,6 +532,7 @@ export class EcommerceComponent {
     const isPristine = this.settingsForm.pristine;
     const isInvalid = this.settingsForm.invalid;
     const isSaving = this.isSaving();
+    const isUploading = this.isUploadingAnyImage();
 
     if (this.isSetupMode()) {
       actions.push({
@@ -560,13 +566,15 @@ export class EcommerceComponent {
       id: 'save',
       label: isSaving
         ? 'Guardando...'
-        : this.isSetupMode()
-          ? 'Configurar Tienda'
-          : 'Guardar Cambios',
+        : isUploading
+          ? 'Subiendo imagen...'
+          : this.isSetupMode()
+            ? 'Configurar Tienda'
+            : 'Guardar Cambios',
       variant: 'primary',
-      icon: isSaving ? undefined : 'save',
-      loading: isSaving,
-      disabled: isSaving || isPristine || isInvalid,
+      icon: isSaving || isUploading ? undefined : 'save',
+      loading: isSaving || isUploading,
+      disabled: isSaving || isUploading || isPristine || isInvalid,
     });
 
     return actions;
@@ -578,8 +586,23 @@ export class EcommerceComponent {
     this.loadSliderTargetOptions();
     this.currencyService.loadCurrency();
     this.checkShippingStatus();
+    this.landOnLinkedBlock(inject(ActivatedRoute).snapshot.fragment);
 
     this.destroyRef.onDestroy(() => {});
+  }
+
+  /**
+   * A link to a block (`/admin/ecommerce#section-cart`) lands on it, once: saving
+   * reloads the form and must not move the screen. The form renders after the
+   * loading state leaves, hence the timer.
+   */
+  private landOnLinkedBlock(fragment: string | null): void {
+    let pending = !!fragment;
+    effect(() => {
+      if (this.isLoading() || !pending) return;
+      pending = false;
+      setTimeout(() => document.getElementById(fragment!)?.scrollIntoView({ block: 'start' }));
+    });
   }
 
   /**
@@ -989,13 +1012,9 @@ export class EcommerceComponent {
               response.config.inicio?.favicon_url ||
               response.branding?.favicon_url ||
               this.getStoreBrandingFaviconUrl();
-            if (faviconUrl) {
-              this.faviconPreview.set(faviconUrl);
-              this.faviconKey = faviconUrl;
-            } else {
-              this.faviconPreview.set(null);
-              this.faviconKey = null;
-            }
+            // El ícono del panel solo se muestra: guardarlo lo volvería propio.
+            this.faviconPreview.set(faviconUrl || null);
+            this.faviconKey = response.config.inicio?.favicon_url || null;
 
             // Cargar imágenes del slider
             if (response.config.slider?.photos) {
@@ -1088,7 +1107,7 @@ export class EcommerceComponent {
           const faviconUrl =
             template.inicio?.favicon_url || this.getStoreBrandingFaviconUrl();
           this.faviconPreview.set(faviconUrl);
-          this.faviconKey = faviconUrl;
+          this.faviconKey = template.inicio?.favicon_url || null;
           this.sliderImages.set([]);
           this.activeImageIndex.set(0);
           // Cargar defaults del footer
@@ -1104,44 +1123,9 @@ export class EcommerceComponent {
 
   /** QUI-1138: hasta 500 productos activos + los guardados fuera de ese corte. */
   private loadCrossSellProductOptions(savedIds: number[] = []): void {
-    const list$ = this.productService
-      .getProducts({ page: 1, limit: 500, state: ProductState.ACTIVE })
-      .pipe(
-        map((response) => response.data ?? []),
-        catchError(() => of([] as Product[])),
-      );
-    const ids = Array.from(
-      new Set(savedIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)),
-    );
-    list$
+    crossSellProductOptions$(this.productService, savedIds)
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((products) => {
-        const listed = new Set(products.map((p) => Number(p.id)));
-        const missing = ids.filter((id) => !listed.has(id));
-        const toOption = (p: Product): SelectorOption => ({
-          value: p.id,
-          label: p.name,
-          description: p.sku || undefined,
-        });
-        this.crossSellProductOptions.set(products.map(toOption));
-        if (missing.length === 0) return;
-        forkJoin(
-          missing.map((id) =>
-            this.productService
-              .getProductById(id)
-              .pipe(catchError(() => of(null as Product | null))),
-          ),
-        )
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe((extra) => {
-            const found = extra.filter((p): p is Product => p !== null);
-            if (found.length === 0) return;
-            this.crossSellProductOptions.update((options) => [
-              ...options,
-              ...found.map(toOption),
-            ]);
-          });
-      });
+      .subscribe((options) => this.crossSellProductOptions.set(options));
   }
 
   private loadSliderTargetOptions(): void {
@@ -1226,7 +1210,7 @@ export class EcommerceComponent {
    * Open the shared image-source modal to add slider images (multi).
    */
   openSliderModal(): void {
-    if (this.isUploadingImage()) return;
+    if (this.isUploadingImage() || this.waitForSave()) return;
     if (this.sliderRemainingSlots() <= 0) {
       this.toastService.warning(
         `Máximo ${this.MAX_SLIDER_IMAGES} imágenes permitidas`,
@@ -1242,6 +1226,7 @@ export class EcommerceComponent {
    * persisting the returned S3 key into the slider photos array.
    */
   onSliderImagesAdded(dataUrls: string[]): void {
+    if (this.waitForSave()) return;
     const available_slots = this.sliderRemainingSlots();
     if (available_slots <= 0) {
       this.toastService.warning(
@@ -1250,70 +1235,60 @@ export class EcommerceComponent {
       return;
     }
 
-    const files = dataUrls
+    const added: SliderImage[] = dataUrls
       .slice(0, available_slots)
-      .map((dataUrl, idx) => dataUrlToFile(dataUrl, `slider-${Date.now()}-${idx}.jpg`));
+      .map((url, idx) => ({ url, upload_id: `${Date.now()}-${idx}` }));
+    // Se ven al instante; mientras tanto se suben.
+    this.sliderImages.update((arr) => [...arr, ...added]);
+    added.forEach((image) => this.uploadSliderPhoto(image));
+  }
 
-    if (files.length === 0) return;
+  /**
+   * Una foto que entra mientras se guarda no viajaría en ese guardado y el botón
+   * quedaría apagado con ella pendiente.
+   */
+  private waitForSave(): boolean {
+    if (!this.isSaving()) return false;
+    this.toastService.info('Espera a que termine de guardar y elige la foto de nuevo');
+    return true;
+  }
 
-    this.isUploadingImage.set(true);
-    let pending_uploads = files.length;
+  /** Sube (o reintenta) una foto del slider que ya se ve en pantalla. */
+  uploadSliderPhoto(image: SliderImage): void {
+    const { upload_id, url } = image;
+    if (!upload_id || !url || this.waitForSave()) return;
+    this.replaceSliderPhoto(upload_id, { url, upload_id, uploading: true });
 
-    for (const file of files) {
-      // Create placeholder with uploading state
-      const placeholder: SliderImage = { url: '', uploading: true };
-      this.sliderImages.update((arr) => [...arr, placeholder]);
-      const placeholder_index = this.sliderImages().length - 1;
+    this.ecommerceService
+      .uploadSliderImage(dataUrlToFile(url, `slider-${upload_id}.jpg`))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.replaceSliderPhoto(upload_id, {
+            url: result.url || result.key,
+            key: result.key,
+            thumbnail: result.thumbKey,
+            title: '',
+            caption: '',
+            action_type: 'none',
+            open_in_new_tab: true,
+          });
+          this.updateSliderPhotosForm();
+          if (!this.isUploadingImage()) {
+            this.toastService.success('Imágenes subidas exitosamente');
+          }
+        },
+        error: (error) => {
+          this.replaceSliderPhoto(upload_id, { url, upload_id, failed: true });
+          this.toastService.error('Error al subir imagen: ' + error.message);
+        },
+      });
+  }
 
-      this.ecommerceService
-        .uploadSliderImage(file)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (result) => {
-            this.sliderImages.update((arr) =>
-              arr.map((v, idx) =>
-                idx === placeholder_index
-                  ? {
-                      url: result.url || result.key,
-                      key: result.key,
-                      thumbnail: result.thumbKey,
-                      title: '',
-                      caption: '',
-                      action_type: 'none',
-                      open_in_new_tab: true,
-                    }
-                  : v,
-              ),
-            );
-            pending_uploads--;
-            if (pending_uploads === 0) {
-              this.isUploadingImage.set(false);
-              this.updateSliderPhotosForm();
-              this.toastService.success(
-                files.length === 1
-                  ? 'Imagen subida exitosamente'
-                  : `${files.length} imágenes subidas exitosamente`,
-              );
-            }
-          },
-          error: (error) => {
-            this.sliderImages.update((arr) =>
-              arr.map((v, idx) =>
-                idx === placeholder_index
-                  ? (undefined as unknown as SliderImage)
-                  : v,
-              ),
-            );
-            pending_uploads--;
-            if (pending_uploads === 0) {
-              this.sliderImages.update((arr) => arr.filter(Boolean));
-              this.isUploadingImage.set(false);
-              this.updateSliderPhotosForm();
-            }
-            this.toastService.error('Error al subir imagen: ' + error.message);
-          },
-        });
-    }
+  private replaceSliderPhoto(upload_id: string, image: SliderImage): void {
+    this.sliderImages.update((arr) =>
+      arr.map((current) => (current.upload_id === upload_id ? image : current)),
+    );
   }
 
   /**
@@ -1536,7 +1511,7 @@ export class EcommerceComponent {
    * Open the shared image-source modal to set the store logo (single).
    */
   openLogoModal(): void {
-    if (this.isUploadingLogo()) return;
+    if (this.isUploadingLogo() || this.waitForSave()) return;
     this.logoModalOpen.set(true);
   }
 
@@ -1547,18 +1522,21 @@ export class EcommerceComponent {
    */
   onLogoImageAdded(dataUrls: string[]): void {
     const dataUrl = dataUrls[0];
-    if (!dataUrl) return;
+    if (!dataUrl || this.waitForSave()) return;
 
     const file = dataUrlToFile(dataUrl, `logo-${Date.now()}.jpg`);
 
+    // Se ve al instante; mientras tanto se sube.
+    const previous = this.logoPreview();
+    this.logoPreview.set(dataUrl);
+    this.failedLogo.set(null);
     this.isUploadingLogo.set(true);
 
     this.ecommerceService
-      .uploadSliderImage(file) // Reutilizamos el mismo servicio de subida
+      .uploadSliderImage(file, 'logo') // Reutilizamos el mismo servicio de subida
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          this.logoPreview.set(result.url || result.key);
           this.logoKey = result.key;
 
           const inicioGroup = this.settingsForm.get('inicio') as FormGroup;
@@ -1571,6 +1549,8 @@ export class EcommerceComponent {
           this.toastService.success('Logo subido exitosamente');
         },
         error: (error) => {
+          this.logoPreview.set(previous);
+          this.failedLogo.set(dataUrl);
           this.isUploadingLogo.set(false);
           this.toastService.error('Error al subir el logo: ' + error.message);
         },
@@ -1581,6 +1561,7 @@ export class EcommerceComponent {
    * Remove logo
    */
   removeLogo(): void {
+    this.failedLogo.set(null);
     this.logoPreview.set(null);
     this.logoKey = null;
     const inicioGroup = this.settingsForm.get('inicio') as FormGroup;
@@ -1594,7 +1575,7 @@ export class EcommerceComponent {
    * Open the shared image-source modal to set the store favicon (single).
    */
   openFaviconModal(): void {
-    if (this.isUploadingFavicon()) return;
+    if (this.isUploadingFavicon() || this.waitForSave()) return;
     this.faviconModalOpen.set(true);
   }
 
@@ -1605,18 +1586,21 @@ export class EcommerceComponent {
    */
   onFaviconImageAdded(dataUrls: string[]): void {
     const dataUrl = dataUrls[0];
-    if (!dataUrl) return;
+    if (!dataUrl || this.waitForSave()) return;
 
     const file = dataUrlToFile(dataUrl, `favicon-${Date.now()}.jpg`);
 
+    // Se ve al instante; mientras tanto se sube.
+    const previous = this.faviconPreview();
+    this.faviconPreview.set(dataUrl);
+    this.failedFavicon.set(null);
     this.isUploadingFavicon.set(true);
 
     this.ecommerceService
-      .uploadSliderImage(file)
+      .uploadSliderImage(file, 'logo')
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          this.faviconPreview.set(result.url || result.key);
           this.faviconKey = result.key;
 
           const inicioGroup = this.settingsForm.get('inicio') as FormGroup;
@@ -1629,6 +1613,8 @@ export class EcommerceComponent {
           this.toastService.success('Favicon subido exitosamente');
         },
         error: (error) => {
+          this.faviconPreview.set(previous);
+          this.failedFavicon.set(dataUrl);
           this.isUploadingFavicon.set(false);
           this.toastService.error(
             'Error al subir el favicon: ' + error.message,
@@ -1638,6 +1624,7 @@ export class EcommerceComponent {
   }
 
   removeFavicon(): void {
+    this.failedFavicon.set(null);
     this.faviconPreview.set(null);
     this.faviconKey = null;
     const inicioGroup = this.settingsForm.get('inicio') as FormGroup;
@@ -1647,11 +1634,16 @@ export class EcommerceComponent {
     }
   }
 
+  /** Las que ya están subidas: una foto a medias o fallida no se guarda. */
+  private savedSliderImages(): SliderImage[] {
+    return this.sliderImages().filter((image) => !image.upload_id);
+  }
+
   /**
    * Update the form's slider photos array from sliderImages
    */
   private updateSliderPhotosForm(): void {
-    const photos: SliderPhoto[] = this.sliderImages().map((img) => ({
+    const photos: SliderPhoto[] = this.savedSliderImages().map((img) => ({
       url: img.url || null,
       key: img.key || null,
       title: img.title || '',
@@ -1723,6 +1715,10 @@ export class EcommerceComponent {
    * solo toast "Footer guardado").
    */
   async onSubmit(): Promise<void> {
+    if (this.isUploadingAnyImage()) {
+      this.toastService.info('Espera a que termine de subir la imagen');
+      return;
+    }
     // Validate WhatsApp checkout before proceeding (afecta a la sección
     // principal; el footer es independiente).
     const whatsappValid = await this.validateWhatsappCheckout();
@@ -1789,7 +1785,7 @@ export class EcommerceComponent {
       },
       slider: {
         ...this.settingsForm.value.slider,
-        photos: this.sliderImages().map((img) => ({
+        photos: this.savedSliderImages().map((img) => ({
           url: img.key || img.url || null, // Preferir la KEY para persistencia
           key: img.key || null,
           title: img.title || '',
@@ -1818,6 +1814,7 @@ export class EcommerceComponent {
           this.settingsForm.markAsPristine();
           this.savedQuickFilters =
             settings.catalog?.enable_quick_filters === true;
+          this.keepGeneratedFavicon(savedSettings);
 
           // If we were in setup mode, transition to edit mode
           if (this.isSetupMode()) {
@@ -1840,6 +1837,18 @@ export class EcommerceComponent {
           this.isSaving.set(false);
         },
       });
+  }
+
+  /**
+   * The server makes the online icon from a new logo. Without its key here, the
+   * next save would send the previous icon back.
+   */
+  private keepGeneratedFavicon(saved: EcommerceSettings): void {
+    const key = saved?.inicio?.favicon_url;
+    if (!key?.includes('/favicons/ecommerce/')) return;
+    this.faviconKey = key;
+    if (this.logoPreview()) this.faviconPreview.set(this.logoPreview());
+    this.settingsForm.get('inicio')?.patchValue({ favicon_url: key }, { emitEvent: false });
   }
 
   /**
@@ -1957,10 +1966,10 @@ export class EcommerceComponent {
     const generatedAt = this.ecommerceQrGeneratedAt();
     if (!generatedAt) return '';
 
-    return new Date(generatedAt).toLocaleString('es-CO', {
+    return new Date(generatedAt).toLocaleString('es-CO', panelHour({
       dateStyle: 'medium',
       timeStyle: 'short',
-    });
+    }));
   }
 
   onHeaderAction(actionId: string): void {

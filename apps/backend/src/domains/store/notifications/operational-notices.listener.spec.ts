@@ -74,6 +74,54 @@ describe('OperationalNoticesListener', () => {
     expect(data).toEqual(expect.objectContaining({ flow_variant: 'late_payment', payment_id: 77 }));
   });
 
+  it.each([
+    ['to_close', 'Wompi ya devolvió un pago', 'completa el reembolso por «Pasarela de pago»'],
+    ['paid_twice', 'Posible devolución doble', 'dos veces'],
+    ['failed', 'Wompi ya devolvió un pago', 'no lo devuelvas otra vez'],
+    ['no_refund', 'Wompi ya devolvió un pago', 'no tiene reembolso en Vendix'],
+  ] as const)('refund.gateway_void_noticed (%s) -> late payment notice linking the order', async (outcome, title, text) => {
+    const n = make();
+    await n.listener.handleGatewayVoidNoticed({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', payment_id: 77, refund_id: 9, amount: 30000, outcome,
+    });
+    const [store, type, noticeTitle, body, data] = call(n);
+    expect([store, type, noticeTitle]).toEqual([3, 'payment_received', title]);
+    expect(body).toContain('Wompi devolvió $30.000 del pedido ORD-12');
+    expect(body).toContain(text);
+    expect(data).toEqual(expect.objectContaining({
+      flow_variant: 'late_payment', refund_id: 9, route: '/admin/orders/sales/12',
+    }));
+  });
+
+  it.each([
+    [false, 'Falta devolver un pago', 'no devolvió $30.000'],
+    [true, 'Devolución sin confirmar', 'todavía no confirma la devolución de $30.000'],
+  ])('refund.cancellation_unreturned (awaiting: %s) -> late payment notice linking the order', async (awaiting_gateway, title, text) => {
+    const n = make();
+    await n.listener.handleCancellationUnreturned({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', refund_id: 9, amount: 30000, awaiting_gateway,
+    });
+    const [store, type, noticeTitle, body, data] = call(n);
+    expect([store, type, noticeTitle]).toEqual([3, 'payment_received', title]);
+    expect(body).toContain('ORD-12');
+    expect(body).toContain(text);
+    expect(data).toEqual(expect.objectContaining({
+      flow_variant: 'late_payment', refund_id: 9, route: '/admin/orders/sales/12',
+    }));
+  });
+
+  it('refund.cancellation_unreturned of an abono paid with customer credit does not blame the gateway', async () => {
+    const n = make();
+    await n.listener.handleCancellationUnreturned({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', refund_id: 9, amount: 20000,
+      awaiting_gateway: false, customer_credit: true,
+    });
+    const [, , title, body] = call(n);
+    expect(title).toBe('Falta devolver un pago');
+    expect(body).toContain('falta devolverle al cliente $20.000');
+    expect(body).not.toContain('pasarela');
+  });
+
   it('stock.out -> out_of_stock naming the product and the location of the same store', async () => {
     const n = make();
     await n.listener.handleStockOut({ store_id: 3, location_id: 9, product_id: 40, product_name: 'Cable HDMI' });
@@ -162,6 +210,16 @@ describe('OperationalNoticesListener', () => {
     expect(call(n, 0)[1]).toBe('purchase_order_created');
     expect(call(n, 0)[3]).toContain('pendiente de aprobación');
     expect(call(n, 1)[3]).not.toContain('pendiente de aprobación');
+    expect(call(n, 1)[3]).not.toContain('IVA');
+  });
+
+  it('purchase_order.created says the VAT answer is missing before it can be approved', async () => {
+    const n = make();
+    await n.listener.handlePurchaseOrderCreated({
+      store_id: 3, purchase_order_id: 8, order_number: 'OC-8', total_amount: 5000, pending_approval: false, tax_unconfirmed: true,
+    });
+    expect(call(n)[3]).toContain('falta confirmar si lleva IVA para aprobarla');
+    expect(call(n)[3]).not.toContain('pendiente de aprobación');
   });
 
   it('purchase_order.received tells a partial reception from a total one', async () => {

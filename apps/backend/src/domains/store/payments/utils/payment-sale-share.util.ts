@@ -17,10 +17,37 @@
  * o pagos que exceden lo que queda por reconocer.
  */
 import type { Prisma } from '@prisma/client';
-import type { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
+import {
+  buildTaxBreakdown,
+  scaleBreakdownToTotal,
+  type TaxBreakdownItem,
+} from '@common/interfaces/tax-breakdown.interface';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import {
+  COMPLETED_REFUNDS_NET_SELECT,
+  isShippingOnlyRefund,
+  isTipOnlyRefund,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
+import { getPaidTowardSale, returnedCharges } from '../services/payment-validator.service';
+import { creditUnappliedAmount, isCreditOnlineMoney } from './credit-payment-legs.util';
 import { buildOrderSaleTaxPayload } from './order-sale-tax-payload.util';
 import { settledPaymentAmount } from './payment-settled-amount.util';
+import {
+  type Cents,
+  DISCOUNTED_TAXES_KEY,
+  ROUNDING_CENTS,
+  centsOf,
+  centsOfParts,
+  minus,
+  partsOf,
+  plus,
+  readDiscountedTaxes,
+  readReturnedCharge,
+  returnedSaleFields,
+  takeFrom,
+  total,
+} from './returned-charge-parts.util';
 
 export interface PaymentSaleShareInput {
   subtotal_amount: number;
@@ -244,6 +271,22 @@ export function bookedPaymentAmount(
   return fromCents(toCents(settled) - toCents(Number(overpaid ?? 0)));
 }
 
+/**
+ * Lo que un pago recibido NO asentó como venta: el sobrante de un pago de más, o
+ * todo lo que quedó por conciliar (p. ej. aprobado después de anularlo). El
+ * sobrante de un abono a crédito SÍ está asentado (`customerCreditAmount`).
+ */
+export function unbookedPaymentAmount(payment: {
+  amount?: unknown;
+  gateway_response?: unknown;
+}): number {
+  if (isCreditOnlineMoney(payment)) return 0;
+  const overpaid = (payment.gateway_response as Record<string, unknown> | null)?.[
+    OVERPAID_AMOUNT_KEY
+  ];
+  return overpaid != null ? Number(overpaid) : creditUnappliedAmount(payment);
+}
+
 /** `gateway_response` del pago con la porción de venta que reconoció. */
 export function withRecognizedSale(
   gateway_response: unknown,
@@ -414,6 +457,94 @@ export interface PaymentReceivedSaleFields {
   tax_breakdown?: TaxBreakdownItem[];
 }
 
+/** Clave de `gateway_response` con la propina que entró con el pago. */
+export const CHARGED_TIP_KEY = 'charged_tip';
+
+/** Propina anotada al cobrar, o `null` si el pago no la trae. */
+export function readChargedTip(gateway_response: unknown): number | null {
+  const noted = (gateway_response as Record<string, unknown> | null)?.[CHARGED_TIP_KEY];
+  return typeof noted === 'number' ? noted : null;
+}
+
+type SaleShareBase = Omit<
+  PaymentSaleShareInput,
+  'amount' | 'prior_amounts' | 'prior_recognized'
+>;
+interface PriorPayment {
+  amount: number;
+  recognized: PaymentSaleShare | null;
+  /** Propina con la que entró, si quedó anotada. */
+  tip?: number | null;
+}
+
+/**
+ * Pagos previos con una devolución: su asiento de cobro sigue vigente, con SU
+ * propina. Al anular otro cobro la orden pierde solo la propina del anulado, así
+ * que repartirlos sobre la orden de hoy le daría al cobro nuevo propina que ya se
+ * asentó. Cada uno toma su propina tal cual y el resto se reparte sin propina.
+ * `null` si no caben en la orden de hoy (se usa el reparto histórico).
+ */
+function recognizeRefunded(
+  base: SaleShareBase,
+  known: PriorPayment[],
+  refunded: PriorPayment[],
+): PriorPayment[] | null {
+  const order_tip = toCents(base.tip_amount);
+  const done = [...known];
+  for (const row of refunded) {
+    if (row.recognized) {
+      done.push(row);
+      continue;
+    }
+    const tip = Number(row.tip ?? 0);
+    const share = computePaymentSaleShare({
+      ...base,
+      tip_amount: 0,
+      grand_total: fromCents(toCents(base.grand_total) - order_tip),
+      amount: fromCents(toCents(row.amount) - toCents(tip)),
+      prior_amounts: done.map((prior) =>
+        fromCents(toCents(prior.amount) - toCents(prior.recognized?.tip_amount)),
+      ),
+      prior_recognized: done.map(
+        (prior) => prior.recognized && { ...prior.recognized, tip_amount: 0 },
+      ),
+    });
+    if (!share) return null;
+    done.push({ ...row, recognized: { ...share, tip_amount: tip } });
+  }
+  const booked_tip = done.reduce((sum, row) => sum + toCents(row.recognized?.tip_amount), 0);
+  return booked_tip > order_tip ? null : done;
+}
+
+/** Porción de este pago y los pagos previos con los que se calculó. */
+function shareAfterPrior(
+  base: SaleShareBase,
+  amount: number,
+  prior: PriorPayment[],
+  refunded: PriorPayment[],
+): { share: PaymentSaleShare | null; prior: PriorPayment[] } {
+  const compute = (rows: PriorPayment[]) =>
+    computePaymentSaleShare({
+      ...base,
+      amount,
+      prior_amounts: rows.map((row) => row.amount),
+      prior_recognized: rows.map((row) => row.recognized),
+    });
+  if (refunded.length > 0) {
+    const known = recognizeRefunded(
+      base,
+      prior.filter((row) => row.recognized),
+      refunded,
+    );
+    if (known) {
+      const rows = [...known, ...prior.filter((row) => !row.recognized)];
+      const share = compute(rows);
+      if (share) return { share, prior: rows };
+    }
+  }
+  return { share: compute(prior), prior };
+}
+
 /**
  * Lee la orden y los OTROS pagos liquidados dentro de la misma transacción y
  * devuelve la porción de venta de este pago. Si el reparto no es posible,
@@ -448,6 +579,29 @@ export async function resolvePaymentReceivedSaleFields(
       grand_total: true,
       shipping_tax_type: true,
       shipping_tax_rate: true,
+      refunds: {
+        ...COMPLETED_REFUNDS_NET_SELECT,
+        select: {
+          ...COMPLETED_REFUNDS_NET_SELECT.select,
+          id: true,
+          gateway_response: true,
+          processed_at: true,
+          created_at: true,
+          refund_items: {
+            select: {
+              refund_amount: true,
+              tax_amount: true,
+              order_items: {
+                select: {
+                  cancelled_at: true,
+                  order_item_taxes: { select: { tax_type: true, tax_amount: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { id: 'asc' },
+      },
       // Descuento de orden: el impuesto de la porción sale de la MISMA
       // proyección que la factura (`buildOrderSaleTaxPayload`).
       order_items: {
@@ -477,12 +631,22 @@ export async function resolvePaymentReceivedSaleFields(
   const prior_rows = await tx.payments.findMany({
     where: {
       order_id: args.order_id,
-      state: { in: ['succeeded', 'captured'] },
+      state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
       id: { not: args.payment_id },
     },
-    select: { amount: true, withheld_amount: true, gateway_response: true },
+    select: {
+      id: true, state: true, amount: true, withheld_amount: true, gateway_response: true,
+      paid_at: true, created_at: true,
+    },
     orderBy: { id: 'asc' },
   });
+  // La venta de un cobro devuelto sin quitar productos la paga el cobro nuevo:
+  // el devuelto solo ocupa lo que quedó en la tienda.
+  const returned = returnedCharges({ ...order, payments: prior_rows }, { withDiscounts: true });
+  const again = returned.size > 0 ? saleReturnedBefore(order, prior_rows, args.amount) : null;
+  if (again) return again;
+  const discounted = await saleAfterDiscounts(order, prior_rows, args);
+  if (discounted) return discounted;
   // QUI-576 — un cobro POS de contado a un cliente agente retenedor cobra el
   // NETO y la retención sufrida salda el resto de su porción de la orden
   // (`gateway_response.metadata.withholding_amount`). Para repartir la venta,
@@ -490,13 +654,29 @@ export async function resolvePaymentReceivedSaleFields(
   // cobrado; sin retención es el `amount` de siempre.
   // Los que guardaron su porción van primero: se restan tal cual y los demás
   // se reparten sobre lo que queda.
+  const kept_amount = (row: any): number =>
+    fromCents(toCents(settledPaymentAmount(row)) - toCents(returned.get(row.id)?.toNumber()));
+  const returned_whole = (row: any) => returned.has(row.id) && kept_amount(row) <= 0;
+  const read_prior = (row: any): PriorPayment => {
+    const amount = kept_amount(row);
+    if (returned.has(row.id)) return { amount, recognized: recognizedAfterDiscounts(row, order.refunds) };
+    return {
+      amount,
+      recognized: readRecognizedSale(row.gateway_response, amount),
+      tip: readChargedTip(row.gateway_response),
+    };
+  };
+  const was_refunded = (row: any) =>
+    row.state === 'partially_refunded' || row.state === 'refunded';
   const prior = prior_rows
-    .map((row) => {
-      const amount = settledPaymentAmount(row);
-      return { amount, recognized: readRecognizedSale(row.gateway_response, amount) };
-    })
+    .filter((row) => !was_refunded(row) && !returned_whole(row))
+    .map(read_prior)
     .sort((a, b) => Number(b.recognized != null) - Number(a.recognized != null));
-  const prior_recognized = prior.map((row) => row.recognized);
+  // Sin nota de su propina no se sabe qué asentó: no cuenta, como siempre.
+  const refunded = prior_rows
+    .filter(was_refunded)
+    .map(read_prior)
+    .filter((row) => row.recognized != null || row.tip != null);
   // Descuento de orden: impuesto por tipo neto del descuento y 4175 sólo por
   // la parte de base. Sin descuento (o si no reconcilia) sigue el reparto
   // histórico, idéntico.
@@ -514,7 +694,7 @@ export async function resolvePaymentReceivedSaleFields(
       tax_type: row.tax_type,
       tax_amount: row.tax_amount,
     }));
-    const projected_share = computePaymentSaleShare({
+    const { share: projected_share } = shareAfterPrior({
       subtotal_amount: Number(order.subtotal_amount || 0),
       discount_amount: sale_tax.discount_amount,
       tax_amount: sale_tax.tax_amount,
@@ -522,10 +702,7 @@ export async function resolvePaymentReceivedSaleFields(
       shipping_amount: sale_tax.shipping_amount,
       tip_amount: Number(order.tip_amount || 0),
       grand_total: Number(order.grand_total || 0),
-      amount: args.amount,
-      prior_amounts: prior.map((row) => Number(row.amount || 0)),
-      prior_recognized,
-    });
+    }, args.amount, prior, refunded);
     if (projected_share) return projected_share;
   }
 
@@ -539,26 +716,224 @@ export async function resolvePaymentReceivedSaleFields(
     shipping_amount: Number(order.shipping_cost || 0) - shipping_tax,
     tip_amount: Number(order.tip_amount || 0),
     grand_total: Number(order.grand_total || 0),
-    amount: args.amount,
-    prior_amounts: prior.map((row) => Number(row.amount || 0)),
-    prior_recognized,
   };
-  const share = computePaymentSaleShare(legacy_share_input);
+  const { share, prior: counted } = shareAfterPrior(
+    legacy_share_input,
+    args.amount,
+    prior,
+    refunded,
+  );
   if (!share) return legacy;
   const tax_breakdown = typedShareBreakdown(
     order,
     args.order_id,
     share,
-    [...legacy_share_input.prior_amounts, legacy_share_input.amount],
+    [...counted.map((row) => row.amount), args.amount],
     (index, amounts) =>
-      prior_recognized[index] ??
+      counted[index].recognized ??
       computePaymentSaleShare({
         ...legacy_share_input,
         amount: amounts[index],
         prior_amounts: amounts.slice(0, index),
+        prior_recognized: counted.map((row) => row.recognized),
       }),
   );
   return tax_breakdown ? { ...share, tax_breakdown } : share;
+}
+
+/**
+ * QUI-1397 — venta que asienta un cobro cuando parte de lo devuelto quedó como descuento.
+ * El descuento solo bajó productos, mientras que cada cobro anterior asentó también su
+ * parte de propina y envío. Por eso se parte del pedido como era antes de rebajarlo, se
+ * reproduce lo que asentó cada cobro y se suma lo que las devoluciones dejaron debiendo:
+ * lo que queda es lo que falta por asentar. `null`: no aplica o los datos no cuadran con
+ * lo que el pedido debe, y sigue el reparto por proporción.
+ */
+async function saleAfterDiscounts(
+  order: any,
+  payments: any[],
+  args: { order_id: number; payment_id: number; amount: number; discount_already_applied_to_lines?: boolean },
+): Promise<PaymentReceivedSaleFields | null> {
+  const refunds: any[] = order.refunds ?? [];
+  if (!refunds.some((row) => toCents(row.order_discount_amount) > 0)) return null;
+  const amount = toCents(args.amount);
+  const due = toCents(order.grand_total) - toCents(getPaidTowardSale({ ...order, payments }).toNumber());
+  if (amount <= 0 || amount > due + ROUNDING_CENTS) return null;
+
+  const today = await resolvePaymentReceivedSaleFields(
+    {
+      orders: { findUnique: async () => ({ ...order, refunds: [] }) },
+      payments: { findMany: async () => [] },
+    },
+    { ...args, payment_id: 0, amount: Number(order.grand_total) },
+  );
+  if (!saleShareMatches(today, Number(order.grand_total))) return null;
+
+  // El pedido antes de lo que ya salió de su total: descuentos y productos cancelados.
+  let removed: Cents = {};
+  let forgiven = 0;
+  for (const refund of refunds) {
+    const gone = [discountedSale(refund), cancelledSale(refund)];
+    if (gone.includes(null)) return null;
+    for (const part of gone as Cents[]) removed = plus(removed, part);
+    forgiven += gone[0]!.subtotal ?? 0;
+  }
+
+  const sold = plus(centsOf(today), removed);
+
+  const debts = refunds.filter((row) => returnedCharges({ ...order, payments, refunds: [row] }).size > 0);
+  const known = debts
+    .map((row) => ({ charge: readReturnedCharge(row.gateway_response), at: momentOf(row) }))
+    .filter((row) => row.charge?.left_debt);
+  let left = sold;
+  let booked: Cents = {};
+  const owe_again = (part: Cents) => {
+    left = plus(left, part);
+    booked = minus(booked, part);
+  };
+  // Después de un descuento el reparto ya no es proporcional: importa el orden en que
+  // entró y salió el dinero (un pago pendiente se cobra después de otros más nuevos).
+  const moments = payments.map((payment) => ({ payment, at: momentOf(payment) }));
+  if (moments.every((row) => !Number.isNaN(row.at))) moments.sort((a, b) => a.at - b.at);
+  for (const { payment, at } of moments) {
+    const settled = settledPaymentAmount(payment);
+    const recorded = readRecognizedSale(payment.gateway_response, settled);
+    const cents = toCents(bookedPaymentAmount(payment.gateway_response, settled));
+    // Antes de este cobro, una devolución ya había dejado debiendo su parte.
+    while (known.length && (known[0].at < at || cents > total(left) + ROUNDING_CENTS)) {
+      owe_again(centsOfParts(known.shift()!.charge!));
+    }
+    const part = recorded ? centsOf(recorded) : takeFrom(left, cents);
+    if (!part) return null;
+    left = minus(left, part);
+    booked = plus(booked, part);
+  }
+  for (const { charge } of known) owe_again(centsOfParts(charge!));
+
+  // Una devolución recién completada, o vieja, que todavía no guarda su desglose.
+  const missing = due - total(left);
+  if (missing > ROUNDING_CENTS && debts.some((row) => !readReturnedCharge(row.gateway_response))) {
+    // Los productos pueden haberse rebajado más de lo que estos cobros les asentaron: sale
+    // de lo que sí queda asentado y el próximo cobro lo empareja.
+    const held = minus(booked, removed);
+    const part =
+      takeFrom(held, missing) ??
+      takeFrom(Object.fromEntries(Object.entries(held).filter(([, cents]) => cents > 0)), missing);
+    if (!part) return null;
+    left = plus(left, part);
+  }
+  if (Math.abs(due - total(left)) > ROUNDING_CENTS) return null;
+
+  const sale = takeFrom(left, amount);
+  if (!sale) return null;
+  const { subtotal, tax_amount, tax_breakdown, shipping, tip_amount } = partsOf(sale);
+  // La promoción que ya tenía la venta conserva su línea; lo perdonado ya asentó la suya.
+  const promotion = Math.max(toCents(today.discount_amount) - forgiven, 0);
+  const discount =
+    sold.subtotal > 0 ? fromCents(Math.round((promotion * toCents(subtotal)) / sold.subtotal)) : 0;
+  return {
+    subtotal_amount: fromCents(toCents(subtotal) + toCents(discount)),
+    discount_amount: discount,
+    tax_amount,
+    tax_breakdown,
+    shipping_amount: shipping,
+    tip_amount,
+  };
+}
+
+/** Cuándo entró un cobro o salió una devolución. `NaN`: no se sabe. */
+const momentOf = (row: any): number =>
+  new Date(row.processed_at ?? row.paid_at ?? row.created_at ?? NaN).getTime();
+
+/** Venta que un descuento por devolución sacó del pedido. `null`: no se sabe su impuesto. */
+function discountedSale(refund: any): Cents | null {
+  const amount = toCents(refund.order_discount_amount);
+  if (amount <= 0) return {};
+  const charge = readReturnedCharge(refund.gateway_response);
+  if (charge && toCents(charge.amount) === amount) return centsOfParts(charge);
+  if (!(refund.gateway_response as Record<string, unknown> | null)?.[DISCOUNTED_TAXES_KEY]) return null;
+  return withTaxes(amount, buildTaxBreakdown(readDiscountedTaxes(refund.gateway_response)));
+}
+
+/** Venta que se llevaron los productos cancelados antes de entregar. */
+function cancelledSale(refund: any): Cents | null {
+  let sale: Cents = { subtotal: 0 };
+  for (const item of refund.refund_items ?? []) {
+    if (!item.order_items?.cancelled_at) continue;
+    const taxes = scaleBreakdownToTotal(
+      buildTaxBreakdown(item.order_items.order_item_taxes ?? []),
+      Number(item.tax_amount ?? 0),
+    );
+    if (!taxes.length && toCents(item.tax_amount) > 0) return null;
+    sale = plus(sale, withTaxes(toCents(item.refund_amount), taxes));
+  }
+  return sale;
+}
+
+const withTaxes = (amount: number, taxes: TaxBreakdownItem[]): Cents => {
+  const tax_amount = taxes.reduce((sum, row) => sum + toCents(row.tax_amount), 0);
+  return centsOf({
+    subtotal_amount: fromCents(amount - tax_amount),
+    discount_amount: 0,
+    tax_amount: fromCents(tax_amount),
+    tip_amount: 0,
+    tax_breakdown: taxes,
+  });
+};
+
+/**
+ * QUI-1397 — venta que sigue reconociendo un cobro cuando todo lo que devolvió quedó como
+ * descuento: la que asentó menos lo que salió del pedido. `null`: se reparte por proporción.
+ */
+function recognizedAfterDiscounts(payment: any, refunds: any[]): PaymentSaleShare | null {
+  const recognized = readRecognizedSale(payment.gateway_response, settledPaymentAmount(payment));
+  if (!recognized) return null;
+  let sale = centsOf(recognized);
+  for (const refund of refunds ?? []) {
+    if (refund.payment_id !== payment.id) continue;
+    const charge = readReturnedCharge(refund.gateway_response);
+    if (!charge || !(Number(refund.order_discount_amount ?? 0) > 0)) return null;
+    sale = minus(sale, centsOfParts(charge));
+  }
+  if (Object.values(sale).some((cents) => cents < 0)) return null;
+  const { subtotal, tax_amount, tax_breakdown, shipping, tip_amount } = partsOf(sale);
+  return {
+    subtotal_amount: subtotal, discount_amount: 0, tax_amount, tax_breakdown,
+    shipping_amount: shipping, tip_amount,
+  };
+}
+
+/**
+ * QUI-1397 — venta que asienta un cobro cuando la orden, ya pagada, devolvió productos o propina y
+ * además un cobro sin decir productos. La venta de hoy todavía tiene los productos
+ * devueltos, así que repartirla cobraría impuesto que ya no está: el cobro asienta lo que
+ * deshicieron esas devoluciones. `null`: no aplica o alguna no guardó su desglose.
+ */
+function saleReturnedBefore(
+  order: any,
+  payments: any[],
+  amount: number,
+): PaymentReceivedSaleFields | null {
+  const refunds: any[] = order.refunds ?? [];
+  const itemized = refunds.some(
+    (row) =>
+      row.refund_items?.length ||
+      isShippingOnlyRefund(row) ||
+      isTipOnlyRefund(row, order.tip_amount),
+  );
+  if (!itemized) return null;
+  const charges = refunds
+    .filter((row) => returnedCharges({ ...order, payments, refunds: [row] }).size > 0)
+    .map((row) => readReturnedCharge(row.gateway_response));
+  if (!charges.every((charge) => charge != null)) return null;
+  const paid = payments.reduce(
+    (sum, row) => sum + toCents(bookedPaymentAmount(row.gateway_response, settledPaymentAmount(row))),
+    0,
+  );
+  const repaid =
+    paid - toCents(refundedOnCancelledLines(refunds).amount.toNumber()) - toCents(order.grand_total);
+  if (repaid < -ROUNDING_CENTS) return null;
+  return returnedSaleFields(charges, Math.max(repaid, 0), toCents(amount));
 }
 
 /**

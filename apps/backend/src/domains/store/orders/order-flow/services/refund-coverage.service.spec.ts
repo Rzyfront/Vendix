@@ -16,13 +16,15 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
   const SHIPPING_INVOICE_ITEM_ID = 501;
   const UNIT_PRICE = 1000;
 
-  type Refund = { id: number; qty: number; shipping?: number };
+  type Refund = { id: number; qty: number; shipping?: number; state?: string; gateway_response?: unknown; discount?: number };
   type BridgeRow = { refund_item_id: number; status: string; qty: number };
   type CreditedNoteMock = {
     refund_id: number | null;
     qty?: number;
     amount?: number;
     shipping?: number;
+    /** QUI-1370: ¿incluye cada reembolso? */
+    answers?: Record<number, boolean>;
   };
 
   const dec = (n: number) => new Prisma.Decimal(n);
@@ -46,8 +48,10 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
     const itemQty = opts.itemQty ?? 1;
     const refunds = opts.refunds.map((r) => ({
       id: r.id,
-      state: 'completed',
+      state: r.state ?? 'completed',
+      gateway_response: r.gateway_response ?? null,
       shipping_refund: r.shipping ? dec(r.shipping) : null,
+      order_discount_amount: dec(r.discount ?? 0),
       refund_items:
         r.qty > 0
           ? [
@@ -98,6 +102,7 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
         ]),
       },
       refunds: { findMany: jest.fn().mockResolvedValue(refunds) },
+      dispatch_route_stops: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: {
         findFirst: jest.fn().mockResolvedValue(
           opts.fe === false
@@ -143,7 +148,14 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
       if (n.shipping) {
         noteLines.set(SHIPPING_INVOICE_ITEM_ID, { quantity: dec(1), total: dec(n.shipping) });
       }
-      return { credit_note_id: 800 + i, refund_id: n.refund_id, lines: noteLines };
+      return {
+        credit_note_id: 800 + i,
+        refund_id: n.refund_id,
+        refund_answers: new Map(
+          Object.entries(n.answers ?? {}).map(([id, included]) => [Number(id), included]),
+        ),
+        lines: noteLines,
+      };
     });
     const balance: any = {
       credited: opts.creditedFails
@@ -178,6 +190,88 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
 
     expect(result.fe_notice).toBeNull();
     expect(result.pending_nc_refund_ids).toEqual([]);
+  });
+
+  it('QUI-1370: la nota manual cubre los reembolsos que incluye, nunca los que son otra devolución', async () => {
+    const pendingOf = async (answers: Record<number, boolean>, qty = 1) =>
+      (await harness({
+        itemQty: 5,
+        refunds: [{ id: 11, qty: 1 }, { id: 12, qty: 1 }],
+        credited: { qty, fully: false },
+        notes: [{ refund_id: null, qty, answers }],
+      }).service.getCoverage(ORDER_ID)).pending_nc_refund_ids;
+
+    expect(await pendingOf({ 11: false, 12: true })).toEqual([11]);
+    expect(await pendingOf({ 11: false, 12: false })).toEqual([11, 12]);
+    expect(await pendingOf({ 11: true, 12: true }, 2)).toEqual([]);
+    // #12 llegó después de la nota: se compara como siempre.
+    expect(await pendingOf({ 11: false })).toEqual([11]);
+  });
+
+  it('QUI-1370: en borrador, el reembolso que la nota incluye no se vuelve a pedir', async () => {
+    const { service, prisma } = harness({ itemQty: 5, refunds: [{ id: 11, qty: 1 }, { id: 12, qty: 1 }] });
+    prisma.invoices.findMany.mockResolvedValue([
+      { id: 90, refund_id: null, refund_answers: [{ refund_id: 11 }] },
+    ]);
+    expect((await service.getCoverage(ORDER_ID)).pending_nc_refund_ids).toEqual([12]);
+  });
+
+  it('QUI-1397: el dinero devuelto como descuento pide su nota por el valor, y no la pide dos veces', async () => {
+    const coverage = (credited: number, answers?: Record<number, boolean>) =>
+      harness({
+        itemQty: 5,
+        refunds: [{ id: 11, qty: 0, discount: 800 }, { id: 12, qty: 0 }],
+        credited: { qty: 0, fully: false, amount: credited },
+        notes: answers ? [{ refund_id: null, qty: 1, amount: credited, answers }] : [],
+      }).service.getCoverage(ORDER_ID);
+
+    // #12 quedó debiendo: la venta no cambió y no lleva nota.
+    const pending = await coverage(0);
+    expect(pending.pending_nc_refund_ids).toEqual([11]);
+    expect(pending.fe_notice?.message).toContain('por el valor que quedó como descuento');
+    expect((await coverage(800, { 11: true })).pending_nc_refund_ids).toEqual([]);
+    expect((await coverage(800, { 11: false })).pending_nc_refund_ids).toEqual([11]);
+  });
+
+  it('QUI-1383: el reembolso que ya cubre la nota de la entrega parcial no pide otra', async () => {
+    const { service, prisma } = harness({ itemQty: 5, refunds: [{ id: 11, qty: 2 }] });
+    const pending = async (dispatched_quantity: number) => {
+      prisma.refunds.findMany.mockImplementation(async ({ where }: any) =>
+        where?.id?.lt ? [] : refundsRead,
+      );
+      prisma.dispatch_route_stops.findMany.mockResolvedValue([
+        {
+          return_dispatch_note: {
+            dispatch_note_items: [
+              { sales_order_item_id: ORDER_ITEM_ID, product_id: 3, product_variant_id: null, dispatched_quantity },
+            ],
+            return_resolution: { credit_note: { id: 90, invoice_number: 'NC-1', status: 'draft' } },
+          },
+        },
+      ]);
+      return (await service.getCoverage(ORDER_ID)).pending_nc_refund_ids;
+    };
+    const refundsRead = await prisma.refunds.findMany();
+    expect(await pending(2)).toEqual([]);
+    expect(await pending(1)).toEqual([11]);
+  });
+
+  it('QUI-1359: sin confirmar por la pasarela no se pide su NC; al confirmarse, el aviso vuelve', async () => {
+    const pendingOf = async (refund: Partial<Refund>) =>
+      (await harness({ itemQty: 2, refunds: [{ id: 11, qty: 1, ...refund }, { id: 12, qty: 1 }] })
+        .service.getCoverage(ORDER_ID)).pending_nc_refund_ids;
+    const waiting = { awaiting_gateway: true };
+
+    expect(await pendingOf({ state: 'processing', gateway_response: waiting })).toEqual([12]);
+    expect(await pendingOf({ state: 'completed', gateway_response: waiting })).toEqual([11, 12]);
+    expect(await pendingOf({ state: 'processing', gateway_response: { gateway_reversed: true } })).toEqual([11, 12]);
+    // Uno en proceso que no espera a la pasarela sigue como antes.
+    expect(await pendingOf({ state: 'processing' })).toEqual([11, 12]);
+
+    const only = await harness({ refunds: [{ id: 11, qty: 1, state: 'processing', gateway_response: waiting }] })
+      .service.getCoverage(ORDER_ID);
+    expect(only.fe_notice).toBeNull();
+    expect(only.lines[0]).toMatchObject({ refunded_qty: 1 });
   });
 
   it('NC ligada al reembolso: ese reembolso queda cubierto y el otro sigue pendiente', async () => {

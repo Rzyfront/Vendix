@@ -1,7 +1,10 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { lockStoreSettings } from '../../../common/utils/store-settings-lock.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
   EcommerceSettingsDto,
+  UpdateEcommerceRulesDto,
   UpdateStoreAvailabilityDto,
 } from './dto/ecommerce-settings.dto';
 import {
@@ -14,12 +17,15 @@ import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import { ImageContext } from '@common/config/image-presets';
 import { QrService } from '../../../common/services/qr.service';
+import { EcommerceSettings } from '../settings/interfaces/store-settings.interface';
 import {
-  StoreSettings,
-  EcommerceSettings,
-} from '../settings/interfaces/store-settings.interface';
-import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
+  deepMergeSettings,
+  mergeStoreSettingsWithDefaults,
+} from '../settings/defaults/default-store-settings';
 import { sanitizeSliderProfileLogo } from './slider-profile-logo.util';
+
+/** Icon the server made from a logo, not one the merchant uploaded. */
+const GENERATED_FAVICON = /\/favicons\/(ecommerce\/)?favicon-\d+\.png$/;
 
 @Injectable()
 export class EcommerceService {
@@ -140,8 +146,25 @@ export class EcommerceService {
     };
   }
 
-  private async findStoreSettings(store_id: number) {
-    return this.prisma.store_settings.findFirst({
+  /** Swaps only `ecommerce` in, over what the other screens have saved by now. */
+  private async saveEcommerce(store_id: number, ecommerce: EcommerceSettings) {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await lockStoreSettings(tx, store_id);
+      const row = await this.findStoreSettings(store_id, tx);
+      const settings = { ...mergeStoreSettingsWithDefaults(row?.settings), ecommerce } as any;
+      await tx.store_settings.upsert({
+        where: { store_id },
+        update: { settings, updated_at: new Date() },
+        create: { store_id, settings },
+      });
+    });
+  }
+
+  private async findStoreSettings(
+    store_id: number,
+    client: Pick<Prisma.TransactionClient, 'store_settings'> | StorePrismaService = this.prisma,
+  ) {
+    return (client as Prisma.TransactionClient).store_settings.findFirst({
       where: { store_id },
     });
   }
@@ -360,27 +383,7 @@ export class EcommerceService {
       },
     } as EcommerceSettings;
 
-    const settingsPayload = {
-      ...currentSettings,
-      ecommerce: updatedEcommerce,
-    };
-
-    if (storeSettings) {
-      await this.prisma.store_settings.updateMany({
-        where: { store_id },
-        data: {
-          settings: settingsPayload as any,
-          updated_at: new Date(),
-        },
-      });
-    } else {
-      await this.prisma.store_settings.create({
-        data: {
-          store_id,
-          settings: settingsPayload as any,
-        },
-      });
-    }
+    await this.saveEcommerce(store_id, updatedEcommerce);
 
     return {
       ecommerceUrl,
@@ -430,7 +433,55 @@ export class EcommerceService {
     // Apply default values and sanitize
     const processedDto = this.applyDefaultValues(ecommerceDto);
 
-    // 1. Get current store_settings
+    let draft = await this.mergeStoredEcommerce(store_id, processedDto);
+
+    // The online logo makes the icon of the online store only: the panel has
+    // its own (QUI-1228, P4). An icon uploaded by the merchant is kept.
+    const inicio = draft.ecommerce.inicio;
+    const logo = inicio?.logo_url;
+    const panelIcon = draft.settings.branding?.favicon_url;
+    const canReplaceIcon = (icon?: string | null) =>
+      !icon || icon === panelIcon || GENERATED_FAVICON.test(icon);
+    if (logo && logo !== draft.storedLogo && canReplaceIcon(inicio?.favicon_url)) {
+      const faviconKey = await this.generateOnlineFavicon(store_id, logo);
+      // Making the icon takes a while: read again, so what another screen
+      // saved meanwhile is not undone by the write below.
+      draft = await this.mergeStoredEcommerce(store_id, processedDto);
+      const latest = draft.ecommerce.inicio;
+      if (faviconKey && latest && canReplaceIcon(latest.favicon_url)) {
+        latest.favicon_url = faviconKey;
+      }
+    }
+    const preparedEcommerce = draft.ecommerce;
+
+    // Save to store_settings.settings.ecommerce (single source of truth). The store
+    // branding stays unchanged (no sync from ecommerce).
+    await this.saveEcommerce(store_id, preparedEcommerce);
+
+    // Ensure ecommerce domain exists (for hostname only, no config duplication)
+    let domain = await this.prisma.domain_settings.findFirst({
+      where: { store_id, domain_type: 'ecommerce' },
+    });
+
+    if (!domain) {
+      domain = await this.createEcommerceDomain(store_id, appType);
+    } else {
+      // Update app_type if needed (no config update)
+      await this.prisma.domain_settings.updateMany({
+        where: { id: domain.id, store_id, domain_type: 'ecommerce' },
+        data: { app_type: appType, updated_at: new Date() },
+      });
+    }
+
+    return preparedEcommerce;
+  }
+
+  /** The stored settings, and their ecommerce block with the request applied. */
+  private async mergeStoredEcommerce(
+    store_id: number,
+    processedDto: ReturnType<EcommerceService['applyDefaultValues']>,
+  ) {
+    // Read now, not earlier: the whole row is written back.
     const storeSettings = await this.findStoreSettings(store_id);
     const currentSettings = mergeStoreSettingsWithDefaults(
       storeSettings?.settings,
@@ -443,7 +494,7 @@ export class EcommerceService {
       legacyEcommerce ||
       ({} as Partial<EcommerceSettings>);
 
-    // 2. Merge with existing ecommerce config
+    // Merge with existing ecommerce config
     const mergedEcommerce: EcommerceSettings = {
       ...existingEcommerce,
       ...processedDto,
@@ -474,57 +525,12 @@ export class EcommerceService {
       footer: processedDto.footer ?? existingEcommerce.footer,
     } as EcommerceSettings;
 
-    // 3. Sanitize URLs to S3 keys before storage
-    const preparedEcommerce = this.prepareEcommerceForStorage(mergedEcommerce);
-
-    // 4. Check if logo changed for favicon generation
-    const logoChanged =
-      preparedEcommerce.inicio?.logo_url &&
-      preparedEcommerce.inicio.logo_url !== existingEcommerce.inicio?.logo_url;
-
-    // 5. Save to store_settings.settings.ecommerce (single source of truth)
-    const updatedSettings = {
-      ...currentSettings,
-      // Keep store branding unchanged (no sync from ecommerce)
-      ecommerce: preparedEcommerce,
+    // Sanitize URLs to S3 keys before storage
+    return {
+      settings: currentSettings,
+      ecommerce: this.prepareEcommerceForStorage(mergedEcommerce),
+      storedLogo: existingEcommerce.inicio?.logo_url,
     };
-
-    await this.prisma.store_settings.upsert({
-      where: { store_id },
-      update: {
-        settings: updatedSettings as any,
-        updated_at: new Date(),
-      },
-      create: {
-        store_id,
-        settings: updatedSettings as any,
-      },
-    });
-
-    // 6. Ensure ecommerce domain exists (for hostname only, no config duplication)
-    let domain = await this.prisma.domain_settings.findFirst({
-      where: { store_id, domain_type: 'ecommerce' },
-    });
-
-    if (!domain) {
-      domain = await this.createEcommerceDomain(store_id, appType);
-    } else {
-      // Update app_type if needed (no config update)
-      await this.prisma.domain_settings.updateMany({
-        where: { id: domain.id, store_id, domain_type: 'ecommerce' },
-        data: { app_type: appType, updated_at: new Date() },
-      });
-    }
-
-    // 7. Generate favicon if logo changed
-    if (logoChanged && preparedEcommerce.inicio?.logo_url) {
-      this.generateFaviconForEcommerce(preparedEcommerce.inicio.logo_url).catch(
-        (error) =>
-          this.logger.warn(`Favicon generation failed: ${error.message}`),
-      );
-    }
-
-    return preparedEcommerce;
   }
 
   /**
@@ -562,24 +568,45 @@ export class EcommerceService {
     } as EcommerceSettings;
 
     // 3. Persist the full settings object with only ecommerce swapped in.
-    const updatedSettings = {
-      ...currentSettings,
-      ecommerce: updatedEcommerce,
-    };
-
-    await this.prisma.store_settings.upsert({
-      where: { store_id },
-      update: {
-        settings: updatedSettings as any,
-        updated_at: new Date(),
-      },
-      create: {
-        store_id,
-        settings: updatedSettings as any,
-      },
-    });
+    await this.saveEcommerce(store_id, updatedEcommerce);
 
     return updatedEcommerce;
+  }
+
+  /**
+   * QUI-1228 — changes only the rules it receives, key by key, over what is
+   * stored. Unlike `updateSettings`, it does not switch the online store on nor
+   * create its domain: a store may set these rules for its other apps only.
+   */
+  async updateRules(dto: UpdateEcommerceRulesDto) {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) throw new Error('Store ID not found in context');
+
+    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await lockStoreSettings(tx, store_id);
+      const row = await this.findStoreSettings(store_id, tx);
+      // The stored JSON as it is, so no default is written along with the change.
+      const saved: unknown = row?.settings;
+      const stored: Record<string, unknown> = this.isRecord(saved)
+        ? saved
+        : { ...mergeStoreSettingsWithDefaults(null) };
+      const ecommerce = deepMergeSettings(
+        this.isRecord(stored.ecommerce) ? stored.ecommerce : { enabled: false },
+        JSON.parse(JSON.stringify(dto)),
+      );
+      const settings = { ...stored, ecommerce } as any;
+
+      if (row) {
+        await tx.store_settings.updateMany({
+          where: { store_id },
+          data: { settings, updated_at: new Date() },
+        });
+      } else {
+        await tx.store_settings.create({ data: { store_id, settings } });
+      }
+
+      return ecommerce;
+    });
   }
 
   /**
@@ -713,6 +740,7 @@ export class EcommerceService {
     const result = await this.s3Service.uploadImage(file, key, {
       generateThumbnail: true,
       context: ImageContext.SLIDER,
+      unsaved: true,
     });
 
     // Generar URL firmada temporal para previsualización inmediata en el frontend
@@ -726,101 +754,39 @@ export class EcommerceService {
   }
 
   /**
-   * Genera favicon desde el logo de ecommerce y lo agrega a store_settings.branding
-   * Se ejecuta asíncronamente para no bloquear la respuesta
+   * Icon of the online store, made from its logo. Lives in its own folder: in
+   * `favicons/` it would overwrite the files of the panel's icon. `null` when it
+   * could not be made; saving goes on without it.
    */
-  private async generateFaviconForEcommerce(logoUrl: string): Promise<void> {
+  private async generateOnlineFavicon(
+    store_id: number,
+    logoKey: string,
+  ): Promise<string | null> {
+    if (logoKey.startsWith('http')) return null;
     try {
-      const store_id = RequestContextService.getStoreId();
-      if (!store_id) {
-        this.logger.warn('Store ID not found in context');
-        return;
-      }
-
-      // 1. Obtener store con organization y slugs para path S3
       const store = await this.prisma.stores.findUnique({
         where: { id: store_id },
         select: {
           id: true,
           slug: true,
-          organization_id: true,
-          organizations: {
-            select: { id: true, slug: true },
-          },
+          organizations: { select: { id: true, slug: true } },
         },
       });
+      if (!store?.organizations) return null;
 
-      if (!store?.organization_id || !store.organizations) {
-        this.logger.warn(`Store ${store_id} missing organization data`);
-        return;
-      }
-
-      // 2. Descargar logo desde S3
-      let logoBuffer: Buffer;
-      if (logoUrl.startsWith('http')) {
-        this.logger.warn(
-          'External logo URL detected, skipping favicon generation',
-        );
-        return;
-      }
-
-      try {
-        logoBuffer = await this.s3Service.downloadImage(logoUrl);
-      } catch (error) {
-        this.logger.error(`Failed to download logo: ${error.message}`);
-        return;
-      }
-
-      // 3. Generar y subir favicons usando path con slug-id
-      const faviconPath = this.s3PathHelper.buildFaviconPath(
+      const logo = await this.s3Service.downloadImage(logoKey);
+      const folder = this.s3PathHelper.buildFaviconPath(
         store.organizations,
         store,
       );
-
       const result = await this.s3Service.generateAndUploadFaviconFromLogo(
-        logoBuffer,
-        faviconPath,
+        logo,
+        `${folder}/ecommerce`,
       );
-
-      if (!result) {
-        this.logger.warn(`Favicon generation failed for store ${store_id}`);
-        return;
-      }
-
-      this.logger.log(`Favicons generated: ${result.sizes.join(', ')}px`);
-
-      // 4. Update store_settings.settings.branding.favicon_url (single source of truth)
-      const storeSettings = await this.findStoreSettings(store_id);
-
-      if (storeSettings) {
-        const currentSettings = mergeStoreSettingsWithDefaults(
-          storeSettings.settings,
-        );
-        const updatedSettings: StoreSettings = {
-          ...currentSettings,
-          branding: {
-            ...currentSettings.branding,
-            favicon_url: result.faviconKey,
-          },
-        };
-
-        await this.prisma.store_settings.updateMany({
-          where: { store_id },
-          data: {
-            settings: updatedSettings as any,
-            updated_at: new Date(),
-          },
-        });
-
-        this.logger.log(
-          `Favicon updated in store_settings for store ${store_id}`,
-        );
-      }
+      return result?.faviconKey ?? null;
     } catch (error) {
-      this.logger.error(
-        `Error in generateFaviconForEcommerce: ${error.message}`,
-      );
-      // No re-lanzamos el error para no afectar el flujo principal si esto falla
+      this.logger.warn(`Online favicon generation failed: ${error.message}`);
+      return null;
     }
   }
 }

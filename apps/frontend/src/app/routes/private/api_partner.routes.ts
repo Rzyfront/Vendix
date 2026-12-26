@@ -1,6 +1,10 @@
 import { Routes } from '@angular/router';
 import { AuthGuard } from '../../core/guards/auth.guard';
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
+import {
+  MY_PROFILE_ROUTE,
+  legacyMyProfileLinkGuard,
+} from '../../shared/components/my-profile/my-profile.routes';
 import { ADMIN_LAYOUT_CONFIG_KEY } from '../../private/layouts/organization-admin/organization-admin-layout.component';
 import { API_PARTNER_LAYOUT } from '../../private/modules/api-partner/api-partner-layout.config';
 
@@ -23,11 +27,12 @@ export const apiPartnerRoutes: Routes = [
       ).then((c) => c.OrganizationAdminLayoutComponent),
     data: { [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT },
     canActivate: [AuthGuard, onboardingGuard],
-    canActivateChild: [onboardingGuard],
+    canActivateChild: [legacyMyProfileLinkGuard, onboardingGuard],
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'merchants' },
       // Shared landing of every admin app (env switch, auth guard fallback).
       { path: 'dashboard', redirectTo: 'merchants' },
+      MY_PROFILE_ROUTE,
       {
         path: 'onboarding',
         loadComponent: () =>

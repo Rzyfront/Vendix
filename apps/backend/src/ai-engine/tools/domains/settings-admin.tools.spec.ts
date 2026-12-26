@@ -1,9 +1,11 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import {
   createSettingsAdminTools,
   FISCAL_SCOPE_MIGRATION_ORG_ONLY,
   SettingsAdminToolDeps,
 } from './settings-admin.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 /**
  * Pasos 7+12 track B — contrato F-82..F-94 settings-admin (6 reads P0 +
@@ -299,12 +301,41 @@ describe('settings-admin.tools · F-82..F-94', () => {
   });
 
   describe('F-82 get_store_settings', () => {
-    it('happy: devuelve todas las secciones sin filtro', async () => {
+    it('sin filtro devuelve solo general y dice qué secciones hay', async () => {
       const { tools, deps } = buildTools();
-      expect(await run(tools, 'get_store_settings', {})).toEqual({
-        settings: SETTINGS,
-      });
+      const out = await run(tools, 'get_store_settings', {});
+      expect(out.settings).toEqual({ general: SETTINGS.general });
+      expect(out.sections_available).toEqual(['branding', 'general', 'pos']);
+      expect(out.aviso).toMatch('detail=true');
       expect(deps.settingsService.getSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it('con detail=true devuelve todas las secciones', async () => {
+      const { tools } = buildTools();
+      expect(
+        await run(tools, 'get_store_settings', { detail: true }),
+      ).toEqual({ settings: SETTINGS });
+    });
+
+    it('nunca devuelve claves; correos solo con detail=true', async () => {
+      const { tools } = buildTools({
+        settingsService: {
+          getSettings: jest.fn().mockResolvedValue({
+            general: {
+              email: 'dueno@tienda.co',
+              api_key: 'sk-123',
+              require_password: true,
+            },
+          }),
+        },
+      });
+      const base = await run(tools, 'get_store_settings', {});
+      expect(base.settings.general).toEqual({ require_password: true });
+      const detailed = await run(tools, 'get_store_settings', { detail: true });
+      expect(detailed.settings.general).toEqual({
+        email: 'dueno@tienda.co',
+        require_password: true,
+      });
     });
 
     it('happy: filtra por sections', async () => {
@@ -338,7 +369,9 @@ describe('settings-admin.tools · F-82..F-94', () => {
         },
       });
       const out = await run(tools, 'get_store_settings', {});
-      expect(out).toEqual({ error: 'STORE_CONTEXT' });
+      expect(out).toEqual({
+        error: 'No se pudo completar por un fallo interno.',
+      });
     });
   });
 
@@ -359,7 +392,9 @@ describe('settings-admin.tools · F-82..F-94', () => {
         },
       });
       const out = await run(tools, 'get_fiscal_data', {});
-      expect(out).toEqual({ error: 'DB_DOWN' });
+      expect(out).toEqual({
+        error: 'No se pudo completar por un fallo interno.',
+      });
     });
   });
 
@@ -421,10 +456,38 @@ describe('settings-admin.tools · F-82..F-94', () => {
   describe('F-87 list_store_roles', () => {
     it('happy: compone roles + stats', async () => {
       const { tools } = buildTools();
+      const { permissions, _count, ...role } = ROLES[0];
       expect(await run(tools, 'list_store_roles', {})).toEqual({
-        roles: ROLES,
+        roles: [
+          {
+            ...role,
+            users_count: _count.user_roles,
+            permissions_count: permissions.length,
+          },
+        ],
         stats: STATS,
+        total: 1,
+        has_more: false,
       });
+      const detailed = await run(tools, 'list_store_roles', { detail: true });
+      expect(detailed.roles[0].permissions).toEqual(permissions);
+    });
+
+    it('corta la lista de roles y dice cuántos hay', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => ({
+        ...ROLES[0],
+        id: i + 1,
+      }));
+      const { tools } = buildTools({
+        rolesService: {
+          findAll: jest.fn().mockResolvedValue(many),
+          getStats: jest.fn().mockResolvedValue(STATS),
+        },
+      });
+      const out = await run(tools, 'list_store_roles', {});
+      expect(out.roles).toHaveLength(50);
+      expect(out.total).toBe(60);
+      expect(out.has_more).toBe(true);
     });
 
     it('sad: el service lanza → {error}', async () => {
@@ -435,7 +498,9 @@ describe('settings-admin.tools · F-82..F-94', () => {
         },
       });
       const out = await run(tools, 'list_store_roles', {});
-      expect(out).toEqual({ error: 'ROLE_SCOPE_002' });
+      expect(out).toEqual({
+        error: 'No se pudo completar por un fallo interno.',
+      });
     });
   });
 
@@ -461,7 +526,6 @@ describe('settings-admin.tools · F-82..F-94', () => {
             store_name: 'Centro',
             user: {
               id: 11,
-              email: 'caja@tienda.co',
               first_name: 'Ana',
               last_name: 'Caja',
               state: 'active',
@@ -473,6 +537,15 @@ describe('settings-admin.tools · F-82..F-94', () => {
       expect(deps.rolesService.findOne).toHaveBeenCalledWith(2);
       expect(deps.rolesService.getRolePermissions).toHaveBeenCalledWith(2);
       expect(deps.rolesService.listRoleUsers).toHaveBeenCalledWith(2);
+    });
+
+    it('el correo de los usuarios solo sale con detail=true', async () => {
+      const { tools } = buildTools();
+      const out = await run(tools, 'get_role_permissions', {
+        role_id: 2,
+        detail: true,
+      });
+      expect(out.users[0].user.email).toBe('caja@tienda.co');
     });
 
     it('happy: include_users=false omite usuarios', async () => {
@@ -580,7 +653,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
       expect(
         deps.settingsService.updateFiscalData.mock.calls[0][0],
       ).not.toHaveProperty('tax_regime');
-      expect(out).toEqual({
+      expect(withoutReadBack(out)).toEqual({
         updated: true,
         fiscal_data: {
           ...FISCAL_DATA,
@@ -599,7 +672,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
         no_es_campo: 1,
       });
       expect(out.error).toMatch('Sin cambios');
-      expect(out.next_step).toMatch('F-83');
+      expect(out.next_step).toMatch('get_fiscal_data');
       expect(deps.settingsService.updateFiscalData).not.toHaveBeenCalled();
     });
 
@@ -613,7 +686,9 @@ describe('settings-admin.tools · F-82..F-94', () => {
         },
       });
       const out = await run(tools, 'update_fiscal_data', { city: 'Cali' });
-      expect(out).toEqual({ error: 'organization level' });
+      expect(out).toEqual({
+        error: 'No se pudo completar por un fallo interno.',
+      });
     });
   });
 
@@ -666,11 +741,11 @@ describe('settings-admin.tools · F-82..F-94', () => {
         selected_areas: ['accounting'],
       });
       expect(p.status).toBe('error');
-      expect(p.message).toMatch('LOCKED');
+      expect(p.message).toMatch('bloqueada');
       const out = await run(tools, 'start_fiscal_wizard', {
         selected_areas: ['accounting'],
       });
-      expect(out.error).toMatch('LOCKED');
+      expect(out.error).toMatch('bloqueada');
       expect(out.next_step).toMatch('registros fiscales');
       expect(deps.fiscalStatusService.startWizard).not.toHaveBeenCalled();
     });
@@ -687,6 +762,22 @@ describe('settings-admin.tools · F-82..F-94', () => {
   });
 
   describe('F-89 list_available_permissions', () => {
+    it('corta la lista larga y dice el total real', async () => {
+      const many = Array.from({ length: 130 }, (_, i) => ({
+        id: i + 1,
+        name: `store:area${i}:read`,
+      }));
+      const { tools } = buildTools({
+        rolesService: {
+          getAvailablePermissions: jest.fn().mockResolvedValue(many),
+        },
+      });
+      const out = await run(tools, 'list_available_permissions', {});
+      expect(out.permissions).toHaveLength(100);
+      expect(out.total).toBe(130);
+      expect(out.has_more).toBe(true);
+    });
+
     it('happy: lista permisos store:* con total', async () => {
       const { tools } = buildTools();
       expect(await run(tools, 'list_available_permissions', {})).toEqual({
@@ -715,7 +806,9 @@ describe('settings-admin.tools · F-82..F-94', () => {
         },
       });
       const out = await run(tools, 'list_available_permissions', {});
-      expect(out).toEqual({ error: 'DB_DOWN' });
+      expect(out).toEqual({
+        error: 'No se pudo completar por un fallo interno.',
+      });
     });
   });
 
@@ -742,6 +835,33 @@ describe('settings-admin.tools · F-82..F-94', () => {
       });
     });
 
+    it.each(['system', 'organization'])(
+      'sad: un rol de alcance %s no llega a la tarjeta y dice qué hacer',
+      async (scope) => {
+        const { tools, deps } = buildTools();
+        deps.rolesService.findOne.mockResolvedValue({ ...ROLES[0], scope });
+        const out = await preview(tools, 'assign_role_permissions', {
+          role_id: 2,
+          permission_ids: [12],
+        });
+        expect(out.status).toBe('error');
+        expect(out.message).toMatch('create_store_role');
+      },
+    );
+
+    it('sad: si el servicio rechaza el rol, queda como no aplicado', async () => {
+      const { tools, deps } = buildTools();
+      deps.rolesService.assignPermissions.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.ROLE_SCOPE_001),
+      );
+      const out = await run(tools, 'assign_role_permissions', {
+        role_id: 2,
+        permission_ids: [12],
+      });
+      expect(out.error_code).toBe('ROLE_SCOPE_001');
+      expect(out.next_step).toMatch('create_store_role');
+    });
+
     it('happy: otorga y devuelve el rol', async () => {
       const { tools, deps } = buildTools();
       const out = await run(tools, 'assign_role_permissions', {
@@ -751,7 +871,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
       expect(deps.rolesService.assignPermissions).toHaveBeenCalledWith(2, {
         permission_ids: [12],
       });
-      expect(out).toEqual({
+      expect(withoutReadBack(out)).toEqual({
         assigned: true,
         role_id: 2,
         role_name: 'Cajero',
@@ -786,7 +906,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
         permission_ids: [999],
       });
       expect(out.error).toMatch('superadmin');
-      expect(out.next_step).toMatch('F-89');
+      expect(out.next_step).toMatch('list_available_permissions');
       expect(deps.rolesService.assignPermissions).not.toHaveBeenCalled();
     });
 
@@ -846,7 +966,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
           },
         ],
         message:
-          'El rol nace sin permisos: otórgalos con assign_role_permissions (F-90).',
+          'El rol nace sin permisos: otórgalos con assign_role_permissions.',
         domain: 'settings-admin',
       });
     });
@@ -859,7 +979,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
       expect(deps.rolesService.create).toHaveBeenCalledWith({
         name: 'Supervisor',
       });
-      expect(out).toEqual({
+      expect(withoutReadBack(out)).toEqual({
         created: true,
         role: {
           id: 9,
@@ -877,7 +997,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
       expect(p.message).toMatch('Ya existe');
       const out = await run(tools, 'create_store_role', { name: 'Cajero' });
       expect(out.error).toMatch('Cajero');
-      expect(out.next_step).toMatch('F-87');
+      expect(out.next_step).toMatch('list_store_roles');
       expect(deps.rolesService.create).not.toHaveBeenCalled();
     });
 

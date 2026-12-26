@@ -11,7 +11,7 @@ import { ButtonComponent } from '../../../../../../shared/components/button/butt
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import {
-  formatStoreDateTime,
+  formatPanelDateTime,
   toStoreWallClock,
 } from '../../../../../../shared/utils/date.util';
 import { VexFollowup, VexFollowupEdits } from '../../models/vex.models';
@@ -172,7 +172,7 @@ export class VexFollowupChipComponent {
   protected readonly whenLabel = computed(() => {
     const at = this.followup().remind_at;
     if (!at) return this.copy.no_date;
-    return formatStoreDateTime(at, this.timezone(), {
+    return formatPanelDateTime(at, this.timezone(), {
       weekday: 'long',
       day: 'numeric',
       month: 'long',

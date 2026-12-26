@@ -9,8 +9,14 @@
  * silently passes on a filter this helper does not understand.
  */
 
-const sameInstant = (a: unknown, b: unknown) =>
-  a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+const isDecimal = (value: unknown) =>
+  typeof (value as { toNumber?: unknown } | null)?.toNumber === 'function';
+const sameInstant = (a: unknown, b: unknown) => {
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  // A Decimal column compares by value with the number of the filter.
+  if (isDecimal(a) || isDecimal(b)) return b !== null && Number(a) === Number(b);
+  return a === b;
+};
 const cmp = (a: unknown) => (a instanceof Date ? a.getTime() : (a as number));
 
 export function matchesWhere(row: any, where: any): boolean {
@@ -34,6 +40,8 @@ export function matchesWhere(row: any, where: any): boolean {
       });
     }
     if (value == null) return false;
+    // To-one relation filtered by its own fields.
+    if (Object.getPrototypeOf(value) === Object.prototype) return matchesWhere(value, cond);
     return Object.entries(cond).every(([op, arg]: [string, any]) => {
       switch (op) {
         case 'in': return arg.some((v: unknown) => sameInstant(v, value));

@@ -19,6 +19,8 @@ export interface RefundTipLedgerRow {
   subtotal_refund?: Money;
   tax_refund?: Money;
   shipping_refund?: Money;
+  /** QUI-1397 — dinero devuelto sin producto: nunca es propina. */
+  order_effect?: string | null;
   refund_items?: ReadonlyArray<unknown> | null;
 }
 
@@ -48,6 +50,7 @@ export function isTipOnlyRefundRow(
   refund: RefundTipLedgerRow,
   orderTipAmount: Money,
 ): boolean {
+  if (refund.order_effect) return false;
   if ((refund.refund_items ?? []).length > 0) return false;
   const tipCents = toCents(orderTipAmount);
   if (tipCents <= 0) return false;

@@ -627,6 +627,147 @@ describe('PaymentCollectorComponent — B15(1) setLegAmount no deja amountReceiv
   });
 });
 
+/** V1 — lo que se ESCRIBE en cada medio (formulario, no `setLegAmount`) manda sobre recibido y vuelto. */
+describe('PaymentCollectorComponent — recibido y vuelto al escribir el monto de cada medio', () => {
+  let fixture: ComponentFixture<PaymentCollectorComponent>;
+  let component: PaymentCollectorComponent;
+
+  const open = async (inputs: Record<string, unknown>) => {
+    await TestBed.configureTestingModule({
+      imports: [PaymentCollectorComponent],
+      providers: [
+        provideHttpClient(),
+        { provide: CurrencyFormatService, useValue: buildMultiCurrencyMock() },
+        { provide: PaymentMethodsCatalogService, useValue: multiCatalogMock },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(PaymentCollectorComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('amount', 17900);
+    fixture.componentRef.setInput('paymentMethods', [
+      multiCashMethod,
+      multiCardMethod,
+      multiTransferMethod,
+    ]);
+    fixture.componentRef.setInput('allowMultiTender', true);
+    for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
+    fixture.detectChanges();
+    component.setMultiEnabled(true);
+    fixture.detectChanges();
+  };
+
+  /** Escribe en el campo real de la pantalla, como el cajero. */
+  const type = (label: string, value: number, index = 0) => {
+    const field: HTMLInputElement = fixture.nativeElement.querySelectorAll(
+      `input[aria-label="${label}"]`,
+    )[index];
+    field.value = String(value);
+    field.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  };
+
+  const submitted = (): PaymentSubmit => {
+    let out: PaymentSubmit | undefined;
+    const sub = component.submit.subscribe((p) => (out = p));
+    component.triggerSubmit();
+    sub.unsubscribe();
+    return out!;
+  };
+
+  for (const inputs of [
+    { context: 'pos', variant: 'pos-flat' },
+    { context: 'table' },
+    { context: 'order' },
+  ]) {
+    it(`(${inputs.context}) $10.000 en efectivo y $7.900 en Datáfono: recibido $10.000 y sin vuelto`, async () => {
+      await open(inputs);
+      component.addLeg(multiCardMethod);
+      fixture.detectChanges();
+      type('Monto del tramo 1', 10000);
+      type('Monto del tramo 2', 7900);
+      component.setLegReference(1, 'A1'); // obligatoria fuera del POS
+
+      const out = submitted();
+      expect(out.amount).toBe(17900);
+      expect(out.legs!.map((l) => l.amount)).toEqual([10000, 7900]);
+      expect(out.legs![0].amountReceived).toBe(10000);
+      expect(out.legs![0].change).toBe(0);
+      expect(out.amountReceived).toBe(10000);
+      expect(out.change).toBe(0);
+    });
+  }
+
+  it('bajar, subir y quitar un medio: el recibido sigue siempre al monto escrito', async () => {
+    await open({ context: 'pos', variant: 'pos-flat' });
+    component.addLeg(multiCardMethod);
+    fixture.detectChanges();
+    type('Monto del tramo 1', 5000);
+    expect(component.legs()[0].amountReceived).toBe(5000);
+    type('Monto del tramo 1', 12000);
+    expect(component.legs()[0].amountReceived).toBe(12000);
+    component.removeLeg(1);
+    fixture.detectChanges();
+    type('Monto del tramo 1', 17900);
+
+    const out = submitted();
+    expect('legs' in out).toBe(false);
+    expect(out.amount).toBe(17900);
+    expect(out.amountReceived).toBe(17900);
+    expect(out.change).toBe(0);
+  });
+
+  it('volver a un solo medio cobra el total con su propio recibido', async () => {
+    await open({ context: 'pos', variant: 'pos-flat' });
+    type('Monto del tramo 1', 5000);
+    component.setMultiEnabled(false);
+    component.selectMethod(multiCashMethod);
+    fixture.detectChanges();
+    component.setCash(20000);
+
+    const out = submitted();
+    expect(out.amount).toBe(17900);
+    expect(out.amountReceived).toBe(20000);
+    expect(out.change).toBe(2100);
+  });
+
+  it('el recibido escrito por el cajero se respeta: el vuelto sale de él', async () => {
+    await open({ context: 'table' });
+    component.addLeg(multiCardMethod);
+    fixture.detectChanges();
+    type('Efectivo recibido del tramo', 20000);
+    type('Monto del tramo 1', 10000);
+    type('Monto del tramo 2', 7900);
+    component.setLegReference(1, 'A1');
+
+    const out = submitted();
+    expect(out.amount).toBe(17900);
+    expect(out.amountReceived).toBe(20000);
+    expect(out.change).toBe(10000);
+  });
+
+  it('un monto mal digitado y corregido no cambia el recibido que escribió el cajero', async () => {
+    await open({ context: 'table' });
+    component.addLeg(multiCardMethod);
+    fixture.detectChanges();
+    type('Efectivo recibido del tramo', 20000);
+    type('Monto del tramo 1', 100000);
+    expect(component.canSubmit()).toBe(false);
+    type('Monto del tramo 1', 10000);
+    expect(component.legs()[0].amountReceived).toBe(20000);
+  });
+
+  it('cambiar el medio del tramo vuelve a seguir al monto', async () => {
+    await open({ context: 'table' });
+    type('Efectivo recibido del tramo', 50000);
+    component.setLegMethod(0, multiCardMethod);
+    expect(component.legs()[0].amountReceived).toBeUndefined();
+    component.setLegMethod(0, multiCashMethod);
+    fixture.detectChanges();
+    type('Monto del tramo 1', 8000);
+    expect(component.legs()[0].amountReceived).toBe(8000);
+  });
+});
+
 describe('PaymentModalComponent — arbitraje NG8002 allowMultiTender (Paso 5c)', () => {
   let fixture: ComponentFixture<PaymentModalComponent>;
 
@@ -734,6 +875,71 @@ describe('PaymentCollectorComponent — restaurant tip amount', () => {
     component.setLegAmount(0, 116900);
     expect(component.remaining()).toBe(0);
     expect(component.isMultiValid()).toBeTrue();
+  });
+
+  it('QUI-1362: la propina nueva reemplaza la del cobro anulado; sin propina nueva el total no cambia', () => {
+    fixture.componentRef.setInput('amount', 110000); // incluye 10.000 del cobro anulado
+    fixture.componentRef.setInput('replaceableTip', 10000);
+    fixture.detectChanges();
+    expect(component.effectiveTotal()).toBe(110000);
+    component.tipControl.setValue(4000);
+    expect(component.effectiveTotal()).toBe(104000);
+    component.tipControl.setValue(0);
+    expect(component.effectiveTotal()).toBe(110000);
+  });
+
+  it('QUI-1362: sin propina nueva se ve la del cobro anulado, se puede quitar y viaja como quitada', () => {
+    fixture.componentRef.setInput('amount', 110000);
+    fixture.componentRef.setInput('replaceableTip', 10000);
+    fixture.componentRef.setInput('allowMultiTender', true);
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiCardMethod]);
+    fixture.detectChanges();
+    const notice = () =>
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('[data-testid="prior-tip"]');
+    expect(notice()?.textContent).toContain('de propina que la cuenta ya traía');
+
+    component.setMultiEnabled(true);
+    notice()!.querySelector('button')!.click();
+    fixture.detectChanges();
+    expect(component.effectiveTotal()).toBe(100000);
+    expect(component.remaining()).toBe(0);
+    const submit = () => (component as unknown as { buildSubmit: () => PaymentSubmit }).buildSubmit();
+    expect(submit().removesPriorTip).toBeTrue();
+    expect(submit().tip).toBeUndefined();
+
+    // Una propina nueva manda sobre la quitada.
+    component.tipControl.setValue(4000);
+    fixture.detectChanges();
+    expect(component.effectiveTotal()).toBe(104000);
+    expect(component.remaining()).toBe(0);
+    expect(notice()).toBeNull();
+    expect(submit().removesPriorTip).toBeUndefined();
+
+    component.tipControl.setValue(0);
+    component.setPriorTipRemoved(false);
+    expect(component.effectiveTotal()).toBe(110000);
+    expect(component.remaining()).toBe(0);
+    expect(submit().removesPriorTip).toBeUndefined();
+  });
+
+  it('QUI-1362: sin propina previa no aparece el aviso', () => {
+    fixture.componentRef.setInput('amount', 110000);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="prior-tip"]')).toBeNull();
+  });
+
+  it('QUI-1362: con varios métodos los tramos siguen el total sin la propina anulada', () => {
+    fixture.componentRef.setInput('amount', 110000);
+    fixture.componentRef.setInput('replaceableTip', 10000);
+    fixture.componentRef.setInput('allowMultiTender', true);
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiCardMethod]);
+    fixture.detectChanges();
+    component.setMultiEnabled(true);
+    for (const [tip, total] of [[4000, 104000], [15000, 115000], [0, 110000]]) {
+      component.tipControl.setValue(tip);
+      expect(component.effectiveTotal()).toBe(total);
+      expect(component.remaining()).toBe(0);
+    }
   });
 });
 

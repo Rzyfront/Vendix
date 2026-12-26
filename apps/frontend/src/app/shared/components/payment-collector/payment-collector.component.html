@@ -41,6 +41,7 @@
           <app-payment-credit-fields
             [(terms)]="creditTerms"
             [initialCreditType]="preferredCreditType()"
+            [initialTerms]="initialCreditTerms()"
             [financeBase]="effectiveBase()"
             [paymentMethods]="creditInitialMethods()"
             [bankAccountsByMethod]="creditBankAccountsByMethod()"
@@ -590,6 +591,10 @@
                 <p class="pc-tip-summary">
                   Incluye propina de {{ tipAmount() | currency }}
                 </p>
+              } @else if (priorTip() > 0 && !priorTipRemoved()) {
+                <p class="pc-tip-summary">
+                  Incluye {{ priorTip() | currency }} de propina que la cuenta ya traía
+                </p>
               }
             </section>
 
@@ -747,6 +752,7 @@
               <app-payment-credit-fields
                 [(terms)]="creditTerms"
                 [initialCreditType]="preferredCreditType()"
+                [initialTerms]="initialCreditTerms()"
                 [financeBase]="effectiveBase()"
                 [paymentMethods]="creditInitialMethods()"
                 [bankAccountsByMethod]="creditBankAccountsByMethod()"
@@ -1263,6 +1269,7 @@
         <app-payment-credit-fields
           [(terms)]="creditTerms"
           [initialCreditType]="preferredCreditType()"
+          [initialTerms]="initialCreditTerms()"
           [financeBase]="effectiveBase()"
           [paymentMethods]="creditInitialMethods()"
           [bankAccountsByMethod]="creditBankAccountsByMethod()"
@@ -1531,6 +1538,28 @@
         </div>
       }
     </section>
+  }
+
+  <!-- QUI-1362: propina de un cobro anulado que el total todavía incluye. -->
+  @if (priorTip() > 0) {
+    <div class="pc-prior-tip" data-testid="prior-tip">
+      <p class="pc-tip-summary" role="status">
+        @if (priorTipRemoved()) {
+          Se quitó la propina de {{ priorTip() | currency }} que la cuenta ya traía. Total:
+          {{ effectiveTotal() | currency }}
+        } @else {
+          Incluye {{ priorTip() | currency }} de propina que la cuenta ya traía
+        }
+      </p>
+      <button
+        type="button"
+        class="pc-prior-tip-btn"
+        [disabled]="isProcessing()"
+        (click)="setPriorTipRemoved(!priorTipRemoved())"
+      >
+        {{ priorTipRemoved() ? 'Volver a incluirla' : 'Quitar propina' }}
+      </button>
+    </div>
   }
 
   @if (tipsOn() && sfx === 'stepped' && tipAmount() > 0) {

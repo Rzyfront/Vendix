@@ -26,7 +26,12 @@ import {
   ButtonComponent,
   ToastService,
 } from '../../../../../../../shared/components/index';
-import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
+import { countriesLabel } from '../../utils/shipping-zones.util';
+import { dedupeGeoNames, normalizeGeoName } from '../../../../../../../core/utils/geo-name.util';
+
+/** Nombres elegidos por su forma normalizada: «Bogotá» es «Bogotá D.C.». */
+const savedNames = (names: string[]): Map<string, string> =>
+  new Map(names.map((name) => [normalizeGeoName(name), name]));
 
 @Component({
   selector: 'app-zone-modal',
@@ -58,6 +63,17 @@ import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
         </div>
       </div>
 
+      @if (used_by().length > 0) {
+        <p
+          class="mb-4 rounded-xl border border-border bg-background px-3 py-2 text-xs text-text-secondary"
+          role="note"
+        >
+          La {{ used_by().length === 1 ? 'usa' : 'usan' }}
+          <strong>{{ used_by().join(', ') }}</strong>. El cambio aplica a sus
+          tarifas en esta zona.
+        </p>
+      }
+
       <form
         [formGroup]="form"
         id="zoneForm"
@@ -85,10 +101,10 @@ import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
         <div
           class="flex items-center gap-3 p-3 rounded-xl border border-[var(--color-border)] bg-gray-50/30"
         >
-          <span class="text-xl">🇨🇴</span>
+          <app-icon name="globe" size="18" class="text-text-secondary"></app-icon>
           <div>
             <p class="text-sm font-semibold text-[var(--color-text-primary)]">
-              Colombia
+              {{ countryLabel() }}
             </p>
             <p class="text-xs text-[var(--color-text-secondary)]">
               País de cobertura
@@ -98,7 +114,7 @@ import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
 
         <!-- Departamentos (múltiples) -->
         <div>
-          @if (loadingDepartments) {
+          @if (loadingDepartments()) {
             <div class="flex items-center gap-2 p-3 text-sm text-gray-400">
               <app-icon name="loader-2" size="16" [spin]="true"></app-icon>
               Cargando departamentos...
@@ -107,10 +123,18 @@ import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
             <app-multi-selector
               label="Departamentos (opcional)"
               formControlName="departments"
-              [options]="departmentOptions"
-              placeholder="Todo Colombia"
+              [options]="departmentOptions()"
+              [placeholder]="selectedCities().length ? 'Sin departamento' : 'Todo ' + countryLabel()"
               (valueChange)="onDepartmentsChange($event)"
             ></app-multi-selector>
+          }
+          @if (catalogFailed()) {
+            <p class="mt-1.5 px-1 text-xs text-error" role="alert">
+              No pudimos cargar todos los lugares.
+              <button type="button" class="font-semibold underline" (click)="retryCatalog()">
+                Reintentar
+              </button>
+            </p>
           }
           <p
             class="text-[10px] text-gray-400 mt-1.5 px-1 flex items-center gap-1"
@@ -122,7 +146,7 @@ import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
 
         <!-- Ciudades (cascada desde los departamentos elegidos) -->
         <div>
-          @if (loadingCities) {
+          @if (loadingCities()) {
             <div class="flex items-center gap-2 p-3 text-sm text-gray-400">
               <app-icon name="loader-2" size="16" [spin]="true"></app-icon>
               Cargando ciudades...
@@ -131,8 +155,8 @@ import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
             <app-multi-selector
               label="Ciudades específicas (opcional)"
               formControlName="cities"
-              [options]="cityOptions"
-              [disabled]="selectedDepartments().length === 0"
+              [options]="cityOptions()"
+              [disabled]="selectedDepartments().length === 0 && selectedCities().length === 0"
               placeholder="Todos los municipios de esos departamentos"
               (valueChange)="onCitiesChange($event)"
             ></app-multi-selector>
@@ -141,8 +165,14 @@ import { dedupeGeoNames } from '../../../../../../../core/utils/geo-name.util';
             class="text-[10px] text-gray-400 mt-1.5 px-1 flex items-center gap-1"
           >
             <app-icon name="info" size="10"></app-icon>
-            Selecciona primero uno o más departamentos. Dejar vacío para cubrir
-            todos sus municipios.
+            @if (selectedDepartments().length > 0) {
+              Dejar vacío para cubrir todos los municipios de esos departamentos.
+            } @else if (selectedCities().length > 0) {
+              Para agregar otras ciudades, elige su departamento.
+            } @else {
+              Selecciona primero uno o más departamentos. Dejar vacío para cubrir
+              todos sus municipios.
+            }
           </p>
         </div>
 
@@ -217,8 +247,10 @@ export class ZoneModalComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
   readonly zone = input<ShippingZone>();
   readonly mode = input<'create' | 'edit'>('create');
+  /** Métodos con tarifa en la zona: se dicen antes de cambiarla. */
+  readonly used_by = input<string[]>([]);
   readonly close = output<void>();
-  readonly saved = output<void>();
+  readonly saved = output<ShippingZone>();
 
   private fb = inject(FormBuilder);
   private shippingService = inject(ShippingMethodsService);
@@ -228,9 +260,37 @@ export class ZoneModalComponent implements OnInit {
   form: FormGroup;
   readonly isSubmitting = signal(false);
 
-  departments: Department[] = [];
-  loadingDepartments = false;
-  loadingCities = false;
+  readonly departments = signal<Department[]>([]);
+  readonly loadingDepartments = signal(false);
+  readonly loadingCities = signal(false);
+
+  /** El catálogo de lugares es externo: si falla, se dice y se puede reintentar. */
+  readonly catalogFailed = computed(() => {
+    if (this.loadingDepartments() || this.loadingCities()) return false;
+    if (!this.hasCatalog()) return false;
+    if (this.departments().length === 0) return true;
+    const loaded = this.citiesByDepartment();
+    // Un nombre que no está en el catálogo no es una falla: reintentar no lo trae.
+    return this.selectedDepartments().some(
+      (d) => loaded[d]?.length === 0 && !!this.findDepartment(d),
+    );
+  });
+
+  readonly countryLabel = computed(() =>
+    countriesLabel(this.zone()?.countries?.length ? this.zone()!.countries : ['CO']),
+  );
+
+  /** El catálogo solo tiene lugares de Colombia. */
+  private readonly hasCatalog = computed(() => {
+    const countries = this.zone()?.countries ?? [];
+    return countries.length === 0 || countries.includes('CO');
+  });
+
+  /** Departamento del catálogo, aunque la zona lo tenga escrito distinto. */
+  private findDepartment(name: string): Department | undefined {
+    const key = normalizeGeoName(name);
+    return this.departments().find((d) => normalizeGeoName(d.name) === key);
+  }
 
   /**
    * Ciudades por nombre de departamento. Una zona puede cubrir varios
@@ -244,37 +304,48 @@ export class ZoneModalComponent implements OnInit {
   /** Espejo reactivo de las ciudades elegidas. */
   readonly selectedCities = signal<string[]>([]);
 
-  get departmentOptions(): { value: string; label: string }[] {
-    return this.departments.map((d) => ({ value: d.name, label: d.name }));
-  }
+  /**
+   * Los departamentos del catálogo más los ya guardados en la zona, para que
+   * se vean aunque el catálogo no responda o los escriba distinto.
+   */
+  readonly departmentOptions = computed(() => {
+    const selected = savedNames(this.selectedDepartments());
+    const names = this.departments().map((d) => selected.get(normalizeGeoName(d.name)) ?? d.name);
+    const saved = this.selectedDepartments().filter((d) => !names.includes(d));
+    return [...saved, ...names].map((name) => ({ value: name, label: name }));
+  });
 
   /**
-   * Unión de los municipios de todos los departamentos seleccionados. El nombre
-   * del departamento va como `description` porque hay municipios homónimos en
-   * departamentos distintos.
+   * Unión de los municipios de todos los departamentos seleccionados, más las
+   * ciudades ya elegidas que el catálogo no trajo. El nombre del departamento
+   * va como `description` porque hay municipios homónimos.
    */
-  get cityOptions(): {
-    value: string;
-    label: string;
-    description?: string;
-  }[] {
+  readonly cityOptions = computed<
+    { value: string; label: string; description?: string }[]
+  >(() => {
     const byDepartment = this.citiesByDepartment();
-    return this.selectedDepartments().flatMap((depName) =>
-      (byDepartment[depName] ?? []).map((c) => ({
-        value: c.name,
-        label: c.name,
-        description: depName,
-      })),
+    const selected = savedNames(this.selectedCities());
+    const options = this.selectedDepartments().flatMap((depName) =>
+      (byDepartment[depName] ?? []).map((c) => {
+        const name = selected.get(normalizeGeoName(c.name)) ?? c.name;
+        return { value: name, label: name, description: depName };
+      }),
     );
-  }
+    const known = new Set(options.map((o) => o.value));
+    const saved = this.selectedCities()
+      .filter((c) => !known.has(c))
+      .map((c) => ({ value: c, label: c }));
+    return [...saved, ...options];
+  });
 
   /** Explica en palabras qué va a cubrir la zona con la selección actual. */
   readonly coverageSummary = computed(() => {
     const deps = this.selectedDepartments();
     const cities = this.selectedCities();
 
-    if (deps.length === 0) {
-      return 'Esta zona cubrirá todo Colombia. Sirve como cobertura de respaldo para las direcciones que ninguna otra zona alcance.';
+    // Una zona puede traer ciudades sin departamento: el cotizador solo cubre esas.
+    if (deps.length === 0 && cities.length === 0) {
+      return `Esta zona cubrirá todo ${this.countryLabel()}. Sirve como cobertura de respaldo para las direcciones que ninguna otra zona alcance.`;
     }
     if (cities.length === 0) {
       return `Esta zona cubrirá todos los municipios de ${deps.length === 1 ? deps[0] : `${deps.length} departamentos`}.`;
@@ -294,24 +365,32 @@ export class ZoneModalComponent implements OnInit {
   }
 
   async ngOnInit(): Promise<void> {
-    await this.loadDepartments();
-
+    // Primero lo guardado: el formulario no puede esperar a un catálogo externo.
     const currentZone = this.zone();
-    const currentMode = this.mode();
-    if (currentZone && currentMode === 'edit') {
-      await this.populateForm(currentZone);
-    }
+    if (currentZone && this.mode() === 'edit') this.populateForm(currentZone);
+
+    await this.loadDepartments();
+    await this.loadCitiesFor(this.selectedDepartments());
+  }
+
+  async retryCatalog(): Promise<void> {
+    if (this.departments().length === 0) await this.loadDepartments();
+    this.citiesByDepartment.update((current) =>
+      Object.fromEntries(Object.entries(current).filter(([, c]) => c.length > 0)),
+    );
+    await this.loadCitiesFor(this.selectedDepartments());
   }
 
   private async loadDepartments(): Promise<void> {
-    this.loadingDepartments = true;
+    if (!this.hasCatalog()) return;
+    this.loadingDepartments.set(true);
     try {
       const deps = await this.countryService.getDepartments();
-      this.departments = deps.sort((a, b) => a.name.localeCompare(b.name));
+      this.departments.set([...deps].sort((a, b) => a.name.localeCompare(b.name)));
     } catch {
-      this.departments = [];
+      this.departments.set([]);
     } finally {
-      this.loadingDepartments = false;
+      this.loadingDepartments.set(false);
     }
   }
 
@@ -325,11 +404,11 @@ export class ZoneModalComponent implements OnInit {
     );
     if (pending.length === 0) return;
 
-    this.loadingCities = true;
+    this.loadingCities.set(true);
     try {
       const loaded = await Promise.all(
         pending.map(async (name) => {
-          const dep = this.departments.find((d) => d.name === name);
+          const dep = this.findDepartment(name);
           if (!dep) return [name, [] as City[]] as const;
           try {
             return [
@@ -351,33 +430,23 @@ export class ZoneModalComponent implements OnInit {
         return next;
       });
     } finally {
-      this.loadingCities = false;
+      this.loadingCities.set(false);
     }
   }
 
-  private async populateForm(zone: ShippingZone): Promise<void> {
+  private populateForm(zone: ShippingZone): void {
     const depNames = zone.regions ?? [];
     const cityNames = zone.cities ?? [];
-
     this.form.patchValue({
       name: zone.name,
       display_name: zone.display_name || '',
       departments: depNames,
-      cities: [],
+      cities: cityNames,
       zip_codes_text: zone.zip_codes?.join(', ') || '',
       is_active: zone.is_active,
     });
     this.selectedDepartments.set(depNames);
-
-    if (depNames.length > 0) {
-      await this.loadCitiesFor(depNames);
-      if (cityNames.length > 0) {
-        // Antes esto leía sólo `zone.cities[0]`, así que editar una zona con
-        // varias ciudades perdía todas menos la primera al guardar.
-        this.form.patchValue({ cities: cityNames }, { emitEvent: false });
-        this.selectedCities.set(cityNames);
-      }
-    }
+    this.selectedCities.set(cityNames);
   }
 
   async onDepartmentsChange(value: (string | number)[]): Promise<void> {
@@ -387,9 +456,13 @@ export class ZoneModalComponent implements OnInit {
     await this.loadCitiesFor(depNames);
 
     // Quitar las ciudades que ya no pertenecen a ningún departamento elegido.
-    const stillValid = new Set(this.cityOptions.map((o) => o.value));
+    // Si el catálogo de alguno no cargó, no se sabe de quién es cada ciudad:
+    // no se quita nada (antes se perdían las ciudades guardadas).
+    const loaded = this.citiesByDepartment();
+    if (depNames.some((d) => !loaded[d]?.length)) return;
+    const stillValid = new Set(depNames.flatMap((d) => loaded[d].map((c) => normalizeGeoName(c.name))));
     const prunedCities = this.selectedCities().filter((c) =>
-      stillValid.has(c),
+      stillValid.has(normalizeGeoName(c)),
     );
     this.selectedCities.set(prunedCities);
     this.form.patchValue({ cities: prunedCities }, { emitEvent: false });
@@ -421,8 +494,9 @@ export class ZoneModalComponent implements OnInit {
     // que "Bogotá" y "bogota" en la misma zona serían la misma entrada.
     const dto: CreateZoneDto = {
       name: values.name,
-      display_name: values.display_name || undefined,
-      countries: ['CO'],
+      // En edición, vaciarlo lo quita (`undefined` lo dejaba como estaba).
+      display_name: values.display_name?.trim() || (this.mode() === 'edit' ? null : undefined),
+      countries: this.zone()?.countries?.length ? this.zone()!.countries : ['CO'],
       regions: dedupeGeoNames(values.departments ?? []),
       cities: dedupeGeoNames(values.cities ?? []),
       zip_codes: dedupeGeoNames(parseList(values.zip_codes_text)),
@@ -437,7 +511,7 @@ export class ZoneModalComponent implements OnInit {
         : this.shippingService.createZone(dto);
 
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => {
+      next: (zone) => {
         this.isSubmitting.set(false);
         this.toast.show({
           variant: 'success',
@@ -446,17 +520,7 @@ export class ZoneModalComponent implements OnInit {
               ? 'Zona actualizada correctamente'
               : 'Zona creada correctamente',
         });
-        // TODO: The 'emit' function requires a mandatory void argument
-        // TODO: The 'emit' function requires a mandatory void argument
-        // TODO: The 'emit' function requires a mandatory void argument
-        // TODO: The 'emit' function requires a mandatory void argument
-        // TODO: The 'emit' function requires a mandatory void argument
-        this.saved.emit();
-        // TODO: The 'emit' function requires a mandatory void argument
-        // TODO: The 'emit' function requires a mandatory void argument
-        // TODO: The 'emit' function requires a mandatory void argument
-        // TODO: The 'emit' function requires a mandatory void argument
-        // TODO: The 'emit' function requires a mandatory void argument
+        this.saved.emit(zone);
         this.close.emit();
       },
       error: (err) => {

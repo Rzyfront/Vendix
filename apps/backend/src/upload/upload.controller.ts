@@ -66,6 +66,27 @@ export class UploadController {
     return this.remoteImageService.fetchPreview(body.url);
   }
 
+  @Post('image-preview')
+  @ApiOperation({
+    summary:
+      'Convertir una foto que el navegador no puede leer, para recortarla antes de subirla',
+  })
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 25 * 1024 * 1024 } }),
+  )
+  async getImagePreview(@UploadedFile() file?: Express.Multer.File) {
+    if (!file?.buffer) {
+      throw new VendixHttpException(ErrorCodes.UPLOAD_FILE_001);
+    }
+    const image = await this.s3Service.convertForPreview(file.buffer);
+    return {
+      dataUrl: `data:image/webp;base64,${image.toString('base64')}`,
+      fileName: `${file.originalname.replace(/\.[^.]+$/, '')}.webp`,
+      contentType: 'image/webp',
+      byteLength: image.length,
+    };
+  }
+
   @Post()
   @ApiOperation({ summary: 'Upload a file to S3 with structured path' })
   @ApiConsumes('multipart/form-data')
@@ -249,7 +270,8 @@ export class UploadController {
         const { key: uploadedKey, thumbKey } = await this.s3Service.uploadImage(
           file.buffer,
           key,
-          { generateThumbnail: isMain, context },
+          // Se sube antes de guardar el formulario: si nadie la guarda, se limpia.
+          { generateThumbnail: isMain, context, unsaved: true },
         );
 
         return {
@@ -275,6 +297,7 @@ export class UploadController {
         `Upload failed for entityType=${entityType}`,
         error instanceof Error ? error.stack : String(error),
       );
+      if (error instanceof VendixHttpException) throw error;
       throw new VendixHttpException(ErrorCodes.UPLOAD_FAILED_001, undefined, {
         entityType,
       });

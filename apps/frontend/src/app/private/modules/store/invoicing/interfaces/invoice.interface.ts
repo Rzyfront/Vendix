@@ -840,6 +840,8 @@ export interface InvoiceTax {
   tax_rate: number | string;
   tax_amount: number | string;
   taxable_amount: number | string;
+  /** Línea que grava; `null` = impuesto de cabecera. */
+  invoice_item_id?: number | null;
   /**
    * Clasificación fiscal del tributo (`iva`, `inc`, `ica`…). La columna existe
    * en `invoice_taxes` desde el contrato tipado y el backend la devuelve; el
@@ -848,6 +850,8 @@ export interface InvoiceTax {
    * habría rebautizado IVA.
    */
   tax_type?: string;
+  /** El precio de la línea ya trae este impuesto dentro. */
+  is_inclusive?: boolean | null;
 }
 
 export interface InvoiceResolution {
@@ -1159,6 +1163,27 @@ export interface CreateCreditNoteDto {
   items?: CreateInvoiceNoteItemDto[];
   refund_item_sources?: { refund_item_id: number; source_invoice_item_id: number }[];
   shipping_source_invoice_item_id?: number;
+  /** QUI-1370: qué se respondió por cada reembolso de la venta (nota manual). */
+  refund_answers?: NoteRefundAnswer[];
+  /** QUI-1383: devolución de ruta que la nota corrige; las líneas las pone el servidor. */
+  return_dispatch_note_id?: number;
+  /** Ya hay una nota por estas unidades de una entrega parcial y la persona dijo que son otras. */
+  confirm_repeated_units?: boolean;
+}
+
+/** `GET :id/refund-options`: un reembolso que la venta ya tiene (QUI-1370). */
+export interface NoteRefundOption {
+  id: number;
+  created_at: string | null;
+  amount: string;
+  items: { product_name: string; quantity: number }[];
+  /** Nota crédito que ya lo incluye, si hay. */
+  included_in: string | null;
+}
+
+export interface NoteRefundAnswer {
+  refund_id: number;
+  is_included: boolean;
 }
 
 /** Nota débito. Mismo contrato que {@link CreateCreditNoteDto}. */

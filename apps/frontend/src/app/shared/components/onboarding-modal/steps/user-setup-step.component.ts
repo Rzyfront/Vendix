@@ -2,7 +2,9 @@ import {Component, input, output, ChangeDetectionStrategy, OnInit, inject, Destr
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
-import { IconComponent, InputComponent, SelectorComponent } from '../../index';
+import { IconComponent } from '../../icon/icon.component';
+import { InputComponent } from '../../input/input.component';
+import { SelectorComponent } from '../../selector/selector.component';
 import {
   CountryService,
   Country,

@@ -851,6 +851,18 @@ describe('ReservationDepositsService', () => {
       expect(result).toMatchObject({ closed: true });
     });
 
+    it('si la pasarela no devolvió, quien cancela o decide recibe el aviso de la orden', async () => {
+      const warnings = ['La venta se canceló, pero la pasarela no devolvió $50.000.'];
+      const cancelled = build({ booking: confirmedBooking, received: paid, balance: 0 });
+      (cancelled.orderFlow as any).cancelOrder = jest.fn().mockResolvedValue({ warnings });
+      await expect(cancelled.service.cancelWithDeposit(77, { leftover_action: 'refund', request_id: 'c-9' }))
+        .resolves.toEqual({ closed: true, warnings });
+      const decided = build({ booking: confirmedBooking, received: paid, balance: 0 });
+      (decided.orderFlow as any).cancelOrder = jest.fn().mockResolvedValue({ warnings });
+      await expect(decided.service.decide(77, { request_id: 'ns-2', action: 'refund' }))
+        .resolves.toEqual({ action: 'refund', warnings });
+    });
+
     it('credit: la reversa de la orden saca el efectivo y receiveInTx lo vuelve a entrar con quien cancela (neto: una sola entrada de la venta original)', async () => {
       const { service, orderFlow, deposits, sessions } = build({ booking: confirmedBooking, received: paid });
       (orderFlow as any).cancelOrder = jest.fn().mockResolvedValue({});
@@ -1118,6 +1130,21 @@ describe('ReservationDepositsService', () => {
     it('alquiler con el mínimo pagado en la orden: confirma', async () => {
       const { service } = withQuote(build(), 400000, 200000);
       await expect(service.assertChargeMet(77, 'confirmar')).resolves.toBeUndefined();
+    });
+
+    it.each([['owed', 'falta'], ['discount', 'cumple']])('QUI-1397: del mínimo pagado se devuelve una parte (%s): %s', async (order_effect, result) => {
+      const built = withQuote(build(), 400000, 200000);
+      built.tx.orders.findFirst.mockResolvedValue({
+        state: 'created', tip_amount: 0, grand_total: order_effect === 'discount' ? 350000 : 400000,
+        payments: [{ id: 1, amount: 200000, withheld_amount: 0, state: 'partially_refunded' }],
+        refunds: [{
+          state: 'completed', amount: 50000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+          order_effect, order_discount_amount: order_effect === 'discount' ? 50000 : null, refund_items: [],
+        }],
+      });
+      const check = built.service.assertChargeMet(77, 'iniciar');
+      if (result === 'cumple') await expect(check).resolves.toBeUndefined();
+      else await expect(check).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'STATION_BOOKING_021', message: expect.stringContaining('$50.000') }) });
     });
 
     it('alquiler $0 + anticipo consumible sin recibir: rechaza y nombra «Registrar anticipo»; recibido: confirma', async () => {

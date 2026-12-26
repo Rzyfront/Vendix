@@ -12,6 +12,7 @@ import {
   AiScanJobOptions,
   AiScanJobService,
 } from '../../../../../core/services/ai-scan-job.service';
+import { ConfirmDispatchNoteItemSerialsDto } from '../../dispatch-notes/interfaces/dispatch-note.interface';
 import {
   AddStopDto,
   CloseDispatchRouteDto,
@@ -26,6 +27,9 @@ import {
   MapStopsResponse,
   PaginatedDispatchRoutesResponse,
   PaginatedMonitorResponse,
+  QuickCloseDto,
+  QuickClosePreview,
+  QuickCloseStopDto,
   RouteCloseOptions,
   ReleaseStopDto,
   ReorderStopEntry,
@@ -179,13 +183,23 @@ export class PlanillasRutasService {
    * tail of the stop sequence, so callers may omit `stop_sequence`
    * (`AddStopDto`); `CreateStopDto` is still assignable for legacy callers.
    */
-  addStops(routeId: number, dto: { stops: AddStopDto[] }): Observable<DispatchRouteStop[]> {
+  addStops(
+    routeId: number,
+    dto: { stops: AddStopDto[]; item_serials?: ConfirmDispatchNoteItemSerialsDto[] },
+  ): Observable<DispatchRouteStop[]> {
     return this.http
       .post<any>(`${this.apiUrl}/store/dispatch-routes/${routeId}/stops`, dto)
       .pipe(
         map((r) => r.data as DispatchRouteStop[]),
         tap(() => this.invalidateStatsCache()),
-        catchError((e) => throwError(() => new Error(this.extractMessage(e)))),
+        // `details` says which serials are missing (`app-route-serials`).
+        catchError((e) =>
+          throwError(() =>
+            Object.assign(new Error(this.extractMessage(e)), {
+              details: e?.error?.details,
+            }),
+          ),
+        ),
       );
   }
 
@@ -211,9 +225,15 @@ export class PlanillasRutasService {
       );
   }
 
-  dispatch(id: number): Observable<DispatchRoute> {
+  dispatch(
+    id: number,
+    item_serials?: ConfirmDispatchNoteItemSerialsDto[],
+  ): Observable<DispatchRoute> {
     return this.http
-      .post<any>(`${this.apiUrl}/store/dispatch-routes/${id}/dispatch`, {})
+      .post<any>(
+        `${this.apiUrl}/store/dispatch-routes/${id}/dispatch`,
+        item_serials ? { item_serials } : {},
+      )
       .pipe(
         map((r) => r.data as DispatchRoute),
         tap(() => this.invalidateStatsCache()),
@@ -295,6 +315,29 @@ export class PlanillasRutasService {
     return this.http
       .get<any>(`${this.apiUrl}/store/dispatch-routes/${id}/close-options`)
       .pipe(map((r) => r.data as RouteCloseOptions));
+  }
+
+  /**
+   * QUI-1376 — figures of closing the whole route with these choices. Reads
+   * only. Both calls keep the HttpErrorResponse: the modal reacts by code.
+   */
+  previewQuickClose(id: number, stops: QuickCloseStopDto[]): Observable<QuickClosePreview> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/dispatch-routes/${id}/quick-close/preview`, { stops })
+      .pipe(map((r) => r.data as QuickClosePreview));
+  }
+
+  /** QUI-1376 — settles every remisión and closes the route, all or nothing. */
+  quickClose(
+    id: number,
+    dto: QuickCloseDto,
+  ): Observable<{ already_closed: boolean; route: DispatchRoute }> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/dispatch-routes/${id}/quick-close`, dto)
+      .pipe(
+        map((r) => r.data as { already_closed: boolean; route: DispatchRoute }),
+        tap(() => this.invalidateStatsCache()),
+      );
   }
 
   void(id: number, dto: VoidDispatchRouteDto): Observable<DispatchRoute> {

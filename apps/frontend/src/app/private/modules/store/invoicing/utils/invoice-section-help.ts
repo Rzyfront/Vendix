@@ -142,7 +142,7 @@ El asiento se genera al emitir. Una cuenta que no exista en el PUC de la tienda 
 
 Vacío = el mapeo contable de la tienda. Poner una cuenta aquí sirve cuando este tipo de operación se reconoce en una cuenta distinta de la que usa el resto del negocio — un ingreso por servicios frente a uno por mercancía, por ejemplo.
 
-En un documento AIU las cuentas de Administración, Imprevistos y Utilidad no se configuran acá: viven en el bloque «Cuentas para contabilización AIU», junto a la base gravable que las gobierna.`,
+En un documento AIU las cuentas de Administración, Imprevistos y Utilidad están en «Cuentas para contabilización AIU».`,
   ),
 
   formato: help(

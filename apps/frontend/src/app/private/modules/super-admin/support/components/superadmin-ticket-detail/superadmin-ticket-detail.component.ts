@@ -20,6 +20,7 @@ import {
   Ticket,
   TicketStatus,
   TicketPriority} from '../../interfaces/ticket.interface';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-superadmin-ticket-detail',
@@ -615,11 +616,11 @@ loadTicket(): void {
   formatDate(dateString?: string): string {
     if (!dateString) return '';
     const date = new Date(dateString);
-    return date.toLocaleDateString('es-ES', {
+    return date.toLocaleDateString('es-ES', panelHour({
       day: '2-digit',
       month: 'short',
       year: 'numeric',
       hour: '2-digit',
-      minute: '2-digit'});
+      minute: '2-digit'}));
   }
 }

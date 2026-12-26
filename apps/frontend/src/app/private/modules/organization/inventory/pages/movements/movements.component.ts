@@ -6,6 +6,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subscription } from 'rxjs';
 import {
   CardComponent,
   AlertBannerComponent,
@@ -26,6 +27,7 @@ import {
 } from '../../services/org-inventory.service';
 import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { initialPageSize, panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 interface MovementStats {
   total: number;
@@ -103,10 +105,8 @@ const PAGE_LIMIT_DEFAULT = 25;
  * ORG_ADMIN — Bitácora consolidada de movimientos de inventario.
  *
  * Read-only audit log con stats, búsqueda por producto, filtros (tipo,
- * tienda, rango de fechas) y vista responsive. El backend `getMovements`
- * NO soporta paginación server-side; se pagina en cliente con `PAGE_LIMIT_DEFAULT`.
- *
- * TODO: cuando el backend acepte `page`/`limit`, migrar a paginación server-side.
+ * tienda, rango de fechas) y vista responsive. Todo lo resuelve el servidor:
+ * el rango va en la hora de la organización y la lista llega por páginas.
  */
 @Component({
   selector: 'vendix-org-movements',
@@ -191,7 +191,7 @@ const PAGE_LIMIT_DEFAULT = 25;
             ></div>
             <p class="mt-2 text-text-secondary">Cargando movimientos...</p>
           </div>
-        } @else if (filteredRows().length === 0 && !errorMessage()) {
+        } @else if (rows().length === 0 && !errorMessage()) {
           <app-empty-state
             icon="arrow-up-down"
             [title]="getEmptyStateTitle()"
@@ -203,7 +203,7 @@ const PAGE_LIMIT_DEFAULT = 25;
         } @else {
           <div class="px-2 pb-2 pt-3 md:p-4">
             <app-responsive-data-view
-              [data]="pagedRows()"
+              [data]="rows()"
               [columns]="columns"
               [actions]="actions"
               [cardConfig]="cardConfig"
@@ -216,7 +216,7 @@ const PAGE_LIMIT_DEFAULT = 25;
                 <app-pagination
                   [currentPage]="currentPage()"
                   [totalPages]="totalPages()"
-                  [total]="filteredRows().length"
+                  [total]="total()"
                   [limit]="pageLimit"
                   infoStyle="none"
                   (pageChange)="onPageChange($event)"
@@ -238,6 +238,9 @@ export class OrgMovementsComponent {
   // ─── State ─────────────────────────────────────────────────────────────
   readonly loading = signal(true);
   readonly rows = signal<OrgMovementRow[]>([]);
+  readonly total = signal(0);
+  private readonly countByType = signal<Record<string, number>>({});
+  private request?: Subscription;
   readonly errorMessage = signal<string | null>(null);
 
   readonly searchTerm = signal('');
@@ -245,83 +248,23 @@ export class OrgMovementsComponent {
   readonly currentPage = signal(1);
   readonly storeOptions = signal<StoreOption[]>([]);
 
-  readonly pageLimit = PAGE_LIMIT_DEFAULT;
+  readonly pageLimit = initialPageSize(PAGE_LIMIT_DEFAULT);
 
   // ─── Derived state ──────────────────────────────────────────────────────
+  /** Sobre todo lo que cumple los filtros, no sólo la página visible. */
   readonly stats = computed<MovementStats>(() => {
-    const all = this.rows();
     let inbound = 0;
     let outbound = 0;
     let losses = 0;
-    for (const r of all) {
-      const t = (r.movement_type || '').toLowerCase();
-      if (INBOUND_TYPES.has(t)) inbound++;
-      else if (OUTBOUND_TYPES.has(t)) outbound++;
-      else if (LOSS_TYPES.has(t)) losses++;
+    for (const [type, count] of Object.entries(this.countByType())) {
+      if (INBOUND_TYPES.has(type)) inbound += count;
+      else if (OUTBOUND_TYPES.has(type)) outbound += count;
+      else if (LOSS_TYPES.has(type)) losses += count;
     }
-    return {
-      total: all.length,
-      inbound,
-      outbound,
-      losses,
-    };
+    return { total: this.total(), inbound, outbound, losses };
   });
 
-  readonly filteredRows = computed<OrgMovementRow[]>(() => {
-    const all = this.rows();
-    const term = this.searchTerm().trim().toLowerCase();
-    const values = this.filterValues();
-    const types = (values['movement_type'] as string[] | null) ?? [];
-    const storeIdRaw = values['store_id'] as string | null;
-    const startDate = values['date_from'] as string | null;
-    const endDate = values['date_to'] as string | null;
-
-    const storeId = storeIdRaw ? Number(storeIdRaw) : null;
-    const startMs = startDate ? Date.parse(`${startDate}T00:00:00`) : null;
-    const endMs = endDate ? Date.parse(`${endDate}T23:59:59.999`) : null;
-
-    return all.filter((r) => {
-      // Search by product name
-      if (term) {
-        const productName = (r.product_name || '').toLowerCase();
-        if (!productName.includes(term)) return false;
-      }
-
-      // Movement type (multi-select)
-      if (types.length > 0) {
-        const t = (r.movement_type || '').toLowerCase();
-        if (!types.includes(t)) return false;
-      }
-
-      // Store
-      if (storeId !== null && !Number.isNaN(storeId)) {
-        if (r.store_id !== storeId) return false;
-      }
-
-      // Date range (inclusive)
-      if (startMs !== null || endMs !== null) {
-        const created = r.created_at ? Date.parse(r.created_at) : NaN;
-        if (Number.isNaN(created)) return false;
-        if (startMs !== null && created < startMs) return false;
-        if (endMs !== null && created > endMs) return false;
-      }
-
-      return true;
-    });
-  });
-
-  readonly totalPages = computed(() => {
-    const total = this.filteredRows().length;
-    if (total === 0) return 0;
-    return Math.max(1, Math.ceil(total / this.pageLimit));
-  });
-
-  readonly pagedRows = computed<OrgMovementRow[]>(() => {
-    const list = this.filteredRows();
-    const page = this.currentPage();
-    const start = (page - 1) * this.pageLimit;
-    return list.slice(start, start + this.pageLimit);
-  });
+  readonly totalPages = computed(() => Math.ceil(this.total() / this.pageLimit));
 
   readonly hasFilters = computed(() => {
     if (this.searchTerm().trim().length > 0) return true;
@@ -336,6 +279,7 @@ export class OrgMovementsComponent {
 
   readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
+      // Sólo los tipos que existen en `movement_type_enum`.
       key: 'movement_type',
       label: 'Tipo de movimiento',
       type: 'multi-select',
@@ -344,15 +288,11 @@ export class OrgMovementsComponent {
         { value: 'stock_in', label: 'Entrada' },
         { value: 'stock_out', label: 'Salida' },
         { value: 'sale', label: 'Venta' },
-        { value: 'purchase', label: 'Compra' },
         { value: 'return', label: 'Devolución' },
         { value: 'transfer', label: 'Transferencia' },
-        { value: 'transfer_in', label: 'Transferencia entrada' },
-        { value: 'transfer_out', label: 'Transferencia salida' },
         { value: 'adjustment', label: 'Ajuste' },
         { value: 'damage', label: 'Daño' },
         { value: 'expiration', label: 'Vencimiento' },
-        { value: 'theft', label: 'Pérdida' },
         { value: 'production', label: 'Producción' },
         { value: 'consumption', label: 'Consumo de insumos' },
       ],
@@ -371,14 +311,14 @@ export class OrgMovementsComponent {
       ],
     },
     {
-      key: 'date_from',
-      label: 'Desde',
-      type: 'date',
-    },
-    {
-      key: 'date_to',
-      label: 'Hasta',
-      type: 'date',
+      key: 'date_range',
+      label: 'Fecha',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
   ]);
 
@@ -492,16 +432,34 @@ export class OrgMovementsComponent {
   private loadMovements(): void {
     this.loading.set(true);
     this.errorMessage.set(null);
-    this.service
-      .getMovements()
+    const values = this.filterValues();
+    const one = (key: string) => (values[key] as string | null) || undefined;
+    const types = (values['movement_type'] as string[] | null) ?? [];
+    // Una respuesta vieja nunca pisa a la del filtro más reciente.
+    this.request?.unsubscribe();
+    this.request = this.service
+      .getMovements({
+        page: this.currentPage(),
+        limit: this.pageLimit,
+        search: this.searchTerm().trim() || undefined,
+        movement_type: types.join(',') || undefined,
+        store_id: one('store_id'),
+        start_date: one('date_from'),
+        end_date: one('date_to'),
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.rows.set(res?.data ?? []);
+          this.total.set(res?.meta?.total ?? 0);
+          this.countByType.set(res?.meta?.by_type ?? {});
           this.loading.set(false);
         },
         error: (err) => {
           console.error('[OrgMovements] load failed', err);
+          this.rows.set([]);
+          this.total.set(0);
+          this.countByType.set({});
           this.errorMessage.set(
             this.errors.humanize(err, 'No se pudieron cargar los movimientos.'),
           );
@@ -532,21 +490,25 @@ export class OrgMovementsComponent {
   onSearchChange(term: string): void {
     this.searchTerm.set(term ?? '');
     this.currentPage.set(1);
+    this.loadMovements();
   }
 
   onFilterChange(values: FilterValues): void {
     this.filterValues.set(values);
     this.currentPage.set(1);
+    this.loadMovements();
   }
 
   clearFilters(): void {
     this.searchTerm.set('');
     this.filterValues.set({});
     this.currentPage.set(1);
+    this.loadMovements();
   }
 
   onPageChange(page: number): void {
     this.currentPage.set(page);
+    this.loadMovements();
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────
@@ -580,13 +542,13 @@ export class OrgMovementsComponent {
     if (!value) return '—';
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return '—';
-    return d.toLocaleString('es-CO', {
+    return d.toLocaleString('es-CO', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 
   private formatQuantity(value: any): string {

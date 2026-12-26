@@ -59,15 +59,7 @@
         </span>
       </div>
       <div class="flex items-end gap-2 flex-wrap shrink-0">
-        <app-options-dropdown
-          class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-          [actions]="dropdownActions()"
-          [showActions]="true"
-          triggerLabel="Acciones"
-          triggerIcon="plus"
-          [isLoading]="exporting()"
-          (actionClick)="onActionClick($event)"
-        ></app-options-dropdown>
+        <vendix-export-button [loading]="exporting()" (export)="exportXlsx()"></vendix-export-button>
       </div>
     </div>
 
@@ -116,7 +108,7 @@
 
       <!-- Receivables Table -->
       <div class="overflow-x-auto rounded-xl border border-border receivables-table-wrapper">
-        <table class="w-full text-left text-sm receivables-table">
+        <table class="w-full text-left text-sm receivables-table panel-list-table">
           <thead class="bg-[var(--color-background-secondary,#f8fafc)] text-xs uppercase tracking-wider text-[var(--color-text-secondary)] border-b border-border">
             <tr>
               <th class="px-4 py-3 font-semibold">ID de Órdenes</th>

@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsIn,
   IsInt,
@@ -8,8 +11,10 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { PickType } from '@nestjs/swagger';
 
 export const TABLE_STATUS_VALUES = [
   'available',
@@ -134,6 +139,45 @@ export class BulkCreateTablesDto {
   @IsInt({ each: true })
   @Type(() => Number)
   waiter_user_ids?: number[];
+
+  /**
+   * First name the person saw in the preview (QUI-1386). When the store
+   * changed meanwhile, nothing is created and the names are reviewed again;
+   * it also stops a repeated request from creating the batch twice.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  expected_first_name?: string;
+}
+
+/** Names a bulk batch would create (`GET /store/tables/bulk/preview`). */
+export class BulkPreviewQueryDto extends PickType(BulkCreateTablesDto, [
+  'quantity',
+  'name_prefix',
+] as const) {}
+
+/**
+ * QUI-1386 — saved order of the tables of ONE zone. Tables of the zone left
+ * out (created meanwhile) fall into place by number.
+ */
+export class ReorderTablesDto {
+  /** `null` or empty = the tables without a zone. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  zone?: string | null;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(1000)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  // Tope del entero de la base: más grande sería un error del servidor, no un 400.
+  @Max(2147483647, { each: true })
+  @Type(() => Number)
+  table_ids!: number[];
 }
 
 /**
@@ -188,6 +232,41 @@ export class UpdateTableDto {
   waiter_user_ids?: number[];
 }
 
+/** Upper bound of tables repositioned in one request (QUI-1387). */
+export const TABLE_POSITIONS_MAX = 500;
+/** Keeps coordinates well inside the `Int` column. */
+const TABLE_POSITION_LIMIT = 1_000_000;
+
+export class TablePositionDto {
+  @IsInt()
+  @Min(1)
+  id!: number;
+
+  @IsInt()
+  @Min(-TABLE_POSITION_LIMIT)
+  @Max(TABLE_POSITION_LIMIT)
+  pos_x!: number;
+
+  @IsInt()
+  @Min(-TABLE_POSITION_LIMIT)
+  @Max(TABLE_POSITION_LIMIT)
+  pos_y!: number;
+}
+
+/**
+ * DTO to move several tables of the floor map at once (QUI-1387): either
+ * every position is saved or none is.
+ */
+export class UpdateTablePositionsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(TABLE_POSITIONS_MAX)
+  @ArrayUnique((position: TablePositionDto) => position?.id)
+  @ValidateNested({ each: true })
+  @Type(() => TablePositionDto)
+  positions!: TablePositionDto[];
+}
+
 /**
  * Query DTO for the tables list. Mirrors the standard store pagination shape.
  */
@@ -217,4 +296,22 @@ export class TableQueryDto {
   @IsString()
   @MaxLength(100)
   zone?: string;
+}
+
+/** Tope de mesas de una lectura parcial del plano; con más, se pide completo. */
+export const FLOOR_MAP_PARTIAL_MAX = 100;
+
+/** `GET /store/tables/floor-map?table_ids=3,8` — sin el filtro, todo el plano. */
+export class FloorMapQueryDto {
+  @IsOptional()
+  @Transform(({ value }) =>
+    (Array.isArray(value) ? value : String(value).split(',')).map(Number),
+  )
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(FLOOR_MAP_PARTIAL_MAX)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(2147483647, { each: true })
+  table_ids?: number[];
 }

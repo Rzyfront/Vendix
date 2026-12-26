@@ -73,10 +73,10 @@
         <span class="font-semibold">Kiosco:</span> El módulo de <strong>Tienda en línea</strong> no estará disponible. Tendrás acceso al <strong>Punto de Venta</strong> y todos los módulos de gestión presencial.
       }
       @case ('online') {
-        <span class="font-semibold">Tienda Online:</span> Los módulos de <strong>Punto de Venta</strong> y <strong>Caja Registradora</strong> no estarán disponibles. Tendrás acceso a la <strong>Tienda en línea</strong> y todos los módulos de comercio digital.
+        <span class="font-semibold">Tienda Online:</span> Los módulos de <strong>Punto de Venta</strong> y <strong>Cajas</strong> no estarán disponibles. Tendrás acceso a la <strong>Tienda en línea</strong> y todos los módulos de comercio digital.
       }
       @case ('hybrid') {
-        <span class="font-semibold">Híbrida:</span> Todos los módulos estarán disponibles, incluyendo <strong>Punto de Venta</strong>, <strong>Tienda en línea</strong> y <strong>Caja Registradora</strong>.
+        <span class="font-semibold">Híbrida:</span> Todos los módulos estarán disponibles, incluyendo <strong>Punto de Venta</strong>, <strong>Tienda en línea</strong> y <strong>Cajas</strong>.
       }
     }
   </div>
@@ -193,7 +193,6 @@
       [hiddenByIndustry]="hiddenByIndustry()"
       [hiddenByStore]="hiddenByStore()"
       [searchable]="false"
-      [parentSync]="true"
       (valueChange)="onModulesChange($event)"
     ></app-panel-ui-modules-editor>
 

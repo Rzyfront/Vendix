@@ -59,8 +59,10 @@ import {
   toProductListReturnParams,
 } from './utils/product-list-url.util';
 import { BulkImageUploadModalComponent } from './components/bulk-image-upload-modal/bulk-image-upload-modal.component';
+import { TaxExcelModalComponent } from './components/tax-excel-modal/tax-excel-modal.component';
 import { ArchiveWriteOffModalComponent } from './components/archive-write-off-modal/archive-write-off-modal.component';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-products',
@@ -70,6 +72,7 @@ import { StatsComponent } from '../../../../shared/components/stats/stats.compon
     ProductCreateModalComponent,
     BulkUploadModalComponent,
     BulkImageUploadModalComponent,
+    TaxExcelModalComponent,
     ArchiveWriteOffModalComponent,
     StatsComponent,
   ],
@@ -147,6 +150,7 @@ import { StatsComponent } from '../../../../shared/components/stats/stats.compon
         (bulkUpload)="openBulkUploadModal()"
         (bulkImageUpload)="openBulkImageUploadModal()"
         (bulkEdit)="navigateToBulkEditPage()"
+        (taxExcel)="isTaxExcelModalOpen.set(true)"
         (downloadCurrentProducts)="onDownloadCurrentProducts()"
         (pageChange)="changePage($event)"
       ></app-product-list>
@@ -170,6 +174,11 @@ import { StatsComponent } from '../../../../shared/components/stats/stats.compon
         [(isOpen)]="isBulkImageUploadModalOpen"
         (uploadComplete)="onBulkImageUploadComplete()"
       ></app-bulk-image-upload-modal>
+
+      <app-tax-excel-modal
+        [(isOpen)]="isTaxExcelModalOpen"
+        (changed)="loadProducts()"
+      ></app-tax-excel-modal>
 
       <!--
         CP-PURCHASE-TRANSPARENCY D.9 — el diálogo del castigo. Sólo se abre
@@ -212,7 +221,7 @@ export class ProductsComponent {
   // Pagination
   readonly pagination = signal({
     page: 1,
-    limit: PRODUCT_LIST_DEFAULT_LIMIT,
+    limit: initialPageSize(PRODUCT_LIST_DEFAULT_LIMIT),
     total: 0,
     totalPages: 0,
   });
@@ -260,6 +269,7 @@ export class ProductsComponent {
   isCreateModalOpen = false;
   isBulkUploadModalOpen = false;
   isBulkImageUploadModalOpen = false;
+  readonly isTaxExcelModalOpen = signal(false);
   isCreatingProduct = false;
 
   // Estado de descarga de plantilla

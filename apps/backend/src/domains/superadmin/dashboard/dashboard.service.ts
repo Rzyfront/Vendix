@@ -2,10 +2,61 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
+  vendixUserSql,
   vendixUserWhere,
   withVendixUser,
 } from '@common/utils/vendix-user.util';
 import { PAID_SUBSCRIPTION_WHERE } from '../subscriptions/services/subscription-metrics.service';
+
+interface CreatedRange {
+  gte: Date;
+  lt?: Date;
+  lte?: Date;
+}
+
+interface PeriodCounts {
+  total: number;
+  periods: number[];
+}
+
+interface SubscriptionTotals extends PeriodCounts {
+  active: number;
+  grace: number;
+  suspended: number;
+  mrr: Prisma.Decimal | null;
+}
+
+interface InvoiceTotals {
+  pending: number;
+  overdue: number;
+  /** Texto para no perder decimales; null = sin facturas pagadas. */
+  revenue: Array<string | null>;
+}
+
+interface TopOrganizationRow {
+  id: number;
+  stores_this_month: number;
+  stores_last_month: number;
+  revenue: Prisma.Decimal | null;
+  subscription_state: string | null;
+}
+
+/** Las columnas son `timestamp` sin zona y guardan UTC: el límite va igual. */
+const utc = (date: Date) =>
+  Prisma.sql`${date.toISOString().slice(0, -1)}::text::timestamp`;
+
+const inRange = (range: CreatedRange, column: Prisma.Sql) =>
+  Prisma.join(
+    [
+      Prisma.sql`${column} >= ${utc(range.gte)}`,
+      ...(range.lt ? [Prisma.sql`${column} < ${utc(range.lt)}`] : []),
+      ...(range.lte ? [Prisma.sql`${column} <= ${utc(range.lte)}`] : []),
+    ],
+    ' AND ',
+  );
+
+const countInRange = (range: CreatedRange, column: Prisma.Sql) =>
+  Prisma.sql`COUNT(*) FILTER (WHERE ${inRange(range, column)})::int`;
 
 @Injectable()
 export class DashboardService {
@@ -36,14 +87,37 @@ export class DashboardService {
     );
     startOfWeek.setUTCHours(0, 0, 0, 0);
 
-    const [
-      totalOrganizations,
-      totalUsers,
-      activeStores,
+    const weekDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const weekRanges = weekDays.map((_, index) => {
+      const gte = new Date(startOfWeek);
+      gte.setUTCDate(startOfWeek.getUTCDate() + index);
+      gte.setUTCHours(0, 0, 0, 0);
+      const lt = new Date(gte);
+      lt.setUTCDate(gte.getUTCDate() + 1);
+      return { gte, lt };
+    });
+    const trendRanges = this.monthlyTrendRanges(now);
+    const thisMonth: CreatedRange = { gte: currentMonthStart };
+    const lastMonth: CreatedRange = { gte: lastMonthStart, lte: lastMonthEnd };
 
-      lastMonthOrganizations,
-      lastMonthUsers,
-      lastMonthStores,
+    // QUI-1396 — cada tabla se recorre UNA vez y de ahí salen todos los
+    // periodos; antes era una consulta por tabla y por periodo.
+    const periods = [thisMonth, lastMonth, ...weekRanges, ...trendRanges];
+    const perPeriod = (column: Prisma.Sql) =>
+      Prisma.join(
+        periods.map((range) => countInRange(range, column)),
+        ', ',
+      );
+    const created = Prisma.sql`created_at`;
+    const inState = (...states: string[]) =>
+      Prisma.sql`state::text IN (${Prisma.join(states)})`;
+
+    const [
+      [organizations],
+      [users],
+      [stores],
+      [subscriptions],
+      [invoices],
 
       topOrganizationsData,
 
@@ -51,48 +125,44 @@ export class DashboardService {
       recentUsers,
       recentStores,
 
-      currentMonthOrganizations,
-      currentMonthUsers,
-      currentMonthStores,
-
-      currentMonthRevenueAgg,
-      lastMonthRevenueAgg,
-
-      mrrAgg,
-
-      totalSubscriptions,
-      activeSubscriptions,
-      graceSoftSubs,
-      graceHardSubs,
-      suspendedSubs,
-      blockedSubs,
-
       cancelledThisMonth,
       expiredThisMonth,
       activeAtMonthStart,
 
-      pendingInvoices,
-      overdueInvoices,
-
       recentSubscriptionEvents,
       recentPayments,
     ] = await Promise.all([
-      this.prisma.organizations.count(),
+      this.prisma.$queryRaw<PeriodCounts[]>(Prisma.sql`
+        SELECT COUNT(*)::int AS total, ARRAY[${perPeriod(created)}] AS periods
+        FROM organizations`),
       // "Usuarios" = usuarios de Vendix; nunca clientes finales de las tiendas.
-      this.prisma.users.count({ where: withVendixUser() }),
-      this.prisma.stores.count({ where: { is_active: true } }),
-
-      this.prisma.organizations.count({
-        where: { created_at: { gte: lastMonthStart, lte: lastMonthEnd } },
-      }),
-      this.prisma.users.count({
-        where: withVendixUser({
-          created_at: { gte: lastMonthStart, lte: lastMonthEnd },
-        }),
-      }),
-      this.prisma.stores.count({
-        where: { created_at: { gte: lastMonthStart, lte: lastMonthEnd } },
-      }),
+      this.prisma.$queryRaw<PeriodCounts[]>(Prisma.sql`
+        SELECT COUNT(*)::int AS total, ARRAY[${perPeriod(created)}] AS periods
+        FROM users u WHERE ${vendixUserSql('u.id')}`),
+      this.prisma.$queryRaw<Array<PeriodCounts & { active: number }>>(Prisma.sql`
+        SELECT COUNT(*)::int AS total,
+               COUNT(*) FILTER (WHERE is_active)::int AS active,
+               ARRAY[${perPeriod(created)}] AS periods
+        FROM stores`),
+      this.prisma.$queryRaw<SubscriptionTotals[]>(Prisma.sql`
+        SELECT COUNT(*)::int AS total,
+               ARRAY[${perPeriod(created)}] AS periods,
+               COUNT(*) FILTER (WHERE ${inState('active', 'trial')})::int AS active,
+               COUNT(*) FILTER (WHERE ${inState('grace_soft', 'grace_hard')})::int AS grace,
+               COUNT(*) FILTER (WHERE ${inState('suspended', 'blocked')})::int AS suspended,
+               SUM(effective_price) FILTER (WHERE ${inState('active', 'trial', 'grace_soft')}) AS mrr
+        FROM store_subscriptions`),
+      this.prisma.$queryRaw<InvoiceTotals[]>(Prisma.sql`
+        SELECT COUNT(*) FILTER (WHERE ${inState('issued')})::int AS pending,
+               COUNT(*) FILTER (WHERE ${inState('overdue')})::int AS overdue,
+               ARRAY[${Prisma.join(
+                 periods.map(
+                   (range) =>
+                     Prisma.sql`SUM(total) FILTER (WHERE ${inState('paid')} AND ${inRange(range, created)})`,
+                 ),
+                 ', ',
+               )}]::text[] AS revenue
+        FROM subscription_invoices`),
 
       this.prisma.organizations.findMany({
         include: {
@@ -127,45 +197,6 @@ export class DashboardService {
         select: { id: true, name: true, created_at: true },
       }),
 
-      this.prisma.organizations.count({
-        where: { created_at: { gte: currentMonthStart } },
-      }),
-      this.prisma.users.count({
-        where: withVendixUser({ created_at: { gte: currentMonthStart } }),
-      }),
-      this.prisma.stores.count({
-        where: { created_at: { gte: currentMonthStart } },
-      }),
-
-      this.prisma.subscription_invoices.aggregate({
-        where: {
-          state: { in: ['paid'] },
-          created_at: { gte: currentMonthStart },
-        },
-        _sum: { total: true },
-      }),
-      this.prisma.subscription_invoices.aggregate({
-        where: {
-          state: { in: ['paid'] },
-          created_at: { gte: lastMonthStart, lte: lastMonthEnd },
-        },
-        _sum: { total: true },
-      }),
-
-      this.prisma.store_subscriptions.aggregate({
-        where: { state: { in: ['active', 'trial', 'grace_soft'] } },
-        _sum: { effective_price: true },
-      }),
-
-      this.prisma.store_subscriptions.count(),
-      this.prisma.store_subscriptions.count({
-        where: { state: { in: ['active', 'trial'] } },
-      }),
-      this.prisma.store_subscriptions.count({ where: { state: 'grace_soft' } }),
-      this.prisma.store_subscriptions.count({ where: { state: 'grace_hard' } }),
-      this.prisma.store_subscriptions.count({ where: { state: 'suspended' } }),
-      this.prisma.store_subscriptions.count({ where: { state: 'blocked' } }),
-
       this.prisma.store_subscriptions.count({
         where: {
           ...PAID_SUBSCRIPTION_WHERE,
@@ -186,13 +217,6 @@ export class DashboardService {
           state: { in: ['active', 'trial', 'grace_soft', 'grace_hard'] },
           created_at: { lt: currentMonthStart },
         },
-      }),
-
-      this.prisma.subscription_invoices.count({
-        where: { state: 'issued' },
-      }),
-      this.prisma.subscription_invoices.count({
-        where: { state: 'overdue' },
       }),
 
       this.prisma.subscription_events.findMany({
@@ -242,32 +266,43 @@ export class DashboardService {
       }),
     ]);
 
+    // Posiciones de `periods`: mes actual, mes anterior, semana y tendencia.
+    const WEEK_AT = 2;
+    const TREND_AT = WEEK_AT + weekRanges.length;
+    const totalOrganizations = organizations.total;
+    const totalUsers = users.total;
+    const activeStores = stores.active;
+    const totalSubscriptions = subscriptions.total;
+    const activeSubscriptions = subscriptions.active;
+    const pendingInvoices = invoices.pending;
+    const overdueInvoices = invoices.overdue;
+
     const calculateGrowth = (current: number, lastMonth: number): number => {
       if (lastMonth === 0) return current > 0 ? 100 : 0;
       return Math.round(((current - lastMonth) / lastMonth) * 100);
     };
 
     const organizationGrowth = calculateGrowth(
-      currentMonthOrganizations,
-      lastMonthOrganizations,
+      organizations.periods[0],
+      organizations.periods[1],
     );
-    const userGrowth = calculateGrowth(currentMonthUsers, lastMonthUsers);
-    const storeGrowth = calculateGrowth(currentMonthStores, lastMonthStores);
+    const userGrowth = calculateGrowth(users.periods[0], users.periods[1]);
+    const storeGrowth = calculateGrowth(stores.periods[0], stores.periods[1]);
     const platformGrowth = Math.round(
       (organizationGrowth + userGrowth + storeGrowth) / 3,
     );
 
-    const currentMonthRevenue = Number(currentMonthRevenueAgg._sum.total || 0);
-    const lastMonthRevenue = Number(lastMonthRevenueAgg._sum.total || 0);
+    const currentMonthRevenue = Number(invoices.revenue[0] || 0);
+    const lastMonthRevenue = Number(invoices.revenue[1] || 0);
     const revenueGrowth = calculateGrowth(
       currentMonthRevenue,
       lastMonthRevenue,
     );
 
-    const mrr = Number(mrrAgg._sum.effective_price ?? new Prisma.Decimal(0));
+    const mrr = Number(subscriptions.mrr ?? 0);
 
-    const graceSubscriptions = graceSoftSubs + graceHardSubs;
-    const suspendedSubscriptions = suspendedSubs + blockedSubs;
+    const graceSubscriptions = subscriptions.grace;
+    const suspendedSubscriptions = subscriptions.suspended;
 
     // Paid subscriptions only (OPS-37), same definition as the metrics page.
     const churnRate =
@@ -278,39 +313,21 @@ export class DashboardService {
           ) / 100
         : 0;
 
-    const weekDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const weeklyData = await Promise.all(
-      weekDays.map(async (day, index) => {
-        const dayDate = new Date(startOfWeek);
-        dayDate.setUTCDate(startOfWeek.getUTCDate() + index);
-        dayDate.setUTCHours(0, 0, 0, 0);
-        const nextDayDate = new Date(dayDate);
-        nextDayDate.setUTCDate(dayDate.getUTCDate() + 1);
+    const weeklyData = weekDays.map((day, index) => ({
+      week: day,
+      organizations: organizations.periods[WEEK_AT + index],
+      users: users.periods[WEEK_AT + index],
+      stores: stores.periods[WEEK_AT + index],
+    }));
 
-        const [dayOrgs, dayUsers, dayStores] = await Promise.all([
-          this.prisma.organizations.count({
-            where: { created_at: { gte: dayDate, lt: nextDayDate } },
-          }),
-          this.prisma.users.count({
-            where: withVendixUser({
-              created_at: { gte: dayDate, lt: nextDayDate },
-            }),
-          }),
-          this.prisma.stores.count({
-            where: { created_at: { gte: dayDate, lt: nextDayDate } },
-          }),
-        ]);
-
-        return {
-          week: day,
-          organizations: dayOrgs,
-          users: dayUsers,
-          stores: dayStores,
-        };
-      }),
-    );
-
-    const monthlyTrend = await this.getMonthlyTrend(now);
+    const monthlyTrend = trendRanges.map(({ month }, index) => ({
+      month,
+      revenue: Number(invoices.revenue[TREND_AT + index] || 0),
+      newOrganizations: organizations.periods[TREND_AT + index],
+      newUsers: users.periods[TREND_AT + index],
+      newStores: stores.periods[TREND_AT + index],
+      newSubscriptions: subscriptions.periods[TREND_AT + index],
+    }));
 
     const recentActivities = [
       ...recentOrganizations.map((org: any) => ({
@@ -360,68 +377,47 @@ export class DashboardService {
       )
       .slice(0, 8);
 
-    const topOrganizations = await Promise.all(
-      topOrganizationsData.map(async (org: any) => {
-        const orgStoreIds = await this.prisma.stores.findMany({
-          where: { organization_id: org.id },
-          select: { id: true },
-        });
-        const storeIds = orgStoreIds.map((s: any) => s.id);
-
-        let revenue = 0;
-        if (storeIds.length > 0) {
-          const revenueResult =
-            await this.prisma.subscription_invoices.aggregate({
-              where: {
-                store_id: { in: storeIds },
-                state: { in: ['paid'] },
-                created_at: { gte: currentMonthStart },
-              },
-              _sum: { total: true },
-            });
-          revenue = Number(revenueResult._sum.total || 0);
-        }
-
-        const currentMonthStoresCount = await this.prisma.stores.count({
-          where: {
-            organization_id: org.id,
-            created_at: { gte: currentMonthStart },
-          },
-        });
-        const lastMonthStoresCount = await this.prisma.stores.count({
-          where: {
-            organization_id: org.id,
-            created_at: { gte: lastMonthStart, lte: lastMonthEnd },
-          },
-        });
-
-        const growth = calculateGrowth(
-          currentMonthStoresCount,
-          lastMonthStoresCount,
-        );
-
-        let subscriptionState: string | null = null;
-        if (storeIds.length > 0) {
-          const latestSub = await this.prisma.store_subscriptions.findFirst({
-            where: { store_id: { in: storeIds } },
-            orderBy: { updated_at: 'desc' },
-            select: { state: true },
-          });
-          subscriptionState = latestSub?.state || null;
-        }
-
-        return {
-          id: String(org.id),
-          name: org.name,
-          stores: org._count.stores,
-          users: org._count.users,
-          revenue,
-          growth,
-          isPartner: org.is_partner || false,
-          subscriptionState,
-        };
-      }),
-    );
+    const topIds = topOrganizationsData.map((org) => org.id);
+    const topRows =
+      topIds.length > 0
+        ? await this.prisma.$queryRaw<TopOrganizationRow[]>(Prisma.sql`
+            SELECT o.id,
+                   (SELECT ${countInRange(thisMonth, Prisma.sql`s.created_at`)}
+                      FROM stores s WHERE s.organization_id = o.id) AS stores_this_month,
+                   (SELECT ${countInRange(lastMonth, Prisma.sql`s.created_at`)}
+                      FROM stores s WHERE s.organization_id = o.id) AS stores_last_month,
+                   (SELECT SUM(i.total)
+                      FROM subscription_invoices i
+                      JOIN stores s ON s.id = i.store_id
+                     WHERE s.organization_id = o.id
+                       AND i.state::text = 'paid'
+                       AND ${inRange(thisMonth, Prisma.sql`i.created_at`)}) AS revenue,
+                   (SELECT ss.state::text
+                      FROM store_subscriptions ss
+                      JOIN stores s ON s.id = ss.store_id
+                     WHERE s.organization_id = o.id
+                     ORDER BY ss.updated_at DESC
+                     LIMIT 1) AS subscription_state
+            FROM organizations o
+            WHERE o.id IN (${Prisma.join(topIds)})`)
+        : [];
+    const topById = new Map(topRows.map((row) => [row.id, row]));
+    const topOrganizations = topOrganizationsData.map((org) => {
+      const row = topById.get(org.id);
+      return {
+        id: String(org.id),
+        name: org.name,
+        stores: org._count.stores,
+        users: org._count.users,
+        revenue: Number(row?.revenue || 0),
+        growth: calculateGrowth(
+          row?.stores_this_month ?? 0,
+          row?.stores_last_month ?? 0,
+        ),
+        isPartner: org.is_partner || false,
+        subscriptionState: row?.subscription_state ?? null,
+      };
+    });
 
     return {
       totalOrganizations,
@@ -452,68 +448,18 @@ export class DashboardService {
     };
   }
 
-  private async getMonthlyTrend(now: Date) {
-    const months: {
-      month: string;
-      revenue: number;
-      newOrganizations: number;
-      newUsers: number;
-      newStores: number;
-      newSubscriptions: number;
-    }[] = [];
-
-    for (let i = 5; i >= 0; i--) {
-      const monthStart = new Date(
-        Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1),
-      );
-      const monthEnd = new Date(
-        Date.UTC(
-          now.getUTCFullYear(),
-          now.getUTCMonth() - i + 1,
-          0,
-          23,
-          59,
-          59,
-        ),
-      );
-
-      const monthLabel = monthStart.toLocaleString('en-US', { month: 'short' });
-
-      const [revenueAgg, orgs, users, stores, subs] = await Promise.all([
-        this.prisma.subscription_invoices.aggregate({
-          where: {
-            state: { in: ['paid'] },
-            created_at: { gte: monthStart, lte: monthEnd },
-          },
-          _sum: { total: true },
-        }),
-        this.prisma.organizations.count({
-          where: { created_at: { gte: monthStart, lte: monthEnd } },
-        }),
-        this.prisma.users.count({
-          where: withVendixUser({
-            created_at: { gte: monthStart, lte: monthEnd },
-          }),
-        }),
-        this.prisma.stores.count({
-          where: { created_at: { gte: monthStart, lte: monthEnd } },
-        }),
-        this.prisma.store_subscriptions.count({
-          where: { created_at: { gte: monthStart, lte: monthEnd } },
-        }),
-      ]);
-
-      months.push({
-        month: monthLabel,
-        revenue: Number(revenueAgg._sum.total || 0),
-        newOrganizations: orgs,
-        newUsers: users,
-        newStores: stores,
-        newSubscriptions: subs,
-      });
-    }
-
-    return months;
+  /** Los últimos seis meses, del más viejo al actual. */
+  private monthlyTrendRanges(now: Date) {
+    return [5, 4, 3, 2, 1, 0].map((back) => {
+      const year = now.getUTCFullYear();
+      const month = now.getUTCMonth() - back;
+      const gte = new Date(Date.UTC(year, month, 1));
+      return {
+        month: gte.toLocaleString('en-US', { month: 'short' }),
+        gte,
+        lte: new Date(Date.UTC(year, month + 1, 0, 23, 59, 59)),
+      };
+    });
   }
 
   private getSubscriptionEventDescription(type: string): string {

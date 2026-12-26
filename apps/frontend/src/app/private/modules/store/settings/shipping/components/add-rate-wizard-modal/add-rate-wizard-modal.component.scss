@@ -38,10 +38,6 @@
     background: rgba(var(--color-primary-rgb, 99, 102, 241), 0.05);
   }
 
-  &--fixed {
-    cursor: default;
-  }
-
   &:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 2px;

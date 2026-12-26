@@ -14,22 +14,44 @@ import {
   dispatch_note_direction_enum,
   serial_status_enum,
   sales_document_item_type_enum,
+  Prisma,
 } from '@prisma/client';
 import {
   ConfirmDispatchNoteDto,
   DeliverDispatchNoteDto,
   VoidDispatchNoteDto,
 } from '../dto';
+import { ConfirmDispatchNoteItemSerialsDto } from '../dto/confirm-dispatch-note.dto';
 import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { Turns } from 'src/common/utils/turns.util';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
+import {
+  OPEN_RETURN_NOTE_WHERE,
+  loadUndeliveredReturns,
+} from '../../invoicing/credit-notes/undelivered-return.util';
 import { DispatchNoteDeliveredEvent } from '../types/dispatch-note-delivered-event.type';
 import {
   ReleasedNoteStop,
   releaseOpenStopsOfNoteInTx,
 } from '../../dispatch-routes/utils/release-note-stops';
 import { emitCarrierRouteUpdated } from '../../dispatch-routes/utils/carrier-route-guard';
+import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
+import { assertReturnNoteFits } from '../../orders/order-flow/utils/return-decision-limits.util';
+
+/** Espacio del candado por remisión: `pg_try_advisory_xact_lock(KEY, id)`. */
+const RECEIVE_LOCK_KEY = 1396;
+/** Tope de una recepción: el candado se suelta solo si el proceso se cae. */
+const RECEIVE_TIMEOUT_MS = 300_000;
+/**
+ * Recepciones a la vez por proceso. Cada una retiene una conexión para el candado
+ * y trabaja con otras del mismo grupo (20): con tantas como conexiones, ninguna
+ * avanza y se traban las demás pantallas.
+ */
+export const MAX_RECEIPTS_AT_ONCE = 5;
+const receiptTurns = new Turns(MAX_RECEIPTS_AT_ONCE);
 
 type DispatchNoteStatus = dispatch_note_status_enum;
 type DispatchNoteDirection = dispatch_note_direction_enum;
@@ -176,6 +198,95 @@ export class DispatchNoteFlowService {
   }
 
   /**
+   * QUI-1383 — con una nota crédito viva, anular la devolución sacaría la
+   * mercancía de la bodega mientras la factura sigue descontada. Bloquea la fila
+   * que bloquea la nota al crearse: ninguna se cuela mientras se anula.
+   */
+  private async assertReturnWithoutNote(
+    tx: Prisma.TransactionClient,
+    id: number,
+    store_id: number,
+  ): Promise<void> {
+    await tx.$queryRaw`
+      SELECT id FROM dispatch_notes WHERE id = ${id} AND store_id = ${store_id} FOR UPDATE
+    `;
+    const linked = await tx.invoices.findFirst({
+      where: {
+        store_id,
+        ...OPEN_RETURN_NOTE_WHERE,
+        OR: [
+          { return_resolution: { is: { return_dispatch_note_id: id } } },
+          { return_manual_notes: { some: { return_dispatch_note_id: id } } },
+        ],
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, invoice_number: true, status: true },
+    });
+    const note = linked ?? (await this.noteCoveringReturn(tx, id, store_id));
+    if (!note) return;
+    const number = note.invoice_number || `#${note.id}`;
+    throw new VendixHttpException(
+      ErrorCodes.DISPATCH_NOTE_VOID_RETURN_CREDITED,
+      note.status === 'accepted'
+        ? `La DIAN ya aceptó la nota crédito ${number} de estos productos: la devolución no se puede anular.`
+        : `Estos productos están en la nota crédito ${number}. Anula primero la nota para anular la devolución.`,
+      { credit_note_id: note.id, credit_note_status: note.status },
+    );
+  }
+
+  /**
+   * Nota que no está ligada a la devolución pero ya descontó sus unidades: la del
+   * reembolso de ellas o una hecha a mano antes de que se ligaran. Toda nota crédito
+   * bloquea la orden: con ella bloqueada ninguna se cuela.
+   */
+  private async noteCoveringReturn(
+    tx: Prisma.TransactionClient,
+    id: number,
+    store_id: number,
+  ) {
+    const stop = await tx.dispatch_route_stops.findFirst({
+      where: { return_dispatch_note_id: id, route: { store_id } },
+      select: { dispatch_note: { select: { order_id: true } } },
+    });
+    const order_id = stop?.dispatch_note?.order_id;
+    if (!order_id) return undefined;
+    await tx.$queryRaw`
+      SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE
+    `;
+    const balance = new CreditNoteBalanceService(this.prisma);
+    const returns = await loadUndeliveredReturns(
+      tx,
+      { credited: (invoice_id) => balance.credited(invoice_id, tx) },
+      // Reembolsada por completo, su nota sigue descontando estas unidades.
+      { store_id, order_ids: [order_id], include_closed_orders: true },
+    );
+    return returns.find((row) => row.id === id)?.covering_notes?.[0];
+  }
+
+  /**
+   * QUI-1396 — de dos toques simultáneos solo uno cambia el estado: el otro
+   * espera la fila, la encuentra cambiada y se rechaza como cualquier repetido.
+   * Antes pasaban los dos y las existencias salían dos veces.
+   */
+  private async claimTransition(
+    tx: Prisma.TransactionClient,
+    note: {
+      id: number;
+      status: DispatchNoteStatus;
+      direction: DispatchNoteDirection;
+    },
+    target: DispatchNoteStatus,
+  ): Promise<void> {
+    const claimed = await tx.dispatch_notes.updateMany({
+      where: { id: note.id, status: note.status },
+      data: { status: target },
+    });
+    if (claimed.count === 0) {
+      this.validateTransition(target, target, note.direction);
+    }
+  }
+
+  /**
    * Confirm a remisión (draft → confirmed).
    *
    * QUI-431 — Serial enforcement for B2B dispatch. For every dispatch line whose
@@ -288,60 +399,13 @@ export class DispatchNoteFlowService {
           );
         }
 
-        const input = serialsByItem.get(item.id);
-
-        // Resolve free text into real pool rows (no-op for non-serialized; here
-        // always serialized), then merge with any explicit ids.
-        const freeTextIds =
-          input?.serial_numbers && input.serial_numbers.length > 0
-            ? await this.serialEnforcement.resolveOrCreateFromFreeText(
-                item.product_id,
-                location_id,
-                input.serial_numbers,
-                tx,
-                item.product_variant_id ?? undefined,
-              )
-            : [];
-        const serialIds = Array.from(
-          new Set([...(input?.serial_ids ?? []), ...freeTextIds]),
-        );
-
-        // Strict: exactly dispatched_quantity valid in_stock/reserved serials.
-        await this.serialEnforcement.requireConfirmedSerials(
-          item.product_id,
-          item.dispatched_quantity,
-          serialIds,
+        await this.assignLineSerialsInTx(
           tx,
+          item,
+          location_id,
+          item.dispatched_quantity,
+          serialsByItem.get(item.id),
         );
-
-        // Reserve each serial + bind it to this dispatch line. Collect the
-        // human-readable serial_number for the CSV snapshot.
-        const serialNumbers: string[] = [];
-        for (const serial_id of serialIds) {
-          const reserved = await this.serials.transition(
-            serial_id,
-            serial_status_enum.reserved,
-            tx,
-          );
-          if (reserved?.serial_number) {
-            serialNumbers.push(reserved.serial_number);
-          }
-          await this.serials.linkToDocument(
-            serial_id,
-            sales_document_item_type_enum.dispatch_note_item,
-            item.id,
-            tx,
-          );
-        }
-
-        // Persist the readable snapshot on the line (printed on the PDF). Cap to
-        // the lot_serial VarChar(100) budget so the write never truncates-fail.
-        if (serialNumbers.length > 0) {
-          await tx.dispatch_note_items.update({
-            where: { id: item.id },
-            data: { lot_serial: this.buildLotSerialCsv(serialNumbers) },
-          });
-        }
       }
 
       return tx.dispatch_notes.update({
@@ -366,6 +430,67 @@ export class DispatchNoteFlowService {
 
     this.logger.log(`Dispatch note #${id} confirmed (serials reserved)`);
     return updated;
+  }
+
+  /**
+   * Binds to ONE line the units that go out: resolves free text into the pool,
+   * requires exactly `quantity` valid serials, moves them to `target` and links
+   * them. Shared by {@link confirm} and the dispatch route, so both ask for and
+   * validate serials with the same rules.
+   */
+  async assignLineSerialsInTx(
+    tx: Prisma.TransactionClient,
+    item: { id: number; product_id: number; product_variant_id?: number | null },
+    location_id: number,
+    quantity: number,
+    input?: ConfirmDispatchNoteItemSerialsDto,
+    target: serial_status_enum = serial_status_enum.reserved,
+  ): Promise<void> {
+    // Resolve free text into real pool rows, then merge with any explicit ids.
+    const freeTextIds =
+      input?.serial_numbers && input.serial_numbers.length > 0
+        ? await this.serialEnforcement.resolveOrCreateFromFreeText(
+            item.product_id,
+            location_id,
+            input.serial_numbers,
+            tx,
+            item.product_variant_id ?? undefined,
+          )
+        : [];
+    const serialIds = Array.from(
+      new Set([...(input?.serial_ids ?? []), ...freeTextIds]),
+    );
+
+    // Strict: exactly `quantity` valid in_stock/reserved serials.
+    await this.serialEnforcement.requireConfirmedSerials(
+      item.product_id,
+      quantity,
+      serialIds,
+      tx,
+    );
+
+    // Move each serial + bind it to this dispatch line. Collect the
+    // human-readable serial_number for the CSV snapshot.
+    const serialNumbers: string[] = [];
+    for (const serial_id of serialIds) {
+      const moved = await this.serials.transition(serial_id, target, tx);
+      if (moved?.serial_number) serialNumbers.push(moved.serial_number);
+      await this.serials.linkToDocument(
+        serial_id,
+        sales_document_item_type_enum.dispatch_note_item,
+        item.id,
+        tx,
+      );
+    }
+
+    // Persist the readable snapshot on the line (printed on the PDF). Cap to
+    // the lot_serial VarChar(100) budget so the write never truncates-fail.
+    if (serialNumbers.length > 0) {
+      await tx.dispatch_note_items.update({
+        where: { id: item.id },
+        data: { lot_serial: this.buildLotSerialCsv(serialNumbers) },
+      });
+    }
   }
 
   /**
@@ -412,6 +537,7 @@ export class DispatchNoteFlowService {
     // planilla's close.
     const { updated, released_stops } = await this.prisma.$transaction(
       async (tx) => {
+        await this.claimTransition(tx, dispatch_note, 'delivered');
         const updated = await tx.dispatch_notes.update({
           where: { id },
           data: {
@@ -481,6 +607,14 @@ export class DispatchNoteFlowService {
     // its still-open stop is released in the same transaction.
     const { updated, released_stops } = await this.prisma.$transaction(
       async (tx) => {
+        // Una entrada a medio recibir no se anula: quedaría «recibida» después
+        // de anulada, con la mercancía adentro.
+        if (dispatch_note.direction === 'inbound') await this.lockReceipt(tx, id);
+        if (dispatch_note.subtype === 'customer_return') {
+          await this.assertReturnWithoutNote(tx, id, dispatch_note.store_id);
+        }
+        await this.assertNoReturnDecided(tx, dispatch_note);
+        await this.claimTransition(tx, dispatch_note, 'voided');
         const updated = await tx.dispatch_notes.update({
           where: { id },
           data: {
@@ -514,6 +648,34 @@ export class DispatchNoteFlowService {
 
     this.logger.log(`Dispatch note #${id} voided: ${dto.void_reason}`);
     return updated;
+  }
+
+  /**
+   * QUI-1402 — anular devuelve al inventario todo lo entregado: lo que ya volvió o se repuso
+   * en una devolución entraría dos veces. Con el pedido bloqueado, nadie decide mientras tanto.
+   */
+  private async assertNoReturnDecided(
+    tx: Prisma.TransactionClient,
+    note: { status: string; direction: string; order_id: number | null; store_id: number },
+  ): Promise<void> {
+    if (note.status !== 'delivered' || note.direction !== 'outbound' || note.order_id == null) return;
+    await lockOrderLifecycle(tx, note.order_id, note.store_id);
+    const decided = await tx.order_return_decisions.findFirst({
+      where: {
+        order_id: note.order_id,
+        decision: { in: ['replace', 'customer_assumes', 'partial_refund'] },
+        OR: [
+          { replacement_status: { in: ['pending', 'delivered'] } },
+          { inventory_action: { not: 'no_return' } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (!decided) return;
+    throw new VendixHttpException(
+      ErrorCodes.RET_DECISION_CHANGED_001,
+      'Este pedido ya tiene una devolución registrada, así que su remisión no se puede anular.',
+    );
   }
 
   async invoice(id: number) {
@@ -581,15 +743,52 @@ export class DispatchNoteFlowService {
    * listener uses to fire StockLevelManager.updateStock with the appropriate
    * movement_type per subtype (stock_in for purchase_receipt, transfer for
    * transfer_in, return for customer_return).
+   *
+   * QUI-1396 — el estado cambia al final, así que dos toques seguidos pasaban los
+   * dos y la mercancía entraba dos veces. El candado deja recibir a uno; al otro
+   * se le dice que espere.
    */
   async receive(id: number) {
-    const dispatch_note = await this.getDispatchNote(id);
+    return receiptTurns.run(() =>
+      this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          await this.lockReceipt(tx, id);
+          return this.receiveLocked(id, tx);
+        },
+        { timeout: RECEIVE_TIMEOUT_MS },
+      ),
+    );
+  }
+
+  /** Candado de la recepción: no espera, avisa que ya la están recibiendo. */
+  private async lockReceipt(
+    tx: Prisma.TransactionClient,
+    id: number,
+  ): Promise<void> {
+    const [row] = await tx.$queryRaw<
+      Array<{ locked: boolean }>
+    >`SELECT pg_try_advisory_xact_lock(${RECEIVE_LOCK_KEY}::integer, ${id}::integer) AS locked`;
+    if (!row?.locked) {
+      throw new VendixHttpException(ErrorCodes.DSP_RECEIVE_IN_PROGRESS_001);
+    }
+  }
+
+  private async receiveLocked(id: number, tx: Prisma.TransactionClient) {
+    // QUI-1396 — aquí solo se usan columnas de la remisión; el detalle completo
+    // lo devuelve el `update` del final.
+    const dispatch_note = await this.prisma.dispatch_notes.findFirst({
+      where: { id },
+    });
+    if (!dispatch_note) {
+      throw new NotFoundException(`Remisión #${id} no encontrada`);
+    }
 
     this.validateTransition(
       dispatch_note.status as DispatchNoteStatus,
       'received',
       dispatch_note.direction as DispatchNoteDirection,
     );
+    if (dispatch_note.subtype === 'customer_return') await assertReturnNoteFits(tx, dispatch_note);
 
     const user_id = RequestContextService.getUserId();
 

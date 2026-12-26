@@ -14,6 +14,7 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { BankAccountsService } from './bank-accounts.service';
+import { BankReconciliationAccessService } from './bank-reconciliation-access.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { CreateBankAccountDto } from './dto/create-bank-account.dto';
 import { UpdateBankAccountDto } from './dto/update-bank-account.dto';
@@ -25,13 +26,16 @@ export class BankAccountsController {
   constructor(
     private readonly bank_accounts_service: BankAccountsService,
     private readonly response_service: ResponseService,
+    private readonly access: BankReconciliationAccessService,
   ) {}
 
   @Get()
   @Permissions('store:accounting:bank_reconciliation:read')
   async findAll(@Query() query_dto: QueryBankAccountDto) {
     const result = await this.bank_accounts_service.findAll(query_dto);
-    return this.response_service.success(result);
+    return this.response_service.success(
+      await this.access.hideBalances(result),
+    );
   }
 
   @Get('scope-context')
@@ -45,7 +49,8 @@ export class BankAccountsController {
   @Permissions('store:accounting:bank_reconciliation:read')
   async findOne(@Param('id') id: string) {
     const result = await this.bank_accounts_service.findOne(+id);
-    return this.response_service.success(result);
+    const [account] = await this.access.hideBalances([result]);
+    return this.response_service.success(account);
   }
 
   @Post()
@@ -66,8 +71,9 @@ export class BankAccountsController {
     @Body() update_dto: UpdateBankAccountDto,
   ) {
     const result = await this.bank_accounts_service.update(+id, update_dto);
+    const [account] = await this.access.hideBalances([result]);
     return this.response_service.success(
-      result,
+      account,
       'Bank account updated successfully',
     );
   }

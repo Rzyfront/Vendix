@@ -28,6 +28,8 @@ import {
   ConsultationHistoryEntry,
   CustomerHistoryService,
 } from '../../../services/customer-history.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../../../shared/pipes/panel-clock.pipe';
 
 const BOOKING_STATUS_LABELS: Record<string, string> = {
   pending: 'Pendiente',
@@ -49,6 +51,7 @@ const BOOKING_STATUS_LABELS: Record<string, string> = {
   selector: 'app-customer-profile-bookings-tab',
   standalone: true,
   imports: [
+    PanelClockPipe,
     BadgeComponent,
     IconComponent,
     PaginationComponent,
@@ -89,7 +92,7 @@ const BOOKING_STATUS_LABELS: Record<string, string> = {
                 </div>
                 <div class="flex-shrink-0 text-right">
                   <p class="text-sm font-medium text-text-primary">{{ formatDate(booking.date) }}</p>
-                  <p class="text-xs text-text-secondary">{{ booking.start_time }}</p>
+                  <p class="text-xs text-text-secondary">{{ booking.start_time | panelClock }}</p>
                 </div>
               </li>
             }
@@ -131,7 +134,7 @@ const BOOKING_STATUS_LABELS: Record<string, string> = {
                   </app-badge>
                 </div>
                 <div class="mt-1 text-xs text-text-secondary">
-                  {{ formatDate(entry.date) }} · {{ entry.start_time }}
+                  {{ formatDate(entry.date) }} · {{ entry.start_time | panelClock }}
                   @if (entry.provider) { · {{ entry.provider.display_name }} }
                 </div>
                 <div class="flex gap-2 mt-1.5 flex-wrap">
@@ -167,7 +170,7 @@ export class ProfileBookingsTabComponent {
 
   readonly customerId = input.required<number>();
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly bookings = signal<Booking[]>([]);
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);

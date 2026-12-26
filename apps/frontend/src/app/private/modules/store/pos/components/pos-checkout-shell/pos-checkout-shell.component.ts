@@ -43,6 +43,7 @@ import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pi
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
 import { PosCustomerQuickEditComponent } from '../pos-customer-quick-edit/pos-customer-quick-edit.component';
 import { isSharedFinalConsumerCustomer } from '../../utils/customer-quick-edit.util';
+import { returnedMoneyBlocker } from '../../utils/returned-money.util';
 import {
   PosEntregaStepComponent,
   EntregaChoice,
@@ -79,7 +80,10 @@ import {
   countSummaryQuantity,
   formatSaleQuantity,
   isSaleUnitLine as isLineCapturedInSaleUnit,
+  PRESENTATION_ON_TABLE_MESSAGE,
+  isPresentationLine,
   resolveLineUnits,
+  scannedBarcodeOf,
 } from '../../utils/line-units.util';
 import {
   applyPosWithholding,
@@ -123,15 +127,24 @@ export type { EntregaChoice };
  */
 import { PosScheduledOrderPickerComponent } from '../pos-scheduled-order-picker/pos-scheduled-order-picker.component';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { PosSaleReplacementService } from '../../services/pos-sale-replacement.service';
 import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosSellerCodeFieldComponent } from '../pos-seller-code-field/pos-seller-code-field.component';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Window after an auto-advance in which clicks on the section it just
  * opened are dropped: the tail of a double click on the option that advanced.
  */
 const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
+
+/**
+ * Time the Cobro section must have been on screen, after the panel moved there
+ * by itself, before a footer button or Enter may register the sale: the footer
+ * turns «Continuar» into «Cobrar» in the same place, under the same finger.
+ */
+const AUTO_ADVANCE_REGISTER_HOLD_MS = 700;
 
 /**
  * Rafael 15:46 — carga al abrir el cobro: el spinner solo aparece si los datos
@@ -184,6 +197,14 @@ export class PosCheckoutShellComponent {
    * Se aplica una sola vez en la transición isOpen false→true (preserva QUI-482).
    */
   readonly initialEntrega = input<EntregaChoice>('llevar');
+  /**
+   * QUI-1224 — datos que el cajero ya eligió en el encabezado de la orden (POS en
+   * tabla). `null` = no eligió nada: el cobro abre como siempre.
+   */
+  readonly headerEntrega = input<EntregaChoice | null>(null);
+  readonly headerPaymentMethodId = input<string | null>(null);
+  /** El encabezado es dueño del código de vendedor: iniciar el cobro no lo borra. */
+  readonly keepSellerCode = input(false);
   readonly isRestaurantWithPrepared = input<boolean>(false);
   readonly tableId = input<number | null>(null);
   readonly paymentMethods = input<PaymentMethod[] | null>(null);
@@ -260,6 +281,7 @@ export class PosCheckoutShellComponent {
   private readonly paymentService = inject(PosPaymentService);
   private readonly scheduledOrders = inject(PosScheduledOrderService);
   private readonly sellerCode = inject(PosSellerCodeService);
+  private readonly saleReplacement = inject(PosSaleReplacementService);
   private readonly integration = inject(PosRestaurantIntegrationService);
   private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   // CP-POS-MODAL-SCOPE-001 / Phase A.2 — orderService for PUT /editor
@@ -759,12 +781,15 @@ export class PosCheckoutShellComponent {
       this.cartState()?.linkedOrderId ??
       (this.checkoutSessionId() != null
         ? (this.integration.currentTableSession()?.order_id ?? null)
-        : null),
+        : null) ??
+      // QUI-1341 — la venta nueva conserva al vendedor de la que reemplaza; una
+      // cuenta de mesa abierta conserva el suyo.
+      this.saleReplacement.replacedIdFor(this.cartState()),
   );
   /** Una cuenta de mesa abierta por el comensal no tiene vendedor: se pide el código. */
   readonly askSellerWithoutOwner = computed<boolean>(
     () =>
-      this.checkoutSessionId() != null &&
+      (this.checkoutSessionId() != null || this.saleReplacement.matches(this.cartState())) &&
       this.editingOrderId() == null &&
       this.cartState()?.linkedOrderId == null,
   );
@@ -1341,7 +1366,7 @@ export class PosCheckoutShellComponent {
       return {
         item,
         name: item.product.name,
-        when: [formatDateOnly(b.date), b.start_time ? `${b.start_time}${b.end_time ? '–' + b.end_time : ''}` : '']
+        when: [formatDateOnly(b.date), b.start_time ? `${panelClock(b.start_time)}${b.end_time ? '–' + panelClock(b.end_time) : ''}` : '']
           .filter(Boolean)
           .join(' · '),
         who,
@@ -1568,7 +1593,7 @@ export class PosCheckoutShellComponent {
     const keys = this.stepKeys();
     let target = this.currentStep() + 1;
     while (target < keys.length - 1 && this.isSectionComplete(keys[target])) target++;
-    this.goToStep(target);
+    this.autoAdvanceTo(target);
     // The second click of a double click must not land on the section
     // that this advance just opened (see `guardClickAfterAutoAdvance`). Only a
     // pointer can double click: keyboard and deferred advances do not arm it.
@@ -1657,6 +1682,53 @@ export class PosCheckoutShellComponent {
     if (!target?.closest?.('.checkout-main .step-panel:not(.step-hidden)')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+  }
+
+  /**
+   * The panel just reached its last section, so the footer now registers the
+   * sale. `auto`: the panel moved by itself. `press`: the cashier asked for it
+   * with «Continuar», Enter or «Cobrar ahora».
+   */
+  private registerHold: { kind: 'auto' | 'press'; since: number } | null = null;
+
+  private holdRegister(kind: 'auto' | 'press'): void {
+    if (!this.isLastStep()) return;
+    const hold = { kind, since: performance.now() };
+    this.registerHold = hold;
+    // Count from the moment the section is painted: on a slow device a click
+    // queued during the render has not seen it yet.
+    afterNextRender(() => (hold.since = performance.now()), { injector: this.injector });
+  }
+
+  /** Every advance the cashier did not ask for with «Continuar» goes through here. */
+  private autoAdvanceTo(index: number): void {
+    const from = this.currentStep();
+    this.goToStep(index);
+    if (this.currentStep() !== from) this.holdRegister('auto');
+  }
+
+  /** «Continuar», Enter or an arrow: same advance as always, asked for by the cashier. */
+  private continueByCashier(source: 'arrows' | 'enter' | 'button'): void {
+    const from = this.currentStep();
+    this.attemptNextStep({ source });
+    if (this.currentStep() !== from) this.holdRegister('press');
+    this.focusActiveStepSoon();
+  }
+
+  /**
+   * True while a click or key that would register the sale must be ignored
+   * because the cashier has not had time to see the section that just opened.
+   * After an automatic advance any input is held; after an explicit one, only
+   * the second click of a double click: a separate click or Enter on «Cobrar»
+   * is a decision and is never lost (a held Enter is dropped by `event.repeat`).
+   */
+  private registerHeld(event?: UIEvent): boolean {
+    const hold = this.registerHold;
+    if (!hold) return false;
+    const elapsed = performance.now() - hold.since;
+    if (hold.kind === 'auto') return elapsed < AUTO_ADVANCE_REGISTER_HOLD_MS;
+    // `detail` is the click count; keys and keyboard clicks carry 0.
+    return (event?.detail ?? 1) > 1 && elapsed < AUTO_ADVANCE_CLICK_GUARD_MS;
   }
 
   private firstIncompleteIndex(): number {
@@ -1818,13 +1890,13 @@ export class PosCheckoutShellComponent {
     () => !this.cobroOptional() && !(this.isReservation() && this.effectiveMode() === 'create-payment'),
   );
 
-  onPrimaryAction(): void {
+  onPrimaryAction(event?: UIEvent): void {
     const cta = this.primaryCta();
     if (cta.disabled) return;
+    if (cta.kind !== 'continue' && this.registerHeld(event)) return;
     switch (cta.kind) {
       case 'continue':
-        this.attemptNextStep({ source: 'button' });
-        this.focusActiveStepSoon();
+        this.continueByCashier('button');
         return;
       case 'save-table':
         this.onSaveDraft();
@@ -1834,11 +1906,21 @@ export class PosCheckoutShellComponent {
     }
   }
 
-  onSecondaryAction(): void {
+  onSecondaryAction(event?: UIEvent): void {
     const cta = this.secondaryCta();
     if (!cta || cta.disabled) return;
-    if (cta.kind === 'expand-cobro') this.expandCobro();
-    else this.onSaveDraft();
+    if (cta.kind === 'expand-cobro') {
+      this.expandCobro();
+      this.holdRegister('press');
+      return;
+    }
+    this.onDraftAction(event);
+  }
+
+  /** Footer «Guardar borrador» / «Guardar reserva sin cobro»: they register an order too. */
+  onDraftAction(event?: UIEvent): void {
+    if (this.registerHeld(event)) return;
+    this.onSaveDraft();
   }
 
   /** S11: the zero-decision sale is only for the plain default sale. */
@@ -2235,7 +2317,9 @@ export class PosCheckoutShellComponent {
       if (this.settingsFacade.pos() == null) return;
       const target = this.firstIncompleteIndex();
       untracked(() => {
-        if (this.currentStep() !== target) this.currentStep.set(target);
+        if (this.currentStep() === target) return;
+        this.currentStep.set(target);
+        this.holdRegister('auto');
       });
     });
 
@@ -2326,13 +2410,15 @@ export class PosCheckoutShellComponent {
         );
         if (shouldInitialize) {
           if (hadPreviousFlow || this.emptyCartBoundary || tableChanged) {
-            this.resetState();
+            this.resetState(this.keepSellerCode());
             // Otra venta u otra mesa: la programación era de la venta anterior.
             // Reabrir la misma venta no pasa por aquí y la conserva (S4).
             this.scheduledOrders.reset();
           }
           this.initializeCheckoutFlow(flowKey, initialEntrega, tableId);
           this.emptyCartBoundary = false;
+        } else if (opened) {
+          this.applyHeaderEntrega();
         }
         if (opened || shouldInitialize) {
           this.focusActiveStepSoon();
@@ -2455,7 +2541,10 @@ export class PosCheckoutShellComponent {
       (typeof this.integration?.hasOpenTableSession === 'function'
         ? this.integration.hasOpenTableSession()
         : this.integration?.currentTableSession?.() != null);
-    const defaultEntrega = initialEntrega === 'enviar'
+    const headerEntrega = this.effectiveMode() === 'edit' ? null : this.headerEntrega();
+    const defaultEntrega = headerEntrega !== null
+      ? headerEntrega
+      : initialEntrega === 'enviar'
       ? 'enviar'
       : hasTable && initialEntrega === 'llevar'
         ? 'mesa'
@@ -2480,16 +2569,35 @@ export class PosCheckoutShellComponent {
     // Mesa abierta, domicilio pedido desde el carrito, reserva o edición de
     // orden sí llegan decididos de antes.
     const editing = this.effectiveMode() === 'edit';
-    this.entregaPicked.set(editing || this.isReservation() || lane !== 'llevar');
+    this.entregaPicked.set(
+      editing || this.isReservation() || lane !== 'llevar' || headerEntrega !== null,
+    );
     this.clientePicked.set(editing);
     this.initializedFlowKey = flowKey;
     this.initializedTableId = tableId;
   }
 
+  /**
+   * QUI-1224 — reabrir el mismo cobro toma el tipo de venta tocado en el
+   * encabezado, aunque sea el que ya estaba marcado: tocarlo es elegirlo.
+   */
+  private applyHeaderEntrega(): void {
+    const choice = this.headerEntrega();
+    const changed = choice !== this.entregaChoice();
+    if (choice === null || (!changed && this.entregaPicked())) return;
+    if (this.effectiveMode() === 'edit' || this.isReservation()) return;
+    if (changed) this.entregaTouched.set(true);
+    this.seededEntrega = choice;
+    this.entregaChoice.set(choice);
+    this.entregaPicked.set(true);
+    // El cobro abre en lo primero que falte, no en la pregunta ya respondida.
+    this.autoAdvancePending.set(true);
+  }
+
   /** Resets child/shell state after success or when a genuinely new checkout replaces the current one. */
-  private resetState(): void {
+  private resetState(keepSellerCode = false): void {
     this.withholdingCertificate.clearPending();
-    this.sellerCode.clear();
+    if (!keepSellerCode) this.sellerCode.clear();
     this.lastReservationLocation = null;
     this.cobroExpanded.set(false);
     this.autoAdvancePending.set(true);
@@ -2673,7 +2781,7 @@ export class PosCheckoutShellComponent {
               if (!this.addressInCliente()) {
                 this.customerResolvedPending = true;
                 try {
-                  this.nextStep();
+                  this.autoAdvanceTo(this.currentStep() + 1);
                 } finally {
                   this.customerResolvedPending = false;
                 }
@@ -2970,7 +3078,8 @@ export class PosCheckoutShellComponent {
         })(),
         tax_rate: typeof it.taxRate === 'number' ? it.taxRate : undefined,
         tax_category_id: it.taxCategoryId ?? undefined,
-        applied_price_tier_id: it.appliedPriceTierId ?? undefined,
+        applied_price_tier_id: it.applied_price_tier_id ?? undefined,
+        ...scannedBarcodeOf(it),
         // QUI-1357 — motivo del cambio de precio, igual que `pos.component.ts`.
         ...(it.isPriceOverridden === true && it.priceOverrideReason
           ? { price_override_reason: it.priceOverrideReason }
@@ -3029,6 +3138,12 @@ export class PosCheckoutShellComponent {
           if (shippingWarning) {
             this.toastService.warning(shippingWarning, 'Envío conservado');
           }
+          // Antes de pasar a Cobro: aquí se pediría el total, no lo que falta.
+          const blocker = returnedMoneyBlocker(order);
+          if (blocker) {
+            this.toastService.error(blocker);
+            return;
+          }
           // CP-POS-MODAL-SCOPE-001 / Phase F.10 — after a successful PUT /editor
           // the cashier must be able to Cobrar without leaving the shell. Flip
           // the mode so the primary CTA relabels from "Actualizar" to "Cobrar"
@@ -3042,7 +3157,12 @@ export class PosCheckoutShellComponent {
           this.suppressAutoExecute.set(true);
           queueMicrotask(() => {
             const idx = this.stepKeys().indexOf('cobro');
-            if (idx >= 0) this.currentStep.set(idx);
+            // The panel may have closed right after the save.
+            if (idx < 0 || this.destroyRef.destroyed) return;
+            this.currentStep.set(idx);
+            // «Actualizar» just became «Cobrar» in the same place: a click
+            // that trails the save must not pay the order.
+            this.holdRegister('auto');
           });
         },
         error: (err: any) => {
@@ -3421,7 +3541,7 @@ export class PosCheckoutShellComponent {
       event.preventDefault();
       if (!this.quickSaleArmed()) {
         this.quickSaleArmed.set(true);
-      } else if (this.quickSaleEligible()) {
+      } else if (this.quickSaleEligible() && !this.registerHeld(event)) {
         this.quickSaleArmed.set(false);
         this.onPrimaryConfirm();
       }
@@ -3438,8 +3558,7 @@ export class PosCheckoutShellComponent {
       // Una flecha en la sección final nunca cobra (B.2): solo avanza
       // secciones. La venta rápida (solo con Enter) se resuelve arriba.
       if (!this.isLastStep() || this.cobroNeedsAdvance()) {
-        this.attemptNextStep({ source: 'arrows' });
-        this.focusActiveStepSoon();
+        this.continueByCashier('arrows');
       }
       return;
     }
@@ -3463,14 +3582,13 @@ export class PosCheckoutShellComponent {
       if (target?.closest?.('app-pos-customer-selector app-inputsearch')) return;
       event.preventDefault();
       if (!this.isLastStep() || this.cobroNeedsAdvance()) {
-        this.attemptNextStep({ source: 'enter' });
-        this.focusActiveStepSoon();
+        this.continueByCashier('enter');
         return;
       }
       // Mesa con Cobro opcional: el CTA visible es «Guardar en mesa y enviar
       // a cocina»; Enter hace eso, nunca cobra la cuenta por detrás.
       if (this.primaryCta().kind === 'save-table') {
-        this.onPrimaryAction();
+        this.onPrimaryAction(event);
         return;
       }
       if (this.confirmDisabled()) {
@@ -3482,6 +3600,7 @@ export class PosCheckoutShellComponent {
         else this.onPrimaryConfirm();
         return;
       }
+      if (this.registerHeld(event)) return;
       this.onPrimaryConfirm();
     }
   }
@@ -3842,7 +3961,7 @@ export class PosCheckoutShellComponent {
       // por bueno (el pedido programado ya no exige un «Continuar» extra).
       this.customerResolvedPending = true;
       try {
-        this.nextStep();
+        this.autoAdvanceTo(this.currentStep() + 1);
       } finally {
         this.customerResolvedPending = false;
       }
@@ -3952,6 +4071,9 @@ export class PosCheckoutShellComponent {
 
     const state = this.cartState();
     if (!state || !(state.items?.length ?? 0)) return;
+
+    // QUI-1341 — un borrador no confirma la venta que cancela la anterior.
+    if (this.saleReplacement.blocksUnconfirmed(state)) return;
 
     // A station schedule whose deposit quote was never read: read it again, then save (or say why not).
     if (state.linkedOrderId == null && linesMissingStationCharge(state).length > 0) {
@@ -4154,6 +4276,12 @@ export class PosCheckoutShellComponent {
   }
 
   private appendToTableAndFire(state: CartState, session: any): void {
+    // La cuenta de la mesa guarda unidades sueltas: la caja se cobraría como una.
+    if (state.items.some(isPresentationLine)) {
+      this.submittingDraft.set(false);
+      this.toastService.warning(PRESENTATION_ON_TABLE_MESSAGE);
+      return;
+    }
     const items = state.items
       .filter((it) => it.itemType !== 'custom')
       .map((it) => ({
@@ -4172,9 +4300,8 @@ export class PosCheckoutShellComponent {
         }),
         // Nota del mesero por línea capturada en el carrito
         ...(it.notes?.trim() && { notes: it.notes.trim() }),
-        // QUI-1277 — adiciones: el servidor valida reglas y precio. Solo
-        // viaja con adiciones (ver `tableLineOptionIds`).
-        ...tableLineOptionIds(it.option_ids),
+        // QUI-1277 — adiciones: el servidor valida reglas y precio.
+        ...tableLineOptionIds(it),
         ...(it.option_notes?.length && { option_notes: it.option_notes }),
       }));
     if (items.length === 0) {
@@ -4292,6 +4419,7 @@ export class PosCheckoutShellComponent {
         },
         error: (err: any) => {
           this.submittingDraft.set(false);
+          if (shipping) this.shippingStep()?.requoteRejectedShipping(err);
           this.toastService.error(this.toastError(err, 'Error al crear la orden'));
         },
       });
@@ -4498,6 +4626,8 @@ export class PosCheckoutShellComponent {
 
   openRoomCharge(): void {
     if (!this.canChargeToRoom() || this.checkoutActionsLocked()) return;
+    // QUI-1341 — cargar a la habitación guarda un borrador, no confirma la venta.
+    if (this.saleReplacement.blocksUnconfirmed(this.cartState())) return;
     this.roomChargeOpen.set(true);
   }
 
@@ -4523,6 +4653,7 @@ export class PosCheckoutShellComponent {
   onRoomChargeConfirmed(room: InHouseRoom): void {
     const state = this.cartState();
     if (!state?.items?.length || this.roomChargeBusy()) return;
+    if (this.saleReplacement.blocksUnconfirmed(state)) return;
     this.roomChargeBusy.set(true);
     const draftState = state.customer?.id != null ? state : { ...state, customer: null };
     const orderId$ =

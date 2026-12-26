@@ -29,6 +29,13 @@ import {
 
 import { Menu, MenuStats } from '../../interfaces';
 import { MenusService } from '../../services';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/restaurant-ops/menus',
+  rules: { is_active: urlOneOf(['true', 'false']) },
+};
 
 @Component({
   selector: 'app-menus-list-page',
@@ -51,6 +58,7 @@ export class MenusListPageComponent implements OnInit {
   private readonly dialogService = inject(DialogService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly listUrl = inject(ListUrlStateService);
 
   readonly menus = signal<Menu[]>([]);
   readonly stats = signal<MenuStats>({
@@ -60,7 +68,7 @@ export class MenusListPageComponent implements OnInit {
     total_section_items: 0,
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
 
@@ -103,20 +111,18 @@ export class MenusListPageComponent implements OnInit {
       priority: 1,
     },
     {
-      key: 'sections',
+      key: '_count.sections',
       label: 'Secciones',
       sortable: false,
       priority: 1,
-      transform: (_: unknown, row: Menu) =>
-        String(row._count?.sections ?? 0),
+      defaultValue: '0',
     },
     {
-      key: 'availability_windows',
+      key: '_count.availability_windows',
       label: 'Ventanas',
       sortable: false,
       priority: 2,
-      transform: (_: unknown, row: Menu) =>
-        String(row._count?.availability_windows ?? 0),
+      defaultValue: '0',
     },
     {
       key: 'is_active',
@@ -161,16 +167,19 @@ export class MenusListPageComponent implements OnInit {
     badgeTransform: (val: boolean) => (val ? 'Activa' : 'Inactiva'),
     detailKeys: [
       {
-        key: 'availability_windows',
+        key: '_count.availability_windows',
         label: 'Ventanas',
         icon: 'clock',
-        transform: (_: unknown, row?: Menu) =>
-          String(row?._count?.availability_windows ?? 0),
+        defaultValue: '0',
       },
     ],
   };
 
   ngOnInit(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page }));
     this.loadMenus();
   }
 
@@ -190,10 +199,14 @@ export class MenusListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.menus.set(data);
-          this.totalItems.set(
-            response.meta?.pagination?.total ?? data.length,
-          );
+          // `meta` es plano (`ResponseService.paginated`): `meta.total`.
+          this.totalItems.set(response.meta?.total ?? data.length);
           this.refreshStats();
           this.isLoading.set(false);
         },
@@ -221,16 +234,29 @@ export class MenusListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadMenus();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page: 1 }));
+    this.saveAndLoad();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
     this.filterValues = values;
     const v = values['is_active'] as string | undefined;
     if (v === 'true') this.statusFilter.set('active');
     else if (v === 'false') this.statusFilter.set('inactive');
     else this.statusFilter.set('all');
-    this.filters.update((f) => ({ ...f, page: 1 }));
+  }
+
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
     this.loadMenus();
   }
 
@@ -239,12 +265,12 @@ export class MenusListPageComponent implements OnInit {
     this.statusFilter.set('all');
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadMenus();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadMenus();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

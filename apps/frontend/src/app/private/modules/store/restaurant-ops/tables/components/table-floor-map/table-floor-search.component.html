@@ -1,0 +1,75 @@
+<div class="bar">
+  <app-icon class="glass" name="search" [size]="16" aria-hidden="true"></app-icon>
+  <input
+    #field
+    type="text"
+    inputmode="search"
+    enterkeyhint="search"
+    autocomplete="off"
+    autocorrect="off"
+    spellcheck="false"
+    role="combobox"
+    aria-label="Buscar mesa, persona o zona"
+    aria-autocomplete="list"
+    aria-controls="floor-search-list"
+    placeholder="Buscar mesa"
+    [attr.aria-expanded]="rows().length > 0 && listRoom() > 0"
+    [attr.aria-activedescendant]="activeId() !== null ? 'floor-search-' + activeId() : null"
+    [value]="term()"
+    (input)="onInput(field.value)"
+    (keydown)="onKeydown($event)"
+    (focus)="onFocus()"
+    (blur)="onBlur()"
+  />
+  <span class="count" role="status">
+    @if (rows().length > 0) {
+      {{ rows().length }} {{ rows().length === 1 ? 'mesa' : 'mesas' }}
+    }
+  </span>
+  <button
+    type="button"
+    class="clear"
+    [class.is-empty]="term() === ''"
+    aria-label="Cerrar la búsqueda"
+    (pointerdown)="$event.preventDefault()"
+    (mousedown)="$event.preventDefault()"
+    (click)="close()"
+  >
+    <app-icon name="x" [size]="13"></app-icon>
+  </button>
+</div>
+
+@if (rows().length > 0) {
+  <div
+    #list
+    id="floor-search-list"
+    class="list"
+    role="listbox"
+    aria-label="Mesas encontradas"
+    [style.max-height.px]="listRoom()"
+  >
+    @for (row of rows(); track row.id) {
+      <div
+        class="row"
+        role="option"
+        [id]="'floor-search-' + row.id"
+        [class.is-active]="row.id === activeId()"
+        [attr.aria-selected]="row.id === activeId()"
+        [attr.data-tone]="row.tone"
+        (mousedown)="$event.preventDefault()"
+        (click)="choose(row.id, false)"
+      >
+        <span class="tone" aria-hidden="true"></span>
+        <span class="who">
+          <b>{{ row.name }}</b>
+          <span>{{ row.detail }}</span>
+        </span>
+        @if (row.due) {
+          <strong>{{ row.due }}</strong>
+        }
+      </div>
+    }
+  </div>
+} @else if (hasTerm()) {
+  <p class="none" role="status">Ninguna mesa coincide</p>
+}

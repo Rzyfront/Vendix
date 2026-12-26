@@ -39,6 +39,8 @@ import {
   ConsolidationStatus,
   OrgConsolidationService,
 } from '../../services/org-consolidation.service';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface PageMeta {
   total: number;
@@ -46,6 +48,8 @@ interface PageMeta {
   limit: number;
   totalPages: number;
 }
+
+const LIST_URL: ListUrlConfig = { path: '/admin/accounting/consolidation', rules: {} };
 
 @Component({
   selector: 'vendix-org-consolidation-list',
@@ -244,11 +248,12 @@ export class OrgConsolidationListComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly fb = inject(FormBuilder);
+  private readonly listUrl = inject(ListUrlStateService);
 
   readonly loading = signal(true);
   readonly rows = signal<ConsolidationSession[]>([]);
   readonly errorMessage = signal<string | null>(null);
-  readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 20, totalPages: 1 });
+  readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: initialPageSize(20), totalPages: 1 });
 
   readonly createOpen = signal(false);
   readonly submitting = signal(false);
@@ -330,6 +335,8 @@ export class OrgConsolidationListComponent {
   };
 
   constructor() {
+    const { page } = this.listUrl.read(LIST_URL);
+    this.meta.update((m) => ({ ...m, page }));
     this.load();
   }
 
@@ -341,6 +348,11 @@ export class OrgConsolidationListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          const last = lastPageIfEmptied(res?.data?.length ?? 0, this.normalizeMeta(res?.meta).total, this.meta().page, this.meta().limit);
+          if (last) {
+            this.changePage(last);
+            return;
+          }
           this.rows.set(res?.data ?? []);
           this.meta.set(this.normalizeMeta(res?.meta));
           this.loading.set(false);
@@ -357,6 +369,7 @@ export class OrgConsolidationListComponent {
 
   changePage(page: number): void {
     this.meta.update((m) => ({ ...m, page }));
+    this.listUrl.write(LIST_URL, { search: '', page, values: {} });
     this.load();
   }
 

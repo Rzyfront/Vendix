@@ -25,6 +25,7 @@ import { BadgeComponent } from '../../../../../../shared/components/badge/badge.
 import { AttachmentListComponent } from '../../../../../../shared/components/attachment-list/attachment-list.component';
 import type { AttachmentItem } from '../../../../../../shared/components/attachment-list/attachment-list.util';
 import { responseAttachments } from '../../utils/submission-attachments.util';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 interface GroupedResponse {
   response: SubmissionResponse;
@@ -48,6 +49,7 @@ interface GroupedTab {
   selector: 'app-submission-detail-modal',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     DatePipe,
     IconComponent,
@@ -335,12 +337,12 @@ interface GroupedTab {
             @if (sub.template?.name; as templateName) {
               <span>Plantilla: {{ templateName }}</span>
             }
-            <span>Creado: {{ sub.created_at | date: 'short' }}</span>
+            <span>Creado: {{ sub.created_at | panelDate: 'short' }}</span>
             @if (sub.submitted_at) {
-              <span>Enviado: {{ sub.submitted_at | date: 'short' }}</span>
+              <span>Enviado: {{ sub.submitted_at | panelDate: 'short' }}</span>
             }
             @if (sub.processed_at) {
-              <span>Procesado: {{ sub.processed_at | date: 'short' }}</span>
+              <span>Procesado: {{ sub.processed_at | panelDate: 'short' }}</span>
             }
           </div>
         </div>

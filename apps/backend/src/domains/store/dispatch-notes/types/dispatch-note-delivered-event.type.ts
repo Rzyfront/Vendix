@@ -34,4 +34,14 @@ export interface DispatchNoteDeliveredEvent {
   order_id: number | null;
   /** Which emitter produced the event. See the file docstring. */
   origin: DispatchNoteDeliveredOrigin;
+  /**
+   * QUI-1376 — the emitter reconciles the order itself once ALL the remisiones
+   * of the batch have taken their stock out (route quick close).
+   */
+  defer_order_reconcile?: boolean;
+  /**
+   * QUI-1376 — sent again because the server stopped before finishing: a
+   * listener first looks for what it already did.
+   */
+  replayed?: boolean;
 }

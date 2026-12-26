@@ -4,7 +4,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { finalize, Subscription } from 'rxjs';
 import { ButtonComponent, CardComponent, StickyHeaderComponent, ToastService } from '../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
-import { formatDateOnlyUTC, formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatDateOnlyUTC, formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
@@ -431,7 +431,7 @@ export class ReceivedDocumentDetailComponent {
     return doc.email_transport_received === true && file.role === 'commercial' && !!doc.files?.some((entry) => entry.role === 'container');
   }
   dateTime(value: string): string {
-    return formatStoreDateTime(value, this.storeSettings.timezone(), { dateStyle: 'medium', timeStyle: 'short' });
+    return formatPanelDateTime(value, this.storeSettings.timezone(), { dateStyle: 'medium', timeStyle: 'short' });
   }
   taxName(tax: ReceivedDocumentTax): string {
     return tax.tax_type ? tax.tax_name : `${tax.tax_name} (sin clasificar)`;

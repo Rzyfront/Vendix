@@ -826,6 +826,18 @@ describe('SalesAnalyticsService', () => {
       expect(exported.summary).toEqual(data);
     });
 
+    it('QUI-1397: el dinero devuelto como descuento ya bajó la venta y el que se debe no la baja', async () => {
+      const ana = { id: 2, first_name: 'Ana', last_name: 'Ruiz', email: 'ana@x.co' };
+      const base = { created_at: new Date(), order_items: [{ quantity: 1 }], seller_user_id: 2, users_orders_seller: ana };
+      prisma.orders.findMany.mockResolvedValue([
+        { ...base, id: 1, grand_total: 80, refunds: [{ amount: 20, order_effect: 'discount', order_discount_amount: 20 }] },
+        { ...base, id: 2, grand_total: 100, refunds: [{ amount: 20, order_effect: 'owed', order_discount_amount: 0 }] },
+      ] as any);
+
+      const { data } = await service.getSalesByUser({ page: 1, limit: 10 } as any);
+      expect(data[0]).toMatchObject({ grand_total: 180, refunded_total: 0, net_total: 180 });
+    });
+
     it('QUI-1284: filtra por vendedor y por quién cobró', async () => {
       prisma.orders.findMany.mockResolvedValue([] as any);
       await service.getSalesByUser({ seller_user_id: [2], collected_by_user_id: [3] } as any);

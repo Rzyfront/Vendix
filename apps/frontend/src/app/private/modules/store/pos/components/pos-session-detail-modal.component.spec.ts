@@ -1,3 +1,5 @@
+import { registerLocaleData } from '@angular/common';
+import localeEsCO from '@angular/common/locales/es-CO';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
@@ -10,10 +12,15 @@ import {
 } from './pos-session-detail-modal.component';
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
+import { CashSessionReturn } from '../services/cash-session-return.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { NoticeRecipientsService } from '../../settings/general/services/notice-recipients.service';
 import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
+
+registerLocaleData(localeEsCO, 'es-CO');
 
 /**
  * QUI-1171 — «Cierre de caja ciego». En el POS (`applyBlindClose`) el cajero
@@ -39,6 +46,7 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
       settings$?: Observable<unknown>;
       report$?: Observable<unknown>;
       movements?: unknown[];
+      reports?: boolean;
     } = {},
   ) => {
     pos.set(posSettings);
@@ -60,11 +68,13 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: number) => `$ ${v}` },
         },
-        { provide: PosCashRegisterService, useValue: { getMovements, getCloseReport } },
+        { provide: PosCashRegisterService, useValue: { getMovements, getCloseReport, streamClosingSummary } },
         { provide: CashSessionReportPrintService, useValue: {} },
-        { provide: ToastService, useValue: { error: () => undefined } },
+        { provide: ToastService, useValue: { error: () => undefined, success: () => undefined } },
         { provide: StoreSettingsService, useValue: { getSettings } },
         { provide: StoreSettingsFacade, useValue: { pos } },
+        { provide: AuthFacade, useValue: { isOwner: () => false, hasPermission: () => opts.reports ?? false } },
+        { provide: NoticeRecipientsService, useValue: { closeSends, resendClose } },
       ],
     }).compileComponents();
     const fixture = TestBed.createComponent(PosSessionDetailModalComponent);
@@ -73,6 +83,9 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
       status: opts.status ?? 'open',
       opening_amount: 10000,
       difference: -2500,
+      // Sin zona: hora local del equipo que corre la prueba.
+      opened_at: '2026-12-18T03:08:00',
+      closed_at: '2026-12-18T15:45:00',
     });
     if (opts.inPos) fixture.componentRef.setInput('applyBlindClose', true);
     fixture.componentRef.setInput('isOpen', true);
@@ -81,6 +94,9 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     return fixture;
   };
 
+  const streamClosingSummary = jasmine.createSpy('streamClosingSummary');
+  const closeSends = jasmine.createSpy('closeSends');
+  const resendClose = jasmine.createSpy('resendClose');
   let host: HTMLElement;
   const pageText = () => host.textContent ?? '';
 
@@ -98,6 +114,16 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     fixture.destroy();
   });
 
+  for (const inPos of [false, true]) {
+    it(`las fechas salen como en Colombia (${inPos ? 'Punto de Venta' : 'Finanzas'})`, async () => {
+      const fixture = await render({}, { inPos, status: 'closed' });
+      const text = pageText().replace(/\s/g, ' ');
+      expect(text).toContain('18/12/2026, 3:08 a. m.');
+      expect(text).toContain('18/12/2026, 3:45 p. m.');
+      fixture.destroy();
+    });
+  }
+
   it('Cajas registradoras con el flag activo: el detalle sigue completo', async () => {
     const fixture = await render(blind, { status: 'closed' });
     expect(host.querySelector('[data-testid="blind-close-detail-notice"]')).toBeNull();
@@ -108,6 +134,123 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     expect(getMovements).toHaveBeenCalled();
     expect(getCloseReport).toHaveBeenCalled();
     fixture.destroy();
+  });
+
+  describe('resumen con IA (QUI-1396)', () => {
+    const openButton = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="open-ai-summary"] button');
+
+    beforeEach(() => {
+      streamClosingSummary.calls.reset();
+      streamClosingSummary.and.returnValue(
+        of({ type: 'text', content: 'Turno sin novedad.' }, { type: 'done' }),
+      );
+    });
+
+    it('una caja cerrada abre el resumen cuantas veces quiera la persona', async () => {
+      const fixture = await render(null, { status: 'closed' });
+      const saved = jasmine.createSpy('aiSummaryChange');
+      fixture.componentInstance.aiSummaryChange.subscribe(saved);
+      expect(streamClosingSummary).not.toHaveBeenCalled();
+      expect(openButton()!.textContent).toContain('Generar resumen');
+
+      openButton()!.click();
+      await fixture.whenStable();
+      expect(streamClosingSummary).toHaveBeenCalledOnceWith(7, { regenerate: false });
+      expect(saved).toHaveBeenCalledOnceWith({ sessionId: 7, summary: 'Turno sin novedad.' });
+
+      fixture.componentInstance.showAiSummary.set(false);
+      await fixture.whenStable();
+      expect(pageText()).toContain('Turno sin novedad.');
+      expect(openButton()!.textContent).toContain('Abrir resumen');
+
+      openButton()!.click();
+      await fixture.whenStable();
+      expect(streamClosingSummary).toHaveBeenCalledTimes(2);
+      fixture.destroy();
+    });
+
+    it('no se ofrece con la caja abierta ni en el POS a ciegas', async () => {
+      for (const [settings, opts] of [
+        [null, { status: 'open' }],
+        [blind, { status: 'closed', inPos: true }],
+      ] as const) {
+        const fixture = await render(settings, opts);
+        expect(openButton()).toBeNull();
+        fixture.destroy();
+        TestBed.resetTestingModule();
+      }
+    });
+  });
+
+  describe('envíos del cierre (QUI-1379)', () => {
+    const send = {
+      id: 1, recipient_id: 2, name: 'Contadora', channel: 'email', address: 'c@fuera.co',
+      state: 'failed', error: 'El correo no se pudo enviar.', manual: false, at: '2026-12-24T10:00:00Z',
+    };
+    const block = () => host.querySelector<HTMLElement>('[data-testid="close-sends"]');
+
+    beforeEach(() => {
+      closeSends.calls.reset();
+      resendClose.calls.reset();
+      closeSends.and.returnValue(of({ enabled: true, sends: [send] }));
+      resendClose.and.returnValue(of({ enabled: true, sends: [{ ...send, state: 'sending', error: null }] }));
+    });
+
+    const buttons = (text: string) =>
+      Array.from(block()!.querySelectorAll('button')).filter((b) => b.textContent?.trim() === text);
+
+    it('muestra a quién le llegó y lo reenvía solo a esa persona', async () => {
+      const fixture = await render(null, { status: 'closed', reports: true });
+      expect(block()!.textContent).toContain('Contadora');
+      expect(block()!.textContent).toContain('Falló');
+      expect(block()!.textContent).toContain('El correo no se pudo enviar.');
+      buttons('Reenviar')[0].click();
+      await fixture.whenStable();
+      expect(resendClose).toHaveBeenCalledOnceWith(7, 2);
+      expect(block()!.textContent).toContain('En camino');
+      expect(buttons('Reenviar').length).toBe(0);
+      fixture.destroy();
+    });
+
+    it('«Reenviar» va en el último envío de cada persona que no esté en camino', async () => {
+      closeSends.and.returnValue(of({
+        enabled: true,
+        sends: [
+          { ...send, id: 4, recipient_id: 3, name: 'Socio', state: 'retrying' },
+          { ...send, id: 3, state: 'sent', error: null },
+          { ...send, id: 2, recipient_id: 3, name: 'Socio' },
+          { ...send, id: 1 },
+        ],
+      }));
+      const fixture = await render(null, { status: 'closed', reports: true });
+      expect(buttons('Reenviar').map((b) => b.getAttribute('aria-label'))).toEqual(['Reenviar a Contadora']);
+      buttons('Reenviar a todos')[0].click();
+      await fixture.whenStable();
+      expect(resendClose).toHaveBeenCalledOnceWith(7, undefined);
+      fixture.destroy();
+    });
+
+    it('apagado y sin envíos no se ve nada', async () => {
+      closeSends.and.returnValue(of({ enabled: false, sends: [] }));
+      const fixture = await render(null, { status: 'closed', reports: true });
+      expect(block()).toBeNull();
+      fixture.destroy();
+    });
+
+    it('no se consulta sin el permiso, con la caja abierta ni en el POS a ciegas', async () => {
+      for (const [settings, opts] of [
+        [null, { status: 'closed', reports: false }],
+        [null, { status: 'open', reports: true }],
+        [blind, { status: 'closed', reports: true, inPos: true }],
+      ] as const) {
+        const fixture = await render(settings, opts);
+        expect(block()).toBeNull();
+        fixture.destroy();
+        TestBed.resetTestingModule();
+      }
+      expect(closeSends).not.toHaveBeenCalled();
+    });
   });
 
   it('POS con el flag apagado: el detalle se ve como hoy', async () => {
@@ -242,7 +385,7 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
 });
 
 describe('takeCashSessionReturnParam (QUI-1288)', () => {
-  const run = (value: string | null) => {
+  const run = (value: string | null, opened?: string) => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
@@ -252,7 +395,11 @@ describe('takeCashSessionReturnParam (QUI-1288)', () => {
           provide: ActivatedRoute,
           useValue: {
             snapshot: {
-              queryParamMap: convertToParamMap(value == null ? {} : { cash_session: value }),
+              queryParamMap: convertToParamMap(
+                value == null
+                  ? {}
+                  : { cash_session: value, ...(opened ? { cash_session_open: opened } : {}) },
+              ),
             },
           },
         },
@@ -263,6 +410,11 @@ describe('takeCashSessionReturnParam (QUI-1288)', () => {
 
   it('devuelve la sesión a reabrir al volver de una orden', () => {
     expect(run('7')).toBe(7);
+  });
+
+  it('los listados que estaban desplegados vuelven desplegados (QUI-1378)', () => {
+    expect(run('7', 'cancellation')).toBe(7);
+    expect(TestBed.inject(CashSessionReturn).take(7)).toEqual(['cancellation']);
   });
 
   it('sin parámetro o con basura no reabre nada', () => {

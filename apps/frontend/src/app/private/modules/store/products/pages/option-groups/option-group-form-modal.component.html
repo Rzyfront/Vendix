@@ -59,7 +59,7 @@
               class="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-surface flex items-center justify-center text-text-secondary"
             >
               @if (imageOf(row); as src) {
-                <img [src]="src" [alt]="componentNameOf(row)" class="h-full w-full object-cover" />
+                <img [appImage]="src" display="112px" [alt]="componentNameOf(row)" class="h-full w-full object-cover" />
               } @else {
                 <app-icon name="image" [size]="20" />
               }
@@ -135,7 +135,7 @@
                       class="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-surface flex items-center justify-center text-text-secondary"
                     >
                       @if (product.image_url) {
-                        <img [src]="product.image_url" [alt]="product.name" class="h-full w-full object-cover" />
+                        <img [appImage]="product.image_url" display="112px" [alt]="product.name" class="h-full w-full object-cover" />
                       } @else {
                         <app-icon name="image" [size]="16" />
                       }

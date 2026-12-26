@@ -48,9 +48,17 @@ export const SESSION_LIMIT_REASON = 'session_limit';
  */
 export const SESSION_LOGIN_FAILED_REASON = 'login_failed';
 
+/**
+ * QUI-1228: `refresh_tokens.revoked_reason` of a session closed from the
+ * store's Seguridad screen. Unlike the other reasons it ends every staff
+ * token of the device at once, not only the STORE_ADMIN one.
+ */
+export const SESSION_CLOSED_FROM_SECURITY_REASON = 'closed_from_security';
+
 /** Revocation reasons the client must explain to the person. */
 export type SessionEndReason =
   | typeof SESSION_CLOSED_BY_OWNER_REASON
+  | typeof SESSION_CLOSED_FROM_SECURITY_REASON
   | typeof SESSION_LIMIT_REASON;
 
 /**
@@ -150,6 +158,7 @@ export async function checkStoreAdminSession(
   if (
     row.revoked &&
     (row.revoked_reason === SESSION_CLOSED_BY_OWNER_REASON ||
+      row.revoked_reason === SESSION_CLOSED_FROM_SECURITY_REASON ||
       row.revoked_reason === SESSION_LIMIT_REASON)
   ) {
     return 'closed';
@@ -162,11 +171,44 @@ export async function checkStoreAdminSession(
     !row.last_used ||
     now.getTime() - row.last_used.getTime() > LAST_USED_TOUCH_INTERVAL_MS
   ) {
+    // Una pantalla abre decenas de peticiones a la vez con la misma sesión. La
+    // condición hace que solo la primera escriba; las demás no tocan la fila.
     await prisma.refresh_tokens
-      .update({ where: { id: row.id }, data: { last_used: now } })
+      .updateMany({
+        where: {
+          id: row.id,
+          OR: [
+            { last_used: null },
+            {
+              last_used: {
+                lt: new Date(now.getTime() - LAST_USED_TOUCH_INTERVAL_MS),
+              },
+            },
+          ],
+        },
+        data: { last_used: now },
+      })
       .catch(() => undefined);
   }
   return 'ok';
+}
+
+/**
+ * QUI-1228: was the device session of a staff token outside STORE_ADMIN
+ * (delivery app, organization panel) closed from Seguridad? Read only: those
+ * apps have no cap nor idle window, so nothing else ends their tokens here.
+ */
+export async function isClosedFromSecurity(
+  prisma: Pick<GlobalPrismaService, 'refresh_tokens'>,
+  sessionKey: string,
+): Promise<boolean> {
+  const row = await prisma.refresh_tokens.findUnique({
+    where: { session_key: sessionKey },
+    select: { revoked: true, revoked_reason: true },
+  });
+  return (
+    !!row?.revoked && row.revoked_reason === SESSION_CLOSED_FROM_SECURITY_REASON
+  );
 }
 
 @Injectable()
@@ -476,6 +518,9 @@ export class ConcurrentSessionsService {
     if (!row?.revoked) return null;
     if (row.revoked_reason === SESSION_CLOSED_BY_OWNER_REASON) {
       return SESSION_CLOSED_BY_OWNER_REASON;
+    }
+    if (row.revoked_reason === SESSION_CLOSED_FROM_SECURITY_REASON) {
+      return SESSION_CLOSED_FROM_SECURITY_REASON;
     }
     if (row.revoked_reason === SESSION_LIMIT_REASON) return SESSION_LIMIT_REASON;
     return null;

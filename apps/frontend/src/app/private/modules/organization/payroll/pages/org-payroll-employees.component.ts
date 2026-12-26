@@ -28,6 +28,7 @@ import {
   OrgEmployeeCreate,
   OrgPayrollOpsService,
 } from '../services/org-payroll-ops.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 const STATUS_LABELS: Record<string, string> = {
   active: 'Activo',
@@ -166,7 +167,7 @@ export class OrgPayrollEmployeesComponent {
   readonly errorMessage = signal<string | null>(null);
   readonly employees = signal<OrgEmployee[]>([]);
   readonly stores = signal<Array<{ id: number; name: string }>>([]);
-  readonly pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly createOpen = signal(false);

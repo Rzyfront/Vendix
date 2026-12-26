@@ -1,4 +1,4 @@
-<div class="w-full overflow-x-hidden">
+<div class="session-page">
   <app-sticky-header
     [title]="tableName() ?? ('Sesión #' + (session()?.id ?? ''))"
     [subtitle]="
@@ -28,25 +28,26 @@
             <app-icon name="more-horizontal" [size]="16"></app-icon>
             <span>Opciones</span>
           </span>
-          @for (action of secondaryActions(); track action.id) {
-            <button
-              dropdown-item
-              type="button"
-              class="header-more-item"
-              [class.is-danger]="action.danger"
-              [disabled]="action.disabled"
-              [attr.title]="action.disabledReason || null"
-              (click)="onSecondaryAction(action.id); headerMoreMenu.close()"
-            >
-              <app-icon [name]="action.icon" [size]="15"></app-icon>
-              <span>
-                {{ action.label }}
-                @if (action.disabledReason) {
-                  <small class="action-disabled-reason">{{ action.disabledReason }}</small>
-                }
-              </span>
-            </button>
-          }
+          <div dropdown-item class="header-more-list">
+            @for (action of secondaryActions(); track action.id) {
+              <button
+                type="button"
+                class="header-more-item"
+                [class.is-danger]="action.danger"
+                [disabled]="action.disabled"
+                [attr.title]="action.disabledReason || null"
+                (click)="onSecondaryAction(action.id); headerMoreMenu.close()"
+              >
+                <app-icon [name]="action.icon" [size]="15"></app-icon>
+                <span>
+                  {{ action.label }}
+                  @if (action.disabledReason) {
+                    <small class="action-disabled-reason">{{ action.disabledReason }}</small>
+                  }
+                </span>
+              </button>
+            }
+          </div>
         </app-dropdown>
       </div>
     }
@@ -540,7 +541,7 @@
           <div class="pending-payment-meta">
             <span class="time">
               <app-icon name="clock" [size]="11"></app-icon>
-              {{ payment.created_at | date: 'short' }}
+              {{ payment.created_at | panelDate: 'd/MM/yy, h:mm a' : undefined : 'es-CO' }}
             </span>
             @if (payment.transaction_id) {
               <span class="ref">
@@ -598,7 +599,7 @@
             <div class="pending-payment-meta">
               <span class="time">
                 <app-icon name="clock" [size]="11"></app-icon>
-                {{ payment.created_at | date: 'short' }}
+                {{ payment.created_at | panelDate: 'd/MM/yy, h:mm a' : undefined : 'es-CO' }}
               </span>
             </div>
             <app-payment-receipt-control
@@ -620,57 +621,7 @@
   </app-modal>
 
   <!-- Modals -->
-  <app-add-items-modal
-    [isOpen]="isAddItemsOpen()"
-    [loading]="isAddingItems()"
-    [accountLines]="accountLines()"
-    [searchByCategories]="searchByCategoriesEnabled()"
-    (isOpenChange)="isAddItemsOpen.set($event)"
-    (addItems)="onAddItems($event)"
-  />
-
-  @if (checkoutEnabled()) {
-    <app-split-order-modal
-      [(isOpen)]="isSplitOpen"
-      [orderId]="session()?.order_id ?? null"
-      [items]="items()"
-      (splitCompleted)="onSplitCompleted($event)"
-    />
-  }
-
-  <app-transfer-table-modal
-    [isOpen]="isTransferOpen()"
-    [table]="transferSourceTable()"
-    [tables]="[]"
-    [mode]="tableMoveMode()"
-    [orderId]="session()?.order_id ?? null"
-    (isOpenChange)="isTransferOpen.set($event)"
-    (confirmed)="onTransferConfirmed($event)"
-    (reassigned)="onReassignmentConfirmed($event)"
-  />
-
-  @if (canChargeToRoom()) {
-    <app-room-charge-modal
-      [isOpen]="isRoomChargeOpen()"
-      [amount]="orderTotal()"
-      [busy]="isChargingRoom()"
-      (confirmed)="onRoomChargeConfirmed($event)"
-      (closed)="isRoomChargeOpen.set(false)"
-    />
-  }
-
-  @if (checkoutEnabled()) {
-    <app-table-payment-modal
-      [isOpen]="isPayOpen()"
-      [total]="amountToCharge()"
-      [tipBase]="tipBase()"
-      [tableName]="session()?.table?.name ?? ''"
-      [orderId]="session()?.order_id ?? null"
-      [isProcessing]="isPaying()"
-      (isOpenChange)="isPayOpen.set($event)"
-      (pay)="onPay($event)"
-    />
-  }
+  <app-table-account-windows [account]="this" />
 
   <app-table-payment-modal
     [isOpen]="isConfirmOpen()"
@@ -681,24 +632,6 @@
     (isOpenChange)="isConfirmOpen.set($event)"
     (confirmPayment)="onConfirmPayment($event)"
     (receiptChanged)="onPaymentReceiptChanged()"
-  />
-
-  <app-assign-customer-modal
-    [isOpen]="isAssignCustomerOpen()"
-    [current]="customer()"
-    [isProcessing]="isAssigningCustomer()"
-    (isOpenChange)="isAssignCustomerOpen.set($event)"
-    (assign)="onAssignCustomer($event)"
-  />
-
-  <app-quick-status-modal
-    [isOpen]="isQuickStatusOpen()"
-    [table]="session()?.table ?? null"
-    [historySteps]="tableStatusSteps()"
-    [historyExpanded]="statusModalShowsHistory()"
-    subtitleText="Cambia el estado de la mesa o revisa su historial."
-    (isOpenChange)="isQuickStatusOpen.set($event)"
-    (changed)="onTableStatusChanged($event)"
   />
 
   <app-kitchen-confirm-modal

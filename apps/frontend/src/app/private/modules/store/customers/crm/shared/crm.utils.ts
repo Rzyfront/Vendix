@@ -12,6 +12,7 @@ import {
   CrmTimelineFilter,
   personName,
 } from './crm.interface';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Owner/admin (`store:crm_inbox:assign`) see and assign the whole store. */
 export function crmCanSeeAll(auth: AuthFacade): boolean {
@@ -81,17 +82,17 @@ export function fromLocalInput(value: string): string | null {
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '';
-  return new Date(iso).toLocaleString('es-CO', {
+  return new Date(iso).toLocaleString('es-CO', panelHour({
     day: 'numeric',
     month: 'short',
     hour: 'numeric',
     minute: '2-digit',
-  });
+  }));
 }
 
 /**
  * The look of `formatDateTime` (day, short month, time) for
- * `formatStoreDateTime`: same text, in the store time zone (QUI-1219 r5 H6).
+ * `formatPanelDateTime`: same text, in the store time zone (QUI-1219 r5 H6).
  */
 export const CRM_SHORT_DATE_TIME: Intl.DateTimeFormatOptions = {
   day: 'numeric',

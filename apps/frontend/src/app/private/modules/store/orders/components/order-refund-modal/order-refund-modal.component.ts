@@ -7,28 +7,37 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
-import { NgClass } from '@angular/common';
+import { catchError, combineLatest, of, Subscription } from 'rxjs';
+import { NgClass, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ModalComponent } from '../../../../../../shared/components';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
-import { IconName } from '../../../../../../shared/components/icon/icons.registry';
 import { SelectorComponent, SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import { StepsLineComponent, StepsLineItem } from '../../../../../../shared/components/steps-line/steps-line.component';
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { ReasonChipsComponent } from '../../../../../../shared/components/reason-chips/reason-chips.component';
-import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import {
+  applyReason,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../../../../../shared/constants/cancel-reasons.constant';
+import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import {
   Order,
-  OrderItem,
-  InventoryAction,
   RefundMethod,
   RefundTipMode,
-  RefundItemRequest,
   CreateRefundRequest,
+  CreateReturnDecisionRequest,
+  RefundRecord,
+  ReturnDecision,
+  ReturnDecisionResult,
+  ReturnOptions,
   RefundCalculationResult,
+  RefundItemCalculation,
 } from '../../interfaces/order.interface';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
@@ -36,17 +45,35 @@ import { hasApprovedOnlineAbono } from '../../utils/order-settlement.util';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { MoneyRefundFieldsComponent } from '../order-money-refund-modal/money-refund-fields.component';
+import { MoneyRefundForm } from '../order-money-refund-modal/money-refund-form';
+import { ReturnDecisionStepComponent, ReturnItemChange } from './return-decision-step.component';
+import { returnDecisionLabel } from '../order-return-decisions/order-return-decisions.component';
+import {
+  asksReplacementSerials,
+  asksReturnedSerials,
+  blockedAction,
+  isDecided,
+  isMixedBack,
+  MoneyBlocks,
+  namesOf,
+  productActionLabel,
+  ReturnItemState,
+} from './return-decision.util';
 
 /**
  * QUI-1317 — motivos rápidos del reembolso. Tocar uno llena «Razón del
  * reembolso», que sigue siendo editable y obligatorio.
  */
 export const REFUND_REASON_PRESETS: readonly string[] = [
-  'Producto defectuoso',
+  'Cliente cambió de opinión',
   'Pedido equivocado',
-  'Cliente insatisfecho',
-  'Cobro duplicado',
-  'Demora en la entrega',
+  'Producto en mal estado',
+  'Demora',
+  'Agotado',
+  'Cobro o pedido doble',
+  'Prueba',
   'Otro',
 ];
 
@@ -102,30 +129,20 @@ export function parseCustomTipInput(
   return { value: parsed, error: null };
 }
 
-interface RefundItemState {
-  orderItem: OrderItem;
-  selected: boolean;
-  quantity: number;
-  maxQuantity: number;
-  alreadyRefunded: number;
-  inventoryAction: InventoryAction;
-  locationId: number | null;
-  // CP-REFUND-FLOW-REDESIGN paso 6/8 — disposición de plato guiada por
-  // estado. `isFiredDish` (ya disparado a cocina) admite las 3 acciones:
-  // `restock` revierte las hojas BOM del disparo a stock, `write_off` las
-  // registra como merma (con motivo) y `no_return` deja el consumo como
-  // costo de venta. `isPreparedDish` no disparado admite `restock` con
-  // reversa BOM. `dishReason` solo viaja cuando la acción es `write_off`.
-  isPreparedDish: boolean;
-  isFiredDish: boolean;
-  dishReason: string;
+/** Cómo queda la devolución, en palabras de la persona. */
+interface ReturnSummaryRow {
+  key: 'money' | 'product' | 'cost' | 'order';
+  label: string;
+  lines: string[];
 }
 
 @Component({
   selector: 'app-order-refund-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     NgClass,
+    NgTemplateOutlet,
     FormsModule,
     ModalComponent,
     ButtonComponent,
@@ -136,12 +153,14 @@ interface RefundItemState {
     InputComponent,
     ReasonChipsComponent,
     CurrencyPipe,
+    MoneyRefundFieldsComponent,
+    ReturnDecisionStepComponent,
   ],
   template: `
     <app-modal
       [isOpen]="isOpen()"
       (closed)="onModalClosed()"
-      title="Procesar Reembolso"
+      title="Devolución"
       size="md"
       [fullScreenOnMobile]="true"
     >
@@ -164,7 +183,15 @@ interface RefundItemState {
 
         <!-- ═══ STEP 1: Select Items ═══ -->
         @if (currentStep() === 0) {
-          @if (!itemsLoaded()) {
+          @if (loadError()) {
+            <div
+              class="p-3 rounded-xl bg-error/10 border border-error/25 text-sm text-error flex flex-wrap items-center justify-between gap-2"
+              role="alert"
+            >
+              <span class="min-w-0 break-words">{{ loadError() }}</span>
+              <app-button variant="outline" size="sm" (clicked)="loadItems()">Reintentar</app-button>
+            </div>
+          } @else if (!itemsLoaded()) {
             <div class="flex items-center justify-center gap-2 py-8 text-sm text-text-secondary" role="status">
               <app-icon name="loader-2" [size]="16" [spin]="true" class="text-primary flex-shrink-0" />
               <span>Cargando ítems…</span>
@@ -174,7 +201,7 @@ interface RefundItemState {
           <!-- Select All -->
           @if (refundItems().length > 0) {
             <div class="flex items-center justify-between gap-3">
-              <h4 class="text-sm font-bold text-text-primary min-w-0">Seleccionar ítems a reembolsar</h4>
+              <h4 class="text-sm font-bold text-text-primary min-w-0">¿Qué devuelve el cliente?</h4>
               <button
                 type="button"
                 (click)="toggleSelectAll()"
@@ -224,7 +251,7 @@ interface RefundItemState {
                   <!-- Product Image -->
                   <div class="w-10 h-10 bg-surface rounded-xl flex-shrink-0 flex items-center justify-center border border-border overflow-hidden">
                     @if (item.orderItem.products?.image_url) {
-                      <img [src]="item.orderItem.products!.image_url" alt="" class="w-full h-full object-cover" />
+                      <img [appImage]="item.orderItem.products!.image_url" display="112px" alt="" class="w-full h-full object-cover" />
                     } @else {
                       <app-icon name="image" [size]="16" class="text-muted" />
                     }
@@ -237,6 +264,11 @@ interface RefundItemState {
                     @if (item.alreadyRefunded > 0) {
                       <p class="text-xs text-warning font-medium mt-0.5">
                         {{ item.alreadyRefunded }} ya reembolsado(s)
+                      </p>
+                    }
+                    @if (item.limits.pending_replacement > 0) {
+                      <p class="text-xs text-warning font-medium mt-0.5">
+                        {{ item.limits.pending_replacement }} por reponer
                       </p>
                     }
                   </div>
@@ -261,7 +293,7 @@ interface RefundItemState {
                     class="mt-3 pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2"
                     (click)="$event.stopPropagation()"
                   >
-                    <span class="text-xs font-semibold text-text-secondary">Cantidad a reembolsar:</span>
+                    <span class="text-xs font-semibold text-text-secondary">Cantidad:</span>
                     <div class="flex items-center gap-2">
                       <button
                         type="button"
@@ -318,11 +350,19 @@ interface RefundItemState {
             >
               <app-icon name="info" [size]="18" class="text-muted mt-0.5 flex-shrink-0" />
               <div class="min-w-0">
-                <p class="text-sm font-semibold text-text-primary">Sin saldo reembolsable</p>
-                <p class="text-xs text-text-secondary mt-1">
-                  Todas las líneas de esta orden ya fueron reembolsadas o
-                  canceladas. Cierra este diálogo para volver al detalle.
-                </p>
+                @if (hasPendingReplacement()) {
+                  <p class="text-sm font-semibold text-text-primary">Productos por reponer</p>
+                  <p class="text-xs text-text-secondary mt-1">
+                    Lo que queda de esta orden está por reponer. En «Devoluciones», entrégalo o
+                    márcalo como «Ya no se repone».
+                  </p>
+                } @else {
+                  <p class="text-sm font-semibold text-text-primary">Sin saldo reembolsable</p>
+                  <p class="text-xs text-text-secondary mt-1">
+                    Todas las líneas de esta orden ya fueron reembolsadas o
+                    canceladas. Cierra este diálogo para volver al detalle.
+                  </p>
+                }
               </div>
             </div>
           }
@@ -341,114 +381,65 @@ interface RefundItemState {
                 [reasons]="reasonPresets"
                 [selected]="reason()"
                 [disabled]="isProcessing()"
-                label="Motivos rápidos del reembolso"
-                (picked)="reason.set($event)"
+                label="Motivos rápidos de la devolución"
+                (picked)="pickReason($event)"
               />
               <app-textarea
-                label="Razón del reembolso"
+                label="Motivo de la devolución"
                 [required]="true"
                 [ngModel]="reason()"
                 (ngModelChange)="reason.set($event)"
                 [rows]="2"
-                placeholder="Describe la razón del reembolso..."
+                placeholder="Describe el motivo..."
               ></app-textarea>
+              @if (reasonIncomplete()) {
+                <p role="alert" class="text-xs text-error">{{ otherReasonHint }}</p>
+              }
             </div>
           }
         }
 
-        <!-- ═══ STEP 2: Inventory Actions ═══ -->
+        <!-- ═══ STEP 2: qué hacemos con la devolución (QUI-1402) ═══ -->
         @if (currentStep() === 1) {
-          <div>
-            <h4 class="text-sm font-bold text-text-primary">Acción de inventario por ítem</h4>
-            <p class="text-xs text-text-secondary mt-0.5">Define qué hacer con el producto devuelto.</p>
-          </div>
-
-          <div class="space-y-3">
-            @for (item of selectedItems(); track item.orderItem.id) {
-              <div class="p-3 rounded-xl border border-border bg-surface space-y-3">
-                <div class="flex items-center gap-2">
-                  <div class="w-8 h-8 bg-surface rounded-md flex-shrink-0 flex items-center justify-center border border-border overflow-hidden">
-                    @if (item.orderItem.products?.image_url) {
-                      <img [src]="item.orderItem.products!.image_url" alt="" class="w-full h-full object-cover" />
-                    } @else {
-                      <app-icon name="image" [size]="14" class="text-muted" />
-                    }
-                  </div>
-                  <div class="min-w-0 flex-1">
-                    <p class="text-sm font-semibold text-text-primary break-words">{{ item.orderItem.product_name }}</p>
-                    <p class="text-xs text-text-secondary tabular-nums">{{ item.quantity }} unidad(es)</p>
-                  </div>
-                </div>
-
-                <!-- Paso 6/8 — disposición de plato guiada por estado. -->
-                @if (item.isFiredDish) {
-                  <div class="p-2.5 rounded-xl bg-warning/10 border border-warning/25 flex items-start gap-2">
-                    <app-icon name="flame" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
-                    <p class="text-xs text-text-primary min-w-0">
-                      Plato ya disparado a cocina. <strong>Reabastecer</strong> devuelve
-                      los insumos de la receta a stock; <strong>Dar de baja</strong> los
-                      registra como merma; <strong>No devolver</strong> deja el consumo
-                      como costo de venta.
-                    </p>
-                  </div>
-                } @else if (item.isPreparedDish) {
-                  <div class="p-2.5 rounded-xl bg-info/10 border border-info/25 flex items-start gap-2">
-                    <app-icon name="info" [size]="14" class="text-info mt-0.5 flex-shrink-0" />
-                    <p class="text-xs text-text-primary min-w-0">
-                      Plato no disparado: <strong>Reabastecer</strong> revierte
-                      la receta (BOM) a stock.
-                    </p>
-                  </div>
-                }
-
-                <!-- Action buttons: icono y texto en la misma línea; en móvil
-                     se apilan como filas completas. -->
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2" role="group" aria-label="Acción de inventario">
-                  @for (action of inventoryActions; track action.value) {
-                    <button
-                      type="button"
-                      (click)="setInventoryAction(item.orderItem.id, action.value)"
-                      class="h-10 px-3 inline-flex items-center justify-center gap-2 rounded-xl border text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
-                      [ngClass]="item.inventoryAction === action.value
-                        ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
-                        : 'border-border bg-surface text-text-secondary hover:border-text-secondary hover:bg-text-secondary/10'"
-                      [attr.aria-pressed]="item.inventoryAction === action.value"
-                    >
-                      <app-icon [name]="action.icon" [size]="16" class="flex-shrink-0" />
-                      <span class="truncate">{{ action.label }}</span>
-                    </button>
-                  }
-                </div>
-
-                @if (item.isPreparedDish && item.inventoryAction === 'write_off') {
-                  <app-textarea
-                    label="Motivo de la baja"
-                    [ngModel]="item.dishReason"
-                    (ngModelChange)="setDishReason(item.orderItem.id, $event)"
-                    [rows]="1"
-                    placeholder="Opcional — si se deja vacío se usa el motivo del reembolso"
-                  ></app-textarea>
-                }
-
-                <!-- Location selector for restock/write_off -->
-                @if (item.inventoryAction === 'restock' || item.inventoryAction === 'write_off') {
-                  <app-selector
-                    label="Ubicación destino"
-                    placeholder="Seleccionar ubicación..."
-                    size="sm"
-                    [options]="locationOptions()"
-                    [ngModel]="item.locationId"
-                    (ngModelChange)="setLocationId(item.orderItem.id, $event)"
-                  ></app-selector>
-                }
-              </div>
-            }
-          </div>
+          <app-return-decision-step
+            [items]="selectedItems()"
+            [perProduct]="isPerProduct()"
+            [isPart]="isPart()"
+            [money]="moneyBlocks()"
+            [locations]="locationOptions()"
+            [isCardRefund]="isCardRefund()"
+            (change)="changeItems($event)"
+            (perProductChange)="setPerProduct($event)"
+            (isPartChange)="setPart($event)"
+          />
         }
 
         <!-- ═══ STEP 3: Review & Confirm ═══ -->
         @if (currentStep() === 2) {
-          @if (isLoadingPreview()) {
+          @if (isPartialMoney()) {
+            @if (partial.loadError()) {
+              <div
+                class="p-3 rounded-xl bg-error/10 border border-error/25 text-sm text-error flex flex-wrap items-center justify-between gap-2"
+                role="alert"
+              >
+                <span class="min-w-0 break-words">{{ partial.loadError() }}</span>
+                <app-button variant="outline" size="sm" (clicked)="partial.loadOptions()">Reintentar</app-button>
+              </div>
+            } @else if (!partial.options()) {
+              <div class="flex items-center justify-center gap-2 py-8 text-sm text-text-secondary" role="status">
+                <app-icon name="loader-2" [size]="16" [spin]="true" class="text-primary flex-shrink-0" />
+                <span>Cargando…</span>
+              </div>
+            } @else if (partial.options()!.blocked_reason) {
+              <p class="p-4 rounded-xl border border-border bg-surface text-sm text-text-primary" role="status">
+                {{ partial.options()!.blocked_reason }}
+              </p>
+            } @else {
+              <app-money-refund-fields [form]="partial" [disabled]="isProcessing()" />
+            }
+          } @else if (!movesMoney()) {
+            <!-- Sin dinero no hay nada que calcular: basta el resumen. -->
+          } @else if (isLoadingPreview()) {
             <div class="flex items-center justify-center gap-2 py-8 text-sm text-text-secondary" role="status">
               <app-icon name="loader-2" [size]="16" [spin]="true" class="text-primary flex-shrink-0" />
               <span>Calculando resumen…</span>
@@ -470,12 +461,12 @@ interface RefundItemState {
               Reintentar
             </app-button>
           } @else if (preview()) {
-            <h4 class="text-sm font-bold text-text-primary">Resumen del reembolso</h4>
+            <h4 class="text-sm font-bold text-text-primary">Dinero que se devuelve</h4>
 
             <!-- Items breakdown -->
             <div class="space-y-2">
               @for (item of preview()!.items; track item.order_item_id) {
-                <div class="flex items-center justify-between gap-3 p-2.5 bg-surface rounded-xl border border-border">
+                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-2.5 bg-surface rounded-xl border border-border">
                   <div class="min-w-0 flex-1">
                     <p class="text-sm font-semibold text-text-primary break-words">{{ item.product_name }}</p>
                     <p class="text-xs text-text-secondary tabular-nums">{{ item.quantity }} x {{ item.unit_price | currency }}</p>
@@ -486,9 +477,24 @@ interface RefundItemState {
                       <p class="text-xs text-muted tabular-nums whitespace-nowrap">Imp: {{ item.tax_amount | currency }}</p>
                     }
                   </div>
+                  <ng-container [ngTemplateOutlet]="routeQuestion" [ngTemplateOutletContext]="{ $implicit: item }" />
                 </div>
               }
             </div>
+
+            @for (item of creditRouteItems(); track item.order_item_id) {
+              <div class="p-2.5 bg-surface rounded-xl border border-border">
+                <p class="text-sm font-semibold text-text-primary break-words mb-2">{{ item.product_name }}</p>
+                <ng-container [ngTemplateOutlet]="routeQuestion" [ngTemplateOutletContext]="{ $implicit: item }" />
+              </div>
+            }
+
+            @if (preview()!.debt_covered; as covered) {
+              <p class="text-xs text-text-secondary" data-testid="refund-debt-covered">
+                La nota crédito ya bajó {{ covered | currency }} de la deuda por lo que no se entregó.
+                {{ effectiveTotalRefund() > 0 ? 'Solo se devuelve el resto.' : 'No queda dinero por devolver.' }}
+              </p>
+            }
 
             @if (isTipOnlyRefund()) {
               <p class="text-xs text-text-secondary">
@@ -684,14 +690,15 @@ interface RefundItemState {
             }
 
             <!-- Refund method: icono y texto SIEMPRE en la misma línea. -->
+            @if (!isOnlyCredit()) {
             <div role="group" aria-labelledby="refund-method-label">
               <p id="refund-method-label" class="text-xs font-semibold text-text-secondary mb-2">Método de reembolso</p>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                @for (method of refundMethods; track method.value) {
+                @for (method of methodChoices(); track method.value) {
                   <button
                     type="button"
                     [attr.aria-pressed]="refundMethod() === method.value"
-                    (click)="refundMethod.set(method.value); selectedBankAccountId.set(null)"
+                    (click)="selectRefundMethod(method.value)"
                     [disabled]="!method.available"
                     class="w-full min-h-11 px-3 py-2 flex items-center gap-2.5 rounded-xl border text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                     [ngClass]="refundMethod() === method.value
@@ -717,6 +724,32 @@ interface RefundItemState {
                 }
               </div>
             </div>
+            }
+
+            @if (originalPaymentWarning(); as warning) {
+              <div class="flex items-start gap-2 p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary" role="status">
+                <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
+                <span class="min-w-0 break-words">{{ warning }}</span>
+              </div>
+            }
+
+            @if (voidedPaymentWarning(); as warning) {
+              <div class="p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary space-y-2" role="alert" data-testid="refund-voided-payment">
+                <div class="flex items-start gap-2">
+                  <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
+                  <span class="min-w-0 break-words tabular-nums">Pago ya devuelto por Wompi: {{ warning.amount | currency }}. {{ warning.message }}</span>
+                </div>
+                <label class="flex items-center gap-2 min-h-11 text-sm font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="refund-voided-payment-confirm"
+                    [ngModel]="voidedPaymentConfirmed()"
+                    (ngModelChange)="voidedPaymentConfirmed.set($event)"
+                  />
+                  Ya lo revisé: quiero devolver este dinero por otro medio
+                </label>
+              </div>
+            }
 
             @if (refundMethod() === 'bank_transfer' && bankAccounts().length > 0) {
               <app-selector
@@ -727,14 +760,6 @@ interface RefundItemState {
                 placeholder="Selecciona cuenta bancaria"
               ></app-selector>
             }
-
-            <!-- Notes -->
-            <app-textarea
-              label="Notas (opcional)"
-              [(ngModel)]="notes"
-              [rows]="2"
-              placeholder="Notas internas sobre el reembolso..."
-            ></app-textarea>
 
             <!-- Totals: superficie neutra; el único acento es el total. -->
             <div class="p-3 sm:p-4 bg-surface rounded-2xl border border-border space-y-2">
@@ -803,14 +828,64 @@ interface RefundItemState {
                   <span class="min-w-0">Reembolso total — la orden pasará a estado "reembolsada"</span>
                 </div>
               }
-              @if (submitError()) {
-                <div class="flex items-start gap-2 p-2.5 rounded-xl bg-error/10 border border-error/25 text-xs text-error font-medium" role="alert">
-                  <app-icon name="alert-circle" [size]="14" class="mt-0.5 flex-shrink-0" />
-                  <span class="min-w-0 break-words">{{ submitError() }}</span>
+              @if (creditPreview(); as credit) {
+                <div class="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                  <span class="font-semibold text-text-primary min-w-0">Además, saldo a favor</span>
+                  <span class="font-bold text-text-primary tabular-nums whitespace-nowrap">{{ credit.total_refund | currency }}</span>
                 </div>
+                @if (credit.shipping_refund > 0) {
+                  <div class="flex justify-between gap-3 px-3 text-xs text-text-secondary" data-testid="credit-shipping">
+                    <span class="min-w-0">Incluye envío</span>
+                    <span class="tabular-nums whitespace-nowrap">{{ credit.shipping_refund | currency }}</span>
+                  </div>
+                  <div class="flex justify-between gap-3 px-3 text-xs text-text-secondary" data-testid="total-shipping">
+                    <span class="min-w-0">Envío devuelto en total</span>
+                    <span class="tabular-nums whitespace-nowrap">{{ preview()!.shipping_refund + credit.shipping_refund | currency }}</span>
+                  </div>
+                }
+                @if (exceedsPaid()) {
+                  <div class="flex items-start gap-2 p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary" role="alert" data-testid="both-exceed-paid">
+                    <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
+                    <span class="min-w-0 tabular-nums">El dinero y el saldo a favor suman más de lo que queda por devolver ({{ preview()!.max_refundable | currency }}).</span>
+                  </div>
+                }
               }
             </div>
           }
+
+          @if (summary().length > 0) {
+            <dl
+              class="rounded-2xl border border-border bg-surface divide-y divide-border"
+              data-testid="return-summary"
+            >
+              @for (row of summary(); track row.key) {
+                <div class="px-3 py-2.5 sm:px-4 sm:flex sm:gap-3" [attr.data-testid]="'return-summary-' + row.key">
+                  <dt class="text-xs font-semibold text-text-secondary sm:w-32 sm:flex-shrink-0 sm:pt-0.5">{{ row.label }}</dt>
+                  <dd class="min-w-0">
+                    @for (line of row.lines; track line) {
+                      <p class="text-sm text-text-primary break-words tabular-nums">{{ line }}</p>
+                    }
+                  </dd>
+                </div>
+              }
+            </dl>
+          }
+
+          @if (isTipOnlyRefund() ? !!preview() : true) {
+            <app-textarea
+              label="Notas (opcional)"
+              [(ngModel)]="notes"
+              [rows]="2"
+              placeholder="Notas internas de la devolución..."
+            ></app-textarea>
+          }
+        }
+
+        @if (submitError()) {
+          <div class="flex items-start gap-2 p-2.5 rounded-xl bg-error/10 border border-error/25 text-xs text-error font-medium" role="alert">
+            <app-icon name="alert-circle" [size]="14" class="mt-0.5 flex-shrink-0" />
+            <span class="min-w-0 break-words">{{ submitError() }}</span>
+          </div>
         }
       </div>
 
@@ -841,37 +916,98 @@ interface RefundItemState {
             (clicked)="submitRefund()"
             [disabled]="!canSubmit()"
           >
-            {{ isProcessing() ? 'Procesando...' : 'Procesar Reembolso' }}
+            {{ submitLabel() }}
           </app-button>
         }
       </div>
     </app-modal>
+
+    <ng-template #routeQuestion let-item>
+      @if (item.route_return) {
+        <label class="flex basis-full items-center justify-between gap-3 text-sm text-text-primary">
+          {{ item.quantity === 1 ? '¿Ya había vuelto con la ruta?' : '¿Cuántas ya habían vuelto con la ruta?' }}
+          <select
+            class="h-10 rounded-xl border border-border bg-surface px-2 text-sm text-text-primary"
+            [attr.data-testid]="'route-return-' + item.order_item_id"
+            (change)="setRouteReturn(item.order_item_id, $any($event.target).value)"
+          >
+            <option value="" [selected]="routeReturnOf(item) === null">Elige</option>
+            @for (option of routeReturnOptions(item); track option.value) {
+              <option [value]="option.value" [selected]="routeReturnOf(item) === option.value">
+                {{ option.label }}
+              </option>
+            }
+          </select>
+        </label>
+      }
+    </ng-template>
   `,
 })
 export class OrderRefundModalComponent {
   // ── Signal Inputs ───────────────────────────────────────────
   isOpen = input<boolean>(false);
   order = input<Order | null>(null);
+  /** QUI-1402 — por qué el pedido no tiene dinero por devolver; `null` si sí tiene. */
+  readonly moneyBlockedReason = input<string | null>(null);
 
   // ── Signal Outputs ──────────────────────────────────────────
   isOpenChange = output<boolean>();
   closed = output<void>();
-  refundSubmitted = output<void>();
+  /**
+   * Emite el estado con el que quedó: `processing` = la pasarela aún no confirma;
+   * `stock_pending` = dinero devuelto, pero los productos no volvieron;
+   * `settled` = devolución registrada sin mover dinero.
+   */
+  refundSubmitted = output<string | undefined>();
+  /**
+   * Se cierra tras un envío con error: pudo dejar un reembolso «En proceso» o
+   * «Fallido» en el historial. Se avisa al cerrar porque recargar la orden con el
+   * modal abierto lo reinicia y borra el motivo.
+   */
+  orderStale = output<void>();
+  /** La devolución quedó registrada, pero el dinero no salió o falta confirmarlo. */
+  readonly moneyFailed = output<string>();
+  /** El envío ya había quedado registrado antes: dice qué quedó, que puede no ser lo último elegido. */
+  readonly alreadyRecorded = output<string>();
 
   // ── Services ────────────────────────────────────────────────
   private ordersService = inject(StoreOrdersService);
   private inventoryService = inject(InventoryService);
   private destroyRef = inject(DestroyRef);
+  private currency = inject(CurrencyFormatService);
 
   // ── State ───────────────────────────────────────────────────
   currentStep = signal(0);
-  refundItems = signal<RefundItemState[]>([]);
+  refundItems = signal<ReturnItemState[]>([]);
+  readonly loadError = signal<string | null>(null);
+  /** Lo que vio la persona: si alguien más decide, el servidor lo dice. */
+  private returnVersion: string | undefined;
+  /** El mismo envío repetido no mueve nada dos veces. */
+  private requestKey = '';
+  readonly isPerProduct = signal(false);
+  /** Devolver una parte del dinero (`true`), todo (`false`) o sin elegir. */
+  readonly isPart = signal<boolean | null>(null);
+  readonly partial = new MoneyRefundForm({
+    orderId: () => this.order()?.id ?? null,
+    format: (value) => this.currency.format(value),
+    getMoneyRefundOptions: (id) => this.ordersService.getMoneyRefundOptions(id),
+    previewMoneyRefund: (id, dto) => this.ordersService.previewMoneyRefund(id, dto),
+  });
+  /** Saldo a favor de unos productos cuando otros se devuelven en dinero. */
+  readonly creditPreview = signal<RefundCalculationResult | null>(null);
   // Paso 8 — true cuando el cruce con refunds ya resolvió (con o sin
   // saldo): distingue "cargando" de "sin saldo reembolsable" para el
   // estado vacío explícito del paso 1.
   itemsLoaded = signal(false);
   reason = signal('');
   readonly reasonPresets = REFUND_REASON_PRESETS;
+  /** QUI-1349 — «Otro» exige contar qué pasó. */
+  readonly reasonIncomplete = computed(() => reasonNeedsDetail(this.reason()));
+  readonly otherReasonHint = OTHER_REASON_HINT;
+
+  pickReason(reason: string): void {
+    this.reason.set(applyReason(this.reason(), reason, REFUND_REASON_PRESETS));
+  }
   notes = '';
   includeShipping = signal(false);
   /** QUI-1300 — modo de propina: 'full' (por defecto), 'amount' o 'none'. */
@@ -905,6 +1041,13 @@ export class OrderRefundModalComponent {
     () => this.hasTip() && this.ledgerTipPending() > 0,
   );
   refundMethod = signal<RefundMethod>('original_payment');
+  private submitFailed = false;
+  private itemsRequest: Subscription | null = null;
+  private creditRequest: Subscription | null = null;
+  /** QUI-1359 — solo vale la última cotización pedida. */
+  private previewRequest: Subscription | null = null;
+  /** QUI-1359 — la persona aceptó devolver por otro medio un pago que Wompi ya anuló. */
+  readonly voidedPaymentConfirmed = signal(false);
   preview = signal<RefundCalculationResult | null>(null);
   /** QUI-576 (regla A) — retención sufrida que la devolución reversa (0 sin retención). */
   readonly withholdingReversal = computed(() =>
@@ -999,8 +1142,37 @@ export class OrderRefundModalComponent {
     const preview = this.preview();
     if (!preview) return false;
     if (this.tipLeftBehind() > 0) return false;
-    return preview.is_full_refund;
+    return preview.is_full_refund || this.bothMoneyCloseOrder();
   });
+  readonly hasPendingReplacement = signal(false);
+  /** Unidades ya reembolsadas por línea. */
+  private readonly refundedUnits = signal<ReadonlyMap<number, number>>(new Map());
+  /** El dinero y el saldo a favor se cotizan aparte: juntos pueden cubrir todo el pedido. */
+  private readonly bothMoneyCloseOrder = computed(() => {
+    if (!this.hasBothMoney()) return false;
+    const money = [...this.refundLines(), ...this.creditLines()];
+    return (this.order()?.order_items ?? [])
+      .filter((item) => !item.cancelled_at)
+      .every((item) => {
+        const now = money.find((row) => row.orderItem.id === item.id)?.quantity ?? 0;
+        return (this.refundedUnits().get(item.id) ?? 0) + now >= item.quantity;
+      });
+  });
+  /** Cada parte cabe sola, pero juntas pasan de lo pagado: la segunda fallaría tras salir el dinero. */
+  readonly exceedsPaid = computed(() => {
+    const preview = this.preview();
+    const credit = this.creditPreview();
+    if (!preview || !credit || !this.hasBothMoney()) return false;
+    const cents = (value: number) => Math.round(Number(value) * 100);
+    return (
+      cents(this.effectiveTotalRefund()) + cents(credit.total_refund) >
+      cents(preview.max_refundable) + 1
+    );
+  });
+  /** Líneas a saldo a favor que preguntan si ya habían vuelto con la ruta. */
+  readonly creditRouteItems = computed(() =>
+    (this.creditPreview()?.items ?? []).filter((item) => item.route_return),
+  );
   /**
    * m5 — la cotización vigente corresponde a la propina elegida. Con retención
    * del cliente, «A devolver al cliente» resta la reversa de esa cotización:
@@ -1015,16 +1187,54 @@ export class OrderRefundModalComponent {
       Math.round(this.effectiveTipRefund() * 100)
     );
   });
-  readonly canSubmit = computed(
+  /**
+   * QUI-1359 — Wompi solo devuelve el pago completo. Se avisa al elegir «Pago
+   * original» con una parte de la venta, no después de enviar; la cotización
+   * vigente trae el motivo.
+   */
+  readonly originalPaymentWarning = computed(() => {
+    const block = this.preview()?.original_payment_block;
+    if (!block || this.effectiveMethod() !== 'original_payment') return null;
+    return block.code === 'REFUND_GATEWAY_FULL_ONLY_001'
+      ? '«Pago original» solo sirve para devolver el pago completo: todos los productos, el envío y la propina, en una venta con un solo pago y sin devoluciones previas. Para devolver una parte, elige otro método.'
+      : block.message;
+  });
+  /** QUI-1359 — Wompi ya devolvió un pago de la venta; por «Pago original» no sale otra vez. */
+  readonly voidedPaymentWarning = computed(() =>
+    this.effectiveMethod() === 'original_payment'
+      ? null
+      : (this.preview()?.voided_payment ?? null),
+  );
+  readonly canSubmit = computed(() => {
+    if (this.isProcessing()) return false;
+    if (!this.isTipOnlyRefund()) {
+      if (!this.areItemsDecided()) return false;
+      if (this.isPartialMoney()) return this.partial.isReady();
+      if (!this.movesMoney()) return true;
+      if (this.hasBothMoney() && (!this.creditPreview() || this.exceedsPaid())) return false;
+    }
+    return this.isMoneyReady();
+  });
+  private readonly isMoneyReady = computed(
     () =>
-      !this.isProcessing() &&
+      (this.voidedPaymentWarning() === null || this.voidedPaymentConfirmed()) &&
+      this.originalPaymentWarning() === null &&
       !!this.preview() &&
       !this.isLoadingPreview() &&
+      // La cotización anterior sigue guardada, pero no es la de lo elegido ahora.
+      this.previewError() === null &&
       !this.isTipInputInvalid() &&
+      [...(this.preview()?.items ?? []), ...this.creditRouteItems()].every(
+        (item) => !item.route_return || this.routeReturnOf(item) !== null,
+      ) &&
+      // QUI-1383 — la nota ya descontó todo de la deuda: no sale dinero.
+      !(this.preview()?.debt_covered && this.effectiveTotalRefund() <= 0) &&
       // Sin productos, el reembolso solo existe si devuelve propina.
       (!this.isTipOnlyRefund() || this.effectiveTipRefund() > 0) &&
       (this.withholdingReversal() <= 0 || this.previewMatchesTip()),
   );
+  /** QUI-1376 — por línea, cuántas de las reembolsadas volvieron con la ruta. */
+  private readonly routeReturns = signal<Readonly<Record<number, number>>>({});
   isLoadingPreview = signal(false);
   // REFUND OVERHAUL — previewError replaces the silent swallow that
   // left step 3 empty when the POST /flow/refund/preview failed. The
@@ -1067,48 +1277,196 @@ export class OrderRefundModalComponent {
 
   steps: StepsLineItem[] = [
     { label: 'Ítems' },
-    { label: 'Inventario' },
+    { label: 'Decisión' },
     { label: 'Confirmar' },
   ];
 
-  // Botones de acción de inventario del paso 2 (mismo orden y textos de
-  // siempre); se pintan con un @for para que los tres compartan receta.
-  readonly inventoryActions: readonly {
-    value: InventoryAction;
-    label: string;
-    icon: IconName;
-  }[] = [
-    { value: 'restock', label: 'Reabastecer', icon: 'package-check' },
-    { value: 'write_off', label: 'Dar de baja', icon: 'trash-2' },
-    { value: 'no_return', label: 'No devolver', icon: 'x' },
-  ];
+  /**
+   * Por dónde sale el dinero. La billetera es ahora «Dejar saldo a favor»; solo se
+   * ofrece aquí al devolver únicamente la propina.
+   */
+  readonly methodChoices = computed(() =>
+    this.availableMethods().filter(
+      (method) => method.value !== 'store_credit' || this.isTipOnlyRefund(),
+    ),
+  );
 
-  // REFUND OVERHAUL — `refundMethods` is now a getter that returns from
-  // the `availableMethods` signal (populated by the new endpoint). Old
-  // hardcoded array is gone — see `loadAvailableMethods`.
-  get refundMethods() {
-    return this.availableMethods();
-  }
+  private readonly orderId = computed(() => this.order()?.id ?? null);
 
   constructor() {
+    // Solo al abrir o al cambiar de orden: una relectura en vivo de la misma
+    // orden no borra lo que la persona ya eligió (QUI-1368).
     effect(() => {
-      if (this.isOpen()) {
+      this.orderId();
+      if (!this.isOpen()) return;
+      untracked(() => {
         this.resetState();
         this.loadLocations();
-        this.loadRefundedQuantities();
+        this.loadItems();
         this.loadAvailableMethods();
-      }
+      });
     });
     this.destroyRef.onDestroy(() => {
       this.clearPreviewDebounce();
+      this.partial.cancel();
     });
   }
 
   // ── Computed ────────────────────────────────────────────────
 
-  readonly selectedItems = computed(() =>
-    this.refundItems().filter((i) => i.selected),
+  readonly selectedItems = computed(() => {
+    const isPart = this.isPart() === true && !this.isPerProduct();
+    return this.refundItems()
+      .filter((item) => item.selected)
+      .map((item) => ({ ...item, isPart: isPart && item.decision === 'refund' }));
+  });
+
+  // ── QUI-1402 — la decisión ──────────────────────────────────
+
+  readonly moneyBlocks = computed<MoneyBlocks>(() => {
+    const order_reason = this.moneyBlockedReason();
+    const methods = this.availableMethods();
+    const direct = methods.filter((method) => method.value !== 'store_credit');
+    const credit = methods.find((method) => method.value === 'store_credit');
+    return {
+      refund:
+        order_reason ??
+        (direct.length > 0 && direct.every((method) => !method.available)
+          ? (direct[0].reason_unavailable ?? 'No hay por dónde devolver el dinero.')
+          : null),
+      store_credit:
+        order_reason ??
+        (credit && !credit.available
+          ? (credit.reason_unavailable ?? 'No está disponible para este pedido.')
+          : null),
+    };
+  });
+
+  /** Un solo pago con tarjeta y sin devoluciones previas: Wompi solo lo devuelve completo. */
+  readonly isCardRefund = computed(() => {
+    const paid = (this.order()?.payments ?? []).filter((payment) => payment.state === 'succeeded');
+    return (
+      this.refundedUnits().size === 0 &&
+      paid.length === 1 &&
+      paid[0].store_payment_method?.system_payment_method?.type === 'wompi' &&
+      this.availableMethods().some((m) => m.value === 'original_payment' && m.available)
+    );
+  });
+
+  readonly isPartialMoney = computed(() => this.selectedItems().some((item) => item.isPart));
+  private readonly refundLines = computed(() =>
+    this.isPartialMoney() ? [] : this.selectedItems().filter((i) => i.decision === 'refund'),
   );
+  private readonly creditLines = computed(() =>
+    this.selectedItems().filter((i) => i.decision === 'store_credit'),
+  );
+  readonly hasBothMoney = computed(
+    () => this.refundLines().length > 0 && this.creditLines().length > 0,
+  );
+  readonly isOnlyCredit = computed(
+    () => this.creditLines().length > 0 && this.refundLines().length === 0,
+  );
+  /** Devuelve completas algunas líneas (o solo la propina): se cotiza en el servidor. */
+  readonly movesMoney = computed(
+    () => this.isTipOnlyRefund() || this.refundLines().length + this.creditLines().length > 0,
+  );
+  private readonly effectiveMethod = computed<RefundMethod>(() =>
+    this.isOnlyCredit() ? 'store_credit' : this.refundMethod(),
+  );
+  private readonly areItemsDecided = computed(
+    () =>
+      this.selectedItems().every((item) => isDecided(item, this.moneyBlocks())) &&
+      (this.isPerProduct() || !isMixedBack(this.selectedItems())) &&
+      (this.isPerProduct() || this.isPart() !== null ||
+        !this.selectedItems().some((item) => item.decision === 'refund')),
+  );
+
+  readonly submitLabel = computed(() => {
+    if (this.isProcessing()) return 'Procesando…';
+    if (this.isPartialMoney()) {
+      const preview = this.partial.preview();
+      return preview ? `Devolver ${this.currency.format(preview.cash)}` : 'Devolver dinero';
+    }
+    return this.isTipOnlyRefund() ? 'Devolver propina' : 'Confirmar devolución';
+  });
+
+  /** Cuánto dinero sale, qué se repone, quién lo asume y cómo queda el pedido. */
+  readonly summary = computed<ReturnSummaryRow[]>(() => {
+    const items = this.selectedItems();
+    const is_waiting = this.isPartialMoney()
+      ? !this.partial.isReady()
+      : this.movesMoney() &&
+        (!this.preview() ||
+          this.isLoadingPreview() ||
+          this.previewError() !== null ||
+          (this.hasBothMoney() && !this.creditPreview()));
+    if (items.length === 0 || is_waiting) return [];
+    const by = (decision: ReturnItemState['decision']) =>
+      items.filter((item) => item.decision === decision);
+    const replaced = by('replace');
+    const now = replaced.filter((item) => !item.replaceLater);
+    const later = replaced.filter((item) => item.replaceLater);
+    const assumed = by('customer_assumes');
+
+    const money: string[] = [];
+    const part = this.isPartialMoney() ? this.partial.preview() : null;
+    if (part) {
+      money.push(this.moneyLine(part.cash, this.partial.method()!));
+    } else if (this.movesMoney()) {
+      money.push(this.moneyLine(this.effectiveCashRefund(), this.effectiveMethod()));
+      const credit = this.creditPreview();
+      if (this.hasBothMoney() && credit) {
+        money.push(this.moneyLine(Number(credit.cash_refund ?? credit.total_refund), 'store_credit'));
+      }
+    } else {
+      money.push('No sale dinero.');
+    }
+
+    const product: string[] = [];
+    if (now.length > 0) product.push(`Se repone: ${namesOf(now)}.`);
+    if (later.length > 0) product.push(`Queda por reponer: ${namesOf(later)}.`);
+    for (const item of items) {
+      if (item.inventoryAction) {
+        product.push(`${namesOf([item])}: ${productActionLabel(item, item.inventoryAction).toLowerCase()}.`);
+      }
+    }
+
+    const cost: string[] = [];
+    if (this.movesMoney() || (part && this.partial.orderEffect() === 'discount')) {
+      cost.push('La tienda asume el dinero devuelto.');
+    }
+    if (replaced.length > 0) cost.push('La tienda asume el costo de reponer.');
+    if (assumed.length > 0) cost.push(`El cliente asume: ${namesOf(assumed)}.`);
+    if (part && this.partial.orderEffect() === 'owed') cost.push('El cliente lo sigue debiendo.');
+
+    return [
+      { key: 'money', label: 'Dinero', lines: money },
+      { key: 'product', label: 'Producto', lines: product },
+      { key: 'cost', label: 'Quién lo asume', lines: cost },
+      { key: 'order', label: 'El pedido', lines: [this.orderLine()] },
+    ];
+  });
+
+  private moneyLine(amount: number, method: RefundMethod): string {
+    const value = this.currency.format(amount);
+    if (method === 'store_credit') return `Quedan ${value} a favor del cliente.`;
+    if (method === 'original_payment') return `Se devuelven ${value} al pago original.`;
+    return `Se devuelven ${value} ${method === 'cash' ? 'en efectivo' : 'por transferencia'}.`;
+  }
+
+  private orderLine(): string {
+    const part = this.isPartialMoney() ? this.partial.preview() : null;
+    if (part) {
+      const effect = this.partial.orderEffect()!;
+      if (effect === 'discount' && part.discount_closes_order) return 'Se cierra como reembolsado.';
+      const { total, balance } = part[effect];
+      return `Queda en ${this.currency.format(total)}, con saldo de ${this.currency.format(balance)}.`;
+    }
+    if (!this.movesMoney()) return 'Queda igual: no cambia lo vendido, lo pagado ni lo que debe.';
+    return this.effectiveIsFullRefund()
+      ? 'Queda reembolsado por completo.'
+      : 'Baja lo devuelto y lo demás sigue igual.';
+  }
 
   /** QUI-1300 — reembolso sin productos: solo devuelve propina pendiente. */
   readonly isTipOnlyRefund = computed(() => this.selectedItems().length === 0);
@@ -1127,92 +1485,105 @@ export class OrderRefundModalComponent {
     if (step === 0) {
       return (
         (this.selectedItems().length > 0 || this.canRefundTipOnly()) &&
-        this.reason().trim().length >= 3
+        this.reason().trim().length >= 3 &&
+        !this.reasonIncomplete()
       );
     }
-    if (step === 1) {
-      return this.selectedItems().every((item) => {
-        if (item.inventoryAction === 'restock' || item.inventoryAction === 'write_off') {
-          return item.locationId !== null;
-        }
-        return true;
-      });
-    }
+    if (step === 1) return this.areItemsDecided();
     return true;
   });
 
   // ── Methods ─────────────────────────────────────────────────
 
-  private loadRefundedQuantities(): void {
+  /** Lo que se puede devolver de cada línea lo calcula el servidor. */
+  loadItems(): void {
     const order = this.order();
-    if (!order?.order_items) {
+    this.loadError.set(null);
+    if (!order?.order_items || !order.id) {
       this.itemsLoaded.set(true);
       return;
     }
-
-    const orderId = order.id?.toString();
-    if (!orderId) {
-      this.initializeItems(new Map());
-      return;
-    }
-
-    this.ordersService
-      .getOrderRefunds(orderId)
+    const orderId = String(order.id);
+    this.itemsRequest?.unsubscribe();
+    this.itemsRequest = combineLatest([
+      this.ordersService
+        .getOrderRefunds(orderId)
+        .pipe(catchError(() => of([] as RefundRecord[]))),
+      this.ordersService.getReturnOptions(orderId),
+    ])
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (refunds) => {
+        next: ([refunds, options]) => {
           const list = Array.isArray(refunds) ? refunds : [];
           this.ledgerTipPending.set(pendingRefundTip(order.tip_amount, list));
           const refundedMap = new Map<number, number>();
           for (const refund of list) {
             if (refund.state !== 'completed') continue;
-            for (const ri of (refund.refund_items || [])) {
-              const current = refundedMap.get(ri.order_item_id) || 0;
-              refundedMap.set(ri.order_item_id, current + ri.quantity);
+            for (const ri of refund.refund_items || []) {
+              refundedMap.set(
+                ri.order_item_id,
+                (refundedMap.get(ri.order_item_id) || 0) + ri.quantity,
+              );
             }
           }
-          this.initializeItems(refundedMap);
+          this.refundedUnits.set(refundedMap);
+          this.initializeItems(refundedMap, options);
         },
-        error: () => {
-          this.initializeItems(new Map());
-        },
+        error: (error) =>
+          this.loadError.set(
+            extractApiErrorMessage(error) || 'No se pudo cargar la devolución. Intenta de nuevo.',
+          ),
       });
   }
 
-  private initializeItems(refundedMap: Map<number, number>): void {
+  /** Al releer (alguien más decidió) se conserva lo elegido que todavía cabe. */
+  private initializeItems(refundedMap: Map<number, number>, options: ReturnOptions): void {
     const order = this.order();
     if (!order?.order_items) return;
+    this.returnVersion = options.version;
+    this.hasPendingReplacement.set(options.lines.some((line) => line.pending_replacement > 0));
 
-    // REFUND OVERHAUL — pre-fill the destination warehouse with the
-    // store's canonical default (the location flagged is_default, or
-    // the first active warehouse). The backend ALSO has a fallback
-    // (RefundFlowService.resolveDefaultLocation) so this is a UX
-    // pre-selection; the source of truth is the backend.
+    // Bodega sugerida: la predeterminada de la tienda. El servidor tiene el mismo respaldo.
     const defaultLocationId = this.resolveDefaultLocationFromState();
-
-    const items: RefundItemState[] = order.order_items
-      .map((oi) => {
-        const alreadyRefunded = refundedMap.get(oi.id) || 0;
-        const maxQuantity = oi.quantity - alreadyRefunded;
-        // Reusar/reabastecer es la selección inicial también para platos
-        // disparados; merma o no devolver requieren elección del usuario.
-        const isPreparedDish = oi.products?.product_type === 'prepared';
-        const isFiredDish = isPreparedDish && oi.inventory_consumed_at_fire === true;
-        return {
-          orderItem: oi,
-          selected: false,
-          quantity: Math.max(maxQuantity, 1),
-          maxQuantity,
-          alreadyRefunded,
-          inventoryAction: 'restock' as InventoryAction,
-          locationId: defaultLocationId,
-          isPreparedDish,
-          isFiredDish,
-          dishReason: '',
-        };
-      })
-      .filter((item) => item.maxQuantity > 0);
-
+    const previous = new Map(this.refundItems().map((item) => [item.orderItem.id, item]));
+    const items: ReturnItemState[] = [];
+    for (const oi of order.order_items) {
+      const limits = options.lines.find((line) => line.order_item_id === oi.id);
+      if (!limits || limits.available <= 0) continue;
+      const isPreparedDish = oi.products?.product_type === 'prepared';
+      const fresh: ReturnItemState = {
+        orderItem: oi,
+        selected: false,
+        quantity: limits.available,
+        maxQuantity: limits.available,
+        alreadyRefunded: refundedMap.get(oi.id) || 0,
+        decision: null,
+        inventoryAction: null,
+        locationId: defaultLocationId,
+        limits,
+        isOutOfStock: false,
+        replaceLater: false,
+        returnedSerialIds: [],
+        replacementSerialIds: [],
+        isPreparedDish,
+        isFiredDish: isPreparedDish && oi.inventory_consumed_at_fire === true,
+        dishReason: '',
+      };
+      const kept = previous.get(oi.id);
+      items.push(
+        kept
+          ? {
+              ...kept,
+              limits,
+              maxQuantity: limits.available,
+              quantity: Math.min(kept.quantity, limits.available),
+              alreadyRefunded: fresh.alreadyRefunded,
+              returnedSerialIds: [],
+              replacementSerialIds: [],
+            }
+          : fresh,
+      );
+    }
     this.refundItems.set(items);
     this.itemsLoaded.set(true);
   }
@@ -1234,7 +1605,7 @@ export class OrderRefundModalComponent {
   // amount), not 5000 (the per-presentation list price). Used in the
   // step 1 list display so the merchant sees what they actually paid
   // per unit, not the misleading list price.
-  effectiveUnitPrice(item: RefundItemState): number {
+  effectiveUnitPrice(item: ReturnItemState): number {
     const total = Number(item.orderItem.total_price || 0);
     const qty = Number(item.orderItem.quantity || 1);
     if (qty <= 0) return Number(item.orderItem.unit_price || 0);
@@ -1304,9 +1675,9 @@ export class OrderRefundModalComponent {
             (m) => m.value === this.refundMethod() && m.available,
           );
           if (!stillOk) {
-            const firstAvailable = this.availableMethods().find(
-              (m) => m.available,
-            );
+            const usable = this.availableMethods().filter((m) => m.available);
+            const firstAvailable =
+              usable.find((m) => m.value !== 'store_credit') ?? usable[0];
             if (firstAvailable) this.refundMethod.set(firstAvailable.value);
           }
         },
@@ -1368,7 +1739,7 @@ export class OrderRefundModalComponent {
     this.refundItems.update((items) =>
       items.map((i) =>
         i.orderItem.id === orderItemId && i.quantity < i.maxQuantity
-          ? { ...i, quantity: i.quantity + 1 }
+          ? this.withQuantity(i, i.quantity + 1)
           : i,
       ),
     );
@@ -1378,39 +1749,70 @@ export class OrderRefundModalComponent {
     this.refundItems.update((items) =>
       items.map((i) =>
         i.orderItem.id === orderItemId && i.quantity > 1
-          ? { ...i, quantity: i.quantity - 1 }
+          ? this.withQuantity(i, i.quantity - 1)
           : i,
       ),
     );
   }
 
-  setInventoryAction(orderItemId: number, action: InventoryAction): void {
-    this.refundItems.update((items) =>
-      items.map((i) => {
-        if (i.orderItem.id !== orderItemId) return i;
-        return {
-          ...i,
-          inventoryAction: action,
-          locationId: action !== 'no_return' ? i.locationId : null,
-        };
-      }),
-    );
+  /** Con otra cantidad, los seriales elegidos y «cuando llegue» ya no sirven. */
+  private withQuantity(item: ReturnItemState, quantity: number): ReturnItemState {
+    return {
+      ...item, quantity, isOutOfStock: false, replaceLater: false,
+      ...(item.lostUnits ? { lostUnits: 0, inventoryAction: null } : {}),
+      returnedSerialIds: [], replacementSerialIds: [],
+    };
   }
 
-  setDishReason(orderItemId: number, reason: string): void {
+  /** `id` nulo: para todos los productos elegidos. */
+  changeItems({ id, patch }: ReturnItemChange): void {
+    this.submitError.set(null);
     this.refundItems.update((items) =>
-      items.map((i) =>
-        i.orderItem.id === orderItemId ? { ...i, dishReason: reason } : i,
+      items.map((item) =>
+        (id === null ? item.selected : item.orderItem.id === id) ? { ...item, ...patch } : item,
       ),
     );
   }
 
-  setLocationId(orderItemId: number, locationId: number | null): void {
+  /** Entre todo y una parte cambia lo que puede pasar con el producto: se vuelve a preguntar. */
+  setPart(isPart: boolean | null): void {
+    const was = this.isPart() === true;
+    this.isPart.set(isPart);
+    if (was === (isPart === true)) return;
     this.refundItems.update((items) =>
-      items.map((i) =>
-        i.orderItem.id === orderItemId ? { ...i, locationId } : i,
+      items.map((item) =>
+        item.selected && (!item.limits.is_delivered || blockedAction({ ...item, isPart: true }, 'restock'))
+          ? { ...item, inventoryAction: null, returnedSerialIds: [] }
+          : { ...item, returnedSerialIds: [] },
       ),
     );
+  }
+
+  /** Una decisión para todo empieza sin marcar: no se adivina cuál de todas vale. */
+  setPerProduct(isPerProduct: boolean): void {
+    this.isPerProduct.set(isPerProduct);
+    this.setPart(null);
+    if (!isPerProduct) this.clearSharedIfMixed();
+  }
+
+  private clearSharedIfMixed(): void {
+    const selected = this.selectedItems();
+    const [first] = selected;
+    const is_same = selected.every(
+      (item) =>
+        item.decision === first.decision &&
+        item.inventoryAction === first.inventoryAction &&
+        item.locationId === first.locationId,
+    );
+    if (is_same) return;
+    this.changeItems({
+      id: null,
+      patch: {
+        decision: null, inventoryAction: null, replaceLater: false,
+        locationId: this.resolveDefaultLocationFromState(),
+        returnedSerialIds: [], replacementSerialIds: [],
+      },
+    });
   }
 
   toggleShipping(): void {
@@ -1418,6 +1820,22 @@ export class OrderRefundModalComponent {
     // Re-fetch preview with updated shipping flag. Es seguro aun con «Otro
     // valor» inválido: la cotización omite ese valor (ver `buildPreviewDto`).
     this.loadPreview();
+  }
+
+  selectRefundMethod(method: RefundMethod): void {
+    const previous = this.refundMethod();
+    this.refundMethod.set(method);
+    this.selectedBankAccountId.set(null);
+    this.voidedPaymentConfirmed.set(false);
+    // QUI-1359 — la devolución total por Wompi vale lo pagado; por otro medio, lo que
+    // suman las líneas. Pueden diferir en centavos: se cotiza otra vez.
+    if (
+      this.preview()?.returns_whole_payment &&
+      (previous === 'original_payment') !== (method === 'original_payment')
+    ) {
+      this.clearPreviewDebounce();
+      this.loadPreview();
+    }
   }
 
   selectTipMode(mode: RefundTipMode): void {
@@ -1461,14 +1879,16 @@ export class OrderRefundModalComponent {
       this.loadPreview();
       return;
     }
+    if (this.currentStep() === 0 && !this.isPerProduct()) this.clearSharedIfMixed();
     if (this.currentStep() === 1) {
-      // Moving to step 3 → load preview
-      this.loadPreview();
+      if (this.isPartialMoney()) this.partial.loadOptions();
+      else if (this.movesMoney()) this.loadPreview();
     }
     this.currentStep.update((s) => Math.min(s + 1, 2));
   }
 
   prevStep(): void {
+    this.submitError.set(null);
     if (this.currentStep() === 2 && this.isTipOnlyRefund()) {
       this.currentStep.set(0);
       return;
@@ -1476,9 +1896,43 @@ export class OrderRefundModalComponent {
     this.currentStep.update((s) => Math.max(s - 1, 0));
   }
 
+  /** Lo respondido, si todavía cabe en la cantidad que se reembolsa. */
+  routeReturnOf(item: RefundItemCalculation): number | null {
+    const answer = this.routeReturns()[item.order_item_id];
+    const range = item.route_return;
+    return range && answer !== undefined && answer >= range.min && answer <= range.max
+      ? answer
+      : null;
+  }
+
+  routeReturnOptions(item: RefundItemCalculation): Array<{ value: number; label: string }> {
+    const { min, max } = item.route_return ?? { min: 0, max: -1 };
+    return Array.from({ length: max - min + 1 }, (_, i) => ({
+      value: min + i,
+      label: item.quantity === 1 ? (min + i === 1 ? 'Sí' : 'No') : `${min + i}`,
+    }));
+  }
+
+  setRouteReturn(orderItemId: number, value: string): void {
+    this.routeReturns.update((all) => {
+      const { [orderItemId]: _previous, ...rest } = all;
+      return value === '' ? rest : { ...rest, [orderItemId]: Number(value) };
+    });
+    // QUI-1383 — a crédito, la nota pudo bajar la deuda de las que volvieron con
+    // la ruta: la respuesta cambia cuánto dinero sale.
+    if (this.order()?.payment_form === '2') {
+      this.clearPreviewDebounce();
+      this.loadPreview();
+    }
+  }
+
+  /** Líneas que se devuelven completas por el método elegido (con saldo a favor, van aparte). */
   private buildDto(): CreateRefundRequest {
-    const selected = this.selectedItems();
-    const method = this.refundMethod();
+    const selected = this.isOnlyCredit() ? this.creditLines() : this.refundLines();
+    const answers = new Map(
+      (this.preview()?.items ?? []).map((i) => [i.order_item_id, this.routeReturnOf(i)]),
+    );
+    const method = this.effectiveMethod();
     const selectedBankId = this.selectedBankAccountId();
     // El DTO acepta `bank_account_id` opcional; si el operador eligió
     // `bank_transfer` y seleccionó una cuenta, la enviamos. Sin cuenta
@@ -1494,7 +1948,10 @@ export class OrderRefundModalComponent {
       items: selected.map((item) => ({
         order_item_id: item.orderItem.id,
         quantity: item.quantity,
-        inventory_action: item.inventoryAction,
+        ...(answers.get(item.orderItem.id) != null
+          ? { route_returned_quantity: answers.get(item.orderItem.id)! }
+          : {}),
+        inventory_action: item.inventoryAction!,
         location_id:
           item.inventoryAction !== 'no_return'
             ? item.locationId ?? undefined
@@ -1515,8 +1972,62 @@ export class OrderRefundModalComponent {
       ...(this.hasTip() ? this.buildTipFields() : {}),
       refund_method: method,
       reason: this.reason().trim(),
+      ...(this.voidedPaymentWarning() && this.voidedPaymentConfirmed()
+        ? { confirm_voided_payment: true }
+        : {}),
       notes: this.notes.trim() || undefined,
       bank_account_id: bankAccountId,
+    };
+  }
+
+  /** La decisión completa. Una sola petición: queda todo o nada. */
+  private buildDecision(): CreateReturnDecisionRequest {
+    const refund = this.movesMoney() ? this.buildDto() : null;
+    const answers = new Map([
+      ...(refund?.items ?? []).map((i) => [i.order_item_id, i.route_returned_quantity] as const),
+      ...this.creditRouteItems().map((i) => [i.order_item_id, this.routeReturnOf(i) ?? undefined] as const),
+    ]);
+    const part = this.isPartialMoney();
+    return {
+      request_key: this.requestKey,
+      expected_version: this.returnVersion,
+      reason: this.reason().trim(),
+      notes: this.notes.trim() || undefined,
+      lines: this.selectedItems().map((item) => {
+        const action = item.inventoryAction!;
+        const decision: ReturnDecision = part ? 'partial_refund' : item.decision!;
+        const is_money = decision === 'refund' || decision === 'store_credit';
+        return {
+          order_item_id: item.orderItem.id,
+          quantity: item.quantity,
+          decision,
+          inventory_action: action,
+          location_id: action === 'no_return' ? undefined : (item.locationId ?? undefined),
+          route_returned_quantity: answers.get(item.orderItem.id),
+          reason:
+            is_money && action === 'write_off' ? item.dishReason.trim() || undefined : undefined,
+          returned_serial_ids: asksReturnedSerials(item) ? item.returnedSerialIds : undefined,
+          replacement_serial_ids:
+            asksReplacementSerials(item) && !item.replaceLater
+              ? item.replacementSerialIds
+              : undefined,
+          replace_later: decision === 'replace' && item.replaceLater ? true : undefined,
+        };
+      }),
+      ...(refund
+        ? {
+            money: {
+              refund_method:
+                refund.refund_method === 'store_credit' ? undefined : refund.refund_method,
+              include_shipping: refund.include_shipping,
+              tip_mode: refund.tip_mode,
+              tip_amount: refund.tip_amount,
+              confirm_voided_payment: refund.confirm_voided_payment,
+              bank_account_id: refund.bank_account_id,
+            },
+          }
+        : {}),
+      ...(part ? { partial: this.partial.value() } : {}),
     };
   }
 
@@ -1565,6 +2076,37 @@ export class OrderRefundModalComponent {
     // Reintentar button shows a fresh attempt instead of stale text.
     this.previewError.set(null);
     this.requestPreview(orderId.toString(), this.buildPreviewDto(), true);
+    this.loadCreditPreview(orderId.toString());
+  }
+
+  /** Lo que queda a favor cuando otros productos se devuelven en dinero. */
+  private loadCreditPreview(orderId: string): void {
+    this.creditRequest?.unsubscribe();
+    this.creditPreview.set(null);
+    if (!this.hasBothMoney()) return;
+    this.creditRequest = this.ordersService
+      .previewRefund(orderId, {
+        items: this.creditLines().map((item) => ({
+          order_item_id: item.orderItem.id,
+          quantity: item.quantity,
+          route_returned_quantity: this.routeReturns()[item.orderItem.id],
+          inventory_action: item.inventoryAction!,
+          location_id:
+            item.inventoryAction === 'no_return' ? undefined : (item.locationId ?? undefined),
+        })),
+        include_shipping: this.includeShipping(),
+        ...(this.hasTip() ? { tip_mode: 'none' as const, include_tip: false } : {}),
+        refund_method: 'store_credit',
+        reason: this.reason().trim(),
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => this.creditPreview.set(result),
+        error: (error) =>
+          this.previewError.set(
+            extractApiErrorMessage(error) || 'No se pudo calcular el saldo a favor.',
+          ),
+      });
   }
 
   private requestPreview(
@@ -1572,7 +2114,8 @@ export class OrderRefundModalComponent {
     dto: CreateRefundRequest,
     allowTipFallback: boolean,
   ): void {
-    this.ordersService
+    this.previewRequest?.unsubscribe();
+    this.previewRequest = this.ordersService
       .previewRefund(orderId, dto)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -1617,33 +2160,110 @@ export class OrderRefundModalComponent {
     this.clearPreviewDebounce();
     this.isProcessing.set(true);
     this.submitError.set(null);
+    if (this.isTipOnlyRefund()) {
+      this.ordersService
+        .createRefund(orderId.toString(), this.buildDto())
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (refund) => this.finish(this.stateOf(refund ? [refund] : [])),
+          error: (error) => this.onSubmitError(error),
+        });
+      return;
+    }
     this.ordersService
-      .createRefund(orderId.toString(), this.buildDto())
+      .decideReturn(orderId.toString(), this.buildDecision())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
-          this.isProcessing.set(false);
-          this.refundSubmitted.emit();
-          this.onModalClosed();
+        next: (result) => {
+          if (result.is_repeated) this.finish(undefined, undefined, this.recordedText(result));
+          else if (result.money_error) this.finish(undefined, result.money_error);
+          else this.finish(result.refunds.length > 0 ? this.stateOf(result.refunds) : 'settled');
         },
-        error: (err) => {
-          this.isProcessing.set(false);
-          this.submitError.set(
-            extractApiErrorMessage(err) ||
-              'No se pudo procesar el reembolso. Intenta de nuevo.',
-          );
-        },
+        error: (error) => this.onSubmitError(error),
       });
   }
 
+  private stateOf(
+    refunds: Pick<ReturnDecisionResult['refunds'][number], 'state' | 'gateway_response'>[],
+  ): string | undefined {
+    if (refunds.some((row) => row.state === 'completed' && row.gateway_response?.stock_pending)) {
+      return 'stock_pending';
+    }
+    return (refunds.find((row) => row.state === 'processing') ?? refunds[0])?.state;
+  }
+
+  /** «1 × Camiseta: Se repuso. Dinero: $400». */
+  private recordedText({ decisions, refunds, money_error }: ReturnDecisionResult): string {
+    const cash = refunds
+      .filter((row) => row.state === 'completed')
+      .reduce((sum, row) => sum + Number(row.amount), 0);
+    return [
+      ...decisions.map(
+        (row) => `${row.quantity} × ${row.order_items.product_name}: ${returnDecisionLabel(row)}.`,
+      ),
+      cash > 0 ? `Dinero: ${this.currency.format(cash)}.` : '',
+      money_error ?? '',
+    ].filter(Boolean).join(' ');
+  }
+
+  private finish(state: string | undefined, money_error?: string, recorded?: string): void {
+    this.isProcessing.set(false);
+    this.submitFailed = false;
+    if (recorded) this.alreadyRecorded.emit(recorded);
+    else if (money_error) this.moneyFailed.emit(money_error);
+    else this.refundSubmitted.emit(state);
+    this.onModalClosed();
+  }
+
+  private onSubmitError(err: { errorCode?: string | null; details?: unknown }): void {
+    this.isProcessing.set(false);
+    this.submitError.set(
+      extractApiErrorMessage(err) || 'No se pudo registrar la devolución. Intenta de nuevo.',
+    );
+    this.submitFailed = true;
+    // El aviso de Wompi llegó después del resumen: se vuelve a cotizar para
+    // mostrar la confirmación.
+    if (err?.errorCode === 'REFUND_PAYMENT_VOIDED_001') this.loadPreview();
+    if (this.isTipOnlyRefund()) return;
+    if (err?.errorCode === 'RET_DECISION_STOCK_001') {
+      const id = (err.details as { order_item_id?: number } | null)?.order_item_id;
+      this.refundItems.update((items) =>
+        items.map((item) => (item.orderItem.id === id ? { ...item, isOutOfStock: true } : item)),
+      );
+      this.currentStep.set(1);
+    } else if (err?.errorCode?.startsWith('RET_DECISION_')) {
+      // Alguien más decidió: se muestra lo que queda.
+      this.currentStep.set(0);
+      this.loadItems();
+    } else if (this.isPartialMoney()) {
+      this.partial.loadOptions();
+    }
+  }
+
   onModalClosed(): void {
+    const orderStale = this.submitFailed;
     this.resetState();
     this.closed.emit();
+    if (orderStale) this.orderStale.emit();
     this.isOpenChange.emit(false);
   }
 
   private resetState(): void {
     this.clearPreviewDebounce();
+    this.previewRequest?.unsubscribe();
+    this.previewRequest = null;
+    this.itemsRequest?.unsubscribe();
+    this.creditRequest?.unsubscribe();
+    this.creditPreview.set(null);
+    this.loadError.set(null);
+    this.returnVersion = undefined;
+    this.hasPendingReplacement.set(false);
+    this.requestKey = crypto.randomUUID();
+    this.isPerProduct.set(false);
+    this.isPart.set(null);
+    this.partial.reset();
+    this.routeReturns.set({});
+    this.voidedPaymentConfirmed.set(false);
     this.currentStep.set(0);
     this.refundItems.set([]);
     this.itemsLoaded.set(false);
@@ -1654,6 +2274,7 @@ export class OrderRefundModalComponent {
     this.customTipRaw.set('');
     this.ledgerTipPending.set(0);
     this.submitError.set(null);
+    this.submitFailed = false;
     this.refundMethod.set('original_payment');
     this.preview.set(null);
     this.previewError.set(null);

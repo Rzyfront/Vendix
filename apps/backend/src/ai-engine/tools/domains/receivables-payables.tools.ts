@@ -5,6 +5,10 @@ import {
 } from '../interfaces/tool.interface';
 import { AccountsReceivableService } from '../../../domains/store/accounts-receivable/accounts-receivable.service';
 import { AccountsPayableService } from '../../../domains/store/accounts-payable/accounts-payable.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageInfo } from '../tool-page';
+import { withReadMany } from '../read-many';
+import { readBack } from './read-back';
 
 /**
  * Familia receivables-payables de Vex (paso 8 del plan vex-agent).
@@ -36,11 +40,6 @@ const PERM_AP_PAYMENT = 'store:accounts_payable:payment';
 const AR_STATUSES = ['open', 'partial', 'overdue', 'paid', 'written_off'] as const;
 const PAYABLE_FINAL = ['paid', 'written_off'] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -55,7 +54,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'receivables-payables'));
     }
   };
 
@@ -103,10 +102,137 @@ function apLabel(ap: Record<string, any>): string {
   return `CxP #${ap.id} — ${who}`;
 }
 
+/** Keeps the listed columns the record really has. */
+function pick(
+  row: Record<string, any>,
+  keys: readonly string[],
+): Record<string, any> {
+  return Object.fromEntries(
+    keys.filter((key) => row[key] !== undefined).map((key) => [key, row[key]]),
+  );
+}
+
+const ACCOUNT_FIELDS = [
+  'id',
+  'document_number',
+  'original_amount',
+  'paid_amount',
+  'balance',
+  'currency',
+  'status',
+  'issue_date',
+  'due_date',
+  'days_overdue',
+] as const;
+
+function receivableRow(ar: Record<string, any>): Record<string, any> {
+  return {
+    ...pick(ar, [...ACCOUNT_FIELDS, 'customer_id', 'customer_name']),
+    ...(ar.customer
+      ? { customer: pick(ar.customer, ['id', 'name', 'phone']) }
+      : {}),
+  };
+}
+
+function payableRow(ap: Record<string, any>): Record<string, any> {
+  const next = [...(ap.ap_payment_schedules ?? [])].sort(
+    (a, b) =>
+      new Date(a.scheduled_date).getTime() - new Date(b.scheduled_date).getTime(),
+  )[0];
+  return {
+    ...pick(ap, [...ACCOUNT_FIELDS, 'supplier_id', 'supplier_name', 'priority']),
+    ...(ap.supplier
+      ? { supplier: pick(ap.supplier, ['id', 'name', 'tax_id', 'phone']) }
+      : {}),
+    ...(next
+      ? { next_payment: pick(next, ['scheduled_date', 'amount', 'paid_amount']) }
+      : {}),
+  };
+}
+
+function paymentRow(payment: Record<string, any> | undefined) {
+  return payment
+    ? pick(payment, [
+        'id',
+        'amount',
+        'payment_date',
+        'payment_method',
+        'reference',
+      ])
+    : undefined;
+}
+
+/**
+ * El abono y la cuenta tal como quedaron. Sin el abono en lo guardado no se da
+ * por comprobado.
+ */
+function readSavedPayment(
+  read: () => Promise<unknown>,
+  paymentsKey: 'ar_payments' | 'ap_payments',
+  paymentId: unknown,
+  howToCheck: string,
+) {
+  return readBack(
+    async () => {
+      const account = (await read()) as Record<string, any> | null;
+      const payment = (account?.[paymentsKey] ?? []).find(
+        (saved: any) => saved.id === paymentId,
+      );
+      return account && payment ? { account, payment } : null;
+    },
+    ({ account, payment }) => ({
+      estado: account.status,
+      pagado: account.paid_amount,
+      saldo: account.balance,
+      abono: paymentRow(payment),
+    }),
+    howToCheck,
+  );
+}
+
+/** Page of a service list: chosen columns, the real total and how to go on. */
+function pagedList(
+  result: any,
+  page: number,
+  row: (item: Record<string, any>) => Record<string, any>,
+): Record<string, any> {
+  const items: Record<string, any>[] = result?.data ?? [];
+  const limit = Number(result?.meta?.limit) || items.length;
+  const total = Number(result?.meta?.total ?? items.length);
+  return {
+    data: items.map(row),
+    meta: result?.meta,
+    ...pageInfo({
+      shown: items.length,
+      total,
+      offset: (page - 1) * limit,
+      next: `page=${page + 1}`,
+    }),
+  };
+}
+
+function withoutContact(ar: Record<string, any>): Record<string, any> {
+  if (!ar?.customer) return ar;
+  const { email: _email, address: _address, ...customer } = ar.customer;
+  return { ...ar, customer };
+}
+
+function withoutBankData(ap: Record<string, any>): Record<string, any> {
+  if (!ap?.supplier) return ap;
+  const {
+    bank_name: _bank,
+    bank_account_number: _account,
+    bank_account_type: _type,
+    email: _email,
+    ...supplier
+  } = ap.supplier;
+  return { ...ap, supplier };
+}
+
 export function createReceivablesPayablesTools(
   deps: ReceivablesPayablesToolDeps,
 ): RegisteredTool[] {
-  return [
+  return withReadMany([
     // ─── list_receivables (READ) ─────────────────────────────────
     {
       name: 'list_receivables',
@@ -114,19 +240,20 @@ export function createReceivablesPayablesTools(
       domain: 'receivables-payables',
       readOnly: true,
       description:
-        'Lista cuentas por cobrar con filtros opcionales (status, customer_id, search, date_from/date_to) y paginación (page, limit máx 100). Úsala para "quién nos debe" o como lectura habilitante antes de proponer collect_receivable.',
+        'Lista lo que los clientes le deben a la tienda (cuentas por cobrar), ordenado por fecha de vencimiento. Úsala para «quién me debe» o «cuánto me debe Juan». No la uses para ver la cartera agrupada por días de atraso (get_receivables_aging) ni para lo que la tienda debe a proveedores (list_payables). No tiene requisitos. Las fechas desde y hasta filtran por vencimiento. Devuelve por cuenta el cliente, el documento, el valor, lo abonado, el saldo, el estado y el vencimiento, con el total que hay. Ejemplo: {"status":"overdue","limit":20}.',
       parameters: {
         type: 'object',
         properties: {
           status: {
             type: 'string',
             enum: [...AR_STATUSES],
-            description: 'Estado de la cuenta.',
+            description:
+              'Estado: open (abierta), partial (abonada), overdue (vencida), paid (pagada) o written_off (castigada).',
           },
-          customer_id: { type: 'number', description: 'ID del cliente.' },
-          search: { type: 'string', description: 'Texto a buscar.' },
-          date_from: { type: 'string', description: 'Desde (YYYY-MM-DD).' },
-          date_to: { type: 'string', description: 'Hasta (YYYY-MM-DD).' },
+          customer_id: { type: 'number', description: 'Número del cliente.' },
+          search: { type: 'string', description: 'Nombre, documento o número de cuenta a buscar.' },
+          date_from: { type: 'string', description: 'Vence desde (YYYY-MM-DD).' },
+          date_to: { type: 'string', description: 'Vence hasta (YYYY-MM-DD).' },
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
@@ -173,7 +300,7 @@ export function createReceivablesPayablesTools(
         const result = await deps.accountsReceivableService.findAll(
           query as any,
         );
-        return result as unknown as Record<string, any>;
+        return pagedList(result, query.page, receivableRow);
       }),
     },
 
@@ -184,13 +311,17 @@ export function createReceivablesPayablesTools(
       domain: 'receivables-payables',
       readOnly: true,
       description:
-        'Lee el detalle de una cuenta por cobrar: saldo, estado, vencimiento y abonos. Cadena obligatoria antes de collect_receivable.',
+        'Muestra el detalle de una cuenta por cobrar: saldo, estado, vencimiento, abonos y acuerdos de pago. Úsala para «cuánto me ha abonado Juan» o antes de registrar un abono. No la uses para ver todas las cuentas de un cliente (get_customer_statement) ni para lo que debes a un proveedor (get_payable). No tiene requisitos. Devuelve la cuenta con el nombre, documento y teléfono del cliente; con detail:true agrega su correo y dirección.',
       parameters: {
         type: 'object',
         properties: {
           receivable_id: {
             type: 'number',
-            description: 'ID de la cuenta por cobrar.',
+            description: 'Número de la cuenta por cobrar.',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Agrega el correo y la dirección del cliente (por defecto false).',
           },
         },
         required: ['receivable_id'],
@@ -204,8 +335,10 @@ export function createReceivablesPayablesTools(
             next_step: 'Pasa el ID numérico de la cuenta.',
           };
         }
-        const found = await deps.accountsReceivableService.findOne(id);
-        return found as unknown as Record<string, any>;
+        const found = (await deps.accountsReceivableService.findOne(
+          id,
+        )) as unknown as Record<string, any>;
+        return args.detail === true ? found : withoutContact(found);
       }),
     },
 
@@ -215,13 +348,13 @@ export function createReceivablesPayablesTools(
       version: '1',
       domain: 'receivables-payables',
       description:
-        'Registra un abono o pago total de una cuenta por cobrar (monto mayor que cero, sin exceder el saldo; payment_method, reference y notes opcionales). Cadena: get_receivable para confirmar saldo y estado.',
+        'Registra un abono o el pago total de una cuenta por cobrar. Úsala para «Juan me abonó 50 mil» o «ya me pagaron esa cuenta»; antes confirma saldo y estado con get_receivable. No la uses para pagar a un proveedor (pay_payable) ni para castigar una deuda incobrable (write_off_receivable). Requiere que la cuenta no esté pagada ni castigada, que el monto no pase del saldo, que la venta de origen no esté anulada ni reembolsada y, si la tienda maneja caja, tu caja abierta. Devuelve el abono registrado y cómo quedó la cuenta.',
       parameters: {
         type: 'object',
         properties: {
           receivable_id: {
             type: 'number',
-            description: 'ID de la cuenta por cobrar.',
+            description: 'Número de la cuenta por cobrar.',
           },
           amount: {
             type: 'number',
@@ -229,7 +362,7 @@ export function createReceivablesPayablesTools(
           },
           payment_method: {
             type: 'string',
-            description: 'Medio de pago (opcional).',
+            description: 'Medio de pago, como efectivo o transferencia (opcional).',
           },
           reference: { type: 'string', description: 'Referencia (opcional).' },
           notes: { type: 'string', description: 'Notas (opcional).' },
@@ -252,7 +385,7 @@ export function createReceivablesPayablesTools(
         if (!Number.isFinite(amount) || amount <= 0) {
           return previewError(
             'Cobrar cartera',
-            'amount debe ser un número mayor que cero.',
+            'El monto (amount) debe ser un número mayor que cero: pide el valor a la persona.',
           );
         }
         let ar: Record<string, any> | null;
@@ -263,26 +396,26 @@ export function createReceivablesPayablesTools(
         } catch (error: any) {
           return previewError(
             `CxC #${id}`,
-            `No se pudo leer la cuenta: ${describeError(error)}.`,
+            `No se pudo leer la cuenta: ${toolErrorMessage(error)}. Búscala con list_receivables.`,
           );
         }
         if (!ar) {
           return previewError(
             `CxC #${id}`,
-            'La cuenta no existe o no es visible en esta tienda.',
+            'La cuenta no existe o no es visible en esta tienda. Búscala con list_receivables.',
           );
         }
         if ((PAYABLE_FINAL as readonly string[]).includes(ar.status)) {
           return previewError(
             arLabel(ar),
-            `La cuenta ya está en "${ar.status}": no recibe más abonos.`,
+            `La cuenta ya está en "${ar.status}": no recibe más abonos. Elige otra con list_receivables.`,
           );
         }
         const balance = Number(ar.balance);
         if (Number.isFinite(balance) && amount > balance) {
           return previewError(
             arLabel(ar),
-            `El abono ($${amount}) excede el saldo pendiente ($${balance}).`,
+            `El abono ($${amount}) excede el saldo pendiente ($${balance}). Ajusta el monto al saldo.`,
           );
         }
         return {
@@ -358,7 +491,16 @@ export function createReceivablesPayablesTools(
         return {
           resumen: `Abono $${amount} registrado en ${arLabel(ar)}.`,
           receivable_id: id,
-          resultado: row,
+          resultado: {
+            payment: paymentRow(row?.payment),
+            account: row?.ar ? receivableRow(row.ar) : undefined,
+          },
+          ...(await readSavedPayment(
+            () => deps.accountsReceivableService.findOne(id),
+            'ar_payments',
+            row?.payment?.id,
+            'get_receivable',
+          )),
         };
       }),
     },
@@ -370,19 +512,20 @@ export function createReceivablesPayablesTools(
       domain: 'receivables-payables',
       readOnly: true,
       description:
-        'Lista cuentas por pagar con filtros opcionales (status, supplier_id, search, date_from/date_to) y paginación (page, limit máx 100). Úsala para "qué debemos a proveedores" o como lectura habilitante antes de proponer pay_payable.',
+        'Lista lo que la tienda debe a sus proveedores (cuentas por pagar), ordenado por fecha de vencimiento. Úsala para «qué le debo a los proveedores» o «qué facturas se me vencen». No la uses para lo que los clientes te deben (list_receivables) ni para gastos (list_expenses). No tiene requisitos. Las fechas desde y hasta filtran por vencimiento. Devuelve por cuenta el proveedor, el documento, el valor, lo pagado, el saldo, el estado, el vencimiento y la próxima cuota programada, con el total que hay. Ejemplo: {"status":"open","limit":20}.',
       parameters: {
         type: 'object',
         properties: {
           status: {
             type: 'string',
             enum: [...AR_STATUSES],
-            description: 'Estado de la cuenta.',
+            description:
+              'Estado: open (abierta), partial (abonada), overdue (vencida), paid (pagada) o written_off (castigada).',
           },
-          supplier_id: { type: 'number', description: 'ID del proveedor.' },
-          search: { type: 'string', description: 'Texto a buscar.' },
-          date_from: { type: 'string', description: 'Desde (YYYY-MM-DD).' },
-          date_to: { type: 'string', description: 'Hasta (YYYY-MM-DD).' },
+          supplier_id: { type: 'number', description: 'Número del proveedor.' },
+          search: { type: 'string', description: 'Nombre, documento o número de cuenta a buscar.' },
+          date_from: { type: 'string', description: 'Vence desde (YYYY-MM-DD).' },
+          date_to: { type: 'string', description: 'Vence hasta (YYYY-MM-DD).' },
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
@@ -427,7 +570,7 @@ export function createReceivablesPayablesTools(
           }
         }
         const result = await deps.accountsPayableService.findAll(query as any);
-        return result as unknown as Record<string, any>;
+        return pagedList(result, query.page, payableRow);
       }),
     },
 
@@ -438,13 +581,17 @@ export function createReceivablesPayablesTools(
       domain: 'receivables-payables',
       readOnly: true,
       description:
-        'Lee el detalle de una cuenta por pagar: saldo, estado, vencimiento y pagos. Cadena obligatoria antes de pay_payable.',
+        'Muestra el detalle de una cuenta por pagar: saldo, estado, vencimiento, pagos hechos y cuotas programadas. Úsala para «cuánto le debemos a este proveedor» o antes de registrar un pago. No la uses para lo que un cliente te debe (get_receivable) ni para ver la orden de compra (get_purchase_order). No tiene requisitos. Devuelve la cuenta con el proveedor, sus pagos y cuotas; con detail:true agrega los datos bancarios del proveedor.',
       parameters: {
         type: 'object',
         properties: {
           payable_id: {
             type: 'number',
-            description: 'ID de la cuenta por pagar.',
+            description: 'Número de la cuenta por pagar.',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Agrega los datos bancarios del proveedor (por defecto false).',
           },
         },
         required: ['payable_id'],
@@ -458,8 +605,10 @@ export function createReceivablesPayablesTools(
             next_step: 'Pasa el ID numérico de la cuenta.',
           };
         }
-        const found = await deps.accountsPayableService.findOne(id);
-        return found as unknown as Record<string, any>;
+        const found = (await deps.accountsPayableService.findOne(
+          id,
+        )) as unknown as Record<string, any>;
+        return args.detail === true ? found : withoutBankData(found);
       }),
     },
 
@@ -469,13 +618,13 @@ export function createReceivablesPayablesTools(
       version: '1',
       domain: 'receivables-payables',
       description:
-        'Registra un pago a proveedor en una cuenta por pagar (monto mayor que cero sin exceder el saldo; payment_method obligatorio: cash, bank_transfer o check; reference y notes opcionales). Cadena: get_payable para confirmar saldo y estado.',
+        'Registra un pago a un proveedor sobre una cuenta por pagar. Úsala para «ya le pagué a la distribuidora» o «abona 200 mil a esa factura»; antes confirma saldo y estado con get_payable. No la uses para cobrar a un cliente (collect_receivable) ni para registrar un gasto suelto (create_expense). Requiere que la cuenta no esté pagada ni castigada y que el monto no pase del saldo; si los pagos a proveedores necesitan aprobación, queda bloqueado hasta que la aprueben. Devuelve el pago registrado y cómo quedó la cuenta.',
       parameters: {
         type: 'object',
         properties: {
           payable_id: {
             type: 'number',
-            description: 'ID de la cuenta por pagar.',
+            description: 'Número de la cuenta por pagar.',
           },
           amount: {
             type: 'number',
@@ -506,7 +655,7 @@ export function createReceivablesPayablesTools(
         if (!Number.isFinite(amount) || amount <= 0) {
           return previewError(
             'Pagar proveedor',
-            'amount debe ser un número mayor que cero.',
+            'El monto (amount) debe ser un número mayor que cero: pide el valor a la persona.',
           );
         }
         if (
@@ -515,7 +664,7 @@ export function createReceivablesPayablesTools(
         ) {
           return previewError(
             'Pagar proveedor',
-            'payment_method es obligatorio: cash, bank_transfer o check.',
+            'Falta el medio de pago (payment_method): pregunta si fue cash, bank_transfer o check.',
           );
         }
         let ap: Record<string, any> | null;
@@ -526,26 +675,26 @@ export function createReceivablesPayablesTools(
         } catch (error: any) {
           return previewError(
             `CxP #${id}`,
-            `No se pudo leer la cuenta: ${describeError(error)}.`,
+            `No se pudo leer la cuenta: ${toolErrorMessage(error)}. Búscala con list_payables.`,
           );
         }
         if (!ap) {
           return previewError(
             `CxP #${id}`,
-            'La cuenta no existe o no es visible en esta tienda.',
+            'La cuenta no existe o no es visible en esta tienda. Búscala con list_payables.',
           );
         }
         if ((PAYABLE_FINAL as readonly string[]).includes(ap.status)) {
           return previewError(
             apLabel(ap),
-            `La cuenta ya está en "${ap.status}": no recibe más pagos.`,
+            `La cuenta ya está en "${ap.status}": no recibe más pagos. Elige otra con list_payables.`,
           );
         }
         const balance = Number(ap.balance);
         if (Number.isFinite(balance) && amount > balance) {
           return previewError(
             apLabel(ap),
-            `El pago ($${amount}) excede el saldo pendiente ($${balance}).`,
+            `El pago ($${amount}) excede el saldo pendiente ($${balance}). Ajusta el monto al saldo.`,
           );
         }
         return {
@@ -634,9 +783,19 @@ export function createReceivablesPayablesTools(
         return {
           resumen: `Pago $${amount} registrado en ${apLabel(ap)}.`,
           payable_id: id,
-          resultado: row,
+          resultado: {
+            payment: paymentRow(row?.payment),
+            account: row?.ap ? payableRow(row.ap) : undefined,
+            withholding_amount: row?.withholding_amount,
+          },
+          ...(await readSavedPayment(
+            () => deps.accountsPayableService.findOne(id),
+            'ap_payments',
+            row?.payment?.id,
+            'get_payable',
+          )),
         };
       }),
     },
-  ];
+  ]);
 }

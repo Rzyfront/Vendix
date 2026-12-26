@@ -6,15 +6,15 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
-  StickyHeaderComponent,
   ToastService,
 } from '../../../../../shared/components';
-import type {
-  BadgeVariant,
-  StickyHeaderActionButton,
-} from '../../../../../shared/components';
+import type { BadgeVariant } from '../../../../../shared/components';
 import { ChannelsService } from './channels.service';
-import { MessagingChannelCardsComponent } from './messaging-channels/messaging-channel-cards.component';
+import {
+  CONNECTION_STATE_VIEW,
+  type ConnectionState,
+  whatsappConnectionState,
+} from '../connectors/connectors.list';
 import { MetaReadiness, WhatsappChannel } from './channels.interface';
 import {
   allowsRegistrationRetry,
@@ -40,7 +40,9 @@ import {
   whatsappSignupBridgeOrigin,
 } from './whatsapp-signup-bridge';
 import { environment } from '../../../../../../environments/environment';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
+/** WhatsApp connection of the store, inside Conectores (`connectors.component.ts`). */
 @Component({
   selector: 'app-integrations-channels',
   standalone: true,
@@ -50,19 +52,9 @@ import { environment } from '../../../../../../environments/environment';
     ButtonComponent,
     CardComponent,
     IconComponent,
-    MessagingChannelCardsComponent,
-    StickyHeaderComponent,
   ],
   template: `
     <section class="w-full">
-      <app-sticky-header
-        title="Canales"
-        subtitle="Conecta tus canales de mensajería y administra sus credenciales."
-        icon="message-circle"
-        [actions]="headerActions()"
-        (actionClicked)="onHeaderAction($event)"
-      ></app-sticky-header>
-
       <div class="space-y-7">
         @if (error()) {
           <app-alert-banner variant="danger" icon="triangle-alert">
@@ -295,8 +287,6 @@ import { environment } from '../../../../../../environments/environment';
             }
           </div>
         </app-card>
-
-        <app-messaging-channel-cards></app-messaging-channel-cards>
       </div>
     </section>
   `,
@@ -314,17 +304,13 @@ export class ChannelsComponent {
   protected readonly readiness = signal<MetaReadiness | null>(null);
   protected readonly channel = signal<WhatsappChannel | null>(null);
 
-  protected readonly headerActions = computed<StickyHeaderActionButton[]>(
-    () => [
-      {
-        id: 'refresh',
-        label: 'Actualizar',
-        variant: 'outline',
-        icon: 'refresh-cw',
-        loading: this.loading(),
-      },
-    ],
-  );
+  /** The last read failed: what is on screen may be old. */
+  private readonly loadFailed = signal(false);
+  readonly connection = computed<ConnectionState>(() => {
+    if (this.loading()) return 'loading';
+    const channel = this.channel();
+    return channel && !this.loadFailed() ? whatsappConnectionState(channel) : 'unknown';
+  });
 
   protected readonly canConnectWhatsapp = computed(() => {
     const readiness = this.readiness();
@@ -358,17 +344,14 @@ export class ChannelsComponent {
 
   protected readonly channelStatusLabel = computed(() => {
     const channel = this.channel();
-    if (channel?.connected) return 'Conectado';
-    if (channel?.status === 'error') return 'Error';
-    if (this.readiness()?.status === 'pending_approval') return 'Pendiente';
-    return 'No conectado';
+    const pending = !channel?.connected && channel?.status !== 'error';
+    if (pending && this.readiness()?.status === 'pending_approval') return 'Pendiente';
+    return CONNECTION_STATE_VIEW[this.connection()].label;
   });
 
   protected readonly channelBadgeVariant = computed<BadgeVariant>(() => {
-    if (this.channel()?.connected) return 'success';
-    if (this.channel()?.status === 'error') return 'error';
-    if (this.readiness()?.status === 'pending_approval') return 'warning';
-    return 'neutral';
+    if (this.channelStatusLabel() === 'Pendiente') return 'warning';
+    return CONNECTION_STATE_VIEW[this.connection()].variant;
   });
 
   protected readonly readinessStatusLabel = computed(() => {
@@ -383,13 +366,7 @@ export class ChannelsComponent {
     void this.loadState();
   }
 
-  protected onHeaderAction(actionId: string): void {
-    if (actionId === 'refresh') {
-      void this.loadState();
-    }
-  }
-
-  protected async loadState(): Promise<void> {
+  async loadState(): Promise<void> {
     this.loading.set(true);
     this.error.set(null);
 
@@ -402,7 +379,9 @@ export class ChannelsComponent {
       );
       this.readiness.set(result.readiness);
       this.channel.set(result.channel);
+      this.loadFailed.set(false);
     } catch (error) {
+      this.loadFailed.set(true);
       this.error.set(this.extractErrorMessage(error));
     } finally {
       this.loading.set(false);
@@ -455,6 +434,7 @@ export class ChannelsComponent {
         this.service.completeWhatsappEmbeddedSignup(signup),
       );
       this.channel.set(channel);
+      this.loadFailed.set(false);
       const outcome = connectedOutcome(channel);
       if (outcome.kind === 'error') {
         this.error.set(outcome.message);
@@ -477,6 +457,7 @@ export class ChannelsComponent {
         this.service.retryWhatsappRegistration(),
       );
       this.channel.set(channel);
+      this.loadFailed.set(false);
       if (channel.status === 'error') {
         this.error.set(channel.last_error || 'No se pudo registrar el número.');
       } else {
@@ -496,6 +477,7 @@ export class ChannelsComponent {
     try {
       const channel = await firstValueFrom(this.service.disconnectWhatsapp());
       this.channel.set(channel);
+      this.loadFailed.set(false);
       this.toast.success('WhatsApp fue desconectado.');
     } catch (error) {
       this.error.set(this.extractErrorMessage(error));
@@ -506,10 +488,10 @@ export class ChannelsComponent {
 
   protected formatDate(value?: string | null): string {
     if (!value) return 'No disponible';
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       dateStyle: 'medium',
       timeStyle: 'short',
-    }).format(new Date(value));
+    })).format(new Date(value));
   }
 
   private extractErrorMessage(error: unknown): string {

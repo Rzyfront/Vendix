@@ -1,10 +1,11 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, throwError } from 'rxjs';
-import { catchError, shareReplay, tap } from 'rxjs/operators';
+import { catchError, map, shareReplay, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { registerStoreSwitchReset } from '../../../../../core/utils/store-scoped-cache';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import type { CashSessionOptionRow } from '../../shared/utils/cash-session-option.util';
 import {
   ApiResponse,
   AnalyticsResponse,
@@ -378,6 +379,29 @@ export interface RefundsSummary {
   }>;
   /** Amount and count per LOCAL store period (`YYYY-MM-DD` for day granularity). */
   series: Array<{ period: string; amount: number; count: number }>;
+  /** QUI-1402 — returns settled without giving the units' money back; never part of `total_refunds`. */
+  without_refund: {
+    replaced_units: number;
+    pending_units: number;
+    customer_units: number;
+    store_cost: number;
+  };
+}
+
+/** One row of `GET /store/analytics/financial/refunds/without-refund`. */
+export interface ReturnWithoutRefundRow {
+  id: number;
+  /** When it counts: the delivery if it was replaced, otherwise the decision. ISO instant; render in the store timezone. */
+  created_at: string;
+  order_id: number;
+  order_number: string;
+  product_name: string;
+  quantity: number;
+  decision: 'replace' | 'customer_assumes';
+  replacement_status: 'pending' | 'delivered' | 'cancelled' | null;
+  reason: string | null;
+  store_cost: number;
+  decided_by: string | null;
 }
 
 /** One row of `GET /store/analytics/financial/refunds/list`. */
@@ -393,6 +417,115 @@ export interface RefundListRow {
   state: string;
   refund_method: string | null;
 }
+
+/** QUI-1349 · «Devoluciones y cancelaciones». */
+export interface ReversalGroup {
+  key: string;
+  label: string;
+  count: number;
+  amount: number;
+}
+
+export interface ReversalSignal {
+  type: string;
+  title: string;
+  explanation: string;
+  person: string;
+  at: string;
+  amount: number;
+  orders: Array<{ order_id: number; order_number: string }>;
+  orders_total: number;
+}
+
+export interface SaleReversalsSummary {
+  is_restaurant: boolean;
+  truncated: boolean;
+  cancellations: {
+    amount: number;
+    items: number;
+    sales: number;
+    cancelled_orders: number;
+    /** % of what was sold in the period; `null` = nothing sold. */
+    rate: number | null;
+    previous_amount: number;
+    amount_growth: number | null;
+    by_reason: ReversalGroup[];
+    by_person: ReversalGroup[];
+    by_seller: ReversalGroup[];
+    by_product: ReversalGroup[];
+    by_hour: ReversalGroup[];
+    by_table: ReversalGroup[];
+  };
+  refunds: {
+    amount: number;
+    count: number;
+    sales: number;
+    previous_amount: number;
+    amount_growth: number | null;
+    median_minutes_since_payment: number | null;
+    by_reason: ReversalGroup[];
+    by_person: ReversalGroup[];
+    by_collector: ReversalGroup[];
+    by_method: ReversalGroup[];
+    by_product: ReversalGroup[];
+  };
+  kitchen: {
+    by_stage: ReversalGroup[];
+    lost: { count: number; cost: number };
+    returned: { count: number; cost: number };
+    items_without_cost: number;
+  } | null;
+  review: { total: number; signals: ReversalSignal[] };
+  people: Array<{ id: number; name: string }>;
+}
+
+export type ReversalView = 'sales' | 'cancellations' | 'kitchen' | 'refunds';
+
+export interface ReversalMovement {
+  key: string;
+  kind: 'cancellation' | 'refund';
+  scope: 'item' | 'units' | 'order' | 'refund';
+  whole_order: boolean;
+  product_name: string;
+  quantity: number;
+  amount: number;
+  /** ISO instant; render in the store timezone. */
+  at: string;
+  reason: string | null;
+  reason_label: string;
+  person_name: string;
+  stage: 'before_send' | 'sent' | 'ready' | 'delivered' | null;
+  delivered_at: string | null;
+  delivered_by: string | null;
+  food: 'lost' | 'returned' | null;
+  cost: number | null;
+  refund_method: string | null;
+  minutes_since_payment: number | null;
+  /** QUI-1378 — delivered, cancelled and nobody said what happened to it. */
+  unexplained?: boolean;
+}
+
+export interface ReversalSaleFields {
+  order_id: number;
+  order_number: string;
+  sold_at: string | null;
+  order_state: string | null;
+  order_total: number;
+  customer_name: string | null;
+  table_name: string | null;
+  seller_name: string;
+  collector_name: string | null;
+  payment_methods: string[];
+}
+
+export interface ReversalSale extends ReversalSaleFields {
+  cancelled_amount: number;
+  refunded_amount: number;
+  last_at: string;
+  movements: ReversalMovement[];
+}
+
+export type ReversalDetailRow = ReversalSaleFields & ReversalMovement;
 
 export interface TaxSummary {
   period: { start_date: string; end_date: string };
@@ -737,13 +870,6 @@ export class AnalyticsService {
     );
   }
 
-  exportSalesByUser(query: SalesAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('sales/by-user/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getSalesByDimension(
     query: SalesByDimensionQuery,
   ): Observable<SalesByDimensionResponse> {
@@ -756,15 +882,6 @@ export class AnalyticsService {
     );
   }
 
-  exportSalesByDimension(
-    query: Pick<SalesByDimensionQuery, 'dimension' | 'ids' | 'date_range'>,
-  ): Observable<Blob> {
-    return this.http.get(this.getApiUrl('sales/by-dimension/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getSalesByChannel(
     query: SalesAnalyticsQueryDto = {},
   ): Observable<ApiResponse<SalesByChannel[]>> {
@@ -772,13 +889,6 @@ export class AnalyticsService {
       this.getApiUrl('sales/by-channel'),
       { params: this.buildParams(query) },
     );
-  }
-
-  exportSalesAnalytics(query: SalesAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('sales/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== PRODUCTS ANALYTICS ====================
@@ -830,13 +940,6 @@ export class AnalyticsService {
     );
   }
 
-  exportProductsAnalytics(query: ProductsAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('products/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getProductProfitability(
     query: ProductsAnalyticsQueryDto = {},
   ): Observable<ApiResponse<ProfitabilityResponse>> {
@@ -847,15 +950,6 @@ export class AnalyticsService {
         { params: this.buildParams(query) },
       ),
     );
-  }
-
-  exportProductProfitability(
-    query: ProductsAnalyticsQueryDto = {},
-  ): Observable<Blob> {
-    return this.http.get(this.getApiUrl('products/profitability/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== INVENTORY ANALYTICS ====================
@@ -962,13 +1056,6 @@ export class AnalyticsService {
     );
   }
 
-  exportMovementsXlsx(query: InventoryAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('inventory/movements/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   /**
    * CP-low-stock-by-supplier / Phase H — pre-aggregated envelope for the
    * analytics shell (FB-06). Cache key MUST include `supplier_id` /
@@ -992,20 +1079,6 @@ export class AnalyticsService {
    * XLSX export for the "Stock Bajo por Proveedor" report.
    * Filters mirror the rows endpoint (`supplier_id`, `category_id`, `status`).
    */
-  exportLowStockBySupplier(query: Record<string, any> = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('inventory/low-stock-by-supplier/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
-  exportInventoryAnalytics(query: InventoryAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('inventory/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getIngredientConsumption(
     query: InventoryAnalyticsQueryDto = {},
   ): Observable<ApiResponse<IngredientConsumptionAnalyticsRow[]>> {
@@ -1016,13 +1089,6 @@ export class AnalyticsService {
         { params: this.buildParams(query) },
       ),
     );
-  }
-
-  exportIngredientConsumption(query: InventoryAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('inventory/ingredient-consumption/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== MANUFACTURING (por planta) ====================
@@ -1098,13 +1164,6 @@ export class AnalyticsService {
     );
   }
 
-  exportCustomersAnalytics(query: CustomersAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('customers/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   // ==================== ABANDONED CARTS ANALYTICS ====================
 
   getAbandonedCartsSummary(
@@ -1135,13 +1194,6 @@ export class AnalyticsService {
       this.getApiUrl('customers/abandoned-carts/by-reason'),
       { params: this.buildParams(query) },
     );
-  }
-
-  exportAbandonedCartsAnalytics(query: AbandonedCartsAnalyticsQueryDto = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('customers/abandoned-carts/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== DISPATCH ANALYTICS ====================
@@ -1222,13 +1274,6 @@ export class AnalyticsService {
     );
   }
 
-  exportCustomerReceivables(query: Record<string, any> = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('customers/receivable/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   // ==================== PURCHASES ANALYTICS ====================
 
   getPurchasesSummary(
@@ -1278,20 +1323,6 @@ export class AnalyticsService {
     );
   }
 
-  exportPurchaseTrends(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('purchases/trends/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
-  exportPayableAging(query: PayableAgingQuery = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('purchases/payable-aging/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   // ==================== REVIEWS ANALYTICS ====================
 
   getReviewsSummary(
@@ -1328,13 +1359,6 @@ export class AnalyticsService {
     );
   }
 
-  exportReviewsByProduct(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('reviews/by-product/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
   getReviewsTrend(
     query: any = {},
   ): Observable<ApiResponse<ReviewsTrend>> {
@@ -1344,13 +1368,6 @@ export class AnalyticsService {
         params: this.buildParams(query),
       }),
     );
-  }
-
-  exportReviewsTrend(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('reviews/trend/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
   }
 
   // ==================== FINANCIAL ANALYTICS ====================
@@ -1400,24 +1417,63 @@ export class AnalyticsService {
     );
   }
 
+  getReturnsWithoutRefundList(
+    query: Record<string, unknown> = {},
+  ): Observable<PaginatedResponse<ReturnWithoutRefundRow>> {
+    return this.withCache(`returns-without-refund-${JSON.stringify(query)}`, () =>
+      this.http.get<PaginatedResponse<ReturnWithoutRefundRow>>(
+        this.getApiUrl('financial/refunds/without-refund'),
+        { params: this.buildParams(query) },
+      ),
+    );
+  }
+
+  /** QUI-1378 — cash sessions of the period, for the session filter. */
+  getCashSessionOptions(params: {
+    date_from: string;
+    date_to: string;
+  }): Observable<CashSessionOptionRow[]> {
+    return this.http
+      .get<ApiResponse<{ sessions: CashSessionOptionRow[] }>>(
+        this.getApiUrl('sales/cash-session-options'),
+        { params },
+      )
+      .pipe(map((response) => response.data?.sessions ?? []));
+  }
+
+  getSaleReversalsSummary(
+    query: Record<string, unknown> = {},
+  ): Observable<ApiResponse<SaleReversalsSummary>> {
+    const cacheKey = `sale-reversals-summary-${JSON.stringify(query)}`;
+    return this.withCache(cacheKey, () =>
+      this.http.get<ApiResponse<SaleReversalsSummary>>(
+        this.getApiUrl('financial/reversals/summary'),
+        { params: this.buildParams(query) },
+      ),
+    );
+  }
+
+  getSaleReversalsList<T extends ReversalSale | ReversalDetailRow>(
+    query: { view: ReversalView } & Record<string, unknown>,
+  ): Observable<PaginatedResponse<T>> {
+    const cacheKey = `sale-reversals-list-${JSON.stringify(query)}`;
+    return this.withCache(cacheKey, () =>
+      this.http.get<PaginatedResponse<T>>(this.getApiUrl('financial/reversals/list'), {
+        params: this.buildParams(query),
+      }),
+    );
+  }
+
   // ==================== EXPORTS ====================
 
-  exportPurchasesAnalytics(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('purchases/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
+  // ==================== EXCEL ====================
 
-  exportReviewsAnalytics(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('reviews/export'), {
-      params: this.buildParams(query),
-      responseType: 'blob',
-    });
-  }
-
-  exportFinancialAnalytics(query: any = {}): Observable<Blob> {
-    return this.http.get(this.getApiUrl('financial/export'), {
+  /**
+   * Excel de un reporte de `store/analytics`, con los mismos filtros de la
+   * pantalla. `path` es la ruta de sus datos, p. ej. `sales/by-product`.
+   */
+  exportReport(path: string, query: Record<string, any> = {}): Observable<Blob> {
+    return this.http.get(this.getApiUrl(`${path}/export`), {
       params: this.buildParams(query),
       responseType: 'blob',
     });

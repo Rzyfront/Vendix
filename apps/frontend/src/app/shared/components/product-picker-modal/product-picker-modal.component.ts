@@ -11,6 +11,7 @@ import { FormsModule } from '@angular/forms';
 import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
+import { AppImageDirective } from '../../directives/app-image.directive';
 
 /**
  * QUI-690 — Contrato compartido de una opción de producto seleccionable en
@@ -55,7 +56,7 @@ export interface ProductPickerOption {
   selector: 'app-product-picker-modal',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule, ModalComponent, ButtonComponent, IconComponent],
+  imports: [AppImageDirective, FormsModule, ModalComponent, ButtonComponent, IconComponent],
   templateUrl: './product-picker-modal.component.html',
   styleUrl: './product-picker-modal.component.scss',
 })

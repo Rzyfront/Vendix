@@ -323,7 +323,9 @@ describe('crm-pipeline.tools · embudo CRM', () => {
       stage_id: 1,
     });
     expect(same.status).toBe('error');
-    expect(same.message).toBe('La oportunidad ya está en la etapa "Nuevo".');
+    expect(same.message).toContain(
+      'La oportunidad ya está en la etapa "Nuevo".',
+    );
 
     const other = await preview(byName.move_crm_opportunity, {
       opportunity_id: 40,
@@ -427,7 +429,7 @@ describe('crm-pipeline.tools · embudo CRM', () => {
       owner_user_id: 20,
     });
     expect(out.error).toContain(
-      'No se pudo crear la oportunidad (CRM_ASSIGN_001)',
+      'No se pudo crear la oportunidad: Solo puedes asignarte',
     );
 
     deps.crmPipelineService.findOne.mockRejectedValue(
@@ -450,7 +452,7 @@ describe('crm-pipeline.tools · embudo CRM', () => {
       stage_id: 2,
     });
     expect(moved).toBeDefined();
-    expect(failed.error).toContain('CRM_OPPORTUNITY_001');
+    expect(failed.error).toContain('La oportunidad no existe');
   });
 
   it('sin tienda en contexto rechaza sin llamar al servicio', async () => {

@@ -169,6 +169,14 @@ export class PaymentCollectorComponent implements OnInit {
   /** Gross product amount for percentage tips; excludes discounts and shipping. */
   readonly tipBase = input<number | null>(null);
   /**
+   * QUI-1362 — propina de un cobro anulado que `amount` todavía incluye. Una
+   * propina nueva la reemplaza; sin propina nueva, el total no cambia salvo que
+   * el cajero la quite (`setPriorTipRemoved`).
+   */
+  readonly replaceableTip = input<number>(0);
+  /** El cajero quitó la propina que la cuenta ya traía. */
+  readonly priorTipRemoved = signal(false);
+  /**
    * Política de propinas de la tienda. `null` = comportamiento clásico (el
    * `allowTip` del contexto manda). Con política, `tipsOn` exige además que
    * esté activa (propina manual y/o sugerida).
@@ -180,6 +188,8 @@ export class PaymentCollectorComponent implements OnInit {
    * 'contado'). Restores the legacy POS `settings.pos.default_payment_form`.
    */
   readonly initialMode = input<PaymentMode>('contado');
+  /** Terms the credit plan opens with; the cashier can still change them. */
+  readonly initialCreditTerms = input<Partial<CreditTerms> | null>(null);
   /**
    * Presentational layout. `flat` (default) keeps the classic single-scroll
    * stack untouched; `stepped` renders an opt-in vertical sub-wizard
@@ -406,7 +416,7 @@ export class PaymentCollectorComponent implements OnInit {
    */
   private syncLegsToTip(): void {
     if (!this.multiEnabled() || this.legsForm.length === 0) return;
-    const tipNow = this.tipAmount();
+    const tipNow = this.tipDelta();
     const delta = this.toCents(tipNow) - this.toCents(this.lastAppliedTipToLegs);
     this.lastAppliedTipToLegs = tipNow;
     if (delta === 0) return;
@@ -698,9 +708,30 @@ export class PaymentCollectorComponent implements OnInit {
     this.isAbonoMulti() ? this.legsTotal() : this.effectiveTotal(),
   );
 
-  readonly effectiveTotal = computed<number>(
-    () => this.effectiveBase() + (this.tipsOn() ? this.tipAmount() : 0),
-  );
+  /** Lo que la propina marcada le suma (o resta) a `effectiveBase()`. */
+  private readonly tipDelta = computed<number>(() => {
+    const tip = this.tipsOn() ? this.tipAmount() : 0;
+    if (tip > 0) return tip - this.replaceableTip();
+    return this.priorTipRemoved() ? -this.priorTip() : 0;
+  });
+
+  /**
+   * Propina que el total ya trae y que ninguna nueva reemplaza: se muestra para
+   * que el cajero sepa de dónde sale la diferencia. 0 = nada que mostrar.
+   */
+  readonly priorTip = computed<number>(() => {
+    if (this.mode() !== 'contado' || (this.tipsOn() && this.tipAmount() > 0)) return 0;
+    const tip = this.replaceableTip();
+    return tip > 0 && this.effectiveBase() > tip ? tip : 0;
+  });
+
+  /** Quita (o devuelve) la propina que la cuenta ya traía. */
+  setPriorTipRemoved(removed: boolean): void {
+    this.priorTipRemoved.set(removed);
+    this.syncLegsToTip();
+  }
+
+  readonly effectiveTotal = computed<number>(() => this.effectiveBase() + this.tipDelta());
 
   readonly isCashSelected = computed(() => this.selectedMethod()?.type === PaymentMethodType.CASH);
   readonly isWalletSelected = computed(() => this.selectedMethod()?.type === PaymentMethodType.WALLET);
@@ -981,6 +1012,11 @@ export class PaymentCollectorComponent implements OnInit {
     }
     return byMethod;
   });
+
+  /** Qué falta para poder cobrar, para decirlo junto al botón apagado; `null` si nada. */
+  readonly missingHint = computed<string | null>(() =>
+    this.canSubmit() ? null : (this.getFirstValidationError()?.message ?? null),
+  );
 
   // ── The single submit gate ───────────────────────────────────────────────
   /**
@@ -1569,6 +1605,9 @@ export class PaymentCollectorComponent implements OnInit {
    * por debajo del nuevo monto (recibido insuficiente), se sube al monto
    * (nunca se baja uno editado a mano: sería inventar vuelto en la otra
    * dirección).
+   *
+   * Lo que el cajero ESCRIBE en el campo no pasa por aquí: lo sigue
+   * {@link createLegGroup}, que nunca toca un recibido digitado.
    */
   setLegAmount(index: number, amount: number): void {
     const group = this.legGroupOrNull(index);
@@ -1577,9 +1616,8 @@ export class PaymentCollectorComponent implements OnInit {
     group.controls.amount.setValue(clamped);
     const method = this.legMethod(index);
     if (method?.type === PaymentMethodType.CASH) {
-      if (!group.controls.receivedEdited.value) {
-        group.controls.amountReceived.setValue(clamped);
-      } else if ((group.controls.amountReceived.value ?? 0) < clamped) {
+      // Sin recibido digitado, {@link createLegGroup} ya lo igualó al monto.
+      if ((group.controls.amountReceived.value ?? 0) < clamped) {
         group.controls.amountReceived.setValue(clamped);
       }
     }
@@ -1878,7 +1916,7 @@ export class PaymentCollectorComponent implements OnInit {
     amountReceived?: number | null;
     receivedEdited?: boolean;
   }): FormGroup<MultiLegFormControls> {
-    return new FormGroup<MultiLegFormControls>({
+    const group = new FormGroup<MultiLegFormControls>({
       storePaymentMethodId: new FormControl(seed.storePaymentMethodId, { nonNullable: true }),
       amount: new FormControl(seed.amount, { nonNullable: true }),
       amountReceived: new FormControl<number | null>(seed.amountReceived ?? null),
@@ -1886,6 +1924,22 @@ export class PaymentCollectorComponent implements OnInit {
       bankAccountId: new FormControl<number | null>(null),
       receivedEdited: new FormControl(seed.receivedEdited ?? false, { nonNullable: true }),
     });
+    const { storePaymentMethodId, amount, amountReceived, receivedEdited } = group.controls;
+    // Los campos escriben directo en el formulario: el recibido del efectivo
+    // sigue al monto escrito mientras el cajero no haya digitado otro. Uno
+    // digitado nunca se toca aquí (si queda corto, la pantalla dice cuánto falta).
+    let following = false;
+    amount.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((value) => {
+      if (receivedEdited.value) return;
+      if (this.legMethodById(storePaymentMethodId.value)?.type !== PaymentMethodType.CASH) return;
+      following = true;
+      amountReceived.setValue(Math.max(0, Number(value) || 0));
+      following = false;
+    });
+    amountReceived.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
+      if (!following) receivedEdited.setValue(true);
+    });
+    return group;
   }
 
   /** Abono a repartir: lo sugerido (cuota o monto digitado) sin pasar del saldo. */
@@ -1904,7 +1958,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (rowId == null) return;
     const total = this.creditAbono() ? this.abonoSeed() : this.effectiveTotal();
     // El total sembrado ya incluye la propina vigente.
-    this.lastAppliedTipToLegs = this.tipAmount();
+    this.lastAppliedTipToLegs = this.tipDelta();
     this.suppressLegEdit = true;
     try {
       this.legsForm.push(
@@ -2174,6 +2228,7 @@ export class PaymentCollectorComponent implements OnInit {
     this.resyncLegOneAfterAdd = false;
     this.legOneSyncedCents = null;
     this.suggestedTipAccepted.set(false);
+    this.priorTipRemoved.set(false);
     this.subStep.set(0);
     this.amountCollapsed.set(false);
     this.manuallyEditedCash.set(false);
@@ -2220,7 +2275,10 @@ export class PaymentCollectorComponent implements OnInit {
    * camelCase → snake_case al DTO.
    */
   private applyTip(out: PaymentSubmit): void {
-    if (!this.tipsOn() || !((this.tip() || 0) > 0)) return;
+    if (!this.tipsOn() || !((this.tip() || 0) > 0)) {
+      if (this.priorTipRemoved() && this.priorTip() > 0) out.removesPriorTip = true;
+      return;
+    }
     const tipResolved = this.tipAmount();
     out.tip = tipResolved;
     out.tipType = this.tipType();

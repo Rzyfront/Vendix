@@ -1,0 +1,165 @@
+<ng-template #failed>
+  <div class="flex flex-wrap items-center gap-3" [class.p-4]="connectionOnly()" role="alert">
+    <p class="min-w-0 flex-1 text-sm text-text-primary">{{ loadError() }}</p>
+    <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+  </div>
+</ng-template>
+@if (loadError()) {
+  @if (connectionOnly()) {
+    <ng-container [ngTemplateOutlet]="failed" />
+  } @else {
+    <app-card title="Mi WhatsApp"><ng-container [ngTemplateOutlet]="failed" /></app-card>
+  }
+} @else if (view(); as v) {
+  @if (visible()) {
+    @if (connectionOnly()) {
+      <ng-container [ngTemplateOutlet]="body" />
+    } @else {
+      <app-card title="Mi WhatsApp" [padding]="false">
+        <ng-container [ngTemplateOutlet]="body" />
+      </app-card>
+    }
+    <ng-template #body>
+      <div class="divide-y divide-border" [attr.aria-busy]="busy()">
+        @if (v.pending; as pending) {
+          <div class="flex flex-col gap-3 p-4" role="status">
+            <p class="text-sm font-semibold text-text-primary">Celular terminado en {{ pending.phone_ending }}</p>
+            <p class="text-sm text-text-secondary">Envió tu código. ¿Es tuyo?</p>
+            <div class="flex flex-wrap gap-2">
+              <app-button size="sm" [disabled]="busy()" (clicked)="confirm(pending.id)">Sí, es mío</app-button>
+              <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="cancel()">No es mío</app-button>
+            </div>
+          </div>
+        } @else if (code(); as c) {
+          <div class="flex flex-col gap-4 p-4 md:flex-row md:items-center">
+            @if (qr(); as image) {
+              <img
+                class="hidden h-44 w-44 shrink-0 rounded-xl border border-border md:block"
+                alt="Código QR para abrir el chat de Vendix"
+                [src]="image"
+              />
+            }
+            <div class="flex min-w-0 flex-col gap-3">
+              <p class="text-sm text-text-primary">
+                <span class="hidden md:inline">Escanea el QR con tu celular, o abre WhatsApp aquí,</span>
+                <span class="md:hidden">Abre WhatsApp</span>
+                y envía el mensaje ya escrito.
+              </p>
+              <p class="text-sm text-text-secondary">
+                Tu código: <strong class="text-text-primary" data-testid="link-code">{{ c.code }}</strong>
+                @if (c.whatsapp_number) {
+                  · Vendix: {{ c.whatsapp_number }}
+                }
+              </p>
+              <div class="flex flex-wrap items-center gap-2">
+                <a
+                  class="inline-flex h-10 items-center rounded-xl bg-primary px-4 text-sm font-semibold text-[var(--color-text-on-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  [href]="c.whatsapp_url"
+                >
+                  Abrir WhatsApp
+                </a>
+                <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="cancel()">Cancelar</app-button>
+              </div>
+              <p class="text-xs text-text-secondary" role="status">Esperando tu mensaje. El código dura 10 minutos.</p>
+            </div>
+          </div>
+        } @else if (v.waiting) {
+          <div class="flex flex-wrap items-center gap-3 p-4" role="status">
+            <p class="min-w-0 flex-1 text-sm text-text-primary">Envía por WhatsApp el código que ya generaste.</p>
+            <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="cancel()">Cancelar</app-button>
+          </div>
+        } @else if (asking()) {
+          <form class="flex flex-col gap-3 p-4" (ngSubmit)="start()">
+            <label class="flex cursor-pointer items-start gap-3 text-sm text-text-primary">
+              <input
+                type="checkbox"
+                name="consent"
+                class="mt-0.5 h-5 w-5 shrink-0 accent-primary"
+                [checked]="accepted()"
+                (change)="accepted.set($any($event.target).checked)"
+              />
+              <span>{{ v.consent.text }}</span>
+            </label>
+            <app-input
+              name="password"
+              label="Tu contraseña de Vendix"
+              type="password"
+              [error]="formError()"
+              [ngModel]="password()"
+              (ngModelChange)="password.set($event)"
+            />
+            <div class="flex flex-wrap gap-2">
+              <app-button type="submit" size="sm" [loading]="busy()" [disabled]="!accepted() || !password()">
+                Continuar
+              </app-button>
+              <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="cancelForm()">Cancelar</app-button>
+            </div>
+          </form>
+        } @else if (v.link; as link) {
+          <div class="flex flex-wrap items-center gap-3 p-4">
+            <p class="min-w-0 flex-1 text-sm text-text-primary">Conectado al celular terminado en {{ link.phone_ending }}</p>
+            @if (canConnect()) {
+              <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="ask()">Cambiar celular</app-button>
+            }
+            <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="unlink()">Desconectar</app-button>
+          </div>
+          @if (!connectionOnly()) {
+            <div class="flex items-center justify-between gap-4 px-4 py-3">
+              <p class="text-sm font-medium text-text-primary">Recibir mensajes</p>
+              <app-toggle
+                ariaLabel="Recibir mensajes"
+                [checked]="!link.opted_out"
+                [disabled]="busy()"
+                (toggled)="setReceiving($event)"
+              />
+            </div>
+            @if (!link.opted_out) {
+              @if (storeOn()) {
+                @for (notice of v.notices; track notice.key) {
+                  <div class="flex flex-col gap-2 px-4 py-3" data-testid="whatsapp-notice">
+                    <div class="flex items-center justify-between gap-4">
+                      <div class="min-w-0">
+                        <p class="text-sm font-medium text-text-primary">{{ notice.label }}</p>
+                        <p class="text-xs text-text-secondary">{{ notice.description }}</p>
+                      </div>
+                      @if (!notice.chosen_by_store) {
+                        <app-toggle
+                          [ariaLabel]="'WhatsApp: ' + notice.label"
+                          [checked]="notice.enabled"
+                          [disabled]="busy()"
+                          (toggled)="setNotice(notice, { enabled: $event })"
+                        />
+                      }
+                    </div>
+                    @if (notice.enabled && (silenced() || notice.always)) {
+                      <div class="flex items-center justify-between gap-4">
+                        <p class="text-xs text-text-secondary">Enviar siempre, también en el horario sin molestar y en pausa</p>
+                        <app-toggle
+                          [ariaLabel]="'Enviar siempre: ' + notice.label"
+                          [checked]="notice.always"
+                          [disabled]="busy()"
+                          (toggled)="setNotice(notice, { always: $event })"
+                        />
+                      </div>
+                    }
+                  </div>
+                } @empty {
+                  <p class="px-4 py-3 text-sm text-text-secondary">Tu tienda no tiene avisos para WhatsApp encendidos.</p>
+                }
+              } @else {
+                <p class="px-4 py-3 text-sm text-text-secondary">Esta tienda no envía avisos por el WhatsApp de Vendix.</p>
+              }
+            }
+          }
+        } @else {
+          <div class="flex flex-wrap items-center gap-3 p-4">
+            <p class="min-w-0 flex-1 text-sm text-text-primary">{{ invitation() }}</p>
+            <app-button variant="outline" size="sm" (clicked)="ask()">Conectar WhatsApp</app-button>
+          </div>
+        }
+      </div>
+    </ng-template>
+  }
+}

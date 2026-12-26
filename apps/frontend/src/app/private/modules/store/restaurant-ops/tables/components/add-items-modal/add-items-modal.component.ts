@@ -20,6 +20,7 @@ import {
 } from '../table-item-line/table-item-line.component';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { timeout } from 'rxjs';
 import {
   ModalComponent,
   ButtonComponent,
@@ -52,6 +53,7 @@ import {
   TableSessionAddItem,
   SellableProductOption,
 } from '../../interfaces';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 /**
  * CP-POLLO-ARABE-727 C.4 (QUI-736) — producto del picker con la variante.
@@ -133,6 +135,33 @@ export interface AddItemsOptionLine {
   /** Variante de la línea; ausente/`null` en productos sin variantes. */
   variantId?: number | null;
 }
+
+/** Unidades tocadas de un producto mientras se consulta si pide adiciones. */
+interface PendingAdd {
+  product: AddItemsProductOption;
+  units: number;
+  onAdded?: () => void;
+}
+
+/** Quién espera los grupos de adiciones de un producto. */
+interface OptionGroupsWaiter {
+  done: (groups: PosProductOptionGroup[]) => void;
+  failed?: () => void;
+  /** `false` cuando ya nadie espera (ventana cerrada): el error no se anuncia. */
+  wanted: () => boolean;
+}
+
+/** Con mala señal, una consulta colgada no deja los toques en espera. */
+const OPTION_GROUPS_TIMEOUT_MS = 15_000;
+
+/** Tipo de producto como lo lee el mesero. */
+const PRODUCT_TYPE_LABELS: Readonly<Record<string, string>> = {
+  physical: 'Producto',
+  prepared: 'Preparado',
+  service: 'Servicio',
+  manufactured: 'Fabricado',
+  semi_finished: 'Semielaborado',
+};
 
 /** Línea de una variante sin adiciones. */
 const NO_OPTIONS: PosOptionSelection = {
@@ -359,6 +388,7 @@ export function estimatePromotionDiscounts(
   selector: 'app-add-items-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     FormsModule,
     ModalComponent,
     ButtonComponent,
@@ -399,6 +429,8 @@ export class AddItemsModalComponent {
    * (la flecha atrás de la cabecera vuelve a la lista de categorías).
    */
   readonly searchByCategories = input(false);
+  /** QUI-1224 (36A): con el POS en tabla, los productos van en filas con código y sin fotos. */
+  readonly tableLayout = input(false);
   readonly internalLoading = signal(false);
   readonly loading = computed(() => this.loadingInput() || this.internalLoading());
 
@@ -489,10 +521,14 @@ export class AddItemsModalComponent {
    * Productos con su consulta de grupos en curso y quién espera la respuesta:
    * un segundo pedido se encola en vez de perderse en silencio.
    */
-  private readonly loadingOptionGroups = new Map<
-    number,
-    { done: (groups: PosProductOptionGroup[]) => void; failed?: () => void }[]
-  >();
+  private readonly loadingOptionGroups = new Map<number, OptionGroupsWaiter[]>();
+  /**
+   * Toques que aún no entran a la selección: esperan saber si el producto pide
+   * adiciones, o a que se cierre el selector de otro. Se ven en la fila, pero no
+   * suman al total ni se envían hasta resolverse.
+   */
+  private readonly pendingAdds = signal<ReadonlyMap<number, PendingAdd>>(new Map());
+  readonly hasPendingAdds = computed(() => this.pendingAdds().size > 0);
   /** Productos que ya se sabe que tienen adiciones (rótulo accesible de la fila). */
   readonly productsWithOptions = signal<ReadonlySet<number>>(new Set());
   /**
@@ -598,8 +634,11 @@ export class AddItemsModalComponent {
     // Wrapped in untracked() so the effect doesn't trigger on its own writes.
     effect(() => {
       const open = this.isOpen();
-      if (!open) return;
-      untracked(() => this.resetAndLoad());
+      untracked(() => {
+        // Cerrada mientras consultaba: la respuesta no agrega ni abre nada.
+        if (open) this.resetAndLoad();
+        else this.pendingAdds.set(new Map());
+      });
     });
 
     // El sentinel entra/sale del DOM según el `@if`/`@else` de la lista
@@ -759,6 +798,15 @@ export class AddItemsModalComponent {
 
   quantityOf(productId: number): number {
     return this.selectedQty().get(productId) ?? 0;
+  }
+
+  /** Cantidad que se ve en la fila: la elegida más los toques en espera. */
+  shownQuantityOf(productId: number): number {
+    return this.quantityOf(productId) + (this.pendingAdds().get(productId)?.units ?? 0);
+  }
+
+  productTypeLabel(type: string): string {
+    return PRODUCT_TYPE_LABELS[type] ?? 'Producto';
   }
 
   /**
@@ -999,13 +1047,14 @@ export class AddItemsModalComponent {
     );
   }
 
-  closeVariantModal(): void {
+  closeVariantModal(openNext = true): void {
     this.variantConfirmSeq++;
     this.variantModal.set(null);
     this.confirmingVariantFor.set(null);
     const opener = this.variantModalOpener;
     this.variantModalOpener = null;
     if (opener?.isConnected) opener.focus();
+    if (openNext) this.openNextSelector();
   }
 
   /**
@@ -1077,16 +1126,18 @@ export class AddItemsModalComponent {
         const current = this.variantModal();
         if (!current || current.product.id !== product.id || current.variantId == null) return;
         const { variantId, quantity } = current;
-        this.closeVariantModal();
+        this.closeVariantModal(false);
         if (groups.length > 0) {
           this.openOptionSelector(product, groups, variantId, quantity);
           return;
         }
         this.addOptionLine(product, variantId, NO_OPTIONS, quantity);
+        this.openNextSelector();
       },
       () => {
         if (seq === this.variantConfirmSeq) this.confirmingVariantFor.set(null);
       },
+      () => seq === this.variantConfirmSeq,
     );
   }
 
@@ -1445,11 +1496,25 @@ export class AddItemsModalComponent {
    * su selector.
    */
   onRowBodyClick(product: AddItemsProductOption): void {
-    this.setQty(product, this.quantityOf(product.id) + 1, () => {
+    this.setQty(product, this.shownQuantityOf(product.id) + 1, () => {
       this.justAddedId.set(product.id);
       if (this.justAddedTimer !== null) window.clearTimeout(this.justAddedTimer);
       this.justAddedTimer = window.setTimeout(() => this.justAddedId.set(null), 400);
     });
+  }
+
+  /**
+   * −/+ de la fila. Si la cantidad se aceptó, el control ya la muestra: traerlo
+   * atrás haría que un segundo toque antes de repintar contara desde el valor
+   * viejo. Solo vuelve cuando el toque abrió un selector en vez de sumar.
+   */
+  onRowQuantity(
+    product: AddItemsProductOption,
+    quantity: number,
+    control: QuantityControlComponent,
+  ): void {
+    this.setQty(product, quantity);
+    if (this.shownQuantityOf(product.id) !== quantity) control.syncToValue();
   }
 
   decrement(product: SellableProductOption): void {
@@ -1464,31 +1529,72 @@ export class AddItemsModalComponent {
    *  - con adiciones abre su selector (adiciones + cantidad);
    *  - un producto simple suma directo.
    * En los dos selectores la cantidad arranca en lo que se quiso sumar.
+   *
+   * Mientras se consulta si el producto pide adiciones, cada toque cambia lo que
+   * está en espera (`pendingAdds`) y todo entra junto al llegar la respuesta.
    */
   setQty(product: SellableProductOption, next: number, onAdded?: () => void): void {
     const target = Math.max(0, next);
     const current = this.quantityOf(product.id);
+    if (target <= current) this.dropPending(product.id);
     if (target < current) {
       this.trimOptionLines(product.id, current - target);
       this.applyQty(product, target);
       return;
     }
     if (target === current) return;
-    // Mientras se consultan sus adiciones, otro «+» no reabre ningún selector.
-    if (this.loadingOptionGroups.has(product.id)) return;
     const row = product as AddItemsProductOption;
     if (this.hasVariants(row)) {
+      // Mientras se consultan sus adiciones, otro «+» no reabre el selector.
+      if (this.loadingOptionGroups.has(product.id)) return;
       this.openVariantModal(row, target - current);
       return;
     }
-    this.withOptionGroups(product, (groups) => {
-      if (groups.length > 0) {
-        this.openOptionSelector(row, groups, null, target - current);
-        return;
-      }
-      this.applyQty(product, target);
-      onAdded?.();
+    this.pendingAdds.update((prev) =>
+      new Map(prev).set(product.id, { product: row, units: target - current, onAdded }),
+    );
+    // Consulta en curso: su respuesta toma lo que haya en espera al llegar.
+    if (this.loadingOptionGroups.has(product.id)) return;
+    this.withOptionGroups(
+      product,
+      (groups) => this.resolvePending(product.id, groups),
+      () => this.dropPending(product.id),
+      () => this.pendingAdds().has(product.id),
+    );
+  }
+
+  private dropPending(productId: number): void {
+    if (!this.pendingAdds().has(productId)) return;
+    this.pendingAdds.update((prev) => {
+      const next = new Map(prev);
+      next.delete(productId);
+      return next;
     });
+  }
+
+  /** Ya se sabe si pide adiciones: entra directo o espera su selector. */
+  private resolvePending(productId: number, groups: PosProductOptionGroup[]): void {
+    const pending = this.pendingAdds().get(productId);
+    if (!pending) return;
+    if (groups.length > 0) {
+      this.openNextSelector();
+      return;
+    }
+    this.dropPending(productId);
+    this.applyQty(pending.product, this.quantityOf(productId) + pending.units);
+    pending.onAdded?.();
+  }
+
+  /** Un selector a la vez: el del siguiente producto sale al cerrar el actual. */
+  private openNextSelector(): void {
+    if (this.optionSelector() || this.variantModal()) return;
+    for (const { product, units } of this.pendingAdds().values()) {
+      const groups = this.optionGroups.get(product.id);
+      if (!groups?.length) continue;
+      this.dropPending(product.id);
+      this.openOptionSelector(product, groups, null, units);
+      return;
+    }
   }
 
   private openOptionSelector(
@@ -1508,6 +1614,7 @@ export class AddItemsModalComponent {
 
   onOptionSelectorClosed(): void {
     this.optionSelector.set(null);
+    this.openNextSelector();
   }
 
   /** Agrega las unidades elegidas con sus adiciones; la misma combinación suma. */
@@ -1517,6 +1624,7 @@ export class AddItemsModalComponent {
     if (!pending) return;
     const { quantity, ...chosen } = selection;
     this.addOptionLine(pending.product, pending.variantId, chosen, quantity ?? 1);
+    this.openNextSelector();
   }
 
   /** Suma `quantity` unidades de una combinación (variante + adiciones). */
@@ -1599,19 +1707,20 @@ export class AddItemsModalComponent {
    */
   private withOptionGroups(
     product: SellableProductOption,
-    done: (groups: PosProductOptionGroup[]) => void,
-    failed?: () => void,
+    done: OptionGroupsWaiter['done'],
+    failed: OptionGroupsWaiter['failed'],
+    wanted: OptionGroupsWaiter['wanted'],
   ): void {
     if (this.isStation()) return done([]);
     const cached = this.optionGroups.get(product.id);
     if (cached) return done(cached);
     const waiting = this.loadingOptionGroups.get(product.id);
     if (waiting) {
-      waiting.push({ done, failed });
+      waiting.push({ done, failed, wanted });
       return;
     }
-    this.loadingOptionGroups.set(product.id, [{ done, failed }]);
-    const settle = (): { done: (groups: PosProductOptionGroup[]) => void; failed?: () => void }[] => {
+    this.loadingOptionGroups.set(product.id, [{ done, failed, wanted }]);
+    const settle = (): OptionGroupsWaiter[] => {
       const queued = this.loadingOptionGroups.get(product.id) ?? [];
       this.loadingOptionGroups.delete(product.id);
       return queued;
@@ -1619,7 +1728,7 @@ export class AddItemsModalComponent {
     this.injector
       .get(PosProductOptionsService)
       .getGroupsForProduct(product.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(timeout(OPTION_GROUPS_TIMEOUT_MS), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (groups) => {
           this.optionGroups.set(product.id, groups);
@@ -1628,16 +1737,21 @@ export class AddItemsModalComponent {
           }
           for (const waiter of settle()) waiter.done(groups);
         },
-        // QUI-1277: sin los grupos no se agrega el producto (la mesa ya no
-        // manda `option_ids` vacío). No se cachea: el siguiente toque reintenta.
+        // QUI-1277: sin los grupos no se agrega el producto. No se cachea: el
+        // siguiente toque reintenta.
         error: () => {
-          this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
-          for (const waiter of settle()) waiter.failed?.();
+          const waiters = settle();
+          if (waiters.some((waiter) => waiter.wanted())) {
+            this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+          }
+          for (const waiter of waiters) waiter.failed?.();
         },
       });
   }
 
   onSubmit(): void {
+    // Toques aún sin resolver: enviar ahora los dejaría por fuera en silencio.
+    if (this.hasPendingAdds()) return;
     const items: TableSessionAddItem[] = [];
     for (const [productId, qty] of this.selectedQty()) {
       if (qty <= 0) continue;
@@ -1672,13 +1786,12 @@ export class AddItemsModalComponent {
       // QUI-1277 — una línea por combinación (variante + adiciones); el
       // servidor valida las reglas y calcula el precio. La variante elegida
       // viaja en su línea (CP-POLLO-ARABE-727 C.4, QUI-736).
-      // `option_ids` solo viaja con adiciones: sin ellas la línea va sin el
-      // campo, así un backend que aún no lo conoce (ventana de despliegue) la
-      // acepta. El selector ya exige los grupos obligatorios. La estación no
-      // ofrece adiciones.
+      // QUI-1362 — la mesa manda `option_ids` siempre, vacío si no se eligió
+      // nada: así el servidor exige los grupos obligatorios aunque esta pantalla
+      // no los haya podido leer. La estación no ofrece adiciones y no lo manda.
       const optionLines = this.optionLinesOf(productId);
       if (optionLines.length === 0) {
-        items.push(line);
+        items.push(this.isStation() ? line : { ...line, option_ids: [] });
         continue;
       }
       for (const { quantity, selection, variantId } of optionLines) {
@@ -1686,7 +1799,7 @@ export class AddItemsModalComponent {
           ...line,
           quantity,
           ...(variantId != null && { product_variant_id: variantId }),
-          ...(selection.option_ids.length ? { option_ids: selection.option_ids } : {}),
+          ...(this.isStation() ? {} : { option_ids: selection.option_ids }),
           ...(selection.option_notes?.length && { option_notes: selection.option_notes }),
         });
       }
@@ -1721,6 +1834,7 @@ export class AddItemsModalComponent {
   // --- Private helpers ---------------------------------------------------
   private resetAndLoad(): void {
     this.selectedQty.set(new Map());
+    this.pendingAdds.set(new Map());
     // QUI-653 — sin esto un "para llevar" de la tanda anterior sobrevive al
     // cierre y se filtra a la siguiente, marcando un plato que nadie pidió así.
     this.takeawayIds.set(new Set());
@@ -1762,8 +1876,7 @@ export class AddItemsModalComponent {
   }
 
   private bumpQty(product: SellableProductOption, delta: number): void {
-    const current = this.selectedQty().get(product.id) ?? 0;
-    this.setQty(product, current + delta);
+    this.setQty(product, this.shownQuantityOf(product.id) + delta);
   }
 
   /**

@@ -1,0 +1,48 @@
+[package]
+name = "vendix-print"
+description = "Vendix Print: imprime en silencio los tickets y comandas de Vendix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vendix-print-core = { path = "../core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Ventana, ícono junto al reloj y página embebida: las mismas piezas de Tauri, que también existen en Mac.
+tao = { version = "0.38.0", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
+tray-icon = { version = "0.28.0", default-features = false }
+rfd = { version = "0.18.0", default-features = false }
+# Deben ser las mismas versiones que usa wry.
+webview2-com = "0.39.1"
+windows-registry = "0.6.1"
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+    "ApplicationModel",
+    "ApplicationModel_Activation",
+    "Data_Pdf",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Recovery",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+winresource = "0.1.34"

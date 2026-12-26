@@ -1,6 +1,7 @@
 import {
   readSellerCodePolicy,
   ORDER_SELLER_SELECT,
+  inheritedSellerId,
   type OrderSellerRef,
   chargeSavedOrderWithSeller,
   resolvePosSellerUserId,
@@ -12,13 +13,16 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  Inject,
   Logger,
   NotFoundException,
   Optional,
+  forwardRef,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
+import { CreditSaleReplacementService } from '../orders/order-flow/services/credit-sale-replacement.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
@@ -129,6 +133,14 @@ import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
 import { TableSessionsService } from '../tables/table-sessions.service';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
+import { runStockBatch, stockBatchOf } from '../inventory/shared/helpers/stock-batch.helper';
+import {
+  createPosOrderWithLines,
+  loadPosLineCatalog,
+  POS_LINE_PRODUCT_SELECT,
+  POS_LINE_VARIANT_SELECT,
+  type PosLineCatalog,
+} from './utils/pos-order-lines.util';
 import {
   bankAccountAvailableInStoreWhere,
   collectBankTransferAccountIds,
@@ -154,6 +166,7 @@ import {
 } from '@common/audit/audit.service';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import { differsByAtLeastCents } from '@common/money-kernel';
+import { isUsableGeoName } from '@common/utils/geo-name.util';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import { ShippingCalculatorService } from '../shipping/shipping-calculator.service';
 import { assertOrderLineTotalInvariant } from '../orders/shared/order-arithmetic.guard';
@@ -162,10 +175,14 @@ import {
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
 import {
-  creditUnappliedAmount,
+  CREDIT_SURPLUS_RESOLVED_EVENT,
+  creditPendingSurplus,
+  surplusReturnedWithPayment,
+  toCents,
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
 } from './utils/credit-payment-legs.util';
+import type { ChargeLineTaxes } from './interfaces/charge-line-taxes.interface';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
 import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
@@ -188,6 +205,7 @@ import {
   splitWithholdingLines,
 } from './utils/payment-sale-share.util';
 import type { PaymentReceivedSaleFields } from './utils/payment-sale-share.util';
+import { chargedTipField, resolveChargedTips } from './utils/payment-charged-tip.util';
 import {
   normalizePaymentLegs,
   type PaymentLegMethodInfo,
@@ -200,12 +218,24 @@ import {
   type PosManualShippingAudit,
 } from '../orders/order-history/shipping-override-audit.util';
 import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
+import { claimChatOrder, recordChatOrder } from '../orders/order-history/chat-order-origin.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { getSettledOrderAmount } from './services/payment-validator.service';
-import { syncOrderBalanceFromPayments } from './utils/order-balance-sync.util';
+import { getPaidTowardSale } from './services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
+import {
+  assertOrderEffectFits,
+  previewOrderEffects,
+  readReturnedMoneyOrder,
+  surplusReturned,
+} from '../orders/shared/returned-money.util';
+import {
+  creditOrderBalanceDue,
+  syncOrderBalanceFromPayments,
+  withCreditReceivable,
+} from './utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
   formatTableMoney,
@@ -260,8 +290,11 @@ type DeclaredGrossTaxInfo = CalculatedTaxInfo & {
   resolved_from: 'declared_gross';
 };
 
-/** Métodos cuyo reembolso viaja por el proveedor y no por la caja. */
-const GATEWAY_REFUND_METHOD_TYPES = ['wompi', 'wallet', 'stripe', 'paypal'];
+/**
+ * Métodos cuyo reembolso viaja por el proveedor y no por la caja. La billetera no
+ * tiene proveedor: su devolución es desde la orden, que acredita el saldo (QUI-1397).
+ */
+const GATEWAY_REFUND_METHOD_TYPES = ['wompi', 'stripe', 'paypal'];
 
 /** QUI-1159 — medio de pago del abono inicial, resuelto en la tienda. */
 type CreditInitialPaymentMethod = Prisma.store_payment_methodsGetPayload<{
@@ -292,6 +325,8 @@ interface PosShippingPriceGuard {
    * permiso) registra ese mismo costo. Sin esa constancia, `null`.
    */
   persisted_cost: number | null;
+  /** Envío que ya tenía la orden adoptada, con la misma tarifa, dirección y cliente. */
+  agreed_cost?: number | null;
   /** r4 — impuesto de envío que llevaba esa orden (se conserva al cobrarla). */
   persisted_tax?: {
     snapshot: ShippingTaxSnapshot;
@@ -372,6 +407,11 @@ export class PaymentsService {
     // QUI-1089 — reservas de las líneas agendadas en el carrito, creadas dentro
     // de la transacción de la venta. Mismo `@Optional()`.
     @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
+    // QUI-1341 — reemplazo de una venta a crédito sin productos. `forwardRef`:
+    // OrderFlowModule ya importa este módulo.
+    @Optional()
+    @Inject(forwardRef(() => CreditSaleReplacementService))
+    private readonly creditSaleReplacement?: CreditSaleReplacementService,
   ) {}
 
   async processPayment(createPaymentDto: CreatePaymentDto, user: any) {
@@ -394,7 +434,7 @@ export class PaymentsService {
         RequestContextService.getUserId(),
       );
 
-      const charge = () => this.paymentGateway.processPayment({
+      const charge = () => this.chargeAtCounter(user?.id, (options) => this.paymentGateway.processPayment({
         orderId: createPaymentDto.orderId,
         customerId: createPaymentDto.customerId,
         amount: createPaymentDto.amount,
@@ -413,7 +453,7 @@ export class PaymentsService {
         collectedByUserId: currentCollectorUserId(),
         returnUrl: createPaymentDto.returnUrl,
         cancelUrl: createPaymentDto.cancelUrl,
-      }, this.counterSaleOptions());
+      }, options));
 
       // QUI-1284: orden guardada sin vendedor (p. ej. una reserva en línea) que
       // el POS cobra con un código digitado.
@@ -448,12 +488,33 @@ export class PaymentsService {
   }
 
   /**
+   * Cobra por la pasarela y, si el dinero entró por el mostrador, lo anuncia
+   * para que llegue al libro. Va en `finally`: si algo falla después de guardar
+   * el pago, el dinero ya entró; si el pago no quedó, el anuncio no sale.
+   */
+  private async chargeAtCounter<T>(
+    userId: number | undefined,
+    charge: (
+      options: ReturnType<PaymentsService['counterSaleOptions']>,
+    ) => Promise<T>,
+    announce = true,
+  ): Promise<T> {
+    const paid: number[] = [];
+    try {
+      return await charge(this.counterSaleOptions((id) => announce && paid.push(id)));
+    } finally {
+      for (const id of paid) await this.announceCounterPayment(id, userId);
+    }
+  }
+
+  /**
    * B06: un cobro de mostrador confirmado por `POST /store/payments` (o IA)
    * deja su `sale` en la caja de quien cobra, en la misma tx que el pago.
    * Misma política que el POS y `flow/pay` (`shouldRecordCashMovement`); las
-   * pasarelas y el contra entrega no mueven el cajón.
+   * pasarelas y el contra entrega no mueven el cajón. Ahí mismo deja al día lo
+   * pagado y lo que falta de la orden.
    */
-  private counterSaleOptions() {
+  private counterSaleOptions(onCounterPayment: (paymentId: number) => unknown) {
     return {
       onSucceeded: async (ctx: {
         tx: Prisma.TransactionClient;
@@ -465,9 +526,12 @@ export class PaymentsService {
         storeId: number;
       }) => {
         if (!(ctx.amount > 0)) return;
+        // El abono baja el saldo del pedido en la misma tx que confirma el pago.
+        await syncOrderBalanceFromPayments(ctx.tx, ctx.orderId, { received: ctx.amount });
         if (!shouldRecordCashMovement(ctx.methodType, ctx.processingMode)) {
           return;
         }
+        onCounterPayment(ctx.paymentId);
         // Mismo gate que el POS: sin el switch de caja no hay movimiento.
         const settings: any = await this.settingsService.getSettings();
         if (!settings?.pos?.cash_register?.enabled) return;
@@ -539,7 +603,16 @@ export class PaymentsService {
   async processPaymentWithOrder(
     createOrderPaymentDto: CreateOrderPaymentDto,
     user: any,
-    options?: { isPosSale?: boolean },
+    options?: {
+      isPosSale?: boolean;
+      /**
+       * Impuesto por línea, en el orden de `items`. Va aparte del DTO porque lo
+       * calcula el servidor: por HTTP no se puede mandar.
+       */
+      lineTaxes?: ChargeLineTaxes[];
+      /** Quien llama anuncia el cobro; si no, saldría dos veces (dos comisiones). */
+      announcedByCaller?: boolean;
+    },
   ) {
     try {
       await this.validateUserAccess(user, createOrderPaymentDto.storeId);
@@ -571,7 +644,7 @@ export class PaymentsService {
         user?.id ?? RequestContextService.getUserId(),
       );
 
-      const result = await this.paymentGateway.processPaymentWithNewOrder({
+      const result = await this.chargeAtCounter(user?.id, (counterSale) => this.paymentGateway.processPaymentWithNewOrder({
         orderId: createOrderPaymentDto.orderId,
         customerId: createOrderPaymentDto.customerId,
         amount: createOrderPaymentDto.amount,
@@ -593,7 +666,8 @@ export class PaymentsService {
         items: createOrderPaymentDto.items || [],
         billingAddressId: createOrderPaymentDto.billingAddressId,
         shippingAddressId: createOrderPaymentDto.shippingAddressId,
-      }, this.counterSaleOptions());
+        ...(options?.lineTaxes && { lineTaxes: options.lineTaxes }),
+      }, counterSale), !options?.announcedByCaller);
 
       return {
         success: true,
@@ -607,6 +681,222 @@ export class PaymentsService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Anuncia (`payment.received`) un cobro de mostrador hecho por la pasarela,
+   * que solo cobra y no avisa: sin esto el pago no llega al libro. Mismo payload
+   * que el webhook de pagos en línea; un abono lleva solo su parte de la venta,
+   * o el asiento no cuadra. Nunca lanza: el dinero ya entró.
+   */
+  async announceCounterPayment(paymentId: number, user_id?: number) {
+    try {
+      const payment = await this.prisma.withoutScope().payments.findUnique({
+        where: { id: paymentId },
+        include: {
+          store_payment_method: { include: { system_payment_method: true } },
+          orders: {
+            include: {
+              stores: { select: { organization_id: true } },
+              order_items: {
+                where: { cancelled_at: null },
+                include: { order_item_taxes: true },
+              },
+              refunds: {
+                where: { state: 'completed', order_discount_amount: { gt: 0 } },
+                select: { id: true },
+                take: 1,
+              },
+            },
+          },
+        },
+      });
+      const order = payment?.orders;
+      if (!payment || !order || !['succeeded', 'captured'].includes(payment.state)) {
+        return;
+      }
+      const sale_tax = buildOrderSaleTaxPayload({
+        product_tax_rows: order.order_items.flatMap((item) =>
+          item.order_item_taxes.map((tax) => ({
+            ...tax,
+            taxable_amount: Number(item.total_price || 0),
+          })),
+        ),
+        order,
+        order_items: order.order_items,
+      });
+      // QUI-1397 — con dinero devuelto como descuento, un pago igual al total tampoco es
+      // toda la venta: el cobro devuelto ya asentó su propina y su envío.
+      const share = differsByAtLeastCents(
+        Number(payment.amount),
+        Number(order.grand_total),
+      ) || order.refunds?.length
+        ? await resolvePaymentReceivedSaleFields(this.prisma.withoutScope(), {
+            order_id: order.id,
+            payment_id: payment.id,
+            amount: Number(payment.amount),
+          })
+        : null;
+      this.eventEmitter.emit('payment.received', {
+        payment_id: payment.id,
+        store_id: order.store_id,
+        organization_id: order.stores?.organization_id,
+        order_id: order.id,
+        order_number: order.order_number,
+        amount: Number(payment.amount),
+        subtotal_amount:
+          share?.subtotal_amount ?? Number(order.subtotal_amount || 0),
+        tax_amount: share?.tax_amount ?? sale_tax.tax_amount,
+        shipping_amount: share?.shipping_amount ?? sale_tax.shipping_amount,
+        tax_breakdown: share
+          ? (share.tax_breakdown ?? [])
+          : sale_tax.tax_breakdown,
+        withholding_breakdown: [],
+        discount_amount: share?.discount_amount ?? sale_tax.discount_amount,
+        tip_amount: share?.tip_amount ?? Number(order.tip_amount || 0),
+        currency: payment.currency || order.currency || 'COP',
+        payment_method:
+          payment.store_payment_method?.system_payment_method?.display_name ||
+          payment.store_payment_method?.display_name ||
+          'Unknown',
+        user_id,
+        customer: order.customer_id ? { id: order.customer_id } : undefined,
+      });
+    } catch (error) {
+      this.logger.error(
+        `payment.received no salió para el pago ${paymentId}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+
+  /**
+   * Por dónde vuelve el dinero de un pago: por su pasarela (`refundPayment`) o
+   * por la caja de la tienda (flujo de devolución de la orden). Solo lectura.
+   */
+  async getRefundChannel(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        id: true,
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true } } },
+        },
+      },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    await this.validateUserAccess(user, payment.orders.store_id);
+    const method_type =
+      payment.store_payment_method?.system_payment_method?.type ?? null;
+    return {
+      payment_row_id: payment.id,
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+      method_type,
+      channel: this.isCounterRefund(method_type)
+        ? ('order_flow' as const)
+        : ('gateway' as const),
+    };
+  }
+
+  /**
+   * QUI-1397 — total, pagado y saldo del pedido si lo devuelto se sigue debiendo o si
+   * queda como descuento. `null`: el pedido ya está cerrado o se cobra por cuentas.
+   */
+  async getRefundOrderEffects(paymentRowId: number, amount: number | null, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { id: paymentRowId },
+      select: {
+        id: true, order_id: true, amount: true, withheld_amount: true,
+        orders: { select: { store_id: true } },
+      },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    await this.validateUserAccess(user, payment.orders.store_id);
+    const order = await readReturnedMoneyOrder(this.prisma as any, payment.order_id);
+    if (
+      !order ||
+      ['cancelled', 'refunded'].includes(order.state) ||
+      order.active_financial_split_id != null
+    ) {
+      return null;
+    }
+    const whole = amount == null || toCents(amount) >= toCents(payment.amount);
+    const document_cents = whole
+      ? toCents(payment.amount) + toCents(payment.withheld_amount)
+      : toCents(amount);
+    const cents =
+      document_cents -
+      surplusReturned(order, { payment_id: payment.id, amount: document_cents / 100 });
+    let discount_blocked_reason: string | null = null;
+    try {
+      assertOrderEffectFits(order, 'discount', cents);
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      discount_blocked_reason = error.message;
+    }
+    return { ...previewOrderEffects(order, cents), discount_blocked_reason };
+  }
+
+  /**
+   * Última devolución GUARDADA de un pago. No le pregunta a la pasarela, que
+   * responde «failed» si no contesta y «cancelled» cuando sí devolvió. Se busca
+   * por la fila del pago: devolver puede cambiarle el `transaction_id`.
+   */
+  async getSavedRefund(paymentRowId: number, user: any) {
+    const refund = await this.prisma.refunds.findFirst({
+      where: { payment_id: paymentRowId },
+      orderBy: { id: 'desc' },
+      select: {
+        id: true,
+        state: true,
+        amount: true,
+        withholding_reversed: true,
+        order_effect: true,
+        orders: { select: { order_number: true, store_id: true } },
+      },
+    });
+    if (!refund) return null;
+    await this.validateUserAccess(user, refund.orders.store_id);
+    return {
+      id: refund.id,
+      state: refund.state,
+      // El dinero que salió: `amount` incluye la retención que solo se reversó.
+      amount:
+        Math.round(
+          (Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) * 100,
+        ) / 100,
+      // Lo que quedó: un descuento que ya no cupo al cerrar se guarda como deuda.
+      order_effect: refund.order_effect,
+      order_number: refund.orders.order_number,
+    };
+  }
+
+  /** Pago GUARDADO por su `transaction_id`, sin preguntarle a la pasarela. */
+  async getSavedPayment(paymentId: string, user: any) {
+    const payment = await this.prisma.payments.findFirst({
+      where: { transaction_id: paymentId },
+      select: {
+        state: true,
+        amount: true,
+        order_id: true,
+        orders: { select: { order_number: true, store_id: true } },
+      },
+    });
+    if (!payment) return null;
+    await this.validateUserAccess(user, payment.orders.store_id);
+    return {
+      state: payment.state,
+      amount: Number(payment.amount),
+      order_id: payment.order_id,
+      order_number: payment.orders.order_number,
+    };
+  }
+
+  /** B05: efectivo, transferencia y tarjeta manual se devuelven por la caja. */
+  private isCounterRefund(methodType?: string | null): boolean {
+    return !!methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType);
   }
 
   async refundPayment(
@@ -633,16 +923,16 @@ export class PaymentsService {
 
       await this.validateUserAccess(user, payment.orders.stores.id);
 
-      // B05: un pago de mostrador (efectivo, transferencia, tarjeta manual)
-      // solo se reembolsa por `flow/refund`, que descuenta la caja, escribe el
+      // B05: un pago de mostrador (efectivo, transferencia, tarjeta manual) o
+      // con billetera solo se reembolsa por `flow/refund`, que descuenta la caja, escribe el
       // ledger y respeta el tope. Este endpoint conserva únicamente las
       // pasarelas (el dinero vuelve por el proveedor, no por el cajón).
       const methodType = (payment as any).store_payment_method
         ?.system_payment_method?.type as string | undefined;
-      if (methodType && !GATEWAY_REFUND_METHOD_TYPES.includes(methodType)) {
+      if (this.isCounterRefund(methodType)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_REFUND_USE_ORDER_FLOW,
-          'Este pago es de mostrador: reembólsalo desde la orden (POST /store/orders/:id/flow/refund).',
+          'Este pago no pasó por una pasarela: reembólsalo desde la orden (POST /store/orders/:id/flow/refund).',
           { payment_id: payment.id, order_id: payment.order_id },
         );
       }
@@ -660,12 +950,42 @@ export class PaymentsService {
         }
       }
 
-      const result = await this.paymentGateway.refundPayment(
-        paymentId,
-        refundPaymentDto.amount,
-        refundPaymentDto.reason,
-      );
+      // QUI-1383 — libera la nota de una entrega parcial que esperaba el reembolso.
+      const emitFailed = () =>
+        this.eventEmitter.emit('refund.failed', {
+          order_id: payment.order_id,
+          store_id: payment.orders.stores.id,
+        });
+      const result = await this.paymentGateway
+        .refundPayment(
+          paymentId,
+          refundPaymentDto.amount,
+          refundPaymentDto.reason,
+          refundPaymentDto.order_effect,
+        )
+        .catch((error: unknown) => {
+          emitFailed();
+          throw error;
+        });
 
+      // QUI-1359 — only a confirmed refund is reported as done.
+      if (result.status === 'pending') {
+        return {
+          success: false,
+          data: result,
+          message:
+            'La pasarela todavía no confirma la devolución: quedó «En proceso». No la pidas otra vez; revísala en el historial de reembolsos de la orden.',
+        };
+      }
+      if (!result.success) {
+        emitFailed();
+        const base = ErrorCodes.REFUND_GATEWAY_REJECTED_001.devMessage;
+        throw new VendixHttpException(
+          ErrorCodes.REFUND_GATEWAY_REJECTED_001,
+          result.message ? `${base} Motivo: ${result.message}` : base,
+        );
+      }
+      this.emitSurplusReturnedByGateway(payment, refundPaymentDto.amount, user?.id);
       return {
         success: true,
         data: result,
@@ -678,6 +998,29 @@ export class PaymentsService {
       }
       throw error;
     }
+  }
+
+  /**
+   * QUI-1360 — la pasarela devolvió el pago completo, con lo que el cliente pagó
+   * de más: ese sobrante también sale de su saldo a favor (2805) en los libros. Si
+   * ya se hubiera devuelto o abonado, la pasarela no habría aceptado la devolución.
+   */
+  private emitSurplusReturnedByGateway(
+    payment: Prisma.paymentsGetPayload<{ include: { orders: { include: { stores: true } } } }>,
+    refunded_amount: number | undefined,
+    user_id: number,
+  ): void {
+    const { orders: order } = payment;
+    const whole = refunded_amount == null || toCents(refunded_amount) === toCents(payment.amount);
+    if (!whole) return;
+    const event = surplusReturnedWithPayment(
+      { ...order, organization_id: order.stores?.organization_id },
+      payment,
+      'original_payment',
+      user_id,
+    );
+    if (!event) return;
+    this.eventEmitter.emit(CREDIT_SURPLUS_RESOLVED_EVENT, event);
   }
 
   async getPaymentStatus(paymentId: string, user: any) {
@@ -792,7 +1135,7 @@ export class PaymentsService {
                 ?.provider_response,
             )
           : null,
-      unapplied_amount: creditUnappliedAmount(payment),
+      unapplied_amount: creditPendingSurplus(payment),
     };
   }
 
@@ -1472,6 +1815,15 @@ export class PaymentsService {
       // QUI-1284 — vendedor de la venta. Siempre lo resuelve el servidor desde
       // el código: `seller_user_id` del navegador no atribuye nada.
       const sellerPolicy = readSellerCodePolicy(settings);
+      const existingSellerOrder = sellerPolicy.enabled
+        ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
+        : null;
+      const replacedSellerId = await inheritedSellerId(this.prisma, {
+        storeId: ctxStoreId,
+        policy: sellerPolicy,
+        replaced: await this.loadReplacedSale(createPosPaymentDto, ctxStoreId, user),
+        existingOrder: existingSellerOrder,
+      });
       createPosPaymentDto.resolved_seller_user_id = await resolvePosSellerUserId(
         this.prisma,
         {
@@ -1482,17 +1834,18 @@ export class PaymentsService {
             ...sellerPolicy,
             required:
               sellerPolicy.required &&
+              replacedSellerId == null &&
               (createPosPaymentDto.order_id == null ||
                 createPosPaymentDto.table_session_id != null ||
                 createPosPaymentDto.table_id != null),
           },
           sellerCode: createPosPaymentDto.seller_code,
-          existingOrder: sellerPolicy.enabled
-            ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
-            : null,
+          existingOrder: existingSellerOrder,
           isDraft: createPosPaymentDto.is_draft === true,
         },
       );
+      createPosPaymentDto.resolved_seller_user_id =
+        replacedSellerId ?? createPosPaymentDto.resolved_seller_user_id;
 
       // ----------------------------------------------------------------
       // CP-POS-CREAR-EDITAR-COBRAR-001 — B.2 draft/payment invariant.
@@ -1543,7 +1896,7 @@ export class PaymentsService {
         createPosPaymentDto.is_draft === true &&
         createPosPaymentDto.requires_payment !== true;
       if (!isPureDraft) {
-        await this.sessionsService.assertSessionForSales(user.id);
+        await this.sessionsService.assertSessionForSales(user.id, settings);
       }
 
       // ----------------------------------------------------------------
@@ -1631,6 +1984,8 @@ export class PaymentsService {
         }
       }
 
+      // QUI-1341 — venta a crédito que esta reemplaza, ya bloqueada en la transacción.
+      let replacedSale: Awaited<ReturnType<CreditSaleReplacementService['lockInTx']>> | null = null;
       let emitSessionPaidAfterCommit: (() => void) | undefined;
       // QUI-540: `credit_sale.created` debe emitirse DESPUÉS del commit. El
       // listener de CxC (y el de asientos) leen la orden en otra conexión y
@@ -1646,7 +2001,17 @@ export class PaymentsService {
       // S7: the sale committed OPEN with a balance (abono). It is not a closed
       // sale: no `order.paid`, no fiscal emission (both happen when it settles).
       let committedPartialSale = false;
-      const result = await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction((tx) => runStockBatch(tx, async () => {
+        if (createPosPaymentDto.replaces_order_id != null) {
+          replacedSale = await this.creditSaleReplacement!.lockInTx(tx, {
+            orderId: createPosPaymentDto.replaces_order_id,
+            storeId: ctxStoreId,
+            customerId: createPosPaymentDto.customer_id,
+          });
+        }
+        // QUI-1312 — orden desde una conversación: candado y repetidas.
+        const chatOrigin = createPosPaymentDto.chat_origin;
+        if (chatOrigin) await claimChatOrder(tx, ctxStoreId, chatOrigin);
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
         // function can write `order_promotions` + `coupon_uses` consistently.
@@ -1657,6 +2022,9 @@ export class PaymentsService {
           lineDepositEvents,
         ))!;
         const order = orderCreation.order;
+        if (replacedSale) {
+          await this.creditSaleReplacement!.linkInTx(tx, replacedSale, order);
+        }
         createdLineBookingIds =
           ('lineBookingIds' in orderCreation ? orderCreation.lineBookingIds : undefined) ?? [];
         // Flujos P1.3: a POS sale whose discount a flow governs is not saved
@@ -1676,6 +2044,19 @@ export class PaymentsService {
           origin: 'pos',
           items: order.order_items,
         });
+        if (chatOrigin) {
+          if (!this.orderHistory) throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_004);
+          await recordChatOrder(
+            this.orderHistory,
+            tx,
+            {
+              id: order.id,
+              store_id: order.store_id,
+              organization_id: order.stores?.organization_id ?? null,
+            },
+            chatOrigin,
+          );
+        }
         // Pedido programado: toma el cupo bajo el bloqueo de la tienda en la
         // misma transacción; franja llena o sin anticipación revierte la venta.
         if (createPosPaymentDto.schedule && !createPosPaymentDto.is_draft) {
@@ -1775,6 +2156,12 @@ export class PaymentsService {
               chargeDto,
               partialPlan ? partialPlan.paid : directPayable,
             );
+        // QUI-1341 — un cobro en línea puede no entrar nunca, y la venta anterior ya
+        // estaría cancelada. Contra entrega sí se acepta: la venta nueva queda en
+        // firme y su saldo se cobra al entregar.
+        if (replacedSale && paymentRoute.isDigitalPayment) {
+          throw new VendixHttpException(ErrorCodes.ORD_REPLACE_SALE_001);
+        }
         if (immediateSerialized) {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
             throw new VendixHttpException(
@@ -1910,6 +2297,7 @@ export class PaymentsService {
               .filter((id): id is number => !!id),
           ),
         );
+        stockBatchOf(tx)?.hint(order.order_items);
         const stockProductById = new Map<number, StockProductRow>(
           (stockProductIds.length
             ? await tx.products.findMany({
@@ -2057,6 +2445,27 @@ export class PaymentsService {
           const key = `${line.product_id}:${line.product_variant_id ?? 'base'}`;
           demandByIdentity.set(key, (demandByIdentity.get(key) ?? 0) + line.quantity);
         }
+        // Lo que la orden ya tenía apartado. Cada producto se aparta una sola vez
+        // en el ciclo, así que leerlo todo antes da lo mismo que línea por línea.
+        // Una orden que nació en esta transacción no tiene nada apartado.
+        const reservedByIdentity = new Map<string, number>();
+        const ownReservations = orderCreation.created || demandByIdentity.size === 0
+          ? []
+          : await tx.stock_reservations.findMany({
+              where: {
+                reserved_for_type: 'order',
+                reserved_for_id: order.id,
+                status: 'active',
+              },
+              select: { product_id: true, product_variant_id: true, quantity: true },
+            });
+        for (const row of ownReservations) {
+          const key = `${row.product_id}:${row.product_variant_id ?? 'base'}`;
+          reservedByIdentity.set(
+            key,
+            (reservedByIdentity.get(key) ?? 0) + Number(row.quantity ?? 0),
+          );
+        }
         const processedIdentities = new Set<string>();
         for (const item of order.order_items) {
           if (!item.product_id) continue;
@@ -2083,139 +2492,110 @@ export class PaymentsService {
           if (processedIdentities.has(identity)) continue;
           processedIdentities.add(identity);
 
-          const reserved = await tx.stock_reservations.aggregate({
-            where: {
-              reserved_for_type: 'order',
-              reserved_for_id: order.id,
-              product_id: item.product_id,
-              product_variant_id: item.product_variant_id ?? null,
-              status: 'active',
-            },
-            _sum: { quantity: true },
-          });
           const unitsToReserve = Math.max(
             0,
-            (demandByIdentity.get(identity) ?? 0) - Number(reserved._sum.quantity ?? 0),
+            (demandByIdentity.get(identity) ?? 0) -
+              (reservedByIdentity.get(identity) ?? 0),
           );
           if (unitsToReserve === 0) continue;
-          try {
-            // Use savepoint to isolate stock reservation errors from the main transaction.
-            // PostgreSQL aborts the entire transaction on any error; a savepoint lets us
-            // catch and rollback just the failed operation while keeping the transaction alive.
-            await tx.$executeRawUnsafe('SAVEPOINT stock_reserve_sp');
+          // A failed reservation is never optional: otherwise the draft or payment
+          // survives without the stock it promised. The error undoes the whole sale.
+          // Multi-tarifa (Fase 5.5): si el item persistió stock_units_consumed
+          // (>0), pasarlo como override al reservador para descontar la
+          // cantidad real de unidades de stock (empaque por tarifa, cuando el
+          // packSize resuelto de la tarifa/override es > 1).
+          // QUI-559: reserve ACROSS the store's sellable locations instead of
+          // picking the single one with the highest availability. The
+          // validation above approved an aggregate total; reserving from one
+          // location could only ever cover part of it, and the delivery
+          // commit then refused the sale with INV_STOCK_002 ("disponible 8,
+          // requerido 10") even though the 10 units existed and were
+          // sellable — merely split between two warehouses.
+          const allocation =
+            await this.sellableStockAllocator.allocateForLine(
+              order.store_id,
+              item.product_id,
+              item.product_variant_id || undefined,
+              unitsToReserve,
+              [],
+              tx,
+              { orderId: order.id },
+            );
 
-            // Multi-tarifa (Fase 5.5): si el item persistió stock_units_consumed
-            // (>0), pasarlo como override al reservador para descontar la
-            // cantidad real de unidades de stock (empaque por tarifa, cuando el
-            // packSize resuelto de la tarifa/override es > 1).
-            // QUI-559: reserve ACROSS the store's sellable locations instead of
-            // picking the single one with the highest availability. The
-            // validation above approved an aggregate total; reserving from one
-            // location could only ever cover part of it, and the delivery
-            // commit then refused the sale with INV_STOCK_002 ("disponible 8,
-            // requerido 10") even though the 10 units existed and were
-            // sellable — merely split between two warehouses.
-            const allocation =
-              await this.sellableStockAllocator.allocateForLine(
-                order.store_id,
+          let reserveSlices = allocation.slices;
+          if (allocation.shortfall > 0) {
+            if (!allowOversell) {
+              // §1.5 already proved the sellable set covers this line, so a gap
+              // here means another sale took the units in between. That is a
+              // real, user-facing condition — not an infrastructure hiccup — so
+              // it aborts the payment instead of leaving the order partially
+              // reserved and failing later at the delivery commit.
+              throw new VendixHttpException(
+                ErrorCodes.INV_STOCK_INSUFFICIENT_LINES,
+                `Stock insuficiente para ${product.name}: requiere ${unitsToReserve} unidades, disponible ${allocation.available}.`,
+                { items: [{
+                  product_id: item.product_id,
+                  product_variant_id: item.product_variant_id ?? null,
+                  product_name: product.name,
+                  kind: 'product',
+                  requested: unitsToReserve,
+                  available: allocation.available,
+                }] },
+              );
+            }
+            // "Permitir sobreventa" ON (step 9): reserve the FULL
+            // `unitsToReserve` anyway — the uncovered remainder lands on
+            // the largest sellable location (or the store's default one)
+            // via `allow_negative_available`, letting `quantity_available`
+            // go negative instead of blocking the sale.
+            this.logger.warn(
+              `Sobreventa permitida en POS — ${product.name}: requiere ${unitsToReserve}, disponible ${allocation.available}.`,
+            );
+            stockWarnings.push({
+              product_id: item.product_id,
+              product_variant_id: item.product_variant_id ?? null,
+              product_name: product.name,
+              kind: 'product',
+              requested: unitsToReserve,
+              available: allocation.available,
+            });
+            const fallbackLocationId =
+              allocation.slices[0]?.location_id ??
+              allocation.restricted_location_ids?.[0] ??
+              (await this.stockLevelManager.getDefaultLocationForProduct(
                 item.product_id,
-                item.product_variant_id || undefined,
-                unitsToReserve,
-                [],
+                item.product_variant_id ?? undefined,
                 tx,
-                { orderId: order.id },
-              );
+              ));
+            reserveSlices = this.sellableStockAllocator.absorbShortfall(
+              allocation,
+              fallbackLocationId,
+            );
+          }
 
-            let reserveSlices = allocation.slices;
-            if (allocation.shortfall > 0) {
-              if (!allowOversell) {
-                // §1.5 already proved the sellable set covers this line, so a gap
-                // here means another sale took the units in between. That is a
-                // real, user-facing condition — not an infrastructure hiccup — so
-                // it aborts the payment instead of leaving the order partially
-                // reserved and failing later at the delivery commit.
-                throw new VendixHttpException(
-                  ErrorCodes.INV_STOCK_INSUFFICIENT_LINES,
-                  `Stock insuficiente para ${product.name}: requiere ${unitsToReserve} unidades, disponible ${allocation.available}.`,
-                  { items: [{
-                    product_id: item.product_id,
-                    product_variant_id: item.product_variant_id ?? null,
-                    product_name: product.name,
-                    kind: 'product',
-                    requested: unitsToReserve,
-                    available: allocation.available,
-                  }] },
-                );
-              }
-              // "Permitir sobreventa" ON (step 9): reserve the FULL
-              // `unitsToReserve` anyway — the uncovered remainder lands on
-              // the largest sellable location (or the store's default one)
-              // via `allow_negative_available`, letting `quantity_available`
-              // go negative instead of blocking the sale.
-              this.logger.warn(
-                `Sobreventa permitida en POS — ${product.name}: requiere ${unitsToReserve}, disponible ${allocation.available}.`,
-              );
-              stockWarnings.push({
-                product_id: item.product_id,
-                product_variant_id: item.product_variant_id ?? null,
-                product_name: product.name,
-                kind: 'product',
-                requested: unitsToReserve,
-                available: allocation.available,
-              });
-              const fallbackLocationId =
-                allocation.slices[0]?.location_id ??
-                allocation.restricted_location_ids?.[0] ??
-                (await this.stockLevelManager.getDefaultLocationForProduct(
-                  item.product_id,
-                  item.product_variant_id ?? undefined,
-                  tx,
-                ));
-              reserveSlices = this.sellableStockAllocator.absorbShortfall(
-                allocation,
-                fallbackLocationId,
-              );
-            }
+          if (!reserveSlices.length) {
+            // Nothing to reserve (a zero-unit line).
+            continue;
+          }
 
-            if (!reserveSlices.length) {
-              // Nothing to reserve (a zero-unit line). Nothing to roll back
-              // either — release the savepoint and move on.
-              await tx.$executeRawUnsafe('RELEASE SAVEPOINT stock_reserve_sp');
-              continue;
-            }
-
-            for (const slice of reserveSlices) {
-              await this.stockLevelManager.reserveStock(
-                item.product_id,
-                item.product_variant_id || undefined,
-                slice.location_id,
-                slice.quantity,
-                'order',
-                order.id,
-                user?.id,
-                !allowOversell, // Strict floor also protects races after the aggregate check.
-                tx,
-                undefined, // expires_at
-                false, // skip_reservation
-                // The slice quantity IS the real stock-unit count: the pack
-                // multiplier was already applied when computing unitsToReserve.
-                slice.quantity,
-                allowOversell, // allow_negative_available (step 9)
-              );
-            }
-
-            await tx.$executeRawUnsafe('RELEASE SAVEPOINT stock_reserve_sp');
-          } catch (error) {
-            // Rollback to savepoint to recover the transaction from PostgreSQL's aborted state
-            try {
-              await tx.$executeRawUnsafe(
-                'ROLLBACK TO SAVEPOINT stock_reserve_sp',
-              );
-            } catch {}
-
-            // A failed reservation is never optional: otherwise the draft or
-            // payment survives without the stock it promised.
-            throw error;
+          for (const slice of reserveSlices) {
+            await this.stockLevelManager.reserveStock(
+              item.product_id,
+              item.product_variant_id || undefined,
+              slice.location_id,
+              slice.quantity,
+              'order',
+              order.id,
+              user?.id,
+              !allowOversell, // Strict floor also protects races after the aggregate check.
+              tx,
+              undefined, // expires_at
+              false, // skip_reservation
+              // The slice quantity IS the real stock-unit count: the pack
+              // multiplier was already applied when computing unitsToReserve.
+              slice.quantity,
+              allowOversell, // allow_negative_available (step 9)
+            );
           }
         }
 
@@ -2723,6 +3103,10 @@ export class PaymentsService {
 
           // La retención sufrida (`wh`) ya se resolvió arriba, antes del
           // cobro (QUI-576): en el pago directo reduce lo que se cobra.
+
+          // Lo pendiente del inventario se escribe antes de avisar: entre los
+          // eventos y la confirmación no debe quedar trabajo que se pueda adelantar.
+          await stockBatchOf(tx)?.flush();
 
           // 4a. Emit order.created event
           await recordTriggerEvent(tx, 'order.created', {
@@ -3427,7 +3811,7 @@ export class PaymentsService {
         // (`order-flow.service.ts` usa 20 s). Si un cobro necesita más que
         // esto para pasar, el problema es la transacción — subir el número la
         // deja sosteniendo locks más tiempo y empeora la contención.
-      }, { timeout: 20_000, maxWait: 5_000 }).catch(async (error) => {
+      }), { timeout: 20_000, maxWait: 5_000 }).catch(async (error) => {
         // A concurrent identical request can lose the UNIQUE claim after the
         // winner commits. Its entire order/payment/stock transaction rolls
         // back; replay the committed result instead of asking for a new debit.
@@ -3715,7 +4099,7 @@ export class PaymentsService {
         return {
           success: true,
           order: result.order,
-          message: 'Draft saved successfully',
+          message: 'Orden guardada',
           _isDraft: true,
           ...(draftShippingAdjusted
             ? { shipping_cost_adjusted: draftShippingAdjusted }
@@ -3813,7 +4197,46 @@ export class PaymentsService {
         (result as any).shipping_cost_adjusted = shippingAdjusted;
       }
 
+      // QUI-1341 — con la venta nueva en firme se cancela la que reemplaza.
+      if (replacedSale && result.success) {
+        (result as any).replaced_order = await this.creditSaleReplacement!.cancelReplaced(
+          replacedSale,
+          result.order,
+        );
+      }
+
       return result;
+  }
+
+  /**
+   * QUI-1341 — condiciones de una venta que reemplaza otra a crédito, revisadas
+   * antes de abrir la transacción. Devuelve la anterior con lo que dice quién la
+   * vendió, o `null` si la venta no reemplaza a ninguna.
+   */
+  private async loadReplacedSale(
+    dto: CreatePosPaymentDto,
+    storeId: number,
+    user: any,
+  ): Promise<OrderSellerRef | null> {
+    if (dto.replaces_order_id == null) return null;
+    if (!this.creditSaleReplacement) {
+      throw new VendixHttpException(ErrorCodes.ORD_REPLACE_NOT_AVAILABLE_001);
+    }
+    // Un borrador no confirma nada: cancelar la anterior sería perderla.
+    if (dto.is_draft === true) {
+      throw new VendixHttpException(ErrorCodes.ORD_REPLACE_SALE_001);
+    }
+    // Reemplazar cancela la venta anterior: pide el mismo permiso que «Cancelar».
+    if (!this.hasActivePermission(user, 'store:orders:order_flow:create')) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para cancelar la venta a crédito que esta reemplaza.',
+      );
+    }
+    return this.prisma.orders.findFirst({
+      where: { id: dto.replaces_order_id, store_id: storeId },
+      select: ORDER_SELLER_SELECT,
+    });
   }
 
   /**
@@ -4265,7 +4688,7 @@ export class PaymentsService {
     dto: CreatePosPaymentDto,
     store_id: number,
     order: any,
-  ): Promise<Pick<PosShippingPriceGuard, 'persisted_cost' | 'persisted_tax'>> {
+  ): Promise<Omit<PosShippingPriceGuard, 'can_override_price'>> {
     if (!order || !this.samePosShippingContext(dto, order)) {
       return { persisted_cost: null, persisted_tax: null };
     }
@@ -4290,7 +4713,7 @@ export class PaymentsService {
           }
         : null;
     if (cost <= 0 || typeof tx?.order_events?.findFirst !== 'function') {
-      return { persisted_cost: null, persisted_tax };
+      return { persisted_cost: null, agreed_cost: cost, persisted_tax };
     }
     const lastOverride = await tx.order_events.findFirst({
       where: {
@@ -4304,7 +4727,7 @@ export class PaymentsService {
     const proven =
       lastOverride?.amount != null &&
       !differsByAtLeastCents(Number(lastOverride.amount), cost, 1);
-    return { persisted_cost: proven ? cost : null, persisted_tax };
+    return { persisted_cost: proven ? cost : null, agreed_cost: cost, persisted_tax };
   }
 
   /**
@@ -5264,6 +5687,8 @@ export class PaymentsService {
     // Venta con pedido programado (ver `resolvePosLineOptions`). El cierre de
     // mesa nunca agenda.
     scheduled = false,
+    // QUI-1396: catálogo e impuestos de toda la venta, ya leídos.
+    catalog: PosLineCatalog | null = null,
   ): Promise<any> {
     const isCustomItem = item.item_type === 'custom' || !item.product_id;
     const lineUnits = this.getPosLineUnits(item);
@@ -5376,65 +5801,31 @@ export class PaymentsService {
       });
     }
 
-    const product = await tx.products.findFirst({
-      where: {
-        id: item.product_id,
-        store_id: dtoStoreId,
-      },
-      select: {
-        id: true,
-        name: true,
-        sku: true,
-        base_price: true,
-        is_on_sale: true,
-        sale_price: true,
-        product_type: true,
-        allow_pos_price_override: true,
-        // `cost_price` viaja con el producto que esta función ya carga: pedirlo
-        // aquí evita el round-trip extra que hacía `resolveCostPrice` dentro de
-        // la transacción del cobro (causa del P2028).
-        cost_price: true,
-        // QUI-648 — a cuántas unidades de stock corresponde `base_price`. Sale
-        // de la misma lectura que ya valida que el producto es de esta tienda:
-        // la escala NO puede venir del cliente, es del catálogo.
-        price_unit_quantity: true,
-        // Station rentals priced by time: the expected catalog price is the
-        // quote stored on the booking, not the "from" base price.
-        rental_pricing_mode: true,
-        // QUI-1090 (S7): un servicio por hora cobra precio × horas, igual que
-        // ecommerce y reservas (`resolveServicePriceFactor`).
-        service_pricing_type: true,
-        service_duration_minutes: true,
-        // A package is a plan only when it is booked (and not a station_rate rental).
-        requires_booking: true,
-        requires_station: true,
-      },
-    });
+    const product = catalog
+      ? catalog.products.get(item.product_id)
+      : await tx.products.findFirst({
+          where: {
+            id: item.product_id,
+            store_id: dtoStoreId,
+          },
+          select: POS_LINE_PRODUCT_SELECT,
+        });
 
     if (!product) {
       throw new BadRequestException('Producto no encontrado para esta tienda.');
     }
 
-    const variant = item.product_variant_id
-      ? await tx.product_variants.findFirst({
-          where: {
-            id: item.product_variant_id,
-            product_id: product.id,
-          },
-          select: {
-            id: true,
-            sku: true,
-            price_override: true,
-            is_on_sale: true,
-            sale_price: true,
-            // Idem: el costo de la variante sale de la misma lectura que ya
-            // valida su pertenencia al producto.
-            cost_price: true,
-            service_pricing_type: true,
-            service_duration_minutes: true,
-          },
-        })
-      : null;
+    const variant = !item.product_variant_id
+      ? null
+      : catalog
+        ? catalog.variants.get(`${product.id}:${item.product_variant_id}`)
+        : await tx.product_variants.findFirst({
+            where: {
+              id: item.product_variant_id,
+              product_id: product.id,
+            },
+            select: POS_LINE_VARIANT_SELECT,
+          });
 
     if (item.product_variant_id && !variant) {
       throw new BadRequestException('La variante no pertenece al producto.');
@@ -5546,7 +5937,13 @@ export class PaymentsService {
       ...(await this.taxes_service.calculateProductTaxes(
         product.id,
         catalogUnitPrice,
-        { client: tx, store_id: dtoStoreId },
+        {
+          client: tx,
+          store_id: dtoStoreId,
+          ...(catalog
+            ? { assignments: catalog.taxes.get(product.id) ?? [] }
+            : {}),
+        },
       )),
       resolved_from: 'catalog',
     };
@@ -6486,7 +6883,10 @@ export class PaymentsService {
       where: { id: tableSessionId },
       include: {
         order: {
-          include: { stores: { select: { organization_id: true } } },
+          include: {
+            stores: { select: { organization_id: true } },
+            refunds: COMPLETED_REFUNDS_NET_SELECT,
+          },
         },
       },
     });
@@ -6529,14 +6929,24 @@ export class PaymentsService {
       select: { id: true, state: true, amount: true, withheld_amount: true },
     });
     const hasPriorPayments = priorPayments.length > 0;
-    const priorSettled = getSettledOrderAmount({ payments: priorPayments }).toNumber();
+    const priorSettled = getPaidTowardSale({
+      ...session.order,
+      payments: priorPayments,
+    }).toNumber();
+    // QUI-1361 — the abonos from Cuentas por cobrar are not in `payments`, and a
+    // credit sale returned and reactivated owes nothing: neither owes the total.
+    if (
+      session.order.payment_form === '2' &&
+      (hasPriorPayments ||
+        creditOrderBalanceDue(await withCreditReceivable(tx, session.order), []) <
+          Number(session.order.grand_total ?? 0) - 0.01)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_PAY_CREDIT_ORDER_001,
+        'La cuenta es a crédito: registra el abono desde el detalle de la orden.',
+      );
+    }
     if (hasPriorPayments) {
-      if (session.order.payment_form === '2') {
-        throw new VendixHttpException(
-          ErrorCodes.ORD_PAY_CREDIT_ORDER_001,
-          'La cuenta es a crédito: registra el abono desde el detalle de la orden.',
-        );
-      }
       // Same 1-cent tolerance as the finish guard. A credit sale or a draft
       // cannot be created over money already received.
       if (
@@ -6599,6 +7009,12 @@ export class PaymentsService {
             { industries: await this.storeIndustries(tx, dtoStoreId) },
           )
         : [];
+    const tableLineCatalog = await loadPosLineCatalog(
+      tx,
+      this.taxes_service,
+      dtoStoreId,
+      dto.items ?? [],
+    );
     const newItems =
       dto.items && dto.items.length > 0
         ? await Promise.all(
@@ -6611,6 +7027,8 @@ export class PaymentsService {
                 tierSnapshots[index],
                 session.order_id,
                 tableLineDestinations[index] ?? null,
+                false,
+                tableLineCatalog,
               ),
             ),
           )
@@ -6688,9 +7106,16 @@ export class PaymentsService {
     );
     // QUI-1343 — the amount on the table screen already includes the tip stored
     // on the order (also after voiding its payment): charging it keeps that tip.
-    const priorTip = hasPriorPayments || dto.expected_amount_due != null
-      ? this.roundMoney(Number(session.order.tip_amount ?? 0))
-      : 0;
+    // Voiding a charge now removes its tip; orders voided before that still have it.
+    // QUI-1362 — with no live payment, that tip belongs to a voided charge: a new
+    // tip replaces it, and an explicit 0 removes it (the cashier took it off).
+    // Tips only add up when the earlier one was really paid.
+    const replacesVoidedTip =
+      !hasPriorPayments && (resolvedTip.amount > 0 || dto.tip_amount === 0);
+    const priorTip =
+      !replacesVoidedTip && (hasPriorPayments || dto.expected_amount_due != null)
+        ? this.roundMoney(Number(session.order.tip_amount ?? 0))
+        : 0;
     const tip = this.roundMoney(priorTip + resolvedTip.amount);
     const keepsPriorTip = priorTip > 0 && !(resolvedTip.amount > 0);
     // Two tips added up are a fixed amount: neither entry describes the sum.
@@ -7226,7 +7651,7 @@ export class PaymentsService {
         shipping_method_id: true,
         type: true,
         base_cost: true,
-        shipping_method: { select: { type: true } },
+        shipping_method: { select: { type: true, distance_pricing_enabled: true } },
       },
     });
     if (!rate || !dto.shipping_method_id) {
@@ -7315,7 +7740,7 @@ export class PaymentsService {
       const applicableCost = await this.recalculatePosRateCost(
         tx, dto, store_id, rate.id, order_items,
       );
-      if (applicableCost == null) {
+      if (typeof applicableCost !== 'number') {
         // La tarifa ya no recotiza esta dirección (sin `country_code`,
         // dirección no resoluble, o fuera de cobertura). Regresión H5:
         // esto rechazaba con ORD_SHIP_RATE_MISMATCH_001 y bloqueaba una
@@ -7388,13 +7813,30 @@ export class PaymentsService {
     //    `chargeForRate(base_cost).gross`, o `base_cost` sin
     //    `chargeForRate` (dobles viejos de specs). Las calculadas quedan
     //    sin costo esperado (`null` ⇒ manual), igual que antes del paso.
-    const quoted = await this.recalculatePosRateCost(
+    //  - Una `flat` que SÍ se cotizó con la dirección y ya no se ofrece
+    //    (cambió de zona o de tramos mientras se cobraba) no cae al atajo:
+    //    se pide volver a calcular. Se respeta el envío que la orden ya tenía.
+    const requoted = await this.recalculatePosRateCost(
       tx,
       dto,
       store_id,
       rate.id,
       order_items,
+      rate.shipping_method?.distance_pricing_enabled === true,
     );
+    if (
+      requoted === 'not_offered' &&
+      rate.type === 'flat' &&
+      (price_guard.agreed_cost == null ||
+        differsByAtLeastCents(shipping_cost, price_guard.agreed_cost, 1))
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_VALIDATE_001,
+        'La tarifa de envío ya no cubre la dirección de entrega. Vuelve a calcular el envío antes de cobrar.',
+        { shipping_rate_id: rate.id, client_shipping_cost: shipping_cost },
+      );
+    }
+    const quoted = requoted === 'not_offered' ? null : requoted;
     const flat_charge =
       quoted == null &&
       rate.type === 'flat' &&
@@ -7506,6 +7948,11 @@ export class PaymentsService {
    * (incluye `carrier_calculated`, que el calculador no cotiza). Aplica a
    * CUALQUIER tipo de tarifa, incluida `flat` (el llamador cae al atajo
    * histórico solo si esto devuelve `null`).
+   *
+   * `'not_offered'`: la dirección se pudo comparar con las zonas y la tarifa ya
+   * no es una opción para ella. Con una dirección incomparable (ciudad vacía o
+   * guardada con el número del catálogo) o, si cobra por distancia, sin punto en
+   * el mapa, no se puede afirmar: `null`.
    */
   private async recalculatePosRateCost(
     tx: any,
@@ -7513,7 +7960,8 @@ export class PaymentsService {
     store_id: number,
     rate_id: number,
     order_items: ReadonlyArray<any>,
-  ): Promise<number | null> {
+    by_distance = false,
+  ): Promise<number | 'not_offered' | null> {
     if (!this.shippingCalculatorService) return null;
 
     let address: {
@@ -7581,8 +8029,13 @@ export class PaymentsService {
         };
       });
 
+    const comparable =
+      isUsableGeoName(address.city) &&
+      (!address.state_province || isUsableGeoName(address.state_province)) &&
+      (!by_distance || (address.latitude != null && address.longitude != null));
+
     try {
-      return await this.shippingCalculatorService.quoteRateGross(
+      const cost = await this.shippingCalculatorService.quoteRateGross(
         store_id,
         rate_id,
         items,
@@ -7598,6 +8051,7 @@ export class PaymentsService {
             address.longitude != null ? Number(address.longitude) : undefined,
         },
       );
+      return cost ?? (comparable ? 'not_offered' : null);
     } catch (error) {
       this.logger.warn(
         `POS: no se pudo recalcular la tarifa de envío #${rate_id}: ${(error as Error)?.message}`,
@@ -7875,7 +8329,8 @@ export class PaymentsService {
       const paid = await tx.payments.findFirst({
         where: {
           order_id: existingOrder.id,
-          state: { in: ['succeeded', 'captured'] },
+          // Un abono devuelto en parte todavía tiene dinero en la tienda.
+          state: { in: ['succeeded', 'captured', 'partially_refunded'] },
         },
         select: { id: true },
       });
@@ -7883,6 +8338,17 @@ export class PaymentsService {
         throw new VendixHttpException(
           ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001,
           `La orden ${orderLabel} ya tiene un pago registrado. Actualiza la lista de órdenes antes de intentarlo de nuevo.`,
+        );
+      }
+      // Este cobro recalcula el total desde las líneas y perdería ese descuento.
+      const discounted = await tx.refunds.findFirst({
+        where: { order_id: existingOrder.id, state: 'completed', order_effect: 'discount' },
+        select: { id: true },
+      });
+      if (discounted) {
+        throw new VendixHttpException(
+          ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001,
+          `La orden ${orderLabel} tiene un descuento por una devolución. Cobra lo que falta desde el detalle de la orden.`,
         );
       }
       if (!dto.schedule) {
@@ -7969,6 +8435,17 @@ export class PaymentsService {
       tx,
       items,
       context,
+      existingOrder
+        ? () =>
+            tx.order_items.findMany({
+              where: { order_id: existingOrder.id },
+              select: {
+                product_id: true,
+                product_variant_id: true,
+                applied_price_tier_id: true,
+              },
+            })
+        : undefined,
     );
 
     // QUI-999: one batch load for the whole sale, outside the retry loop.
@@ -7980,6 +8457,13 @@ export class PaymentsService {
         isScheduled: !!dto.schedule,
         industries: await this.storeIndustries(tx, dtoStoreId),
       },
+    );
+
+    const saleLineCatalog = await loadPosLineCatalog(
+      tx,
+      this.taxes_service,
+      dtoStoreId,
+      items,
     );
 
     while (retries > 0) {
@@ -8000,6 +8484,7 @@ export class PaymentsService {
               orderNumber,
               saleLineDestinations[index] ?? null,
               !!dto.schedule,
+              saleLineCatalog,
             ),
           ),
         );
@@ -8335,10 +8820,7 @@ export class PaymentsService {
               data: adoptedOrderData,
               include: { order_items: true, stores: true },
             })
-          : await tx.orders.create({
-              data: orderData,
-              include: { order_items: true, stores: true },
-            });
+          : await createPosOrderWithLines(tx, orderData);
 
         if (aliasDeliveryAddress) {
           if (dto.shipping_address_id != null) {
@@ -8858,6 +9340,16 @@ export class PaymentsService {
       methodsById[leg.store_payment_method_id]?.type === 'wallet',
     );
     let walletKeyClaimed = false;
+    const chargedTips = await resolveChargedTips(
+      tx,
+      order.id,
+      legs.map((leg, i) =>
+        (withholdingByLeg[i] ?? []).reduce(
+          (sum, line) => sum + Number(line.amount || 0),
+          Number(leg.amount),
+        ),
+      ),
+    );
     for (const [legIndex, leg] of legs.entries()) {
       const isWallet = methodsById[leg.store_payment_method_id]?.type === 'wallet';
       const legWithholdingLines = withholdingByLeg[legIndex] ?? [];
@@ -8907,6 +9399,7 @@ export class PaymentsService {
             reference: leg.payment_reference,
             // El vuelto del acto vive sólo en el tramo en efectivo.
             change: leg.is_cash ? change : 0,
+            ...chargedTipField(chargedTips[legIndex]),
             metadata: {
               register_id: dto.register_id,
               seller_user_id: dto.seller_user_id,
@@ -8970,6 +9463,7 @@ export class PaymentsService {
                 wallet_transaction_id: debit.transaction.id,
                 balance_after: debit.balance_after,
                 change: 0,
+                ...chargedTipField(chargedTips[legIndex]),
                 metadata: {
                   register_id: dto.register_id,
                   seller_user_id: dto.seller_user_id,
@@ -9301,6 +9795,9 @@ export class PaymentsService {
       resolvedBankAccountId = account.id;
     }
 
+    const [chargedTip] = await resolveChargedTips(tx, order.id, [
+      netPayable + direct.withholding,
+    ]);
     // Create payment record
     const payment = await tx.payments.create({
       data: {
@@ -9318,6 +9815,7 @@ export class PaymentsService {
         gateway_response: {
           reference: dto.payment_reference,
           change: change,
+          ...chargedTipField(chargedTip),
           metadata: {
             register_id: dto.register_id,
             seller_user_id: dto.seller_user_id,

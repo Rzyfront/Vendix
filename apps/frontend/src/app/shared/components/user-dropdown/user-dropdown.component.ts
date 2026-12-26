@@ -2,13 +2,14 @@ import {
   Component,
   computed,
   DestroyRef,
+  ElementRef,
   HostListener,
   inject,
   OnInit,
   output,
   signal,
 } from '@angular/core';
-import { roleLabel } from '../../utils/role-label.util';
+import { userRoleDisplay } from '../../utils/user-role-display.util';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -17,13 +18,18 @@ import {
   resolveAvatarSrc,
   UserAvatarComponent,
 } from '../user-avatar/user-avatar.component';
+import { UserMenuShortcutService } from './user-menu-shortcut.service';
 import { UserUiService } from '../../services/user-ui.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { AuthService } from '../../../core/services/auth.service';
+import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
+import { readStartMenu } from '../../../core/utils/start-menu.util';
+import { StartMenuService } from '../../../core/services/start-menu.service';
 import { FullscreenService } from '../../services/fullscreen.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import {
   normalizeUiScale,
   stepUiScale,
@@ -36,13 +42,18 @@ import {
 const UI_SCALE_SAVE_DELAY_MS = 400;
 
 export interface UserMenuOption {
+  /** Solo si el texto puede cambiar con el menú abierto: así no pierde el foco. */
+  key?: string;
   label: string;
+  ariaLabel?: string;
   icon: string;
   action: () => void;
   type?: 'default' | 'danger';
   condition?: () => boolean;
-  /** Shows the "new modules" counter (they are activated in «Mi perfil»). */
+  /** Shows the "new modules" counter. */
   showsNewModulesBadge?: boolean;
+  /** Mismo punto de la foto, para saber a qué opción se refiere. */
+  pending?: boolean;
 }
 
 @Component({
@@ -56,7 +67,7 @@ export interface UserMenuOption {
         class="user-trigger user-trigger-full hidden md:flex"
         (click)="toggleDropdown()"
         [attr.aria-expanded]="isOpen()"
-        aria-label="Menú de usuario"
+        [attr.aria-label]="triggerLabel()"
       >
         <div class="user-avatar" style="position: relative;">
           <app-user-avatar
@@ -69,6 +80,9 @@ export interface UserMenuOption {
           ></app-user-avatar>
           @if (hasNewModules()) {
             <span class="settings-badge"></span>
+          }
+          @if (shortcut()?.pending) {
+            <span class="pending-dot" data-testid="user-pending-dot"></span>
           }
         </div>
         <div class="user-info">
@@ -89,7 +103,7 @@ export interface UserMenuOption {
         class="user-trigger user-trigger-minimal flex md:hidden"
         (click)="toggleDropdown()"
         [attr.aria-expanded]="isOpen()"
-        aria-label="Menú de usuario"
+        [attr.aria-label]="triggerLabel()"
       >
         <div class="user-avatar-minimal" style="position: relative;">
           <app-user-avatar
@@ -102,6 +116,9 @@ export interface UserMenuOption {
           ></app-user-avatar>
           @if (hasNewModules()) {
             <span class="settings-badge"></span>
+          }
+          @if (shortcut()?.pending) {
+            <span class="pending-dot" data-testid="user-pending-dot"></span>
           }
         </div>
       </button>
@@ -135,8 +152,11 @@ export interface UserMenuOption {
                 count === 1
                   ? 'módulo nuevo disponible'
                   : 'módulos nuevos disponibles'
-              }}. Actívalos en <strong>Mi perfil</strong>, pestaña
-              <strong>Preferencias</strong>.
+              }}.
+              @if (canActivateModules()) {
+                Actívalos en
+                <strong>Configuración › Equipo y acceso › Usuarios › Gestionar › Módulos</strong>.
+              }
             </span>
           </div>
         }
@@ -185,10 +205,11 @@ export interface UserMenuOption {
         <div class="dropdown-divider"></div>
 
         <div class="dropdown-content">
-          @for (option of visibleMenuOptions; track option) {
+          @for (option of visibleMenuOptions; track option.key ?? option) {
             <button
               class="dropdown-item"
               [class.danger]="option.type === 'danger'"
+              [attr.aria-label]="option.ariaLabel"
               (click)="handleOptionClick(option)"
             >
               <app-icon
@@ -199,6 +220,9 @@ export interface UserMenuOption {
               <span class="item-label">{{ option.label }}</span>
               @if (option.showsNewModulesBadge && newModuleCount(); as count) {
                 <span class="settings-sync-badge">{{ count }}</span>
+              }
+              @if (option.pending) {
+                <span class="item-pending-dot"></span>
               }
             </button>
           }
@@ -215,14 +239,18 @@ export class UserDropdownComponent implements OnInit {
   readonly isFullscreen = signal(false);
   private authFacade = inject(AuthFacade);
   private authService = inject(AuthService);
+  private menuFilter = inject(MenuFilterService);
   private globalFacade = inject(GlobalFacade);
   private environmentSwitchService = inject(EnvironmentSwitchService);
   private environmentContextService = inject(EnvironmentContextService);
   private destroyRef = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   private fullscreenService = inject(FullscreenService);
   private userUiService = inject(UserUiService);
   private uiScaleService = inject(UiScaleService);
+  private readingPreferences = inject(ReadingPreferencesService);
+  private startMenu = inject(StartMenuService);
 
   /** Nivel visible (el guardado o el que está por guardarse). */
   private readonly uiScale = this.uiScaleService.level;
@@ -240,6 +268,34 @@ export class UserDropdownComponent implements OnInit {
   // Signal-based properties from facades
   readonly hasNewModules = this.authFacade.hasNewModules;
   readonly newModuleCount = this.authFacade.newModuleCount;
+  /** Los activa quien abre Usuarios, que solo existe en el panel de la tienda. */
+  protected readonly canActivateModules = computed(
+    () =>
+      this.authFacade.selectedAppType() === 'STORE_ADMIN' &&
+      this.menuFilter.canOpenFiscalRoute('/admin/settings/users', 'store'),
+  );
+
+  /** Lo que publicó un módulo del panel (p. ej. marcar asistencia). */
+  protected readonly shortcut = inject(UserMenuShortcutService).shortcut;
+  protected readonly triggerLabel = computed(() => {
+    const pending = this.shortcut()?.pending;
+    return pending ? `Menú de usuario. ${pending}` : 'Menú de usuario';
+  });
+  private readonly shortcutOption = computed<UserMenuOption | null>(() => {
+    const shortcut = this.shortcut();
+    return (
+      shortcut && {
+        ...shortcut,
+        key: 'shortcut',
+        pending: !!shortcut.pending,
+        action: () => {
+          // Lo que abra devuelve el foco aquí al cerrarse: la opción ya no se ve.
+          this.focusTrigger();
+          shortcut.action();
+        },
+      }
+    );
+  });
 
   constructor() {
     // Un cambio aún sin enviar no se pierde si el menú desaparece.
@@ -256,6 +312,7 @@ export class UserDropdownComponent implements OnInit {
 
     // Refresh default_panel_ui from API to detect new modules accurately
     // This ensures badges work even if localStorage has stale defaults
+    const syncReading = this.readingPreferences.beginSync();
     this.authService
       .getSettings()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -264,6 +321,11 @@ export class UserDropdownComponent implements OnInit {
           const settings = response.data || response;
           if (settings.default_panel_ui) {
             this.authFacade.setDefaultPanelUi(settings.default_panel_ui);
+          }
+          // QUI-1395: inicio, favoritos y lectura elegidos en otro equipo.
+          if (settings.config) {
+            void this.startMenu.accountLoaded(readStartMenu(settings.config));
+            syncReading(settings.config.reading);
           }
         },
       });
@@ -292,7 +354,7 @@ export class UserDropdownComponent implements OnInit {
     return {
       name,
       email,
-      role: this.getRoleDisplay(context),
+      role: userRoleDisplay(context),
       initials,
       avatarUrl: resolveAvatarSrc(user.avatar_url),
     };
@@ -312,9 +374,9 @@ export class UserDropdownComponent implements OnInit {
   }
 
   menuOptions: UserMenuOption[] = [
-    // «Mi perfil» is the only user-settings entry: profile, notifications and
-    // preferences are tabs inside it (see my-profile-sections.ts). New user
-    // settings become a section there, never a new option here. (The
+    // «Mi perfil» is the only user-settings entry: everything of the person is
+    // a section of that page (see my-profile-sections.ts). New user settings
+    // become a section there, never a new option here. (The
     // «Tamaño» − / + row above is a shortcut to an existing preference,
     // requested for QUI-1229.)
     {
@@ -357,9 +419,12 @@ export class UserDropdownComponent implements OnInit {
   ];
 
   get visibleMenuOptions(): UserMenuOption[] {
-    return this.menuOptions.filter(
+    const options = this.menuOptions.filter(
       (option) => !option.condition || option.condition(),
     );
+    // Justo debajo de «Mi perfil», que siempre es la primera.
+    const shortcut = this.shortcutOption();
+    return shortcut ? [options[0], shortcut, ...options.slice(1)] : options;
   }
 
   @HostListener('document:click', ['$event'])
@@ -374,6 +439,11 @@ export class UserDropdownComponent implements OnInit {
 
   @HostListener('keydown.escape')
   onEscape() {
+    // El foco no se queda en una opción que ya no se ve.
+    const menu = this.host.nativeElement.querySelector('.dropdown-menu');
+    if (this.isOpen() && menu?.contains(document.activeElement)) {
+      this.focusTrigger();
+    }
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
     this.closeDropdown.emit();
@@ -385,6 +455,13 @@ export class UserDropdownComponent implements OnInit {
       // TODO: The 'emit' function requires a mandatory void argument
       this.closeDropdown.emit();
     }
+  }
+
+  /** Hay un botón para computador y otro para celular: el que se esté viendo. */
+  private focusTrigger(): void {
+    Array.from(this.host.nativeElement.querySelectorAll<HTMLElement>('.user-trigger'))
+      .find((trigger) => trigger.getClientRects().length > 0)
+      ?.focus();
   }
 
   private elementContains(target: HTMLElement): boolean {
@@ -456,8 +533,8 @@ export class UserDropdownComponent implements OnInit {
     this.closeDropdown.emit();
   }
 
-  private logout() {
-    this.authFacade.logout();
+  private async logout(): Promise<void> {
+    if (await this.userUiService.canLeave()) this.authFacade.logout();
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
     this.closeDropdown.emit();
@@ -472,27 +549,6 @@ export class UserDropdownComponent implements OnInit {
       .join('');
   }
 
-  private getRoleDisplay(context: any): string {
-    if (!context?.user) return 'Administrador';
-
-    const { user, organization, store } = context;
-
-    // Lógica para mostrar el rol más relevante
-    if (user.roles?.includes('super_admin')) return 'Super Administrador';
-    if (user.roles?.includes('admin')) return 'Administrador';
-    if (user.roles?.includes('owner')) {
-      if (organization && store) return `Dueño de ${store.name}`;
-      if (organization) return `Dueño de ${organization.name}`;
-      return 'Dueño';
-    }
-    if (user.roles?.includes('manager')) {
-      if (store) return `Gerente de ${store.name}`;
-      return 'Gerente';
-    }
-
-    return roleLabel(user.roles?.[0]) || 'Usuario';
-  }
-
   private canSwitchToOrganization(): boolean {
     const canSwitch = this.environmentContextService.canSwitchToOrganization();
     return canSwitch;
@@ -500,6 +556,7 @@ export class UserDropdownComponent implements OnInit {
 
   private async switchToOrganization(): Promise<void> {
     try {
+      if (!(await this.userUiService.canLeave())) return;
       const success =
         await this.environmentSwitchService.performEnvironmentSwitch(
           'ORG_ADMIN',
@@ -521,6 +578,8 @@ export class UserDropdownComponent implements OnInit {
       if (availableStores.length === 0) {
         return;
       }
+
+      if (!(await this.userUiService.canLeave())) return;
 
       const firstStore = availableStores[0];
       const success =

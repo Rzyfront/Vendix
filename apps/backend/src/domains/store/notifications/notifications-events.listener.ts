@@ -217,7 +217,8 @@ export class NotificationsEventsListener {
       {
         order_id: event.order_id,
         order_number: event.order_number,
-        ...(event.channel ? NEW_ORDER_CHANNEL_VARIANTS[event.channel] : undefined),
+        ...((event.channel && NEW_ORDER_CHANNEL_VARIANTS[event.channel]) ??
+          (event.created_by_agent ? NEW_ORDER_CHANNEL_VARIANTS.agent : undefined)),
       },
     );
   }
@@ -493,15 +494,43 @@ export class NotificationsEventsListener {
     }
   }
 
+  /** Is the notice of this payment already in the bell? */
+  private async paymentNoticeSent(
+    event: { store_id: number; payment_id?: number | null },
+    type: 'payment_received' | 'installment_paid',
+  ): Promise<boolean> {
+    if (!event.payment_id) return false;
+    const sent = await this.global_prisma.notifications.findFirst({
+      where: {
+        store_id: event.store_id,
+        type,
+        data: { path: ['payment_id'], equals: event.payment_id },
+      },
+      select: { id: true },
+    });
+    return sent != null;
+  }
+
   @OnEvent('payment.received')
   async handlePaymentReceived(event: PaymentReceivedEvent) {
     const received = event.received_amount ?? event.amount;
+    // Parada saldada solo con la retención del cliente: no entró dinero que avisar.
+    if (event.source_type === 'dispatch_route' && !(Number(received) > 0)) return;
+    if (event.replayed && (await this.paymentNoticeSent(event, 'payment_received'))) return;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',
       'Pago Recibido',
-      `Pago de $${received} ${event.currency} para orden #${event.order_number}`,
-      { order_id: event.order_id, payment_method: event.payment_method },
+      event.order_number
+        ? `Pago de $${received} ${event.currency} para orden #${event.order_number}`
+        : `Pago de $${received} ${event.currency}`,
+      {
+        order_id: event.order_id,
+        payment_method: event.payment_method,
+        ...(event.source_type === 'dispatch_route' && event.payment_id
+          ? { payment_id: event.payment_id }
+          : {}),
+      },
     );
 
     await this.notifyOrderCustomer(
@@ -615,7 +644,7 @@ export class NotificationsEventsListener {
       event.store_id,
       'crm_sms_spend_limit_reached',
       'Tope de SMS alcanzado',
-      `Los SMS de este mes se pausaron: se usaron ${event.used} USD (${limit}). Sube el tope en Integraciones → Canales para seguir enviando.`,
+      `Los SMS de este mes se pausaron: se usaron ${event.used} USD (${limit}). Sube el tope en Configuración → Conectores → Mensajes (SMS) para seguir enviando.`,
       {
         channel_id: event.channel_id,
         period_start: event.period_start,
@@ -774,7 +803,9 @@ export class NotificationsEventsListener {
     payment_id: number;
     amount: number;
     customer_id: number;
+    replayed?: boolean;
   }) {
+    if (event.replayed && (await this.paymentNoticeSent(event, 'installment_paid'))) return;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'installment_paid',

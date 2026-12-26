@@ -1,0 +1,146 @@
+<div class="toolbar">
+  @if (searchable()) {
+    <app-inputsearch
+      class="search"
+      [placeholder]="searchPlaceholder()"
+      [ariaLabel]="searchPlaceholder()"
+      [debounceTime]="150"
+      (search)="query.set($event)"
+    />
+  }
+  <ng-content select="[slot=actions]" />
+</div>
+
+<div class="layout" [class.has-preview]="preview()">
+  <div
+    class="cards"
+    cdkDropList
+    cdkDropListLockAxis="y"
+    [cdkDropListDisabled]="!canSort()"
+    (cdkDropListDropped)="drop($event, cards(), null)"
+  >
+    @for (match of matches(); track match.card.key) {
+      @let module = match.card;
+      @let open = openKeys().has(module.key);
+      <app-module-card
+        cdkDrag
+        [cdkDragDisabled]="!canSort()"
+        [draggable]="canSort()"
+        [expandable]="module.children.length > 0"
+        [expanded]="open"
+        (expandedChange)="setOpen(module.key, $event)"
+        [label]="module.label"
+        [icon]="module.icon"
+        [description]="module.description ?? ''"
+        [pill]="count(match.whole)"
+        pillUnit="submódulos"
+        [off]="!module.on"
+        [attr.data-testid]="'panel-card-' + module.key"
+        (moved)="step($event, cards(), $index, null)"
+      >
+        <span slot="control" class="control">
+          @if (module.isNew) {
+            <span class="badge is-new">Nuevo</span>
+          }
+          @if (module.note) {
+            <span class="badge">{{ module.note }}</span>
+          }
+          @if (module.hasSwitch) {
+            <app-toggle
+              [checked]="module.on"
+              [disabled]="module.locked"
+              [ariaLabel]="module.label"
+              (changed)="toggle($event, module.key)"
+            />
+          }
+        </span>
+
+        @if (open) {
+          <div
+            class="children"
+            cdkDropList
+            cdkDropListOrientation="mixed"
+            [cdkDropListDisabled]="!canSort()"
+            (cdkDropListDropped)="drop($event, module.children, module)"
+          >
+            @for (child of module.children; track child.key) {
+              <app-module-card
+                compact
+                cdkDrag
+                [cdkDragDisabled]="!canSort()"
+                [draggable]="canSort()"
+                [class.has-sections]="sectionsOpen(module, child)"
+                [label]="child.label"
+                [off]="!child.on"
+                [attr.data-testid]="'panel-card-' + module.key + '-' + child.key"
+                (moved)="step($event, module.children, $index, module)"
+              >
+                <span slot="control" class="control">
+                  @if (child.isNew) {
+                    <span class="badge is-new">Nuevo</span>
+                  }
+                  @if (child.note) {
+                    <span class="badge">{{ child.note }}</span>
+                  }
+                  @if (child.children.length) {
+                    <button
+                      type="button"
+                      class="sections-button"
+                      [attr.aria-expanded]="sectionsOpen(module, child)"
+                      [attr.aria-label]="'Secciones de ' + child.label"
+                      (click)="toggleSections(module, child)"
+                    >
+                      {{ count(child) }}
+                      <app-icon name="chevron-down" [size]="14" />
+                    </button>
+                  }
+                  @if (child.hasSwitch) {
+                    <app-toggle
+                      [checked]="child.on"
+                      [disabled]="child.locked"
+                      [ariaLabel]="child.label"
+                      (changed)="toggle($event, module.key, child.key)"
+                    />
+                  }
+                </span>
+                @if (sectionsOpen(module, child)) {
+                  <div slot="below" class="sections" role="group" [attr.aria-label]="'Secciones de ' + child.label">
+                    @for (section of child.children; track section.key) {
+                      <button
+                        type="button"
+                        role="switch"
+                        class="section"
+                        [attr.aria-checked]="section.on"
+                        [disabled]="section.locked"
+                        (click)="toggle(!section.on, module.key, child.key, section.key)"
+                      >
+                        <app-icon [name]="section.on ? 'check' : 'x'" [size]="13" />
+                        {{ section.label }}
+                      </button>
+                    }
+                  </div>
+                }
+              </app-module-card>
+            }
+          </div>
+        }
+      </app-module-card>
+    } @empty {
+      <p class="empty" role="status">Ningún módulo coincide.</p>
+    }
+  </div>
+
+  @if (preview()) {
+    <aside class="preview" aria-label="Así se verá el menú">
+      <p class="preview-title"><app-icon name="eye" [size]="15" /> Así se verá el menú</p>
+      <ul>
+        @for (module of menu(); track module.key) {
+          <li [class.is-first]="$first" [class.is-moved]="module.key === lastMoved()">
+            <app-icon [name]="module.icon ?? ''" [size]="17" />
+            <span>{{ module.label }}</span>
+          </li>
+        }
+      </ul>
+    </aside>
+  }
+</div>

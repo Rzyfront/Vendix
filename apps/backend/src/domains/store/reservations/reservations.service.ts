@@ -44,6 +44,7 @@ import { OrderHistoryService } from '../orders/order-history/order-history.servi
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { isCancelledCreditSale } from '../orders/order-flow/credit-sale-closed.util';
 import { storeSupportsBookingArrival } from '../../../common/helpers/industry-capabilities.helper';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { ReservationDepositsService, type BookingCancelActor } from './reservation-deposits.service';
@@ -944,6 +945,7 @@ export class ReservationsService {
       } catch {
         // No-op: la mesa puede no existir o estar en otro estado.
       }
+      this.tablesService.announceTableChanged(store_id, dto.table_id);
     }
 
     // 7. Emitir evento
@@ -1643,7 +1645,7 @@ export class ReservationsService {
    * QUI-966 — the booking day may not be before the store's local today
    * (QUI-1068 rule, shared by create and reschedule).
    */
-  private async assertNotBeforeStoreToday(storeId: number, date: string): Promise<void> {
+  async assertNotBeforeStoreToday(storeId: number, date: string): Promise<void> {
     const storeToday = localDateString(new Date(), await resolveStoreTimezone(this.prisma, storeId));
     if (date.slice(0, 10) < storeToday) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
@@ -2050,7 +2052,26 @@ export class ReservationsService {
         data: { status: 'reserved', updated_at: new Date() },
       });
     }
+    // La mesa anterior deja de mostrar la reserva.
+    if (booking.table_id !== tableId) this.announceBookingTable(booking);
+    this.tablesService.announceTableChanged(store_id, tableId);
     return updated;
+  }
+
+  /** QUI-1396 — el plano muestra las próximas reservas de cada mesa. */
+  private announceBookingTable(booking: {
+    store_id: number;
+    table_id?: number | null;
+  }): void {
+    if (booking.table_id == null) return;
+    try {
+      this.tablesService.announceTableChanged(booking.store_id, booking.table_id);
+    } catch (error: unknown) {
+      // Lo guardado ya quedó: el aviso no puede tumbar la acción.
+      this.logger.warn(
+        `No se pudo avisar la mesa ${booking.table_id}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
   }
 
   /**
@@ -2366,6 +2387,8 @@ export class ReservationsService {
     // No money to decide: the open "cobro para reservar" request (and its Wompi link) goes with the booking.
     if (!closed) await this.cancelOpenPrepayRequests(id);
     const booking = closed ? await this.findOne(id) : await this.transition(id, 'cancelled');
+    // QUI-1396 — el cierre con anticipo no pasa por `transition`, que es quien avisa.
+    if (closed) this.announceBookingTable(booking);
     // QUI-1063 — its unpaid order leaves the charge queue as "Cancelada".
     await this.releaseBookingOrder(id, 'Reserva cancelada');
     // A retention closes the booking as a no-show and already announced it.
@@ -2384,7 +2407,7 @@ export class ReservationsService {
           : String(booking.date).split('T')[0],
       start_time: booking.start_time,
     });
-    return booking;
+    return closed?.warnings ? { ...booking, warnings: closed.warnings } : booking;
   }
 
   /**
@@ -2607,8 +2630,9 @@ export class ReservationsService {
   async decideDeposit(id: number, dto: DepositDecisionDto) {
     if (!this.reservationDeposits) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
     if (dto.action !== 'reschedule') {
-      await this.reservationDeposits.decide(id, dto);
-      return this.findOneDetail(id);
+      const decided = await this.reservationDeposits.decide(id, dto);
+      const detail = await this.findOneDetail(id);
+      return decided?.warnings ? { ...detail, warnings: decided.warnings } : detail;
     }
     if (!dto.new_date || !dto.new_start_time || !dto.new_end_time) {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_009);
@@ -2735,6 +2759,20 @@ export class ReservationsService {
     booking: Awaited<ReturnType<ReservationsService['findOne']>>,
     dto: RescheduleBookingDto,
   ) {
+    // QUI-1361 — reabrir el pedido desde aquí no devolvería la deuda de un
+    // crédito cancelado: se rechaza antes de mover la cita.
+    if (dto.reopen_order === true && booking.order_id) {
+      const linked = await this.prisma.orders.findUnique({
+        where: { id: booking.order_id },
+        select: { state: true, payment_form: true },
+      });
+      if (isCancelledCreditSale(linked)) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_CREDIT_REACTIVATE_REQUIRED_001,
+          'El pedido de esta reserva es a crédito y está cancelado. La tienda debe reactivarlo antes de cambiar la fecha.',
+        );
+      }
+    }
     // QUI-972: the reschedule may move the booking to another
     // professional (e.g. the current one has no schedule). Same
     // assignment validation as creation.
@@ -2834,6 +2872,7 @@ export class ReservationsService {
       }
       return this.mapBooking(saved);
     });
+    this.announceBookingTable(booking);
 
     // Side-effect opcional: si el cliente lo pide (`reopen_order=true` desde
     // ecommerce) y el pedido asociado está cancelado, lo reactivamos a
@@ -3083,6 +3122,7 @@ export class ReservationsService {
       }
       return this.mapBooking(saved);
     });
+    this.announceBookingTable(booking);
 
     this.eventEmitter.emit('booking.rescheduled', {
       store_id: updated.store_id,
@@ -3523,6 +3563,8 @@ export class ReservationsService {
       },
     });
 
+    this.announceBookingTable(updated);
+
     this.eventEmitter.emit('booking.checked_in', {
       store_id: updated.store_id,
       booking_id: updated.id,
@@ -3651,6 +3693,8 @@ export class ReservationsService {
       }));
     });
 
+    this.announceBookingTable(booking);
+
     // Quien estaba en la cola y cambia a cualquier estado que la abandona
     // (atención, en curso, cancelada, no-show) deja de ocupar una posición: hay
     // que recalcular y avisar al nuevo primero. Antes solo lo hacía el check-in.
@@ -3696,6 +3740,7 @@ export class ReservationsService {
         await tx.bookings.delete({ where: { id } });
       }
     });
+    this.announceBookingTable(booking);
   }
 
   /**

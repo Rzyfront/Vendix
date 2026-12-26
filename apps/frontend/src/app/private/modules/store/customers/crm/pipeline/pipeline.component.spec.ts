@@ -155,8 +155,7 @@ describe('PipelineComponent — header selector, filters and pin', () => {
       'owner',
       'tag_id',
       'source',
-      'close_from',
-      'close_to',
+      'close_date',
       'stale',
     ]);
     expect(dropdown.filters()[0].options?.map((option) => option.value)).toEqual(['', 'me', '4', '5']);
@@ -179,7 +178,7 @@ describe('PipelineComponent — header selector, filters and pin', () => {
   it('omits the owner filter without see-all and the tag filter without store tags', async () => {
     owner = false;
     const dropdown = await setup(1);
-    expect(dropdown.filters().map((filter) => filter.key)).toEqual(['source', 'close_from', 'close_to', 'stale']);
+    expect(dropdown.filters().map((filter) => filter.key)).toEqual(['source', 'close_date', 'stale']);
     expect(staff.search).not.toHaveBeenCalled();
   });
 
@@ -820,6 +819,7 @@ describe('PipelineComponent — board cards', () => {
     await setup();
     expect(stub<{ canAssign: boolean }>('app-crm-opportunity-quick-actions').canAssign).toBeFalse();
     fixture.destroy();
+    pageScroller.remove();
     TestBed.resetTestingModule();
     permissions = ['store:crm_pipeline:manage', 'store:crm_inbox:assign'];
     await setup();

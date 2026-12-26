@@ -1,3 +1,5 @@
+import { Workbook } from 'exceljs';
+import { COMPLETED_REFUNDS_NET_SELECT } from './shared/refund-cancelled-lines.util';
 import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -154,9 +156,12 @@ describe('OrdersService', () => {
     stores: { findFirst: jest.fn(), findUnique: jest.fn() },
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },
+    // QUI-1311 — `findAll`: datos de cancelación de las órdenes vaciadas.
+    dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
+    lodging_folios: { findMany: jest.fn().mockResolvedValue([]) },
     // Release-854 follow-up — `findOne` expone `active_sales_invoice` vía
-    // `findActiveSalesInvoice` (helper compartido con la guarda de `update`).
-    // Default `null` en el beforeEach: ninguna orden de prueba tiene factura
+    // `loadOrderInvoiceFacts` (una lectura); la guarda de `update` usa `findFirst`.
+    // Default vacío en el beforeEach: ninguna orden de prueba tiene factura
     // de venta vigente salvo que un spec lo sobrescriba.
     invoices: { findFirst: jest.fn(), findMany: jest.fn() },
     order_financial_accounts: { findMany: jest.fn() },
@@ -412,7 +417,9 @@ describe('OrdersService', () => {
         .mockResolvedValueOnce(3)
         .mockResolvedValueOnce(5)
         .mockResolvedValueOnce(2)
-        .mockResolvedValueOnce(4);
+        .mockResolvedValueOnce(4)
+        .mockResolvedValueOnce(6)
+        .mockResolvedValueOnce(8);
       mockPrismaService.orders.aggregate.mockResolvedValue({
         _sum: { grand_total: 900 },
       });
@@ -425,6 +432,7 @@ describe('OrdersService', () => {
         cancelled_orders: 2,
         refunded_orders: 4,
         average_order_value: 75,
+        orders_growth_rate: -25,
       });
 
       expect(mockPrismaService.orders.count).toHaveBeenNthCalledWith(4, {
@@ -434,6 +442,71 @@ describe('OrdersService', () => {
         where: {
           state: 'refunded',
         },
+      });
+    });
+
+    describe('variación contra el mes anterior (V7)', () => {
+      const growth = async (now: string, current: number, previous: number) => {
+        jest.setSystemTime(new Date(now));
+        mockPrismaService.store_settings.findFirst.mockResolvedValueOnce({
+          settings: {},
+          stores: { timezone: 'America/Bogota' },
+        });
+        const context = jest
+          .spyOn(RequestContextService, 'getContext')
+          .mockReturnValue({ store_id: 1 } as any);
+        mockPrismaService.orders.aggregate.mockResolvedValue({ _sum: { grand_total: 0 } });
+        for (const value of [0, 0, 0, 0, 0, current, previous]) {
+          mockPrismaService.orders.count.mockResolvedValueOnce(value);
+        }
+        const { orders_growth_rate } = await service.getStats();
+        context.mockRestore();
+        const ranges = mockPrismaService.orders.count.mock.calls
+          .slice(5)
+          .map(([args]: any) =>
+            Object.fromEntries(
+              Object.entries(args.where.created_at).map(([key, value]) => [
+                key,
+                (value as Date).toISOString(),
+              ]),
+            ),
+          );
+        return { orders_growth_rate, ranges };
+      };
+
+      it('compara lo corrido del mes con el mismo tramo del anterior, en la hora de la tienda', async () => {
+        // 03:00Z del 1 de diciembre todavía es 30 de noviembre en Bogotá.
+        const { orders_growth_rate, ranges } = await growth('2024-12-01T03:00:00Z', 12, 10);
+
+        expect(orders_growth_rate).toBeCloseTo(20);
+        expect(ranges).toEqual([
+          { gte: '2024-11-01T05:00:00.000Z', lte: '2024-12-01T03:00:00.000Z' },
+          { gte: '2024-10-01T05:00:00.000Z', lt: '2024-10-31T03:00:00.000Z' },
+        ]);
+      });
+
+      it('en enero compara con diciembre del año anterior', async () => {
+        const { ranges } = await growth('2025-01-10T17:00:00Z', 1, 1);
+
+        expect(ranges[1]).toEqual({
+          gte: '2024-12-01T05:00:00.000Z',
+          lt: '2024-12-10T17:00:00.000Z',
+        });
+      });
+
+      it('un mes anterior más corto no cuenta órdenes de este mes', async () => {
+        const { ranges } = await growth('2025-03-30T17:00:00Z', 1, 1);
+
+        expect(ranges[1]).toEqual({
+          gte: '2025-02-01T05:00:00.000Z',
+          lt: '2025-03-01T05:00:00.000Z',
+        });
+      });
+
+      it('sin órdenes el mes anterior no inventa un porcentaje', async () => {
+        const { orders_growth_rate } = await growth('2025-01-10T17:00:00Z', 9, 0);
+
+        expect(orders_growth_rate).toBeNull();
       });
     });
   });
@@ -603,6 +676,88 @@ describe('OrdersService', () => {
       });
     });
 
+    describe('exportReport (Excel de la lista)', () => {
+      let ctxSpy: jest.SpyInstance;
+      beforeEach(() => {
+        // ExcelJS escribe el archivo con temporizadores reales.
+        jest.useRealTimers();
+        ctxSpy = jest
+          .spyOn(RequestContextService, 'getContext')
+          .mockReturnValue({ store_id: 1, organization_id: 1 } as any);
+        mockPrismaService.store_settings.findFirst.mockResolvedValue({
+          settings: {},
+          stores: { timezone: 'America/Bogota' },
+        });
+      });
+      afterEach(() => ctxSpy.mockRestore());
+
+      const row = {
+        id: 1,
+        order_number: 'ORD-1',
+        customer_id: null,
+        customer_alias: null,
+        channel: 'ecommerce',
+        state: 'finished',
+        // 5-dic 22:00 en Bogotá; en UTC ya es 6.
+        created_at: new Date('2026-12-06T03:00:00.000Z'),
+        grand_total: 1000,
+        remaining_balance: 0,
+        payment_form: '1',
+        payments: [{ state: 'succeeded', amount: 1000, withheld_amount: 0 }],
+        refunds: [{ amount: 400, refund_items: [] }],
+        users: null,
+        table_sessions: [],
+        service_session: null,
+      };
+
+      it.each([
+        [{ date_from: '2026-12-01T08:00', date_to: '2026-12-05T17:30' }],
+        [{ date_from: '2026-12-01' }],
+        [{ date_to: '2026-12-05' }],
+        [{ search: 'ana', status: ['finished'], pending_balance: true, invoice_status: 'none' }],
+      ])('usa los mismos filtros y orden que la lista: %j', async (filters) => {
+        mockPrismaService.orders.count.mockResolvedValue(1);
+        mockPrismaService.orders.findMany.mockResolvedValue([]);
+        const query = { ...filters, page: 3, limit: 10, sort_by: 'grand_total', sort_order: 'asc' } as any;
+        await service.findAll(query);
+        await service.exportReport(query);
+        const [list, file] = mockPrismaService.orders.findMany.mock.calls.map(([args]: any) => args);
+        expect(file.where).toEqual(list.where);
+        expect(file.orderBy[0]).toEqual(list.orderBy);
+        expect(file.skip).toBeUndefined();
+        expect(file.take).toBe(10_000);
+      });
+
+      it('escribe las etiquetas y montos de la pantalla, con la hora de la tienda', async () => {
+        mockPrismaService.orders.count.mockResolvedValue(1);
+        mockPrismaService.orders.findMany.mockResolvedValue([row]);
+        const { buffer, filename } = await service.exportReport({} as any);
+        expect(filename).toMatch(/^ordenes_.*\.xlsx$/);
+        const book = new Workbook();
+        await book.xlsx.load(buffer as any);
+        const values = (n: number) => (book.worksheets[0].getRow(n).values as unknown[]).slice(1);
+        expect(values(1)).toEqual([
+          'Orden', 'Cliente', 'Canal', 'Estado', 'Neto actual', 'Saldo', 'Fecha',
+        ]);
+        expect(values(2).slice(0, 6)).toEqual([
+          'ORD-1', 'Consumidor Final', 'Online', 'Reembolso parcial', 600, 0,
+        ]);
+        expect((values(2)[6] as Date).toISOString()).toBe('2026-12-05T22:00:00.000Z');
+      });
+
+      it('sin órdenes o con demasiadas avisa en vez de dar un archivo vacío o cortado', async () => {
+        mockPrismaService.orders.count.mockResolvedValue(0);
+        await expect(service.exportReport({} as any)).rejects.toMatchObject({
+          errorCode: 'REPORT_EXPORT_EMPTY',
+        });
+        mockPrismaService.orders.count.mockResolvedValue(10_001);
+        await expect(service.exportReport({} as any)).rejects.toMatchObject({
+          errorCode: 'ORD_EXPORT_TOO_LARGE',
+        });
+        expect(mockPrismaService.orders.findMany).not.toHaveBeenCalled();
+      });
+    });
+
     it('A) aplica payment_status via payments.some.state', async () => {
       await service.findAll({
         payment_status: 'succeeded',
@@ -740,6 +895,118 @@ describe('OrdersService', () => {
         ]);
         // La proyección de pagos sigue sin salir en la respuesta.
         expect((result.data[1] as any).payments).toBeUndefined();
+      });
+
+      it('balance_due es el saldo del detalle, también al buscar por id (QUI-1371)', async () => {
+        const base = { payment_form: '1', payments: [], refunds: [], order_items: [] };
+        const rows: any[] = [
+          { ...base, id: 1, state: 'created', grand_total: 45_000, remaining_balance: 0 },
+          // Contraentrega a la que le quitaron productos: la columna quedó vieja.
+          { ...base, id: 2, state: 'created', grand_total: 45_000, remaining_balance: 60_000 },
+          { ...base, id: 3, state: 'cancelled', grand_total: 45_000, remaining_balance: 45_000 },
+          { ...base, id: 4, state: 'finished', grand_total: 45_000, remaining_balance: 20_000, payment_form: '2' },
+          // Pagó 100.000, se le devolvió un producto de 40.000 antes de entregar y luego sumó 10.000.
+          {
+            ...base, id: 5, state: 'processing', grand_total: 70_000, remaining_balance: 10_000,
+            payments: [{ state: 'succeeded', amount: 100_000, withheld_amount: 0 }],
+            refunds: [{ state: 'completed', amount: 40_000, refund_items: [{ refund_amount: 40_000, tax_amount: 0, order_items: { cancelled_at: '2026-12-24' } }] }],
+          },
+        ];
+        rows.push({
+          // Pagó 30.000 + 70.000 y le devolvieron el primero sin quitar productos.
+          ...base, id: 6, state: 'delivered', grand_total: 100_000, remaining_balance: 0, tip_amount: 0,
+          payments: [{ id: 1, state: 'succeeded', amount: 30_000 }, { id: 2, state: 'succeeded', amount: 70_000 }],
+          refunds: [{ state: 'completed', amount: 30_000, payment_id: 1, refund_items: [] }],
+        });
+        const expected = [45_000, 45_000, 0, 20_000, 10_000, 30_000];
+        mockPrismaService.orders.findMany.mockResolvedValue(rows);
+        mockPrismaService.orders.count.mockResolvedValue(rows.length);
+
+        const result = await service.findAll({} as any);
+        expect(result.data.map((o: any) => o.balance_due)).toEqual(expected);
+
+        for (const [index, row] of rows.entries()) {
+          mockPrismaService.orders.findFirst.mockResolvedValueOnce(row);
+          expect((await service.findOrderByIdForAgent(row.id)).balance_due).toBe(expected[index]);
+        }
+        mockPrismaService.orders.findFirst.mockResolvedValueOnce(null);
+        expect(await service.findOrderByIdForAgent(99)).toBeNull();
+      });
+    });
+
+    describe('QUI-1311 — «Cancelar» de una orden sin ítems activos', () => {
+      const row = (id: number, extra: Record<string, unknown> = {}) => ({
+        id, state: 'delivered', grand_total: 0, payment_form: '1', payments: [], refunds: [],
+        order_items: [{ cancelled_at: new Date(), quantity: 1, refunded_qty: 0 }],
+        ...extra,
+      });
+      const page = (rows: unknown[]) => {
+        mockPrismaService.orders.findMany.mockResolvedValue(rows);
+        mockPrismaService.orders.count.mockResolvedValue(rows.length);
+      };
+      beforeEach(() => {
+        mockPrismaService.refunds.findMany.mockReset().mockResolvedValue([]);
+        mockPrismaService.dispatch_notes.findMany.mockReset().mockResolvedValue([]);
+        mockPrismaService.lodging_folios.findMany.mockReset().mockResolvedValue([]);
+        mockPrismaService.payments.findMany.mockReset().mockResolvedValue([]);
+      });
+
+      it('no la ofrece cuando el servidor la rechazaría', async () => {
+        page([
+          row(1),
+          row(2),
+          row(3),
+          row(4),
+          row(5, {
+            // $20 de los $120 abonados entraron por Cartera: no tienen pago.
+            payment_form: '2', total_paid: 120,
+            payments: [{ id: 50, state: 'succeeded', amount: 100, withheld_amount: 0 }],
+          }),
+          // Abono en línea de $100 que solo bajó $60 de la deuda.
+          row(6, {
+            payment_form: '2', total_paid: 60,
+            payments: [{ id: 60, state: 'succeeded', amount: 100, withheld_amount: 0 }],
+          }),
+        ]);
+        mockPrismaService.payments.findMany.mockResolvedValue([{
+          id: 60,
+          gateway_response: { credit_payment_leg: true, reconciliation_required: true, applied_amount: 60 },
+        }]);
+        mockPrismaService.refunds.findMany.mockResolvedValue([
+          { order_id: 2, state: 'processing', amount: 10, payment_id: null },
+          { order_id: 5, state: 'completed', amount: 40, payment_id: 50 },
+        ]);
+        mockPrismaService.dispatch_notes.findMany.mockResolvedValue([{ order_id: 3 }]);
+        mockPrismaService.lodging_folios.findMany.mockResolvedValue([{ id: 9, order_id: 4 }]);
+
+        const result = await service.findAll({} as any);
+
+        expect(
+          result.data.map((o: any) => [
+            o.id, o.cancellation_policy.can_cancel, o.cancellation_policy.reason_code,
+          ]),
+        ).toEqual([
+          [1, true, null],
+          [2, false, 'ORD_EMPTIED_REFUND_PENDING_001'],
+          [3, false, 'ORD_EMPTIED_DISPATCH_PENDING_001'],
+          [4, false, 'ORD_RESERVATION_LOCKED_001'],
+          [5, false, 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'],
+          [6, true, null],
+        ]);
+        expect(mockPrismaService.refunds.findMany).toHaveBeenCalledTimes(1);
+        // Lo que la confirmación dice que se devolverá.
+        expect(result.data.map((o: any) => o.retained_money)).toEqual([0, 0, 0, 0, 80, 60]);
+      });
+
+      it('sin órdenes vaciadas no hace consultas de más', async () => {
+        page([row(1, { order_items: [{ cancelled_at: null, quantity: 1, refunded_qty: 0 }] })]);
+
+        await service.findAll({} as any);
+
+        expect(mockPrismaService.refunds.findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.dispatch_notes.findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.lodging_folios.findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.payments.findMany).not.toHaveBeenCalled();
       });
     });
 
@@ -1023,19 +1290,7 @@ describe('OrdersService', () => {
         ]);
       expect(result.data[0]).not.toHaveProperty('refunds');
       expect(mockPrismaService.orders.findMany.mock.calls[0][0].include.refunds)
-        .toEqual({
-          where: { state: 'completed' },
-          select: {
-            amount: true,
-            refund_items: {
-              select: {
-                refund_amount: true,
-                tax_amount: true,
-                order_items: { select: { cancelled_at: true } },
-              },
-            },
-          },
-        });
+        .toEqual(COMPLETED_REFUNDS_NET_SELECT);
     });
 
     it('lo reembolsado antes de entregar no se resta otra vez (ya bajó grand_total)', async () => {
@@ -1058,6 +1313,27 @@ describe('OrdersService', () => {
 
       expect(result.data.map((o) => o.net_total)).toEqual([70, 0, 50, 77]);
       expect(result.data.map((o) => o.completed_refund_amount)).toEqual([30, 100, 50, 33]);
+    });
+
+    it('QUI-1397: lo que el cliente sigue debiendo no baja el neto; al cancelar el pedido, sí', async () => {
+      const money = (amount: number, order_effect: string | null, order_discount_amount = 0) => ({
+        state: 'completed', amount: new Prisma.Decimal(amount), order_effect, order_discount_amount, refund_items: [],
+      });
+      const orders = [
+        { state: 'finished', grand_total: 100000, refunds: [money(20000, 'owed')] },
+        { state: 'finished', grand_total: 80000, refunds: [money(20000, 'discount', 20000)] },
+        { state: 'finished', grand_total: 90000, refunds: [money(20000, 'owed'), money(10000, 'discount', 10000)] },
+        { state: 'finished', grand_total: 100000, refunds: [money(20000, null)] }, // sin elegir: como siempre
+        { state: 'cancelled', grand_total: 100000, refunds: [money(20000, 'owed'), money(80000, null)] },
+      ].map((order, id) => ({ id, order_items: [], payments: [], ...order }));
+      mockPrismaService.orders.findMany.mockResolvedValueOnce(orders);
+      mockPrismaService.orders.count.mockResolvedValueOnce(orders.length);
+
+      const result = await service.findAll({} as any);
+
+      expect(result.data.map((o) => o.net_total)).toEqual([100000, 80000, 90000, 80000, 0]);
+      expect(result.data.map((o) => o.is_partially_refunded)).toEqual([false, true, true, true, false]);
+      expect(result.data.map((o) => o.completed_refund_amount)).toEqual([20000, 20000, 30000, 20000, 100000]);
     });
 
     it('R10 cataloga también métodos históricos sin exponer configuración sensible', async () => {
@@ -1130,6 +1406,19 @@ describe('OrdersService', () => {
       });
     });
 
+    it('dice cuánto se le pedirá a Wompi al cancelar, solo por lo cobrado que sigue vigente', async () => {
+      const pay = (state: string, amount: number, type: string) => ({
+        state, amount, store_payment_method: { system_payment_method: { type, processing_mode: 'ONLINE' } },
+      });
+      mockPrismaService.orders.findMany.mockResolvedValueOnce([
+        { id: 1, state: 'processing', order_items: [], payments: [pay('succeeded', 60000, 'wompi'), pay('failed', 60000, 'wompi'), pay('succeeded', 40000, 'cash')] },
+        { id: 2, state: 'processing', order_items: [], payments: [pay('succeeded', 40000, 'cash')] },
+      ]);
+      mockPrismaService.orders.count.mockResolvedValueOnce(2);
+      const { data } = await service.findAll({} as any);
+      expect(data.map((o: any) => o.wompi_money)).toEqual([60000, undefined]);
+    });
+
     it('returns per-order policy and loads safety evidence in the page query without N+1', async () => {
       mockPrismaService.orders.findMany.mockResolvedValueOnce([
         { id: 1, state: 'processing', order_items: [{ inventory_committed: true }], payments: [] },
@@ -1159,7 +1448,7 @@ describe('OrdersService', () => {
         .toEqual({ processing_mode: true, type: true });
     });
 
-    it('publishes the same monetary blocker on detail without an extra payment lookup', async () => {
+    it('publishes the same policy on detail (Wompi: order yes, payment alone no) without an extra payment lookup', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValueOnce({
         id: 7,
         state: 'processing',
@@ -1173,9 +1462,9 @@ describe('OrdersService', () => {
       const result = await service.findOne(7);
 
       expect(result.cancellation_policy).toEqual({
-        can_cancel: false,
+        can_cancel: true,
         can_cancel_payment: false,
-        reason_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+        reason_code: null,
       });
       expect(mockPrismaService.orders.findFirst).toHaveBeenCalledTimes(1);
       expect(mockPrismaService.payments.findFirst).not.toHaveBeenCalled();
@@ -1512,7 +1801,24 @@ describe('OrdersService', () => {
       expect(args.include.refunds.select).toEqual({
         state: true,
         amount: true,
-        refund_items: { select: { refund_amount: true } },
+        payment_id: true,
+        order_effect: true,
+        order_discount_amount: true,
+        order_effect_at: true,
+        subtotal_refund: true,
+        tax_refund: true,
+        shipping_refund: true,
+        refund_method: true,
+        withholding_reversed: true,
+        notes: true,
+        // QUI-1360: los botones descuentan lo devuelto de productos sin entregar.
+        refund_items: {
+          select: {
+            refund_amount: true,
+            tax_amount: true,
+            order_items: { select: { cancelled_at: true } },
+          },
+        },
       });
     });
 
@@ -2019,6 +2325,7 @@ describe('OrdersService', () => {
       mockPrismaService.invoices.findMany.mockResolvedValue([
         {
           id: 9,
+          invoice_type: 'sales_invoice',
           invoice_number: 'SETT9',
           status: 'draft',
           dian_status: 'not_applicable',
@@ -2034,12 +2341,8 @@ describe('OrdersService', () => {
       const include = mockPrismaService.orders.findFirst.mock.calls.at(-1)![0]
         .include;
       expect(include.invoices.where).toEqual({ financial_account_id: null });
-      // La guarda de titular ignora facturas de cuenta.
-      expect(mockPrismaService.invoices.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ financial_account_id: null }),
-        }),
-      );
+      // La factura de una cuenta no es la del titular.
+      expect(result.active_sales_invoice).toBeNull();
       expect(result.account_invoices).toEqual([
         {
           id: 9,
@@ -2667,6 +2970,37 @@ describe('OrdersService', () => {
       expect(mockPrismaService.audit_logs.findMany).toHaveBeenCalled();
       expect(result.legacy).toBe(true);
       expect(result.events).toBe(legacyLogs);
+    });
+
+    it('QUI-1396 — no arma el detalle completo y ancla la lectura a la tienda', async () => {
+      const ctx = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, user_id: 1, roles: ['owner'],
+      } as any);
+      const findOne = jest.spyOn(service, 'findOne');
+      (service as any).orderHistoryService = { listForOrder: jest.fn().mockResolvedValue([]) };
+      mockPrismaService.audit_logs.findMany.mockResolvedValue([]);
+
+      await service.getTimeline(700);
+
+      expect(findOne).not.toHaveBeenCalled();
+      const args = mockPrismaService.orders.findFirst.mock.calls.at(-1)![0];
+      expect(args.where).toEqual({ id: 700, store_id: 1 });
+      expect(Object.keys(args.select)).toEqual(['id', 'lodging_folio']);
+      expect(
+        args.select.lodging_folio.select.reservation.select.deposits.where,
+      ).toEqual({ store_id: 1 });
+      findOne.mockRestore();
+      ctx.mockRestore();
+    });
+
+    it('QUI-1396 — una orden que no es de la tienda se rechaza igual que en el detalle', async () => {
+      (service as any).orderHistoryService = {
+        listForOrder: jest.fn().mockResolvedValue([{ id: 1, event_type: 'order_created' }]),
+      };
+      mockPrismaService.orders.findFirst.mockResolvedValue(null);
+      await expect(service.getTimeline(404)).rejects.toMatchObject({
+        errorCode: 'ORD_FIND_001',
+      });
     });
 
     it('falls back to legacy when OrderHistoryService did not resolve (@Optional with no DI provider)', async () => {
@@ -3525,6 +3859,18 @@ describe('OrdersService', () => {
       },
     );
 
+    it.each([false, true])(
+      'QUI-1361: PATCH con state sobre un crédito cancelado se rechaza sin guardar nada (con nota=%s)',
+      async (withNote) => {
+        mockPrismaService.orders.findFirst.mockResolvedValue({ ...processingOrder, state: 'cancelled', payment_form: '2' });
+        await expect(service.update(590, {
+          state: 'processing', ...(withNote ? { internal_notes: 'nota' } : {}),
+        } as any)).rejects.toMatchObject({ errorCode: 'ORD_CREDIT_REACTIVATE_REQUIRED_001' });
+        expect(mockPrismaService.orders.update).not.toHaveBeenCalled();
+        expect(mockOrderFlowService.forceOrderState).not.toHaveBeenCalled();
+      },
+    );
+
     it('QUI-1151: cancelar desde el listado guarda el motivo que envía el listado y devuelve los avisos de la cancelación', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
       const warning = 'La reserva BKG-7 tiene anticipo; cancélala desde Reservas.';
@@ -3799,6 +4145,53 @@ describe('OrdersService', () => {
     });
   });
 
+  describe('QUI-1311 — orden sin productos activos que sigue en otra', () => {
+    const line = { cancelled_at: new Date(), quantity: 1, refunded_qty: 0 };
+    const online = (state: string) => ({
+      state, paid_at: null,
+      store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+    });
+    const PASSED = new Error('pasó la regla');
+
+    const edit = async (route: 'items' | 'editor', items: unknown[], payments: unknown[], payment_form = '1') => {
+      const order = { id: 500, store_id: 1, state: 'draft', active_financial_split_id: null, payment_form };
+      jest.spyOn(service, 'findOne').mockResolvedValue(order as any);
+      jest.spyOn(service, 'assertTableOrderEditable').mockResolvedValue(undefined);
+      // Primer control después de la regla: si se llega, la regla dejó pasar.
+      jest.spyOn(service as any, 'assertOrderNotInvoiceLocked').mockRejectedValue(PASSED);
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 99 } as any);
+      mockPrismaService.orders.findFirst.mockResolvedValue(order as any);
+      mockPrismaService.order_items.findMany.mockResolvedValue(items as any);
+      mockPrismaService.payments.findMany.mockResolvedValue(payments as any);
+      try {
+        await (route === 'items'
+          ? service.updateOrderItems(500, { items: [] } as any)
+          : service.updateOrderFromEditor(500, { items: [] } as any));
+        return null;
+      } catch (error) {
+        return error;
+      } finally {
+        jest.restoreAllMocks();
+      }
+    };
+
+    it.each(['items', 'editor'] as const)('PUT /%s la rechaza si tuvo o puede recibir un cobro', async (route) => {
+      for (const payment of [online('pending'), online('cancelled'), { state: 'succeeded', paid_at: new Date() }]) {
+        expect(await edit(route, [line], [payment])).toMatchObject({ errorCode: 'ORD_EMPTIED_NEW_ORDER_001' });
+      }
+    });
+
+    it.each(['items', 'editor'] as const)('PUT /%s la deja si nunca tuvo cobro, o si le queda un producto', async (route) => {
+      expect(await edit(route, [line], [])).toBe(PASSED);
+      expect(await edit(route, [line, { ...line, cancelled_at: null }], [online('pending')])).toBe(PASSED);
+    });
+
+    it.each(['items', 'editor'] as const)('PUT /%s rechaza un crédito sin productos: solo se cancela', async (route) => {
+      expect(await edit(route, [line], [], '2')).toMatchObject({ errorCode: 'ORD_EMPTIED_CREDIT_001' });
+      expect(await edit(route, [{ ...line, cancelled_at: null }], [], '2')).toBe(PASSED);
+    });
+  });
+
   describe('assertTotalNotBelowPaid — B22', () => {
     const tx = (
       amounts: Array<string | number>,
@@ -3843,7 +4236,18 @@ describe('OrdersService', () => {
       });
       expect(t.refunds.findMany).toHaveBeenCalledWith({
         where: { order_id: 500, state: 'completed' },
-        select: { amount: true },
+        select: { amount: true, order_discount_amount: true },
+      });
+    });
+
+    it('QUI-1397: con dinero devuelto que quedó como descuento no se editan los productos', async () => {
+      const t = tx(['100.00']);
+      t.refunds.findMany.mockResolvedValue([{ amount: '20.00', order_discount_amount: '20.00' }]);
+      await expect(call(t, 100)).rejects.toMatchObject({
+        errorCode: ErrorCodes.ORD_EDIT_NOT_ALLOWED_001.code,
+        message: expect.stringMatching(
+          /no se pueden cambiar sus productos.*cobra lo que falta desde el detalle de la orden/i,
+        ),
       });
     });
 
@@ -4292,6 +4696,57 @@ describe('OrdersService', () => {
         },
       ] as any);
     };
+
+    it('caja leída con su código por quien no tiene listas: el editor guarda $30.000 y 6 unidades', async () => {
+      setupContext();
+      const contextSpy = spyContext(['store:orders:update']);
+      const tables = ['price_tiers', 'product_price_tier_assignments', 'product_price_tier_overrides'];
+      try {
+        arrangeEditableDraft();
+        mockPrismaService.orders.findFirst
+          .mockReset()
+          .mockResolvedValueOnce(draftOrder as any)
+          .mockResolvedValue({ ...persistedOrder, subtotal_amount: 30000, tax_amount: 0, grand_total: 30010 } as any);
+        mockPrismaService.products.findMany.mockResolvedValue([
+          { id: 1, base_price: 6000, product_tax_assignments: [] },
+        ] as any);
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        Object.assign(mockPrismaService, {
+          price_tiers: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 5, name: 'Caja x6', is_active: true, is_package_unit: true, units_per_package: 6, discount_percentage: 0, adjustment_type: 'percent_discount', adjustment_value: null, amount_scope: 'per_unit' },
+            ]),
+          },
+          product_price_tier_assignments: {
+            findMany: jest.fn().mockResolvedValue([{ product_id: 1, price_tier_id: 5, barcode: '770' }]),
+          },
+          product_price_tier_overrides: {
+            findMany: jest.fn().mockResolvedValue([
+              { product_id: 1, price_tier_id: 5, variant_id: null, override_price: 30000, override_units_per_package: null },
+            ]),
+          },
+        });
+        mockPrismaService.order_items.create.mockClear();
+        mockPrismaService.order_items.createMany.mockClear();
+        await service.updateOrderFromEditor(500, {
+          ...fullDto,
+          items: [
+            { product_id: 1, product_name: 'Test product', quantity: 1, unit_price: 6000, final_unit_price: 6000, total_price: 6000, applied_price_tier_id: 5, scanned_barcode: '770' },
+          ],
+        });
+        const rows = [
+          ...mockPrismaService.order_items.create.mock.calls.map(([arg]: any[]) => arg.data),
+          ...mockPrismaService.order_items.createMany.mock.calls.flatMap(([arg]: any[]) => arg.data),
+        ];
+        expect(rows).toHaveLength(1);
+        expect(rows.map((row: any) => [Number(row.final_unit_price), Number(row.total_price), Number(row.stock_units_consumed)])).toEqual([[30000, 30000, 6]]);
+      } finally {
+        contextSpy.mockRestore();
+        for (const table of tables) delete (mockPrismaService as any)[table];
+      }
+    });
 
     it('actualiza un draft con items + cliente + envío y devuelve la orden completa', async () => {
       setupContext();
@@ -6784,6 +7239,113 @@ describe('OrdersService', () => {
 
     // Hotfix G — PUT /items recrea las líneas: la nota de cocina de cada
     // ítem se conserva si no llega, se reemplaza si llega y se borra con ''.
+    describe('caja leída con su código: el servidor pone el precio', () => {
+      const CODE = '7700000000066';
+      let contextSpy: jest.SpyInstance;
+      let saved: any[];
+
+      const setup = (rate: number | null, inclusive = false) => {
+        arrange();
+        contextSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false, user_id: 99,
+          permissions: ['store:orders:update'],
+        } as any);
+        saved = [];
+        mockPrismaService.order_items.create.mockClear();
+        mockPrismaService.order_items.findMany.mockImplementation(async () => saved);
+        mockPrismaService.products.findMany.mockResolvedValue([
+          {
+            ...productTaxRow(1, { id: 11, name: 'IVA 19%', rate: rate ?? 0, is_inclusive: inclusive }),
+            ...(rate == null ? { product_tax_assignments: [] } : {}),
+            base_price: 6000,
+          },
+        ] as any);
+        Object.assign(mockPrismaService, {
+          price_tiers: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 5, name: 'Caja x6', kind: 'sale_unit', is_active: true, is_package_unit: true, units_per_package: 6, discount_percentage: 0, adjustment_type: 'percent_discount', adjustment_value: null, amount_scope: 'per_unit' },
+            ]),
+          },
+          product_price_tier_assignments: {
+            findMany: jest.fn().mockResolvedValue([{ product_id: 1, price_tier_id: 5, barcode: CODE }]),
+          },
+          product_price_tier_overrides: {
+            findMany: jest.fn().mockResolvedValue([
+              { product_id: 1, price_tier_id: 5, variant_id: null, override_price: 30000, override_units_per_package: null },
+            ]),
+          },
+        });
+      };
+      afterEach(() => {
+        contextSpy.mockRestore();
+        mockPrismaService.order_items.findMany.mockReset();
+        for (const table of ['price_tiers', 'product_price_tier_assignments', 'product_price_tier_overrides']) {
+          delete (mockPrismaService as any)[table];
+        }
+      });
+
+      const save = (extra: Record<string, unknown> = {}) =>
+        service.updateOrderItems(700, {
+          items: [
+            {
+              product_id: 1, product_name: 'Cerveza', quantity: 2, unit_price: 6000, final_unit_price: 6000,
+              total_price: 12000, applied_price_tier_id: 5, ...extra,
+            },
+          ],
+        } as any);
+      const persisted = () => {
+        const row = mockPrismaService.order_items.create.mock.calls[0][0].data;
+        return {
+          unit: Number(row.unit_price), final: Number(row.final_unit_price),
+          total: Number(row.total_price), stock: Number(row.stock_units_consumed),
+        };
+      };
+
+      it.each([
+        ['sin impuesto', null, false, { unit: 30000, final: 30000, total: 60000, stock: 12 }],
+        ['IVA agregado', 0.19, false, { unit: 30000, final: 35700, total: 60000, stock: 12 }],
+        ['IVA incluido', 0.19, true, { unit: 25210.09, final: 30000, total: 50420.18, stock: 12 }],
+      ])('%s: no confía en los $6.000 de la pantalla', async (_name, rate, inclusive, expected) => {
+        setup(rate, inclusive);
+        await save({ scanned_barcode: CODE });
+        expect(persisted()).toEqual(expected);
+      });
+
+      it('sin el código, la rechaza y no toca la orden', async () => {
+        setup(null);
+        mockPrismaService.order_items.deleteMany.mockClear();
+        await expect(save()).rejects.toMatchObject({ errorCode: 'PRICING_TIER_PERMISSION_DENIED' });
+        expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['con permiso y producto editable, se respeta', true, ['store:pos:price_override'], 28000],
+        ['producto no editable, vale el del catálogo', false, ['store:pos:price_override'], 30000],
+        ['sin permiso, vale el del catálogo', true, [], 30000],
+      ])('precio distinto y sin motivo: %s', async (_name, editable, permissions, expected) => {
+        setup(null);
+        contextSpy.mockReturnValue({ store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false, user_id: 99, permissions } as any);
+        const [product] = await mockPrismaService.products.findMany();
+        mockPrismaService.products.findMany.mockResolvedValue([{ ...product, allow_pos_price_override: editable }] as any);
+        await save({ scanned_barcode: CODE, unit_price: 28000, final_unit_price: 28000, total_price: 56000 });
+        expect(persisted()).toMatchObject({ final: expected, total: expected * 2, stock: 12 });
+      });
+
+      it('la caja ya guardada conserva el precio con el que se vendió', async () => {
+        setup(null);
+        saved = [{ product_id: 1, product_variant_id: null, applied_price_tier_id: 5, unit_price: '28000', tax_amount_item: '0', final_unit_price: '28000' }];
+        await save({ unit_price: 28000, final_unit_price: 28000, total_price: 56000 });
+        expect(persisted()).toEqual({ unit: 28000, final: 28000, total: 56000, stock: 12 });
+      });
+
+      it('la caja ya guardada no baja de precio porque la pantalla lo diga', async () => {
+        setup(null);
+        saved = [{ product_id: 1, product_variant_id: null, applied_price_tier_id: 5, unit_price: '30000', tax_amount_item: '0', final_unit_price: '30000' }];
+        await save({ unit_price: 100, final_unit_price: 100, total_price: 200 });
+        expect(persisted()).toMatchObject({ final: 30000, total: 60000 });
+      });
+    });
+
     describe('hotfix G: nota por ítem en PUT /items', () => {
       const MARKER = '[BOOKING:{"booking_id":7}]';
       const arrangeWithNote = (notes: string) => {

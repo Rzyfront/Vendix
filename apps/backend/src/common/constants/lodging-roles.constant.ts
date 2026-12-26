@@ -57,12 +57,16 @@ export const LODGING_ROLE_PERMISSIONS: Readonly<
     'store:product_options:read',
     'store:taxes:read',
     'store:promotions:read',
+    // Impresión directa (Vendix Print): imprime el ticket de lo que cobra.
+    'store:vendix_print:print',
+    'store:attendance:self',
   ],
   // Housekeeping: sees rooms and updates their cleaning status. No money.
   [HOUSEKEEPER_ROLE]: [
     'store:lodging:inventory:read',
     'store:lodging:housekeeping:read',
     'store:lodging:housekeeping:operate',
+    'store:attendance:self',
   ],
 };
 

@@ -990,3 +990,53 @@
   font-size: 0.88rem;
   color: var(--color-text-secondary, #6b7280);
 }
+
+/* QUI-1224 (36A) — con el POS en tabla: filas compactas, código a la izquierda
+   y sin fotos. Mismas celdas del grid; el código ocupa la de la foto. */
+.product-list--table {
+  gap: 0;
+
+  .product-row {
+    grid-template-columns: 110px minmax(0, 1fr) min-content;
+    padding: 0.375rem 0.75rem;
+    border-width: 0 0 1px;
+    border-radius: 0;
+  }
+
+  .product-row .info {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+
+    .name {
+      flex: 1 1 auto;
+    }
+
+    .meta {
+      flex: 0 1 auto;
+      margin-top: 0;
+    }
+  }
+
+  .product-code {
+    grid-area: thumb;
+    align-self: center;
+    overflow: hidden;
+    color: var(--color-text-secondary, #6b7280);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .product-list--table .product-row {
+    grid-template-columns: 72px minmax(0, 1fr) min-content;
+  }
+
+  /* En celular el nombre conserva su renglón y el precio va debajo. */
+  .product-list--table .product-row .info {
+    display: block;
+  }
+}

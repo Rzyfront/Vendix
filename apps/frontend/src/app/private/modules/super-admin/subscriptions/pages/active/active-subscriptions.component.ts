@@ -19,6 +19,7 @@ import {
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { SubscriptionDetailModalComponent } from '../../components/subscription-detail-modal/subscription-detail-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-active-subscriptions',
@@ -78,6 +79,7 @@ import { SubscriptionDetailModalComponent } from '../../components/subscription-
             [showOptions]="false"
           >
             <app-options-dropdown
+              [adaptive]="true"
               [filters]="filters()"
               [filterValues]="filterValues()"
               [showActions]="false"
@@ -170,7 +172,7 @@ export class ActiveSubscriptionsComponent {
 
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

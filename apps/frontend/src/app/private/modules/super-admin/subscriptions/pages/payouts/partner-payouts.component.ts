@@ -28,6 +28,7 @@ import {
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-partner-payouts',
@@ -119,6 +120,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.p
               [showOptions]="false"
             >
               <app-options-dropdown
+                [adaptive]="true"
                 [filters]="paymentFilters()"
                 [filterValues]="paymentFilterValues()"
                 [showActions]="false"
@@ -309,7 +311,7 @@ export class PartnerPayoutsComponent {
 
   readonly paymentsPagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });
@@ -429,7 +431,7 @@ export class PartnerPayoutsComponent {
 
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

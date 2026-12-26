@@ -12,7 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { map } from 'rxjs';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
@@ -37,6 +37,8 @@ import { TourService } from '../../../../shared/components/tour/services/tour.se
 import { VEX_TOUR_CONFIG } from '../../../../shared/components/tour/configs/vex-tour.config';
 import { VEX_COPY } from './vex-copy';
 import { UiScaleService } from '../../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../../core/services/reading-preferences.service';
+import { PanelHistoryService } from '../../../../shared/services/panel-history.service';
 
 const DESKTOP_QUERY = '(min-width: 1024px)';
 function isDesktop(): boolean {
@@ -53,7 +55,6 @@ function isDesktop(): boolean {
   selector: 'vendix-vex-page',
   standalone: true,
   imports: [
-    RouterLink,
     ButtonComponent,
     IconComponent,
     ModalComponent,
@@ -134,14 +135,15 @@ function isDesktop(): boolean {
           >
             <app-icon name="menu" [size]="20"></app-icon>
           </button>
-          <a
-            routerLink="/admin/dashboard"
+          <button
+            type="button"
+            (click)="panelHistory.back('/admin/dashboard')"
             class="min-h-10 px-3 rounded-full flex items-center gap-2 text-sm text-text-secondary hover:text-text-primary"
             [attr.aria-label]="copy.back_aria"
           >
             <app-icon name="arrow-left" [size]="18"></app-icon>
             <span class="hidden sm:inline">{{ copy.back }}</span>
-          </a>
+          </button>
           <div class="flex-1 min-w-0 flex items-center justify-center gap-3">
             @if (renaming_title() && header_conversation(); as current) {
               <div class="w-full max-w-md">
@@ -339,9 +341,14 @@ export class VexPageComponent {
   private readonly title_button = viewChild<ElementRef<HTMLButtonElement>>('titleButton');
   private readonly injector = inject(Injector);
 
+  protected readonly panelHistory = inject(PanelHistoryService);
+
   constructor() {
     // QUI-1229: Vex vive fuera del layout de tienda; sigue el tamaño elegido.
     inject(UiScaleService).applyWhile(inject(DestroyRef));
+    inject(ReadingPreferencesService).applyWhile(inject(DestroyRef));
+    // QUI-1374: Vex vive fuera del layout de tienda, pero es parte del mismo camino.
+    this.panelHistory.attach('store', inject(DestroyRef));
 
     // First visit only: completing or skipping it is remembered per user.
     afterNextRender(() => {

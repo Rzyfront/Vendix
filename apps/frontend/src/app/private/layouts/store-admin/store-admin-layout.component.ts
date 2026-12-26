@@ -1,3 +1,4 @@
+import { CdkScrollable } from '@angular/cdk/scrolling';
 import { DOCUMENT } from '@angular/common';
 import {
   Component,
@@ -23,6 +24,9 @@ import {
 import { HeaderComponent } from '../../../shared/components/header/header.component';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { MenuCompactService } from '../../../core/services/menu-compact.service';
+import { StartMenuService } from '../../../core/services/start-menu.service';
+import { favoriteScreens } from '../../../core/utils/start-menu.util';
 import { ConfigFacade } from '../../../core/store/config';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
@@ -30,6 +34,7 @@ import { SubscriptionBannerComponent } from '../../../shared/components/subscrip
 import { FiscalObligationBannerComponent } from '../../../shared/components/fiscal-obligation-banner/fiscal-obligation-banner.component';
 import { ResolutionMissingBannerComponent } from '../../../shared/components/resolution-missing-banner/resolution-missing-banner.component';
 import { PaywallOutletComponent } from '../../../shared/components/ai-paywall-modal/paywall-outlet.component';
+import { AttendanceHostComponent } from '../../modules/store/attendance/components/attendance-host.component';
 import { VexFloatingAvatarComponent } from '../../../shared/components/vex-floating-avatar/vex-floating-avatar.component';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
 import { FiscalGateOutletComponent } from '../../../core/components/fiscal-gate-outlet.component';
@@ -40,8 +45,13 @@ import { WeeklyReportStoriesComponent } from '../../modules/store/weekly-report/
 import { WeeklyReportSnapshot } from '../../modules/store/weekly-report/interfaces/weekly-report.interface';
 import { WeeklyReportService } from '../../modules/store/weekly-report/services/weekly-report.service';
 import { PqrAdminService } from '../../modules/store/pqr/services/pqr-admin.service';
+import { PrintIssuesNoticeComponent } from '../../../shared/components/print-issues/print-issues-notice.component';
+import { VendixPrintLiveService } from '../../../shared/services/vendix-print/vendix-print-live.service';
+import { VENDIX_PRINT_PERMISSIONS } from '../../../shared/services/vendix-print/vendix-print.models';
 import { ArrivalBannerComponent } from '../components/arrival-banner/arrival-banner.component';
 import { applyAppsMenu } from './apps-menu.util';
+import { applySettingsSectionsMenu } from './settings-menu.util';
+import { SettingsSectionsModalComponent } from '../../modules/store/settings/center/components/settings-sections-modal.component';
 import { SubscriptionFacade } from '../../../core/store/subscription/subscription.facade';
 import { MembershipAmbientAccessService } from '../../../core/services/membership-ambient-access.service';
 import type { StoreSettings } from '../../../core/models/store-settings.interface';
@@ -50,11 +60,14 @@ import { combineLatest } from 'rxjs';
 import { map, distinctUntilChanged, skip, switchMap, filter, startWith } from 'rxjs/operators';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
+import { PanelHistoryService } from '../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-store-admin-layout',
   standalone: true,
   imports: [
+    CdkScrollable,
     RouterModule,
     SidebarComponent,
     HeaderComponent,
@@ -69,8 +82,11 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
     WeeklyReportBannerComponent,
     WeeklyReportStoriesComponent,
     ArrivalBannerComponent,
+    PrintIssuesNoticeComponent,
     VexFloatingAvatarComponent,
+    AttendanceHostComponent,
     PullToRefreshDirective,
+    SettingsSectionsModalComponent,
   ],
   template: `
     <div class="admin-layout-shell flex">
@@ -83,6 +99,7 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
       <app-sidebar
         #sidebarRef
         [menuItems]="filteredMenuItems()"
+        [favorites]="favoriteItems()"
         [title]="storeName() || 'Cargando...'"
         [logoUrl]="storeLogo()"
         subtitle="Administrador de Tienda"
@@ -91,7 +108,9 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
         [collapsed]="sidebarCollapsed()"
         [showFooter]="true"
         [shimmer]="sidebarShimmer()"
-        (expandSidebar)="toggleSidebar()"
+        (expandSidebar)="menuCompact.expandForNow()"
+        (itemChosen)="menuCompact.restore()"
+        (sectionsRequested)="settingsSectionsOpen.set(true)"
       >
         <!-- Footer Content -->
         <div slot="footer" class="sidebar-footer-content">
@@ -199,7 +218,7 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
         "
       >
         <!-- Header -->
-        <app-header (toggleSidebar)="toggleSidebar()"> </app-header>
+        <app-header (toggleSidebar)="toggleSidebar()" />
 
         <app-subscription-banner />
         <app-fiscal-obligation-banner />
@@ -207,6 +226,9 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
 
         <!-- Customer arrival banner (booking check-in alerts) -->
         <app-arrival-banner />
+
+        <!-- Vendix Print: impresiones que no salieron (solo con equipos vinculados) -->
+        <app-print-issues-notice />
 
         <!-- Weekly Report banner (Tu Semana en Vendix) -->
         @if (currentStoreId()) {
@@ -218,6 +240,7 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
         <!-- Page Content -->
         <main
           appPullToRefresh
+          cdkScrollable
           [ptrDisabled]="isPosRoute()"
           (pullRefresh)="reloadPage()"
           class="flex-1 flex flex-col min-h-0 transition-all duration-300 ease-in-out"
@@ -251,6 +274,19 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
         (closed)="onCloseWeeklyReport()"
         (viewed)="onCloseWeeklyReport()"
       ></app-weekly-report-stories>
+    }
+
+    <!-- QUI-1228: sections of Configuración -->
+    @defer (when settingsSectionsOpen()) {
+      <app-settings-sections-modal [(isOpen)]="settingsSectionsOpen" />
+    }
+
+    <!-- QUI-1375: marcar asistencia, sola al llegar o desde el menú de la foto.
+         Apagada en la tienda, ni se descarga. -->
+    @if (attendanceEnabled() && currentStoreId(); as storeId) {
+      @defer (on idle) {
+        <app-attendance-host [storeId]="storeId" />
+      }
     }
 
     <!-- Subscription paywall (driven by interceptor + access service) -->
@@ -323,9 +359,12 @@ export class StoreAdminLayoutComponent {
   );
 
   // --- UI state signals ---
-  readonly sidebarCollapsed = signal(false);
+  /** QUI-1395: amplio o compacto, recordado en este equipo. */
+  protected readonly menuCompact = inject(MenuCompactService);
+  readonly sidebarCollapsed = this.menuCompact.collapsed;
   readonly sidebarReady = signal(false);
   readonly sidebarShimmer = signal(false);
+  readonly settingsSectionsOpen = signal(false);
 
   // ─── Weekly Report (Tu Semana en Vendix) ───────────────────────────────
   private readonly weeklyReportService = inject(WeeklyReportService);
@@ -368,6 +407,8 @@ export class StoreAdminLayoutComponent {
     this.authFacade.storePublicLinkHostname$,
     { initialValue: null },
   );
+
+  protected readonly attendanceEnabled = this.storeSettingsFacade.attendanceEnabled;
 
   // --- storeLogo: computed from store$ + domainConfig ---
   private readonly storeSignal = toSignal(this.authFacade.userStore$, {
@@ -523,7 +564,7 @@ export class StoreAdminLayoutComponent {
 
   /** Sidebar tree for the current store: today's tree, or regrouped under Apps. */
   private readonly menuTree = computed(() =>
-    applyAppsMenu(this.allMenuItems, this.appsEnabled()),
+    applySettingsSectionsMenu(applyAppsMenu(this.allMenuItems, this.appsEnabled())),
   );
 
   readonly filteredMenuItems = toSignal(
@@ -536,6 +577,14 @@ export class StoreAdminLayoutComponent {
       }),
     ),
     { initialValue: [] as MenuItem[] },
+  );
+
+  /** QUI-1395: sale del menú ya filtrado, nunca muestra algo que la persona no ve. */
+  private readonly startMenu = inject(StartMenuService);
+  readonly favoriteItems = computed(() =>
+    favoriteScreens(this.filteredMenuItems(), this.startMenu.preference().favorites).map(
+      (screen) => screen.item,
+    ),
   );
 
   breadcrumb = {
@@ -552,6 +601,9 @@ export class StoreAdminLayoutComponent {
   constructor() {
     // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
     inject(UiScaleService).applyWhile(this.destroyRef);
+    inject(ReadingPreferencesService).applyWhile(this.destroyRef);
+    // QUI-1374: el camino recorrido, para que «Atrás» vuelva a la pantalla anterior.
+    inject(PanelHistoryService).attach('store', this.destroyRef);
 
     // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
     // la página, el checkout del plan elegido se abre aquí (una sola vez).
@@ -589,6 +641,17 @@ export class StoreAdminLayoutComponent {
     });
     // Tear down the EventSource explicitly when the shell is destroyed.
     this.destroyRef.onDestroy(() => this.ambientAccess.disconnect());
+
+    // ─── Vendix Print: avisos de falla para quien puede imprimir ───────────
+    const vendixPrint = inject(VendixPrintLiveService);
+    const printStoreId = computed(() =>
+      this.authFacade.hasPermission(VENDIX_PRINT_PERMISSIONS.PRINT) ? this.currentStoreId() : null,
+    );
+    effect(() => {
+      const storeId = printStoreId();
+      untracked(() => (storeId ? vendixPrint.start() : vendixPrint.stop()));
+    });
+    this.destroyRef.onDestroy(() => vendixPrint.stop());
 
     // ─── Weekly Report: fetch inicial cuando el store está disponible ───
     // Se ejecuta desde el layout (no desde el banner) para garantizar que
@@ -704,7 +767,7 @@ export class StoreAdminLayoutComponent {
     if (this.sidebarRef?.isMobile()) {
       this.sidebarRef.toggleSidebarState();
     } else {
-      this.sidebarCollapsed.update((v) => !v);
+      this.menuCompact.toggle();
     }
   }
 

@@ -34,10 +34,13 @@ import {
 } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../../analytics/components/export-button/export-button.component';
 import { NightAuditView } from '../../interfaces/night-audit.interface';
 import { LodgingReservationsService } from '../../services/lodging-reservations.service';
 import { ReservationDetailModalComponent } from '../../components/reservation-detail-modal/reservation-detail-modal.component';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 type AuditTab = 'pending_arrivals' | 'no_shows' | 'discrepancies';
 
@@ -132,6 +135,7 @@ const EMPTY_TEXT: Record<AuditTab, { icon: string; title: string; description: s
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     SpinnerComponent,
     FormsModule,
     HospitalityLoadErrorComponent,
@@ -272,6 +276,7 @@ const EMPTY_TEXT: Record<AuditTab, { icon: string; title: string; description: s
                 [isLoading]="loading() || busy()"
                 (actionClick)="onActionClick($event)"
               />
+              <vendix-export-button [loading]="exporting()" [disabled]="!audit()" (export)="exportReport()" />
             </div>
           </div>
         </div>
@@ -468,12 +473,14 @@ const EMPTY_TEXT: Record<AuditTab, { icon: string; title: string; description: s
 export class HospitalityNightAuditPageComponent implements OnInit {
   private readonly reservationsService = inject(LodgingReservationsService);
   private readonly toastService = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly authFacade = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
   private readonly currency = inject(CurrencyFormatService);
 
   readonly loading = signal(true);
   readonly busy = signal(false);
+  readonly exporting = signal(false);
   readonly markNoShows = signal(true);
   readonly confirmingClose = signal(false);
   readonly reopening = signal(false);
@@ -716,6 +723,16 @@ export class HospitalityNightAuditPageComponent implements OnInit {
     if (action === 'refresh') this.load(this.audit()?.business_date);
   }
 
+  exportReport(): void {
+    const date = this.audit()?.business_date;
+    if (!date) return;
+    this.downloads.download(
+      this.reservationsService.exportNightAudit(date),
+      { base: 'cierre_del_dia', range: { start_date: date, end_date: date } },
+      this.exporting,
+    );
+  }
+
   openReservation(row: AuditRow): void {
     this.detailId.set(row.reservation_id);
   }
@@ -775,7 +792,7 @@ export class HospitalityNightAuditPageComponent implements OnInit {
     // R-FORM-11 — "28 oct 2026, 8:26 p. m.", never "28/10/2026".
     if (!value) return '';
     const date = new Date(value);
-    const time = date.toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' });
+    const time = date.toLocaleTimeString('es-CO', panelHour({ hour: 'numeric', minute: '2-digit' }));
     return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}, ${time}`;
   }
 

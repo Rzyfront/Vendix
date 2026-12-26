@@ -1,4 +1,4 @@
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import type {
   LodgingDepositSummary,
   OrderEvent,
@@ -96,7 +96,7 @@ export function lodgingDepositDate(
   value: string | Date | null | undefined,
   timezone: string,
 ): string {
-  return value ? formatStoreDateTime(value, timezone) : '';
+  return value ? formatPanelDateTime(value, timezone) : '';
 }
 
 /**

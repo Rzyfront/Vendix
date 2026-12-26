@@ -37,6 +37,8 @@ import type {
   FilterConfig,
   FilterValues,
   DropdownAction} from '../../../../../../shared/components/index';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { NO_SUPPLIER_NAME } from '../../utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-payables',
@@ -65,12 +67,12 @@ private carteraService = inject(CarteraService);
   readonly dashboard = signal<CarteraDashboard | null>(null);
 
   // Pagination
-  readonly meta = signal({ total: 0, page: 1, limit: 20, totalPages: 0 });
+  readonly meta = signal({ total: 0, page: 1, limit: initialPageSize(20), totalPages: 0 });
 
   // Filters
   readonly search_term = signal('');
   readonly filter_values = signal<FilterValues>({});
-  readonly query_params = signal<ApQueryParams>({ page: 1, limit: 20 });
+  readonly query_params = signal<ApQueryParams>({ page: 1, limit: initialPageSize(20) });
 
   // Modals
   readonly is_payment_modal_open = signal(false);
@@ -127,10 +129,10 @@ private carteraService = inject(CarteraService);
       priority: 1,
       transform: (val: any) => val || '—'},
     {
-      key: 'supplier_name',
+      key: 'supplier.name',
       label: 'Proveedor',
       priority: 1,
-      transform: (_val: any, row: any) => row?.supplier?.name || '—'},
+      defaultValue: NO_SUPPLIER_NAME},
     {
       key: 'original_amount',
       label: 'Monto Original',
@@ -185,7 +187,7 @@ private carteraService = inject(CarteraService);
   // Card config for mobile
   card_config: ItemListCardConfig = {
     titleKey: 'document_number',
-    subtitleTransform: (item: any) => item?.supplier?.name || '—',
+    subtitleTransform: (item: any) => item?.supplier?.name || NO_SUPPLIER_NAME,
     badgeKey: 'status',
     badgeConfig: {
       type: 'status',
@@ -289,7 +291,7 @@ loadPayables(): void {
   onClearFilters(): void {
     this.search_term.set('');
     this.filter_values.set({});
-    this.query_params.set({ page: 1, limit: 20 });
+    this.query_params.set({ page: 1, limit: initialPageSize(20) });
     this.loadPayables();
   }
 
@@ -361,7 +363,7 @@ loadPayables(): void {
     this.currencyService.format(this.dashboard()?.total_overdue || 0),
   );
   readonly formatted_scheduled = computed(() =>
-    this.currencyService.format(this.dashboard()?.due_soon || 0),
+    this.currencyService.format(this.dashboard()?.total_scheduled || 0),
   );
   readonly formatted_paid_this_month = computed(() =>
     this.currencyService.format(this.dashboard()?.paid_this_month || 0),

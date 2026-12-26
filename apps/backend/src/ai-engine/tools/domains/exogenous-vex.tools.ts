@@ -36,6 +36,9 @@ import {
   BLOCKED_FORMAT_NOTICE,
   isBlockedLegacyFormat,
 } from '../../../domains/store/exogenous/exogenous-generator.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageArgs, pageInfo, pageParameters } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * FV5 · TV5 (R1 · RV1.1) — Vex en formatos y exógena, sobre los servicios de
@@ -116,12 +119,14 @@ const FIX_KIND_LABELS: Record<string, string> = {
 };
 
 const DELIVERY_NOTE =
-  'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste.';
+  'Muestra el archivo con vex_render_file pasando s3_key y filename, que es el file_name de aquí (nunca download_url: vence en 15 minutos). No describas cifras que no leíste.';
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
+/** Way out of an exogenous refusal: what is configured and where to fix it. */
+const EXOGENOUS_NEXT_STEP =
+  'Mira con list_exogenous_configs qué formatos están configurados para el año. La entidad fiscal (NIT) y la configuración de cada formato se crean en la pantalla de exógena.';
+
+/** Blocking issues and warnings that travel to the chat per call. */
+const ISSUE_CAP = 30;
 
 const guard =
   (
@@ -137,7 +142,11 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      const failure = toolFailure(error, DOMAIN);
+      return JSON.stringify({
+        ...failure,
+        next_step: failure.next_step ?? EXOGENOUS_NEXT_STEP,
+      });
     }
   };
 
@@ -245,10 +254,25 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
     return { year, code, ctx, preview };
   }
 
-  function readiness(preview: ExogenousPreview) {
+  function readiness(
+    preview: ExogenousPreview,
+    args: Record<string, unknown> = {},
+  ) {
+    const { limit, offset } = pageArgs(args, ISSUE_CAP);
+    const { blocking, warnings } = preview.validations;
+    const total = Math.max(blocking.length, warnings.length);
+    const shown = Math.max(0, Math.min(limit, total - offset));
+    const page = pageInfo({ shown, total, offset });
     return {
-      blocking: preview.validations.blocking.map(presentIssue),
-      warnings: preview.validations.warnings.map(presentIssue),
+      blocking: blocking.slice(offset, offset + limit).map(presentIssue),
+      warnings: warnings.slice(offset, offset + limit).map(presentIssue),
+      ...(page.has_more
+        ? {
+            blocking_total: blocking.length,
+            warnings_total: warnings.length,
+            ...page,
+          }
+        : {}),
       review_clean: preview.review_clean,
       can_generate: preview.can_generate,
       generate_blocked_reason: preview.generate_blocked_reason,
@@ -402,12 +426,12 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Lista la configuración de la información exógena (medios magnéticos) del año gravable por formato (1001, 1003, 1007, 2276…): si la empresa ya tiene su configuración, su versión, la plantilla de Vendix y la resolución DIAN que la respaldan, cómo se mide el tope de cuantías menores y si se puede editar desde la tienda. Muestra también los formatos con plantilla publicada que aún no se configuran y los formatos bloqueados. Es una consulta: no pide confirmación.',
+        'Muestra cómo está configurada la exógena (medios magnéticos) de un año, formato por formato. Úsala para «qué formatos de exógena tengo configurados» o «ya está listo el 1001 para 2025». No la uses para ver los reportes ya generados (list_exogenous_reports) ni para revisar errores de un formato (validate_exogenous_readiness). Requiere fiscal_year. Devuelve por formato su estado (Configurado, Sin configurar, Bloqueado), versión, resolución DIAN, cómo se mide el tope de cuantías menores y si se puede editar desde la tienda. No pide confirmación. Ejemplo: {"fiscal_year":2025}',
       parameters: {
         type: 'object',
         properties: {
           fiscal_year: { type: 'number', description: 'Año gravable (p. ej. 2026).' },
-          format_code: { type: 'string', description: 'Solo este formato (p. ej. "1001").' },
+          format_code: { type: 'string', description: 'Solo este formato (p. ej. "1001"); por defecto todos.' },
         },
         required: ['fiscal_year'],
       },
@@ -474,28 +498,30 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Revisa si un formato de la exógena del año está listo: devuelve los bloqueantes y advertencias del motor de exógena (cuentas de resultados sin asignar, conceptos sin reglas, terceros sin dirección, municipio, tipo de documento o nombre, DV que no corresponde, descuadre contra el balance de prueba, datos de nómina faltantes) con dónde corregir cada uno. Con bloqueantes no se puede generar. Es una consulta: no escribe ni pide confirmación.',
+        'Revisa si un formato de la exógena del año está listo para generarse. Úsala para «qué me falta para presentar la exógena» o «¿el formato 1001 está listo?». No la uses para ver las cifras (preview_exogenous_format) ni para descargar (export_exogenous_report). Requiere la entidad fiscal (NIT) y el formato ya configurado para ese año. Devuelve bloqueantes y advertencias (cuentas sin asignar, conceptos sin reglas, datos de terceros o nómina faltantes, descuadres) y dónde corregir cada uno. Con bloqueantes no se genera. Solo consulta.',
       parameters: {
         type: 'object',
         properties: {
           fiscal_year: { type: 'number', description: 'Año gravable (p. ej. 2026).' },
           format_code: { type: 'string', description: 'Formato (p. ej. "1001").' },
+          ...pageParameters(ISSUE_CAP),
         },
         required: ['fiscal_year', 'format_code'],
       },
       requiredPermissions: [PERM_PREVIEW],
       handler: guard(async (args, context) => {
         const { preview } = await computePreview(args, context);
-        const result = readiness(preview);
+        const result = readiness(preview, args);
+        const blocking_total = preview.validations.blocking.length;
         return {
           ...formatHeader(preview),
           ...result,
           summary:
-            result.blocking.length > 0
-              ? `Hay ${result.blocking.length} bloqueante(s): no se puede generar hasta corregirlos.`
+            blocking_total > 0
+              ? `Hay ${blocking_total} bloqueante(s): no se puede generar hasta corregirlos.`
               : preview.generate_blocked_reason ?? 'Sin bloqueantes.',
           next_step:
-            result.blocking.length > 0
+            blocking_total > 0
               ? 'Presenta cada bloqueante con dónde corregirlo, tal cual. No ofrezcas generar el archivo oficial.'
               : 'Ofrece preview_exogenous_format para revisar las cifras o export_exogenous_report para descargar.',
         };
@@ -509,7 +535,7 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Vista previa de un formato de la exógena del año, calculada desde la contabilidad y la nómina con la configuración de la empresa: terceros (NIT, nombre) por concepto con el valor de cada columna y los totales. Con concept_code, nit y column_code baja al detalle de esa celda: las líneas de asiento (fecha, comprobante, documento origen, cuenta, débito y crédito) que la componen. No escribe nada y no pide confirmación.',
+        'Muestra las cifras de un formato de la exógena del año sin guardar nada. Úsala para «cuánto le reporto a cada tercero» o «de dónde sale este valor». No la uses para buscar errores (validate_exogenous_readiness) ni para descargar el archivo (export_exogenous_report). Requiere la entidad fiscal (NIT) y el formato configurado para ese año. Devuelve terceros por concepto con sus columnas y totales; con concept_code, nit y column_code juntos, las líneas de asiento que forman esa celda. No pide confirmación.',
       parameters: {
         type: 'object',
         properties: {
@@ -533,7 +559,10 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
         const wants_cell = args.concept_code || args.nit || args.column_code;
         if (wants_cell) {
           if (!args.concept_code || !args.nit || !args.column_code) {
-            return { error: 'Para ver una celda indica el concepto, el NIT del tercero y la columna.' };
+            return {
+              error: 'Para ver una celda indica el concepto, el NIT del tercero y la columna.',
+              next_step: 'Sácalos de preview_exogenous_format sin esos tres datos.',
+            };
           }
           const cell = await deps.previewService.cellDetail(ctx, year, code, {
             concept_code: String(args.concept_code),
@@ -595,7 +624,7 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Descarga un formato de la exógena del año: el Excel de revisión (resumen por tercero y concepto, detalle por celda hasta las líneas y validaciones), calculado con la configuración de la empresa y su tope de cuantías menores. Hoy solo entrega ese Excel: el archivo oficial para presentar todavía no se genera desde Vex, y nunca con bloqueantes ni para un año no garantizado; si hay bloqueantes los dice. Es una exportación: no pide confirmación. Úsala solo cuando la persona pide descargar o exportar.',
+        'Descarga el Excel de revisión de un formato de la exógena, con resumen por tercero, detalle por celda y validaciones. Úsala solo para «descárgame la exógena» o «pásame el 1001 en Excel». No la uses para guardar un reporte en el sistema (generate_exogenous_report) ni para ver cifras en el chat (preview_exogenous_format). Requiere la entidad fiscal (NIT) y el formato configurado para ese año. El archivo oficial para presentar todavía no se genera desde Vex, y nunca con bloqueantes ni para un año no garantizado. Devuelve el archivo, totales y bloqueantes; no pide confirmación. Ejemplo: {"fiscal_year":2025,"format_code":"1001"}',
       parameters: {
         type: 'object',
         properties: {
@@ -626,6 +655,12 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
           rows: preview.rows.length,
           grand_total: preview.grand_total,
           blocking: result.blocking,
+          ...(preview.validations.blocking.length > ISSUE_CAP
+            ? {
+                blocking_total: preview.validations.blocking.length,
+                blocking_note: `Se muestran ${ISSUE_CAP} de ${preview.validations.blocking.length} bloqueantes; el resto está en el Excel y en validate_exogenous_readiness.`,
+              }
+            : {}),
           official_file: null,
           official_file_reason: preview.can_generate
             ? OFFICIAL_FILE_PENDING
@@ -641,7 +676,7 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
       version: '1',
       domain: DOMAIN,
       description:
-        'Cambia la configuración de un formato de la exógena del año: asigna (add), quita (remove) o reemplaza (replace) las cuentas contables de un concepto y su columna, con el movimiento que se toma (débitos, créditos, saldo al corte o neto) y si la cuenta se toma exacta o con subcuentas; o cambia cómo se mide el tope de cuantías menores (sobre el total del tercero, el predeterminado, o por columna). Muestra antes y después y pide confirmación; queda en el historial de la configuración. Solo cuando la exógena la lleva la tienda.',
+        'Cambia qué cuentas contables alimentan un concepto de un formato de la exógena, o cómo se mide el tope de cuantías menores. Úsala para «agrega la cuenta 511025 al concepto 5002». No la uses para revisar el formato (validate_exogenous_readiness) ni para crear cuentas (create_puc_account). Requiere el formato ya configurado para el año, la entidad fiscal (NIT) y que la exógena la lleve la tienda, no la organización. Agrega (add), quita (remove) o reemplaza (replace) reglas con su columna y movimiento (débitos, créditos, saldo al corte o neto), cuenta exacta o con subcuentas; el tope va sobre el total del tercero (predeterminado) o por columna. Devuelve las reglas antes y después, y queda en el historial.',
       parameters: {
         type: 'object',
         properties: {
@@ -662,7 +697,7 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
                 column_code: { type: 'string', description: 'Código de la columna del formato.' },
                 account_pattern: { type: 'string', description: 'Código PUC, solo dígitos (p. ej. "511025").' },
                 match_type: { type: 'string', enum: [...EXOGENOUS_MATCH_TYPES], description: 'EXACT = solo esa cuenta; PREFIX = con subcuentas (por defecto).' },
-                movement: { type: 'string', enum: [...EXOGENOUS_MOVEMENTS] },
+                movement: { type: 'string', enum: [...EXOGENOUS_MOVEMENTS], description: 'Qué se toma: DEBIT débitos, CREDIT créditos, BALANCE_AT_CUTOFF saldo al corte, NET_DEBIT_CREDIT débitos menos créditos, NET_CREDIT_DEBIT créditos menos débitos.' },
                 exclude: { type: 'boolean', description: 'true para excluir la cuenta del concepto.' },
                 source: { type: 'string', enum: [...EXOGENOUS_DATA_SOURCES], description: 'Contabilidad (por defecto) o Nómina si el concepto lo admite.' },
                 source_field: { type: 'string', description: 'Dato de nómina (solo con fuente Nómina).' },
@@ -717,13 +752,32 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
             domain: DOMAIN,
           };
         } catch (error) {
-          return previewError(target, describeError(error));
+          return previewError(target, toolErrorMessage(error));
         }
       },
       handler: guard(async (args, context) => {
         // Re-verifica: la configuración pudo cambiar desde la vista previa.
         const plan = await planMapping(args ?? {}, context);
         const t = tenant(context);
+        /** Las reglas y el tope como quedaron guardados, no los calculados. */
+        const readSaved = () =>
+          readBack(
+            () => deps.configService.getConfig(ctx, plan.year, plan.code) as Promise<any>,
+            (saved) => ({
+              version: saved.version ?? null,
+              ...(plan.concept_plan && {
+                reglas: (saved.rules ?? [])
+                  .filter((r: any) => r.concept_code === plan.concept_plan!.concept_code)
+                  .map((r: any) => describeRule(snapshot(r), plan.columns)),
+              }),
+              tope_cuantias_menores:
+                MINOR_AMOUNT_BASIS_LABELS[
+                  (saved.minor_amount_basis ??
+                    DEFAULT_MINOR_AMOUNT_BASIS) as ExogenousMinorAmountBasis
+                ],
+            }),
+            'list_exogenous_configs',
+          );
         const ctx = (await deps.scopeService.resolve({ caller: 'store', access: 'write', ...t }))!;
         let version: number | null = null;
         if (plan.concept_plan) {
@@ -748,9 +802,9 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
             return {
               applied: true,
               partial: true,
-              error: `Las cuentas del concepto ${plan.concept_plan.concept_code} sí quedaron guardadas, pero el tope de cuantías menores no cambió: ${describeError(error)}`,
+              error: `Las cuentas del concepto ${plan.concept_plan.concept_code} sí quedaron guardadas, pero el tope de cuantías menores no cambió: ${toolErrorMessage(error)}`,
               config_version: version,
-              minor_amount_basis: MINOR_AMOUNT_BASIS_LABELS[plan.current_basis],
+              ...(await readSaved()),
             };
           }
         }
@@ -763,10 +817,9 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
           ...(plan.concept_plan
             ? {
                 concept: `${plan.concept_plan.concept_code} · ${plan.concept_plan.concept_name}`,
-                rules: plan.concept_plan.after.map((r) => describeRule(r, plan.columns)),
               }
             : {}),
-          minor_amount_basis: MINOR_AMOUNT_BASIS_LABELS[plan.target_basis ?? plan.current_basis],
+          ...(await readSaved()),
           next_step: 'Ofrece validate_exogenous_readiness para ver cómo queda el formato.',
         };
       }),

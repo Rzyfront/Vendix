@@ -32,6 +32,7 @@ import { TemplateBasePdfEditorComponent } from './template-base-pdf-editor.compo
 import { TemplateBlocksEditorComponent } from './template-blocks-editor.component';
 import { TemplateVariablesPanelComponent } from './template-variables-panel.component';
 import { TemplateVersionsComponent } from './template-versions.component';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 type EditorTab = 'design' | 'versions';
 
@@ -204,6 +205,7 @@ export class TemplatesEditorPageComponent implements OnInit {
   private readonly api = inject(DocumentTemplatesApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly toast = inject(ToastService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly destroyRef = inject(DestroyRef);
@@ -480,6 +482,7 @@ export class TemplatesEditorPageComponent implements OnInit {
       .subscribe({
         next: () => {
           this.toast.success('Plantilla archivada');
+          this.panelHistory.finish();
           this.router.navigate(['/admin/documents/templates']);
         },
         error: (error) => this.fail(error),

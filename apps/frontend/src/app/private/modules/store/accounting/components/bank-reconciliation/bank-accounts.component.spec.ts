@@ -47,6 +47,7 @@ describe('BankAccountsComponent & BankAccountFormModalComponent (QUI-1061)', () 
         'getBankAccounts',
         'getBankAccountScopeContext',
         'getReconciliations',
+        'getCapabilities',
         'createBankAccount',
         'updateBankAccount',
         'deleteBankAccount',
@@ -60,6 +61,9 @@ describe('BankAccountsComponent & BankAccountFormModalComponent (QUI-1061)', () 
     );
     reconciliationStub.getReconciliations.and.returnValue(
       of({ success: true, data: [] }),
+    );
+    reconciliationStub.getCapabilities.and.returnValue(
+      of({ success: true, data: { enabled: false, basis: null } }),
     );
     reconciliationStub.createBankAccount.and.returnValue(
       of({ success: true, data: makeAccount({ id: 99, store_id: null }) }),
@@ -215,6 +219,53 @@ describe('BankAccountsComponent & BankAccountFormModalComponent (QUI-1061)', () 
 
     cmp.editAccount(cmp.accounts()[0]);
     expect(cmp.isFormModalOpen()).toBeFalse();
+  });
+
+  it('una cuenta compartida sin saldo no se pinta ni se suma como cero', () => {
+    setup(
+      {
+        fiscal_scope: 'ORGANIZATION',
+        can_manage_accounts: false,
+        can_manage_organization_accounts: false,
+        current_store_id: 10,
+        stores: [],
+        duplicate_number_warnings: [],
+      },
+      [
+        makeAccount({ opening_balance: null, current_balance: null }),
+        makeAccount({ id: 2, current_balance: 300 }),
+      ],
+    );
+    const cmp = TestBed.createComponent(BankAccountsComponent).componentInstance;
+    expect(cmp.stats().total_balance).toBe(300);
+    expect(cmp.stats().balance_hidden).toBeFalse();
+    cmp.accounts.update((all) => all.slice(0, 1));
+    expect(cmp.stats().balance_hidden).toBeTrue();
+  });
+
+  it('editar una cuenta sin saldo visible no lo manda como cero', () => {
+    setup({
+      fiscal_scope: 'STORE',
+      can_manage_accounts: true,
+      can_manage_organization_accounts: false,
+      current_store_id: 10,
+      stores: [],
+      duplicate_number_warnings: [],
+    });
+    const fixture = TestBed.createComponent(BankAccountFormModalComponent);
+    fixture.componentRef.setInput(
+      'editAccount',
+      makeAccount({ opening_balance: null }),
+    );
+    fixture.componentInstance.form = {
+      name: 'Principal',
+      bank_name: 'Nequi',
+      account_number: '1',
+      opening_balance: 0,
+    };
+    fixture.componentInstance.onSave();
+    const [, dto] = reconciliationStub.updateBankAccount.calls.mostRecent().args;
+    expect('opening_balance' in dto).toBeFalse();
   });
 
   it('keeps canCreateAccount false while scopeContext is loading (avoids button flicker)', () => {

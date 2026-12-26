@@ -27,6 +27,7 @@ export const CASH_METHOD_LABELS: Readonly<Record<string, string>> = {
   cash: 'Efectivo',
   card: 'Tarjeta',
   bank_transfer: 'Transferencia',
+  check: 'Cheque',
   voucher: 'Datáfono',
   wompi: 'Wompi',
   wallet: 'Wallet',

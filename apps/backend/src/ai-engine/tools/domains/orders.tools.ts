@@ -1,8 +1,9 @@
-import { HttpException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { ErrorCodes } from '../../../common/errors';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import {
   OrdersService,
   SORTABLE_COLUMNS,
@@ -43,10 +44,35 @@ import {
   summarizeItems,
   toStockLines,
 } from '../_adapters/order.adapter';
+import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-labels.util';
 import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/utils/credit-payment-legs.util';
+import { orderBalanceDue } from '../../../domains/store/orders/shared/pending-balance.util';
+import { requiresPaymentRegistration } from '../../../domains/store/orders/order-flow/order-action-policy.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
+import {
+  StockControlReader,
+  describeOff,
+  offNextStep,
+  planStockControl,
+  stockControlResult,
+} from './stock-control.helper';
+import {
+  describeToolError,
+  toolFailure,
+  toolNextStep,
+} from '../tool-error-guide';
+import { TOOL_ERROR_MESSAGES_ES } from '../tool-error-messages.es';
+import { findCashSessionBlock } from './tool-write-helpers';
+import { ReadBack, cautionSummary, readBack, warningsLine } from './read-back';
+import { withReadMany } from '../read-many';
+import type { ReturnDecisionService } from '../../../domains/store/orders/order-flow/services/return-decision.service';
+import {
+  createReturnDecisionTool,
+  refundDecisionProblem,
+  returnChoices,
+} from './return-decision.tool';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
 export const BLIND_CLOSE_STATUS_MESSAGE =
@@ -60,6 +86,10 @@ export interface OrdersToolDeps {
   refundFlowService: RefundFlowService;
   stockValidatorService: StockValidatorService;
   ordersBulkService: OrdersBulkService;
+  /** Dice qué productos manejan inventario. */
+  adjustmentsService?: StockControlReader;
+  /** Reponer o que el cliente lo asuma (QUI-1402). */
+  returnDecisionService?: ReturnDecisionService;
 }
 
 // Derivados de los enums Prisma generados — nunca copias a mano: si el schema
@@ -188,25 +218,15 @@ function toValidatedDto<T extends object>(
   };
 }
 
-/** Traduce una excepción del dominio a texto narrable (doctrina `{error, next_step}`). */
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    return {
-      message: Array.isArray(raw) ? raw.join('; ') : String(raw ?? error.message),
-    };
-  }
-  return { message: (error as any)?.message ?? 'error desconocido' };
+/** What a charge, a dispatch, a cancellation or a refund leaves on the order. */
+function orderFootprint(order: any): string {
+  return JSON.stringify([
+    order?.state,
+    num(order?.grand_total),
+    order?.shipping_method_id ?? null,
+    (order?.payments ?? []).map((p: any) => [p.id, p.state, num(p.amount)]),
+    (order?.refunds ?? []).map((r: any) => [r.state, num(r.amount)]),
+  ]);
 }
 
 function isStockShortage(code?: string): boolean {
@@ -397,6 +417,89 @@ function methodAvailabilityError(
   return null;
 }
 
+const VOIDED_PAYMENT_NEXT_STEP =
+  'Explícale esto a la persona y, solo si confirma, repite con confirm_voided_payment: true.';
+
+/** QUI-1359 — Wompi ya anuló un pago de la venta y el dinero saldría por otro medio. */
+function voidedPaymentNotice(calc: any, method: unknown): string | null {
+  return calc?.voided_payment && method !== 'original_payment'
+    ? String(calc.voided_payment.message)
+    : null;
+}
+
+/** Lo guardado en la orden, tal como lo muestra su pantalla. */
+function savedOrder(order: any) {
+  return {
+    numero: order.order_number ?? null,
+    estado: String(order.state),
+    total: num(order.grand_total),
+    pagado: num(order.total_paid),
+    saldo_pendiente: orderBalanceDue(order),
+  };
+}
+
+/** Guía y transportadora: `shipOrder` las guarda como JSON en `internal_notes`. */
+function savedTracking(order: any) {
+  let saved: any;
+  try {
+    saved = JSON.parse(order.internal_notes)?._flow_metadata;
+  } catch {
+    // Notas en texto libre: no hay guía guardada.
+  }
+  return {
+    guia: saved?.tracking_number ?? null,
+    transportadora: saved?.carrier ?? null,
+  };
+}
+
+function savedLines(order: any): string {
+  return summarizeItems(
+    (order.order_items ?? []).filter((line: any) => !line.cancelled_at),
+  );
+}
+
+/**
+ * `done` solo si el estado leído es uno de los esperados. Si no se pudo releer
+ * queda la nota de `readBack`; si quedó en otro estado, se dice cuál. `nota` es
+ * para Vex; `summary`, para la persona: es lo que muestra un plan de varios pasos.
+ */
+function stateNote(
+  check: ReadBack<{ estado: string }>,
+  expected: readonly string[],
+  done: string,
+): { nota: string; summary?: string } {
+  if (!check.verificado) return { nota: check.nota };
+  const { estado } = check.quedo;
+  if (expected.includes(estado)) return { nota: done };
+  const label = (state: string) => ORDER_STATE_LABELS[state] ?? state;
+  return {
+    nota: `Ojo: la orden quedó en «${estado}», no en «${expected[0]}». Dilo así; no digas que quedó hecho ni lo repitas sin mirar antes get_order.`,
+    summary: `Ojo: la orden quedó en «${label(estado)}», no en «${label(expected[0])}».`,
+  };
+}
+
+/**
+ * `payOrder` solo respeta `amount` al registrar el pago de una orden pendiente
+ * de pago, de contado; en las demás cobra el saldo completo sin avisar. Un
+ * abono que no se va a respetar se rechaza aquí, antes de mover dinero. A
+ * crédito el abono sí existe: se recibe en Cartera.
+ */
+function partialPaymentBlock(order: any, dto: PayOrderDto, balance: number) {
+  const cents = (value: number) => Math.round(value * 100);
+  if (dto.amount == null || cents(dto.amount) >= cents(balance)) return null;
+  if (dto.payment_type === PaymentType.DIRECT && requiresPaymentRegistration(order)) {
+    return null;
+  }
+  const { code } = ErrorCodes.PAY_PARTIAL_NOT_ALLOWED_001;
+  return {
+    code,
+    message: TOOL_ERROR_MESSAGES_ES[code],
+    next_step: order.payment_form === '2'
+      ? 'No se cobró nada. Es una venta a crédito: busca su cuenta con list_receivables y propón el abono con collect_receivable.'
+      : `No se cobró nada. Di que esta orden no admite abonos y pregunta si cobra el saldo completo (${balance}); si acepta, propón el cobro sin amount.`,
+  };
+}
+
 export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
   const {
     ordersService,
@@ -406,14 +509,75 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
     refundFlowService,
     stockValidatorService,
     ordersBulkService,
+    adjustmentsService,
+    returnDecisionService,
   } = deps;
+
+  /** Relee la orden con la misma lectura de su pantalla. */
+  const readOrderBack = <R>(orderId: number, project: (order: any) => R) =>
+    readBack(() => ordersService.findOne(orderId), project, 'get_order');
+
+  /**
+   * Lo que `payOrder` va a cobrar: el saldo menos el anticipo retenido de la
+   * atención, con la misma lectura que usa el cobro (y sus mismos rechazos).
+   */
+  async function chargeableBalance(orderId: number, order: any) {
+    const deposit =
+      order.service_session_id != null
+        ? await orderFlowService.previewServiceSessionHeldDeposit(orderId)
+        : 0;
+    return { deposit, balance: num(Math.max(orderBalanceDue(order) - deposit, 0)) };
+  }
+
+  /**
+   * A code tells Vex "nothing was applied", so it needs two proofs: the service
+   * refused (4xx) and the order, read again, is as it was before the call.
+   * `payOrder` or a refund can also refuse after writing part of it; without
+   * the code the write stays unknown and Vex checks instead of repeating it.
+   */
+  async function refusalCode(
+    error: unknown,
+    orderId: number,
+    before: string | undefined,
+  ): Promise<{ error_code?: string }> {
+    const { error_code } = toolFailure(error, 'orders');
+    if (!error_code) return {};
+    // The service was never called.
+    if (before === undefined) return { error_code };
+    const after = await ordersService.findOne(orderId).catch(() => null);
+    return after && orderFootprint(after) === before ? { error_code } : {};
+  }
+
+  /**
+   * Renglones que el reembolso devolvería al inventario (o daría de baja) y no
+   * lo manejan. No cuentan los platos de cocina, que devuelven o pierden sus
+   * insumos, ni los servicios, que no tienen nada que devolver.
+   */
+  function refundControl(order: any, calcItems: any[]) {
+    const moving = new Set(
+      (calcItems ?? [])
+        .filter((item) => item.inventory_action !== 'no_return')
+        .map((item) => Number(item.order_item_id)),
+    );
+    return planStockControl(
+      adjustmentsService,
+      (order?.order_items ?? []).filter(
+        (line: any) =>
+          moving.has(Number(line.id)) &&
+          line.products?.product_type !== 'service' &&
+          !(
+            line.products?.product_type === 'prepared' && line.skip_kds !== true
+          ),
+      ),
+    );
+  }
 
   const noStore = (what: string) =>
     JSON.stringify({
       error: `Sin tienda en contexto: ${what} está acotado por tienda.`,
     });
 
-  return [
+  return withReadMany([
     // ─── find_order ──────────────────────────────────────────────────
     {
       name: 'find_order',
@@ -421,7 +585,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Localiza una orden a partir de lo que el usuario dice en voz alta: un número de orden ("la ORD2608030012"), un fragmento de ese número ("la que termina en 12"), o el nombre / correo del cliente ("el pedido de Marcela Ríos"). Es el PRIMER paso de cualquier flujo sobre una orden concreta: devuelve el order_id que get_order y get_dispatch_status necesitan. Si vuelve más de una candidata, muéstrale las opciones al usuario en vez de adivinar. Para listar órdenes por filtros (estado, fecha, canal) y no por nombre, usa list_orders.',
+        'Localiza una orden por lo que dice la persona: el número («la ORD2608030012»), un trozo de él o el nombre o correo del cliente. Úsala para «busca el pedido de Marcela Ríos» o «la orden que termina en 12». No la uses para listar por estado, fecha o canal (list_orders) ni para ver el detalle (get_order). No tiene requisitos; las órdenes de invitado no aparecen por nombre. Devuelve las candidatas con su order_id, estado, total y saldo, y si hay más; es el primer paso de cualquier flujo sobre una orden. Si hay varias, muéstralas en vez de adivinar. Ejemplo: query "Marcela".',
       parameters: {
         type: 'object',
         properties: {
@@ -450,8 +614,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         const search = String(args.query ?? '').trim();
         if (!search) {
           return JSON.stringify({
-            error:
-              'query vacío. Pásale el número de orden o el nombre del cliente.',
+            error: 'Falta qué buscar.',
+            next_step:
+              'Pregunta el número de orden o el nombre del cliente; para listar por filtros usa list_orders.',
           });
         }
 
@@ -504,7 +669,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo buscar la orden: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudo buscar la orden: ${describeToolError(error).message}`,
+            next_step: 'Intenta con el número de orden o usa list_orders.',
           });
         }
       },
@@ -517,7 +683,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Lista órdenes de la tienda filtradas por estado, canal, cliente o rango de fechas, con paginación. Úsala para "¿qué órdenes tengo pendientes?", "muéstrame las ventas de ayer", "¿qué falta por despachar?" o "las compras de este cliente". Devuelve filas compactas: para el detalle completo de una de ellas llama después a get_order con su order_id. Si el usuario nombra a un cliente o un número de orden, find_order es más directa.',
+        'Lista las órdenes de la tienda por estado, canal, cliente o fechas. Úsala para «qué órdenes tengo pendientes» o «las ventas de ayer». No la uses para una orden concreta por número o nombre (find_order) ni para su detalle (get_order). No tiene requisitos; para filtrar por fecha van juntas date_from y date_to, porque una sola se ignora. Devuelve filas compactas por páginas (10 por defecto, máximo 50) con el total y si hay más. Resume en vez de enumerar todo. Ejemplo: state "processing", date_from "2026-10-01", date_to "2026-10-07".',
       parameters: {
         type: 'object',
         properties: {
@@ -657,7 +823,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudieron listar las órdenes: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudieron listar las órdenes: ${describeToolError(error).message}`,
+            next_step: 'Quita algún filtro o busca la orden con find_order.',
           });
         }
       },
@@ -670,7 +837,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Detalle completo de UNA orden: renglones con cantidades y precios, totales desglosados (subtotal, descuento, impuesto, envío, propina), pagos aplicados y saldo pendiente, cliente, dirección de envío, método de envío y factura electrónica si ya se emitió. Úsala cuando el usuario pregunte "¿qué traía ese pedido?", "¿ya está pagado?", "¿cuánto debe?" o para responder cualquier duda sobre una orden concreta. Requiere el order_id: si solo tienes el número o el nombre del cliente, llama antes a find_order.',
+        'Detalle completo de una orden. Úsala para «qué traía ese pedido» o «cuánto debe». No la uses para buscar la orden (find_order) ni para ver sus cambios en el tiempo (get_order_timeline). Requiere el order_id: si solo tienes el número o el cliente, usa antes find_order. Devuelve renglones con cantidades y precios (avisa si no van todos), totales (subtotal, descuento, impuesto, envío, propina), pagos y saldo, cliente, dirección, método de envío y factura electrónica si ya se emitió; el correo del cliente, solo con detail=true. Ejemplo: order_id 412.',
       parameters: {
         type: 'object',
         properties: {
@@ -678,6 +845,10 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             type: 'number',
             description:
               'Identificador interno de la orden, tal como lo devuelve find_order o list_orders. No es el número de orden visible.',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Incluye el correo del cliente (por defecto false).',
           },
         },
         required: ['order_id'],
@@ -696,8 +867,13 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         try {
           const order: any = await ordersService.findOne(orderId);
 
-          const items = (order.order_items ?? []).slice(0, MAX_DETAIL_ITEMS);
-          const truncated = (order.order_items?.length ?? 0) - items.length;
+          // Una IA externa sigue la lista por páginas: aquí no se le corta nada.
+          const all_items: any[] = order.order_items ?? [];
+          const items =
+            RequestContextService.getContext()?.external_ai === true
+              ? all_items
+              : all_items.slice(0, MAX_DETAIL_ITEMS);
+          const truncated = all_items.length - items.length;
 
           const shipping =
             order.addresses_orders_shipping_address_idToaddresses ??
@@ -722,7 +898,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             cliente: {
               customer_id: order.customer_id ?? null,
               nombre: customerName(order),
-              email: order.users?.email ?? null,
+              ...(args.detail === true && {
+                email: order.users?.email ?? null,
+              }),
               telefono: order.users?.phone ?? null,
             },
             totales: {
@@ -733,7 +911,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               propina: num(order.tip_amount),
               total: num(order.grand_total),
               pagado: num(order.total_paid),
-              saldo_pendiente: num(order.remaining_balance),
+              saldo_pendiente: orderBalanceDue(order),
             },
             items: items.map((i: any) => ({
               product_id: i.product_id ?? null,
@@ -746,7 +924,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             })),
             ...(truncated > 0 && {
               items_omitidos: truncated,
-              items_nota: `La orden tiene ${order.order_items.length} renglones; se muestran los primeros ${MAX_DETAIL_ITEMS}. Dile al usuario que hay más en vez de afirmar que estos son todos.`,
+              items_nota: `La orden tiene ${all_items.length} renglones; se muestran los primeros ${MAX_DETAIL_ITEMS}. Dile al usuario que hay más en vez de afirmar que estos son todos.`,
             }),
             pagos: (order.payments ?? []).map((p: any) => ({
               payment_id: p.id,
@@ -782,7 +960,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se encontró la orden ${orderId} en esta tienda, o no se pudo leer: ${error?.message ?? 'error desconocido'}`,
+            error: `No se encontró la orden ${orderId} en esta tienda, o no se pudo leer: ${describeToolError(error).message}`,
+            next_step: 'Busca la orden con find_order y usa el order_id que devuelve.',
           });
         }
       },
@@ -795,7 +974,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Estado de la caja registradora: si hay una sesión abierta, quién la abrió, con cuánto base, y el arqueo esperado en el momento (ventas del turno por método de pago, entradas y salidas de efectivo, devoluciones y el efectivo que debería haber en el cajón). Úsala para "¿está abierta la caja?", "¿cuánto llevamos hoy en caja?", "¿cuánto efectivo debería tener?" o antes de que el usuario intente cobrar y se tope con que no hay turno abierto. El efectivo esperado que devuelve es la cifra autoritativa del cierre: no la recalcules. Para analizar un cierre ya hecho (contado vs esperado, diferencia, salidas de efectivo) usa get_cash_session_close_report.',
+        'Estado de la caja: si hay turno abierto, quién lo abrió, con qué base y cuánto efectivo debería haber. Úsala para «¿hay caja abierta?», «cuánto llevamos hoy» o antes de record_cash_movement y close_cash_session. No la uses para analizar un cierre ya hecho (get_cash_session_close_report) ni para el historial de turnos (list_cash_sessions). No tiene requisitos; con cierre de caja ciego no se entrega el arqueo de una caja sin cerrar. Devuelve el turno y, si se puede, el arqueo: ventas por método, entradas, salidas, devoluciones y efectivo esperado, que es la cifra oficial: no la recalcules. Con view=open_session devuelve en session solo la caja abierta más reciente de la tienda, o null, sin arqueo.',
       parameters: {
         type: 'object',
         properties: {
@@ -809,6 +988,21 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             type: 'number',
             description:
               'Consulta una sesión concreta, incluso ya cerrada. Ignora scope.',
+          },
+          view: {
+            type: 'string',
+            enum: ['summary', 'open_session'],
+            description:
+              'summary (por defecto): turno y arqueo. open_session: solo la caja abierta, sin cifras del turno.',
+          },
+          user_id: {
+            type: 'number',
+            description: 'Con open_session: solo la abierta por este usuario.',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Con open_session: trae la sesión completa (por defecto false).',
           },
         },
       },
@@ -973,7 +1167,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo leer el estado de caja: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudo leer el estado de caja: ${describeToolError(error).message}`,
+            next_step: 'Mira las cajas y sus turnos con list_cash_sessions.',
           });
         }
       },
@@ -986,7 +1181,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'En qué va el despacho de una orden: qué remisiones se le generaron, en qué estado está cada una (borrador, confirmada, entregada, facturada) y, renglón por renglón, cuántas unidades ya salieron y cuántas siguen pendientes. Úsala para "¿ya se despachó ese pedido?", "¿qué falta por enviar?" o "¿cuándo se entregó?". Las remisiones anuladas no cuentan. Requiere el order_id — obténlo con find_order.',
+        'En qué va el despacho de una orden. Úsala para «ya se despachó ese pedido» o «qué falta por enviar». No la uses para despachar (ship_order) ni para listar remisiones de toda la tienda (list_dispatch_notes). Requiere el order_id (de find_order). Devuelve cada remisión con su estado (las anuladas no cuentan) y, renglón por renglón, cuántas unidades ya salieron y cuántas faltan.',
       parameters: {
         type: 'object',
         properties: {
@@ -1084,7 +1279,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         } catch (error: any) {
           return JSON.stringify({
-            error: `No se pudo leer el estado de despacho: ${error?.message ?? 'error desconocido'}`,
+            error: `No se pudo leer el estado de despacho: ${describeToolError(error).message}`,
+            next_step: 'Confirma la orden con find_order o mira get_order.',
           });
         }
       },
@@ -1096,7 +1292,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Crea una orden de venta con sus renglones. Antes de proponerla consulta check_stock_availability (o get_product) para confirmar existencias: por defecto la tienda NO permite sobreventa y la creación se rechaza si falta stock. Los renglones reemplazan nada: es una orden nueva. Si el usuario nombra un cliente, resuelve su customer_id con find_customer; sin cliente la orden queda como venta de mostrador.',
+        'Crea una orden de venta nueva con sus renglones, sin cobrarla. Úsala para «anota un pedido de 2 cafés para Marta». No la uses para cobrar en el acto (create_pos_payment) ni para cambiar una orden ya creada (manage_order_items). Requiere al menos un renglón y stock: la tienda por defecto no vende sin existencias, confírmalas antes con get_stock_levels o get_product; los platos preparados con variantes exigen la variante. Si nombra un cliente, sácale el customer_id con find_customer; sin cliente queda como venta de mostrador. Devuelve la orden creada con su número y total. Ejemplo: items con product_name "Café", quantity 2, unit_price 4000.',
       parameters: {
         type: 'object',
         properties: {
@@ -1238,7 +1434,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target,
             changes: [],
-            message: `No se pudo validar el stock: ${describeError(error).message}`,
+            message: `No se pudo validar el stock: ${describeToolError(error).message}`,
           };
         }
         if (short.length) {
@@ -1248,7 +1444,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             changes: [],
             message:
               `Sin stock suficiente y la tienda no permite sobreventa: ${formatShortfalls(short)}. ` +
-              'Ajusta las cantidades o consulta check_stock_availability para ver el disponible real.',
+              'Ajusta las cantidades o consulta get_stock_levels para ver el disponible real.',
           };
         }
         return {
@@ -1344,24 +1540,31 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               error: `Sin stock suficiente: ${formatShortfalls(short)}.`,
               next_step:
-                'Ajusta las cantidades al disponible real (check_stock_availability) o pide al dueño activar la sobreventa en ajustes de inventario.',
+                'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa en ajustes de inventario.',
             });
           }
-          const created: any = await ordersService.create(validated.dto, {
-            id: context.user_id,
-          });
+          const created: any = await ordersService.create(
+            validated.dto,
+            { id: context.user_id },
+            { created_by_agent: true },
+          );
+          const check = await readOrderBack(created.id, (order) => ({
+            ...savedOrder(order),
+            renglones: savedLines(order),
+          }));
           return JSON.stringify({
             orden_creada: {
               order_id: created.id,
               numero: created.order_number,
-              estado: created.state,
-              total: num(created.grand_total ?? subtotal),
             },
-            next_step:
-              'La orden quedó creada con stock reservado. Usa pay_order para cobrarla.',
+            ...check,
+            ...(check.verificado && {
+              next_step:
+                'La orden quedó creada con stock reservado. Usa pay_order para cobrarla.',
+            }),
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (isStockShortage(info.code)) {
             const fresh = await stockValidatorService
               .findInsufficientLines(toStockLines(normalized), {
@@ -1371,13 +1574,13 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               error: `Sin stock suficiente: ${fresh.length ? formatShortfalls(fresh) : info.message}.`,
               next_step:
-                'Ajusta las cantidades al disponible real (check_stock_availability) o pide al dueño activar la sobreventa en ajustes de inventario.',
+                'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa en ajustes de inventario.',
             });
           }
           return JSON.stringify({
             error: `No se pudo crear la orden: ${info.message}`,
             next_step:
-              'Revisa los datos con get_product/find_customer y vuelve a intentarlo.',
+              'Mira primero con find_order si la orden quedó creada; revisa los datos con get_product y find_customer antes de proponer otra.',
           });
         }
       },
@@ -1389,7 +1592,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Reemplaza la lista COMPLETA de renglones de una orden en estado created o draft: lo que pases en items es lo que queda, lo demás se quita. Lee primero el detalle con get_order para partir de la lista actual. Valida stock sin sobreventa y exige product_variant_id en productos con variantes.',
+        'Reemplaza la lista completa de renglones de una orden: lo que pases en items es lo que queda. Úsala para «agrégale una gaseosa al pedido 412» o «quítale el postre». No la uses para crear una orden (create_order) ni para devolver algo ya entregado (refund_order). Requiere orden en created o draft, sin factura que la bloquee, sin abonos de crédito, sin cuenta dividida y, si es de mesa, que se pueda editar; en productos con variantes exige product_variant_id y valida stock. Parte de la lista actual leyéndola con get_order. Devuelve la orden con sus renglones nuevos.',
       parameters: {
         type: 'object',
         properties: {
@@ -1490,7 +1693,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Editar renglones',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         if (order.state !== 'created' && order.state !== 'draft') {
@@ -1512,7 +1715,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: `Orden ${order.order_number} de ${customerName(order)}`,
             changes: [],
-            message: `No se pudo validar el stock: ${describeError(error).message}`,
+            message: `No se pudo validar el stock: ${describeToolError(error).message}`,
           };
         }
         if (short.length) {
@@ -1522,7 +1725,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             changes: [],
             message:
               `Sin stock suficiente y la tienda no permite sobreventa: ${formatShortfalls(short)}. ` +
-              'Ajusta las cantidades o consulta check_stock_availability.',
+              'Ajusta las cantidades o consulta get_stock_levels.',
           };
         }
         return {
@@ -1584,24 +1787,21 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               error: `Sin stock suficiente: ${formatShortfalls(short)}.`,
               next_step:
-                'Ajusta las cantidades al disponible real (check_stock_availability) o pide al dueño activar la sobreventa.',
+                'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa.',
             });
           }
-          const updated: any = await ordersService.updateOrderItems(
-            orderId,
-            validated.dto,
-          );
+          await ordersService.updateOrderItems(orderId, validated.dto);
           return JSON.stringify({
-            orden_actualizada: {
-              order_id: updated?.id ?? orderId,
-              numero: updated?.order_number ?? null,
-              estado: updated?.state ?? null,
-              total: num(updated?.grand_total),
-            },
+            orden_actualizada: { order_id: orderId },
             nota: 'La lista de renglones se reemplazó completa y las reservas de stock se ajustaron.',
+            // Sin relectura, su nota reemplaza a la de arriba.
+            ...(await readOrderBack(orderId, (order) => ({
+              ...savedOrder(order),
+              renglones: savedLines(order),
+            }))),
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (isStockShortage(info.code)) {
             const fresh = await stockValidatorService
               .findInsufficientLines(toStockLines(normalized), {
@@ -1612,13 +1812,13 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             return JSON.stringify({
               error: `Sin stock suficiente: ${fresh.length ? formatShortfalls(fresh) : info.message}.`,
               next_step:
-                'Ajusta las cantidades al disponible real (check_stock_availability) o pide al dueño activar la sobreventa.',
+                'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa.',
             });
           }
           return JSON.stringify({
             error: `No se pudieron editar los renglones: ${info.message}`,
             next_step:
-              'Lee la orden con get_order para ver su estado actual y vuelve a intentarlo.',
+              'Lee la orden con get_order para ver su estado y renglones actuales antes de proponer otro cambio.',
           });
         }
       },
@@ -1630,7 +1830,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Cobra una orden (registra el pago y la mueve a processing). Lee primero get_order para conocer el saldo pendiente y get_cash_session_status para confirmar que hay caja abierta. El cobro también valida stock: sin existencias se bloquea salvo que la tienda permita sobreventa.',
+        'Cobra una orden que ya existe y la pasa a processing. Úsala para «cóbrale a Marta su orden en efectivo». No la uses para vender y cobrar en un solo paso (create_pos_payment) ni para saber si ya se pagó (get_payment_status). Requiere que la orden no esté cerrada ni cancelada, turno de caja abierto si la tienda lo exige (get_cash_session_status), método de envío si el pedido se despacha, y stock salvo sobreventa permitida. Lee antes get_order para conocer el saldo. Devuelve total, pagado y saldo; con saldo es un pago parcial. Ejemplo: order_id 412, store_payment_method_id 3.',
       parameters: {
         type: 'object',
         properties: {
@@ -1642,7 +1842,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           store_payment_method_id: {
             type: 'number',
             description:
-              'Método de pago de la tienda (el mismo id del checkout/POS).',
+              'Método de pago de la tienda (sale de list_payment_methods).',
           },
           payment_type: {
             type: 'string',
@@ -1652,7 +1852,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           amount: {
             type: 'number',
             description:
-              'Monto a cobrar. Si es menor que el saldo queda como pago parcial; si no viene se cobra el saldo total.',
+              'Monto a cobrar; si no viene se cobra el saldo total. Uno menor es un abono: solo con payment_type direct y la orden en pending_payment.',
           },
           amount_received: {
             type: 'number',
@@ -1718,7 +1918,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Cobrar orden',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         if ((TERMINAL_ORDER_STATES as readonly string[]).includes(order.state)) {
@@ -1726,24 +1926,50 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: `Orden ${order.order_number} de ${customerName(order)}`,
             changes: [],
-            message: `La orden está en estado '${order.state}': ya no acepta cobros.`,
+            message: `La orden está en estado '${order.state}': ya no acepta cobros. Revisa sus pagos con get_order.`,
           };
         }
-        let cashWarning: string | null = null;
+        let charge: Awaited<ReturnType<typeof chargeableBalance>>;
         try {
-          const active = await sessionsService.getActiveSession(
-            context.user_id,
-          );
-          if (!active) {
-            cashWarning =
-              'El usuario no tiene turno de caja abierto a su nombre; si la tienda exige caja para cobrar, habrá que abrir caja primero (ver get_cash_session_status).';
-          }
-        } catch {
-          cashWarning = null;
+          charge = await chargeableBalance(orderId, order);
+        } catch (error: any) {
+          const info = describeToolError(error);
+          return {
+            status: 'error',
+            target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: info.message,
+            ...(info.code && { errorCode: info.code }),
+            domain: 'orders',
+          };
         }
-        const balance = num(order.remaining_balance);
+        const { balance, deposit } = charge;
+        const partialBlock = partialPaymentBlock(order, validated.dto, balance);
+        if (partialBlock) {
+          return {
+            status: 'error',
+            target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: partialBlock.message,
+            errorCode: partialBlock.code,
+            domain: 'orders',
+          };
+        }
+        const cashBlock = await findCashSessionBlock(
+          sessionsService,
+          context.user_id,
+        );
+        if (cashBlock) {
+          return {
+            status: 'error',
+            target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            ...cashBlock,
+            domain: 'orders',
+          };
+        }
         return {
-          status: cashWarning ? 'warning' : 'ok',
+          status: 'ok',
           target: `Cobrar orden ${order.order_number} de ${customerName(order)}`,
           changes: [
             {
@@ -1762,7 +1988,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               to: `Método #${validated.dto.store_payment_method_id} (${validated.dto.payment_type})`,
             },
           ],
-          ...(cashWarning ? { message: cashWarning } : {}),
+          ...(deposit > 0 && {
+            message: `El saldo ya descuenta el anticipo de ${deposit}.`,
+          }),
           domain: 'orders',
         };
       },
@@ -1796,6 +2024,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step: 'Corrige los campos indicados y vuelve a proponer el cobro.',
           });
         }
+        let before: string | undefined;
         try {
           const fresh: any = await ordersService.findOne(orderId);
           if (
@@ -1803,38 +2032,70 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           ) {
             return JSON.stringify({
               error: `La orden cambió a estado '${fresh.state}' y ya no acepta cobros.`,
-              next_step: 'Lee la orden con get_order para ver su estado actual.',
+              error_code: ErrorCodes.ORD_STATUS_001.code,
+              next_step:
+                'Lee la orden con get_order para ver su estado actual.',
+            });
+          }
+          before = orderFootprint(fresh);
+          const { balance } = await chargeableBalance(orderId, fresh);
+          const partialBlock = partialPaymentBlock(fresh, validated.dto, balance);
+          if (partialBlock) {
+            return JSON.stringify({
+              error: partialBlock.message,
+              error_code: partialBlock.code,
+              next_step: partialBlock.next_step,
             });
           }
           await orderFlowService.payOrder(orderId, validated.dto);
-          const paid: any = await ordersService.findOne(orderId);
+          const seen = new Set((fresh.payments ?? []).map((p: any) => p.id));
+          const check = await readOrderBack(orderId, (order) => {
+            const waiting = (order.payments ?? []).filter(
+              (p: any) =>
+                !seen.has(p.id) && ['pending', 'authorized'].includes(p.state),
+            );
+            return {
+              ...savedOrder(order),
+              ...(waiting.length && {
+                cobro_por_confirmar: num(
+                  waiting.reduce((sum: number, p: any) => sum + num(p.amount), 0),
+                ),
+              }),
+            };
+          });
           return JSON.stringify({
-            cobro: {
-              order_id: orderId,
-              numero: paid.order_number,
-              estado: paid.state,
-              total: num(paid.grand_total),
-              pagado: num(paid.total_paid),
-              saldo_pendiente: num(paid.remaining_balance),
-            },
-            next_step:
-              Number(paid.remaining_balance ?? 0) > 0
-                ? 'Quedó un saldo pendiente: es un pago parcial.'
-                : 'La orden quedó totalmente pagada. Usa ship_order para despacharla si es a domicilio.',
+            cobro: { order_id: orderId },
+            ...check,
+            ...(check.verificado && {
+              next_step: check.quedo.cobro_por_confirmar
+                ? 'El cobro quedó PENDIENTE: el dinero todavía no está confirmado. No digas que ya se pagó ni lo cobres otra vez.'
+                : check.quedo.saldo_pendiente > 0
+                  ? 'Quedó un saldo pendiente: es un pago parcial.'
+                  : 'La orden quedó totalmente pagada. Usa ship_order para despacharla si es a domicilio.',
+            }),
+            ...cautionSummary(
+              check.verificado && check.quedo.cobro_por_confirmar
+                ? 'El cobro quedó pendiente: el dinero todavía no está confirmado. No lo cobres otra vez.'
+                : null,
+            ),
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
+          const refusal = await refusalCode(error, orderId, before);
           if (isStockShortage(info.code)) {
             return JSON.stringify({
               error: `El cobro se bloqueó por falta de stock: ${info.message}.`,
+              ...refusal,
               next_step:
-                'Revisa el disponible con check_stock_availability; el cobro exige stock salvo sobreventa explícita en ajustes.',
+                'Revisa el disponible con get_stock_levels; el cobro exige stock salvo sobreventa explícita en ajustes.',
             });
           }
           return JSON.stringify({
             error: `No se pudo cobrar la orden: ${info.message}`,
+            ...refusal,
             next_step:
-              'Verifica el estado con get_order y la caja con get_cash_session_status, y reintenta.',
+              toolNextStep(info.code) ??
+              'Comprueba primero con get_order si quedó algún pago y la caja con get_cash_session_status antes de proponer otro cobro. Si falta el método de envío, la persona lo asigna en la orden.',
           });
         }
       },
@@ -1846,7 +2107,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Despacha una orden en processing (la mueve a shipped y consume las reservas de stock). Lee primero get_order y get_dispatch_status: la orden debe estar pagada/en processing y, si es a domicilio, necesita método de envío asignado.',
+        'Despacha una orden y la pasa a shipped, consumiendo el stock apartado. Úsala para «despacha el pedido 412». No la uses para marcarla entregada (deliver_order_items) ni para cambiar el estado a mano (update_order_status). Requiere la orden en processing (ya cobrada), método de envío si va a domicilio y, en restaurantes, la cocina lista. Lee antes get_order y get_dispatch_status. Devuelve el número y el estado con que quedó. Ejemplo: order_id 412, tracking_number "GU-998".',
       parameters: {
         type: 'object',
         properties: {
@@ -1927,7 +2188,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Despachar orden',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         if (order.state !== 'processing') {
@@ -1966,7 +2227,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           ...(needsMethod
             ? {
                 message:
-                  'La orden necesita despacho y no tiene método de envío asignado: el despacho será rechazado salvo que pases shipping_method_id.',
+                  'La orden necesita despacho y no tiene método de envío asignado: el despacho será rechazado salvo que pases shipping_method_id (los métodos se ven con list_shipping_config).',
               }
             : {}),
           domain: 'orders',
@@ -2002,30 +2263,44 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step: 'Corrige los campos indicados y vuelve a proponer el despacho.',
           });
         }
+        let before: string | undefined;
         try {
           const fresh: any = await ordersService.findOne(orderId);
           if (fresh.state !== 'processing') {
             return JSON.stringify({
               error: `La orden cambió a estado '${fresh.state}': solo se despacha desde 'processing'.`,
-              next_step: 'Lee la orden con get_order para ver su estado actual.',
+              error_code: ErrorCodes.ORD_STATUS_001.code,
+              next_step:
+                'Lee la orden con get_order para ver su estado actual.',
             });
           }
+          before = orderFootprint(fresh);
           await orderFlowService.shipOrder(orderId, validated.dto);
-          const shipped: any = await ordersService.findOne(orderId);
+          const check = await readOrderBack(orderId, (order) => ({
+            numero: order.order_number,
+            estado: String(order.state),
+            metodo_envio: order.shipping_method?.name ?? null,
+            ...(!!(validated.dto.tracking_number || validated.dto.carrier) &&
+              savedTracking(order)),
+          }));
           return JSON.stringify({
-            despacho: {
-              order_id: orderId,
-              numero: shipped.order_number,
-              estado: shipped.state,
-            },
-            nota: 'La orden quedó despachada y sus reservas de stock se consumieron.',
+            despacho: { order_id: orderId },
+            ...check,
+            ...stateNote(
+              check,
+              ['shipped', 'delivered', 'finished'],
+              'La orden quedó despachada y sus reservas de stock se consumieron.',
+            ),
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
+          const refusal = await refusalCode(error, orderId, before);
           return JSON.stringify({
             error: `No se pudo despachar la orden: ${info.message}`,
+            ...refusal,
             next_step:
-              'Verifica con get_order/get_dispatch_status (estado, método de envío, cocina lista) y reintenta.',
+              toolNextStep(info.code) ??
+              'Verifica con get_order y get_dispatch_status (estado, método de envío, cocina lista) antes de proponer otro despacho.',
           });
         }
       },
@@ -2037,7 +2312,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Cancela una orden viva: libera sus reservas de stock (restaura el disponible sin tocar el físico) y revierte el dinero según lo pagado. Lee primero get_order para ver estado, pagos y renglones. El motivo es obligatorio.',
+        'Cancela una orden viva: libera el stock apartado (sin tocar el físico) y devuelve el dinero según lo pagado. Úsala para «cancela el pedido 412, el cliente se arrepintió». No la uses para devolver productos ya entregados (refund_order) ni para otros cambios de estado (update_order_status). Requiere un motivo, que la orden no sea la cuenta de una mesa abierta ni esté dividida, y caja abierta si hay que devolver efectivo. Lee antes get_order para ver estado, pagos y renglones. Devuelve el estado y los avisos de lo que no salió. Ejemplo: order_id 412, reason "Cliente desistió".',
       parameters: {
         type: 'object',
         properties: {
@@ -2103,7 +2378,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Cancelar orden',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         if (order.state === 'cancelled' || order.state === 'refunded') {
@@ -2167,24 +2442,60 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step: 'Indica un motivo de al menos 3 caracteres y reintenta.',
           });
         }
+        let before: string | undefined;
         try {
           const fresh: any = await ordersService.findOne(orderId);
           if (fresh.state === 'cancelled' || fresh.state === 'refunded') {
             return JSON.stringify({
               error: `La orden ya está en estado '${fresh.state}': no hay nada que cancelar.`,
-              next_step: 'Lee la orden con get_order para ver su estado actual.',
+              error_code: ErrorCodes.ORD_STATUS_001.code,
+              next_step:
+                'Lee la orden con get_order para ver su estado actual.',
             });
           }
-          await orderFlowService.cancelOrder(orderId, validated.dto);
+          before = orderFootprint(fresh);
+          const cancelled: any = await orderFlowService.cancelOrder(
+            orderId,
+            validated.dto,
+          );
+          // Lo que no salió como se esperaba (p. ej. la pasarela no devolvió el dinero).
+          const avisos: string[] = Array.isArray(cancelled?.warnings) ? cancelled.warnings : [];
+          const check = await readOrderBack(orderId, (order) => ({
+            ...savedOrder(order),
+            ...(order.refunds?.length && {
+              devoluciones: order.refunds.map((refund: any) => ({
+                estado: refund.state,
+                monto: num(refund.amount),
+              })),
+            }),
+          }));
+          const note = stateNote(
+            check,
+            ['cancelled'],
+            'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
+          );
           return JSON.stringify({
-            cancelacion: { order_id: orderId, estado: 'cancelled' },
-            nota: 'La orden quedó cancelada y sus reservas se liberaron: el disponible se restauró sin tocar el físico.',
+            cancelacion: { order_id: orderId },
+            ...check,
+            ...(avisos.length > 0
+              ? { avisos, next_step: 'Dile al usuario estos avisos tal cual: no afirmes que el dinero ya se devolvió.' }
+              : {}),
+            ...note,
+            ...(avisos.length > 0 &&
+              cautionSummary(
+                !check.verificado && 'No se pudo confirmar cómo quedó la orden.',
+                note.summary,
+                warningsLine(avisos),
+              )),
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
+          const refusal = await refusalCode(error, orderId, before);
           return JSON.stringify({
             error: `No se pudo cancelar la orden: ${info.message}`,
+            ...refusal,
             next_step:
+              toolNextStep(info.code) ??
               'Lee la orden con get_order: puede haber cambiado de estado o tener una factura que bloquea la cancelación.',
           });
         }
@@ -2198,7 +2509,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Calcula cuánto se puede devolver de una orden (cobertura por renglón, techo máximo, ya reembolsado) y qué métodos de reembolso están disponibles. Es el paso OBLIGATORIO antes de refund_order: ese write exige el techo_preview que esta lectura devuelve. Solo las órdenes delivered/finished aceptan reembolso.',
+        'Calcula cuánto se puede devolver de una orden y por qué métodos, sin mover dinero. Úsala para «¿cuánto puedo devolver de ese pedido ya entregado?» o «¿qué métodos de devolución tengo disponibles?». No la uses para hacer la devolución (refund_order) ni para un pago de pasarela por su transacción (refund_payment). Requiere la orden en delivered o finished y los ids de renglón (de get_order). Es paso obligatorio antes de refund_order, que exige su techo_preview. Devuelve cobertura por renglón, techo, lo ya reembolsado y los métodos disponibles. Ejemplo: order_id 412, items con order_item_id 900 y quantity 1.',
       parameters: {
         type: 'object',
         properties: {
@@ -2323,11 +2634,13 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         }
         try {
-          const [calc, order] = await Promise.all([
+          const [calc, order, choices] = await Promise.all([
             refundFlowService.previewRefund(orderId, validated.dto),
             ordersService.findOne(orderId),
+            returnChoices(returnDecisionService, orderId),
           ]);
           const calcAny = calc as any;
+          const control = await refundControl(order, calcAny.items);
           return JSON.stringify({
             orden: {
               order_id: orderId,
@@ -2362,11 +2675,21 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             metodos_nota:
               'La cuenta bancaria destino (si eliges transferencia) se elige al aplicar el reembolso.',
             techo_preview: num(calcAny.max_refundable),
+            ...(choices && { que_hacemos: choices }),
+            ...(control.off.length && stockControlResult(control)),
+            ...(calcAny.voided_payment
+              ? {
+                  pago_ya_anulado: {
+                    monto: num(calcAny.voided_payment.amount),
+                    aviso: calcAny.voided_payment.message,
+                  },
+                }
+              : {}),
             next_step:
-              'Pasa techo_preview tal cual a refund_order junto con el método elegido y el motivo. Si cambian los renglones, vuelve a llamar este preview.',
+              'Pregúntale a la persona qué hacemos con la devolución. Si elige devolver el dinero o saldo a favor, pasa techo_preview tal cual a refund_order con su decisión, el método y el motivo; si elige reponer o que el cliente lo asuma, usa resolve_return. Si cambian los renglones, vuelve a llamar este preview.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo previsualizar el reembolso: ${info.message}`,
             next_step:
@@ -2382,7 +2705,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Reembolsa renglones de una orden delivered/finished. EXIGE haber llamado preview_refund primero: pasa su techo_preview tal cual y el handler lo re-verifica contra el techo vigente (si se movió, te pide repetir el preview). Elige el método entre los disponibles del preview.',
+        'Devuelve dinero de renglones de una orden entregada. Úsala para «devuélvele la plata a Juan de la orden 88», incluso si pagó en efectivo. No la uses para un pago de pasarela por su transacción (refund_payment) ni para anular una orden no entregada (cancel_order). Requiere orden delivered o finished y haber llamado antes preview_refund: pasa su techo_preview tal cual (si cambió, hay que repetirlo), que la persona haya elegido entre devolver el dinero, reponer, saldo a favor o que el cliente lo asuma (pregúntaselo; reponer y asumir van con resolve_return), un motivo y un método de los disponibles. Devuelve el reembolso aplicado y sus avisos. Ejemplo: order_id 88, items con order_item_id 900, quantity 1 e inventory_action "restock", return_decision "refund", refund_method "cash", reason "Talla equivocada", techo_preview 45000.',
       parameters: {
         type: 'object',
         properties: {
@@ -2432,6 +2755,12 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             description:
               'Valor en pesos enteros (> 0 y <= propina pendiente) a devolver cuando tip_mode es "amount".',
           },
+          return_decision: {
+            type: 'string',
+            enum: ['refund', 'store_credit'],
+            description:
+              'Obligatorio: lo que eligió la persona, refund (devolver el dinero) o store_credit (saldo a favor). Si no lo ha dicho, pregúntaselo; nunca lo elijas tú.',
+          },
           refund_method: {
             type: 'string',
             enum: REFUND_METHODS,
@@ -2442,6 +2771,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             description: 'Motivo del reembolso. Obligatorio.',
           },
           notes: { type: 'string', description: 'Notas internas. Opcional.' },
+          confirm_voided_payment: {
+            type: 'boolean',
+            description:
+              'Solo si preview_refund trae pago_ya_anulado: Wompi ya le devolvió ese pago al cliente. Explícaselo a la persona y pasa true únicamente si confirma que quiere devolver dinero por otro medio. Nunca lo pongas por tu cuenta.',
+          },
           techo_preview: {
             type: 'number',
             description:
@@ -2490,6 +2824,10 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             message:
               'Todo reembolso exige preview_refund primero: llama a esa lectura y pasa su techo_preview tal cual.',
           };
+        }
+        const undecided = refundDecisionProblem(args);
+        if (undecided) {
+          return { status: 'error', target: 'Reembolsar orden', changes: [], message: undecided };
         }
         const rawItems = Array.isArray(args.items) ? args.items : [];
         if (!rawItems.length) {
@@ -2560,6 +2898,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ? { refund_method: String(args.refund_method) }
             : {}),
           ...(args.reason ? { reason: String(args.reason) } : {}),
+          ...(args.confirm_voided_payment === true
+            ? { confirm_voided_payment: true }
+            : {}),
           ...(args.notes ? { notes: String(args.notes) } : {}),
         });
         if (!validated.ok) {
@@ -2582,7 +2923,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Reembolsar orden',
             changes: [],
-            message: `No se pudo cotizar el reembolso: ${describeError(error).message}`,
+            message: `No se pudo cotizar el reembolso: ${describeToolError(error).message}`,
           };
         }
         const freshCeiling = num(calc.max_refundable);
@@ -2610,9 +2951,19 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             message: `${methodError.error} ${methodError.next_step}`,
           };
         }
+        const voidedNotice = voidedPaymentNotice(calc, args.refund_method);
+        if (voidedNotice && args.confirm_voided_payment !== true) {
+          return {
+            status: 'error',
+            target: `Orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: `${voidedNotice} ${VOIDED_PAYMENT_NEXT_STEP}`,
+          };
+        }
         const total = num(calc.total_refund);
+        const { off } = await refundControl(order, calc.items);
         return {
-          status: 'ok',
+          status: off.length ? 'warning' : 'ok',
           target: `Reembolsar ${total} de la orden ${order.order_number} de ${customerName(order)} vía ${args.refund_method}`,
           changes: [
             {
@@ -2643,6 +2994,16 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               from: null,
               to: String(args.refund_method),
             },
+            ...(voidedNotice
+              ? [
+                  {
+                    field: 'pago_ya_anulado',
+                    label: 'Atención: posible devolución doble',
+                    from: null,
+                    to: `Wompi ya devolvió ${num(calc.voided_payment.amount)} de esta venta`,
+                  },
+                ]
+              : []),
             {
               field: 'renglones',
               label: 'Renglones',
@@ -2661,6 +3022,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               to: validated.dto.reason,
             },
           ],
+          ...(off.length && { message: describeOff(off) }),
           domain: 'orders',
         };
       },
@@ -2683,6 +3045,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             error: 'Todo reembolso exige preview_refund primero.',
             next_step:
               'Llama preview_refund con los renglones a devolver y pasa su techo_preview tal cual.',
+          });
+        }
+        const undecided = refundDecisionProblem(args);
+        if (undecided) {
+          return JSON.stringify({
+            error: undecided,
+            error_code: 'INVALID_ARGS',
+            next_step: 'Pregúntale a la persona y repite con su respuesta en return_decision.',
           });
         }
         const rawItems = Array.isArray(args.items) ? args.items : [];
@@ -2744,6 +3114,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ? { refund_method: String(args.refund_method) }
             : {}),
           ...(args.reason ? { reason: String(args.reason) } : {}),
+          ...(args.confirm_voided_payment === true
+            ? { confirm_voided_payment: true }
+            : {}),
           ...(args.notes ? { notes: String(args.notes) } : {}),
         });
         if (!validated.ok) {
@@ -2752,6 +3125,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             next_step: 'Corrige los campos indicados y vuelve a proponer el reembolso.',
           });
         }
+        let before: string | undefined;
         try {
           const [order, calc] = await Promise.all([
             ordersService.findOne(orderId),
@@ -2763,6 +3137,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           ) {
             return JSON.stringify({
               error: `El techo se movió desde tu preview (viste ${ceilingSeen}, ahora es ${freshCeiling}).`,
+              error_code: 'INVALID_ARGS',
               next_step:
                 'Vuelve a llamar preview_refund con los renglones finales y usa su techo_preview.',
             });
@@ -2771,31 +3146,83 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             order,
             String(args.refund_method),
           );
-          if (methodError) return JSON.stringify(methodError);
-          const created: any = await refundFlowService.createRefund(
-            orderId,
-            validated.dto,
-          );
-          return JSON.stringify({
-            reembolso: {
-              refund_id: created?.id ?? null,
-              order_id: orderId,
-              monto: num(created?.total_refund ?? (calc as any).total_refund),
-              estado: created?.state ?? created?.status ?? null,
-              metodo: validated.dto.refund_method,
+          if (methodError)
+            return JSON.stringify({
+              ...methodError,
+              error_code: 'INVALID_ARGS',
+            });
+          const control = await refundControl(order, (calc as any).items);
+          before = orderFootprint(order);
+          // QUI-1402 — queda registrado lo que eligió la persona, igual que en la pantalla.
+          const created: any =
+            returnDecisionService && context.user_id
+              ? await returnDecisionService.refund(
+                  orderId,
+                  validated.dto,
+                  { decision: args.return_decision, request_key: `vex-${randomUUID()}` },
+                  { id: context.user_id },
+                )
+              : await refundFlowService.createRefund(orderId, validated.dto);
+          let saved: any = created;
+          const check = await readBack(
+            async () =>
+              (await refundFlowService.getOrderRefunds(orderId)).find(
+                (refund) => refund.id === created?.id,
+              ),
+            (refund: any) => {
+              saved = refund;
+              return {
+                estado: refund.state,
+                monto: num(refund.amount),
+                metodo: refund.refund_method,
+              };
             },
-            nota: 'El reembolso quedó registrado; el dinero sale por el método elegido.',
+            'el historial de reembolsos de la orden (get_order_timeline)',
+          );
+          const caveat =
+            saved?.state === 'processing'
+              ? 'El reembolso quedó EN PROCESO: la pasarela todavía no confirma que devolvió el dinero. No lo pidas otra vez; se revisa en el historial de reembolsos de la orden.'
+              : saved?.gateway_response?.stock_pending
+                ? 'El dinero ya se devolvió, pero los productos NO volvieron al inventario: hay que ajustar las existencias a mano.'
+                : null;
+          return JSON.stringify({
+            reembolso: { refund_id: created?.id ?? null, order_id: orderId },
+            ...check,
+            nota: !check.verificado
+              ? [caveat, check.nota].filter(Boolean).join(' ')
+              : (caveat ??
+                (check.quedo.estado === 'completed'
+                  ? 'El reembolso quedó registrado; el dinero sale por el método elegido.'
+                  : `Ojo: el reembolso quedó en «${check.quedo.estado}». Dilo así; no digas que el dinero ya se devolvió ni lo pidas otra vez.`)),
+            ...cautionSummary(
+              caveat && !check.verificado && 'No se pudo confirmar.',
+              caveat ??
+                (check.verificado &&
+                  check.quedo.estado !== 'completed' &&
+                  'El reembolso no quedó completado: revísalo en el historial de reembolsos de la orden antes de pedirlo otra vez.'),
+            ),
+            ...(control.off.length && {
+              ...stockControlResult(control),
+              next_step: offNextStep(control.off) || undefined,
+            }),
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
+          const refusal = await refusalCode(error, orderId, before);
           return JSON.stringify({
             error: `No se pudo reembolsar: ${info.message}`,
+            ...refusal,
             next_step:
-              'Repite preview_refund para cotizar con el estado actual y reintenta.',
+              info.code === ErrorCodes.REFUND_PAYMENT_VOIDED_001.code
+                ? VOIDED_PAYMENT_NEXT_STEP
+                : (toolNextStep(info.code) ??
+                  'Mira con get_order si la devolución quedó registrada; si no, cotízala otra vez con preview_refund.'),
           });
         }
       },
     },
+
+    createReturnDecisionTool({ ordersService, returnDecisionService }),
 
     // ─── O-23 deliver_order_items ──────────────────────────────────────
     {
@@ -2803,7 +3230,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Entrega una orden o sus renglones: deliver mueve shipped→delivered (la orden completa), deliver_item entrega UN renglón (plato, cerveza) en órdenes sin mesa, y confirm_delivery cierra delivered/processing como recibida. Lee primero get_order para ver estado y renglones. Nunca escribe orders.state directo: delega en OrderFlowService.',
+        'Marca como entregada una orden o uno de sus renglones. Úsala para «ya le entregué el pedido 412» o «sirve la cerveza de la orden». No la uses para despacharla (ship_order) ni para cambiar el estado a mano (update_order_status). Requiere el order_id y, según action: deliver exige shipped; deliver_item exige order_item_id y orden sin mesa; confirm_delivery cierra delivered o processing como recibida; en restaurantes la cocina debe estar lista. Lee antes get_order. Devuelve el estado con que quedó. Ejemplo: order_id 412, action "deliver".',
       parameters: {
         type: 'object',
         properties: {
@@ -2889,7 +3316,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Entregar orden',
             changes: [],
-            message: `No se encontró la orden ${orderId} en esta tienda: ${describeError(error).message}`,
+            message: `No se encontró la orden ${orderId} en esta tienda: ${describeToolError(error).message}`,
           };
         }
         const subject = `orden ${order.order_number} de ${customerName(order)}`;
@@ -3046,17 +3473,16 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 next_step: 'Lee la orden con get_order para ver su estado actual.',
               });
             }
-            const updated: any = await orderFlowService.deliverOrder(
-              orderId,
-              validatedDeliver.dto,
-            );
+            await orderFlowService.deliverOrder(orderId, validatedDeliver.dto);
+            const check = await readOrderBack(orderId, savedOrder);
             return JSON.stringify({
-              entrega: {
-                order_id: orderId,
-                numero: updated?.order_number ?? fresh.order_number,
-                estado: updated?.state ?? 'delivered',
-              },
-              nota: 'La orden quedó entregada. Usa confirm_delivery cuando el cliente confirme la recepción para cerrarla.',
+              entrega: { order_id: orderId },
+              ...check,
+              ...stateNote(
+                check,
+                ['delivered', 'finished'],
+                'La orden quedó entregada. Usa confirm_delivery cuando el cliente confirme la recepción para cerrarla.',
+              ),
             });
           }
           if (action === 'deliver_item') {
@@ -3083,13 +3509,33 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               });
             }
             await orderFlowService.deliverOrderItem(orderId, itemId);
-            return JSON.stringify({
-              entrega: {
-                order_id: orderId,
-                order_item_id: itemId,
-                producto: item.product_name ?? null,
+            const check = await readBack(
+              async () => {
+                const order: any = await ordersService.findOne(orderId);
+                const line = (order.order_items ?? []).find(
+                  (row: any) => Number(row.id) === itemId,
+                );
+                return line ? { order, line } : null;
               },
-              nota: 'El renglón quedó entregado.',
+              ({ order, line }) => ({
+                producto: line.product_name ?? null,
+                entregado: !!line.delivered_at,
+                estado_orden: order.state,
+              }),
+              'get_order',
+            );
+            return JSON.stringify({
+              entrega: { order_id: orderId, order_item_id: itemId },
+              ...check,
+              nota: !check.verificado
+                ? check.nota
+                : check.quedo.entregado
+                  ? 'El renglón quedó entregado.'
+                  : 'Ojo: el renglón sigue sin entregar. Dilo así y revisa la orden con get_order.',
+              ...(check.verificado &&
+                !check.quedo.entregado && {
+                  summary: `Ojo: ${check.quedo.producto ?? 'el producto'} sigue sin entregar.`,
+                }),
             });
           }
           if (
@@ -3100,18 +3546,19 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               next_step: 'Lee la orden con get_order para ver su estado actual.',
             });
           }
-          const updated: any =
-            await orderFlowService.confirmDelivery(orderId);
+          await orderFlowService.confirmDelivery(orderId);
+          const check = await readOrderBack(orderId, savedOrder);
           return JSON.stringify({
-            entrega: {
-              order_id: orderId,
-              numero: updated?.order_number ?? fresh.order_number,
-              estado: updated?.state ?? 'finished',
-            },
-            nota: 'La recepción quedó confirmada y la orden se cerró.',
+            entrega: { order_id: orderId },
+            ...check,
+            ...stateNote(
+              check,
+              ['finished'],
+              'La recepción quedó confirmada y la orden se cerró.',
+            ),
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo entregar: ${info.message}`,
             next_step:
@@ -3128,7 +3575,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       domain: 'orders',
       readOnly: true,
       description:
-        'Historial de eventos de UNA orden: cambios de estado, pagos, reembolsos y quién los hizo, en orden. Úsala para "¿qué le pasó a esta orden?", "¿quién la canceló?" o antes de proponer un cambio masivo (es la cadena de validación de bulk_transition_orders). Requiere el order_id: si solo tienes el número o el cliente, resuelve antes con find_order.',
+        'Historial de una orden, en orden: cambios de estado, pagos, reembolsos y quién los hizo. Úsala para «qué le pasó a esta orden» o «quién la canceló». No la uses para ver sus renglones y saldo (get_order) ni para buscarla (find_order). Requiere el order_id (si solo tienes número o cliente, usa antes find_order). Devuelve los eventos con fecha y autor. Úsala también antes de un cambio masivo con bulk_transition_orders.',
       parameters: {
         type: 'object',
         properties: {
@@ -3201,7 +3648,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             eventos: compact,
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo leer el historial de la orden ${orderId}: ${info.message}`,
             next_step: 'Verifica el order_id con find_order y reintenta.',
@@ -3216,7 +3663,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Mueve N órdenes al mismo estado (finished, shipped, delivered o cancelled) con previsualización por orden: la preview clasifica cada id en ok / ya-está / forzada / inválida ANTES de que el usuario apruebe. Lee primero get_order_timeline en las órdenes objetivo para auditar qué les pasó. Sin transacción global: cada orden se aplica por separado y el resultado reporta una por una.',
+        `Mueve varias órdenes al mismo estado: finished, shipped, delivered o cancelled. Úsala para «marca como entregados los pedidos 410, 411 y 412». No la uses para una sola orden (ship_order, deliver_order_items, cancel_order) ni para cambiar sus renglones (manage_order_items). Requiere ids internos (máximo ${MAX_BULK_ORDERS_IDS}, de find_order o list_orders); lee antes get_order_timeline de las órdenes para ver qué les pasó. La vista previa marca cada una como ok, ya está, forzada o inválida antes de aprobar. No es una sola transacción: cada orden se aplica por separado. Devuelve el resultado una por una. Ejemplo: order_ids [410, 411], target_state "delivered".`,
       parameters: {
         type: 'object',
         properties: {
@@ -3276,7 +3723,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Transición masiva de órdenes',
             changes: [],
-            message: `No se pudo previsualizar el lote: ${describeError(error).message}`,
+            message: `No se pudo previsualizar el lote: ${describeToolError(error).message}`,
           };
         }
         const items = (dryRun.items ?? []) as Array<{
@@ -3371,7 +3818,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           const fresh: any = await ordersBulkService.previewTransition(
             validated.dto,
           );
-          const freshItems = (fresh.items ?? []) as Array<{ status: string }>;
+          const freshItems = (fresh.items ?? []) as Array<{
+            id: number;
+            order_number?: string;
+            status: string;
+          }>;
           const applicable = freshItems.filter(
             (item) => item.status === 'ok' || item.status === 'warning',
           ).length;
@@ -3386,31 +3837,92 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           const result: any = await ordersBulkService.bulkTransition(
             validated.dto,
           );
+          const target = validated.dto.targetState;
+          const rows: any[] = result.results ?? [];
+          // La vista previa lee el estado de todo el lote en una sola consulta.
+          const check = await readBack(
+            () => ordersBulkService.previewTransition(validated.dto),
+            (saved: any) => {
+              const states = new Map<number, string>(
+                (saved.items ?? []).map((item: any) => [
+                  item.id,
+                  item.current_state,
+                ]),
+              );
+              return {
+                en_destino: [...states.values()].filter((s) => s === target)
+                  .length,
+                estados: rows.map((row) => ({
+                  order_id: row.id,
+                  estado: states.get(row.id) ?? 'desconocido',
+                })),
+              };
+            },
+            'get_order en cada orden',
+          );
+          const applied = new Set(
+            rows.filter((row) => row.status === 'ok').map((row) => row.id),
+          );
+          const elsewhere = check.verificado
+            ? check.quedo.estados.filter(
+                (row) => applied.has(row.order_id) && row.estado !== target,
+              )
+            : [];
+          const avisos = rows.flatMap((row) => row.warnings ?? []);
+          const failed = rows.filter((row) => row.status !== 'ok');
+          const numbers = new Map(
+            freshItems.map((item) => [item.id, item.order_number]),
+          );
+          const names = (list: number[]) =>
+            list
+              .slice(0, 3)
+              .map((id) => numbers.get(id) ?? `#${id}`)
+              .join(', ') + (list.length > 3 ? '…' : '');
+          const caution =
+            failed.length > 0 || elsewhere.length > 0 || avisos.length > 0;
           return JSON.stringify({
             lote: {
-              destino: validated.dto.targetState,
+              destino: target,
               total: result.total,
               aplicadas: result.successful,
               fallidas: result.failed,
             },
-            por_orden: (result.results ?? []).map((row: any) => ({
+            ...check,
+            errores: failed.map((row) => ({
               order_id: row.id,
-              estado: row.status,
               detalle: row.message ?? row.code ?? null,
             })),
+            ...(avisos.length && { avisos }),
+            ...(elsewhere.length && {
+              nota: `Ojo: ${elsewhere.map((row) => `la orden ${row.order_id} quedó en «${row.estado}»`).join('; ')}, no en «${target}». Dilo así.`,
+            }),
+            ...(caution &&
+              cautionSummary(
+                check.verificado
+                  ? `${applied.size - elsewhere.length} de ${rows.length} órdenes quedaron en «${ORDER_STATE_LABELS[target] ?? target}».`
+                  : `${applied.size} de ${rows.length} órdenes se enviaron, pero no se pudo confirmar cómo quedaron.`,
+                failed.length > 0 &&
+                  `Fallaron ${failed.length} (${names(failed.map((row) => row.id))}).`,
+                elsewhere.length > 0 &&
+                  `En otro estado: ${elsewhere.length} (${names(elsewhere.map((row) => row.order_id))}).`,
+                warningsLine(avisos),
+              )),
             next_step:
               result.failed > 0
                 ? 'Algunas órdenes fallaron: audita cada una con get_order_timeline antes de reintentar.'
-                : 'Lote aplicado. Audita cualquier orden con get_order_timeline.',
+                : check.verificado && !elsewhere.length
+                  ? 'Lote aplicado. Audita cualquier orden con get_order_timeline.'
+                  : 'Audita con get_order_timeline las que no quedaron confirmadas antes de proponer otro cambio.',
           });
         } catch (error: any) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo aplicar el lote: ${info.message}`,
-            next_step: 'Vuelve a proponer el lote para previsualizarlo de nuevo.',
+            next_step:
+              'Mira con get_order_timeline cuáles alcanzaron a cambiar antes de proponer las que falten.',
           });
         }
       },
     },
-  ];
+  ]);
 }

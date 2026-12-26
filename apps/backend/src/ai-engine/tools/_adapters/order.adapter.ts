@@ -76,7 +76,9 @@ export function compactOrder(
     tipo_entrega: order.delivery_type,
     total: num(order.grand_total),
     pagado: num(order.total_paid),
-    saldo_pendiente: num(order.remaining_balance),
+    // El saldo de su pantalla. La columna `remaining_balance` nace en 0: sin
+    // `balance_due` no se sabe, y no se responde $0.
+    saldo_pendiente: order.balance_due == null ? null : num(order.balance_due),
     cumplimiento_despacho: order.dispatch_fulfillment,
     items: Array.isArray(order.order_items) ? order.order_items.length : null,
     creada: order.created_at,

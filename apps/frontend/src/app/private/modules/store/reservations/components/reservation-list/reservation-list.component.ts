@@ -25,6 +25,7 @@ import { ReservationPrintService } from '../../services/reservation-print.servic
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { bookingMultiDaySpan, bookingSeriesLabel } from '../../utils/booking-display.util';
 import { bookingCustomerName } from '../calendar/booking-stack.util';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-reservation-list',
@@ -134,7 +135,7 @@ export class ReservationListComponent {
         if (span) return `${span.range} · ${span.duration}`;
         const start = val.substring(0, 5);
         const end = row?.end_time ? row.end_time.substring(0, 5) : '';
-        return end ? `${start} - ${end}` : start;
+        return end ? `${panelClock(start)} - ${panelClock(end)}` : panelClock(start);
       },
     },
     {
@@ -203,7 +204,7 @@ export class ReservationListComponent {
         key: 'start_time',
         label: 'Hora',
         icon: 'clock',
-        transform: (v: any) => (v ? v.substring(0, 5) : '-'),
+        transform: (v: any) => (v ? panelClock(v.substring(0, 5)) : '-'),
       },
       {
         key: 'provider',

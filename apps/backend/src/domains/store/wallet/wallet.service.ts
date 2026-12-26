@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import {
+  localInstantFilter,
+  resolveStoreTimezoneOrDefault,
+} from '../../../common/utils/store-timezone.util';
 import { WalletBalanceService } from './services/wallet-balance.service';
 import { WalletQueryDto } from './dto/wallet-query.dto';
 import { TopUpWalletDto } from './dto/top-up-wallet.dto';
@@ -93,9 +97,11 @@ export class WalletService {
     }
 
     if (date_from || date_to) {
-      where.created_at = {};
-      if (date_from) where.created_at.gte = new Date(date_from);
-      if (date_to) where.created_at.lte = new Date(date_to);
+      const tz = await resolveStoreTimezoneOrDefault(
+        this.prisma,
+        RequestContextService.getContext()?.store_id,
+      );
+      where.created_at = localInstantFilter(date_from, date_to, tz);
     }
 
     const [data, total] = await Promise.all([
@@ -190,20 +196,26 @@ export class WalletService {
    * `refund.completed.store_credit` (2805/2335) ya cubre la contabilidad.
    * Re-habilitar la emisión solo cuando el listener discrimine
    * `reference_type='refund'` con mapping contable aprobado.
+   *
+   * QUI-1397 — con `tx`, el abono se confirma o se deshace junto con el reembolso.
    */
   async creditForRefund(
     customerId: number,
     amount: number,
     params: { refund_id: number; order_id: number; user_id?: number },
+    tx?: Prisma.TransactionClient,
   ) {
     const wallet = await this.getOrCreateWallet(customerId);
 
-    const result = await this.walletBalance.credit(wallet.id, amount, {
+    const credit = {
       reference_type: 'refund',
       reference_id: params.refund_id,
       description: `Refund #${params.refund_id} for order #${params.order_id}`,
       created_by: params.user_id,
-    });
+    };
+    const result = tx
+      ? await this.walletBalance.creditInTransaction(tx, wallet.id, amount, credit)
+      : await this.walletBalance.credit(wallet.id, amount, credit);
 
     return { ...result, wallet_id: wallet.id };
   }

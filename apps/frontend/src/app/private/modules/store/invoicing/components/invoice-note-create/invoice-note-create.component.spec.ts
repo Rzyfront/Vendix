@@ -1,12 +1,13 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Actions } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
-import { Observable, Subject, of } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import { Invoice, InvoiceItem, InvoiceNoteContext, InvoiceNoteContextLine } from '../../interfaces/invoice.interface';
 import { InvoicingService } from '../../services/invoicing.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { InvoiceNoteCreateComponent } from './invoice-note-create.component';
-import { createCreditNoteSuccess } from '../../state/actions/invoicing.actions';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { createCreditNoteFailure, createCreditNoteSuccess } from '../../state/actions/invoicing.actions';
 
 const sourceItem: InvoiceItem = {
   id: 41, invoice_id: 7, product_name: 'Producto de origen', quantity: 2,
@@ -39,7 +40,8 @@ describe('InvoiceNoteCreateComponent source-aware editing', () => {
   beforeEach(async () => {
     requests = [];
     actions = new Subject<unknown>();
-    service = jasmine.createSpyObj<InvoicingService>('InvoicingService', ['getInvoiceNoteContext']);
+    service = jasmine.createSpyObj<InvoicingService>('InvoicingService', ['getInvoiceNoteContext', 'getRefundOptions']);
+    service.getRefundOptions.and.returnValue(of({ success: true, data: [] }));
     service.getInvoiceNoteContext.and.callFake((_id: number, _noteType: 'credit_note' | 'debit_note') => {
       const request = new Subject<{ success: boolean; data: InvoiceNoteContext }>();
       requests.push(request);
@@ -52,6 +54,7 @@ describe('InvoiceNoteCreateComponent source-aware editing', () => {
         { provide: InvoicingService, useValue: service },
         { provide: Store, useValue: { dispatch } },
         { provide: Actions, useValue: actions },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         { provide: CurrencyFormatService, useValue: {
           loadCurrency: () => Promise.resolve(null),
           format: (value: number) => String(value),
@@ -229,5 +232,105 @@ describe('InvoiceNoteCreateComponent source-aware editing', () => {
     }));
     expect(component.createdNote()?.id).toBe(102);
     fixture.destroy();
+  });
+
+  it('si otra nota ya lleva esas unidades, pide confirmarlo antes de crear otra', () => {
+    open();
+    const component = fixture.componentInstance;
+    component.noteForm.patchValue({ conceptCode: '1', reason: 'Devolución' });
+    fixture.detectChanges();
+    component.onSubmit();
+    expect(dispatch.calls.mostRecent().args[0].dto.confirm_repeated_units).toBeUndefined();
+    actions.next(createCreditNoteFailure({
+      error: 'Ya hay una nota crédito por estas unidades: NC-5.', errorCode: 'INVOICING_RETURN_NOTE_005',
+    }));
+    fixture.detectChanges();
+    const confirm = (fixture.nativeElement as HTMLElement)
+      .querySelector('[data-testid="confirm-repeated-units"]') as HTMLButtonElement;
+    expect(confirm).not.toBeNull();
+    confirm.click();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.calls.mostRecent().args[0].dto.confirm_repeated_units).toBeTrue();
+    fixture.destroy();
+  });
+
+  describe('QUI-1370 · venta con reembolsos', () => {
+    const refund = {
+      id: 31, created_at: '2026-12-20T15:00:00.000Z', amount: '238.00',
+      items: [{ product_name: 'Camisa', quantity: 2 }], included_in: null,
+    };
+    const question = () =>
+      (fixture.nativeElement as HTMLElement).querySelector('[data-testid="note-refund-question"]');
+    const fill = () =>
+      fixture.componentInstance.noteForm.patchValue({ conceptCode: '1', reason: 'Devolución' });
+
+    it('sin reembolsos no pregunta y avisa al servidor que no había', () => {
+      open();
+      fill();
+      fixture.detectChanges();
+      expect(question()).toBeNull();
+      expect(fixture.componentInstance.canSubmit()).toBeTrue();
+      fixture.componentInstance.onSubmit();
+      expect(dispatch.calls.mostRecent().args[0].dto.refund_answers).toEqual([]);
+      fixture.destroy();
+    });
+
+    it('con reembolsos exige responder y envía lo elegido', () => {
+      service.getRefundOptions.and.returnValue(of({ success: true, data: [refund] }));
+      open();
+      fill();
+      fixture.detectChanges();
+      expect(question()?.textContent).toContain('Reembolso del 20/12/2026');
+      expect(question()?.textContent).toContain('2 × Camisa');
+      expect(fixture.componentInstance.canSubmit()).toBeFalse();
+
+      (question()!.querySelector('[data-testid="note-refund-31"]') as HTMLInputElement).click();
+      expect(fixture.componentInstance.canSubmit()).toBeTrue();
+      fixture.componentInstance.onSubmit();
+      expect(dispatch.calls.mostRecent().args[0].dto.refund_answers).toEqual([
+        { refund_id: 31, is_included: true },
+      ]);
+      fixture.destroy();
+    });
+
+    it('la nota débito no pregunta', () => {
+      service.getRefundOptions.and.returnValue(of({ success: true, data: [refund] }));
+      open('debit');
+      fill();
+      fixture.detectChanges();
+      expect(service.getRefundOptions).not.toHaveBeenCalled();
+      expect(question()).toBeNull();
+      expect(fixture.componentInstance.canSubmit()).toBeTrue();
+      fixture.destroy();
+    });
+
+    it('si la consulta falla no deja crear a ciegas y permite reintentar', () => {
+      service.getRefundOptions.and.returnValue(throwError(() => ({ status: 500 })));
+      open();
+      fill();
+      expect(fixture.componentInstance.refundOptionsError()).toBeTruthy();
+      expect(fixture.componentInstance.canSubmit()).toBeFalse();
+      service.getRefundOptions.and.returnValue(of({ success: true, data: [] }));
+      fixture.componentInstance.reloadRefundOptions();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.canSubmit()).toBeTrue();
+      fixture.destroy();
+    });
+
+    it('si los reembolsos cambiaron, los vuelve a mostrar y pide elegir otra vez', () => {
+      service.getRefundOptions.and.returnValue(of({ success: true, data: [refund] }));
+      open();
+      fill();
+      fixture.componentInstance.refundAnswers.set([{ refund_id: 31, is_included: false }]);
+      fixture.componentInstance.onSubmit();
+      actions.next(createCreditNoteFailure({
+        error: 'Los reembolsos cambiaron', errorCode: 'INVOICING_NOTE_REFUND_001',
+      }));
+      fixture.detectChanges();
+      expect(service.getRefundOptions).toHaveBeenCalledTimes(2);
+      expect(fixture.componentInstance.refundAnswers()).toBeNull();
+      expect(fixture.componentInstance.canSubmit()).toBeFalse();
+      fixture.destroy();
+    });
   });
 });

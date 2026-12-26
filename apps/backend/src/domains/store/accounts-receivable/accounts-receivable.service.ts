@@ -10,12 +10,15 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { isEmptiedOrder } from '../orders/shared/emptied-order.util';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   CREDIT_ONLINE_PENDING_STATES,
   fromCents,
   pendingCreditOnlineCents,
   toCents,
 } from '../payments/utils/credit-payment-legs.util';
+import { givenBackCents } from '../payments/utils/order-balance-sync.util';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentInput } from './dto/register-ar-payment.dto';
 import { arCustomerSelect, projectArCustomer } from './utils/ar-customer.projection';
@@ -102,8 +105,10 @@ export class AccountsReceivableService {
       this.prisma.accounts_receivable.count({ where }),
     ]);
 
+    const given_back = await this.givenBack(raw_data.flatMap((r) => r.ar_payments ?? []));
     const data = raw_data.map((r) => ({
       ...r,
+      ar_payments: r.ar_payments?.map(given_back),
       customer: projectArCustomer(r.customer),
     }));
 
@@ -152,10 +157,36 @@ export class AccountsReceivableService {
       });
     }
 
+    const given_back = await this.givenBack(ar.ar_payments ?? []);
     return {
       ...ar,
+      ar_payments: ar.ar_payments?.map(given_back),
       order_installments,
       customer: projectArCustomer(ar.customer),
+    };
+  }
+
+  /**
+   * QUI-1397 — cuánto de cada abono se devolvió sin que volviera el producto. Sin ese
+   * dato, la lista de abonos no suma lo pagado de la cuenta.
+   */
+  private async givenBack(abonos: ReadonlyArray<{ payment_id: number | null }>) {
+    const ids = [...new Set(abonos.flatMap((row) => row.payment_id ?? []))];
+    const payments = ids.length
+      ? await this.prisma.payments.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, gateway_response: true },
+        })
+      : [];
+    const left = new Map<number, number>(
+      payments.map((row: { id: number; gateway_response: unknown }) => [row.id, givenBackCents(row)]),
+    );
+    return <T extends { payment_id: number | null; amount: unknown }>(abono: T) => {
+      const pending = left.get(abono.payment_id ?? 0) ?? 0;
+      const cents = Math.min(pending, toCents(abono.amount));
+      if (cents <= 0) return abono;
+      left.set(abono.payment_id!, pending - cents);
+      return { ...abono, given_back_amount: fromCents(cents) };
     };
   }
 
@@ -238,210 +269,9 @@ export class AccountsReceivableService {
       await this.sessions.assertSessionForSales(user_id);
     }
 
-    const result = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      // OrderFlow cancellation takes this lock first. Match that order before
-      // taking the AR lock, then re-read both records under serialization.
-      if (ar.source_id && (ar.source_type === 'credit_sale' || ar.source_type === 'order')) {
-        const order = await lockOrderLifecycle(tx, ar.source_id, ar.store_id);
-        if (order.state === 'cancelled') {
-          throw new BadRequestException('No se puede abonar una orden cancelada');
-        }
-        // QUI-1287: el aviso del cobro llega después de guardarlo. Si en ese
-        // momento ya lo anularon, no puede bajar la cartera.
-        if (dto.payment_id) {
-          const source = await tx.payments.findFirst({
-            where: { id: dto.payment_id, order_id: ar.source_id },
-            select: { state: true },
-          });
-          if (source?.state === 'cancelled') {
-            throw new BadRequestException('El pago ya fue anulado');
-          }
-        }
-      }
-
-      await tx.$executeRawUnsafe(
-        'SELECT pg_advisory_xact_lock(hashtext($1))',
-        `ar_payment:${ar_id}`,
-      );
-
-      const currentAr = await tx.accounts_receivable.findFirst({
-        where: { id: ar_id, store_id: ar.store_id },
-      });
-      if (!currentAr) {
-        throw new NotFoundException(`Cuenta por cobrar #${ar_id} no encontrada`);
-      }
-      const current_balance = Number(currentAr.balance);
-      if (dto.amount > current_balance) {
-        throw new BadRequestException(
-          `El monto del pago ($${dto.amount}) excede el saldo pendiente ($${current_balance})`,
-        );
-      }
-      if (['paid', 'written_off', 'cancelled'].includes(currentAr.status)) {
-        throw new BadRequestException(
-          `No se puede registrar un pago en una cuenta con estado "${currentAr.status}"`,
-        );
-      }
-
-      // QUI-1287: un abono en línea por confirmar ya tiene apartado su monto.
-      if (
-        !dto.payment_id &&
-        currentAr.source_id &&
-        (currentAr.source_type === 'credit_sale' || currentAr.source_type === 'order')
-      ) {
-        const pending = pendingCreditOnlineCents(
-          await tx.payments.findMany({
-            where: {
-              order_id: currentAr.source_id,
-              state: { in: [...CREDIT_ONLINE_PENDING_STATES] },
-            },
-            select: { state: true, amount: true, gateway_response: true },
-          }),
-        );
-        if (pending > 0 && toCents(dto.amount) > toCents(current_balance) - pending) {
-          throw new BadRequestException(
-            `Hay un pago en línea por confirmar de $${fromCents(pending).toLocaleString('es-CO', { maximumFractionDigits: 2 })}: el abono supera el saldo disponible.`,
-          );
-        }
-      }
-
-      // 1. Create ar_payment record
-      const payment = await tx.ar_payments.create({
-        data: {
-          accounts_receivable_id: ar_id,
-          payment_id: dto.payment_id || null,
-          amount: dto.amount,
-          payment_date: new Date(),
-          payment_method: dto.payment_method || null,
-          reference: dto.reference || null,
-          notes: dto.notes || null,
-          created_by: user_id,
-        },
-      });
-
-      // B04: un abono en efectivo sin `payment_id` no pasó por el POS (que ya
-      // dejó su `sale`): entra al cajón de quien lo recibe, en esta misma tx.
-      if (!dto.payment_id) {
-        await this.movements.recordModuleCashMovement(tx, {
-          store_id: ar.store_id,
-          user_id,
-          direction: 'in',
-          amount: dto.amount,
-          payment_method: dto.payment_method,
-          source_type: 'ar_payment',
-          source_id: payment.id,
-          reference: `Abono CxC #${ar_id}`,
-          notes: dto.reference || undefined,
-        });
-      }
-
-      // 2. Calculate new balance
-      const new_paid = Number(currentAr.paid_amount) + dto.amount;
-      const new_balance = Number(currentAr.original_amount) - new_paid - Number(currentAr.cancelled_amount);
-      const new_status = new_balance <= 0 ? 'paid' : 'partial';
-
-      // 3. Find next pending installment due date if installments exist
-      let nextDueDate: Date | undefined;
-      if (
-        currentAr.source_id &&
-        (currentAr.source_type === 'credit_sale' || currentAr.source_type === 'order')
-      ) {
-        if (!dto.payment_id) {
-          let rem = dto.amount;
-          const pendingInsts = await tx.order_installments.findMany({
-            where: {
-              order_id: currentAr.source_id,
-              state: { in: ['pending', 'partial', 'overdue'] },
-            },
-            orderBy: { installment_number: 'asc' },
-          });
-          for (const inst of pendingInsts) {
-            if (rem <= 0.01) break;
-            const payable = Math.min(rem, Number(inst.remaining_balance));
-            const newPaid = Number(inst.amount_paid) + payable;
-            const newBal = Number(inst.remaining_balance) - payable;
-            await tx.order_installments.update({
-              where: { id: inst.id },
-              data: {
-                amount_paid: Math.round(newPaid * 100) / 100,
-                remaining_balance: Math.round(Math.max(newBal, 0) * 100) / 100,
-                state:
-                  newBal <= 0.01
-                    ? 'paid'
-                    : inst.state === 'overdue'
-                      ? 'overdue'
-                      : 'partial',
-                paid_at: newBal <= 0.01 ? new Date() : null,
-              },
-            });
-            rem -= payable;
-          }
-          // QUI-979: el abono de CxC también mueve el ledger de la orden
-          // (`total_paid`/`remaining_balance`). Antes solo lo hacían la
-          // venta y los abonos de caja (`registerCreditPayment`): tras un
-          // abono fraccionado desde CxC, el POS validaba contra un saldo
-          // viejo (permitía sobrepagar) y el tiquete imprimía ese saldo
-          // viejo. Misma condición que las cuotas: con `payment_id` el
-          // carril POS ya escribió la orden y no se duplica. (Este bloque ya
-          // vive dentro del chequeo `source credit_sale/order` de arriba.)
-          const linked = await tx.orders.findFirst({
-            where: { id: currentAr.source_id, store_id: ar.store_id },
-            select: { total_paid: true, remaining_balance: true },
-          });
-          if (linked) {
-            await tx.orders.update({
-              where: { id: currentAr.source_id },
-              data: {
-                total_paid:
-                  Math.round((Number(linked.total_paid) + dto.amount) * 100) /
-                  100,
-                remaining_balance: Math.max(
-                  Math.round(
-                    (Number(linked.remaining_balance) - dto.amount) * 100,
-                  ) / 100,
-                  0,
-                ),
-              },
-            });
-          }
-        }
-
-        const nextOrderInst = await tx.order_installments.findFirst({
-          where: {
-            order_id: currentAr.source_id,
-            state: { in: ['pending', 'partial', 'overdue'] },
-          },
-          orderBy: { installment_number: 'asc' },
-        });
-        if (nextOrderInst) {
-          nextDueDate = nextOrderInst.due_date;
-        }
-      }
-
-      const nextAgreementInst = await tx.agreement_installments.findFirst({
-        where: {
-          payment_agreement: { accounts_receivable_id: ar_id },
-          state: { not: 'paid' },
-        },
-        orderBy: { installment_number: 'asc' },
-      });
-      if (nextAgreementInst) {
-        nextDueDate = nextAgreementInst.due_date;
-      }
-
-      // 4. Update AR
-      const updated_ar = await tx.accounts_receivable.update({
-        where: { id: ar_id, store_id: ar.store_id },
-        data: {
-          paid_amount: new_paid,
-          balance: Math.max(new_balance, 0),
-          status: new_status,
-          last_payment_date: new Date(),
-          ...(nextDueDate ? { due_date: nextDueDate } : {}),
-        },
-      });
-
-      return { payment, ar: updated_ar };
-    });
+    const result = await this.prisma.$transaction((tx: Prisma.TransactionClient) =>
+      this.registerPaymentInTx(tx, ar, dto, user_id),
+    );
 
     // A manual abono (no POS payment) that settles a credit sale completes the
     // credit. With `payment_id` the POS lane (`registerCreditPayment`) owns the
@@ -458,8 +288,237 @@ export class AccountsReceivableService {
     return result;
   }
 
+  /**
+   * Abono dentro de la transacción de quien llama, con todos sus bloqueos y
+   * validaciones: cartera, cuotas y orden bajan juntas. No pide caja abierta ni
+   * avisa `credit.completed`: eso es de quien llama, después de confirmar.
+   */
+  async registerPaymentInTx(
+    tx: Prisma.TransactionClient,
+    ar: { id: number; store_id: number; source_id: number | null; source_type: string | null },
+    dto: RegisterArPaymentInput,
+    user_id: number,
+  ) {
+    const ar_id = ar.id;
+    // OrderFlow cancellation takes this lock first. Match that order before
+    // taking the AR lock, then re-read both records under serialization.
+    if (ar.source_id && (ar.source_type === 'credit_sale' || ar.source_type === 'order')) {
+      const order = await lockOrderLifecycle(tx, ar.source_id, ar.store_id);
+      if (order.state === 'cancelled') {
+        throw new BadRequestException('No se puede abonar una orden cancelada');
+      }
+      // El aviso de un pago ya registrado sí baja la cartera: entró antes.
+      if (order.state === 'refunded' && !dto.payment_id) {
+        throw new BadRequestException('No se puede abonar una orden reembolsada');
+      }
+      // QUI-1311 — sin ítems activos la deuda se anula al cancelar la orden. Un
+      // abono con `payment_id` ya entró a la orden: Cartera solo lo refleja.
+      const order_items = await tx.order_items.findMany({
+        where: { order_id: ar.source_id },
+        select: { cancelled_at: true, quantity: true, refunded_qty: true },
+      });
+      if (!dto.payment_id && isEmptiedOrder({ state: order.state, order_items })) {
+        throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
+      }
+      // QUI-1287: el aviso del cobro llega después de guardarlo. Si en ese
+      // momento ya lo anularon, no puede bajar la cartera.
+      if (dto.payment_id) {
+        const source = await tx.payments.findFirst({
+          where: { id: dto.payment_id, order_id: ar.source_id },
+          select: { state: true },
+        });
+        if (source?.state === 'cancelled') {
+          throw new BadRequestException('El pago ya fue anulado');
+        }
+      }
+    }
+
+    await tx.$executeRawUnsafe(
+      'SELECT pg_advisory_xact_lock(hashtext($1))',
+      `ar_payment:${ar_id}`,
+    );
+
+    const currentAr = await tx.accounts_receivable.findFirst({
+      where: { id: ar_id, store_id: ar.store_id },
+    });
+    if (!currentAr) {
+      throw new NotFoundException(`Cuenta por cobrar #${ar_id} no encontrada`);
+    }
+    const current_balance = Number(currentAr.balance);
+    if (dto.amount > current_balance) {
+      throw new BadRequestException(
+        `El monto del pago ($${dto.amount}) excede el saldo pendiente ($${current_balance})`,
+      );
+    }
+    if (['paid', 'written_off', 'cancelled'].includes(currentAr.status)) {
+      throw new BadRequestException(
+        `No se puede registrar un pago en una cuenta con estado "${currentAr.status}"`,
+      );
+    }
+
+    // QUI-1287: un abono en línea por confirmar ya tiene apartado su monto.
+    if (
+      !dto.payment_id &&
+      currentAr.source_id &&
+      (currentAr.source_type === 'credit_sale' || currentAr.source_type === 'order')
+    ) {
+      const pending = pendingCreditOnlineCents(
+        await tx.payments.findMany({
+          where: {
+            order_id: currentAr.source_id,
+            state: { in: [...CREDIT_ONLINE_PENDING_STATES] },
+          },
+          select: { state: true, amount: true, gateway_response: true },
+        }),
+      );
+      if (pending > 0 && toCents(dto.amount) > toCents(current_balance) - pending) {
+        throw new BadRequestException(
+          `Hay un pago en línea por confirmar de $${fromCents(pending).toLocaleString('es-CO', { maximumFractionDigits: 2 })}: el abono supera el saldo disponible.`,
+        );
+      }
+    }
+
+    // 1. Create ar_payment record
+    const payment = await tx.ar_payments.create({
+      data: {
+        accounts_receivable_id: ar_id,
+        payment_id: dto.payment_id || null,
+        amount: dto.amount,
+        payment_date: new Date(),
+        payment_method: dto.payment_method || null,
+        reference: dto.reference || null,
+        notes: dto.notes || null,
+        created_by: user_id,
+      },
+    });
+
+    // B04: un abono en efectivo sin `payment_id` no pasó por el POS (que ya
+    // dejó su `sale`): entra al cajón de quien lo recibe, en esta misma tx.
+    if (!dto.payment_id && !dto.already_received) {
+      await this.movements.recordModuleCashMovement(tx, {
+        store_id: ar.store_id,
+        user_id,
+        direction: 'in',
+        amount: dto.amount,
+        payment_method: dto.payment_method,
+        source_type: 'ar_payment',
+        source_id: payment.id,
+        reference: `Abono CxC #${ar_id}`,
+        notes: dto.reference || undefined,
+      });
+    }
+
+    // 2. Calculate new balance
+    const new_paid = Number(currentAr.paid_amount) + dto.amount;
+    const new_balance = Number(currentAr.original_amount) - new_paid - Number(currentAr.cancelled_amount);
+    const new_status = new_balance <= 0 ? 'paid' : 'partial';
+
+    // 3. Find next pending installment due date if installments exist
+    let nextDueDate: Date | undefined;
+    if (
+      currentAr.source_id &&
+      (currentAr.source_type === 'credit_sale' || currentAr.source_type === 'order')
+    ) {
+      if (!dto.payment_id) {
+        let rem = dto.amount;
+        const pendingInsts = await tx.order_installments.findMany({
+          where: {
+            order_id: currentAr.source_id,
+            state: { in: ['pending', 'partial', 'overdue'] },
+          },
+          orderBy: { installment_number: 'asc' },
+        });
+        for (const inst of pendingInsts) {
+          if (rem <= 0.01) break;
+          const payable = Math.min(rem, Number(inst.remaining_balance));
+          const newPaid = Number(inst.amount_paid) + payable;
+          const newBal = Number(inst.remaining_balance) - payable;
+          await tx.order_installments.update({
+            where: { id: inst.id },
+            data: {
+              amount_paid: Math.round(newPaid * 100) / 100,
+              remaining_balance: Math.round(Math.max(newBal, 0) * 100) / 100,
+              state:
+                newBal <= 0.01
+                  ? 'paid'
+                  : inst.state === 'overdue'
+                    ? 'overdue'
+                    : 'partial',
+              paid_at: newBal <= 0.01 ? new Date() : null,
+            },
+          });
+          rem -= payable;
+        }
+        // QUI-979: el abono de CxC también mueve el ledger de la orden
+        // (`total_paid`/`remaining_balance`). Antes solo lo hacían la
+        // venta y los abonos de caja (`registerCreditPayment`): tras un
+        // abono fraccionado desde CxC, el POS validaba contra un saldo
+        // viejo (permitía sobrepagar) y el tiquete imprimía ese saldo
+        // viejo. Misma condición que las cuotas: con `payment_id` el
+        // carril POS ya escribió la orden y no se duplica. (Este bloque ya
+        // vive dentro del chequeo `source credit_sale/order` de arriba.)
+        const linked = await tx.orders.findFirst({
+          where: { id: currentAr.source_id, store_id: ar.store_id },
+          select: { total_paid: true, remaining_balance: true },
+        });
+        if (linked) {
+          await tx.orders.update({
+            where: { id: currentAr.source_id },
+            data: {
+              total_paid:
+                Math.round((Number(linked.total_paid) + dto.amount) * 100) /
+                100,
+              remaining_balance: Math.max(
+                Math.round(
+                  (Number(linked.remaining_balance) - dto.amount) * 100,
+                ) / 100,
+                0,
+              ),
+            },
+          });
+        }
+      }
+
+      const nextOrderInst = await tx.order_installments.findFirst({
+        where: {
+          order_id: currentAr.source_id,
+          state: { in: ['pending', 'partial', 'overdue'] },
+        },
+        orderBy: { installment_number: 'asc' },
+      });
+      if (nextOrderInst) {
+        nextDueDate = nextOrderInst.due_date;
+      }
+    }
+
+    const nextAgreementInst = await tx.agreement_installments.findFirst({
+      where: {
+        payment_agreement: { accounts_receivable_id: ar_id },
+        state: { not: 'paid' },
+      },
+      orderBy: { installment_number: 'asc' },
+    });
+    if (nextAgreementInst) {
+      nextDueDate = nextAgreementInst.due_date;
+    }
+
+    // 4. Update AR
+    const updated_ar = await tx.accounts_receivable.update({
+      where: { id: ar_id, store_id: ar.store_id },
+      data: {
+        paid_amount: new_paid,
+        balance: Math.max(new_balance, 0),
+        status: new_status,
+        last_payment_date: new Date(),
+        ...(nextDueDate ? { due_date: nextDueDate } : {}),
+      },
+    });
+
+    return { payment, ar: updated_ar };
+  }
+
   /** `credit.completed` for a credit sale paid in full from Cuentas por Cobrar. Never throws. */
-  private async emitCreditCompleted(store_id: number, order_id: number): Promise<void> {
+  async emitCreditCompleted(store_id: number, order_id: number): Promise<void> {
     try {
       const order = await this.prisma.orders.findFirst({
         where: { id: order_id, store_id },
@@ -515,6 +574,12 @@ export class AccountsReceivableService {
         }
         if (current.status === 'written_off') {
           throw new BadRequestException('Esta cuenta ya fue castigada');
+        }
+        // QUI-1361 — castigada, «Reactivar» ya no le devolvería la deuda.
+        if (current.status === 'cancelled') {
+          throw new BadRequestException(
+            'No se puede castigar una cuenta cancelada: no tiene saldo por cobrar',
+          );
         }
         const row = await tx.accounts_receivable.update({
           where: { id: ar_id },

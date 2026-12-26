@@ -1,9 +1,7 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { shipping_rate_type_enum } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import {
   AddressDTO,
   CartItemDTO,
@@ -22,6 +20,10 @@ import {
   UpdateRateDto,
   UpdateZoneDto,
 } from '../../../domains/store/shipping/dto/store-shipping-zones.dto';
+import { describeToolError } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
+import { confirmGone, stillExists } from './read-back-existence';
 
 export interface ShippingToolDeps {
   shippingCalculatorService: ShippingCalculatorService;
@@ -83,35 +85,6 @@ function toPositiveInt(value: unknown): number | null {
   return parsed;
 }
 
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
-}
-
 function compactOption(o: any) {
   return {
     rate_id: o.rate_id ?? o.id,
@@ -126,6 +99,69 @@ function compactOption(o: any) {
     zone_id: o.zone_id ?? null,
     is_fallback: o.is_fallback ?? false,
   };
+}
+
+function amountOrNull(value: unknown): number | null {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+function methodNow(
+  methodsService: StoreShippingMethodsService,
+  methodId: number,
+) {
+  return readBack(
+    () => methodsService.findOne(methodId),
+    (fresh: any) => ({
+      method_id: fresh.id,
+      nombre: fresh.name,
+      activo: fresh.is_active,
+      pedido_minimo: amountOrNull(fresh.min_order_amount),
+      pedido_maximo: amountOrNull(fresh.max_order_amount),
+      cobro_por_distancia: fresh.distance_pricing_enabled ?? null,
+      origen_latitud: amountOrNull(fresh.origin_latitude),
+      origen_longitud: amountOrNull(fresh.origin_longitude),
+    }),
+    'list_shipping_config',
+  );
+}
+
+function zoneNow(zonesService: StoreShippingZonesService, zoneId: number) {
+  return readBack(
+    async () =>
+      (await zonesService.getStoreZones()).find((z) => z.id === zoneId),
+    (fresh: any) => ({
+      zone_id: fresh.id,
+      nombre: fresh.name,
+      activo: fresh.is_active,
+      paises: fresh.countries,
+      regiones: fresh.regions?.slice(0, 20),
+      ciudades: fresh.cities?.slice(0, 20),
+    }),
+    'list_shipping_config',
+  );
+}
+
+function rateNow(
+  zonesService: StoreShippingZonesService,
+  zoneId: number,
+  rateId: number,
+) {
+  return readBack(
+    async () =>
+      (await zonesService.getStoreZoneRates(zoneId)).find(
+        (r: any) => r.id === rateId,
+      ),
+    (fresh: any) => ({
+      rate_id: fresh.id,
+      zone_id: fresh.shipping_zone_id,
+      nombre: fresh.name,
+      tipo: fresh.type,
+      costo_base: amountOrNull(fresh.base_cost),
+      activo: fresh.is_active,
+      tramos: fresh.distance_tiers ?? null,
+    }),
+    'list_shipping_config',
+  );
 }
 
 function guidedError(error: string, nextStep?: string): string {
@@ -258,7 +294,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
       domain: 'shipping',
       readOnly: true,
       description:
-        'Cotiza el envío para una dirección y un carrito: devuelve las tarifas disponibles con su costo bruto, la moneda y los días estimados, más desde qué punto se midió la distancia (pin del comprador o geocode de la dirección escrita). Úsala para "¿cuánto cuesta enviar a X?" o "¿qué métodos cubren esta dirección?". Sin coords del comprador las tarifas por distancia no aparecen (regla de negocio): la respuesta lo dice y pide marcar el mapa. Si los métodos consultados son de tarifa fija (sin cobro por distancia) no se geocodifica ni se pide el mapa: basta la dirección escrita.',
+        'Cotiza cuánto cuesta enviar un carrito a una dirección. Úsala para «¿cuánto cuesta enviar a Chapinero?» o «¿qué métodos llegan a esta dirección?». No la uses para ver cómo están configurados los envíos (list_shipping_config) ni para cambiar tarifas (manage_shipping_rates). Requiere país y al menos un producto con cantidad. Las tarifas por distancia solo aparecen si se puede ubicar al comprador (pin o dirección escrita), y con tarifa fija basta la dirección. Devuelve las opciones con su costo al cliente, moneda, días estimados y desde qué punto se midió.',
       parameters: {
         type: 'object',
         properties: {
@@ -293,15 +329,15 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           items: {
             type: 'array',
             description:
-              'Carrito a cotizar: cada línea trae product_id + quantity; price (total de la línea) y weight (total de la línea) son opcionales y defaultean 0.',
+              'Carrito a cotizar: cada línea trae product_id + quantity; price (total de la línea) y weight (total de la línea) son opcionales y por defecto 0.',
             items: {
               type: 'object',
               properties: {
-                product_id: { type: 'number' },
-                quantity: { type: 'number' },
-                price: { type: 'number' },
-                weight: { type: 'number' },
-                product_type: { type: 'string' },
+                product_id: { type: 'number', description: 'ID del producto.' },
+                quantity: { type: 'number', description: 'Unidades.' },
+                price: { type: 'number', description: 'Total de la línea (por defecto 0).' },
+                weight: { type: 'number', description: 'Peso total de la línea (por defecto 0).' },
+                product_type: { type: 'string', description: 'Tipo de producto (opcional).' },
               },
               required: ['product_id', 'quantity'],
             },
@@ -333,7 +369,10 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
 
         const countryCode = String(args.country_code ?? '').trim();
         if (!countryCode) {
-          return JSON.stringify({ error: 'country_code inválido.' });
+          return JSON.stringify({
+            error: 'country_code inválido.',
+            next_step: 'Pasa el país de la entrega, como CO.',
+          });
         }
 
         const rawItems = Array.isArray(args.items) ? args.items : [];
@@ -367,7 +406,10 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             ? toPositiveInt(args.method_id)
             : null;
         if (args.method_id !== undefined && !methodId) {
-          return JSON.stringify({ error: 'method_id inválido.' });
+          return JSON.stringify({
+            error: 'method_id inválido.',
+            next_step: 'Consíguelo con list_shipping_config.',
+          });
         }
 
         const address: AddressDTO = {
@@ -480,7 +522,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             ...(geocoding ? { geocodificacion: geocoding } : {}),
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No se pudo cotizar el envío: ${info.message}`,
             next_step:
@@ -496,7 +538,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'shipping',
       description:
-        'Gestiona métodos de envío de la tienda: enable (activa un método del sistema), update (nombre, topes, política y cobro por distancia), disable/re-enable y remove. Lee PRIMERO con list_shipping_config. Activar distance_pricing_enabled EXIGE origen pineado (origin_latitude/origin_longitude sobre lo ya mezclado): sin punto de despacho no hay cobro por km. El handler re-lee el método antes de mutar.',
+        'Activa, edita, desactiva, reactiva o retira un método de envío de la tienda. Úsala para «desactiva el envío en moto». No la uses para zonas o precios (manage_shipping_rates) ni para cotizar (quote_shipping). Requiere leer antes con list_shipping_config, y para cobrar por distancia el método necesita el punto de despacho (latitud y longitud). Para activar uno nuevo se usa el id de list_available_shipping_methods. Retirar es irreversible. Devuelve qué quedó hecho.',
       parameters: {
         type: 'object',
         properties: {
@@ -508,7 +550,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           method_id: {
             type: 'number',
             description:
-              'ID del método de la tienda (requerido en todo salvo enable; en enable es el ID del método del sistema a activar).',
+              'ID del método de la tienda (sale de list_shipping_config). En enable es el ID que da list_available_shipping_methods.',
           },
           name: { type: 'string', description: 'Nombre visible.' },
           min_order_amount: {
@@ -556,7 +598,10 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
         }
         const methodId = toPositiveInt(args.method_id);
         if (!methodId) {
-          return previewError('Método de envío', 'method_id inválido.');
+          return previewError(
+            'Método de envío',
+            'method_id inválido. Consíguelo con list_shipping_config.',
+          );
         }
 
         try {
@@ -632,7 +677,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             'origin_longitude',
           ].filter((field) => args[field] !== undefined);
           if (!fields.length) {
-            return previewError(label, 'update exige al menos un campo.');
+            return previewError(label, 'Indica al menos un campo para cambiar.');
           }
           // Validación sobre lo YA MEZCLADO (args + existente): cubre
           // updates parciales que activan distancia sin re-pinear.
@@ -666,7 +711,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             domain: 'shipping',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Método de envío', info.message);
         }
       },
@@ -724,6 +769,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Método "${(enabled as any)?.name ?? `#${methodId}`}" activado en la tienda (#${(enabled as any)?.id ?? '?'}).`,
               method_id: (enabled as any)?.id ?? methodId,
+              ...(await methodNow(methodsService, Number((enabled as any)?.id))),
             });
           }
 
@@ -736,6 +782,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: desactivado (ya no cotiza).`,
               method_id: methodId,
+              ...(await methodNow(methodsService, methodId)),
             });
           }
           if (action === 're-enable') {
@@ -743,6 +790,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: reactivado.`,
               method_id: methodId,
+              ...(await methodNow(methodsService, methodId)),
             });
           }
           if (action === 'remove') {
@@ -750,6 +798,11 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: retirado de la tienda.`,
               method_id: methodId,
+              ...confirmGone(await readBack(
+                () => stillExists(() => methodsService.findOne(methodId)),
+                (fresh) => fresh,
+                'list_shipping_config',
+              )),
             });
           }
           if (action === 'update') {
@@ -798,6 +851,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `${label}: método actualizado.`,
               method_id: methodId,
+              ...(await methodNow(methodsService, methodId)),
             });
           }
 
@@ -805,10 +859,10 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${METHOD_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude gestionar el método: ${info.message}`,
-            'Lee los métodos con list_shipping_config para ver el estado actual y reintenta.',
+            'Antes de repetir, revisa el estado actual con list_shipping_config.',
           );
         }
       },
@@ -820,7 +874,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'shipping',
       description:
-        'Gestiona zonas y tarifas de envío: create-zone/update-zone/delete-zone (cobertura por país/región/ciudad) y create-rate/update-rate/delete-rate (precios por método, con escala distance_tiers opcional para cobro por km). Lee PRIMERO con list_shipping_config. La escala debe ser contigua, ordenada, desde 0 y con to_km null solo al final (máx. 20 tramos): si no, se rechaza en el borde con el tramo culpable.',
+        'Crea, edita o elimina zonas de envío (por país, región o ciudad) y sus tarifas, con precios por kilómetro opcionales. Úsala para «cobra 8.000 a Bogotá». No la uses para activar métodos (manage_shipping_method) ni para cotizar (quote_shipping). Requiere leer antes con list_shipping_config; una tarifa nueva necesita zona, método, tipo y costo base. Los tramos por kilómetro (distance_tiers) van seguidos, desde 0, máximo 20 y con el tramo abierto (to_km null) solo al final; si no, se rechaza indicando el tramo. Eliminar es irreversible. Devuelve qué quedó hecho.',
       parameters: {
         type: 'object',
         properties: {
@@ -833,7 +887,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           zone_id: {
             type: 'number',
             description:
-              'ID de la zona (requerido en update/delete-zone y create-rate).',
+              'ID de la zona (requerido en update/delete-zone y create-rate). En update-rate mueve la tarifa a esa zona.',
           },
           rate_id: {
             type: 'number',
@@ -857,13 +911,13 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           },
           shipping_method_id: {
             type: 'number',
-            description: 'Método de la tarifa (requerido en create-rate).',
+            description: 'ID del método de la tarifa (requerido en create-rate).',
           },
           type: {
             type: 'string',
             enum: RATE_TYPES,
             description:
-              'Tipo de cálculo: flat, weight_based, price_based, carrier_calculated o free.',
+              'Obligatorio en create-rate. Tipo de cálculo: flat fijo, weight_based por peso, price_based por precio, carrier_calculated lo calcula la transportadora, free gratis.',
           },
           base_cost: {
             type: 'number',
@@ -880,9 +934,9 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             items: {
               type: 'object',
               properties: {
-                from_km: { type: 'number' },
-                to_km: { type: ['number', 'null'] },
-                price: { type: 'number' },
+                from_km: { type: 'number', description: 'Kilómetro inicial del tramo.' },
+                to_km: { type: ['number', 'null'], description: 'Kilómetro final; null en el tramo abierto.' },
+                price: { type: 'number', description: 'Precio del tramo.' },
               },
               required: ['from_km', 'price'],
             },
@@ -966,6 +1020,12 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
                     },
                   ]
                 : [],
+              ...(args.type
+                ? {}
+                : {
+                    message:
+                      'Falta el tipo de tarifa (type): sin él la creación falla.',
+                  }),
               domain: 'shipping',
             };
           }
@@ -975,7 +1035,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             if (!zoneId) {
               return previewError(
                 'Zonas y tarifas',
-                `${action} exige zone_id.`,
+                `${action} exige zone_id. Consíguelo con list_shipping_config.`,
               );
             }
             const zones = await zonesService.getStoreZones();
@@ -1007,7 +1067,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               'is_active',
             ].filter((field) => args[field] !== undefined);
             if (!fields.length) {
-              return previewError(label, 'update-zone exige al menos un campo.');
+              return previewError(label, 'Indica al menos un campo de la zona para cambiar.');
             }
             return {
               status: 'ok',
@@ -1049,6 +1109,16 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             status: 'ok',
             target: `Edición — tarifa #${rateId}`,
             changes: [
+              ...(args.zone_id !== undefined
+                ? [
+                    {
+                      field: 'zone_id',
+                      label: 'Zona',
+                      from: null,
+                      to: `#${Number(args.zone_id)}`,
+                    },
+                  ]
+                : []),
               ...(args.base_cost !== undefined
                 ? [
                     {
@@ -1080,7 +1150,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             domain: 'shipping',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Zonas y tarifas', info.message);
         }
       },
@@ -1114,6 +1184,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Zona "${(created as any)?.name}" creada (#${(created as any)?.id}). Agrega tarifas con create-rate.`,
               zone_id: (created as any)?.id,
+              ...(await zoneNow(zonesService, Number((created as any)?.id))),
             });
           }
           if (action === 'update-zone' || action === 'delete-zone') {
@@ -1129,6 +1200,11 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 resumen: `Zona #${zoneId} eliminada.`,
                 zone_id: zoneId,
+                ...confirmGone(await readBack(
+                  () => zonesService.getStoreZones(),
+                  (zones) => ({ existe: zones.some((z) => z.id === zoneId) }),
+                  'list_shipping_config',
+                )),
               });
             }
             const checked = toValidatedDto(UpdateZoneDto, {
@@ -1153,6 +1229,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Zona #${zoneId} actualizada.`,
               zone_id: zoneId,
+              ...(await zoneNow(zonesService, zoneId)),
             });
           }
 
@@ -1187,6 +1264,11 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             return JSON.stringify({
               resumen: `Tarifa #${(created as any)?.id} creada en la zona #${args.zone_id} (base ${args.base_cost}).`,
               rate_id: (created as any)?.id,
+              ...(await rateNow(
+                zonesService,
+                Number(args.zone_id),
+                Number((created as any)?.id),
+              )),
             });
           }
           if (action === 'update-rate') {
@@ -1198,6 +1280,9 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               );
             }
             const checked = toValidatedDto(UpdateRateDto, {
+              ...(args.zone_id !== undefined
+                ? { shipping_zone_id: Number(args.zone_id) }
+                : {}),
               ...(args.name !== undefined
                 ? { name: String(args.name) }
                 : {}),
@@ -1215,10 +1300,18 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
                 : {}),
             });
             if (!checked.ok) return guidedError(checked.message);
-            await zonesService.updateStoreRate(rateId, checked.dto);
+            const updated = await zonesService.updateStoreRate(
+              rateId,
+              checked.dto,
+            );
             return JSON.stringify({
               resumen: `Tarifa #${rateId} actualizada.`,
               rate_id: rateId,
+              ...(await rateNow(
+                zonesService,
+                Number((updated as any)?.shipping_zone_id),
+                rateId,
+              )),
             });
           }
           if (action === 'delete-rate') {
@@ -1229,10 +1322,20 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
                 'Lee las tarifas con list_shipping_config y pasa su ID.',
               );
             }
-            await zonesService.deleteStoreRate(rateId);
+            const deleted = await zonesService.deleteStoreRate(rateId);
             return JSON.stringify({
               resumen: `Tarifa #${rateId} eliminada.`,
               rate_id: rateId,
+              ...confirmGone(await readBack(
+                () =>
+                  zonesService.getStoreZoneRates(
+                    Number((deleted as any)?.shipping_zone_id),
+                  ),
+                (rates) => ({
+                  existe: rates.some((r: any) => r.id === rateId),
+                }),
+                'list_shipping_config',
+              )),
             });
           }
 
@@ -1240,10 +1343,10 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
             `action "${action}" inválida. Usa ${RATE_ACTIONS.join(', ')}.`,
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return guidedError(
             `No pude gestionar zonas/tarifas: ${info.message}`,
-            'Lee la configuración con list_shipping_config para ver el estado actual y reintenta.',
+            'Antes de repetir, revisa el estado actual con list_shipping_config.',
           );
         }
       },
@@ -1256,7 +1359,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
       domain: 'shipping',
       readOnly: true,
       description:
-        'Lee la configuración de envíos: métodos (con política y origen de distancia), zonas con sus tarifas y escalas por km, o el detalle de UN método/zona. Con check_buyer verifica tramo por tramo qué cobraría un método para un comprador (pin o dirección escrita): replica la rama de confirmación del checkout con toCoords + matchTier puros, y el veredicto fuera-de-tramos o sin-punto porta el ECOM_CHECKOUT_003 exacto. Es la lectura habilitante antes de manage_shipping_method y manage_shipping_rates.',
+        'Muestra cómo están configurados los envíos: métodos, zonas con sus tarifas, o el detalle de uno. Úsala para «¿cómo tengo los envíos?» y antes de cambiar algo. No la uses para cotizar un carrito (quote_shipping) ni para cambiar la configuración (manage_shipping_method). No tiene requisitos. Con check_buyer dice qué cobraría un método a un comprador concreto, tramo por tramo, y si queda fuera de cobertura. Devuelve métodos y hasta 20 zonas, con el total de zonas y si hay más.',
       parameters: {
         type: 'object',
         properties: {
@@ -1277,16 +1380,17 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           check_buyer: {
             type: 'object',
             description:
-              'Verifica qué cobraría method_id para este comprador (replica la confirmación del checkout).',
+              'Verifica qué cobraría method_id para este comprador, con las mismas reglas del cobro al comprar.',
             properties: {
-              address_line1: { type: 'string' },
-              city: { type: 'string' },
-              state_province: { type: 'string' },
-              country_code: { type: 'string' },
-              latitude: { type: 'number' },
-              longitude: { type: 'number' },
+              address_line1: { type: 'string', description: 'Dirección escrita.' },
+              city: { type: 'string', description: 'Ciudad.' },
+              state_province: { type: 'string', description: 'Departamento.' },
+              country_code: { type: 'string', description: 'País ISO (por defecto CO).' },
+              latitude: { type: 'number', description: 'Latitud del pin.' },
+              longitude: { type: 'number', description: 'Longitud del pin.' },
             },
           },
+          ...pageParameters(20),
         },
       },
       // Igual que D-8: sin `store:shipping:*` en el seed, se gatea con la
@@ -1307,12 +1411,18 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               ? toPositiveInt(args.method_id)
               : null;
           if (args.method_id !== undefined && !methodId) {
-            return JSON.stringify({ error: 'method_id inválido.' });
+            return JSON.stringify({
+              error: 'method_id inválido.',
+              next_step: 'Pasa el ID de un método de la lista, sin filtros.',
+            });
           }
           const zoneId =
             args.zone_id !== undefined ? toPositiveInt(args.zone_id) : null;
           if (args.zone_id !== undefined && !zoneId) {
-            return JSON.stringify({ error: 'zone_id inválido.' });
+            return JSON.stringify({
+              error: 'zone_id inválido.',
+              next_step: 'Pasa el ID de una zona de la lista, sin filtros.',
+            });
           }
 
           // Modo distance-check: replica resolveConfirmShippingCost por tramo.
@@ -1321,6 +1431,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               return JSON.stringify({
                 error:
                   'check_buyer exige method_id: el diagnóstico corre sobre UN método.',
+                next_step: 'Toma el ID del método de la lista, sin filtros.',
               });
             }
             const method = await methodsService.findOne(methodId);
@@ -1511,7 +1622,12 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           ]);
           const withRates = args.include_rates !== false;
           const zonesOut: Record<string, unknown>[] = [];
-          for (const zone of (zones as any[]) ?? []) {
+          const { rows: shownZones, page } = pageRows(
+            zones as any[],
+            args,
+            20,
+          );
+          for (const zone of shownZones) {
             const rates = withRates
               ? (((await zonesService.getStoreZoneRates(
                   Number(zone.id),
@@ -1546,12 +1662,13 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               ),
             })),
             zonas: zonesOut,
+            ...page,
             stats: stats ?? null,
             next_step:
               'Para cotizar usa quote_shipping; para mutar usa manage_shipping_method / manage_shipping_rates.',
           });
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return JSON.stringify({
             error: `No pude leer la configuración: ${info.message}`,
             next_step:

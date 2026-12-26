@@ -40,6 +40,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     };
 
     prismaMock = {
+      accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
       tables: {
         findFirst: jest.fn(),
       },
@@ -108,7 +109,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     const storePaymentMethodsService = {};
     const paymentEncryptionService = {};
     const wompiClientFactory = {};
-    const s3Service = { signUrl: jest.fn() };
+    const s3Service = { signUrl: jest.fn(), signThumbnailUrl: jest.fn().mockResolvedValue(null) };
     const redis = {};
 
     receiptUploads = { uploadForDiner: jest.fn().mockResolvedValue({}) };
@@ -441,6 +442,9 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         select: { table_id: true },
       });
       expect(result.session_moved).toBe(true);
+      // Reabrir el link de la mesa anterior no abre allí otra cuenta.
+      expect(tableSessionsService.openTableSessionPublic).not.toHaveBeenCalled();
+      expect(result.session_id).toBeUndefined();
     });
 
     it('NO marca session_moved cuando la sesión conocida es la activa de esta mesa', async () => {
@@ -480,6 +484,70 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(prismaMock.table_sessions.findFirst).not.toHaveBeenCalled();
       expect(result.session_moved).toBeUndefined();
       expect(Object.keys(result)).not.toContain('session_moved');
+    });
+  });
+
+  // R54 — recargar la página de la mesa no es volver a escanear el QR.
+  describe('resume (recarga de una visita en curso)', () => {
+    const expectNoEffects = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(tablesService.update).not.toHaveBeenCalled();
+      expect(tableSessionsService.openTableSessionPublic).not.toHaveBeenCalled();
+      expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+      expect(notificationsService.sendToUsers).not.toHaveBeenCalled();
+    };
+
+    it.each(['menu_only', 'mark_occupied', 'open_tab', 'require_staff'])(
+      'no repite los efectos del escaneo en %s',
+      async (behavior) => {
+        mockTableFound();
+        setBehavior(behavior);
+        tablesService.getActiveSession.mockResolvedValue(null);
+        await service.resolveByToken(TOKEN, undefined, true);
+        await expectNoEffects();
+      },
+    );
+
+    it('devuelve la cuenta que sigue abierta en esta mesa', async () => {
+      mockTableFound();
+      setBehavior('require_staff');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      const result = await service.resolveByToken(TOKEN, SESSION_ID, true);
+      expect(result.session_id).toBe(SESSION_ID);
+      expect(result.session_closed).toBeUndefined();
+      await expectNoEffects();
+    });
+
+    it('cuenta cerrada: lo dice, no la reabre ni entrega la de otro grupo', async () => {
+      mockTableFound();
+      setBehavior('open_tab');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      const result = await service.resolveByToken(TOKEN, 4242, true);
+      expect(result.session_closed).toBe(true);
+      expect(result.session_id).toBeUndefined();
+      expect(result.customer).toBeNull();
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+      await expectNoEffects();
+    });
+
+    it('cuenta movida a otra mesa: session_moved, no session_closed', async () => {
+      mockTableFound();
+      setBehavior('open_tab');
+      tablesService.getActiveSession.mockResolvedValue(null);
+      prismaMock.table_sessions.findFirst.mockResolvedValue({ table_id: TABLE_ID + 1 });
+      const result = await service.resolveByToken(TOKEN, 4242, true);
+      expect(result.session_moved).toBe(true);
+      expect(result.session_closed).toBeUndefined();
+      await expectNoEffects();
+    });
+
+    it('reescanear con la cuenta aún abierta vuelve a ella sin avisar otra vez', async () => {
+      mockTableFound();
+      setBehavior('require_staff');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      const result = await service.resolveByToken(TOKEN, SESSION_ID);
+      expect(result.session_id).toBe(SESSION_ID);
+      await expectNoEffects();
     });
   });
 
@@ -590,8 +658,39 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
 
     it('orden a crédito: conserva los abonos que no están en los pagos', async () => {
-      arrange({ payment_form: '2', total_paid: 20000 });
+      arrange({ payment_form: '2', total_paid: 20000, remaining_balance: 40000 });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 20000, balance_due: 40000 });
+    });
+
+    it('QUI-1360: a crédito con una cuota condonada, solo se le cobra lo que aún debe', async () => {
+      arrange({ payment_form: '2', total_paid: 20000, remaining_balance: 25000 });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: 25000 });
+      await pay();
+      expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(25000);
+    });
+
+    it('QUI-1360: a crédito, un pago en línea aprobado tarde no cuenta como pagado', async () => {
+      arrange({
+        payment_form: '2', total_paid: 0, remaining_balance: TOTAL,
+        payments: [{
+          state: 'succeeded', amount: 50000,
+          gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+        }],
+      });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 0, balance_due: TOTAL });
+    });
+
+    it('QUI-1361: a crédito pagada, devuelta y reactivada, el comensal no debe nada y no puede pagar', async () => {
+      arrange({ payment_form: '2', total_paid: 0, remaining_balance: 0 });
+      prismaMock.accounts_receivable.findMany.mockResolvedValue([{ paid_amount: TOTAL, balance: 0 }]);
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: 0 });
+      await expect(pay()).rejects.toMatchObject({ errorCode: 'PAY_INVALID_AMOUNT_001' });
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1360: a crédito sin saldo guardado todavía, se le cobra el total', async () => {
+      arrange({ payment_form: '2', total_paid: 0, remaining_balance: 0 });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: TOTAL });
     });
   });
 

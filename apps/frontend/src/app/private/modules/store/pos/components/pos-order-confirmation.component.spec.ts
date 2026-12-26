@@ -321,6 +321,42 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(fixture.nativeElement.textContent).toContain('Despachar');
   });
 
+  it('una venta para recoger no dice que va con envío a domicilio', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      ...sampleOrder,
+      isShippingSale: true,
+      isPickupSale: true,
+    });
+    fixture.detectChanges();
+
+    expect(component.derivedModalTitle()).toBe('¡Pedido para Recoger!');
+    expect(component.derivedModalSubtitle()).toContain('para recoger en la tienda');
+    expect(component.derivedModalSubtitle()).not.toContain('domicilio');
+    // Lo demás sigue como hoy.
+    expect(component.derivedIsShippingSale()).toBe(true);
+    expect(component.derivedIsPaid()).toBe(true);
+  });
+
+  it('la confirmación muestra el envío; con factura no lo repite', () => {
+    const shipping = () => fixture.nativeElement.querySelector('[data-testid="confirm-shipping"]');
+    const order = { ...sampleOrder, isShippingSale: true, subtotal: 100000, shipping_cost: '5000', total_amount: 105000 };
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', order);
+    fixture.detectChanges();
+    expect(shipping()?.textContent).toContain('Envío:');
+    expect(component.derivedOrderShipping()).toBe(5000);
+
+    // El subtotal de la factura ya lo trae sumado.
+    fixture.componentRef.setInput('orderData', { ...order, invoice: { subtotal_amount: 105000, total_amount: 105000 } });
+    fixture.detectChanges();
+    expect(shipping()).toBeNull();
+
+    fixture.componentRef.setInput('orderData', { ...order, shipping_cost: 0 });
+    fixture.detectChanges();
+    expect(shipping()).toBeNull();
+  });
+
   it('no muestra Despachar para un borrador de domicilio', () => {
     fixture.componentRef.setInput('isOpen', true);
     fixture.componentRef.setInput('orderData', {
@@ -379,6 +415,25 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(
       fixture.nativeElement.querySelector('[aria-label="Adiciones de la línea"]'),
     ).toBeNull();
+  });
+
+  it('si Vendix Print ya avisó cómo quedó el envío, no sale un segundo aviso', () => {
+    const ENVIADO = 'Ticket enviado a impresión';
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', sampleOrder);
+    fixture.detectChanges();
+    mockToastService.success.calls.reset();
+
+    mockTicketService.printTicket.and.callFake((_t: unknown, options: { onAnnounced(): void }) => {
+      options.onAnnounced();
+      return of(true);
+    });
+    component.printReceipt();
+    expect(mockToastService.success).not.toHaveBeenCalledWith(ENVIADO);
+
+    mockTicketService.printTicket.and.returnValue(of(true));
+    component.printReceipt();
+    expect(mockToastService.success).toHaveBeenCalledWith(ENVIADO);
   });
 
   it('1. Venta sin FE dispara auto-impresion inmediata', async () => {

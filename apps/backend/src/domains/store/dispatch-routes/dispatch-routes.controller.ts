@@ -165,7 +165,9 @@ export class DispatchRoutesController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: AddStopsDto,
   ) {
-    const result = await this.dispatchRoutesService.addStops(id, dto);
+    const result = await this.dispatchRoutesService.addStops(id, dto, {
+      requireSerials: true,
+    });
     return this.responseService.success(result, 'Paradas agregadas a la ruta');
   }
 

@@ -22,6 +22,7 @@ import type {
   StickyHeaderActionButton,
 } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
 import {
@@ -148,6 +149,7 @@ const ALL_TAB: ScrollableTab = { id: 'all', label: 'Todas', icon: 'list-checks' 
             @if (canSeeAll() && tab() !== 'today') {
               <app-options-dropdown
                 title="Personas"
+                [adaptive]="true"
                 [filters]="peopleFilters()"
                 [filterValues]="peopleValues()"
                 [showActions]="false"
@@ -297,6 +299,8 @@ const ALL_TAB: ScrollableTab = { id: 'all', label: 'Todas', icon: 'list-checks' 
   `,
 })
 export class TasksComponent {
+  /** Fija mientras está abierta: «Cargar más» sigue con la misma cantidad. */
+  private readonly pageSize = initialPageSize(PAGE_SIZE);
   private readonly crm = inject(CrmService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
@@ -510,7 +514,7 @@ export class TasksComponent {
       ...(tab === 'done' ? { status: 'done' as const } : {}),
       q: this.search().trim() || undefined,
       page,
-      limit: PAGE_SIZE,
+      limit: this.pageSize,
     };
   }
 

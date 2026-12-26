@@ -81,17 +81,30 @@ describe('PartnerDocumentsPageComponent', () => {
     page.setFilter('store_id', 5);
     page.setFilter('invoice_type', 'credit_note');
     page.setFilter('dian_status', 'rejected');
-    page.setFilter('date_from', '2027-12-01');
-    page.setFilter('date_to', '2027-12-31');
+    documents.list.calls.reset();
+    page.setDates({ from: '2027-12-01T08:00', to: '2027-12-31T17:30' });
+    expect(documents.list).toHaveBeenCalledTimes(1);
     expect(documents.list).toHaveBeenCalledWith({
       page: 1,
       limit: 10,
       store_id: 5,
       invoice_type: 'credit_note',
       dian_status: 'rejected',
-      date_from: '2027-12-01',
-      date_to: '2027-12-31',
+      date_from: '2027-12-01T08:00',
+      date_to: '2027-12-31T17:30',
     });
+    page.setDates({ from: null, to: '2027-12-31' });
+    expect(documents.list.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ date_from: null, date_to: '2027-12-31' }),
+    );
+  });
+
+  it('shows the shared range calendar instead of two loose date fields', () => {
+    const fixture = TestBed.createComponent(PartnerDocumentsPageComponent);
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('app-date-range-picker [data-testid="date-range-trigger"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="documents-filters"] app-input')).toBeNull();
   });
 
   it('a row opens its detail', () => {

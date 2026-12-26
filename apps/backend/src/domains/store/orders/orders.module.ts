@@ -17,6 +17,8 @@ import { DispatchRoutesModule } from '../dispatch-routes/dispatch-routes.module'
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
+import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-adjustments.module';
+import { InventoryAdjustmentsService } from '../inventory/adjustments/inventory-adjustments.service';
 import { InventoryTransactionsService } from '../inventory/transactions/inventory-transactions.service';
 import { OrderEtaService } from './services/order-eta.service';
 import { OrderShippingTaxRepairService } from './services/order-shipping-tax-repair.service';
@@ -33,6 +35,7 @@ import { createSalesTools } from '../../../ai-engine/tools/domains/sales.tools';
 import { createOrderWriteTools } from '../../../ai-engine/tools/domains/writes.tools';
 import { OrderFlowService } from './order-flow/order-flow.service';
 import { RefundFlowService } from './order-flow/services/refund-flow.service';
+import { ReturnDecisionService } from './order-flow/services/return-decision.service';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { CashRegistersModule } from '../cash-registers/cash-registers.module';
 import { SalesAnalyticsService } from '../analytics/services/sales-analytics.service';
@@ -85,6 +88,8 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     OrderHistoryModule,
     ServiceAllocationModule,
     KitchenFireModule,
+    // Las herramientas de reembolso dicen qué productos manejan inventario.
+    InventoryAdjustmentsModule,
   ],
   controllers: [OrdersController, OrdersBulkController, OrderItemChangesController],
   providers: [
@@ -125,6 +130,8 @@ export class OrdersModule implements OnModuleInit {
     // Dueño del carril masivo preview/transition (O-28). Provider local de
     // este módulo (ver `providers`): cero imports nuevos.
     private readonly ordersBulkService: OrdersBulkService,
+    private readonly adjustmentsService: InventoryAdjustmentsService,
+    private readonly returnDecisionService: ReturnDecisionService,
   ) {}
 
   onModuleInit(): void {
@@ -144,6 +151,8 @@ export class OrdersModule implements OnModuleInit {
         refundFlowService: this.refundFlowService,
         stockValidatorService: this.stockValidatorService,
         ordersBulkService: this.ordersBulkService,
+        adjustmentsService: this.adjustmentsService,
+        returnDecisionService: this.returnDecisionService,
       }),
     );
 

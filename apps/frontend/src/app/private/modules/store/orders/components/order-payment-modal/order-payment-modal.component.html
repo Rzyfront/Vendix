@@ -69,6 +69,7 @@
     [allowTip]="!isCreditOrder()"
     [tipPolicy]="tipPolicy()"
     [tipBase]="tipBase()"
+    [replaceableTip]="replaceableTip()"
     [allowMultiTender]="true"
     [creditAbono]="isCreditOrder()"
     [allowCredit]="false"
@@ -129,6 +130,11 @@
   }
 
   <div slot="footer" class="payment-footer">
+    @if (!depositLookupBlocks() && !depositCoversAll() && !isApplyingCoupon() && !(isCreditOrder() && creditBalance() <= 0)) {
+      @if (collector.missingHint(); as missing) {
+        <p class="payment-missing" role="status" data-testid="payment-missing">{{ missing }}</p>
+      }
+    }
     <app-button
       variant="primary"
       [fullWidth]="true"

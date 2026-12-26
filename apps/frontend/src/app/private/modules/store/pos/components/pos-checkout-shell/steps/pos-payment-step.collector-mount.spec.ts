@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { signal } from '@angular/core';
@@ -61,10 +62,11 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
   const settingsMock = {
     pos: signal(null),
     settings: signal(null),
-    tipPolicy: signal(null),
+    tipPolicy: signal<{ manualEnabled: boolean; suggested: { type: string; value: number } } | null>(null),
   };
 
   beforeEach(async () => {
+    settingsMock.tipPolicy.set(null);
     await TestBed.configureTestingModule({
       imports: [PosPaymentStepComponent],
       providers: [
@@ -165,5 +167,84 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
     expect(last.kind).toBe('reserve');
     expect(last.label).toContain('Reservar y cobrar');
     expect(last.label).toContain('25.000');
+  });
+
+  // Como cajero, quiero que la propina sugerida sea la que acepta el cobro.
+  // 3 × $10.000 + IVA 19 % con $3.570 de descuento: la orden guarda $30.000 y $5.130 de IVA.
+  describe('base de la propina sugerida del 10 %', () => {
+    const promotion = { subtotal: 30000, taxAmount: 5130, discountAmount: 3000, grossBeforeDiscount: 35700, total: 32130 };
+    // Al reabrir, el cupón no entra en los descuentos del carrito.
+    const coupon = { subtotal: 30000, taxAmount: 5700, discountAmount: 0, grossBeforeDiscount: 35700, total: 35700 };
+    const suggested = (cart: object, inputs: Record<string, unknown> = {}) => {
+      settingsMock.tipPolicy.set({ manualEnabled: false, suggested: { type: 'percentage', value: 10 } });
+      const fixture = TestBed.createComponent(PosPaymentStepComponent);
+      fixture.componentRef.setInput('paymentMethods', [cash]);
+      fixture.componentRef.setInput('isAnonymous', true);
+      for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+      fixture.componentRef.setInput('cartState', {
+        items: [{ itemType: 'product', product: { id: 1, name: 'Jabón' }, quantity: 3 }],
+        customer: null,
+        ...cart,
+      } as never);
+      fixture.detectChanges();
+      fixture.detectChanges();
+      return fixture.debugElement
+        .query(By.directive(PaymentCollectorComponent))
+        .componentInstance.suggestedTipAmount();
+    };
+
+    it('venta nueva: productos con IVA antes del descuento', () => {
+      expect(suggested({ summary: promotion })).toBe(3570);
+    });
+
+    for (const [name, summary] of Object.entries({ cupón: coupon, promoción: promotion })) {
+      it(`orden guardada con ${name}, editada o adoptada: subtotal + IVA guardados`, () => {
+        const cart = { summary, linkedOrderId: 7, savedTipBase: 35130 };
+        expect(suggested(cart, { editingOrderId: 7 })).toBe(3513);
+        expect(suggested(cart)).toBe(3513);
+      });
+    }
+
+    it('orden guardada que se cobra como domicilio: la base de la venta nueva', () => {
+      const cart = { summary: promotion, linkedOrderId: 7, savedTipBase: 35130 };
+      expect(suggested(cart, { editingOrderId: 7, checkoutIntent: 'delivery' })).toBe(3570);
+    });
+
+    it('sin los montos guardados, los deduce del total y el descuento', () => {
+      expect(suggested({ summary: promotion, linkedOrderId: 7 }, { editingOrderId: 7 })).toBe(3513);
+    });
+  });
+
+  it('QUI-1224: volver a «Se elige al cobrar» propone Efectivo; lo que el cajero escogió en el cobro se respeta', () => {
+    const card: PaymentMethod = { ...cash, id: '3', type: PaymentMethodType.CARD, name: 'Datáfono' };
+    const transfer: PaymentMethod = {
+      ...cash, id: '4', type: PaymentMethodType.BANK_TRANSFER, name: 'Transferencia',
+    };
+    const fixture = TestBed.createComponent(PosPaymentStepComponent);
+    const prefer = (id: string | null) => {
+      fixture.componentRef.setInput('preferredMethodId', id);
+      fixture.detectChanges();
+      fixture.detectChanges();
+    };
+    const selected = () => fixture.componentInstance.selectedMethodName();
+    fixture.componentRef.setInput('paymentMethods', [cash, card, transfer]);
+    fixture.componentRef.setInput('isAnonymous', true);
+    fixture.componentRef.setInput('cartState', {
+      items: [{ itemType: 'service', product: { id: 1, name: 'Corte' }, quantity: 1 }],
+      summary: { subtotal: 25000, taxAmount: 0, discountAmount: 0, total: 25000 },
+      customer: null,
+    } as never);
+
+    prefer('3');
+    expect(selected()).toBe('Datáfono');
+    prefer(null);
+    expect(selected()).toBe('Efectivo');
+
+    prefer('3');
+    fixture.debugElement
+      .query(By.directive(PaymentCollectorComponent))
+      .componentInstance.selectMethod(transfer, { advance: false });
+    prefer(null);
+    expect(selected()).toBe('Transferencia');
   });
 });

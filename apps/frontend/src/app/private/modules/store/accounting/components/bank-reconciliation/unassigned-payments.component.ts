@@ -6,9 +6,8 @@ import {
   DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { DatePipe } from '@angular/common';
+import { catchError, map, of } from 'rxjs';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
-import { Router } from '@angular/router';
 import {
   ButtonComponent,
   IconComponent,
@@ -22,10 +21,14 @@ import {
 } from '../../../../../../shared/components';
 import type { SelectorOption } from '../../../../../../shared/components';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
+import { bankReconciliationPath } from './bank-reconciliation-path.util';
 import {
   UnassignedPayment,
   AssignableBankAccount,
 } from '../../interfaces/accounting.interface';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * E.2 (CP-POLLO-ARABE-727 / cross-ref QUI-728) — pagos sin asignar.
@@ -46,6 +49,7 @@ import {
   selector: 'vendix-unassigned-payments',
   standalone: true,
   imports: [
+    PanelDatePipe,
     ButtonComponent,
     IconComponent,
     StatsComponent,
@@ -55,7 +59,6 @@ import {
     SelectorComponent,
     PaginationComponent,
     CurrencyPipe,
-    DatePipe,
   ],
   template: `
     <div class="w-full">
@@ -113,10 +116,11 @@ import {
           <app-button
             variant="outline"
             size="sm"
-            (clicked)="navigateToAccounts()"
+            ariaLabel="Volver"
+            (clicked)="goBack()"
           >
             <app-icon name="arrow-left" [size]="16" slot="icon"></app-icon>
-            <span class="hidden sm:inline">Cuentas</span>
+            <span class="hidden sm:inline">Volver</span>
           </app-button>
         </app-list-search-bar>
 
@@ -192,7 +196,7 @@ import {
                           {{ payment.amount | currency: 0 }}
                         </span>
                         <span class="ml-2 text-[10px] text-text-secondary">
-                          {{ payment.paid_at | date: 'dd/MM/yyyy HH:mm' }}
+                          {{ payment.paid_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                         </span>
                       </div>
                     </div>
@@ -221,7 +225,7 @@ import {
                     </span>
                   </div>
                   <div class="col-span-2 text-sm text-gray-600 truncate">
-                    {{ payment.paid_at | date: 'dd/MM/yyyy HH:mm' }}
+                    {{ payment.paid_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                   </div>
                   <div class="col-span-2 text-sm text-gray-600 truncate">
                     {{ payment.payment_method_display || payment.payment_method || '—' }}
@@ -318,17 +322,17 @@ import {
   `,
 })
 export class UnassignedPaymentsComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
   private reconciliationService = inject(BankReconciliationService);
   private toastService = inject(ToastService);
-  private router = inject(Router);
 
   // ── Listado
   payments = signal<UnassignedPayment[]>([]);
   loading = signal(false);
   searchTerm = signal('');
   page = signal(1);
-  limit = signal(25);
+  limit = signal(initialPageSize(25));
   totalItems = signal(0);
 
   totalPages = computed(() =>
@@ -408,8 +412,17 @@ export class UnassignedPaymentsComponent {
     this.loadPayments();
   }
 
-  navigateToAccounts(): void {
-    this.router.navigate(['/store/accounting/bank-reconciliation']);
+  goBack(): void {
+    this.reconciliationService
+      .getCapabilities()
+      .pipe(
+        map((res) => res.data?.enabled === true),
+        catchError(() => of(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((enabled) =>
+        this.panelHistory.back(bankReconciliationPath(enabled)),
+      );
   }
 
   openAssignModal(payment: UnassignedPayment): void {

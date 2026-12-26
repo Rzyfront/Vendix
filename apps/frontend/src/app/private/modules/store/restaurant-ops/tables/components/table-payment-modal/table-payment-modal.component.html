@@ -44,7 +44,7 @@
         <div class="confirm-row">
           <app-icon name="clock" [size]="16"></app-icon>
           <span class="label">Recibido</span>
-          <span>{{ pendingPayment()?.created_at | date: 'short' }}</span>
+          <span>{{ pendingPayment()?.created_at | panelDate: 'short' }}</span>
         </div>
       </div>
 
@@ -106,6 +106,7 @@
     [amount]="total()"
     [tipPolicy]="tipPolicy()"
     [tipBase]="tipBase()"
+    [replaceableTip]="replaceableTip()"
     [allowMultiTender]="true"
     [isProcessing]="isProcessing()"
     (openChange)="onIsOpenChange($event)"

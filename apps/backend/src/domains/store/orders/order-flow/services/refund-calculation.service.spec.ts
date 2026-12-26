@@ -605,7 +605,7 @@ describe('RefundCalculationService — retención sufrida en venta POS de contad
       expect.objectContaining({
         include: expect.objectContaining({
           payments: expect.objectContaining({
-            select: { id: true, amount: true, withheld_amount: true, gateway_response: true },
+            select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
           }),
         }),
       }),

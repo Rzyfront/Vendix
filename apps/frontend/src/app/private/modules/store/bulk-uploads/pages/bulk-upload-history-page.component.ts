@@ -26,7 +26,8 @@ import {
 import { PaginationComponent } from '../../../../../shared/components/pagination/pagination.component';
 import { StickyHeaderComponent } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 const PAGE_LIMIT = 20;
 
@@ -76,6 +77,7 @@ const STATUS_COLORS: Record<BulkUploadStatus, string> = {
           </h2>
           <app-options-dropdown
             class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+            [adaptive]="true"
             [filters]="filterConfigs"
             [filterValues]="filterValues()"
             (filterChange)="onFilterChange($event)"
@@ -131,19 +133,19 @@ export class BulkUploadHistoryPageComponent {
     inject(ActivatedRoute, { optional: true })?.snapshot.data['embedded'] ===
     true;
 
-  readonly limit = PAGE_LIMIT;
+  readonly limit = initialPageSize(PAGE_LIMIT);
   readonly uploads = signal<BulkUploadLog[]>([]);
   readonly loading = signal(false);
   readonly listError = signal<string | null>(null);
   readonly totalItems = signal(0);
   readonly currentPage = signal(1);
   readonly totalPages = computed(() =>
-    Math.ceil(this.totalItems() / PAGE_LIMIT),
+    Math.ceil(this.totalItems() / this.limit),
   );
   readonly filterValues = signal<FilterValues>({});
   private readonly query = signal<BulkUploadLogQuery>({
     page: 1,
-    limit: PAGE_LIMIT,
+    limit: this.limit,
   });
 
   readonly filterConfigs: FilterConfig[] = [
@@ -160,6 +162,9 @@ export class BulkUploadHistoryPageComponent {
       key: 'date',
       label: 'Fecha',
       type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
       startKey: 'date_from',
       endKey: 'date_to',
     },
@@ -167,7 +172,7 @@ export class BulkUploadHistoryPageComponent {
 
   private formatDate(value: string): string {
     return value
-      ? formatStoreDateTime(value, this.settingsFacade.timezone())
+      ? formatPanelDateTime(value, this.settingsFacade.timezone())
       : '—';
   }
 

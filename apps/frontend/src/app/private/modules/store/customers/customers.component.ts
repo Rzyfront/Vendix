@@ -2,7 +2,7 @@ import { Component, inject, signal, computed, DestroyRef, viewChild } from '@ang
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Observable, catchError, finalize, map, of, switchMap } from 'rxjs';
-import { CustomerListComponent, CustomerLocationFilter, CustomerModalComponent, CustomerBulkUploadModalComponent, CustomerAiImportModalComponent } from './components';
+import { CustomerListComponent, CustomerCrmFilter, CustomerLocationFilter, CustomerModalComponent, CustomerBulkUploadModalComponent, CustomerAiImportModalComponent } from './components';
 import {
   CUSTOMER_MODAL_FILLABLE_FIELDS,
   type PendingCustomerAddressEdit,
@@ -28,6 +28,25 @@ import {
   vexiWhenReady,
 } from '../../../../core/services/vexi-ui-host.registry';
 import { customerDisplayName } from '../../../../shared/utils/customer-display-name.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlId,
+  urlText,
+} from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
+
+/** QUI-1331 — filtros que se conservan al abrir un cliente y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/customers/all',
+  rules: {
+    state_province: urlText(),
+    city: urlText(),
+    segment_id: urlId(),
+    tag_id: urlId(),
+  },
+};
 
 @Component({
   selector: 'app-customers',
@@ -91,6 +110,9 @@ import { customerDisplayName } from '../../../../shared/utils/customer-display-n
         (search)="onSearch($event)"
         (locationFilter)="onLocationFilter($event)"
         (crmFilter)="onCrmFilter($event)"
+        [initialSearch]="initialSearch"
+        [initialLocation]="initialLocation"
+        [initialCrm]="crmFilter()"
         [segments]="filterOptions().segments"
         [tags]="filterOptions().tags"
         (pageChange)="onPageChange($event)"
@@ -162,14 +184,26 @@ export class CustomersComponent {
   actionLoading = signal(false);
   private storeId = signal<string | null>(null);
 
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly restored = this.listUrl.read(LIST_URL);
+  readonly initialSearch = this.restored.search;
+  readonly initialLocation: CustomerLocationFilter = {
+    state_province: this.restored.values['state_province'] as string | undefined,
+    city: this.restored.values['city'] as string | undefined,
+  };
+  private readonly restoredCrm: CustomerCrmFilter = {
+    segment_id: Number(this.restored.values['segment_id']) || undefined,
+    tag_id: Number(this.restored.values['tag_id']) || undefined,
+  };
+
   // Pagination
-  page = signal(1);
-  limit = signal(10);
+  page = signal(this.restored.page);
+  limit = signal(initialPageSize(10));
   totalItems = signal(0);
-  private searchQuery = signal('');
-  private readonly locationFilter = signal<CustomerLocationFilter>({});
+  private searchQuery = signal(this.initialSearch);
+  private readonly locationFilter = signal<CustomerLocationFilter>(this.initialLocation);
   /** Segmento/etiqueta elegidos; el backend los aplica en la consulta. */
-  private readonly crmFilter = signal<{ tag_id?: number; segment_id?: number }>({});
+  readonly crmFilter = signal<CustomerCrmFilter>(this.restoredCrm);
   /** Valores vivos de la tienda para los dos filtros nuevos. */
   readonly filterOptions = signal<CustomerFilterOptions>({ tags: [], segments: [] });
 
@@ -203,6 +237,7 @@ export class CustomersComponent {
   // The customer form lives in the child modal, so fillForm reaches it
   // through the child's own fill method — never by writing the service.
   private readonly customerForm = viewChild(CustomerModalComponent);
+  private readonly customerList = viewChild(CustomerListComponent);
 
   // ── Host de Vexi ────────────────────────────────────────────────────────
   //
@@ -444,16 +479,20 @@ export class CustomersComponent {
         ...this.locationFilter(),
         ...this.crmFilter(),
       })
-      .pipe(
-        takeUntilDestroyed(this.destroyRef),
-        finalize(() => this.loading.set(false)),
-      )
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
+          const last = lastPageIfEmptied(response.data.length, response.meta.total, this.page(), this.limit());
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.customers.set(response.data);
           this.totalItems.set(response.meta.total);
+          this.loading.set(false);
         },
         error: (error) => {
+          this.loading.set(false);
           this.toastService.error(
             translateCustomerError(error, 'No se pudieron cargar los clientes'),
             'Error al cargar clientes',
@@ -462,16 +501,33 @@ export class CustomersComponent {
       });
   }
 
-  onSearch(query: string) {
-    this.searchQuery.set(query);
-    this.page.set(1);
+  /** Deja los filtros en la URL y recarga la lista. */
+  private saveAndLoad() {
+    const { state_province, city } = this.locationFilter();
+    const { segment_id, tag_id } = this.crmFilter();
+    this.listUrl.write(LIST_URL, {
+      search: this.searchQuery(),
+      page: this.page(),
+      values: {
+        state_province: state_province ?? null,
+        city: city ?? null,
+        segment_id: segment_id ? String(segment_id) : null,
+        tag_id: tag_id ? String(tag_id) : null,
+      },
+    });
     this.loadCustomers();
   }
 
-  onCrmFilter(filter: { tag_id?: number; segment_id?: number }) {
+  onSearch(query: string) {
+    this.searchQuery.set(query);
+    this.page.set(1);
+    this.saveAndLoad();
+  }
+
+  onCrmFilter(filter: CustomerCrmFilter) {
     this.crmFilter.set(filter);
     this.page.set(1);
-    this.loadCustomers();
+    this.saveAndLoad();
   }
 
   /**
@@ -483,27 +539,40 @@ export class CustomersComponent {
       .getFilterOptions()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (options) => this.filterOptions.set(options ?? { tags: [], segments: [] }),
-        error: () => this.filterOptions.set({ tags: [], segments: [] }),
+        next: (options) => this.setFilterOptions(options ?? { tags: [], segments: [] }),
+        error: () => this.setFilterOptions({ tags: [], segments: [] }),
       });
+  }
+
+  /** Un segmento o etiqueta que ya no se ofrece no debe filtrar sin poder quitarse. */
+  private setFilterOptions(options: CustomerFilterOptions) {
+    this.filterOptions.set(options);
+    const { segment_id, tag_id } = this.crmFilter();
+    const known: CustomerCrmFilter = {
+      segment_id: options.segments.some((s) => s.id === segment_id) ? segment_id : undefined,
+      tag_id: options.tags.some((t) => t.id === tag_id) ? tag_id : undefined,
+    };
+    if (known.segment_id === segment_id && known.tag_id === tag_id) return;
+    this.customerList()?.setCrmValues(known);
+    this.onCrmFilter(known);
   }
 
   onLocationFilter(filter: CustomerLocationFilter) {
     this.locationFilter.set(filter);
     this.page.set(1);
-    this.loadCustomers();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number) {
     this.page.set(page);
-    this.loadCustomers();
+    this.saveAndLoad();
   }
 
   /** Cambiar filas por página vuelve a la 1, igual que un cambio de filtro. */
   changeLimit(limit: number) {
     this.limit.set(limit);
     this.page.set(1);
-    this.loadCustomers();
+    this.saveAndLoad();
   }
 
   openCreateModal() {

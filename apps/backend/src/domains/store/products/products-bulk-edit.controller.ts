@@ -7,6 +7,7 @@ import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { UserRole } from '../../auth/enums/user-role.enum';
 import { BulkArchiveProductsDto, BulkEditProductsDto } from './dto';
 import { ApiOperation } from '@nestjs/swagger';
+import { assertCanApproveTaxes } from './tax-review/product-tax-approval';
 
 /**
  * Edición masiva de productos (QUI-567).
@@ -119,6 +120,7 @@ export class ProductsBulkEditController {
   @Permissions('store:products:bulk_update')
   async apply(@Body() dto: BulkEditProductsDto, @Req() request: any) {
     this.assertNamedPermission(request, 'store:products:bulk_update');
+    if (dto.changes?.tax_category_action) assertCanApproveTaxes(request);
     try {
       const result = await this.productsBulkEditService.apply(dto);
 

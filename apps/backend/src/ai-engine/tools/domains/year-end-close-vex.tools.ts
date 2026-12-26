@@ -16,6 +16,8 @@ import {
   yearNotEndedMessage,
   type FiscalCloseType,
 } from '../../../domains/fiscal-operations/services/fiscal-period.util';
+import { toolFailure } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 /**
  * FV7 · TV7 (R1, R3, R13 · RV1.1) — Vex en el cierre de año, dentro de la
@@ -48,6 +50,7 @@ export interface YearEndCloseVexToolDeps {
     | 'close'
     | 'list'
     | 'reopen'
+    | 'findOne'
   >;
 }
 
@@ -116,11 +119,6 @@ export const NO_CLOSING_ENTRY_NOTE =
 
 // ─── Utilidades ─────────────────────────────────────────────────────────
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -135,7 +133,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'fiscal'));
     }
   };
 
@@ -206,11 +204,15 @@ export function createYearEndCloseVexTools(
 ): RegisteredTool[] {
   async function resolveGuardedContext(
     context: ToolExecutionContext,
-  ): Promise<{ fiscalCtx: FiscalOperationsContext } | { error: string }> {
+  ): Promise<
+    | { fiscalCtx: FiscalOperationsContext }
+    | { error: string; next_step: string }
+  > {
     if (!context?.organization_id || !context?.store_id) {
       return {
         error:
           'Sin tienda en contexto: el cierre se consulta y se hace siempre dentro de una tienda.',
+        next_step: 'La persona debe entrar a una tienda y pedirlo desde ahí.',
       };
     }
     const fiscalCtx = await deps.contextResolver.resolveForStore();
@@ -223,12 +225,16 @@ export function createYearEndCloseVexTools(
       return {
         error:
           'La tienda no tiene entidad contable fiscal: completa primero su configuración fiscal (NIT y responsabilidades).',
+        next_step:
+          'La persona completa la configuración fiscal de la tienda en Operación fiscal.',
       };
     }
     if (accounting_entity_id !== fiscalCtx.accounting_entity_id) {
       return {
         error:
           'La entidad fiscal no coincide con la tienda; por seguridad no se continúa. Reintenta o revisa el alcance fiscal con un administrador.',
+        next_step:
+          'Un administrador revisa el alcance fiscal en Operación fiscal.',
       };
     }
     return { fiscalCtx };
@@ -427,6 +433,22 @@ export function createYearEndCloseVexTools(
     return { ok: true, fiscalCtx: resolved.fiscalCtx, session, label, reason };
   }
 
+  /** Lo que quedó guardado del cierre, leído de nuevo. */
+  const readSavedClose = (
+    fiscalCtx: FiscalOperationsContext,
+    session_id: number,
+  ) =>
+    readBack(
+      () => deps.closeService.findOne([fiscalCtx], session_id) as Promise<any>,
+      (saved) => ({
+        estado: sessionStatus(saved.status),
+        cerrado_el: day(saved.closed_at),
+        reabierto_el: day(saved.reopened_at),
+        motivo_de_reapertura: saved.reopen_reason ?? null,
+      }),
+      'Operación fiscal › Cierre',
+    );
+
   return [
     // ─── simulate_year_end_close (N0) ────────────────────────────────────
     {
@@ -434,7 +456,7 @@ export function createYearEndCloseVexTools(
       version: '1',
       domain: 'fiscal',
       description:
-        'Simula el cierre de año (cierre anual de Operación fiscal) SIN guardar nada: muestra si el año se puede cerrar, las revisiones del cierre (facturación DIAN, documento soporte, nómina electrónica, bancos, inventario, declaraciones, asientos en borrador, balance de prueba, cartera y cuentas por pagar), el período contable que se cerraría y los saldos de ingresos, costos y gastos del año. Úsala siempre antes de execute_year_end_close. El cierre actual no registra asientos de cierre; no inventes asientos ni cifras.',
+        'Simula el cierre de año sin guardar nada. Úsala para «¿puedo cerrar el año?» y siempre antes de execute_year_end_close. Dice qué revisiones pasan o bloquean (facturación DIAN, documento soporte, nómina electrónica, bancos, inventario, declaraciones, asientos en borrador, balance de prueba, cartera y cuentas por pagar) y qué período contable se cerraría. No la uses para cerrar de verdad (execute_year_end_close) ni para reabrir un mes (reopen_fiscal_period). Requiere que la tienda tenga completa su configuración fiscal (NIT y responsabilidades). Devuelve el resultado revisión por revisión y los saldos. El cierre actual no registra asientos de cierre; no inventes asientos ni cifras.',
       parameters: {
         type: 'object',
         properties: {
@@ -450,7 +472,10 @@ export function createYearEndCloseVexTools(
       handler: guard(async (args, context) => {
         const year = yearArg(args.period_year);
         if (!year)
-          return { error: 'Indica el año a simular (por ejemplo 2026).' };
+          return {
+            error: 'Indica el año a simular (por ejemplo 2026).',
+            next_step: 'Pregunta el año a la persona.',
+          };
         const resolved = await resolveGuardedContext(context);
         if ('error' in resolved) return resolved;
         return presentSimulation(await simulate(resolved.fiscalCtx, year));
@@ -463,7 +488,7 @@ export function createYearEndCloseVexTools(
       version: '1',
       domain: 'fiscal',
       description:
-        'Cierra el año (cierre anual de Operación fiscal) con el mismo flujo de la pantalla: crea o retoma el cierre del año, corre sus revisiones y lo cierra; si hay un período contable del año completo, también lo cierra. Es irreversible (un año cerrado no se puede reabrir) y solo aplica a un año ya terminado: va siempre sola, nunca en un lote, con su propia tarjeta y aviso reforzado. Rechaza el año que ya está cerrado. Antes de proponerla corre simulate_year_end_close y muéstrale el resultado a la persona.',
+        'Cierra el año contable y fiscal con el mismo flujo de la pantalla: prepara el cierre, corre sus revisiones, lo cierra y, si hay un período contable del año completo, también lo cierra. Úsala para «cierra el año 2026». No la uses para ver si se puede cerrar (simulate_year_end_close) ni para reabrir un mes (reopen_fiscal_period). Requiere ser dueño o administrador, un año ya terminado, sus 12 meses cerrados, ninguna revisión que bloquee y la configuración fiscal completa. Es irreversible (un año cerrado no se puede reabrir): va siempre sola, nunca en un lote, con su propia tarjeta y aviso reforzado; rechaza un año ya cerrado y antes muestra a la persona la simulación. Devuelve el estado del cierre y la fecha.',
       parameters: {
         type: 'object',
         properties: {
@@ -544,7 +569,10 @@ export function createYearEndCloseVexTools(
       handler: guard(async (args, context) => {
         const year = yearArg(args.period_year);
         if (!year)
-          return { error: 'Indica el año a cerrar (por ejemplo 2026).' };
+          return {
+            error: 'Indica el año a cerrar (por ejemplo 2026).',
+            next_step: 'Pregunta el año a la persona.',
+          };
         const resolved = await resolveGuardedContext(context);
         if ('error' in resolved) return resolved;
         const fiscalCtx = resolved.fiscalCtx;
@@ -553,7 +581,13 @@ export function createYearEndCloseVexTools(
         // usuario pudo cerrar el año o entrar un bloqueo.
         const sim = await simulate(fiscalCtx, year);
         const blocked = cannotClose(sim);
-        if (blocked) return { error: blocked };
+        if (blocked) {
+          return {
+            error: blocked,
+            next_step:
+              'Revisa con simulate_year_end_close cómo está el año; los bloqueos se resuelven en Operación fiscal › Cierre.',
+          };
+        }
 
         let session: any = await deps.closeService.createCloseSession(
           fiscalCtx,
@@ -563,7 +597,11 @@ export function createYearEndCloseVexTools(
           } as any,
         );
         if (session.status === 'closed') {
-          return { error: cannotClose({ ...sim, already_closed: true }) };
+          return {
+            error: cannotClose({ ...sim, already_closed: true }),
+            next_step:
+              'No hay nada más que cerrar; los ajustes se hacen en el año siguiente.',
+          };
         }
         if (session.status !== 'ready' && session.status !== 'approved') {
           session = await deps.closeService.runChecks([fiscalCtx], session.id);
@@ -574,6 +612,8 @@ export function createYearEndCloseVexTools(
         if (failing.length || session.status === 'blocked') {
           return {
             error: `No se cerró el año ${year}: bloquean ${failing.map((c) => `«${c.title}»`).join(', ') || 'revisiones del cierre'}. Resuélvelo o justifícalo en Operación fiscal › Cierre.`,
+            next_step:
+              'Revisa con simulate_year_end_close qué revisiones bloquean.',
           };
         }
 
@@ -591,6 +631,7 @@ export function createYearEndCloseVexTools(
             ? `Período contable «${sim.fiscal_period.name}» cerrado`
             : 'Ningún período contable cambió (no hay uno del año completo)',
           closing_entries_note: NO_CLOSING_ENTRY_NOTE,
+          ...(await readSavedClose(fiscalCtx, session.id)),
           next_step:
             'El año cerrado es irreversible (C. Comercio art. 57): los ajustes posteriores se hacen en el año siguiente.',
         };
@@ -603,7 +644,7 @@ export function createYearEndCloseVexTools(
       version: '1',
       domain: 'fiscal',
       description:
-        'Reabre un cierre ya cerrado de Operación fiscal (mes, bimestre o cuatrimestre) para hacer ajustes; su período contable vuelve a aceptar asientos. Solo el dueño o un administrador puede hacerlo. El motivo es obligatorio (mínimo 20 caracteres) y queda registrado. Un año cerrado NO se puede reabrir (C. Comercio art. 57). Va siempre sola, nunca en un lote, con aviso reforzado. Indica el mes (o close_type).',
+        'Reabre un cierre ya hecho de un mes, bimestre o cuatrimestre para hacer ajustes; su período contable vuelve a aceptar asientos. Úsala para «reabre noviembre para corregir una factura». No la uses para cerrar el año (execute_year_end_close) ni para reabrir un año cerrado, que no se puede (C. Comercio art. 57). Requiere ser dueño o administrador, un motivo de al menos 20 caracteres que queda registrado, un cierre ya cerrado de ese período y que el cierre lo haga esta tienda y no la organización. Va siempre sola, nunca en un lote, con aviso reforzado. Indica el mes (o close_type). Devuelve el cierre reabierto.',
       parameters: {
         type: 'object',
         properties: {
@@ -674,7 +715,13 @@ export function createYearEndCloseVexTools(
       },
       handler: guard(async (args, context) => {
         const plan = await planReopen(args, context);
-        if (!plan.ok) return { error: plan.message };
+        if (!plan.ok) {
+          return {
+            error: plan.message,
+            next_step:
+              'Explica el motivo a la persona; los cierres y su estado se ven en Operación fiscal › Cierre.',
+          };
+        }
         const reopened: any = await deps.closeService.reopen(
           [plan.fiscalCtx],
           plan.session.id,
@@ -691,6 +738,7 @@ export function createYearEndCloseVexTools(
           accounting_period: plan.session.fiscal_period_id
             ? 'Período contable vinculado abierto de nuevo'
             : 'No tenía período contable vinculado',
+          ...(await readSavedClose(plan.fiscalCtx, plan.session.id)),
           next_step:
             'Cuando terminen los ajustes, el cierre se repite con sus revisiones (en Operación fiscal, o execute_year_end_close si es el año).',
         };

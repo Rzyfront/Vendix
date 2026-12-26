@@ -70,9 +70,9 @@ export function crmToolFailure(
   error: unknown,
   nextStep?: string,
 ): string {
-  const { code, message } = describeError(error);
+  const { message } = describeError(error);
   return crmToolError(
-    `No se pudo ${action}${code ? ` (${code})` : ''}: ${message}`,
+    `No se pudo ${action}: ${message}`,
     nextStep,
   );
 }
@@ -93,10 +93,12 @@ export function crmToolSuccess(
   summary: string,
   data: Record<string, unknown>,
   nextStep?: string,
+  saved?: object,
 ): string {
   return JSON.stringify({
     summary,
     data,
+    ...saved,
     ...(nextStep && { next_step: nextStep }),
   });
 }

@@ -35,6 +35,7 @@ export class UnsavedWorkService {
   private readonly focusValues = new WeakMap<Element, string>();
   private readonly touched = new Map<Element, TouchedField>();
   private inFlight = 0;
+  private savesInFlight = 0;
   private lastSavedAt = 0;
 
   register(source: UnsavedWorkSource): () => void {
@@ -49,17 +50,29 @@ export class UnsavedWorkService {
     doc.addEventListener('input', (event) => this.markTouched(event), true);
   }
 
-  mutationStarted(): void {
+  /** `saves`: false si el envío solo consulta o es de fondo y no guarda lo que hay en pantalla. */
+  mutationStarted(saves = true): void {
     this.inFlight++;
+    if (saves) this.savesInFlight++;
   }
 
-  mutationFinished(saved: boolean): void {
+  mutationFinished(saved: boolean, saves = true): void {
     this.inFlight = Math.max(0, this.inFlight - 1);
+    if (saves) this.savesInFlight = Math.max(0, this.savesInFlight - 1);
     if (saved) this.lastSavedAt = Date.now();
+  }
+
+  /** Hora del último guardado que terminó bien. */
+  get savedAt(): number {
+    return this.lastSavedAt;
   }
 
   hasMutationInFlight(): boolean {
     return this.inFlight > 0;
+  }
+
+  hasSaveInFlight(): boolean {
+    return this.savesInFlight > 0;
   }
 
   /** Espera a que termine lo que se está guardando. false = sigue pendiente. */

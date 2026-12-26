@@ -12,10 +12,14 @@ import { OrganizationStoresService } from '../../modules/organization/stores/ser
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { DialogService } from '../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { ConfigFacade } from '../../../core/store/config';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { API_PARTNER_LAYOUT } from '../../modules/api-partner/api-partner-layout.config';
+import { PanelHistoryService } from '../../../shared/services/panel-history.service';
+import { UserUiService } from '../../../shared/services/user-ui.service';
+import type { StoreListItem } from '../../modules/organization/stores/interfaces/store.interface';
 import type { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
 import * as AuthActions from '../../../core/store/auth/auth.actions';
 
@@ -60,9 +64,13 @@ describe('OrganizationAdminLayoutComponent', () => {
             userOrganizationSlug$: of('aliado-sas'),
             organizationPublicLinkHostname$: of(null),
             userOrganization$: of({ logo_url: null }),
+            userId: () => 1,
+            userOrganization: () => ({ id: 1 }),
+            userStore: () => null,
           },
         },
         { provide: OrganizationStoresService, useValue: stores },
+        { provide: ReadingPreferencesService, useValue: { applyWhile: () => undefined } },
         { provide: EnvironmentSwitchService, useValue: environmentSwitch },
         {
           provide: DialogService,
@@ -177,6 +185,14 @@ describe('OrganizationAdminLayoutComponent', () => {
     expect(partner.showPublicLink()).toBeFalse();
   });
 
+  it('Organización y Aliado llevan caminos distintos para «Atrás» (QUI-1374)', () => {
+    const attach = spyOn(PanelHistoryService.prototype, 'attach');
+    create(null);
+    TestBed.resetTestingModule();
+    create({ [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT });
+    expect(attach.calls.allArgs().map(([environment]) => environment)).toEqual(['organization', 'api-partner']);
+  });
+
   it('the partner menu has no AI entry (plan API sin IA)', () => {
     const layout = create({ [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT });
     const text = JSON.stringify(layout.filteredMenuItems()).toLowerCase();
@@ -205,6 +221,17 @@ describe('OrganizationAdminLayoutComponent', () => {
       'STORE_ADMIN',
       'norte-centro',
     );
+  });
+
+  it('entrar a una tienda con cambios sin guardar en «Mi perfil» respeta «Seguir editando»', async () => {
+    const layout = create(null);
+    const canLeave = spyOn(TestBed.inject(UserUiService), 'canLeave').and.resolveTo(false);
+    const store = { id: 7, name: 'Tienda Norte', slug: 'tienda-norte' } as StoreListItem;
+    await layout.switchToStoreEnvironment(store);
+    expect(environmentSwitch.performEnvironmentSwitch).not.toHaveBeenCalled();
+    canLeave.and.resolveTo(true);
+    await layout.switchToStoreEnvironment(store);
+    expect(environmentSwitch.performEnvironmentSwitch).toHaveBeenCalledTimes(1);
   });
 
   it('el slug de otra tienda no cambia las tiendas del submenú', () => {

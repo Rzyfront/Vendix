@@ -1,3 +1,4 @@
+import type { PanelOrder } from '../../shared/constants/panel-order';
 import type { HomePanelSettings } from '../../shared/constants/home-panels';
 import type { FiscalStatusBlock } from './fiscal-status.model';
 import type { StoreIndustry } from '../../shared/constants/industry-modules.constant';
@@ -48,6 +49,8 @@ export interface StoreSettings {
   carrier?: CarrierSettings;
   fiscal_status?: FiscalStatusBlock;
   panel_ui?: PanelUISettings;
+  /** QUI-1392: order of the panel for the whole store; absent = recommended. */
+  panel_order?: { STORE_ADMIN?: PanelOrder };
   /**
    * Services sub-section (offer_home_service + local_address). Lives
    * outside the top-level sections in the backend JSON. Mirrors
@@ -67,12 +70,16 @@ export interface StoreSettings {
   reservations?: ReservationsSettings;
   /** Pedidos programados (venta por encargo). Ausente = apagado. */
   scheduled_orders?: ScheduledOrdersSettings;
+  /** QUI-1375 · Asistencia. Solo dice si está encendida; ausente = apagada. */
+  attendance?: { enabled: boolean };
   /** Adiciones de producto. Ausente = apagado. */
   product_options?: ProductOptionsSettings;
   /** Recordatorios de cuotas de venta a crédito. Ausente = apagado. */
   credit_reminders?: CreditRemindersSettings;
   /** Bandeja de clientes (QUI-1198). Ausente = respuestas al correo de la tienda. */
   crm?: CrmSettings;
+  /** Conciliación bancaria nueva (QUI-1330). */
+  bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
   home_panel?: HomePanelSettings;
   /**
@@ -260,6 +267,8 @@ export interface InvoicingSettings {
   aiu?: AiuSettings;
   pos?: PosInvoicingSettings;
   ecommerce?: EcommerceInvoicingSettings;
+  /** Documento soporte creado a mano. Sin valor: se envía a mano. */
+  support_document?: { auto_emit?: boolean };
 }
 
 /**
@@ -469,6 +478,9 @@ export type InventoryScope = 'main_location' | 'all_locations';
 /** POS-only scope: `register_location` = "Bodega de la caja" (stock of the open register's warehouse). */
 export type PosStockScope = InventoryScope | 'register_location';
 
+/** QUI-1224 — catálogo con fotos (`graphic`) o documento con tabla (`table`). */
+export type LayoutMode = 'graphic' | 'table';
+
 export interface InventorySettings {
   low_stock_threshold: number;
   out_of_stock_action: 'hide' | 'show' | 'disable' | 'allow_backorder';
@@ -496,6 +508,8 @@ export interface InventorySettings {
    * Default: `main_location`.
    */
   low_stock_alerts_scope: InventoryScope;
+  /** QUI-1224 — «Diseño del punto de compra». Ausente = `table`. */
+  purchase_layout_mode?: LayoutMode;
 }
 
 export interface OperationsSettings {
@@ -874,6 +888,8 @@ export interface CashRegisterSettings {
   blind_close?: boolean;
   /** QUI-1288 — «Incluir productos vendidos en el cierre». Ausente = false. */
   include_products_in_close?: boolean;
+  /** QUI-1378 — listado de canceladas y devueltas en el cierre impreso. Ausente = true. */
+  reversals_detail_in_close?: boolean;
 }
 
 export type VariableBarcodePreset =
@@ -929,6 +945,8 @@ export interface PosSettings {
   schedule_mode?: 'continuous' | 'custom';
   enable_schedule_validation: boolean;
   show_onscreen_keypad: boolean;
+  /** QUI-1224 — «Diseño del punto de venta». Ausente = `graphic`. */
+  layout_mode?: LayoutMode;
   auto_print_receipt: boolean;
   allow_price_edit: boolean;
   allow_discount: boolean;

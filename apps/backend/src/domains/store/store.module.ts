@@ -5,6 +5,7 @@ import { CategoriesModule } from './categories/categories.module';
 import { ProductsModule } from './products/products.module';
 import { RefundsModule } from './refunds/refunds.module';
 import { TaxesModule } from './taxes/taxes.module';
+import { StoreOfficialFiscalModule } from './official-fiscal/official-fiscal.module';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { AddressesModule } from './addresses/addresses.module';
@@ -12,6 +13,8 @@ import { StoresModule } from './stores/stores.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { PurchaseOrdersModule } from './orders/purchase-orders/purchase-orders.module';
 import { StoreUsersModule } from './store-users/store-users.module';
+import { StoreSecurityModule } from './security/store-security.module';
+import { AttendanceModule } from './attendance/attendance.module';
 import { SettingsModule } from './settings/settings.module';
 import { StoreAIAgentsModule } from './ai-agents/ai-agents.module';
 import { CustomersModule } from './customers/customers.module';
@@ -39,6 +42,7 @@ import { QuotationsModule } from './quotations/quotations.module';
 import { QuotationProfilesModule } from './backend-quotations-profiles/quotation-profiles.module';
 import { ContractsModule } from './contracts/contracts.module';
 import { CashRegistersModule } from './cash-registers/cash-registers.module';
+import { CloseNoticeModule } from './cash-registers/close-notice/close-notice.module';
 import { KdsModule } from './kds/kds.module';
 import { KdsVoiceModule } from './kds/voice/kds-voice.module';
 import { LayawayModule } from './layaway/layaway.module';
@@ -54,6 +58,7 @@ import { SchedulingModule } from './scheduling/scheduling.module';
 import { ProductOptionsModule } from './product-options/product-options.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { AIChatModule } from './ai-chat/ai-chat.module';
+import { VendixWhatsappAssistantModule } from './vendix-whatsapp-assistant/vendix-whatsapp-assistant.module';
 import { VexiModule } from './vexi/vexi.module';
 import { VexModule } from './vex/vex.module';
 import { DispatchNotesModule } from './dispatch-notes/dispatch-notes.module';
@@ -102,6 +107,7 @@ import { BulkImportModule } from './bulk-import/bulk-import.module';
 import { ImportsModule } from './imports/imports.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
+import { VendixPrintModule } from './vendix-print/vendix-print.module';
 import { PrintTemplateDesignModule } from './print-formats/vex-design/print-template-design.module';
 import { TemplatesModule } from './templates/templates.module';
 import { CrmModule } from './crm/crm.module';
@@ -122,6 +128,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ProductsModule,
     RefundsModule,
     TaxesModule,
+    StoreOfficialFiscalModule,
     PurchaseOrdersModule,
     OrdersModule,
     PaymentsModule,
@@ -129,6 +136,8 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     StoresModule,
     InventoryModule,
     StoreUsersModule,
+    StoreSecurityModule,
+    AttendanceModule,
     SettingsModule,
     CustomersModule,
     CrmInboxModule,
@@ -155,6 +164,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     QuotationProfilesModule,
     ContractsModule,
     CashRegistersModule,
+    CloseNoticeModule,
     KdsModule,
     KdsVoiceModule,
     LayawayModule,
@@ -171,6 +181,8 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ProductOptionsModule,
     ReviewsModule,
     AIChatModule,
+    // QUI-1380: preguntas por el WhatsApp de Vendix.
+    VendixWhatsappAssistantModule,
     VexiModule,
     VexModule,
     DispatchNotesModule,
@@ -220,6 +232,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ImportsModule,
     WeeklyReportModule,
     PrintFormatsModule,
+    VendixPrintModule,
     PrintTemplateDesignModule,
     TemplatesModule,
     CrmModule,

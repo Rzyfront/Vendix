@@ -201,7 +201,7 @@ interface AxisStats {
                 <span class="rounded-lg bg-primary/10 p-2 text-primary" aria-hidden="true"><app-icon name="inbox" [size]="18" /></span>
                 <div>
                   <h2 class="text-base font-semibold text-text-primary">Recepción por correo</h2>
-                  <p class="mt-1 text-sm text-text-secondary">La entidad fiscal es de la organización. El correo se administra en el Buzón de esta tienda con su permiso operativo, sin cambiar la configuración fiscal.</p>
+                  <p class="mt-1 text-sm text-text-secondary">Las facturas de tus proveedores llegan al Buzón de esta tienda.</p>
                   @if (canReadReception()) {
                     <a routerLink="/admin/invoicing/received-documents" class="inline-flex min-h-11 items-center font-medium text-primary underline">Abrir Buzón</a>
                   }
@@ -478,6 +478,12 @@ export class DianConfigComponent {
       // Sin ruta de detalle (consola de super admin), el asistente es la única
       // vista por eje disponible.
       this.onConfigure(axis);
+      return;
+    }
+    // Fuera de Facturación (Configuración), el detalle sigue en su módulo.
+    const base: unknown = this.route.snapshot.data['axisDetailBase'];
+    if (typeof base === 'string') {
+      void this.router.navigate([base, axis.configuration_type]);
       return;
     }
     void this.router.navigate([axis.configuration_type], {

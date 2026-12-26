@@ -51,7 +51,6 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { AbstractControl, FormControl, FormGroup } from '@angular/forms';
-import { Router } from '@angular/router';
 import type { Observable } from 'rxjs';
 
 import {
@@ -96,6 +95,9 @@ import {
   MAX_BULK_CUSTOMER_FILTER_IDS,
 } from './bulk-edit-customers.interface';
 import { CustomersBulkEditService } from './customers-bulk-edit.service';
+import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
+import { ListUrlStateService } from '../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /** Tamaño de página del panel de resultados. */
 const PAGE_SIZE = 20;
@@ -116,13 +118,14 @@ const PAGE_SIZE = 20;
   templateUrl: './customers-bulk-edit-page.component.html',
 })
 export class CustomersBulkEditPageComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly bulkEditService = inject(CustomersBulkEditService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly customersService = inject(CustomersService);
   private readonly crmService = inject(CrmService);
   private readonly priceTiersService = inject(PriceTiersService);
   private readonly authFacade = inject(AuthFacade);
   private readonly toastService = inject(ToastService);
-  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -132,7 +135,7 @@ export class CustomersBulkEditPageComponent {
   readonly rows = signal<BulkCustomerRow[]>([]);
   readonly fetching = signal<boolean>(false);
   readonly page = signal<number>(1);
-  readonly limit = PAGE_SIZE;
+  readonly limit = initialPageSize(PAGE_SIZE);
   readonly totalItems = signal<number>(0);
   readonly totalPages = computed<number>(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.limit)),
@@ -503,7 +506,9 @@ export class CustomersBulkEditPageComponent {
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
-      void this.router.navigate(['/admin/customers/all']);
+      this.panelHistory.back('/admin/customers/all', {
+        queryParams: this.listUrl.returnParams('/admin/customers/all'),
+      });
       return;
     }
     if (actionId === 'apply') {

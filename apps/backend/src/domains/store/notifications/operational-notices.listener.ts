@@ -11,6 +11,12 @@ import {
   type ResolutionThresholdNotice,
 } from '../invoicing/utils/resolution-threshold-notice';
 import {
+  CANCELLATION_UNRETURNED_EVENT,
+  GATEWAY_VOID_NOTICED_EVENT,
+  type CancellationUnreturnedEvent,
+  type GatewayVoidNoticedEvent,
+} from '../payments/utils/gateway-refund-claim.util';
+import {
   formatStoreDate,
   formatStoreTime,
   resolveTimezoneCascade,
@@ -129,7 +135,9 @@ export class OperationalNoticesListener {
     payment_id: number;
     amount: number;
     unapplied_amount: number;
+    already_noticed?: boolean;
   }): Promise<void> {
+    if (event.already_noticed) return;
     await this.safely('credit.online_payment_unapplied', async () => {
       const order = event.order_number ? `el pedido ${event.order_number}` : `el pedido #${event.order_id}`;
       await this.notify(
@@ -144,6 +152,67 @@ export class OperationalNoticesListener {
           amount: event.amount,
           unapplied_amount: event.unapplied_amount,
           reason: 'credit_online_payment_unapplied',
+          flow_variant: 'late_payment',
+          route: `/admin/orders/sales/${event.order_id}`,
+        },
+      );
+    });
+  }
+
+  /** QUI-1359: la pasarela devolvió un pago que Vendix no había cerrado como devuelto. */
+  @OnEvent(GATEWAY_VOID_NOTICED_EVENT)
+  async handleGatewayVoidNoticed(event: GatewayVoidNoticedEvent): Promise<void> {
+    await this.safely(GATEWAY_VOID_NOTICED_EVENT, async () => {
+      const order = event.order_number ? `del pedido ${event.order_number}` : `del pedido #${event.order_id}`;
+      const next = {
+        to_close:
+          'No lo devuelvas otra vez: abre la orden y completa el reembolso por «Pasarela de pago».',
+        paid_twice:
+          'La venta también tiene un reembolso por otro medio: el cliente pudo recibir el dinero dos veces. Revísalo.',
+        failed:
+          'El reembolso figura «Fallido», pero el dinero sí salió: no lo devuelvas otra vez por otro medio.',
+        no_refund:
+          'Ese pago no tiene reembolso en Vendix: no lo devuelvas otra vez por otro medio. Si devuelves la venta completa, usa «Pago original».',
+      }[event.outcome];
+      await this.notify(
+        event.store_id,
+        'payment_received',
+        event.outcome === 'paid_twice' ? 'Posible devolución doble' : 'Wompi ya devolvió un pago',
+        `Wompi devolvió ${money(event.amount)} ${order}. ${next}`,
+        {
+          order_id: event.order_id,
+          order_number: event.order_number,
+          payment_id: event.payment_id,
+          refund_id: event.refund_id,
+          amount: event.amount,
+          reason: `gateway_void_${event.outcome}`,
+          flow_variant: 'late_payment',
+          route: `/admin/orders/sales/${event.order_id}`,
+        },
+      );
+    });
+  }
+
+  /** Se canceló una venta y la pasarela no devolvió, o no confirmó, su pago. */
+  @OnEvent(CANCELLATION_UNRETURNED_EVENT)
+  async handleCancellationUnreturned(event: CancellationUnreturnedEvent): Promise<void> {
+    await this.safely(CANCELLATION_UNRETURNED_EVENT, async () => {
+      const order = event.order_number ?? `#${event.order_id}`;
+      await this.notify(
+        event.store_id,
+        'payment_received',
+        event.awaiting_gateway ? 'Devolución sin confirmar' : 'Falta devolver un pago',
+        event.awaiting_gateway
+          ? `Se canceló el pedido ${order}, pero la pasarela todavía no confirma la devolución de ${money(event.amount)}. No lo devuelvas aún por otro medio: revísalo en la orden.`
+          : event.customer_credit
+            ? `Se canceló el pedido ${order} y falta devolverle al cliente ${money(event.amount)} que se habían abonado con su saldo a favor. Devuélvelo y ciérralo en la orden.`
+            : `Se canceló el pedido ${order}, pero la pasarela no devolvió ${money(event.amount)}. Abre la orden para pedírselo otra vez o devolverlo por otro medio.`,
+        {
+          order_id: event.order_id,
+          order_number: event.order_number,
+          refund_id: event.refund_id,
+          amount: event.amount,
+          reason: event.awaiting_gateway ? 'cancellation_unconfirmed' : 'cancellation_unreturned',
           flow_variant: 'late_payment',
           route: `/admin/orders/sales/${event.order_id}`,
         },
@@ -235,11 +304,17 @@ export class OperationalNoticesListener {
     supplier_name?: string | null;
     total_amount?: number | null;
     pending_approval?: boolean;
+    /** Tienda con aprobación de compras: la solicitud espera a confirmar el IVA. */
+    tax_unconfirmed?: boolean;
   }): Promise<void> {
     await this.safely('purchase_order.created', async () => {
       const label = event.order_number ?? `#${event.purchase_order_id}`;
       const supplier = event.supplier_name ? ` a ${event.supplier_name}` : '';
-      const status = event.pending_approval ? ' y está pendiente de aprobación' : '';
+      const status = event.pending_approval
+        ? ' y está pendiente de aprobación'
+        : event.tax_unconfirmed
+          ? ' y falta confirmar si lleva IVA para aprobarla'
+          : '';
       await this.notify(
         event.store_id,
         'purchase_order_created',

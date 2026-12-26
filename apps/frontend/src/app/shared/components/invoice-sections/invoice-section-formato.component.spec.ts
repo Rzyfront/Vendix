@@ -103,7 +103,7 @@ describe('InvoiceSectionFormatoComponent', () => {
     fixture.detectChanges();
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).toContain('ORGANIZACIÓN');
+    expect(text).toContain('todas las tiendas de la organización');
     expect(text).toContain('Plantilla «Aseo tenue»');
     expect(text).not.toContain('Mostrar el desglose AIU');
     expect(text).not.toContain('Decimales a mostrar');

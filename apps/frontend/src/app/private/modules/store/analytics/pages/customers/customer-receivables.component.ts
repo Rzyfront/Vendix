@@ -22,8 +22,7 @@ import {
   OptionsDropdownComponent,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
-} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+  } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CurrencyPipe,
   CurrencyFormatService,
@@ -37,11 +36,15 @@ import {
 } from '../../interfaces/customers-analytics.interface';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-customer-receivables',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     RouterModule,
     CardComponent,
@@ -57,6 +60,7 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
   styleUrls: ['./customer-receivables.component.scss'],
 })
 export class CustomerReceivablesComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly toastService = inject(ToastService);
@@ -66,7 +70,7 @@ export class CustomerReceivablesComponent implements OnInit {
   readonly rows = signal<CustomerReceivableRow[]>([]);
   readonly total = signal<number>(0);
   readonly page = signal<number>(1);
-  readonly limit = signal<number>(10);
+  readonly limit = signal<number>(initialPageSize(10));
   readonly loading = signal<boolean>(false);
   readonly exporting = signal<boolean>(false);
   readonly agingChartOptions = signal<EChartsOption>({});
@@ -142,14 +146,6 @@ export class CustomerReceivablesComponent implements OnInit {
     }
     return counts;
   });
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar Excel',
-      icon: 'file-text',
-    },
-  ]);
 
   readonly customersViews: AnalyticsView[] = getViewsByCategory(
     'customers',
@@ -235,36 +231,12 @@ export class CustomerReceivablesComponent implements OnInit {
     }
   }
 
-  onActionClick(event: any): void {
-    const actionId = typeof event === 'string' ? event : event?.action;
-    if (actionId === 'export-xlsx') {
-      this.exportXlsx();
-    }
-  }
-
   exportXlsx(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportCustomerReceivables()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `cuentas_por_cobrar_${new Date()
-            .toISOString()
-            .slice(0, 10)}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-          this.toastService.success('Reporte exportado exitosamente');
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toastService.error('No se pudo exportar el reporte');
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportReport('customers/receivable'),
+      { base: 'cuentas_por_cobrar' },
+      this.exporting,
+    );
   }
 
   private updateAgingChartFromSummary(summary: CustomerReceivablesSummary): void {

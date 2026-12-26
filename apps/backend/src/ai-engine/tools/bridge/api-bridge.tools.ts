@@ -453,7 +453,7 @@ export function createApiBridgeTools({
       domain: 'api-bridge',
       readOnly: true,
       description:
-        'Lista TODO lo que este usuario puede consultar y modificar en la aplicación, agrupado por dominio, con el verbo de cada ruta. Es tu mapa técnico del sistema: si no sabes cómo hacer algo, empieza por list_capabilities y baja acá cuando necesites la ruta exacta. Cubre la cola larga que no tiene herramienta propia — mesas, cartas, recetas, membresías, gastos, reservas, usuarios, roles, promociones, nómina, configuración. Las herramientas tipadas (productos, inventario, órdenes, clientes, contabilidad) siguen siendo preferibles donde existan porque son más precisas. Para dudas de USO (cómo se hace algo, no qué dato hay), consulta `help-center/articles/search` con el parámetro `q`: hay decenas de artículos publicados y cubren la operación diaria de todos los módulos. Búscalo con UNA o DOS palabras clave, nunca con la frase entera de la persona. La búsqueda devuelve título y resumen; el artículo completo se lee por su slug. Si no hay artículo para lo que preguntan, no lo inventes: explícalo tú desde el mapa de rutas.',
+        'Lista las rutas de la aplicación que este usuario puede consultar o modificar, por área, con sus campos. Úsala para «¿cómo hago esto?» cuando no haya una herramienta específica (mesas, cartas, recetas, membresías, gastos, reservas, usuarios, nómina, configuración). No la uses para saber qué puedes hacer en general (list_capabilities, empieza por ahí) ni para leer datos (call_endpoint). No tiene requisitos. Prefiere las herramientas propias de productos, inventario, órdenes, clientes y contabilidad. Para dudas de USO consulta `help-center/articles/search` con el parámetro `q`, con UNA o DOS palabras clave y nunca la frase entera de la persona. Devuelve áreas o rutas por páginas, con verbo, permisos, campos y filtros. La búsqueda de ayuda da título y resumen, y el artículo completo se lee por su slug; si no hay artículo, no lo inventes y explícalo desde el mapa de rutas.',
       parameters: {
         type: 'object',
         properties: {
@@ -646,7 +646,7 @@ export function createApiBridgeTools({
       domain: 'api-bridge',
       readOnly: true,
       description:
-        'Ejecuta una consulta GET contra un endpoint obtenido de list_endpoints, con los permisos del usuario actual. Solo lectura: ninguna modificación pasa por aquí. Si la respuesta viene truncada, acótala con parámetros (limit, page, fechas) en vez de resumir a ciegas. Si el usuario no tiene permiso, te lo dirá y debes explicárselo en vez de reintentar.',
+        'Ejecuta una consulta de solo lectura en una ruta de list_endpoints, con los permisos del usuario. Úsala para «muéstrame las reservas de agosto» cuando no haya una herramienta específica. No la uses para cambiar datos (write_endpoint) ni para descubrir rutas (list_endpoints). Requiere la ruta exacta, sin /api. Si la respuesta viene truncada, acótala con parámetros (limit, page, fechas) en vez de resumir a ciegas. Si no hay permiso, explícaselo a la persona en vez de reintentar. Devuelve la respuesta tal como la da la aplicación. Ejemplo: {"path":"store/reservations","query":{"limit":10}}.',
       parameters: {
         type: 'object',
         properties: {
@@ -682,6 +682,8 @@ export function createApiBridgeTools({
           return JSON.stringify({
             error:
               'No hay credencial del usuario en este contexto, así que no puedo consultar la API en su nombre.',
+            next_step:
+              'Pídele que recargue la página y vuelva a iniciar sesión.',
           });
         }
 
@@ -711,6 +713,8 @@ export function createApiBridgeTools({
         if (!holdsRoutePermission(entry.requiredPermissions, scopes)) {
           return JSON.stringify({
             error: `El usuario no tiene ninguno de los permisos que admite "${entry.path}" (${entry.requiredPermissions.join(', ')}).`,
+            next_step:
+              'Explícale que no tiene permiso y que lo pida a quien administra la tienda.',
           });
         }
 
@@ -754,6 +758,8 @@ export function createApiBridgeTools({
           );
           return JSON.stringify({
             error: `No pude completar la consulta a "${entry.path}": ${error?.message ?? 'error de red interno'}.`,
+            next_step:
+              'Puedes probar una vez más; si sigue fallando, dile a la persona que abra la pantalla correspondiente.',
           });
         }
       },
@@ -773,7 +779,7 @@ export function createApiBridgeTools({
       // propose/confirm plumbing is needed here.
       requiresConfirmation: true,
       description:
-        'Crea, modifica o elimina datos en cualquier dominio de la aplicación, usando una ruta de list_endpoints. Con esto puedes hacer prácticamente cualquier operación del sistema: registrar un gasto, crear un usuario y asignarle un rol, configurar mesas, cartas o recetas, gestionar membresías, rutas y remisiones, categorías, promociones, clientes, la tienda en línea y la configuración de la tienda. Si la ruta necesita un documento (una factura, un comprobante, una planilla), pásale `attachment_id`: el archivo queda guardado junto al registro que se cree, igual que si la persona lo hubiera subido desde el módulo. Se ejecuta con los permisos del usuario, y NUNCA se aplica sin que la persona apruebe: al llamarla recibirás la propuesta para que se la resumas y le pidas confirmación. Antes de llamarla, VERIFICA con una consulta que el registro exista (o que no exista ya, si vas a crearlo). DELETE elimina y no se puede deshacer; no existe forma de recuperar lo eliminado.',
+        'Crea, modifica o elimina datos en cualquier área, usando una ruta de list_endpoints. Úsala para «registra este gasto» o «agrega el rol a Ana» cuando no haya una herramienta específica. No la uses para consultar (call_endpoint) ni para buscar la ruta (list_endpoints). Requiere antes VERIFICAR con una consulta que el registro exista (o que no exista ya, si vas a crearlo), y si la ruta necesita un documento pásalo en attachment_id, que solo sirve en rutas marcadas con necesita_documento o acepta_documento y queda guardado junto al registro. Nunca se aplica sin que la persona apruebe: recibes la propuesta para resumirla y pedir confirmación. DELETE elimina y no se puede deshacer. Devuelve si se aplicó.',
       parameters: {
         type: 'object',
         properties: {
@@ -820,7 +826,7 @@ export function createApiBridgeTools({
         if (!isWriteMethod(method)) {
           return {
             status: 'error' as const,
-            message: `"${args.method}" no es una operación de escritura válida.`,
+            message: `"${args.method}" no es una operación de escritura válida. Usa POST, PATCH, PUT o DELETE.`,
           };
         }
 
@@ -966,6 +972,8 @@ export function createApiBridgeTools({
           return JSON.stringify({
             error:
               'No hay credencial del usuario en este contexto, así que no puedo actuar en su nombre.',
+            next_step:
+              'Pídele que recargue la página y vuelva a iniciar sesión.',
           });
         }
 
@@ -976,6 +984,7 @@ export function createApiBridgeTools({
         if (!isWriteMethod(method)) {
           return JSON.stringify({
             error: `"${args.method}" no es una operación de escritura válida.`,
+            next_step: 'Usa POST, PATCH, PUT o DELETE.',
           });
         }
 
@@ -983,6 +992,7 @@ export function createApiBridgeTools({
         if (!entry) {
           return JSON.stringify({
             error: `No encontré esa operación en el sistema.`,
+            next_step: 'Revisa las rutas válidas con list_endpoints.',
           });
         }
 
@@ -997,6 +1007,8 @@ export function createApiBridgeTools({
             applied: false,
             error:
               'Esa operación no guarda documentos, así que no la ejecuté: el archivo se habría perdido.',
+            next_step:
+              'Haz el cambio sin el documento, o busca con list_endpoints la ruta que sí lo recibe.',
           });
         }
 
@@ -1116,6 +1128,8 @@ export function createApiBridgeTools({
           return JSON.stringify({
             applied: false,
             error: `No pude completar el cambio: ${error?.message ?? 'error de red interno'}.`,
+            next_step:
+              'Antes de repetirlo, verifica con call_endpoint si el cambio quedó hecho.',
           });
         }
       },

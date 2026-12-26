@@ -15,7 +15,11 @@ import { WITHOUT_SOURCE_LABEL } from '../../../domains/store/accounting/source-d
 import { buildReportBuffer } from '../../../common/reports/report-builder';
 import type { ReportColumn } from '../../../common/reports/report-column.types';
 import { buildReportFilename } from '../../../common/reports/report-response.util';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { DEFAULT_STORE_TIMEZONE } from '../../../common/utils/store-timezone.util';
+import { toolFailure } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
+import { givenArg } from '../tool-args.validator';
 
 /**
  * FV2 · TV2 (R1 · RV1.1) — Vex en asientos, trazabilidad y libros auxiliares.
@@ -60,13 +64,9 @@ const XLSX_MIME =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const DEFAULT_LEDGER_LINES = 50;
 const MAX_LEDGER_LINES = 200;
+const MAX_LEDGER_ACCOUNTS = 50;
 
 const DOCUMENT_TYPES = Object.keys(SOURCE_DOCUMENT_TYPES);
-
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
 
 const guard =
   (
@@ -82,7 +82,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'accounting'));
     }
   };
 
@@ -263,7 +263,7 @@ export function createJournalVexTools(
   }
 
   const DELIVERY_NOTE =
-    'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
+    'Muestra el archivo con vex_render_file pasando s3_key y filename, que es el file_name de aquí (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
 
   return [
     // ─── trace_journal_entry_origin (N0) ─────────────────────────────
@@ -272,8 +272,17 @@ export function createJournalVexTools(
       version: '1',
       domain: 'accounting',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_journal_entry',
+        preset: { view: 'origin' },
+        when: (args) =>
+          args.view === 'origin' ||
+          // Asking for the detail of an entry_id wins over the number next to it.
+          (givenArg(args.entry_number) &&
+            !(args.view === 'detail' && givenArg(args.entry_id))),
+      },
       description:
-        'Muestra de dónde salió un asiento contable: su documento origen (factura, orden, pago, gasto, compra, nómina…), la operación, el tercero y, si es una reversión, qué asiento revierte. Usa la trazabilidad del módulo de Contabilidad; nunca deduce el origen por su cuenta: si el asiento no tiene documento, responde «Sin documento origen». Identifica el asiento por su número tal como lo nombra la persona.',
+        'Muestra de qué documento salió un asiento contable. Úsala para «¿de dónde salió el asiento AE-2026-000123?» o «¿qué venta generó este asiento?». No la uses para ver todos los asientos de un documento (find_journal_entries_by_source) ni para listar los últimos asientos (get_recent_journal_entries). Requiere el número del asiento tal como lo ve la persona. Devuelve el asiento y su origen (documento, operación, tercero y qué asiento revierte); si no tiene documento responde «Sin documento origen»: nunca lo deduzcas por tu cuenta.',
       parameters: {
         type: 'object',
         properties: {
@@ -284,7 +293,7 @@ export function createJournalVexTools(
           entry_id: {
             type: 'number',
             description:
-              'ID interno del asiento; solo si no tienes el número. Nunca se lo muestres a la persona.',
+              'Número interno del asiento; solo si no tienes entry_number. Nunca se lo muestres a la persona.',
           },
         },
       },
@@ -325,7 +334,7 @@ export function createJournalVexTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Lista los asientos contables que generó un documento (venta, costo, pagos, devoluciones y sus reversiones), con totales: el mismo panel «Asientos contables» del documento. Pide el tipo de documento y su número tal como lo ve la persona (p. ej. factura FE-1045, orden ORD-0001).',
+        'Muestra los asientos que generó un documento (venta, costo, pagos, devoluciones y sus reversiones). Úsala para «¿qué asientos dejó la factura FE-1045?» o «muéstrame la contabilidad de la orden ORD-0001». No la uses para los últimos asientos en general (get_recent_journal_entries) ni para el movimiento de una cuenta (get_subsidiary_ledger). Requiere el tipo y el número del documento. Devuelve los asientos (50 por defecto, máximo 100) y los totales del documento; si coinciden varios documentos, las opciones para preguntar cuál. Ejemplo: document_type="invoice", document_number="FE-1045".',
       parameters: {
         type: 'object',
         properties: {
@@ -339,6 +348,7 @@ export function createJournalVexTools(
             type: 'string',
             description: 'Número del documento (p. ej. "FE-1045").',
           },
+          ...pageParameters(50),
         },
         required: ['document_type', 'document_number'],
       },
@@ -347,10 +357,16 @@ export function createJournalVexTools(
         const document_type = cleanString(args.document_type);
         const number = cleanString(args.document_number);
         if (!document_type || !DOCUMENT_TYPES.includes(document_type)) {
-          return { error: 'Tipo de documento no reconocido.' };
+          return {
+            error: 'Tipo de documento no reconocido.',
+            next_step: 'Usa uno de los valores de la lista de document_type.',
+          };
         }
         if (!number) {
-          return { error: 'Falta el número del documento.' };
+          return {
+            error: 'Falta el número del documento.',
+            next_step: 'Pregúntale el número a la persona.',
+          };
         }
         const type_label = SOURCE_DOCUMENT_TYPES[document_type as keyof typeof SOURCE_DOCUMENT_TYPES].label;
         const found: any[] = await deps.journalEntriesService.searchSourceDocuments({
@@ -397,9 +413,11 @@ export function createJournalVexTools(
           total_debit: amount(e.total_debit),
           total_credit: amount(e.total_credit),
         }));
+        const paged = pageRows<(typeof entries)[number]>(entries, args, 50);
         return {
           document: result?.document?.display ?? document.display,
-          entries,
+          entries: paged.rows,
+          ...paged.page,
           totals: {
             count: result?.totals?.count ?? entries.length,
             total_debit: amount(result?.totals?.total_debit),
@@ -419,7 +437,7 @@ export function createJournalVexTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Libro auxiliar por cuenta (con sus subcuentas) y/o por tercero (NIT o nombre): saldo inicial, movimientos con su documento origen y saldo final, igual que la pantalla «Libro auxiliar» de Contabilidad. Pide al menos la cuenta o el tercero. Para descargarlo en Excel usa export_subsidiary_ledger. Presenta las cifras tal cual, sin recalcularlas.',
+        'Muestra el libro auxiliar por cuenta (con sus subcuentas), tercero o centro de costo, igual que la pantalla «Libro auxiliar». Úsala para «¿qué movimientos tiene la cuenta 1305?» o «muéstrame el auxiliar del NIT 900123456»; con view=balances, para «¿cuánto tengo en bancos?» o «¿quién me debe en la 1305?». No la uses para saldos de todas las cuentas (get_trial_balance), para descargarlo en Excel (export_subsidiary_ledger) ni para los asientos de un documento (find_journal_entries_by_source). Requiere al menos la cuenta (búscala con find_puc_account), el tercero o el centro de costo. Devuelve saldo inicial, movimientos con su documento y saldo final; con balances, el total, el saldo de cada subcuenta directa y sus movimientos recientes con tercero. Los saldos se presentan tal cual, sin recalcularlos.',
       parameters: {
         type: 'object',
         properties: {
@@ -439,7 +457,18 @@ export function createJournalVexTools(
           date_to: { type: 'string', description: 'Hasta, AAAA-MM-DD.' },
           max_lines: {
             type: 'number',
-            description: `Movimientos a mostrar en el chat (por defecto ${DEFAULT_LEDGER_LINES}, máximo ${MAX_LEDGER_LINES}). Los saldos siempre son los del rango completo.`,
+            description: `Movimientos a mostrar. En el chat de Vendix: por defecto ${DEFAULT_LEDGER_LINES}, máximo ${MAX_LEDGER_LINES}; una conexión externa los trae todos si no lo envía. Los saldos siempre son los del rango completo.`,
+          },
+          view: {
+            type: 'string',
+            enum: ['lines', 'balances'],
+            description:
+              'lines (por defecto): libro auxiliar. balances: saldo de una cuenta y sus subcuentas; exige account_code y no usa tercero ni centro de costo.',
+          },
+          max_movements: {
+            type: 'number',
+            description:
+              'Con balances: movimientos recientes a traer (por defecto 15, máximo 50).',
           },
         },
       },
@@ -455,19 +484,29 @@ export function createJournalVexTools(
         if (!query.account_code && !query.third_party && !query.cost_center) {
           return {
             error: 'Elige una cuenta, un tercero o un centro de costo para ver el libro auxiliar.',
+            next_step: 'Pregúntale a la persona cuál quiere ver.',
           };
         }
-        const max = Math.min(
-          toPositiveInt(args.max_lines) ?? DEFAULT_LEDGER_LINES,
-          MAX_LEDGER_LINES,
-        );
+        // Una IA externa sigue la lista por páginas: aquí no se le corta nada.
+        const external =
+          RequestContextService.getContext()?.external_ai === true;
+        const max = external
+          ? (toPositiveInt(args.max_lines) ?? Number.MAX_SAFE_INTEGER)
+          : Math.min(
+              toPositiveInt(args.max_lines) ?? DEFAULT_LEDGER_LINES,
+              MAX_LEDGER_LINES,
+            );
+        const max_accounts = external
+          ? Number.MAX_SAFE_INTEGER
+          : MAX_LEDGER_ACCOUNTS;
         const ledger: any = await deps.reportsService.getAuxiliaryLedger(
           query as any,
         );
         let budget = max;
         let total_lines = 0;
-        const accounts = (ledger.accounts ?? []).map((section: any) => {
-          total_lines += section.lines.length;
+        const all_accounts: any[] = ledger.accounts ?? [];
+        for (const section of all_accounts) total_lines += section.lines.length;
+        const accounts = all_accounts.slice(0, max_accounts).map((section: any) => {
           const shown = section.lines.slice(0, Math.max(budget, 0));
           budget -= shown.length;
           return {
@@ -501,8 +540,19 @@ export function createJournalVexTools(
           date_from: ledger.date_from,
           date_to: ledger.date_to,
           accounts,
+          ...(all_accounts.length > max_accounts
+            ? {
+                accounts_total: all_accounts.length,
+                has_more: true,
+                aviso: `Se muestran ${MAX_LEDGER_ACCOUNTS} de ${all_accounts.length} cuentas; los totales son de todas. El detalle completo sale con export_subsidiary_ledger.`,
+              }
+            : {}),
           totals: ledger.totals,
-          movements_shown: Math.min(shown_lines, total_lines),
+          ...(ledger.privacy_note ? { privacy_note: ledger.privacy_note } : {}),
+          // Con una IA externa, cuántos viajan lo dice cada página.
+          ...(external && total_lines <= shown_lines
+            ? {}
+            : { movements_shown: Math.min(shown_lines, total_lines) }),
           movements_total: total_lines,
           ...(ledger.lines_truncated
             ? {
@@ -511,7 +561,7 @@ export function createJournalVexTools(
             : {}),
           next_step:
             total_lines > shown_lines
-              ? `Mostré ${Math.min(shown_lines, total_lines)} de ${total_lines} movimientos; los saldos son los del rango completo. Ofrece export_subsidiary_ledger para el detalle.`
+              ? `Mostré ${Math.min(shown_lines, total_lines)} de ${total_lines} movimientos; los saldos son los del rango completo. ${external ? 'Para verlos todos, repite sin max_lines.' : 'Ofrece export_subsidiary_ledger para el detalle.'}`
               : 'Presenta saldos y movimientos tal cual, sin recalcularlos.',
         };
       }),
@@ -524,7 +574,7 @@ export function createJournalVexTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Exporta a Excel los asientos contables con los mismos filtros de la pantalla «Asientos» (fechas, estado, tipo, cuenta, tercero, documento origen): una fila por línea con fecha, número de asiento, tipo, estado, tipo y número de documento origen, referencia, cuenta (código y nombre), tercero (tipo de documento, NIT, DV, nombre), tienda, descripción, débito y crédito, más hoja «Filtros». Es una consulta: no pide confirmación. Úsala solo cuando la persona pide descargar o exportar.',
+        'Genera un Excel de asientos, una fila por línea, con los filtros de la pantalla «Asientos». Úsala solo cuando la persona pide descargar o exportar, como «expórtame los asientos de marzo»; no pide confirmación. No la uses para consultar en el chat (get_recent_journal_entries) ni para el libro auxiliar con saldos (export_subsidiary_ledger). Requiere que haya asientos y que el rango no pase del tope de líneas: nunca entrega un archivo recortado. Devuelve el archivo (fecha, asiento, tipo, estado, documento origen, cuenta, tercero, tienda, descripción, débito, crédito y hoja «Filtros»), cuántos asientos trae y sus totales.',
       parameters: {
         type: 'object',
         properties: {
@@ -587,7 +637,12 @@ export function createJournalVexTools(
           if (filters[key] === undefined) delete filters[key];
         }
         const invalid = invalidEnumFilter(filters);
-        if (invalid) return { error: invalid };
+        if (invalid) {
+          return {
+            error: invalid,
+            next_step: 'Revisa los valores que admite ese filtro y vuelve a pedir el archivo.',
+          };
+        }
 
         const rows: Record<string, unknown>[] = [];
         let entries_count = 0;
@@ -723,7 +778,7 @@ export function createJournalVexTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Exporta a Excel el libro auxiliar por cuenta y/o tercero, igual que la pantalla «Libro auxiliar»: por cada cuenta, saldo inicial, cada movimiento (fecha, número de asiento, tipo, estado, tipo y número de documento origen, referencia, cuenta, tercero con tipo de documento, NIT y DV, tienda, descripción, débito, crédito y saldo) y saldo final, más hojas «Resumen» y «Filtros». Es una consulta: no pide confirmación. Úsala solo cuando la persona pide descargar o exportar.',
+        'Genera un Excel del libro auxiliar, igual que la pantalla «Libro auxiliar». Úsala solo cuando la persona pide descargar o exportar, como «bájame el auxiliar de clientes»; no pide confirmación. No la uses para verlo en el chat (get_subsidiary_ledger) ni para exportar asientos (export_journal_entries). Requiere la cuenta, el tercero o el centro de costo, y que el rango no pase del tope de movimientos: nunca entrega un archivo recortado. Devuelve el archivo con saldo inicial, cada movimiento con su documento y tercero y saldo final por cuenta, hojas «Resumen» y «Filtros», y los totales.',
       parameters: {
         type: 'object',
         properties: {
@@ -755,6 +810,7 @@ export function createJournalVexTools(
         if (!query.account_code && !query.third_party && !query.cost_center) {
           return {
             error: 'Elige una cuenta, un tercero o un centro de costo para exportar el libro auxiliar.',
+            next_step: 'Pregúntale a la persona cuál quiere exportar.',
           };
         }
         const ledger: any = await deps.reportsService.getAuxiliaryLedger(

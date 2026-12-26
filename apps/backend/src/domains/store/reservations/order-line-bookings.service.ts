@@ -27,7 +27,7 @@ import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-sea
 import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
 import { toCents, DEPOSIT_NOT_IN_PERSON_METHODS, NOT_IN_PERSON_DEPOSIT_MESSAGE } from '../service-deposits/utils/service-deposit-math';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
-import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from './booking-order-paid.util';
 import {
   formatMoneyEs,
   STATION_CHARGE_SELECT,
@@ -704,14 +704,12 @@ export class OrderLineBookingsService {
     if (args.paidNow === 'full') return { quotedCents: rentalCents, consumableDeposit: null };
     const paidCents =
       args.paidNow ??
-      toCents(
-        getSettledOrderAmount(
-          (await tx.orders.findFirst({
-            where: { id: args.orderId, store_id: args.storeId },
-            select: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
-          })) ?? { payments: [] },
-        ),
-      );
+      bookingOrderPaid(
+        (await tx.orders.findFirst({
+          where: { id: args.orderId, store_id: args.storeId },
+          select: BOOKING_ORDER_PAID_SELECT,
+        })) ?? { payments: [] },
+      ).minimumCents;
     if (paidCents < args.charges.requiredCents) {
       throw new VendixHttpException(
         ErrorCodes.STATION_BOOKING_021,
@@ -909,6 +907,30 @@ export class OrderLineBookingsService {
         where: { id: link.bookingId, store_id: input.storeId, order_id: input.orderId },
         data: { cart_item_id: orderLineCartItemId(link.orderItemId) },
       });
+    }
+  }
+
+  /**
+   * QUI-1396 — avisa al plano las mesas de las reservas canceladas junto con
+   * su orden. Solo tras guardar la transacción; nunca lanza.
+   */
+  async announceCancelledTables(bookingIds: number[], db: Pick<Prisma.TransactionClient, 'bookings'>): Promise<void> {
+    if (bookingIds.length === 0) return;
+    try {
+      const rows = await db.bookings.findMany({
+        where: { id: { in: bookingIds }, table_id: { not: null } },
+        select: { store_id: true, table_id: true },
+      });
+      if (rows.length === 0) return;
+      const { TablesService } = await import('../tables/tables.service');
+      const tables = this.resolveOptional(TablesService);
+      for (const row of rows) {
+        if (row.table_id != null) tables?.announceTableChanged(row.store_id, row.table_id);
+      }
+    } catch (error: unknown) {
+      this.logger.warn(
+        `Table change not announced for bookings ${bookingIds.join(',')}: ${error instanceof Error ? error.message : error}`,
+      );
     }
   }
 

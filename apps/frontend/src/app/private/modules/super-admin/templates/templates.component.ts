@@ -40,6 +40,7 @@ import {
 
 // Import styles
 import './templates.component.css';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-templates',
@@ -287,7 +288,7 @@ export class TemplatesComponent implements OnInit, OnDestroy {
 
   pagination = {
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   };

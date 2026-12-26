@@ -77,11 +77,13 @@ import {
 } from '../utils/manual-weigh.util';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-badge.component';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
 
 @Component({
   selector: 'app-pos-cart-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     PosCustomerTierButtonComponent,
     IconComponent,
     QuantityControlComponent,
@@ -293,7 +295,8 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
                     >
                       @if (item.variant_image_url || item.product.image_url || item.product.image) {
                         <img
-                          [src]="item.variant_image_url || item.product.image_url || item.product.image"
+                          [appImage]="item.variant_image_url || item.product.image_url || item.product.image"
+                          display="112px"
                           [alt]="item.product.name"
                           class="absolute inset-0 w-full h-full object-cover"
                           (error)="handleImageError($event)"
@@ -2434,7 +2437,9 @@ export class PosCartModalComponent {
       return 999;
     }
     const availableStock = this.getAvailableStockForItem(item);
-    const requiredPerUnit = this.getRequiredStockPerUnit(item);
+    // QUI-1224 — orden guardada: sus cajas ya están apartadas; el servidor valida.
+    const requiredPerUnit =
+      this.cartState()?.linkedOrderId != null ? 1 : this.getRequiredStockPerUnit(item);
     return Math.max(0, Math.floor(availableStock / requiredPerUnit));
   }
 
@@ -3068,8 +3073,7 @@ export class PosCartModalComponent {
     if (!code) return;
 
     const currentState = this.cartService.getCurrentState();
-    const subtotal =
-      currentState.summary.subtotal + currentState.summary.taxAmount;
+    const subtotal = this.cartService.couponBase();
     const customerId = currentState.customer?.id;
     const productIds = currentState.items
       .filter((item) => item.itemType !== 'custom')

@@ -103,6 +103,8 @@ export class TokenRefreshTimerService {
                   access_token: accessToken,
                   refresh_token: refreshToken,
                 },
+                attendance_enabled: (response.data ?? response)?.attendance_enabled,
+                panel_order: (response.data ?? response)?.panel_order,
               }),
             );
 

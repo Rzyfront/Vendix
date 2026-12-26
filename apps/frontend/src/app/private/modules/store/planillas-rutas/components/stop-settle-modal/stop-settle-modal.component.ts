@@ -149,8 +149,8 @@ import { CARD_TERMINAL_DUE_LABEL, cardTerminalDue } from '../../utils/card-termi
           >
             <strong>Cliente agente retenedor.</strong> El cliente paga el
             <em>neto</em> y entrega un certificado de retención (retefuente /
-            reteiva / reteica). Registra el desglose: el efectivo se ajusta
-            solo para que <strong>efectivo + retención = a recaudar</strong>.
+            reteiva / reteica). Registra el desglose: el recaudo se ajusta
+            solo para que <strong>recaudo + retención = a recaudar</strong>.
           </div>
         }
 
@@ -173,25 +173,46 @@ import { CARD_TERMINAL_DUE_LABEL, cardTerminalDue } from '../../utils/card-termi
 
         @if (collects() && !isPaid()) {
           <div class="grid grid-cols-2 gap-2">
-            <app-input
-              label="Recaudado (efectivo)"
-              [currency]="true"
-              [(ngModel)]="collectedAmount"
-            ></app-input>
             <app-selector
               label="Método"
+              [class.col-span-2]="isMixed()"
               [options]="paymentMethodOptions"
               [(ngModel)]="paymentMethod"
             ></app-selector>
+            @if (!isMixed()) {
+              <app-input
+                label="Recaudado"
+                [currency]="true"
+                [(ngModel)]="collectedAmount"
+              ></app-input>
+            }
           </div>
+          @if (isMixed()) {
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3" data-testid="mixed-payment">
+              <app-input
+                label="Efectivo"
+                [currency]="true"
+                [(ngModel)]="mixedCash"
+              ></app-input>
+              <app-input
+                label="Transferencia"
+                [currency]="true"
+                [(ngModel)]="mixedTransfer"
+              ></app-input>
+              <app-input
+                label="Tarjeta"
+                [currency]="true"
+                [(ngModel)]="mixedCard"
+              ></app-input>
+            </div>
+          }
 
           @if (isWithholdingAgent()) {
             <div class="rounded-md border border-border bg-surface p-2 space-y-2">
               <p class="text-xs font-medium text-text-secondary">
-                Desglose de retención (la suma se descuenta del total a cobrar
-                en efectivo):
+                Desglose de retención (se descuenta de lo que cobras):
               </p>
-              <div class="grid grid-cols-3 gap-2">
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <app-input
                   label="Retefuente"
                   [currency]="true"
@@ -222,7 +243,7 @@ import { CARD_TERMINAL_DUE_LABEL, cardTerminalDue } from '../../utils/card-termi
               <div
                 class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
               >
-                El recaudo ({{ collectedAmount | currency }}) no puede superar
+                El recaudo ({{ collectedTotal() | currency }}) no puede superar
                 lo que se debe ({{ owed() | currency }}).
               </div>
             } @else if (balanceLeft() > 0) {
@@ -240,11 +261,11 @@ import { CARD_TERMINAL_DUE_LABEL, cardTerminalDue } from '../../utils/card-termi
               class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
             >
               @if (isWithholdingAgent()) {
-                Efectivo ({{ collectedAmount | currency }}) + retención ({{
+                Recaudo ({{ collectedTotal() | currency }}) + retención ({{
                   withholdingTotal() | currency
                 }}) debe ser igual a lo que se debe ({{ owed() | currency }}).
               } @else {
-                El monto recaudado ({{ collectedAmount | currency }}) debe ser
+                El monto recaudado ({{ collectedTotal() | currency }}) debe ser
                 igual a lo que se debe ({{ owed() | currency }}). Cobra ese
                 monto o registra la parada como <strong>rechazada</strong>.
               }
@@ -259,6 +280,10 @@ import { CARD_TERMINAL_DUE_LABEL, cardTerminalDue } from '../../utils/card-termi
             La parada se marcará como <strong>rechazada</strong>. No se
             registrará recaudo.
           </div>
+          <app-input
+            label="Motivo (opcional)"
+            [(ngModel)]="rejectReason"
+          ></app-input>
         }
       </div>
 
@@ -416,11 +441,32 @@ export class StopSettleModalComponent implements OnInit {
     const v = Math.max(Math.round(value * 100) / 100, 0);
     this._collectedAmount = v;
     this.collectedSig.set(v);
+    if (this.isMixed()) this.fillMixedCash();
+  }
+
+  /** What the payment methods must add up to. */
+  private toCollect(): number {
+    return Math.max(
+      this.owed() - (this.isWithholdingAgent() ? this.withholdingTotal() : 0),
+      0,
+    );
+  }
+
+  /** Cash takes what the other methods do not cover, until edited by hand. */
+  private fillMixedCash(): void {
+    if (this.mixedCashTouched) return;
+    const rest =
+      this.toCents(this.toCollect()) -
+      this.toCents(this.mixedTransferSig()) -
+      this.toCents(this.mixedCardSig());
+    this.mixedCashSig.set(Math.max(rest, 0) / 100);
   }
 
   /** Keep cash = pending - withholding until the operator edits cash by hand. */
   private syncAutoCollected(): void {
-    if (this.collectedTouched || !this.isWithholdingAgent()) return;
+    if (!this.isWithholdingAgent()) return;
+    if (this.isMixed()) this.fillMixedCash();
+    if (this.collectedTouched) return;
     this.applyCollected(this.owed() - this.withholdingTotal());
   }
 
@@ -441,6 +487,7 @@ export class StopSettleModalComponent implements OnInit {
     { value: 'cash', label: 'Efectivo' },
     { value: 'transfer', label: 'Transferencia' },
     { value: 'card', label: 'Tarjeta' },
+    { value: 'mixed', label: 'Combinado' },
   ];
 
   /** Selected outcome — bound to the selector via ngModel. Mirrored to a signal. */
@@ -495,8 +542,51 @@ export class StopSettleModalComponent implements OnInit {
     this.syncAutoCollected();
   }
 
-  paymentMethod = 'cash';
+  get paymentMethod(): string {
+    return this.paymentMethodSig();
+  }
+  set paymentMethod(value: string) {
+    this.paymentMethodSig.set(value);
+    if (this.isMixed()) {
+      this.mixedCashTouched = false;
+      this.fillMixedCash();
+    }
+  }
+
+  get mixedCash(): number {
+    return this.mixedCashSig();
+  }
+  set mixedCash(value: number) {
+    this.mixedCashTouched = true;
+    this.mixedCashSig.set(Number(value) || 0);
+  }
+
+  get mixedTransfer(): number {
+    return this.mixedTransferSig();
+  }
+  set mixedTransfer(value: number) {
+    this.mixedTransferSig.set(Number(value) || 0);
+    this.fillMixedCash();
+  }
+
+  get mixedCard(): number {
+    return this.mixedCardSig();
+  }
+  set mixedCard(value: number) {
+    this.mixedCardSig.set(Number(value) || 0);
+    this.fillMixedCash();
+  }
+
+  rejectReason = '';
   readonly inFlight = signal(false);
+
+  private mixedCashTouched = false;
+  private readonly paymentMethodSig = signal('cash');
+  private readonly mixedCashSig = signal(0);
+  private readonly mixedTransferSig = signal(0);
+  private readonly mixedCardSig = signal(0);
+  /** The customer pays with more than one method. */
+  readonly isMixed = computed(() => this.paymentMethodSig() === 'mixed');
 
   // Signal mirrors so templates/computed react in the zoneless runtime.
   private readonly resultSig = signal<DispatchRouteStopResult>('delivered');
@@ -518,9 +608,19 @@ export class StopSettleModalComponent implements OnInit {
 
   private readonly toCents = (v: number) => Math.round((Number(v) || 0) * 100);
 
+  /** Money received now, whatever the method. */
+  readonly collectedTotal = computed(() =>
+    this.isMixed()
+      ? (this.toCents(this.mixedCashSig()) +
+          this.toCents(this.mixedTransferSig()) +
+          this.toCents(this.mixedCardSig())) /
+        100
+      : this.collectedSig() || 0,
+  );
+
   private readonly paidSoFar = computed(
     () =>
-      (this.collectedSig() || 0) +
+      this.collectedTotal() +
       (this.isWithholdingAgent() ? this.withholdingTotal() : 0),
   );
 
@@ -568,7 +668,9 @@ export class StopSettleModalComponent implements OnInit {
         result: 'rejected',
         collected_amount: 0,
         change_amount: 0,
-        payment_method: this.paymentMethod,
+        ...(this.rejectReason.trim()
+          ? { reason: this.rejectReason.trim().slice(0, 500) }
+          : {}),
       });
       return;
     }
@@ -578,10 +680,21 @@ export class StopSettleModalComponent implements OnInit {
     // settle the order 100% via cash + withholding certificate (no AR).
     const dto: SettleStopDto = {
       result: this.isPartial() ? 'partial' : 'delivered',
-      collected_amount: this.isPaid() ? 0 : Number(this.collectedAmount) || 0,
+      collected_amount: this.isPaid() ? 0 : this.collectedTotal(),
       change_amount: 0,
       payment_method: this.alreadyPaid() ? 'prepaid' : this.paymentMethod,
     };
+
+    if (this.isMixed() && !this.alreadyPaid()) {
+      dto.payment_method = 'cash';
+      if (!this.isPaid()) {
+        dto.payment_breakdown = {
+          cash: this.mixedCashSig(),
+          transfer: this.mixedTransferSig(),
+          card: this.mixedCardSig(),
+        };
+      }
+    }
 
     const partial = this.partialValue();
     if (this.isPartial() && partial) {

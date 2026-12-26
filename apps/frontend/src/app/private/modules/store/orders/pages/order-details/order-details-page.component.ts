@@ -58,6 +58,7 @@ import {
 } from './order-item-row-summary.util';
 import {
   isOrderRefundableNow,
+  PRE_DELIVERY_REFUND_STATES,
   refundUnavailableMessage,
 } from './order-refund-availability.util';
 import {
@@ -68,6 +69,7 @@ import {
   pendingDeliveryItems,
 } from './order-delivery-summary.util';
 import { forcedTransitionTooltip } from './order-forced-transition.util';
+import { shippingQuoteAddress, shippingQuoteItems } from '../../utils/order-shipping-quote.util';
 import {
   auditEventLabel,
   matchesOrderHistoryFilter,
@@ -80,10 +82,12 @@ import {
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
+import { agreedPaymentLabel, orderChatOrigin } from './order-chat-origin.util';
 import {
   canCorrectOrderSeller,
   orderCollectorNames,
   paymentCollectorLabel,
+  receivableCollectionLabel,
 } from './order-seller.util';
 import { StoreUserSelectComponent } from '../../../../../../shared/components/store-user-select/store-user-select.component';
 import { HttpClient } from '@angular/common/http';
@@ -96,9 +100,10 @@ import {
   Validators,
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin, firstValueFrom, Observable, of } from 'rxjs';
-import { switchMap, finalize, catchError, map } from 'rxjs/operators';
+import { REPLACE_ORDER_PARAM } from '../../../pos/utils/credit-sale-replacement.util';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { defer, EMPTY, forkJoin, firstValueFrom, Observable, of, Subject, timer } from 'rxjs';
+import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
   StoreOrdersService,
   CreateAddressPayload,
@@ -124,7 +129,7 @@ import { TablesService } from '../../../restaurant-ops/tables/services/tables.se
 import { AddressPayload } from '../../../../../../shared/components';
 import {
   formatDateOnlyUTC,
-  formatStoreDateTime,
+  formatPanelDateTime,
 } from '../../../../../../shared/utils/date.util';
 import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
 import {
@@ -154,7 +159,15 @@ import {
   DispatchMethodSelectorModalComponent,
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
+import { CreditSurplusModalComponent } from '../../components/credit-surplus-modal/credit-surplus-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
+import {
+  canModifyEmptiedOrder,
+  isEmptiedOrder,
+  customerCreditMoney,
+  canReplaceEmptiedCredit,
+  retainedOrderMoney,
+} from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
   Order,
@@ -169,7 +182,9 @@ import {
   PayOrderDto,
   PayOrderResponse,
   OnlineAbonoStatus,
+  CreditSurplusResolution,
   RefundRecord,
+  MoneyRefundOptions,
   RefundCoverageResult,
   RefundCoverageLine,
   ResolveRefundPayload,
@@ -200,10 +215,14 @@ import {
   type WithholdingDisplayLine,
   buildWithholdingDisplayLines,
   summarizeOrderSettlement,
+  paidTowardSale,
+  returnedChargesAmount,
+  routeUndeliveredAmount,
   sumSettledPayments,
   isPendingOnlineAbono,
   onlineAbonoNextStep,
-  onlineAbonoUnapplied,
+  pendingOnlineSurplus,
+  surplusResolutions,
 } from '../../utils/order-settlement.util';
 
 /** Pagos ya asentados (sin reembolsos): base de «¿queda saldo por registrar?». */
@@ -234,7 +253,12 @@ import {
   TimelineComponent,
   type PaymentSubmit,
 } from '../../../../../../shared/components';
-import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
+import {
+  applyReason,
+  CANCEL_REASON_PRESETS,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -266,7 +290,13 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
-import { orderNetTotal } from '../../utils/order-net-total.util';
+import {
+  creditTotalToday,
+  orderNetTotal,
+  orderSoldTotal,
+  refundedOutOfTotal,
+  refundedStillOwed,
+} from '../../utils/order-net-total.util';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
@@ -341,6 +371,12 @@ import {
   type HolderIssue,
 } from '../../../customers/components/customer-holder-completion-modal/holder-issue.model';
 import { OrderItemsEditModalComponent } from '../../components/order-items-edit-modal/order-items-edit-modal.component';
+import {
+  type MoneyRefundDebt,
+  type MoneyRefundOutcome,
+  OrderMoneyRefundModalComponent,
+} from '../../components/order-money-refund-modal/order-money-refund-modal.component';
+import { OrderReturnDecisionsComponent } from '../../components/order-return-decisions/order-return-decisions.component';
 import { OrderRefundModalComponent } from '../../components/order-refund-modal/order-refund-modal.component';
 import {
   OrderCompleteModalComponent,
@@ -388,6 +424,7 @@ import { DocumentPrintService } from '../../../../../../shared/services/print/do
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { DispatchTicketData } from '../../../dispatch-ticket/models/dispatch-ticket-data.model';
+import { dispatchTicketLineTexts } from '../../../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { isTipPolicyActive } from '../../../../../../core/utils/tip-policy.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -404,6 +441,7 @@ import {
   RepartosService,
   RepartosApiError,
 } from '../../../../store-delivery/services/repartos.service';
+import { UndeliveredReturnsComponent } from '../../../dispatch-notes/components/undelivered-returns/undelivered-returns.component';
 import { STATUS_LABELS as DISPATCH_NOTE_STATUS_LABELS } from '../../../dispatch-notes/constants/dispatch-note.constants';
 import {
   resolveFiscalAlert,
@@ -646,13 +684,27 @@ export function productionDetailTarget(
  * confirmación manual (todo lo que no es wallet/wompi ni ON_DELIVERY) o con
  * saldo parcial por cobrar. El personal REGISTRA por `flow/pay` (monto +
  * método), nunca confirma con un clic. UI advisory, API authoritative.
+ *
+ * QUI-1376 — también una orden ya enviada que se paga con datáfono al entregar:
+ * si el cliente rechazó algo, se registra lo que de verdad se cobró.
  */
 export function isManualPaymentPending(
   order:
-    | Pick<Order, 'state' | 'payments' | 'remaining_balance'>
+    | (Pick<Order, 'state' | 'payments' | 'remaining_balance'> &
+        Partial<Pick<Order, 'payment_form'>>)
     | null
     | undefined,
 ): boolean {
+  if (order?.state === 'shipped') {
+    return (
+      order.payment_form !== '2' &&
+      !!order.payments?.some(
+        (payment) =>
+          payment?.state === 'pending' &&
+          payment.store_payment_method?.system_payment_method?.type === 'voucher',
+      )
+    );
+  }
   if (!order || order.state !== 'pending_payment') return false;
   if (Number(order.remaining_balance ?? 0) > 0) return true;
   return !!order.payments?.some((payment) => {
@@ -661,6 +713,24 @@ export function isManualPaymentPending(
     if (!system || system.processing_mode === 'ON_DELIVERY') return false;
     return !['wallet', 'wompi'].includes(system.type ?? '');
   });
+}
+
+/**
+ * Cuotas tal como se muestran. En una orden cancelada ninguna queda por cobrar:
+ * las canceladas antes de que la anulación tocara las cuotas siguen guardadas
+ * como pendientes o vencidas y aquí se leen como canceladas. Las pagadas y las
+ * condonadas conservan su estado.
+ */
+export function displayInstallments(
+  order: Pick<Order, 'state' | 'order_installments'> | null | undefined,
+): OrderInstallment[] {
+  const installments = order?.order_installments ?? [];
+  if (order?.state !== 'cancelled') return installments;
+  return installments.map((row) =>
+    row.state === 'pending' || row.state === 'partial' || row.state === 'overdue'
+      ? { ...row, state: 'cancelled' as const, remaining_balance: 0 }
+      : row,
+  );
 }
 
 /**
@@ -731,13 +801,16 @@ export function isOrderEligibleForSplitCreation(
  * `amount + withheld_amount`; la retención del cliente salda la orden.
  */
 export function hasUnregisteredOrderBalance(
-  order: Pick<Order, 'payment_form' | 'payments' | 'grand_total'> | null,
+  order:
+    | (Pick<Order, 'payment_form' | 'payments' | 'grand_total'> &
+        Partial<Pick<Order, 'tip_amount' | 'refunds'>>)
+    | null,
 ): boolean {
   if (!order || order.payment_form === '2') return false;
   const payments = order.payments ?? [];
   if (payments.some((payment) => payment?.state === 'pending')) return false;
-  const settled = sumSettledPayments(payments, CONFIRMED_PAYMENT_STATES_FE);
-  return (Number(order.grand_total) || 0) - settled >= 0.01;
+  const owed = (Number(order.grand_total) || 0) - routeUndeliveredAmount(payments);
+  return owed - paidTowardSale(order) >= 0.01;
 }
 
 export interface OrderWithholdingSettlement {
@@ -905,21 +978,29 @@ export function getUnpaidBalanceForFinish(
   order: Pick<
     Order,
     'grand_total' | 'remaining_balance' | 'payment_form' | 'payments'
-  >,
+  > &
+    Partial<Pick<Order, 'tip_amount' | 'refunds'>>,
 ): number {
   if (order.payment_form === '2') return 0;
   if (order.grand_total === undefined || order.grand_total === null) return 0;
-  const grand = Number(order.grand_total);
-  if (!(grand > 0)) return 0;
   const payments = order.payments ?? [];
+  const grand = Number(order.grand_total) - routeUndeliveredAmount(payments);
+  if (!(grand > 0)) return 0;
   const settledPayments = payments.filter((p) =>
     SETTLED_PAYMENT_STATES_FE.has(p.state),
   );
   if (settledPayments.length === 0) return grand;
-  // QUI-576 / M1 — `amount + withheld_amount` (espejo de settledPaymentDecimal).
-  const settled = sumSettledPayments(settledPayments);
-  if (settled >= grand - 0.01) return 0;
-  return Math.max(0, Number(order.remaining_balance ?? 0));
+  const owed = grand - paidTowardSale(order);
+  // Reembolsar antes de entregar puede dejar centavos entre el total y lo devuelto.
+  const removesLines = order.refunds?.some(
+    (r) => r.state === 'completed' && r.refund_items?.some((i) => i.order_items?.cancelled_at),
+  );
+  if (owed <= (removesLines ? 0.05 : 0.01)) return 0;
+  return Math.max(
+    Number(order.remaining_balance ?? 0),
+    Math.min(returnedChargesAmount(order), owed),
+    0,
+  );
 }
 
 /**
@@ -959,6 +1040,7 @@ export function buildOrderActionButtons(
 
   const BUTTON_IDS: Record<string, string> = {
     edit_order: 'edit-order',
+    replace_credit_sale: 'replace-credit-sale',
     pay: 'pay',
     credit_payment: 'credit-payment',
     confirm_payment: 'confirm-payment',
@@ -989,6 +1071,13 @@ export function buildOrderActionButtons(
           label: 'Modificar Orden',
           icon: 'edit',
           variant: 'info',
+          weight: 10,
+        };
+      case 'replace_credit_sale':
+        return {
+          label: 'Hacer venta nueva para este cliente',
+          icon: 'shopping-cart',
+          variant: 'primary',
           weight: 10,
         };
       case 'pay':
@@ -1226,29 +1315,52 @@ export function orderStateLabel(status: string | null | undefined): string {
   return labels[status] || status;
 }
 
+/** Pagos por Wompi vigentes: cancelar la orden le pide a Wompi devolverlos completos. */
+export function wompiMoneyToReturn(order: Pick<Order, 'payments'> | null | undefined): number {
+  return (order?.payments ?? [])
+    .filter(
+      (p) =>
+        (p.state === 'succeeded' || p.state === 'captured') &&
+        p.store_payment_method?.system_payment_method?.type === 'wompi',
+    )
+    .reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+}
+
 /**
  * Texto veraz del «Cancelar pago» según el estado en que se anula (espejo de
  * `OrderFlowService.cancelPayment`): `shipped`/`delivered` conservan su
  * estado; `pending_payment`/`processing` vuelven a «Creada». En ningún caso
- * se vuelve a descontar el stock ya entregado al cobrar de nuevo. Pura, para
- * spec sin TestBed.
+ * se vuelve a descontar el stock ya entregado al cobrar de nuevo. Con propina
+ * avisa que también se quita: el backend anula la que entró con el pago. A
+ * crédito no avisa: allí la propina es parte de la deuda y se conserva. Pura,
+ * para spec sin TestBed.
  */
-export function cancelPaymentCopy(state: string | null | undefined): {
+export function cancelPaymentCopy(
+  state: string | null | undefined,
+  tipAmount?: number | string | null,
+  paymentForm?: string | null,
+): {
   confirm: string;
   success: string;
 } {
   const keepsState = state === 'shipped' || state === 'delivered';
+  const tip =
+    Number(tipAmount ?? 0) > 0 && paymentForm !== '2'
+      ? ' También se quitará la propina de este pago; si el cliente la mantiene, agrégala al cobrar de nuevo.'
+      : '';
   if (keepsState) {
     return {
       confirm:
-        '¿Estás seguro de cancelar el pago de esta orden? La orden conserva su estado y podrás registrar el pago de nuevo.',
+        '¿Estás seguro de cancelar el pago de esta orden? La orden conserva su estado y podrás registrar el pago de nuevo.' +
+        tip,
       success:
         'Pago cancelado exitosamente. La orden conserva su estado; registra el pago de nuevo.',
     };
   }
   return {
     confirm:
-      '¿Estás seguro de cancelar el pago de esta orden? La orden volverá al estado "Creada" y podrás registrar el pago de nuevo. Los productos ya entregados no se vuelven a descontar del inventario.',
+      '¿Estás seguro de cancelar el pago de esta orden? La orden volverá al estado "Creada" y podrás registrar el pago de nuevo. Los productos ya entregados no se vuelven a descontar del inventario.' +
+      tip,
     success:
       'Pago cancelado exitosamente. La orden ha vuelto a estado "Creada".',
   };
@@ -1299,6 +1411,15 @@ export function orderEventLabel(
     const suffix = [amount, method].filter(Boolean).join(' — ');
     return suffix ? `Pago registrado — ${suffix}` : 'Pago registrado';
   }
+  if (evt.event_type === 'order_created_from_chat') {
+    return 'Creada desde una conversación de WhatsApp';
+  }
+  if (evt.event_type === 'order_continued') {
+    const to = evt.payload?.['to_order_number'];
+    return to
+      ? `Continúa en la orden ${to}`
+      : `Viene de la orden ${evt.payload?.['from_order_number'] ?? ''}`.trim();
+  }
   if (evt.event_type === 'invoice_issued') {
     const number = evt.payload?.['invoice_number'];
     return number ? `Factura emitida — ${number}` : 'Factura emitida';
@@ -1328,7 +1449,13 @@ export function orderEventLabel(
     const base = `Listo en ${typeof station === 'string' && station ? station : 'barra'}`;
     return typeof product === 'string' && product ? `${base} — ${product}` : base;
   }
+  if (evt.event_type === 'credit_debt_reduced') {
+    return `La deuda bajó ${formatAmount(evt.amount)} por el producto cancelado`;
+  }
   if (evt.event_type === 'balance_adjusted') {
+    if (evt.payload?.['reason'] === 'partial_delivery_credit_note') {
+      return `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
+    }
     // QUI-1127: partial route delivery collected only the delivered value.
     const returnNumber = evt.payload?.['return_dispatch_number'];
     const base = `Saldo ajustado por entrega parcial: −${formatAmount(evt.amount)}`;
@@ -1342,9 +1469,14 @@ export function orderEventLabel(
     payment_receipt_replaced: 'Comprobante de pago reemplazado (el anterior queda guardado)',
     refund_created: 'Reembolso creado',
     refund_resolved: 'Reembolso resuelto',
+    refund_discounted: 'Devolución dejada como descuento',
+    return_decided: 'Devolución registrada',
+    replacement_delivered: 'Reposición entregada',
+    replacement_cancelled: 'Ya no se repone',
     customer_changed: 'Cliente cambiado',
     item_delivered: 'Ítem entregado',
     item_cancelled: 'Ítem cancelado',
+    item_outcome_explained: 'Aclaró qué pasó con un producto entregado',
     item_delivery_reverted: 'Entrega de ítem revertida',
     shipping_assigned: 'Envío asignado',
   };
@@ -1387,7 +1519,9 @@ export function isRefundOrderEvent(
   evt: Pick<OrderEvent, 'event_type'>,
 ): boolean {
   return (
-    evt.event_type === 'refund_created' || evt.event_type === 'refund_resolved'
+    evt.event_type === 'refund_created' ||
+    evt.event_type === 'refund_resolved' ||
+    evt.event_type === 'refund_discounted'
   );
 }
 
@@ -1423,6 +1557,10 @@ import { RecordDocumentsComponent } from '../../../../../../shared/components/re
 import { OrderWithholdingCertificateComponent } from '../../components/order-withholding-certificate/order-withholding-certificate.component';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -1438,7 +1576,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
+  imports: [PanelClockPipe, PanelDatePipe, AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -1468,6 +1606,8 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     OrderItemsEditModalComponent,
     PosCustomerTierModalComponent,
     OrderRefundModalComponent,
+    OrderReturnDecisionsComponent,
+    OrderMoneyRefundModalComponent,
     OrderCompleteModalComponent,
     PosCustomerModalComponent,
     InvoiceDetailComponent,
@@ -1477,12 +1617,14 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     GenerateDispatchWizardComponent,
     DispatchMethodSelectorModalComponent,
     CourierNameModalComponent,
+    CreditSurplusModalComponent,
     ShippingAddressModalComponent,
     ResendDishModalComponent,
     NgClass,
     SelectorComponent,
     ProductionOrderDetailModalComponent,
     BadgeComponent,
+    UndeliveredReturnsComponent,
     ScheduledFulfillmentNoticeComponent,
     ScheduleExistingOrderModalComponent,
     OrderCancelRetentionComponent,
@@ -1520,7 +1662,7 @@ export class OrderDetailsPageComponent {
   readonly reviewDateLabel = computed(() => {
     const review = this.orderReview();
     return review
-      ? formatStoreDateTime(review.created_at, this.settingsFacade.timezone())
+      ? formatPanelDateTime(review.created_at, this.settingsFacade.timezone())
       : '';
   });
 
@@ -1573,6 +1715,8 @@ export class OrderDetailsPageComponent {
    * detalle de una sesión de caja (`return_to`), esa pantalla con la sesión.
    */
   readonly backRoute = signal('/admin/orders');
+  /** QUI-1374 — `return_to` manda; el listado solo es el respaldo. */
+  readonly backExplicit = signal(false);
   /**
    * C.9 CP-pos-exclusive-tax-double-charge — entrada del diccionario de alerta
    * fiscal para el `fiscal_alert_code` de la orden; `null` = sin banner. El
@@ -1784,10 +1928,36 @@ export class OrderDetailsPageComponent {
     return Math.round(sum * 100) / 100;
   });
 
+  /** Lo devuelto que ya salió del total guardado (productos devueltos sin entregar). */
+  readonly refundedOutOfTotal = computed(() => refundedOutOfTotal(this.orderRefunds()));
+
+  /** Total antes de devolver: Total − Reembolsado = Neto. No cambia lo guardado. */
+  readonly soldTotal = computed(() =>
+    orderSoldTotal(Number(this.order()?.grand_total) || 0, this.orderRefunds()),
+  );
+
+  /** QUI-1397 — lo devuelto que el cliente sigue debiendo: no baja el neto. */
+  readonly refundedOwed = computed(() =>
+    refundedStillOwed(this.orderRefunds(), this.order()?.state),
+  );
+
+  /** Lo que quedó debiendo ya no se debe: el pedido no tiene saldo. */
+  readonly refundedOwedSettled = computed(
+    () =>
+      this.refundedOwed() > 0 &&
+      this.order()?.remaining_balance != null &&
+      this.remainingBalance() <= 0,
+  );
+
+  /** Lo devuelto que sí baja el neto. */
+  readonly refundedOffSale = computed(
+    () => Math.round((this.totalRefunded() - this.refundedOwed()) * 100) / 100,
+  );
+
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {
     const gross = Number(this.order()?.grand_total) || 0;
-    return orderNetTotal(gross, this.orderRefunds());
+    return orderNetTotal(gross, this.orderRefunds(), this.order()?.state);
   });
 
   /**
@@ -1814,6 +1984,27 @@ export class OrderDetailsPageComponent {
       ) || this.refundTipPending() > 0
     );
   });
+
+  /**
+   * QUI-1402 — entregado sin nada pagado (a crédito): no hay dinero por devolver, pero se
+   * puede reponer o el cliente lo puede asumir.
+   */
+  readonly returnMoneyBlockedReason = computed<string | null>(() => {
+    const order = this.order();
+    const has_money = (order?.payments ?? []).some((payment) =>
+      ['succeeded', 'captured', 'partially_refunded'].includes(payment.state),
+    );
+    return has_money || Number(order?.total_paid ?? 0) > 0
+      ? null
+      : 'El pedido no tiene dinero por devolver.';
+  });
+  readonly canDecideReturns = computed(
+    () =>
+      !['cancelled', 'refunded'].includes(String(this.order()?.state)) &&
+      this.hasNamedPermission('store:orders:order_flow:create'),
+  );
+  /** Para releer las decisiones cuando la orden cambia. */
+  readonly returnDecisionsTick = signal(0);
 
   /** Aviso obligatorio FE→NC del paso 7 (`null` = sin FE aceptada descubierta). */
   readonly feNotice = computed(() => this.refundCoverage()?.fe_notice ?? null);
@@ -1854,6 +2045,21 @@ export class OrderDetailsPageComponent {
    */
   private timelineLegacy = signal<boolean>(true);
   readonly isLegacyTimeline = computed<boolean>(() => this.timelineLegacy());
+  /** QUI-1312 — orden armada desde un chat: origen y forma de pago acordada. */
+  readonly chatOrigin = computed(() =>
+    this.timelineLegacy() ? null : orderChatOrigin(this.rawTimeline()),
+  );
+  readonly chatAgreedPayment = computed(() => {
+    const origin = this.chatOrigin();
+    return origin
+      ? agreedPaymentLabel(origin, (amount) => this.currencyService.format(amount))
+      : '';
+  });
+  /** Un solo método acordado se propone al cobrar; dividido, lo elige la persona. */
+  readonly chatAgreedMethodId = computed(() => {
+    const agreed = this.chatOrigin()?.agreed ?? [];
+    return agreed.length === 1 ? agreed[0].methodId : null;
+  });
   isLoading = signal(false);
   error = signal<string | null>(null);
 
@@ -2083,7 +2289,33 @@ export class OrderDetailsPageComponent {
   showResolveRefundModal = signal(false);
   resolveRefundContext = signal<RefundRecord | null>(null);
   showReactivateModal = signal(false);
+  /** QUI-1365: con «Permitir sobreventa», la falta de stock no frena reactivar. */
+  readonly reactivateAllowsOversell = computed(
+    () => this.settingsFacade.settings()?.inventory?.allow_negative_stock === true,
+  );
   showRefundModal = signal(false);
+
+  /** QUI-1397 — «Devolver solo dinero» y «Dejar como descuento». */
+  readonly showMoneyRefundModal = signal(false);
+  readonly moneyRefundDebt = signal<MoneyRefundDebt | null>(null);
+  /** Devoluciones que dejaron deuda, por id de reembolso. Las calcula el servidor. */
+  readonly moneyRefundDebts = signal<ReadonlyMap<number, MoneyRefundOptions['debts'][number]>>(
+    new Map(),
+  );
+  readonly canRefundMoney = computed(() => {
+    const order = this.order();
+    return (
+      !!order &&
+      !order.active_financial_split_id &&
+      (PRE_DELIVERY_REFUND_STATES.includes(order.state) ||
+        order.state === 'delivered' ||
+        order.state === 'finished') &&
+      (order.payments ?? []).some((payment) =>
+        ['succeeded', 'captured', 'partially_refunded'].includes(payment.state),
+      ) &&
+      this.hasNamedPermission('store:orders:order_flow:create')
+    );
+  });
   /** QUI-1300 — id del reembolso cuyo tiquete se está imprimiendo. */
   printingRefundId = signal<number | null>(null);
   showPaymentReceiptModal = signal(false);
@@ -2513,7 +2745,7 @@ export class OrderDetailsPageComponent {
   /** Saldo por cobrar de la orden (total − pagado). */
   readonly serviceSessionBalance = computed(() => {
     const order = this.order() as any;
-    if (!order) return 0;
+    if (!order || this.isCancelledOrder()) return 0;
     const remaining = order.remaining_balance != null ? Number(order.remaining_balance) : Number(order.grand_total ?? 0) - Number(order.total_paid ?? 0);
     return Math.max(0, Math.round(remaining * 100) / 100);
   });
@@ -2548,16 +2780,21 @@ export class OrderDetailsPageComponent {
   });
 
   /** Mesa con cuenta abierta de esta orden (origen de «Cambiar mesa»). */
-  readonly assignTableSource = computed<Table | null>(() => {
-    const session = this.tableSession();
-    if (!session || session.closed_at) return null;
-    return {
-      id: session.table_id,
-      name: session.table?.name || `Mesa #${session.table_id}`,
-      zone: session.table?.zone ?? null,
-      status: 'occupied',
-    } as Table;
-  });
+  readonly assignTableSource = computed<Table | null>(
+    () => {
+      const session = this.tableSession();
+      if (!session || session.closed_at) return null;
+      return {
+        id: session.table_id,
+        name: session.table?.name || `Mesa #${session.table_id}`,
+        zone: session.table?.zone ?? null,
+        status: 'occupied',
+      } as Table;
+    },
+    // Misma mesa = mismo valor: releer la orden no borra la mesa elegida en la
+    // ventana (QUI-1368).
+    { equal: (a, b) => a?.id === b?.id && a?.name === b?.name && a?.zone === b?.zone },
+  );
 
   onTableAssigned(result: AssignOrderToTableResult): void {
     const tableName = result.table_session?.table?.name;
@@ -3156,28 +3393,29 @@ export class OrderDetailsPageComponent {
       } as OrderActionConfig);
     }
 
-    // Con división activa la orden principal es solo informativa: se ocultan
-    // las acciones de cobro/factura (el backend las rechaza con
-    // SPLIT_ACCOUNT_LOCKED); todo se cobra por las cuentas.
-    const SPLIT_HIDDEN_BUTTONS = new Set([
-      'pay',
-      'credit-payment',
-      'confirm-payment',
-      'cancel-payment',
-      'ship', // collect_payment ("Pasar a Cobro")
-      'cancel',
-    ]);
-    const invoiceLocked = this.invoiceLocked();
-    const buttons = hideDeadDispatchButton(
-      buildOrderActionButtons(order),
-      this.canGenerateRemision(),
-      this.requiresDispatchFlow(),
-    ).filter(
-      (b) =>
-        !(order.active_financial_split_id && SPLIT_HIDDEN_BUTTONS.has(b.id)) &&
-        // Orden facturada: sin «Modificar Orden» (ORD_INVOICED_LOCKED_001).
-        !(invoiceLocked && b.id === 'edit-order'),
-    );
+    // QUI-1311 — sin ítems activos la orden no se cierra sola: se explica qué
+    // puede hacer la persona con los botones de abajo.
+    if (this.isEmptied() && !order.active_financial_split_id) {
+      alerts.push({
+        id: 'emptied-order-info',
+        type: 'alert',
+        ...this.emptiedOrderNotice(order),
+      } as OrderActionConfig);
+    }
+
+    const buttons = this.orderButtons(order);
+
+    // QUI-1397 — devolver dinero sin que vuelva el producto, junto al reembolso.
+    if (this.canRefundMoney()) {
+      const refundIndex = buttons.findIndex((button) => button.id === 'refund');
+      buttons.splice(refundIndex < 0 ? buttons.length : refundIndex + 1, 0, {
+        id: 'refund-money',
+        label: 'Devolver solo dinero',
+        icon: 'banknote',
+        variant: 'warning',
+        enabled: true,
+      } as OrderActionConfig);
+    }
 
     // QUI-885 — "Dividir cuenta" explícito: solo cuando la orden NO tiene
     // reparto activo pero sí es elegible. El panel ya no se abre solo.
@@ -3209,6 +3447,69 @@ export class OrderDetailsPageComponent {
 
     return [...alerts, ...visibleButtons];
   });
+
+  /** Aviso de una orden sin productos activos: qué pasó y qué puede hacer la persona. */
+  private emptiedOrderNotice(order: Order): Pick<OrderActionConfig, 'color' | 'icon' | 'label'> {
+    // QUI-1341 — la venta nueva se guardó, pero esta no se alcanzó a cancelar.
+    if (order.payment_form === '2' && order.continues_in) {
+      return {
+        color: 'warning',
+        icon: 'alert-triangle',
+        label: `Ya fue reemplazada por la orden ${order.continues_in.order_number}, pero falta cancelarla: su deuda sigue vigente. Usa «Cancelar Orden» para anularla y devolver los abonos.`,
+      };
+    }
+    const info = { color: 'info', icon: 'info' } as const;
+    if (
+      canReplaceEmptiedCredit(order) &&
+      this.hasNamedPermission('store:orders:order_flow:create')
+    ) {
+      return {
+        ...info,
+        label:
+          'Todos los productos de esta venta a crédito están cancelados o reembolsados. Puedes hacer una venta nueva para el cliente: al confirmarla, esta se cancela y su deuda se anula.',
+      };
+    }
+    return {
+      ...info,
+      label: canModifyEmptiedOrder(order)
+        ? 'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregar productos y seguir vendiendo.'
+        : 'Todos los productos de esta orden están cancelados o reembolsados. Revisa abajo qué puedes hacer con ella.',
+    };
+  }
+
+  /** Botones del backend que esta pantalla muestra para la orden. */
+  private orderButtons(order: Order): OrderActionConfig[] {
+    // Con división activa la orden principal es solo informativa: se ocultan
+    // las acciones de cobro/factura (el backend las rechaza con
+    // SPLIT_ACCOUNT_LOCKED); todo se cobra por las cuentas.
+    const SPLIT_HIDDEN_BUTTONS = new Set([
+      'pay',
+      'credit-payment',
+      'confirm-payment',
+      'cancel-payment',
+      'ship', // collect_payment ("Pasar a Cobro")
+      'cancel',
+    ]);
+    const editLocked = this.editLockedByInvoice();
+    // QUI-1341 — a crédito y sin productos lo nuevo va en otra venta: «Modificar»
+    // no aplica. Reemplazarla la cancela, así que pide ese mismo permiso.
+    const replaceable = (order.available_actions ?? []).some(
+      (a) => a.code === 'replace_credit_sale',
+    );
+    const canReplace =
+      replaceable && this.hasNamedPermission('store:orders:order_flow:create');
+    return hideDeadDispatchButton(
+      buildOrderActionButtons(order),
+      this.canGenerateRemision(),
+      this.requiresDispatchFlow(),
+    ).filter(
+      (b) =>
+        !(order.active_financial_split_id && SPLIT_HIDDEN_BUTTONS.has(b.id)) &&
+        // Orden facturada: sin «Modificar Orden» (ORD_INVOICED_LOCKED_001).
+        !((editLocked || replaceable) && b.id === 'edit-order') &&
+        !(!canReplace && b.id === 'replace-credit-sale'),
+    );
+  }
 
   /**
    * order-truth-and-invoice-tz plan — texto del tooltip para un botón con
@@ -3396,7 +3697,7 @@ export class OrderDetailsPageComponent {
           i === events.length - 1
             ? ('current' as const)
             : ('completed' as const),
-        date: formatStoreDateTime(
+        date: formatPanelDateTime(
           evt.created_at,
           this.settingsFacade.timezone(),
         ),
@@ -3450,6 +3751,13 @@ export class OrderDetailsPageComponent {
     })),
   );
 
+  /**
+   * Una orden cancelada no debe nada. Su `remaining_balance` guardado NO se pone
+   * en 0 al cancelar: `reactivateOrder` lo usa para revivir cartera y cuotas. Por
+   * eso todo saldo de esta pantalla pasa por aquí.
+   */
+  readonly isCancelledOrder = computed(() => this.order()?.state === 'cancelled');
+
   // ── Credit Order Computed Signals ────────────────────────────
   readonly isCreditOrder = computed(() => this.order()?.payment_form === '2');
 
@@ -3461,17 +3769,31 @@ export class OrderDetailsPageComponent {
     () => this.isCreditOrder() && this.order()?.credit_type === 'free',
   );
 
+  /** Lo financiado al vender a crédito: no baja con las devoluciones. */
+  private readonly creditFinanced = computed(() => {
+    const order = this.order();
+    return Number(order?.total_with_interest) || Number(order?.grand_total) || 0;
+  });
+
   readonly creditTotal = computed(() => {
     const order = this.order();
     if (!order) return 0;
-    return Number(order.total_with_interest || order.grand_total) || 0;
+    // Las devoluciones que trae la orden, como el tiquete: llegan con su total.
+    return creditTotalToday(
+      this.creditFinanced(),
+      Number(order.grand_total) || 0,
+      order.refunds ?? this.orderRefunds(),
+      order.order_installments?.[0]?.created_at,
+    );
   });
 
   readonly totalPaid = computed(() => Number(this.order()?.total_paid) || 0);
 
-  readonly remainingBalance = computed(
-    () => Number(this.order()?.remaining_balance) || 0,
+  readonly remainingBalance = computed(() =>
+    this.isCancelledOrder() ? 0 : Number(this.order()?.remaining_balance) || 0,
   );
+
+  readonly creditInstallments = computed(() => displayInstallments(this.order()));
 
   readonly paymentProgress = computed(() => {
     const total = this.creditTotal();
@@ -3480,8 +3802,7 @@ export class OrderDetailsPageComponent {
   });
 
   readonly nextInstallment = computed(() => {
-    const installments = this.order()?.order_installments;
-    if (!installments) return null;
+    const installments = this.creditInstallments();
     return (
       installments.find(
         (i) =>
@@ -3493,8 +3814,7 @@ export class OrderDetailsPageComponent {
   });
 
   readonly overdueCount = computed(() => {
-    const installments = this.order()?.order_installments;
-    if (!installments) return 0;
+    const installments = this.creditInstallments();
     return installments.filter((i) => i.state === 'overdue').length;
   });
 
@@ -3522,8 +3842,10 @@ export class OrderDetailsPageComponent {
   });
 
   readonly effectiveInterestPercent = computed(() => {
-    const principal = Number(this.order()?.grand_total) || 0;
-    if (principal <= 0 || this.totalInterestAmount() <= 0) return 0;
+    const grandTotal = Number(this.order()?.grand_total) || 0;
+    if (grandTotal <= 0 || this.totalInterestAmount() <= 0) return 0;
+    // El interés se fijó sobre la venta de entonces: un descuento posterior no sube el porcentaje.
+    const principal = grandTotal + this.creditFinanced() - this.creditTotal();
     return Math.round((this.totalInterestAmount() / principal) * 10000) / 100;
   });
 
@@ -3806,14 +4128,22 @@ export class OrderDetailsPageComponent {
         error: () => this.electronicEmissionLive.set(false),
       });
 
-    // Umbral de 5 UVT: solo informativo. Si falla queda null y no se avisa.
-    this.invoicingService
-      .getPosUvtThreshold()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response) => this.uvtThreshold.set(response?.data ?? null),
-        error: () => this.uvtThreshold.set(null),
-      });
+    // Umbral de 5 UVT: solo informativo. Se pide una vez, y solo si esta orden
+    // puede mostrar el aviso. Si falla queda null y no se avisa.
+    let uvtThresholdRequested = false;
+    effect(() => {
+      if (uvtThresholdRequested || !this.uvtNoticeApplies()) return;
+      uvtThresholdRequested = true;
+      untracked(() =>
+        this.invoicingService
+          .getPosUvtThreshold()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (response) => this.uvtThreshold.set(response?.data ?? null),
+            error: () => this.uvtThreshold.set(null),
+          }),
+      );
+    });
 
     // Mismas trece acciones que `InvoicingEffects.mutationSuccess$` trata como
     // mutación. No se duplica la lista por gusto: no hay un símbolo exportado
@@ -3883,6 +4213,7 @@ export class OrderDetailsPageComponent {
         // URL del detalle para devolverlos en "Volver".
         const qp = this.route.snapshot.queryParamMap;
         const returnTo = qp.get('return_to');
+        this.backExplicit.set(isInternalReturnUrl(returnTo));
         if (isInternalReturnUrl(returnTo)) {
           const tree = this.router.parseUrl(returnTo);
           this.backRoute.set(returnTo.split(/[?#]/)[0]);
@@ -3930,6 +4261,11 @@ export class OrderDetailsPageComponent {
       }
     });
 
+    this.listenQuietRefresh();
+    effect(() => {
+      if (this.orderDetailSse.kitchenChange() > 0) this.quietRefresh$.next();
+    });
+
     // Cleanup: cierra el SSE cuando el componente se destruye (navegacion
     // fuera del detalle). `OrderDetailSseService` es providedIn:'root'
     // asi que sobrevive entre ordenes, pero igual cortamos la conexion.
@@ -3957,9 +4293,7 @@ export class OrderDetailsPageComponent {
       () => {
         const el = document.getElementById('splitAccountsAnchor');
         if (!el) return;
-        const reduceMotion =
-          window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ??
-          false;
+        const reduceMotion = prefersReducedMotion();
         el.scrollIntoView({
           behavior: reduceMotion ? 'auto' : 'smooth',
           block: 'start',
@@ -4004,11 +4338,58 @@ export class OrderDetailsPageComponent {
     this.loadData();
   }
 
+  /**
+   * QUI-1368 — relee la orden sin tapar la pantalla, para que «Entregar» aparezca
+   * cuando la cocina o la Barra marca listo. Varios avisos seguidos hacen una sola
+   * lectura; si otra carga cambió la orden mientras tanto, se vuelve a leer. Con
+   * una carga general en curso espera a que termine, y si la lectura falla (la
+   * red recién vuelve) reintenta dos veces.
+   */
+  private readonly quietRefresh$ = new Subject<void>();
+  private readonly isLoading$ = toObservable(this.isLoading);
+
+  private listenQuietRefresh(): void {
+    this.quietRefresh$
+      .pipe(
+        debounceTime(300),
+        switchMap(() => this.isLoading$.pipe(filter((loading) => !loading), take(1))),
+        switchMap(() =>
+          defer(() => {
+            const before = this.order();
+            if (!this.orderId || !before) return EMPTY;
+            return this.ordersService
+              .getOrderById(this.orderId)
+              .pipe(map((order) => ({ order, before })));
+          }).pipe(
+            retry({ count: 2, delay: (_, attempt) => timer(attempt * 2000) }),
+            catchError(() => EMPTY),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ order, before }) => {
+        if (this.isLoading() || this.order() !== before) {
+          this.quietRefresh$.next();
+          return;
+        }
+        if (order) this.order.set(this.normalizeOrderPayload(order));
+      });
+  }
+
   loadData(): void {
     if (!this.orderId) return;
 
     this.isLoading.set(true);
     this.error.set(null);
+
+    // QUI-1396 — estas tres solo necesitan el número de la orden: salen junto
+    // con ella en vez de esperar a que llegue.
+    this.loadRefunds();
+    this.returnDecisionsTick.update((tick) => tick + 1);
+    // Paso 8 — cobertura refund↔NC por línea (badges, guardas, banner FE→NC)
+    this.loadRefundCoverage();
+    // Bug 4 — load dispatch notes (remisiones) for traceability.
+    this.loadDispatchNotes();
 
     forkJoin({
       order: this.ordersService.getOrderById(this.orderId),
@@ -4031,55 +4412,7 @@ export class OrderDetailsPageComponent {
             order && typeof order === 'object' && 'success' in order
               ? ((order as any).data ?? order)
               : order;
-          this.order.set({
-            ...orderData,
-            grand_total: Number(orderData.grand_total),
-            subtotal_amount: Number(orderData.subtotal_amount),
-            tax_amount: Number(orderData.tax_amount),
-            shipping_cost: Number(orderData.shipping_cost),
-            discount_amount: Number(orderData.discount_amount),
-            tip_amount: Number(orderData.tip_amount ?? 0),
-            total_paid: Number(orderData.total_paid) || 0,
-            remaining_balance: Number(orderData.remaining_balance) || 0,
-            total_with_interest: orderData.total_with_interest
-              ? Number(orderData.total_with_interest)
-              : undefined,
-            interest_rate: orderData.interest_rate
-              ? Number(orderData.interest_rate)
-              : undefined,
-            order_installments: (orderData.order_installments || []).map(
-              (inst: any) => ({
-                ...inst,
-                amount: Number(inst.amount),
-                capital_amount: Number(inst.capital_amount),
-                interest_amount: Number(inst.interest_amount),
-                amount_paid: Number(inst.amount_paid),
-                remaining_balance: Number(inst.remaining_balance),
-              }),
-            ),
-            order_items: (orderData.order_items || []).map((item: any) => ({
-              ...item,
-              unit_price: Number(item.unit_price),
-              total_price: Number(item.total_price),
-              quantity: Number(item.quantity),
-              stock_units_consumed:
-                item.stock_units_consumed != null
-                  ? Number(item.stock_units_consumed)
-                  : null,
-            })),
-            // Persisted discount snapshots — numeric coercion only,
-            // never recalculated against current promotions/coupons.
-            order_promotions: (orderData.order_promotions || []).map(
-              (op: any) => ({
-                ...op,
-                discount_amount: Number(op.discount_amount || 0),
-              }),
-            ),
-            coupon_uses: (orderData.coupon_uses || []).map((cu: any) => ({
-              ...cu,
-              discount_applied: Number(cu.discount_applied || 0),
-            })),
-          });
+          this.order.set(this.normalizeOrderPayload(orderData));
 
           // order-truth-and-invoice-tz plan, Step 7 — `getOrderTimeline`
           // normalizes to `{legacy, events}`. Defensive fallback (bare
@@ -4114,17 +4447,8 @@ export class OrderDetailsPageComponent {
             this.loadPaymentMethods();
           }
 
-          // Load refund history
-          this.loadRefunds();
-
-          // Paso 8 — cobertura refund↔NC por línea (badges, guardas, banner FE→NC)
-          this.loadRefundCoverage();
-
           // B.2 — NC/ND de la factura para las cards (GET :id/notes).
           this.loadInvoiceNotes();
-
-          // Bug 4 — load dispatch notes (remisiones) for traceability.
-          this.loadDispatchNotes();
         },
         error: (err) => {
           console.error('Error loading order data:', err);
@@ -4162,10 +4486,36 @@ export class OrderDetailsPageComponent {
               amount: Number(r.amount),
             })),
           );
+          this.loadMoneyRefundDebts();
         },
         error: () => {
           this.orderRefunds.set([]);
+          this.moneyRefundDebts.set(new Map());
         },
+      });
+  }
+
+  /** Solo se pregunta si hay dinero devuelto sin productos que nadie dejó como descuento. */
+  private loadMoneyRefundDebts(): void {
+    const mayOwe = this.orderRefunds().some(
+      (refund) =>
+        refund.state === 'completed' &&
+        refund.order_effect !== 'discount' &&
+        !refund.refund_items?.length,
+    );
+    if (!mayOwe || !this.orderId || !this.hasNamedPermission('store:orders:order_flow:create')) {
+      this.moneyRefundDebts.set(new Map());
+      return;
+    }
+    this.ordersService
+      .getMoneyRefundOptions(this.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (options) =>
+          this.moneyRefundDebts.set(
+            new Map((options.debts ?? []).map((debt) => [debt.refund_id, debt])),
+          ),
+        error: () => this.moneyRefundDebts.set(new Map()),
       });
   }
 
@@ -4203,6 +4553,11 @@ export class OrderDetailsPageComponent {
       case 'edit-order':
         this.openItemsEditModal();
         break;
+      case 'replace-credit-sale':
+        this.router.navigate(['/admin/pos'], {
+          queryParams: { [REPLACE_ORDER_PARAM]: this.order()?.id },
+        });
+        break;
       case 'apply-customer-tier':
         this.offerCustomerTier(null, this.order()?.customer_id ?? null, true);
         break;
@@ -4223,6 +4578,9 @@ export class OrderDetailsPageComponent {
         break;
       case 'refund':
         this.openRefundModal();
+        break;
+      case 'refund-money':
+        this.openMoneyRefund();
         break;
       case 'manual-ship':
         this.handleManualShip();
@@ -4273,7 +4631,28 @@ export class OrderDetailsPageComponent {
   readonly discardingPaymentId = signal<number | null>(null);
   protected readonly isPendingOnlineAbono = isPendingOnlineAbono;
   protected readonly onlineAbonoNextStep = onlineAbonoNextStep;
-  protected readonly onlineAbonoUnapplied = onlineAbonoUnapplied;
+  protected readonly pendingOnlineSurplus = pendingOnlineSurplus;
+  protected readonly surplusResolutions = surplusResolutions;
+  /** QUI-1360 — pago cuyo sobrante se está devolviendo o abonando. */
+  readonly surplusPaymentId = signal<number | null>(null);
+  /** Los mismos permisos que pide el servidor para cada salida. */
+  readonly canReturnSurplus = computed(() => this.hasNamedPermission('store:orders:order_flow:create'));
+  readonly canApplySurplus = computed(() => this.hasNamedPermission('store:accounts_receivable:payment'));
+  protected readonly surplusActionLabel = computed(() =>
+    !this.canApplySurplus() ? 'Devolver' : this.canReturnSurplus() ? 'Devolver o abonar' : 'Abonar',
+  );
+
+  protected surplusResolutionText(done: CreditSurplusResolution): string {
+    const amount = this.currencyService.format(done.amount);
+    if (done.kind === 'applied') {
+      return Number(done.order_id) === Number(this.order()?.id)
+        ? `${amount} de este pago se abonaron después a esta venta.`
+        : `${amount} de este pago se abonaron a la venta ${done.order_number ?? `#${done.order_id}`}.`;
+    }
+    return `${amount} de este pago se le devolvieron al cliente ${
+      done.method === 'cash' ? 'en efectivo' : 'por transferencia'
+    }${done.reference ? ` (ref. ${done.reference})` : ''}.`;
+  }
 
   /** Mismo contenido que la huella del servidor: métodos, montos y cuota. */
   private abonoIdempotencyKey(dto: PayOrderDto): string {
@@ -4426,6 +4805,12 @@ export class OrderDetailsPageComponent {
       'El monto recibido en efectivo es menor que el monto del tramo.',
   };
 
+  /** Con un solo método el texto de «varios métodos» no aplica: explica el servidor. */
+  private static readonly SINGLE_TENDER_COPY: Record<string, string> = {
+    ...OrderDetailsPageComponent.MULTI_TENDER_COPY,
+    PAY_MULTI_TENDER_METHOD_NOT_ALLOWED: '',
+  };
+
   /** QUI-1287 — el abono admite todos los métodos: el texto de contado no aplica. */
   private static readonly ABONO_COPY: Record<string, string> = {
     ...OrderDetailsPageComponent.MULTI_TENDER_COPY,
@@ -4438,6 +4823,7 @@ export class OrderDetailsPageComponent {
     PAY_MULTI_TENDER_METHOD_NOT_ALLOWED: '',
   };
 
+  /** Montos y cantidades del API (cadenas decimales) como números. */
   private normalizeOrderPayload(raw: any): Order {
     const orderData =
       raw && typeof raw === 'object' && 'success' in raw
@@ -4642,6 +5028,8 @@ export class OrderDetailsPageComponent {
       if (submit.tipType != null) dto.tip_type = submit.tipType;
       if (submit.tipValue != null) dto.tip_value = submit.tipValue;
       if (submit.tipWaiterId != null) dto.tip_waiter_id = submit.tipWaiterId;
+    } else if (!isCredit && submit.removesPriorTip) {
+      dto.tip_amount = 0; // QUI-1362 — quita la propina del cobro anulado.
     }
 
     this.isProcessingAction.set(true);
@@ -4658,9 +5046,11 @@ export class OrderDetailsPageComponent {
           ? ` — Cambio: ${this.currencyService.format(res.payment.change)}`
           : '';
         // Un abono solo en línea aún no registra dinero: no se anuncia como pagado.
-        const paymentRecorded = !isCredit || res.payment_recorded !== false;
+        const paymentRecorded = res.payment_recorded !== false;
         if (paymentRecorded) {
           this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
+        } else if (!isCredit) {
+          this.toastService.success('Queda por cobrar al entregar');
         }
         if (isCredit) this.onAbonoRegistered(res);
         this.loadData();
@@ -4690,7 +5080,9 @@ export class OrderDetailsPageComponent {
             : '';
         const copy = isCredit
           ? OrderDetailsPageComponent.ABONO_COPY
-          : OrderDetailsPageComponent.MULTI_TENDER_COPY;
+          : dto.payments
+            ? OrderDetailsPageComponent.MULTI_TENDER_COPY
+            : OrderDetailsPageComponent.SINGLE_TENDER_COPY;
         const code = copy[surface] ? surface : cause;
         const message =
           (code && copy[code]) ||
@@ -4718,7 +5110,8 @@ export class OrderDetailsPageComponent {
         confirmText: 'Sí cerrar mesa',
         cancelText: 'No cerrar mesa',
         confirmVariant: 'primary',
-      })
+        // En `sm` los dos botones no caben y se recortan (QUI-1362).
+      }, { size: 'md' })
       .then((confirmed) => {
         if (!confirmed) return;
         this.tablesService.closeSession(open.id).subscribe({
@@ -4819,7 +5212,7 @@ export class OrderDetailsPageComponent {
     }
     if (enabled.length === 0) {
       this.toastService.warning(
-        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Ajustes > Logística.',
+        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.',
       );
       return;
     }
@@ -5498,12 +5891,41 @@ export class OrderDetailsPageComponent {
    * de cancelación queda intacto (solo motivo).
    */
   readonly cancelKdsItems = computed<OrderItem[]>(() =>
-    (this.order()?.order_items ?? []).filter(
+    // QUI-1311 — sin ítems activos cada plato ya tuvo su decisión de insumos.
+    (this.isEmptied() ? [] : (this.order()?.order_items ?? [])).filter(
       (it) =>
         it.inventory_consumed_at_fire === true &&
         it.cancelled_at == null &&
         this.kitchenStateFor(it) != null,
     ),
+  );
+
+  /** QUI-1311 — la orden sigue abierta pero ya no tiene ítems activos. */
+  readonly isEmptied = computed(() => isEmptiedOrder(this.order()));
+
+  /** QUI-1311 — si la orden ya tuvo dinero, los productos quedan en una nueva:
+   * se abre esa. La ruta recarga el detalle por su cuenta. */
+  onItemsSaved(saved: Order): void {
+    if (String(saved.id) === this.orderId) {
+      this.loadData();
+      return;
+    }
+    this.router.navigate(['/admin/orders', saved.id]);
+  }
+
+  /** QUI-1311 — dinero cobrado que la cancelación le devolverá al cliente. */
+  readonly cancelRetainedMoney = computed(() =>
+    this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
+  );
+
+  /** Lo cobrado por Wompi que al cancelar se le pide que devuelva completo. */
+  readonly cancelWompiMoney = computed(() =>
+    this.isEmptied() ? 0 : wompiMoneyToReturn(this.order()),
+  );
+
+  /** QUI-1311 — lo pagado de más en línea: no se devuelve, queda a favor. */
+  readonly cancelCustomerCredit = computed(() =>
+    this.isEmptied() ? customerCreditMoney(this.order()) : 0,
   );
 
   /** Disparados aún en `pending`: se auto-cancelan, sin decisión. */
@@ -5557,10 +5979,15 @@ export class OrderDetailsPageComponent {
   pickCancelReason(reason: string): void {
     if (this.isProcessingAction()) return;
     const control = this.cancelForm.get('reason');
-    control?.setValue(reason);
+    const text = applyReason(this.cancelReasonText(), reason, CANCEL_REASON_PRESETS);
+    control?.setValue(text);
     control?.markAsDirty();
-    this.cancelReasonText.set(reason);
+    this.cancelReasonText.set(text);
   }
+
+  /** QUI-1349 — «Otro» exige contar qué pasó. */
+  readonly cancelReasonNeedsDetail = computed(() => reasonNeedsDetail(this.cancelReasonText()));
+  readonly otherReasonHint = OTHER_REASON_HINT;
 
   /**
    * Gate del botón confirmar (además de `cancelForm.invalid`, que el
@@ -5570,6 +5997,7 @@ export class OrderDetailsPageComponent {
   readonly cancelConfirmBlocked = computed<boolean>(
     () =>
       this.isProcessingAction() ||
+      this.cancelReasonNeedsDetail() ||
       this.cancelRetention()?.valid === false ||
       (this.cancelRequiresDisposition() &&
         this.cancelKitchenDisposition() === null),
@@ -5797,7 +6225,8 @@ export class OrderDetailsPageComponent {
       target_state: 'completed',
       resolution_notes: '',
       payout_reference: '',
-      payout_channel: '',
+      // La pasarela ya devolvió: es el único canal que ofrece el formulario.
+      payout_channel: refund.gateway_response?.gateway_reversed ? 'gateway' : '',
     });
     this.syncResolvePayoutValidators('completed');
     this.resolveRefundContext.set(refund);
@@ -5861,6 +6290,8 @@ export class OrderDetailsPageComponent {
           // Mirrors `onRefundSubmitted`'s post-create refresh path:
           // re-fetch only the refund list (cheaper than full `loadData()`).
           this.loadRefunds();
+          // Ya confirmado, puede faltar su nota crédito: el aviso vuelve a salir.
+          this.loadRefundCoverage();
           // Patch the freshly-persisted row into the local cache too, so the
           // badge + button state update before `loadRefunds()` resolves.
           if (updated) {
@@ -5868,6 +6299,10 @@ export class OrderDetailsPageComponent {
               r.id === updated.id ? { ...r, ...updated } : r,
             );
             this.orderRefunds.set(next);
+          }
+          if (updated?.state === 'completed' && updated.gateway_response?.stock_pending) {
+            this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
+            return;
           }
           this.toastService.success(
             payload.target_state === 'completed'
@@ -5885,6 +6320,77 @@ export class OrderDetailsPageComponent {
             (err as { message?: string })?.message ||
             'No se pudo resolver el reembolso';
           this.toastService.error(message);
+          // QUI-1359: al consultarla, la pasarela dijo que ya devolvió. El historial
+          // recargado lo avisa y solo deja completarlo por ese canal.
+          if (code === 'REFUND_GATEWAY_REVERSED_001' || code === 'REFUND_GATEWAY_CHANNEL_001') {
+            this.closeResolveRefundModal();
+            this.loadRefunds();
+          }
+        },
+      });
+  }
+
+  /**
+   * Venta cancelada cuya devolución sigue pendiente en la pasarela: se le puede
+   * pedir otra vez. Si ya consta que devolvió, solo falta cerrarla.
+   */
+  canRetryGatewayRefund(refund: RefundRecord): boolean {
+    return (
+      this.order()?.state === 'cancelled' &&
+      this.owesCancelledSale(refund) &&
+      !refund.gateway_response?.gateway_cannot_return
+    );
+  }
+
+  /** La venta se canceló y su dinero sigue en la tienda: no se puede cerrar como «Fallido». */
+  owesCancelledSale(refund: RefundRecord | null): boolean {
+    const gateway = refund?.gateway_response;
+    return (
+      refund?.state === 'processing' &&
+      !gateway?.gateway_reversed &&
+      (gateway?.manual_payout_required === true ||
+        (gateway?.awaiting_gateway === true && this.order()?.state === 'cancelled'))
+    );
+  }
+
+  /** Confirma antes: si la tienda ya lo devolvió por su cuenta, saldría dos veces. */
+  async confirmRetryGatewayRefund(refund: RefundRecord): Promise<void> {
+    if (this.isProcessingAction()) return;
+    const confirmed = await this.dialogService.confirm({
+      title: 'Pedir la devolución otra vez',
+      message:
+        'La pasarela le devolverá el dinero al cliente. Si ya se lo devolviste por otro medio, no la pidas: usa «Resolver manualmente».',
+      confirmText: 'Pedir devolución',
+      cancelText: 'Volver',
+    });
+    if (confirmed) this.retryGatewayRefund(refund);
+  }
+
+  retryGatewayRefund(refund: RefundRecord): void {
+    if (!this.orderId || this.isProcessingAction()) return;
+    this.isProcessingAction.set(true);
+    this.ordersFlowService
+      .retryGatewayRefund(this.orderId, String(refund.id))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated) => {
+          this.isProcessingAction.set(false);
+          if (updated?.state === 'completed') {
+            this.toastService.success('La pasarela devolvió el dinero');
+            // También cambian los pagos y el historial de la orden.
+            this.loadData();
+          } else {
+            this.toastService.warning(
+              'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+            );
+            this.loadRefunds();
+            this.loadRefundCoverage();
+          }
+        },
+        error: (err: unknown) => {
+          this.isProcessingAction.set(false);
+          this.toastService.error(extractApiErrorMessage(err), undefined, 10000);
+          this.loadRefunds();
         },
       });
   }
@@ -5909,10 +6415,18 @@ export class OrderDetailsPageComponent {
       .flowReactivateOrder(this.orderId, dto)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (order) => {
           this.showReactivateModal.set(false);
           this.isProcessingAction.set(false);
           this.toastService.success('Orden reactivada');
+          if (order?.stock_warnings?.length) {
+            this.toastService.warning(
+              formatStockWarningSummary(
+                order.stock_warnings,
+                'Se apartaron productos sin stock suficiente',
+              ),
+            );
+          }
           this.loadData();
         },
         error: (err) => {
@@ -6006,10 +6520,87 @@ export class OrderDetailsPageComponent {
     void this.router.navigate(['/admin/help/support']);
   }
 
-  onRefundSubmitted(): void {
-    this.showRefundModal.set(false);
-    this.toastService.success('Reembolso procesado exitosamente');
+  private readonly REFUND_STOCK_PENDING_TEXT =
+    'El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.';
+
+  openMoneyRefund(debt: MoneyRefundDebt | null = null): void {
+    this.moneyRefundDebt.set(debt);
+    this.showMoneyRefundModal.set(true);
+  }
+
+  onMoneyRefundFinished(outcome: MoneyRefundOutcome): void {
+    if (outcome === 'pending') {
+      this.toastService.warning(
+        'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+      );
+    } else if (outcome === 'left_owed') {
+      this.toastService.warning(
+        'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.',
+      );
+    } else if (outcome === 'wallet_failed') {
+      this.toastService.warning(
+        'La devolución quedó registrada, pero el saldo no entró a la billetera del cliente. Revisa su billetera antes de confirmárselo.',
+      );
+    } else if (outcome === 'cash_pending') {
+      this.toastService.warning(
+        'El dinero se devolvió, pero la salida todavía no aparece en la caja. Revisa los movimientos antes de cerrarla.',
+      );
+    } else if (outcome === 'accounting_review') {
+      this.toastService.warning(
+        'La devolución quedó como descuento, pero es antigua y no tiene su asiento contable. Pide a contabilidad que la registre.',
+      );
+    } else {
+      this.toastService.success(
+        outcome === 'discounted' ? 'La devolución quedó como descuento' : 'Dinero devuelto',
+      );
+    }
     this.loadData();
+  }
+
+  /** QUI-1402 — la devolución quedó registrada, pero el dinero no salió o falta confirmarlo. */
+  onReturnMoneyFailed(message: string): void {
+    this.showRefundModal.set(false);
+    this.toastService.warning(
+      `La devolución quedó registrada. Revisa el dinero en el historial de reembolsos: ${message}`,
+    );
+    this.loadData();
+  }
+
+  onReturnAlreadyRecorded(recorded: string): void {
+    this.showRefundModal.set(false);
+    this.toastService.warning(
+      `Esta devolución ya había quedado registrada y no se hizo otra. Quedó así: ${recorded}`,
+    );
+    this.loadData();
+  }
+
+  onRefundSubmitted(state?: string): void {
+    this.showRefundModal.set(false);
+    if (state === 'processing') {
+      this.toastService.warning(
+        'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+      );
+    } else if (state === 'stock_pending') {
+      this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
+    } else {
+      this.toastService.success(
+        state === 'settled' ? 'Devolución registrada' : 'Reembolso procesado exitosamente',
+      );
+    }
+    this.loadData();
+  }
+
+  /**
+   * QUI-1359 — sin tiquete mientras la pasarela no confirme: el cliente se llevaría el
+   * comprobante de un dinero que quizá no salió. Un reembolso ya completado puede
+   * conservar la marca `awaiting_gateway`: solo cuenta mientras siga abierto.
+   */
+  canPrintRefundTicket(refund: RefundRecord): boolean {
+    if (refund.state === 'completed') return true;
+    return (
+      (refund.state === 'processing' || refund.state === 'pending_approval') &&
+      refund.gateway_response?.awaiting_gateway !== true
+    );
   }
 
   /** QUI-1300 — imprime el tiquete individual de un reembolso (58 mm / 80 mm). */
@@ -6277,8 +6868,7 @@ export class OrderDetailsPageComponent {
   focusGestionEnvio(): void {
     const el = document.getElementById('gestionEnvioAnchor');
     if (!el) return;
-    const reduceMotion =
-      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    const reduceMotion = prefersReducedMotion();
     el.scrollIntoView({
       behavior: reduceMotion ? 'auto' : 'smooth',
       block: 'start',
@@ -6344,7 +6934,8 @@ export class OrderDetailsPageComponent {
    * las cantidades reales se ajustan en la remisión).
    */
   private buildDispatchTicketData(order: Order): DispatchTicketData {
-    const items = (order.order_items || []).map((item) => ({
+    const activeItems = (order.order_items || []).filter((item) => item.cancelled_at == null);
+    const items = activeItems.map((item) => ({
       sku:
         item.products?.sku ||
         item.product_variants?.sku ||
@@ -6353,6 +6944,7 @@ export class OrderDetailsPageComponent {
       productName: item.product_name,
       orderedQty: Number(item.quantity || 0),
       dispatchedQty: Number(item.quantity || 0),
+      ...dispatchTicketLineTexts(item),
     }));
 
     const relationAddress =
@@ -6422,11 +7014,11 @@ export class OrderDetailsPageComponent {
     return {
       orderId: order.id,
       orderNumber: order.order_number,
-      dateFormatted: this.formatDate(
-        !dispatchAt || Number.isNaN(dispatchAt.getTime())
-          ? new Date().toISOString()
-          : dispatchAt.toISOString(),
-      ),
+      // Va al tiquete: sin la hora de 12 o 24 de la persona (QUI-1395).
+      dateFormatted: (!dispatchAt || Number.isNaN(dispatchAt.getTime())
+        ? new Date()
+        : dispatchAt
+      ).toLocaleString(),
       storeName,
       customer: {
         name: customerName,
@@ -6462,6 +7054,18 @@ export class OrderDetailsPageComponent {
           this.dispatchNotesError.set(true);
         },
       });
+  }
+
+  /**
+   * QUI-1383: la tarjeta lee lo pendiente y se oculta sola si no hay nada. No
+   * depende de las remisiones: quien solo factura no las puede leer.
+   */
+  readonly showsUndeliveredReturns = this.menuFilter.industryAllowsModule('orders_dispatch_routes');
+
+  onUndeliveredReturnChanged(): void {
+    this.refreshOrder();
+    this.loadInvoiceNotes();
+    this.loadDispatchNotes();
   }
 
   /** Human label for a dispatch-note status (reuses the shared constant). */
@@ -6544,19 +7148,8 @@ export class OrderDetailsPageComponent {
     }
 
     this.isCalculatingRate.set(true);
-    const payloadItems = items.map((i) => ({
-      product_id: Number(i.product_id),
-      quantity: Number(i.quantity),
-      price: Number(i.unit_price),
-    }));
-
     this.posShippingService
-      .calculateShipping(payloadItems, {
-        country_code: address.country_code || '',
-        state_province: address.state_province,
-        city: address.city,
-        address_line1: address.address_line1,
-      })
+      .calculateShipping(shippingQuoteItems(items), shippingQuoteAddress(address))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (options: PosShippingOption[]) => {
@@ -6698,6 +7291,16 @@ export class OrderDetailsPageComponent {
     return classes[state] || 'bg-gray-500/20 text-gray-400';
   }
 
+  /**
+   * «Hacer venta nueva para este cliente» no cabe en una línea de la columna de
+   * acciones: solo ese botón parte el texto en dos, con la misma altura mínima.
+   */
+  actionButtonClasses(action: Pick<OrderActionConfig, 'id'>): string {
+    return action.id === 'replace-credit-sale'
+      ? '!h-auto min-h-8 sm:min-h-11 py-1.5 leading-tight [&_.btn-content]:!whitespace-normal [&_.btn-text]:!whitespace-normal'
+      : '';
+  }
+
   getInstallmentStateLabel(state: string): string {
     const labels: Record<string, string> = {
       pending: 'Pendiente',
@@ -6705,6 +7308,7 @@ export class OrderDetailsPageComponent {
       partial: 'Parcial',
       overdue: 'Vencida',
       forgiven: 'Condonada',
+      cancelled: 'Cancelada',
     };
     return labels[state] || state;
   }
@@ -6715,14 +7319,22 @@ export class OrderDetailsPageComponent {
     return order.payments.some((p) => p.state === 'succeeded');
   }
 
+  /** Un pago por Wompi no se anula a mano, aunque la orden sí se pueda cancelar. */
+  private cancelPaymentBlockedMessage(): string {
+    return wompiMoneyToReturn(this.order()) > 0
+      ? ERROR_MESSAGES['ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001']
+      : this.cancellationPolicyMessage(this.order());
+  }
+
   cancelPayment(): void {
     if (!this.orderId) return;
     if (this.order()?.cancellation_policy?.can_cancel_payment !== true) {
-      this.toastService.warning(this.cancellationPolicyMessage(this.order()));
+      this.toastService.warning(this.cancelPaymentBlockedMessage());
       return;
     }
 
-    const copy = cancelPaymentCopy(this.order()?.state);
+    const order = this.order();
+    const copy = cancelPaymentCopy(order?.state, order?.tip_amount, order?.payment_form);
     this.dialogService
       .confirm({
         title: 'Cancelar Pago',
@@ -6734,9 +7346,7 @@ export class OrderDetailsPageComponent {
       .then((confirmed: boolean) => {
         if (!confirmed || !this.orderId) return;
         if (this.order()?.cancellation_policy?.can_cancel_payment !== true) {
-          this.toastService.warning(
-            this.cancellationPolicyMessage(this.order()),
-          );
+          this.toastService.warning(this.cancelPaymentBlockedMessage());
           return;
         }
 
@@ -6760,11 +7370,19 @@ export class OrderDetailsPageComponent {
       });
   }
 
+  /**
+   * La factura emitida bloquea «Modificar», salvo en una orden sin ítems
+   * activos que el backend deja seguir en una orden nueva (QUI-1311).
+   */
+  editLockedByInvoice(): boolean {
+    return this.invoiceLocked() && !canModifyEmptiedOrder(this.order());
+  }
+
   /** QUI-650: editar ítems en el mismo detalle (sin navegar al POS). */
   openItemsEditModal(): void {
     const order = this.order();
     if (!order || order.active_financial_split_id) return;
-    if (this.invoiceLocked()) {
+    if (this.editLockedByInvoice()) {
       this.toastService.info(this.invoiceLockedMessage);
       return;
     }
@@ -6818,6 +7436,14 @@ export class OrderDetailsPageComponent {
    * F2 de cocina). Solo presentación. Sin motivo (o código desconocido)
    * devuelve `null` y el template deja el badge actual intacto.
    */
+  /** QUI-1359 — Wompi anuló este pago y Vendix todavía lo cuenta como recibido. */
+  isVoidedByGateway(payment: Payment): boolean {
+    return (
+      !!payment.gateway_response?.void_noticed_at &&
+      ['succeeded', 'captured', 'partially_refunded'].includes(payment.state)
+    );
+  }
+
   paymentCancellationLabel(payment: Payment): string | null {
     if (payment?.state !== 'cancelled') return null;
     const code = (
@@ -6853,7 +7479,7 @@ export class OrderDetailsPageComponent {
 
   formatDate(dateString: string | undefined): string {
     if (!dateString) return 'N/A';
-    return new Date(dateString).toLocaleString();
+    return new Date(dateString).toLocaleString(undefined, panelHour());
   }
 
   /** Booking date is a @db.Date: always read in UTC so it never shifts a day (S15). */
@@ -6963,7 +7589,7 @@ export class OrderDetailsPageComponent {
     return orderEventLabel(
       evt,
       (amount) => this.currencyService.format(amount),
-      (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
+      (iso) => formatPanelDateTime(iso, this.settingsFacade.timezone()),
     );
   }
 
@@ -6972,6 +7598,11 @@ export class OrderDetailsPageComponent {
   readonly singleReceivedDeposit = singleReceivedDeposit;
   readonly hasReceivedLodgingDeposit = hasReceivedLodgingDeposit;
   readonly isLodgingOrderClosed = isLodgingOrderClosed;
+
+  /** QUI-1359 — fecha y hora en la zona horaria de la tienda. */
+  storeDateTime(value: string): string {
+    return formatPanelDateTime(value, this.settingsFacade.timezone());
+  }
 
   /** QUI-1063 — fecha del anticipo en la zona horaria de la tienda. */
   lodgingDepositDate(value: string | Date | null | undefined): string {
@@ -6987,7 +7618,7 @@ export class OrderDetailsPageComponent {
   getOrderEventChanges(evt: OrderEvent): OrderHistoryChangeView[] {
     return orderEventChanges(evt, {
       money: (amount) => this.currencyService.format(amount),
-      date: (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
+      date: (iso) => formatPanelDateTime(iso, this.settingsFacade.timezone()),
     });
   }
 
@@ -7433,6 +8064,7 @@ export class OrderDetailsPageComponent {
     const order = this.order();
     return (
       !!order &&
+      !this.isEmptied() &&
       (order.available_actions ?? []).some(
         (action) => action.code === 'edit_order' && action.enabled !== false,
       ) &&
@@ -7720,6 +8352,7 @@ export class OrderDetailsPageComponent {
   readonly sellerPickedId = signal<number | null>(null);
   readonly sellerSaving = signal(false);
   readonly paymentCollectorLabel = paymentCollectorLabel;
+  readonly receivableCollectionLabel = receivableCollectionLabel;
 
   openSellerModal(): void {
     this.sellerPickedId.set(this.order()?.seller?.user_id ?? null);
@@ -8254,7 +8887,7 @@ export class OrderDetailsPageComponent {
       deliveryHint:
         delivery === 'delivered'
           ? item.delivered_at
-            ? `Entregado · ${new Date(item.delivered_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}`
+            ? `Entregado · ${new Date(item.delivered_at).toLocaleString('es-CO', panelHour({ dateStyle: 'medium', timeStyle: 'short' }))}`
             : 'Entregado'
           : delivery === 'deliverable'
             ? 'Marcar entregado'
@@ -8859,6 +9492,15 @@ export class OrderDetailsPageComponent {
       this.startRefundNote(refund);
       return;
     }
+    // QUI-1397 — un descuento no tiene productos: la nota se crea en la factura, que
+    // pregunta si lo incluye.
+    const discount = (notice.suggested_refund_ids ?? []).some((id) =>
+      this.orderRefunds().some((r) => r.id === id && r.order_effect === 'discount'),
+    );
+    if (discount && this.invoiceStub()) {
+      this.openInvoiceDetail();
+      return;
+    }
     // Sin reembolso con detalle mapeable: antes el clic no hacía nada.
     this.toastService.info(
       'No hay un reembolso con detalle listo para esta nota crédito.',
@@ -9074,6 +9716,18 @@ export class OrderDetailsPageComponent {
 
   readonly uvtThreshold = signal<PosUvtThreshold | null>(null);
 
+  /** Lo que el aviso de 5 UVT exige de la orden y la tienda, sin el tope. */
+  private readonly uvtNoticeApplies = computed(() => {
+    const order = this.order();
+    return (
+      !!order &&
+      this.electronicEmissionLive() &&
+      !order.active_financial_split_id &&
+      !['cancelled', 'refunded'].includes(order.state) &&
+      this.reinvoiceable()
+    );
+  });
+
   /**
    * Aviso INFORMATIVO (nunca bloquea): facturación de producción activa, sin
    * factura de venta vigente, orden no dividida/cancelada y total sobre 5 UVT.
@@ -9084,13 +9738,7 @@ export class OrderDetailsPageComponent {
     if (!order || !threshold?.enforced) return false;
     const limit = Number(threshold.limit_cop);
     if (!(limit > 0)) return false;
-    return (
-      this.electronicEmissionLive() &&
-      !order.active_financial_split_id &&
-      !['cancelled', 'refunded'].includes(order.state) &&
-      this.reinvoiceable() &&
-      Number(order.grand_total) > limit
-    );
+    return this.uvtNoticeApplies() && Number(order.grand_total) > limit;
   });
 
   /**

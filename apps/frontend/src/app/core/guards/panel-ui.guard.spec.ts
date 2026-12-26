@@ -1,5 +1,6 @@
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Router } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { RouterTestingModule } from '@angular/router/testing';
 import {
   firstActiveModuleRedirectGuard,
@@ -15,6 +16,11 @@ import {
 } from '../services/menu-filter.service';
 import { AuthFacade } from '../store/auth/auth.facade';
 import { IndustryPaywallService } from '../services/industry-paywall.service';
+import { StartMenuService } from '../services/start-menu.service';
+import {
+  legacyMyProfileLinkGuard,
+  myProfileMatcher,
+} from '../../shared/components/my-profile/my-profile.routes';
 
 const ERR_10 =
   'Ese módulo no está disponible para tu usuario. Si crees que deberías tenerlo, pídele a tu administrador que lo active.';
@@ -502,38 +508,88 @@ describe('orgPanelUiGuard (apps-f4 S5)', () => {
 describe('firstActiveModuleRedirectGuard (B.1)', () => {
   let menuFilter: jasmine.SpyObj<MenuFilterService>;
   let router: Router;
+  let home: string | null;
 
   beforeEach(() => {
+    home = null;
     menuFilter = jasmine.createSpyObj('MenuFilterService', ['currentMenuTree', 'firstActiveModuleRoute']);
     menuFilter.currentMenuTree.and.returnValue([]);
     menuFilter.firstActiveModuleRoute.and.returnValue('/admin/pos');
 
     TestBed.configureTestingModule({
       imports: [RouterTestingModule],
-      providers: [{ provide: MenuFilterService, useValue: menuFilter }],
+      providers: [
+        { provide: MenuFilterService, useValue: menuFilter },
+        { provide: StartMenuService, useValue: { homeRoute: async () => home } },
+      ],
     });
 
     router = TestBed.inject(Router);
   });
 
-  it('devuelve un UrlTree al primer módulo activo', () => {
-    const result = TestBed.runInInjectionContext(() =>
+  it('QUI-1395: abre la pantalla de inicio que eligió la persona', async () => {
+    home = '/admin/orders/sales';
+    const result = await TestBed.runInInjectionContext(() =>
+      firstActiveModuleRedirectGuard({} as any, { url: '/admin' } as any),
+    );
+
+    expect(router.serializeUrl(result as any)).toBe('/admin/orders/sales');
+    expect(menuFilter.firstActiveModuleRoute).not.toHaveBeenCalled();
+  });
+
+  it('devuelve un UrlTree al primer módulo activo', async () => {
+    const result = await TestBed.runInInjectionContext(() =>
       firstActiveModuleRedirectGuard({} as any, { url: '/admin' } as any),
     );
 
     expect(router.serializeUrl(result as any)).toBe('/admin/pos');
   });
 
-  it('conserva los query params del aterrizaje (enlace viejo a Mis notificaciones)', () => {
-    const result = TestBed.runInInjectionContext(() =>
+  it('conserva los query params del aterrizaje', async () => {
+    const result = await TestBed.runInInjectionContext(() =>
       firstActiveModuleRedirectGuard(
-        { queryParams: { 'mi-perfil': 'notificaciones' } } as any,
-        { url: '/admin?mi-perfil=notificaciones' } as any,
+        { queryParams: { origen: 'correo' } } as any,
+        { url: '/admin?origen=correo' } as any,
       ),
     );
 
     expect(router.serializeUrl(result as any)).toBe(
-      '/admin/pos?mi-perfil=notificaciones',
+      '/admin/pos?origen=correo',
     );
+  });
+
+  it('un enlace viejo a Mi perfil abre su sección aunque haya pantalla de inicio (QUI-1394)', async () => {
+    @Component({ template: '' })
+    class ScreenStub {}
+
+    home = '/admin/orders/sales';
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: MenuFilterService, useValue: menuFilter },
+        { provide: StartMenuService, useValue: { homeRoute: async () => home } },
+        provideRouter([
+          {
+            // Como `store_admin.routes.ts`: el enlace viejo se atiende en la raíz del panel.
+            path: 'admin',
+            canActivateChild: [legacyMyProfileLinkGuard],
+            children: [
+              { path: '', pathMatch: 'full', canActivate: [firstActiveModuleRedirectGuard], component: ScreenStub },
+              { matcher: myProfileMatcher, component: ScreenStub },
+              { path: '**', component: ScreenStub },
+            ],
+          },
+        ]),
+      ],
+    });
+    router = TestBed.inject(Router);
+
+    await router.navigateByUrl('/admin');
+    expect(router.url).toBe('/admin/orders/sales');
+
+    await router.navigateByUrl('/admin?mi-perfil=notificaciones');
+    expect(router.url).toBe('/admin/mi-perfil/notificaciones');
+    await router.navigateByUrl('/admin?mi-perfil=preferencias');
+    expect(router.url).toBe('/admin/mi-perfil/apariencia');
   });
 });

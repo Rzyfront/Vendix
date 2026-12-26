@@ -28,7 +28,8 @@ export class BrandsService {
     private eventEmitter: EventEmitter2,
   ) {}
 
-  private generateSlug(name: string): string {
+  /** El enlace que se guarda para un nombre. */
+  generateSlug(name: string): string {
     return name
       .toLowerCase()
       .normalize('NFD')
@@ -118,35 +119,33 @@ export class BrandsService {
         skip,
         take: limit,
         orderBy: { [sort_by]: sort_order },
-        include: {
-          _count: {
-            select: { products: true },
-          },
-        },
       }),
       this.prisma.brands.count({ where }),
     ]);
 
-    // product_count: productos NO archivados por marca (el _count existente
-    // incluye archivados y se conserva por compatibilidad).
+    // `_count.products` incluye archivados; `product_count` no. Los dos salen de
+    // un solo conteo de los productos de esta tienda: el `_count` anidado de
+    // Prisma agrupaba los productos de TODAS las tiendas en cada lista.
     const counts = brands.length
       ? await this.prisma.products.groupBy({
-          by: ['brand_id'],
-          where: {
-            brand_id: { in: brands.map((b) => b.id) },
-            state: { not: 'archived' },
-          },
+          by: ['brand_id', 'state'],
+          where: { brand_id: { in: brands.map((b) => b.id) } },
           _count: { _all: true },
         })
       : [];
-    const countByBrand = new Map<number, number>(
-      counts.map((c: any) => [c.brand_id as number, c._count._all as number]),
-    );
+    const countByBrand = new Map<number, { all: number; live: number }>();
+    for (const row of counts as any[]) {
+      const count = countByBrand.get(row.brand_id) ?? { all: 0, live: 0 };
+      count.all += row._count._all;
+      if (row.state !== 'archived') count.live += row._count._all;
+      countByBrand.set(row.brand_id, count);
+    }
 
     const signedBrands = await Promise.all(
       brands.map(async (brand) => ({
         ...brand,
-        product_count: countByBrand.get(brand.id) ?? 0,
+        _count: { products: countByBrand.get(brand.id)?.all ?? 0 },
+        product_count: countByBrand.get(brand.id)?.live ?? 0,
         logo_url: await this.s3Service.signUrl(brand.logo_url),
       })),
     );
@@ -492,6 +491,7 @@ export class BrandsService {
       const result = await this.s3Service.uploadImage(file, key, {
         generateThumbnail: true,
         context: ImageContext.LOGO,
+        unsaved: true,
       });
       const signedUrl = await this.s3Service.getPresignedUrl(result.key);
 

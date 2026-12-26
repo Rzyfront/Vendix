@@ -3,6 +3,7 @@ import { Workbook } from 'exceljs';
 import { AuditService } from '../../../common/audit/audit.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { ArAgingService } from '../../../domains/store/accounts-receivable/services/ar-aging.service';
+import { buildAgingBreakdown } from '../../../domains/store/accounts-receivable/utils/aging-breakdown.util';
 import {
   buildPaymentAgreementSchedule,
   PaymentAgreementService,
@@ -156,6 +157,7 @@ function listRow(r: ReturnType<typeof arRows>[number]) {
               amount: r.paid_amount,
               payment_method: 'cash',
               reference: 'RC-9',
+              ...(r.id === 12 ? { given_back_amount: 20000 } : {}),
             },
           ]
         : [],
@@ -407,6 +409,20 @@ describe('get_receivables_aging · edades = pantalla', () => {
 });
 
 describe('get_customer_statement · estado de cuenta', () => {
+  it('el correo de cobro solo sale si se pide el detalle', () =>
+    scope(async () => {
+      const { registry } = build();
+      const answer = await read(registry, 'get_customer_statement', {
+        customer_name: 'ana  ruíz',
+        detail: true,
+      });
+
+      expect(answer.collection_profile).toEqual({
+        email: 'ana@cliente.co',
+        phone: '3001112233',
+      });
+    }));
+
   it('lista las cuentas del cliente con abonos, acuerdos y su cartera por edades, por nombre y sin escribir', () =>
     scope(async () => {
       const { deps, registry, confirmations, audit, arPrisma } = build();
@@ -416,7 +432,6 @@ describe('get_customer_statement · estado de cuenta', () => {
 
       expect(answer.customer).toBe('Ana Ruiz');
       expect(answer.collection_profile).toEqual({
-        email: 'ana@cliente.co',
         phone: '3001112233',
       });
       expect(answer.totals).toEqual({
@@ -440,7 +455,7 @@ describe('get_customer_statement · estado de cuenta', () => {
         days_overdue: 45,
         age_range: '31 a 60 días',
         balance: 250000,
-        payments: [{ amount: 50000, method: 'cash', reference: 'RC-9' }],
+        payments: [{ amount: 50000, returned_amount: 20000, method: 'cash', reference: 'RC-9' }],
         agreements: [
           { number: 'AGR-2026-0003', state: 'Activo', installments: 3 },
         ],
@@ -538,6 +553,7 @@ describe('export_receivables_report · exportación sin tarjeta', () => {
         total: 1,
         record_count: 1,
         top_customers: [],
+        ...buildAgingBreakdown([]),
       });
       const answer = await read(registry, 'export_receivables_report');
       expect(answer.error).toMatch(/no cuadra con el reporte de la pantalla/);
@@ -902,7 +918,9 @@ describe('write_off_receivable · castigar cartera', () => {
 
   it('el servicio de la pantalla guarda el motivo en las notas y en el evento contable', async () => {
     const updates: any[] = [];
-    const prisma = {
+    const prisma: any = {
+      $transaction: jest.fn(async (fn: any) => fn(prisma)),
+      $executeRawUnsafe: jest.fn(),
       accounts_receivable: {
         findFirst: jest.fn(async () => ({
           id: 12,

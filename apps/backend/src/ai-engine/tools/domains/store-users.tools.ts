@@ -1,9 +1,12 @@
+import { readBack } from './read-back';
 import {
   RegisteredTool,
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
 import { StoreUserManagementService } from '../../../domains/store/store-users/store-user-management.service';
+import { toolFailure } from '../tool-error-guide';
+import { pageInfo } from '../tool-page';
 
 /**
  * Familia store-users de Vex (paso 8 del plan vex-agent).
@@ -41,11 +44,6 @@ const ASSIGNABLE_ROLES = [
   'housekeeper',
 ] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -60,7 +58,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'store-users'));
     }
   };
 
@@ -98,6 +96,40 @@ function userLabel(u: Record<string, any>): string {
   return `${name} <${u.email ?? 'sin correo'}>`;
 }
 
+/** Datos de una persona del equipo; contacto y panel solo a pedido. */
+function compactUser(u: Record<string, any>, detail = false) {
+  return {
+    id: u.id,
+    first_name: u.first_name,
+    last_name: u.last_name,
+    username: u.username,
+    state: u.state,
+    last_login: u.last_login,
+    seller_code: u.seller_code,
+    store_user_id: u.store_user_id,
+    app_type: u.app_type,
+    ...(u.roles
+      ? {
+          roles: u.roles.map((r: any) => ({
+            id: r.id,
+            name: r.name,
+            scope: r.scope,
+          })),
+        }
+      : {}),
+    ...(detail
+      ? {
+          email: u.email,
+          phone: u.phone,
+          email_verified: u.email_verified,
+          created_at: u.created_at,
+          whatsapp_username: u.whatsapp_username,
+          panel_ui: u.panel_ui,
+        }
+      : {}),
+  };
+}
+
 function isEmail(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -108,6 +140,18 @@ function isEmail(value: unknown): value is string {
 export function createStoreUserTools(
   deps: StoreUserToolDeps,
 ): RegisteredTool[] {
+  const userNow = (userId: number) =>
+    readBack(
+      () => deps.storeUserManagementService.findOne(userId),
+      (fresh: any) => ({
+        user_id: fresh.id,
+        nombre: [fresh.first_name, fresh.last_name].filter(Boolean).join(' '),
+        estado: fresh.state ?? null,
+        roles: (fresh.roles ?? []).map((r: any) => r.name),
+      }),
+      'get_store_user',
+    );
+
   return [
     // ─── list_store_users (READ) ─────────────────────────────────
     {
@@ -116,20 +160,25 @@ export function createStoreUserTools(
       domain: 'store-users',
       readOnly: true,
       description:
-        'Lista usuarios de la tienda con filtros opcionales (search, role, state) y paginación (page, limit máx 100). Úsala para "quién trabaja aquí" o como lectura habilitante antes de proponer assign_store_user_roles.',
+        'Lista las personas del equipo de la tienda y su estado. Úsala para «quién trabaja aquí» o «busca el usuario de Laura». No la uses para clientes (find_customer) ni para empleados de nómina (list_employees) ni para ver los roles de alguien (get_store_user). No tiene requisitos. Devuelve una página (10 por defecto) con id, nombre, usuario, estado y último ingreso, con el total y si hay más; sin filtro de estado no trae suspendidos ni archivados. Correo y teléfono solo con detail=true.',
       parameters: {
         type: 'object',
         properties: {
-          search: { type: 'string', description: 'Texto a buscar.' },
+          search: { type: 'string', description: 'Nombre o correo a buscar.' },
           role: {
             type: 'string',
-            description: 'Filtra por rol (ej. cashier, waiter).',
+            description:
+              'Rol (ej. cashier). La lista hoy no filtra por rol: confírmalo con get_store_user.',
           },
           state: { type: 'string', description: 'Estado del usuario.' },
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 10, máx 100).',
+            description: 'Cuántos por página (por defecto 10, máximo 100).',
+          },
+          detail: {
+            type: 'boolean',
+            description: 'Incluye correo y teléfono (por defecto false).',
           },
         },
       },
@@ -144,10 +193,24 @@ export function createStoreUserTools(
             query[key] = args[key].trim();
           }
         }
-        const result = await deps.storeUserManagementService.findAll(
+        const result = (await deps.storeUserManagementService.findAll(
           query as any,
+        )) as unknown as Record<string, any>;
+        const data = (result?.data ?? []).map((u: Record<string, any>) =>
+          compactUser(u, args.detail === true),
         );
-        return result as unknown as Record<string, any>;
+        const total = Number(result?.meta?.total ?? data.length);
+        return {
+          summary: `${total} usuarios en total.`,
+          data,
+          meta: result?.meta,
+          ...pageInfo({
+            shown: data.length,
+            total,
+            offset: (query.page - 1) * query.limit,
+            next: `page=${query.page + 1}`,
+          }),
+        };
       }),
     },
 
@@ -158,11 +221,16 @@ export function createStoreUserTools(
       domain: 'store-users',
       readOnly: true,
       description:
-        'Lee el detalle de un usuario de la tienda: roles, estado y panel asignado. Cadena obligatoria antes de assign_store_user_roles.',
+        'Muestra la ficha de una persona del equipo. Úsala para «qué rol tiene Pedro» o «a qué panel entra Ana». No la uses para buscar por nombre (list_store_users) ni para ver qué permite un rol (get_role_permissions). Requiere su user_id (de list_store_users). Devuelve nombre, usuario, estado, roles con su id y panel asignado; con detail=true, además correo, teléfono y los módulos del panel. Mírala siempre antes de assign_store_user_roles.',
       parameters: {
         type: 'object',
         properties: {
           user_id: { type: 'number', description: 'ID del usuario.' },
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye correo, teléfono y módulos del panel (por defecto false).',
+          },
         },
         required: ['user_id'],
       },
@@ -171,12 +239,23 @@ export function createStoreUserTools(
         const id = toPositiveInt(args.user_id);
         if (id === null) {
           return {
-            error: `user_id inválido: ${String(args.user_id)}.`,
-            next_step: 'Pasa el ID numérico del usuario.',
+            error: `El id del usuario no es válido: ${String(args.user_id)}.`,
+            next_step: 'Consíguelo con list_store_users.',
           };
         }
         const found = await deps.storeUserManagementService.findOne(id);
-        return found as unknown as Record<string, any>;
+        return {
+          ...compactUser(
+            found as unknown as Record<string, any>,
+            args.detail === true,
+          ),
+          ...(args.detail === true
+            ? {}
+            : {
+                detalle_disponible:
+                  'Correo, teléfono y módulos del panel: repite con detail=true.',
+              }),
+        };
       }),
     },
 
@@ -186,7 +265,7 @@ export function createStoreUserTools(
       version: '1',
       domain: 'store-users',
       description:
-        'Crea un usuario de tienda (first_name, last_name, email único, password fuerte con mayúscula/minúscula/número/símbolo; opcionales username, phone y role operativo: manager, supervisor, employee, cashier, carrier, waiter, kitchen; por defecto employee). La contraseña nunca se muestra en el preview.',
+        'Crea el usuario de una persona nueva del equipo, activo de una vez. Úsala para «crea un usuario para el nuevo cajero» o «dale acceso a Marta como mesera». No la uses para cambiar roles de quien ya existe (assign_store_user_roles) ni para registrar un empleado en nómina (create_employee) ni un cliente (upsert_customer). Requiere nombres, apellidos, un correo que no use otra cuenta de equipo y contraseña temporal de mínimo 8 caracteres: pídela fuerte (mayúscula, minúscula, número y símbolo). El rol por defecto es employee. Devuelve el id y los datos básicos; la contraseña nunca se muestra.',
       parameters: {
         type: 'object',
         properties: {
@@ -215,15 +294,15 @@ export function createStoreUserTools(
       requiresConfirmation: true,
       preview: async (args) => {
         if (typeof args?.first_name !== 'string' || !args.first_name.trim()) {
-          return previewError('Invitar usuario', 'first_name es obligatorio.');
+          return previewError('Invitar usuario', 'Faltan los nombres de la persona.');
         }
         if (typeof args?.last_name !== 'string' || !args.last_name.trim()) {
-          return previewError('Invitar usuario', 'last_name es obligatorio.');
+          return previewError('Invitar usuario', 'Faltan los apellidos de la persona.');
         }
         if (!isEmail(args?.email)) {
           return previewError(
             'Invitar usuario',
-            'email debe ser un correo válido y único.',
+            'Falta un correo válido que no use otra cuenta del equipo.',
           );
         }
         if (
@@ -232,7 +311,7 @@ export function createStoreUserTools(
         ) {
           return previewError(
             'Invitar usuario',
-            'password debe tener al menos 8 caracteres (fuerte: mayúscula, minúscula, número y símbolo).',
+            'La contraseña temporal debe tener al menos 8 caracteres (pídela con mayúscula, minúscula, número y símbolo).',
           );
         }
         if (
@@ -241,7 +320,7 @@ export function createStoreUserTools(
         ) {
           return previewError(
             'Invitar usuario',
-            `role debe ser uno de: ${(ASSIGNABLE_ROLES as readonly string[]).join(', ')}.`,
+            `El rol debe ser uno de: ${(ASSIGNABLE_ROLES as readonly string[]).join(', ')}.`,
           );
         }
         return {
@@ -280,19 +359,19 @@ export function createStoreUserTools(
           !args.last_name.trim()
         ) {
           return {
-            error: 'first_name y last_name son obligatorios.',
+            error: 'Faltan los nombres o los apellidos.',
             next_step: 'Pasa el nombre completo del usuario.',
           };
         }
         if (!isEmail(args?.email)) {
           return {
-            error: `email inválido: ${String(args?.email)}.`,
+            error: `El correo no es válido: ${String(args?.email)}.`,
             next_step: 'Pasa un correo válido y único.',
           };
         }
         if (typeof args?.password !== 'string' || !args.password) {
           return {
-            error: 'password es obligatorio.',
+            error: 'Falta la contraseña temporal.',
             next_step: 'Pide una contraseña temporal fuerte al usuario.',
           };
         }
@@ -315,7 +394,8 @@ export function createStoreUserTools(
         return {
           resumen: `Usuario ${userLabel({ ...dto, ...row })} creado.`,
           user_id: row.id,
-          resultado: { ...row, password: undefined },
+          resultado: compactUser(row),
+          ...(await userNow(Number(row.id))),
         };
       }),
     },
@@ -326,7 +406,7 @@ export function createStoreUserTools(
       version: '1',
       domain: 'store-users',
       description:
-        'Reemplaza los roles de un usuario de la tienda (user_id + role_ids no vacío). Cadena: get_store_user para ver los roles actuales.',
+        'Cambia los roles de una persona del equipo: reemplaza todos los que tiene. Úsala para «hazlo supervisor» o «quítale el rol de cajero». No la uses para crear un usuario (invite_store_user) ni para cambiar los permisos de un rol (assign_role_permissions). Requiere el user_id, la lista completa de ids de roles que debe quedar (de list_store_roles) y que tu usuario pueda asignarlos; mira antes los actuales con get_store_user. Devuelve la ficha con los roles que quedaron.',
       parameters: {
         type: 'object',
         properties: {
@@ -346,7 +426,7 @@ export function createStoreUserTools(
         if (id === null) {
           return previewError(
             'Asignar roles',
-            'user_id inválido: consíguelo con list_store_users.',
+            'Falta saber a qué usuario: consigue su id con list_store_users.',
           );
         }
         if (
@@ -356,7 +436,7 @@ export function createStoreUserTools(
         ) {
           return previewError(
             'Asignar roles',
-            'role_ids debe ser un arreglo no vacío de IDs positivos.',
+            'Falta la lista de roles que deben quedar: consigue sus ids con list_store_roles.',
           );
         }
         let current = 'actuales';
@@ -396,7 +476,7 @@ export function createStoreUserTools(
         const id = toPositiveInt(args?.user_id);
         if (id === null) {
           return {
-            error: 'user_id inválido.',
+            error: 'Falta saber a qué usuario.',
             next_step: 'Consíguelo con list_store_users.',
           };
         }
@@ -406,8 +486,8 @@ export function createStoreUserTools(
           !args.role_ids.every((v: unknown) => toPositiveInt(v) !== null)
         ) {
           return {
-            error: 'role_ids debe ser un arreglo no vacío de IDs positivos.',
-            next_step: 'Pasa los IDs de los roles a asignar.',
+            error: 'Falta la lista de roles que deben quedar.',
+            next_step: 'Consigue sus ids con list_store_roles.',
           };
         }
         const updated = await deps.storeUserManagementService.updateRoles(
@@ -418,7 +498,8 @@ export function createStoreUserTools(
         return {
           resumen: `Roles actualizados para el usuario #${row.id ?? id}.`,
           user_id: row.id ?? id,
-          resultado: row,
+          resultado: compactUser(row),
+          ...(await userNow(id)),
         };
       }),
     },

@@ -10,7 +10,6 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import {
@@ -28,6 +27,7 @@ import { LodgingReservation } from '../../interfaces/reservation.interface';
 import { LodgingKeyHandover } from '../../interfaces/key-handover.interface';
 import { LodgingReservationsService } from '../../services/lodging-reservations.service';
 import { roomLabel } from '../guest-form-modal/guest-form-modal.component';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 type KeyField = 'key_label' | 'guest_name' | 'reservation_room_id';
 
@@ -42,7 +42,7 @@ type KeyField = 'key_label' | 'guest_name' | 'reservation_room_id';
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     ReactiveFormsModule,
     BadgeComponent,
     ButtonComponent,
@@ -118,12 +118,12 @@ type KeyField = 'key_label' | 'guest_name' | 'reservation_room_id';
                   }
                 </p>
                 <p class="text-xs text-text-secondary">
-                  Entregada a {{ key.guest_name }} · {{ key.delivered_at | date: 'dd/MM/yyyy HH:mm' }}
+                  Entregada a {{ key.guest_name }} · {{ key.delivered_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                   @if (key.delivered_by_name) { · por {{ key.delivered_by_name }} }
                 </p>
                 @if (key.returned_at) {
                   <p class="text-xs text-text-secondary">
-                    Devuelta el {{ key.returned_at | date: 'dd/MM/yyyy HH:mm' }}
+                    Devuelta el {{ key.returned_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                     @if (key.returned_by_name) { · recibió {{ key.returned_by_name }} }
                   </p>
                 }

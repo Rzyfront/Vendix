@@ -469,6 +469,124 @@ describe('ProductsBulkService', () => {
       );
     });
 
+    describe('impuestos de productos que ya existen (T37.5)', () => {
+      const upload = async (tax_category_ids: unknown, extra = {}) => {
+        jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          organization_id: 1,
+          store_id: 1,
+          user_id: 1,
+          is_super_admin: false,
+          is_owner: false,
+          permissions: ['store:products:create', 'store:products:bulk_update'],
+          ...extra,
+        });
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 7,
+          sku: 'PROD-001',
+          state: 'active',
+        });
+        (mockPrismaService.product_tax_assignments as any).findMany = jest
+          .fn()
+          .mockResolvedValue([{ tax_category_id: 3 }]);
+        mockProductsService.update.mockResolvedValue({ id: 7 });
+        const { results } = await service.uploadProducts(
+          {
+            products: [
+              { name: 'Queso', base_price: 100, sku: 'PROD-001', tax_category_ids },
+            ],
+          } as any,
+          mockUser,
+        );
+        expect(results[0].status).toBe('success');
+        const [, saved] = mockProductsService.update.mock.calls[0];
+        return { saved, message: results[0].message };
+      };
+      afterEach(() => mockPrismaService.products.findFirst.mockReset());
+
+      it.each([[[5]], [[3, 5]], ['<NULL>']])(
+        'sin aprobar impuestos, %j no se guarda y el resto sí',
+        async (ids) => {
+          const { saved, message } = await upload(
+            ids === '<NULL>' ? (service as any).NULL_MARKER : ids,
+          );
+          expect(saved).not.toHaveProperty('tax_category_ids');
+          expect(saved).toMatchObject({ name: 'Queso', base_price: 100 });
+          expect(message).toContain('solo el dueño o el contador');
+        },
+      );
+
+      it('volver a subir el mismo impuesto no avisa nada', async () => {
+        const { message } = await upload([3]);
+        expect(message).not.toContain('impuestos');
+      });
+
+      it('quien aprueba impuestos los cambia como hoy', async () => {
+        const { saved, message } = await upload([5], {
+          permissions: ['store:products:taxes:approve'],
+        });
+        expect(saved.tax_category_ids).toEqual([5]);
+        expect(message).not.toContain('impuestos');
+      });
+
+      describe('aviso en el análisis, antes de cargar', () => {
+        const analyze = async (cell: string, permissions: string[] = []) => {
+          jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+            organization_id: 1,
+            store_id: 1,
+            user_id: 1,
+            is_super_admin: false,
+            is_owner: false,
+            permissions,
+          });
+          mockPrismaService.products.findMany.mockResolvedValue([
+            { id: 7, sku: 'P-1', name: 'Queso', slug: 'queso', state: 'active' },
+          ]);
+          mockPrismaService.product_variants.findMany.mockResolvedValue([]);
+          mockPrismaService.product_price_tier_assignments.findMany.mockResolvedValue(
+            [],
+          );
+          const findMany = jest
+            .fn()
+            .mockResolvedValue([{ product_id: 7, tax_category_id: 3 }]);
+          (mockPrismaService.product_tax_assignments as any).findMany = findMany;
+          const { products } = await service.analyzeProducts(
+            Buffer.from(
+              `\uFEFFNombre,SKU,Precio Venta,Impuestos IDs\nQueso,P-1,1000,${cell}\nNuevo,P-2,1000,5`,
+              'utf-8',
+            ),
+            1,
+          );
+          const warned = (products as any[]).map((p) =>
+            p.warnings.some((w: any) => w.code === 'TAXES_NOT_APPROVED'),
+          );
+          return { warned, findMany };
+        };
+        afterEach(() => {
+          mockPrismaService.products.findMany.mockReset();
+          mockPrismaService.product_variants.findMany.mockReset();
+          mockPrismaService.product_price_tier_assignments.findMany.mockReset();
+        });
+
+        it('avisa solo en el producto que ya existe', async () => {
+          const { warned, findMany } = await analyze('5');
+          expect(warned).toEqual([true, false]);
+          expect(findMany).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([
+          ['el mismo impuesto', '3'],
+          ['la celda vacía', ''],
+        ])('con %s no avisa', async (_label, cell) => {
+          expect((await analyze(cell)).warned).toEqual([false, false]);
+        });
+
+        it('quien aprueba impuestos no ve el aviso', async () => {
+          const { warned } = await analyze('5', ['store:products:taxes:approve']);
+          expect(warned).toEqual([false, false]);
+        });
+      });
+    });
+
     it('should handle empty products array', async () => {
       const bulkUploadDto: BulkProductUploadDto = {
         products: [],

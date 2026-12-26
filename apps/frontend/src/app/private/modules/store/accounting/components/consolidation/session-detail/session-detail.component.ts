@@ -4,7 +4,7 @@ import {Component,
   computed,
   DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { DatePipe } from '@angular/common';
 import {
   ReactiveFormsModule,
@@ -40,6 +40,8 @@ import {
   ScrollableTab,
   BadgeVariant} from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-session-detail',
@@ -63,9 +65,9 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
   templateUrl: './session-detail.component.html',
   styleUrls: ['./session-detail.component.scss']})
 export class SessionDetailComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
 private route = inject(ActivatedRoute);
-  private router = inject(Router);
   private fb = inject(FormBuilder);
   private accounting_service = inject(AccountingService);
   private toast_service = inject(ToastService);
@@ -80,7 +82,7 @@ private route = inject(ActivatedRoute);
   ic_transactions = signal<IntercompanyTransaction[]>([]);
   ic_loading = signal(false);
   auto_eliminate_loading = signal(false);
-  readonly ic_filters = signal({ page: 1, limit: 25 });
+  readonly ic_filters = signal({ page: 1, limit: initialPageSize(25) });
   readonly ic_totalItems = signal(0);
   readonly ic_totalPages = computed(() =>
     Math.max(1, Math.ceil(this.ic_totalItems() / this.ic_filters().limit)),
@@ -88,7 +90,7 @@ private route = inject(ActivatedRoute);
 
   // Adjustments
   adjustments = signal<ConsolidationAdjustment[]>([]);
-  readonly adj_filters = signal({ page: 1, limit: 25 });
+  readonly adj_filters = signal({ page: 1, limit: initialPageSize(25) });
   readonly adj_totalItems = signal(0);
   readonly adj_totalPages = computed(() =>
     Math.max(1, Math.ceil(this.adj_totalItems() / this.adj_filters().limit)),
@@ -107,7 +109,7 @@ private route = inject(ActivatedRoute);
   drilldown_data = signal<any[]>([]);
   drilldown_meta = signal<any>(null);
   drilldown_loading = signal(false);
-  drilldown_filters = signal<Record<string, any>>({ page: 1, limit: 20 });
+  drilldown_filters = signal<Record<string, any>>({ page: 1, limit: initialPageSize(20) });
 
   // Export
   export_loading = signal(false);
@@ -739,7 +741,7 @@ private route = inject(ActivatedRoute);
 
   // ── Helpers ────────────────────────────────────────────────────
   goBack(): void {
-    this.router.navigate(['/store/accounting/consolidation']);
+    this.panelHistory.back('/admin/accounting/consolidation');
   }
 
   getStatusLabel(): string {

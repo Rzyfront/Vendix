@@ -1,3 +1,5 @@
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { createProductTools, ProductToolDeps } from './products.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
@@ -359,9 +361,11 @@ describe('products.tools · contrato canónico T4', () => {
       expect(
         byName.get('list_products')!.parameters.required ?? [],
       ).toEqual([]);
-      expect(byName.get('get_product_pricing')!.parameters.required).toEqual([
-        'product_id',
-      ]);
+      // Uno (product_id) o varios (product_ids): el handler exige que llegue alguno.
+      expect(byName.get('get_product_pricing')!.parameters.required).toEqual([]);
+      expect(
+        Object.keys(byName.get('get_product_pricing')!.parameters.properties),
+      ).toEqual(expect.arrayContaining(['product_id', 'product_ids']));
       expect(byName.get('update_product')!.parameters.required).toEqual([
         'product_id',
       ]);
@@ -485,7 +489,7 @@ describe('products.tools · contrato canónico T4', () => {
         currency: 'COP',
         products: [EXPECTED_CARD],
         next_step:
-          'Ya tienes el product_id para encadenar get_product, get_product_pricing, check_stock_availability o create_stock_adjustment.',
+          'Ya tienes el product_id para encadenar get_product, get_product_pricing, get_stock_levels o adjust_stock.',
         notes: [
           'available_stock en null significa que ese producto o variante NO lleva control de inventario; no es lo mismo que cero unidades y no impide venderlo.',
         ],
@@ -838,12 +842,12 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'product_id inválido. Resuelve el producto con find_product antes de pedir su ficha.',
+          'product_id inválido. Resuelve el producto con find_products antes de pedir su ficha.',
       });
       expect(deps.productsService.findOne).not.toHaveBeenCalled();
     });
 
-    it('(c) service lanza → {error, next_step} hacia find_product', async () => {
+    it('(c) service lanza → {error, next_step} hacia find_products', async () => {
       const { deps, tools } = buildTools();
       deps.productsService.findOne.mockRejectedValue(new Error('no existe'));
 
@@ -853,7 +857,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'No existe un producto activo con id 999 en esta tienda (los eliminados no se devuelven).',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
     });
   });
@@ -936,6 +940,38 @@ describe('products.tools · contrato canónico T4', () => {
     });
   });
 
+  it('más de 25 variantes: Vex recibe 25 y el aviso; una IA externa, todas', async () => {
+    const { deps, tools } = buildTools();
+    const row = {
+      id: 101,
+      name: 'Tenis',
+      base_price: 5000,
+      final_price: 5000,
+      track_inventory: true,
+      product_variants: Array.from({ length: 40 }, (_, n) => ({ id: n + 1, sku: `T-${n + 1}`, attributes: {} })),
+    };
+    deps.productsService.findOne.mockResolvedValue(row);
+    deps.productsService.findAll.mockResolvedValue({ data: [row], meta: { total: 1, totalPages: 1 } });
+    deps.priceResolver.resolvePrice.mockReturnValue({ unitPrice: 5000, unitPriceWithTax: 5000, source: 'base' });
+    const ask = async () => ({
+      card: (await run(tools, 'get_product', { product_id: 101 })).variants,
+      listed: (await run(tools, 'list_products', { include_variants: true })).products[0].variants,
+    });
+
+    const vex = await ask();
+    expect(vex.card).toMatchObject({ count: 40, truncated: true });
+    expect(vex.card.items).toHaveLength(25);
+    expect(vex.listed).toHaveLength(25);
+
+    const external = await RequestContextService.runIsolated(
+      { is_super_admin: false, is_owner: true, external_ai: true },
+      ask,
+    );
+    expect(external.card.items).toHaveLength(40);
+    expect(external.card).not.toHaveProperty('truncated');
+    expect(external.listed).toHaveLength(40);
+  });
+
   // ─── get_product_pricing (contrato; el comportamiento fino vive en QUI-648)
   describe('get_product_pricing', () => {
     it('(a) sad: sin tienda → error y cero queries', async () => {
@@ -968,7 +1004,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'product_id inválido. Resuelve el producto con find_product antes de pedir sus precios.',
+          'product_id inválido. Resuelve el producto con find_products antes de pedir sus precios.',
       });
       expect(
         deps.productsService.findProductPricingForAgent,
@@ -988,7 +1024,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'No existe un producto con id 999 en esta tienda.',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
     });
 
@@ -1076,7 +1112,7 @@ describe('products.tools · contrato canónico T4', () => {
         { name: 'Coca Cola 1.5L', base_price: 5500 },
         { lean: true },
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): 2 campo(s) actualizado(s).',
         data: {
           product_id: 101,
@@ -1160,7 +1196,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(deps.productsService.update).not.toHaveBeenCalled();
     });
 
-    it('(c) producto inexistente → {error, next_step} hacia find_product', async () => {
+    it('(c) producto inexistente → {error, next_step} hacia find_products', async () => {
       const { deps, tools } = buildTools();
       deps.productsService.findOne.mockRejectedValue(new Error('no existe'));
 
@@ -1173,7 +1209,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'No existe un producto activo con id 999 en esta tienda (los eliminados no se editan).',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
       expect(deps.productsService.update).not.toHaveBeenCalled();
     });
@@ -1295,7 +1331,7 @@ describe('products.tools · contrato canónico T4', () => {
       });
 
       expect(deps.productsService.deactivate).toHaveBeenCalledWith(101);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): desactivado, ya no se vende.',
         data: { product_id: 101, state: 'inactive' },
       });
@@ -1359,7 +1395,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(deps.productsService.deactivate).not.toHaveBeenCalled();
     });
 
-    it('(c) producto inexistente → {error, next_step} hacia find_product', async () => {
+    it('(c) producto inexistente → {error, next_step} hacia find_products', async () => {
       const { deps, tools } = buildTools();
       deps.productsService.findOne.mockRejectedValue(new Error('no existe'));
 
@@ -1371,7 +1407,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'No existe un producto con id 999 en esta tienda (los eliminados no se desactivan: ya están fuera del catálogo).',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
       expect(deps.productsService.deactivate).not.toHaveBeenCalled();
     });
@@ -1436,7 +1472,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'product_id inválido.',
         next_step:
-          'Usa find_product para obtener el product_id antes de eliminar.',
+          'Usa find_products para obtener el product_id antes de eliminar.',
       });
       expect(
         deps.productsService.findProductArchivePreviewForAgent,
@@ -1458,7 +1494,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'No existe un producto que se pueda eliminar con id 999 en esta tienda (inexistente o ya eliminado).',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
     });
 
@@ -1509,7 +1545,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(deps.productsService.remove).toHaveBeenCalledWith(101, {
         confirm_stock_write_off: true,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary:
           'Coca Cola 1L (COCA-1L): eliminado; salieron del inventario 42 unidades por 126000.',
         data: {
@@ -1820,7 +1856,7 @@ describe('products.tools · contrato canónico T4', () => {
         image_url: IMAGE_URL,
         is_main: true,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): imagen agregada.',
         data: { product_id: 101, image_id: 55, is_main: true },
       });
@@ -1838,7 +1874,7 @@ describe('products.tools · contrato canónico T4', () => {
         image_url: IMAGE_URL,
       });
 
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): imagen agregada.',
         data: { product_id: 101, image_id: 56, is_main: true },
       });
@@ -1889,7 +1925,7 @@ describe('products.tools · contrato canónico T4', () => {
       });
 
       expect(deps.productsService.removeImage).toHaveBeenCalledWith(55);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): imagen 55 eliminada.',
         data: { image_id: 55, deleted: true },
       });
@@ -2484,7 +2520,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'product_id inválido. Resuelve el producto con find_product antes de pedir sus promociones.',
+          'product_id inválido. Resuelve el producto con find_products antes de pedir sus promociones.',
       });
       expect(deps.productsService.findOne).not.toHaveBeenCalled();
       expect(deps.productsService.getProductPromotions).not.toHaveBeenCalled();
@@ -2501,7 +2537,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'No existe un producto con id 999 en esta tienda.',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
       expect(deps.productsService.getProductPromotions).not.toHaveBeenCalled();
     });
@@ -2538,7 +2574,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(
         deps.productsService.updateProductPromotions,
       ).toHaveBeenCalledWith(101, [3, 5]);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola 1L (COCA-1L): ahora pertenece a 2 promoción(es).',
         data: { product_id: 101, promotion_ids: [3, 5] },
       });
@@ -2631,7 +2667,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'No existen promociones con id 999 en esta tienda.',
         next_step:
-          'Pide al usuario los nombres de las promociones vigentes antes de reintentar.',
+          'Consulta las promociones que existen con list_promotions y usa sus ids.',
       });
       expect(
         deps.productsService.updateProductPromotions,
@@ -2693,6 +2729,13 @@ describe('products.tools · contrato canónico T4', () => {
           domain_hostname: 'tienda.vendix.com',
           online_purchase_generated_at: '2026-09-29T00:00:00.000Z',
           qr_available: true,
+        },
+        verificado: true,
+        quedo: {
+          product_id: 101,
+          nombre: 'Coca Cola 1L',
+          enlace_de_compra: null,
+          generado: null,
         },
         next_step:
           'El QR quedó guardado en la ficha del producto, listo para mostrar o imprimir.',
@@ -2779,7 +2822,7 @@ describe('products.tools · contrato canónico T4', () => {
         error:
           'Configura y activa la tienda online antes de generar el QR de compra.',
         next_step:
-          'Configura y activa la tienda en línea (dominio primario activo) y vuelve a intentarlo.',
+          'Se activa en la configuración de la tienda en línea (dominio primario activo).',
       });
       expect(
         deps.productsService.generateOnlinePurchaseLink,

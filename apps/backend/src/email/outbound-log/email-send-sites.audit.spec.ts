@@ -185,9 +185,12 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'domains/organization/settings/fiscal-scope-events.listener.ts', member: 'handleFiscalScopeChanged', calls: 1, reason: 'Aviso a administradores de la organización' },
   { file: 'domains/store/workflows/engine/workflow-email.service.ts', member: 'send', calls: 1, reason: 'Aviso de etapa a usuario del personal' },
   { file: 'domains/store/notifications/notification-email.service.ts', member: 'send', calls: 1, reason: 'Avisos internos y resumen al personal' },
+  { file: 'domains/store/notifications/notification-email.service.ts', member: 'sendReady', calls: 1, reason: 'Correo al personal que esperó el fin de su silencio (QUI-1395)' },
   { file: 'domains/store/notifications/notification-email.service.ts', member: 'sendWithStoreTemplate', calls: 1, reason: 'Aviso al personal con la plantilla de la tienda (QUI-1196)' },
   { file: 'domains/store/reminders/user-reminder-due.job.ts', member: 'sendEmail', calls: 1, reason: 'Recordatorio personal del usuario' },
   { file: 'domains/store/print-formats/listeners/cash-session-blind-close-email.listener.ts', member: 'send', calls: 1, reason: 'Cierre ciego de caja a los dueños' },
+  { file: 'domains/store/notifications/external/notice-sender.service.ts', member: 'sendNotice', calls: 1, reason: 'Aviso interno de la tienda a quien ella eligió (QUI-1379)' },
+  { file: 'domains/store/notifications/external/notice-sender.service.ts', member: 'sendConfirmation', calls: 1, reason: 'Permiso para recibir un aviso interno de la tienda (QUI-1379)' },
   { file: 'domains/store/customers/crm/campaigns/crm-campaign-email.service.ts', member: 'sendTest', calls: 1, reason: 'Prueba de campaña al asesor' },
   { file: 'domains/store/settings/email-template-library/email-template-library.service.ts', member: 'testSend', calls: 1, reason: 'Prueba de plantilla al asesor' },
   { file: 'domains/store/workflows/connectors/connectors.service.ts', member: 'testEmail', calls: 1, reason: 'Prueba del conector' },
@@ -200,7 +203,8 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'jobs/payment-confirmed-email.job.ts', member: '*', calls: 1, reason: 'Pago de suscripción de Vendix' },
   { file: 'common/incidents/platform-incident.service.ts', member: '*', calls: 1, reason: 'Incidentes de la plataforma' },
   { file: 'email/email.controller.ts', member: '*', calls: 4, reason: 'Diagnóstico de plantillas del sistema' },
-  { file: 'test/test.controller.ts', member: '*', calls: 3, reason: 'Endpoints de diagnóstico' },
+  { file: 'vendix-whatsapp/links/vendix-whatsapp-links.service.ts', member: 'mail', calls: 1, reason: 'Seguridad de la cuenta: celular conectado o desconectado del personal (QUI-1380)' },
+  { file: 'domains/store/mcp/connections/mcp-connections.service.ts', member: 'notify', calls: 1, reason: 'Seguridad de la cuenta: llave de IA externa creada, a la misma persona del personal que la creó (QUI-1385)' },
 ];
 
 /** Calls to a method of the app named like a send (the real send is classified above). */
@@ -684,13 +688,13 @@ describe('Email send sites audit (QUI-1198)', () => {
     // mails a customer through them fails until it is classified.
     // `PqrEmailService` has no callers: it only listens to `pqr.*` events.
     const WRAPPER_CALLERS: Array<Site & { calls: number; type: string; recipient: string }> = [
-      { file: 'domains/store/notifications/notification-deliveries.job.ts', member: 'deliver', calls: 1, type: 'NotificationEmailService', recipient: 'usuario del personal (row.user_id)' },
+      { file: 'domains/store/notifications/notification-deliveries.job.ts', member: 'deliver', calls: 2, type: 'NotificationEmailService', recipient: 'usuario del personal (row.user_id)' },
       { file: 'domains/store/notifications/my-notifications.service.ts', member: '*', calls: 1, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba de avisos)' },
       { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'sendEmailTest', calls: 2, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba del flujo)' },
       { file: 'domains/store/workflows/engine/workflow-outbox.dispatcher.ts', member: '*', calls: 1, type: 'WorkflowEmailService', recipient: 'usuarios del personal de la etapa' },
     ];
     const found = [
-      ...findFieldCalls('NotificationEmailService', 'send', ['domains/store/notifications/notification-email.service.ts']),
+      ...findFieldCalls('NotificationEmailService', 'send|sendReady', ['domains/store/notifications/notification-email.service.ts']),
       ...findFieldCalls('WorkflowEmailService', 'send', ['domains/store/workflows/engine/workflow-email.service.ts']),
     ];
 
@@ -717,6 +721,8 @@ describe('Email send sites audit (QUI-1198)', () => {
       { file: 'domains/store/workflows/connectors/connectors.service.ts', member: '*', calls: 1, method: 'sendTemplate' },
       { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: '*', calls: 1, method: 'sendTemplate' },
       { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: '*', calls: 1, method: 'sendTemplate' },
+      // QUI-1379: internal notice of the store with its figures, kept out of the customer inbox on purpose.
+      { file: 'domains/store/notifications/external/store-whatsapp-notice.channel.ts', member: 'send', calls: 1, method: 'send' },
     ];
     const found = findFieldCalls('MessagingService', 'send|sendTemplate', ['messaging/messaging.service.ts']);
 

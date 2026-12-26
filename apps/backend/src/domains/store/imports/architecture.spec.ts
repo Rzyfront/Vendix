@@ -310,6 +310,8 @@ const TRANSACTIONAL: Record<string, string> = {
     FISCAL_DOC,
   'domains/organization/invoicing/invoicing.controller.ts#OrgInvoicingController.createDebitNote':
     FISCAL_DOC,
+  'domains/organization/purchase-orders/org-purchase-orders.controller.ts#OrgPurchaseOrdersController.confirmLineTaxes':
+    PURCHASE_DOC,
   'domains/organization/purchase-orders/org-purchase-orders.controller.ts#OrgPurchaseOrdersController.create':
     PURCHASE_DOC,
   'domains/received-documents/organization-received-documents.controller.ts#OrganizationReceivedDocumentsController.createManual':
@@ -326,6 +328,10 @@ const TRANSACTIONAL: Record<string, string> = {
     ACCOUNTING_DOC,
   'domains/store/accounting/journal-entries/journal-entries.controller.ts#JournalEntriesController.update':
     ACCOUNTING_DOC,
+  'domains/store/carrier/carrier-delivery.controller.ts#CarrierDeliveryController.closeRoute':
+    ROUTE_DOC,
+  'domains/store/carrier/carrier-delivery.controller.ts#CarrierDeliveryController.dispatchRoute':
+    ROUTE_DOC,
   'domains/store/carrier/carrier-delivery.controller.ts#CarrierDeliveryController.reorderStops':
     ROUTE_DOC,
   'domains/store/carrier/carrier-delivery.controller.ts#CarrierDeliveryController.settleStop':
@@ -351,6 +357,14 @@ const TRANSACTIONAL: Record<string, string> = {
   'domains/store/dispatch-routes/dispatch-routes.controller.ts#DispatchRoutesController.create':
     ROUTE_DOC,
   'domains/store/dispatch-routes/dispatch-routes.controller.ts#DispatchRoutesController.update':
+    ROUTE_DOC,
+  'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.close':
+    ROUTE_DOC,
+  'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.dispatch':
+    ROUTE_DOC,
+  'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.previewQuickClose':
+    ROUTE_DOC,
+  'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.quickClose':
     ROUTE_DOC,
   'domains/store/dispatch-routes/route-flow/route-flow.controller.ts#RouteFlowController.reorderStops':
     ROUTE_DOC,
@@ -386,6 +400,10 @@ const TRANSACTIONAL: Record<string, string> = {
     SALES_DOC,
   'domains/store/orders/order-flow/order-flow.controller.ts#OrderFlowController.refundOrder':
     SALES_DOC,
+  'domains/store/orders/order-flow/return-decisions.controller.ts#ReturnDecisionsController.decide':
+    SALES_DOC,
+  'domains/store/orders/order-flow/return-decisions.controller.ts#ReturnDecisionsController.deliver':
+    SALES_DOC,
   'domains/store/orders/orders.controller.ts#OrdersController.create':
     SALES_DOC,
   'domains/store/orders/orders.controller.ts#OrdersController.update':
@@ -395,6 +413,8 @@ const TRANSACTIONAL: Record<string, string> = {
   'domains/store/orders/orders.controller.ts#OrdersController.updateOrderItems':
     SALES_DOC,
   'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.configurePaymentPlan':
+    PURCHASE_DOC,
+  'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.confirmLineTaxes':
     PURCHASE_DOC,
   'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.create':
     PURCHASE_DOC,
@@ -424,6 +444,9 @@ const TRANSACTIONAL: Record<string, string> = {
     TRANSFER_DOC,
   'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.update':
     TRANSFER_DOC,
+  // QUI-1312: una sola orden, con el mismo cuerpo que el POS.
+  'domains/store/customers/crm/chat-orders/chat-orders.controller.ts#ChatOrdersController.create':
+    POS,
   'domains/store/payments/payments.controller.ts#PaymentsController.processPaymentWithOrder':
     POS,
   'domains/store/payments/payments.controller.ts#PaymentsController.processPosPayment':
@@ -458,6 +481,10 @@ const TRANSACTIONAL: Record<string, string> = {
     FISCAL_DOC,
   'domains/superadmin/subscriptions/fiscal/subscription-fiscal.controller.ts#SubscriptionFiscalController.createPlatformInvoice':
     FISCAL_DOC,
+  'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.previewAdjustment':
+    'Valores por ítem de una sola nota de ajuste; no guarda nada.',
+  'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.sendAdjustment':
+    'Valores por ítem de una sola nota de ajuste a un documento soporte.',
 };
 
 const SINGLE_RECORD =
@@ -486,6 +513,10 @@ const SYSTEM_GENERATED =
 
 /** No es una carga de datos (§2.2 C10: avatar, logo, un adjunto…). */
 const NOT_BULK: Record<string, string> = {
+  'domains/auth/auth.controller.ts#AuthController.markPanelUiSeen':
+    SINGLE_RECORD,
+  'domains/auth/auth.controller.ts#AuthController.savePanelHidden':
+    SINGLE_RECORD,
   'domains/ecommerce/account/account.controller.ts#AccountController.uploadPaymentReceipt':
     PAYMENT_PROOF,
   'domains/ecommerce/checkout/checkout.controller.ts#CheckoutController.checkout':
@@ -538,10 +569,16 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/organization/users/users.controller.ts#UsersController.updateConfiguration':
     SINGLE_RECORD,
+  'domains/store/attendance/attendance.controller.ts#AttendanceController.saveSettings':
+    SINGLE_RECORD,
   'domains/store/accounting/bank-reconciliation/bank-accounts.controller.ts#BankAccountsController.create':
     SINGLE_RECORD,
   'domains/store/accounting/bank-reconciliation/bank-accounts.controller.ts#BankAccountsController.update':
     SINGLE_RECORD,
+  'domains/store/accounting/bank-reconciliation/reconciliation.controller.ts#ReconciliationController.groupMatch':
+    SELECTION_ACTION,
+  'domains/store/accounting/bank-reconciliation/reconciliation.controller.ts#ReconciliationController.discardAdjustment':
+    SELECTION_ACTION,
   'domains/store/ai-chat/ai-chat.controller.ts#AIChatController.createStreamIntent':
     SINGLE_RECORD,
   'domains/store/apps/media/app-media.controller.ts#AppMediaController.upload':
@@ -612,6 +649,8 @@ const NOT_BULK: Record<string, string> = {
     CREDENTIAL,
   'domains/store/invoicing/dian-config/dian-config.controller.ts#SuperAdminCertificatesPendingController.uploadIssuedCertificate':
     CREDENTIAL,
+  'domains/store/invoicing/invoicing.controller.ts#InvoicingController.uploadSupplierAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/invoicing/resolutions/resolutions.controller.ts#ResolutionsController.create':
     SINGLE_RECORD,
   'domains/store/invoicing/resolutions/resolutions.controller.ts#ResolutionsController.update':
@@ -656,6 +695,12 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/product-options/product-options.controller.ts#ProductOptionsController.replace':
     SINGLE_RECORD,
+  // QUI-1209: el archivo solo se compara y no se guarda; se aplica después, con
+  // aprobación y de a 100. Corrige UN campo de productos que ya existen y Rafael
+  // pidió esta vía. El importador aún no carga (llega en O5): al llegar, decidir
+  // si pasa a ser destino suyo.
+  'domains/store/products/tax-review/product-taxes.controller.ts#ProductTaxesController.previewExcel':
+    READ_ONLY,
   'domains/store/products/products.controller.ts#ProductsController.create':
     SINGLE_RECORD,
   'domains/store/products/products.controller.ts#ProductsController.update':
@@ -706,8 +751,12 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/tables/tables.controller.ts#TablesController.create':
     SINGLE_RECORD,
+  'domains/store/tables/tables.controller.ts#TablesController.reorder':
+    SINGLE_RECORD,
   'domains/store/tables/tables.controller.ts#TablesController.update':
     SINGLE_RECORD,
+  'domains/store/tables/tables.controller.ts#TablesController.updatePositions':
+    SELECTION_ACTION,
   'domains/store/templates/variables/template-variables.controller.ts#TemplateVariablesController.validate':
     READ_ONLY,
   'domains/store/vex/vex.controller.ts#VexController.blockInteraction':
@@ -757,6 +806,8 @@ const NOT_BULK: Record<string, string> = {
   'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.uploadPdf':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/notification-sounds/notification-sounds.controller.ts#NotificationSoundsController.create':
+    MEDIA_OR_ATTACHMENT,
+  'domains/superadmin/official-fiscal/reference-documents.controller.ts#ReferenceDocumentsController.create':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/organizations/organizations.controller.ts#OrganizationsController.create':
     SINGLE_RECORD,
@@ -808,6 +859,9 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/support/tickets/tickets.controller.ts#TicketsController.update':
     SINGLE_RECORD,
+  // Convierte una sola foto para verla; no guarda nada.
+  'upload/upload.controller.ts#UploadController.getImagePreview':
+    MEDIA_OR_ATTACHMENT,
   'upload/upload.controller.ts#UploadController.uploadFile':
     MEDIA_OR_ATTACHMENT,
 };

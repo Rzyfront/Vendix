@@ -86,12 +86,17 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/store/customers/crm/conversations/crm-emails.service.ts': 'inbox resend of an email the store already sent, by hand (QUI-1198)',
   'domains/store/documents/signatures/signature-delivery.service.ts': 'signature link the store sends by hand',
   'domains/store/invoicing/delivery/invoice-delivery.service.ts': 'fiscal document delivery (DIAN), not a notice',
+  'domains/store/mcp/connections/mcp-connections.service.ts':
+    'mandatory account security email (an external AI key was created, QUI-1385): no store can turn it off',
+
   'domains/store/membership-access/membership-access.service.ts': 'membership_access_credentials is a locked mandatory flow',
   'domains/store/notifications/my-notifications.service.ts': 'test email the user asks for from My notifications',
   'domains/store/quotations/quotations.service.ts': 'quotation the store sends by hand',
   'domains/store/settings/email-template-library/email-template-library.service.ts': 'template test send by hand',
   'domains/store/template-flows/email-template.sender.ts': 'low-level sender; its callers ask the customer flow',
   'domains/store/workflows/connectors/connectors.service.ts': 'workflow connector configured by the store',
+  'vendix-whatsapp/links/vendix-whatsapp-links.service.ts':
+    'mandatory account security email (a phone was linked or unlinked, QUI-1380): no store can turn it off',
   'domains/store/workflows/engine/actions/connectors.actions.ts': 'workflow action configured by the store',
   'domains/store/workflows/tracking/workflow-tracking-links.service.ts': 'workflow tracking link configured by the store',
   'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts': 'platform (Vendix) fiscal delivery, not a store notice',
@@ -104,7 +109,6 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'common/incidents/platform-incident.service.ts': 'platform (Vendix) incident alert, not a store notice',
   'email/email.controller.ts': 'account emails (verification, password reset, welcome, onboarding)',
   'messaging/providers/ses-email.provider.ts': 'low-level transport; its callers ask their flow',
-  'test/test.controller.ts': 'developer test endpoint, not a notice',
 };
 
 /**
@@ -125,6 +129,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
     '«Enviar prueba» of the flow (`test(flow_key)`): goes only to the person asking, by design even with the flow off',
+  'domains/store/notifications/notification-email.service.ts#sendReady#sendEmail':
+    'NotificationDeliveriesJob asks the flow (`email_enabled`) before sending an e-mail that waited for the quiet hours (QUI-1395)',
   'domains/store/notifications/notification-email.service.ts#send#sendEmail':
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':
@@ -280,7 +286,9 @@ describe('notification flow catalog', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
       // QUI-1220: + crm_opportunity_assigned.
-      expect(enumTypes.length).toBe(117);
+      // QUI-1380: + vendix_whatsapp_limit_reached.
+      // QUI-1385: + mcp_change_approval.
+      expect(enumTypes.length).toBe(119);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -489,7 +497,10 @@ describe('notification flow catalog', () => {
       // booking states of the customer (feat notif-reservas-cliente).
       // plus the CRM opportunity assignment notice (QUI-1220) and the 80 %
       // voice-minutes warning split from the AI balance notice (QUI-1297).
-      expect(adminFlows).toHaveLength(122);
+      // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
+      // plus «Enviar cada cierre» of the cash registers (QUI-1379).
+      // plus the change proposed by an external AI (QUI-1385).
+      expect(adminFlows).toHaveLength(125);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -705,6 +716,10 @@ describe('notification flow catalog', () => {
       'subscription_payment_reminder_soft', 'subscription_payment_reminder_hard',
       'auto_renew_disabled_no_credential', 'auto_renew_charge_failed', 'subscription_reactivated',
       'subscription_suspended', 'crm_sms_spend_limit_reached', 'vexi_task_completed',
+      // QUI-1380: the cap of the Vendix WhatsApp is told once a month.
+      'vendix_whatsapp_limit_reached',
+      // QUI-1385: a change asked from an external AI waits for its person.
+      'mcp_change_approval',
       'vexi_task_failed',
       // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
       // without the store switching anything on.
@@ -756,16 +771,20 @@ describe('notification flow catalog', () => {
     it('emitters that send their own email are marked, so the hub never sends it twice', () => {
       expect(
         adminFlows.filter((f) => f.email_sender === 'emitter').map((f) => f.key).sort(),
-      ).toEqual(['cash_blind_close_email', 'fiscal_scope_changed', 'pqr_new', 'reminder_due', 'workflow_step_notice']);
+      ).toEqual(['cash_blind_close_email', 'cash_close_report', 'fiscal_scope_changed', 'pqr_new', 'reminder_due', 'workflow_step_notice']);
       for (const flow of customerFlows) {
         expect([flow.key, flow.email_sender]).toEqual([flow.key, 'emitter']);
       }
     });
 
-    it('email-only flows are exactly the daily digest, the blind cash close and the suspension mail of Vendix', () => {
+    it('email-only flows are exactly the daily digest, the cash close emails and the suspension mail of Vendix', () => {
       expect(adminFlows.filter((f) => f.delivery === 'email_only').map((f) => f.key).sort()).toEqual(
-        ['cash_blind_close_email', 'crm_task_digest', 'subscription_suspended'],
+        ['cash_blind_close_email', 'cash_close_report', 'crm_task_digest', 'subscription_suspended'],
       );
+    });
+
+    it('only «Enviar cada cierre» goes to recipients the store writes (QUI-1379)', () => {
+      expect(NOTIFICATION_FLOWS.filter((f) => f.external_recipients).map((f) => f.key)).toEqual(['cash_close_report']);
     });
 
     /**

@@ -5,7 +5,7 @@ import {
 } from './accounting.tools';
 import { AIToolRegistry } from '../ai-tool-registry';
 import { RegisteredTool } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 /**
  * Paso 6 track A — contrato F-1 / F-9 / F-12 (reads P0 contables).
@@ -183,16 +183,16 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
     it('cada write cita su read habilitante en la descripción', () => {
       const { tools } = buildTools();
       const expected: Record<string, string[]> = {
-        create_journal_entry: ['F-9', 'list_fiscal_periods'],
-        post_journal_entry: ['F-1'],
-        void_journal_entry: ['F-1'],
+        create_journal_entry: ['list_account_mappings', 'list_fiscal_periods'],
+        post_journal_entry: ['get_journal_entry'],
+        void_journal_entry: ['get_journal_entry'],
         create_fiscal_period: ['list_fiscal_periods'],
         close_fiscal_period: ['list_fiscal_periods'],
         create_puc_account: ['find_puc_account'],
         update_puc_account: ['find_puc_account'],
-        update_account_mapping: ['F-9'],
-        reset_account_mappings: ['F-9'],
-        retry_entry_failure: ['F-12'],
+        update_account_mapping: ['list_account_mappings'],
+        reset_account_mappings: ['list_account_mappings'],
+        retry_entry_failure: ['list_entry_failures'],
       };
       for (const [name, markers] of Object.entries(expected)) {
         const description = getTool(tools, name).description;
@@ -233,7 +233,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
     it('solo F-1 declara requerido (entry_id)', () => {
       const { tools } = buildTools();
-      expect(getTool(tools, 'get_journal_entry').parameters.required).toEqual([
+      expect(getTool(tools, 'get_journal_entry').requiredAlone).toEqual([
         'entry_id',
       ]);
       expect(
@@ -364,6 +364,24 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
     });
 
+    it('corta las líneas y dice el total real', async () => {
+      const { deps, tools } = buildTools();
+      deps.journalEntriesService.findOne.mockResolvedValue({
+        ...ENTRY_ROW,
+        accounting_entry_lines: Array.from(
+          { length: 150 },
+          () => ENTRY_ROW.accounting_entry_lines[0],
+        ),
+      });
+
+      const answer = await run(tools, 'get_journal_entry', { entry_id: 901 });
+
+      expect(answer.entry.lines).toHaveLength(100);
+      expect(answer.entry.lines_count).toBe(150);
+      expect(answer.total).toBe(150);
+      expect(answer.has_more).toBe(true);
+    });
+
     it('(a) sad: entry_id inválido → {error, next_step} y cero queries', async () => {
       const { deps, tools } = buildTools();
 
@@ -384,7 +402,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
       const answer = await run(tools, 'get_journal_entry', { entry_id: 404 });
 
-      expect(answer).toEqual({ error: 'ACC_FIND_002' });
+      expect(answer).toEqual({
+        error: 'No se pudo completar por un fallo interno.',
+      });
     });
   });
 
@@ -566,7 +586,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         limit: 20,
         total_unresolved: 2,
         next_step:
-          'Para reintentar un fallo usa retry_entry_failure (F-13) con su failure_ref; al usuario nómbralo por su label (evento, documento, tienda y fecha), nunca por números internos. Si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
+          'Para reintentar un fallo usa retry_entry_failure con su failure_ref; al usuario nómbralo por su label (evento, documento, tienda y fecha), nunca por números internos. Si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
       });
       expect(
         deps.entryFailureService.storeNamesForCurrentTenant,
@@ -761,6 +781,8 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         },
         next_step:
           'Asiento creado en borrador. Para contabilizarlo usa post_journal_entry citando este ID.',
+        verificado: false,
+        nota: expect.stringContaining('No lo repitas'),
       });
     });
 
@@ -1009,6 +1031,36 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(answer.accounting_entity).toEqual(ENTITY_TAG);
     });
 
+    it('F-3 preview: un periodo que no está abierto no llega a la tarjeta', async () => {
+      const { deps, tools } = buildTools();
+      deps.journalEntriesService.findOne.mockResolvedValue({
+        ...DRAFT,
+        fiscal_period: { name: 'Agosto 2026', status: 'closed' },
+      });
+
+      const result = await preview(tools, 'post_journal_entry', { entry_id: 901 });
+
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('Agosto 2026');
+      expect(result.message).toContain('list_fiscal_periods');
+    });
+
+    it('F-3 handler: el rechazo del servicio lleva código; un fallo interno no', async () => {
+      const { deps, tools } = buildTools();
+      deps.journalEntriesService.findOne.mockResolvedValue(DRAFT);
+      deps.entryFlowService.post.mockRejectedValueOnce(
+        new VendixHttpException(ErrorCodes.FISCAL_PERIOD_NOT_OPEN),
+      );
+      const refused = await run(tools, 'post_journal_entry', { entry_id: 901 });
+      expect(refused.error_code).toBe('FISCAL_PERIOD_NOT_OPEN');
+      expect(refused.next_step).toContain('list_fiscal_periods');
+
+      deps.entryFlowService.post.mockRejectedValueOnce(new Error('timeout'));
+      const unknown = await run(tools, 'post_journal_entry', { entry_id: 901 });
+      expect(unknown.error_code).toBeUndefined();
+      expect(JSON.stringify(unknown)).not.toContain('no se posteó');
+    });
+
     it('F-3 re-verifica: si ya no es draft → {error, next_step}, post intacto', async () => {
       const { deps, tools } = buildTools();
       deps.journalEntriesService.findOne.mockResolvedValue(POSTED);
@@ -1021,7 +1073,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
       const answer = await run(tools, 'post_journal_entry', { entry_id: 901 });
       expect(answer.error).toContain('ya no está en borrador');
-      expect(answer.next_step).toContain('F-1');
+      expect(answer.next_step).toContain('get_journal_entry');
       expect(deps.entryFlowService.post).not.toHaveBeenCalled();
     });
 
@@ -1505,7 +1557,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
 
       expect(result.status).toBe('error');
-      expect(result.message).toContain('F-9');
+      expect(result.message).toContain('list_account_mappings');
       expect(
         deps.accountMappingService.bulkUpsertMappings,
       ).not.toHaveBeenCalled();
@@ -1638,7 +1690,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         {},
       );
       expect(previewResult.status).toBe('warning');
-      expect(previewResult.target).toContain('2 override(s)');
+      expect(previewResult.target).toContain('2 personalización(es)');
       expect(previewResult.changes).toHaveLength(2);
 
       const answer = await run(tools, 'reset_account_mappings', {});
@@ -1665,7 +1717,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       const result = await preview(tools, 'reset_account_mappings', {});
 
       expect(result.status).toBe('error');
-      expect(result.message).toContain('No hay overrides');
+      expect(result.message).toContain('No hay personalizaciones');
       expect(
         deps.accountMappingService.resetToDefaults,
       ).not.toHaveBeenCalled();
@@ -1720,7 +1772,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         store: 'Tienda Centro',
       });
       expect(JSON.stringify(answer)).not.toMatch(/\b(77|4821)\b/);
-      expect(answer.next_step).toContain('F-12');
+      expect(answer.next_step).toContain('list_entry_failures');
     });
 
     it('FQ1 fix3 · DT-68: la tarjeta de confirmación y el error de encolado no llevan ids', async () => {
@@ -1745,7 +1797,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         failure_id: 77,
       });
       expect(answer.error).toBe(
-        'Queue rejected job for Tienda Centro failure el documento',
+        'No se pudo completar por un fallo interno.',
       );
       // El «3» de «fallido (3 intento(s))» es el conteo, no un id: se mira el mensaje.
       expect(previewResult.message).not.toMatch(/#|\b(3|7|77|4821)\b|_id/);
@@ -1802,7 +1854,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
 
       expect(answer.error).toBe('No identifiqué el asiento pendiente.');
-      expect(answer.next_step).toContain('F-12');
+      expect(answer.next_step).toContain('list_entry_failures');
       expect(deps.entryFailureService.findOneForCurrentTenant).not.toHaveBeenCalled();
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
     });

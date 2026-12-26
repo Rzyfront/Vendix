@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { notification_type_enum, notifications, Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { NotificationsSseService } from './notifications-sse.service';
@@ -19,6 +19,9 @@ import {
   offersNoSound,
 } from './flows/notification-flow-policy.service';
 import { getNotificationFlow } from './flows/notification-flow-catalog';
+import { NoticeSilenceService } from './silence/notice-silence.service';
+import { ReadyEmail } from './silence/notice-silence.util';
+import { VendixWhatsappOutboxService } from './vendix-whatsapp/vendix-whatsapp-outbox.service';
 
 /** How long the whole-staff list of a broadcast e-mail is reused. */
 export const BROADCAST_TARGETS_TTL_MS = 10_000;
@@ -91,6 +94,11 @@ export interface NotificationDeliveryPayload {
    * un aviso miran aquí qué ya salió (QUI-1196).
    */
   data?: Record<string, unknown> | null;
+  /**
+   * Correo ya armado que esperó el fin del silencio de la persona (QUI-1395):
+   * sale tal cual, sin plantilla.
+   */
+  email?: ReadyEmail | null;
 }
 
 /** Correo de un aviso difundido a toda la tienda (sin destinatarios elegidos). */
@@ -131,7 +139,8 @@ export interface QueueBroadcastEmailInput {
  *    subject (con el sonido del flujo), siempre que el flujo tenga la campana
  *    encendida: es el historial.
  * 3. Dispositivo: web push a sus `push_subscriptions` de esa tienda, solo si
- *    su preferencia efectiva de Dispositivo está encendida.
+ *    su preferencia efectiva de Dispositivo está encendida y no está en su
+ *    horario sin molestar ni en pausa (QUI-1395).
  * 4. Correo: fila en `notification_deliveries` (idempotente por dedupe_key)
  *    solo si su preferencia efectiva de Correo está encendida, tiene correo y
  *    el maestro de tienda no lo apagó. La entrega real la hace
@@ -157,6 +166,9 @@ export class NotificationDispatcher {
     private readonly recipients: NotificationRecipientsService,
     private readonly email_service: NotificationEmailService,
     private readonly flow_policy: NotificationFlowPolicyService,
+    private readonly silence: NoticeSilenceService,
+    // QUI-1380: optional so the dispatcher works the same without the Vendix channel.
+    @Optional() private readonly vendix_whatsapp?: VendixWhatsappOutboxService,
   ) {}
 
   async notify(input: NotifyInput): Promise<NotifyRecipientResult[]> {
@@ -238,6 +250,19 @@ export class NotificationDispatcher {
       const definition = flow.flow_key ? getNotificationFlow(flow.flow_key) : undefined;
       const rowOnly = definition !== undefined && offersNoSound(definition);
 
+      // Quiet hours and pause of each staff member: the bell keeps the notice,
+      // the device stays quiet and the e-mail waits in its job (QUI-1395). A
+      // customer's notice is never held.
+      const silent =
+        flow.in_app && !rowOnly
+          ? await this.silence.silentPeople(
+              input.store_id,
+              [...eligible.values()].filter((r) => r.kind === 'staff').map((r) => r.user_id),
+              type,
+              'device',
+            )
+          : new Map<number, Date>();
+
       // A few people at a time (each delivery never throws): a notice to many
       // chosen recipients does not write its rows one after another.
       const delivered: NotifyRecipientResult[] = [];
@@ -250,7 +275,10 @@ export class NotificationDispatcher {
                 in_app: flow.in_app,
                 row_only: rowOnly,
                 sound_id: flow.sound_id,
-                push: !rowOnly && (prefs.get(recipient.user_id)?.push ?? true),
+                push:
+                  !rowOnly &&
+                  !silent.has(recipient.user_id) &&
+                  (prefs.get(recipient.user_id)?.push ?? true),
                 email: wantsEmail(recipient.user_id),
                 emailCapable,
                 storeEmail,
@@ -259,6 +287,14 @@ export class NotificationDispatcher {
           )),
         );
       }
+      // Staff only (checked again by the outbox); never throws nor delays the rest.
+      void this.vendix_whatsapp?.enqueue({
+        store_id: input.store_id,
+        type,
+        data: input.data,
+        flow_key: flow.flow_key,
+        user_ids: delivered.filter((r) => r.status === 'delivered').map((r) => r.user_id),
+      });
       return [...skipped, ...delivered];
     } catch (error) {
       this.logger.error(

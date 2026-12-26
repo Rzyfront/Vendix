@@ -13,7 +13,7 @@ export const CAPABILITY_VEX_EQUIVALENTS: Partial<Record<WorkflowVendixActionName
   'vendix.customer.add_tag': 'tag_customers',
   'vendix.employee.create': 'create_employee',
   'vendix.crm_task.create': 'create_crm_task',
-  'vendix.inventory.adjust': 'create_stock_adjustment',
+  'vendix.inventory.adjust': 'adjust_stock',
   'vendix.inventory.transfer': 'create_stock_transfer',
   'vendix.order.register_payment': 'pay_order',
   'vendix.purchase_order.register_payment': 'record_po_payment',
@@ -27,7 +27,7 @@ export const CAPABILITY_VEX_EQUIVALENTS: Partial<Record<WorkflowVendixActionName
   'vendix.booking.create': 'manage_bookings',
   // QUI-1225 (F3)
   'vendix.customer.find': 'find_customer',
-  'vendix.product.find': 'find_product',
+  'vendix.product.find': 'find_products',
   'vendix.order.find': 'list_orders',
   'vendix.supplier.find': 'find_supplier',
   'vendix.inventory.get_stock': 'get_stock_levels',

@@ -7,8 +7,10 @@ import {
   Injector,
   input,
   OnInit,
+  Signal,
   signal,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
@@ -19,12 +21,15 @@ import {
   concatMap,
   EMPTY,
   filter,
+  finalize,
   forkJoin,
   from,
   interval,
   map,
   merge,
+  Observable,
   of,
+  share,
   skip,
   Subject,
   Subscription,
@@ -36,7 +41,6 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
-  ModalComponent,
   ScrollableTabsComponent,
   SpinnerComponent,
   StatsComponent,
@@ -51,7 +55,6 @@ import {
   TableStatus,
   OpenTableSessionDto,
   TableSession,
-  TransferResult,
 } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
 import {
@@ -63,10 +66,20 @@ import { OpenTableModalComponent } from '../../components/open-table-modal/open-
 import { SeatBookingModalComponent } from '../../components/seat-booking-modal/seat-booking-modal.component';
 import { QuickStatusModalComponent } from '../../components/quick-status-modal/quick-status-modal.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import { TransferTableModalComponent } from '../../components/transfer-table-modal/transfer-table-modal.component';
+import { TableActionsMenuComponent } from '../../components/table-actions-menu/table-actions-menu.component';
+import { TableQuickActionsComponent } from '../../components/table-quick-actions/table-quick-actions.component';
 import { OccupiedTablesBoardComponent } from '../../components/occupied-tables-board/occupied-tables-board.component';
 import { buildOccupiedCards } from '../../utils/occupied-tables.util';
+import { FloorChanges, touchedTableIds } from '../../utils/floor-changes.util';
 import { tablesOpenedBy } from '../../utils/my-tables.util';
+import {
+  buildTableStateActions,
+  hasOpenAccount,
+  permissionCheck,
+  TableActionsRequest,
+  TableStateActionId,
+  tablesWithActions,
+} from '../../utils/table-actions.util';
 import {
   buildDeliveryGroups,
   DeliveryGroup,
@@ -126,11 +139,19 @@ const DELIVERIES_TABLE_EVENTS = new Set<string>([
 ]);
 
 /**
- * Respaldo de «Ocupadas» en su ruta normal: se relee en silencio también a
- * intervalos. Incrustada (QUI-1328) no hay sondeo: productos, abonos y pagos
- * llegan por el stream como `order.list_updated` / `order.items.updated`.
+ * Respaldo de «Ocupadas» y del plano en su ruta normal cuando no hay stream: se
+ * releen en silencio a este intervalo. Es también cada cuánto se mira si ya toca
+ * la lectura completa de respaldo.
  */
 export const OCCUPIED_REFRESH_MS = 15_000;
+
+/**
+ * QUI-1396 — con el stream conectado cada aviso relee solo su mesa. Por si uno
+ * se pierde, el plano completo se relee cada tanto: más seguido en las vistas
+ * que muestran cuentas y de vez en cuando en «Mis entregas».
+ */
+export const OCCUPIED_FULL_READ_MS = 60_000;
+export const FLOOR_FULL_READ_MS = 5 * 60_000;
 
 /**
  * Eventos que cambian una cuenta y con los que `AdminTablesSseService` no relee
@@ -182,8 +203,8 @@ interface TablesStats {
     OpenTableModalComponent,
     SeatBookingModalComponent,
     QuickStatusModalComponent,
-    ModalComponent,
-    TransferTableModalComponent,
+    TableActionsMenuComponent,
+    TableQuickActionsComponent,
   ],
   templateUrl: './tables-floor-page.component.html',
   styleUrl: './tables-floor-page.component.scss',
@@ -217,7 +238,16 @@ export class TablesFloorPageComponent implements OnInit {
   readonly myTables = computed(() =>
     tablesOpenedBy(this.tables(), this.authFacade.user()?.id),
   );
-  /** Relectura inmediata del plano al entrar a «Ocupadas». */
+  /** Mesas tocadas por los avisos, pendientes de releer en el plano. */
+  private readonly floorChanges = new FloorChanges();
+  /** Lo mismo para las cuentas de «Mis entregas». */
+  private readonly deliveryChanges = new FloorChanges();
+  /** Último aviso visto de cada stream, para notar si se saltó alguno. */
+  private readonly lastSeq = new WeakMap<object, number>();
+  /** Se notó un aviso perdido: hay que releer aunque el visible no lo pida. */
+  private readonly missedEvent$ = new Subject<void>();
+  private fullFloorReadAt = Date.now();
+  /** Relectura inmediata del plano al entrar a una vista que muestra cuentas. */
   private readonly refreshOccupied$ = new Subject<void>();
   /** QUI-1326 — mesas con cuenta abierta, de cualquier mesero. */
   readonly occupiedCount = computed(() => buildOccupiedCards(this.tables()).length);
@@ -304,10 +334,35 @@ export class TablesFloorPageComponent implements OnInit {
   readonly seatTable = signal<Table | null>(null);
   readonly isQuickStatusOpen = signal(false);
   readonly quickStatusTable = signal<Table | null>(null);
-  /** Mesa del engranaje de «Ocupadas» (menú de opciones y cambio de mesa). */
-  readonly optionsTable = signal<Table | null>(null);
-  readonly isTableOptionsOpen = signal(false);
-  readonly isTransferOpen = signal(false);
+
+  // ── Menú «⋯» de cada mesa (QUI-1389) ────────────────────────────────
+  private readonly can = computed(() =>
+    permissionCheck(this.authFacade.userPermissions(), this.authFacade.userRoles()),
+  );
+  /** Mesas donde la persona tiene algo que hacer: solo esas muestran «⋯». */
+  readonly actionTableIds = computed(() => tablesWithActions(this.tables(), this.can()));
+  /** Menú abierto de una mesa sin cuenta (libre, reservada o en limpieza). */
+  readonly stateMenu = signal<TableActionsRequest | null>(null);
+  readonly stateActions = computed(() => {
+    const open = this.stateMenu();
+    return open ? buildTableStateActions(this.freshTable(open.table), this.can()) : [];
+  });
+  /**
+   * Mesas con cuenta sobre las que se está actuando. Casi siempre una: la
+   * anterior solo se conserva si aún tiene algo en curso (un envío a cocina).
+   */
+  readonly accountMenus = signal<(TableActionsRequest & { key: number })[]>([]);
+  private readonly accountMenuRefs = viewChildren<TableQuickActionsComponent>('accountMenu');
+  private lastMenuKey = 0;
+  readonly openActionsTableId = computed(
+    () =>
+      this.stateMenu()?.table.id ??
+      this.accountMenuRefs().find((menu) => menu.menuOpen())?.table().id ??
+      null,
+  );
+  /** Abrir o sentar desde «⋯» no sale del plano; tocar la mesa sí entra a la cuenta. */
+  readonly stayOnFloor = signal(false);
+  private readonly refreshFloor$ = new Subject<void>();
 
   /**
    * Live counts de mesas con sesión abierta, alimentados por el SSE
@@ -318,6 +373,7 @@ export class TablesFloorPageComponent implements OnInit {
   readonly liveCounts = computed<Map<number, AdminTablesLivePayload>>(
     () => this.adminTablesSseService.tablesLive(),
   );
+  readonly paidSessionIds = this.adminTablesSseService.paidSessionIds;
   readonly sseConnectionState = computed(
     () => this.adminTablesSseService.connectionState(),
   );
@@ -380,27 +436,27 @@ export class TablesFloorPageComponent implements OnInit {
   });
 
   constructor() {
+    const tableEvents$ = this.liveEvents(this.adminTablesSseService.lastEvent);
+    const kitchenEvents$ = this.liveEvents(this.kdsSse.lastEvent);
+
     // «Mis entregas» en vivo: mientras es la vista activa, los eventos de
     // mesas y del KDS (plato listo, entregado, línea nueva…) de MIS mesas
     // releen la lista en silencio; los de mesas ajenas no. La ventana junta las
     // ráfagas (un envío a cocina trae varios) sin esperar a que haya silencio.
-    // `skip(1)`: el valor que ya tenían las señales no es un evento nuevo.
     merge(
-      toObservable(this.adminTablesSseService.lastEvent).pipe(
-        skip(1),
+      tableEvents$.pipe(
         filter(
           (e) =>
-            e != null &&
             (e.type.startsWith('kitchen.') || DELIVERIES_TABLE_EVENTS.has(e.type)) &&
             this.tableEventTouchesMine(e.type, e.data),
         ),
+        tap((e) => this.deliveryChanges.add(e.data)),
       ),
-      toObservable(this.kdsSse.lastEvent).pipe(
-        skip(1),
-        filter(
-          (e) => e != null && e.type.startsWith('ticket.') && this.ticketTouchesMine(e),
-        ),
+      kitchenEvents$.pipe(
+        filter((e) => e.type.startsWith('ticket.') && this.ticketTouchesMine(e)),
+        tap((e) => this.deliveryChanges.add('ticket' in e ? e.ticket : null)),
       ),
+      this.missedEvent$,
     )
       .pipe(
         filter(() => this.view() === 'deliveries'),
@@ -410,65 +466,119 @@ export class TablesFloorPageComponent implements OnInit {
         filter(() => this.view() === 'deliveries' && this.deliveriesBusy() == null),
         takeUntilDestroyed(),
       )
-      .subscribe(() => this.loadDeliveries({ silent: true }));
+      .subscribe(() => this.loadDeliveries({ silent: true, onlyChanged: true }));
 
-    // «Ocupadas» en vivo: productos, cocina y pagos releen el plano en silencio
-    // (sin «Cargando» ni avisos; si falla, queda lo que ya estaba en pantalla).
+    // «Ocupadas» y el plano en vivo: productos, cocina y pagos releen sus mesas
+    // en silencio (sin «Cargando»; si falla, queda lo que ya estaba en pantalla).
     const occupiedLive$ = merge(
-      toObservable(this.adminTablesSseService.lastEvent).pipe(
-        skip(1),
+      tableEvents$.pipe(
         filter(
-          (e) =>
-            e != null &&
-            (e.type.startsWith('kitchen.') ||
-              OCCUPIED_TABLE_EVENTS.has(e.type)),
+          (e) => e.type.startsWith('kitchen.') || OCCUPIED_TABLE_EVENTS.has(e.type),
         ),
+        tap((e) => this.floorChanges.add(e.data)),
       ),
-      toObservable(this.kdsSse.lastEvent).pipe(
-        skip(1),
-        filter((e) => e != null && e.type.startsWith('ticket.')),
+      kitchenEvents$.pipe(
+        filter((e) => e.type.startsWith('ticket.')),
+        tap((e) => this.floorChanges.add('ticket' in e ? e.ticket : null)),
       ),
-      toObservable(this.embedded).pipe(
-        switchMap((embedded) => (embedded ? EMPTY : interval(OCCUPIED_REFRESH_MS))),
-        filter(() => !document.hidden),
-      ),
+      this.missedEvent$,
     ).pipe(
-      filter(() => this.view() === 'occupied'),
+      filter(() => this.showsAccounts()),
       auditTime(DELIVERIES_LIVE_WINDOW_MS),
     );
-    // Incrustada, al reconectar se recupera lo que pasó en el corte, en
-    // cualquier pestaña: estados del plano, conteos y cuentas.
+    // Respaldo: si un aviso se pierde, el plano se corrige solo.
+    const backup$ = interval(OCCUPIED_REFRESH_MS).pipe(
+      filter(() => !document.hidden && this.isFullReadDue()),
+      tap(() => this.floorChanges.addAll()),
+    );
+    // Al reconectar se recupera lo que pasó en el corte, en cualquier pestaña:
+    // estados del plano, conteos y cuentas.
     const snapshotsBefore = this.adminTablesSseService.snapshotCount();
     const reconnected$ = toObservable(this.adminTablesSseService.snapshotCount).pipe(
-      filter((count) => this.embedded() && count > snapshotsBefore + 1),
+      filter((count) => count > snapshotsBefore + 1),
+      tap(() => this.floorChanges.addAll()),
     );
     merge(
       merge(occupiedLive$, this.refreshOccupied$).pipe(
-        filter(() => this.view() === 'occupied'),
+        filter(() => this.showsAccounts()),
       ),
       reconnected$,
+      backup$,
+      this.refreshFloor$,
     )
       .pipe(
         filter(() => !this.isLoading()),
-        switchMap(() =>
-          this.tablesService.getFloorMap().pipe(
-            tap(() => this.floorFailed.set(false)),
-            catchError(() => of(null)),
-          ),
-        ),
+        switchMap(() => this.readTouchedTables()),
         takeUntilDestroyed(),
       )
       .subscribe(() => {
-        // Solo se llega aquí en «Mis entregas» tras una reconexión.
+        // Solo se llega aquí en «Mis entregas» tras una reconexión, el respaldo o una acción.
         if (this.view() === 'deliveries' && this.deliveriesBusy() == null) {
           this.loadDeliveries({ silent: true });
         }
       });
   }
 
+  /**
+   * Avisos nuevos de un stream (el valor que la señal ya tenía no cuenta). Dos
+   * avisos seguidos dejan ver solo el último: si el número salta, se relee todo.
+   */
+  private liveEvents<T extends { seq?: number }>(source: Signal<T | null>): Observable<T> {
+    this.lastSeq.set(source, source()?.seq ?? 0);
+    return toObservable(source).pipe(
+      skip(1),
+      filter((e): e is NonNullable<typeof e> => e != null),
+      tap((e) => {
+        if (e.seq == null) return;
+        if (e.seq > (this.lastSeq.get(source) ?? 0) + 1) {
+          this.floorChanges.addAll();
+          this.deliveryChanges.addAll();
+          this.missedEvent$.next();
+        }
+        this.lastSeq.set(source, e.seq);
+      }),
+      share(),
+    );
+  }
+
+  /** ¿Ya toca releer el plano completo por si se perdió algún aviso? */
+  private isFullReadDue(): boolean {
+    const accounts = this.showsAccounts();
+    const live = this.adminTablesSseService.connectionState() === 'open';
+    if (accounts && !live && !this.embedded()) return true;
+    const every = accounts ? OCCUPIED_FULL_READ_MS : FLOOR_FULL_READ_MS;
+    // Se mira cada 15 s y la marca es de cuando llegó la respuesta: sin margen,
+    // siempre faltaría un instante y se esperaría una vuelta más.
+    return Date.now() - this.fullFloorReadAt >= every - OCCUPIED_REFRESH_MS / 2;
+  }
+
+  /** Relee en silencio las mesas tocadas; sin avisos pendientes, todo el plano. */
+  private readTouchedTables(): Observable<unknown> {
+    const touched = this.floorChanges.take();
+    const ids = touchedTableIds(
+      touched,
+      this.tables(),
+      this.tablesService.isReadingFloor(),
+    );
+    if (ids !== 'all' && ids.length === 0) return EMPTY;
+    let done = false;
+    return this.tablesService.getFloorMap(ids === 'all' ? null : ids).pipe(
+      tap(() => {
+        done = true;
+        this.floorFailed.set(false);
+        if (ids === 'all') this.fullFloorReadAt = Date.now();
+      }),
+      catchError(() => of(null)),
+      finalize(() => {
+        if (!done) this.floorChanges.restore(touched);
+      }),
+    );
+  }
+
   ngOnInit(): void {
-    this.loadFloor();
-    if (this.needsKitchenStream()) this.connectKitchenStream();
+    this.loadFloor({ shared: true });
+    // Todas las vistas muestran cómo va la cocina de cada mesa.
+    this.connectKitchenStream();
     interval(30_000)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.deliveriesNow.set(Date.now()));
@@ -484,15 +594,16 @@ export class TablesFloorPageComponent implements OnInit {
     });
   }
 
-  loadFloor(): void {
+  loadFloor(opts: { shared?: boolean } = {}): void {
     this.isLoading.set(true);
     this.tablesService
-      .getFloorMap()
+      .getFloorMap(null, opts)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.isLoading.set(false);
           this.floorFailed.set(false);
+          this.fullFloorReadAt = Date.now();
           // «Mis entregas» depende de cuáles son mis mesas: se carga después.
           if (this.view() === 'deliveries') this.loadDeliveries();
         },
@@ -504,6 +615,16 @@ export class TablesFloorPageComponent implements OnInit {
           );
         },
       });
+  }
+
+  /**
+   * Relee el plano sin desmontarlo: conserva el acercamiento y la posición.
+   * `loadFloor` muestra «Cargando» y vuelve a encuadrar. Siempre completo: una
+   * acción puede tocar varias mesas y los avisos pendientes ser de otras.
+   */
+  refreshFloor(): void {
+    this.floorChanges.addAll();
+    this.refreshFloor$.next();
   }
 
   onHeaderAction(id: string): void {
@@ -520,13 +641,16 @@ export class TablesFloorPageComponent implements OnInit {
   /**
    * Lee las cuentas de mis mesas. `silent` (recarga en vivo): no muestra
    * «Cargando», no avisa con toasts y, si una cuenta no se pudo leer, conserva
-   * la que ya estaba en pantalla.
+   * la que ya estaba en pantalla. `onlyChanged`: relee solo las cuentas que
+   * tocaron los avisos y conserva las demás.
    */
-  loadDeliveries(opts: { silent?: boolean } = {}): void {
+  loadDeliveries(opts: { silent?: boolean; onlyChanged?: boolean } = {}): void {
     const silent = opts.silent === true;
     const ids = Array.from(this.mySessionIds());
     this.deliveriesNow.set(Date.now());
     this.deliveriesRequest?.unsubscribe();
+    if (!opts.onlyChanged) this.deliveryChanges.addAll();
+    const touched = this.deliveryChanges.take();
     if (ids.length === 0) {
       this.deliverySessions.set([]);
       this.deliveriesError.set(null);
@@ -536,13 +660,34 @@ export class TablesFloorPageComponent implements OnInit {
     }
     if (!silent) this.deliveriesLoading.set(true);
     const previous = new Map(this.deliverySessions().map((s) => [s.id, s]));
+    const mine = this.myTables();
+    const touchedTables = touchedTableIds(touched, mine);
+    const changed =
+      touchedTables === 'all'
+        ? null
+        : new Set(
+            mine
+              .filter((t) => touchedTables.includes(t.id))
+              .map((t) => t.active_session?.id),
+          );
+    let done = false;
     this.deliveriesRequest = forkJoin(
-      ids.map((id) =>
-        this.tablesService.getSession(id).pipe(catchError(() => of(null))),
-      ),
+      ids.map((id) => {
+        const known = previous.get(id);
+        return known && changed && !changed.has(id)
+          ? of(known)
+          : this.tablesService.getSession(id).pipe(catchError(() => of(null)));
+      }),
     )
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => {
+          // Reemplazada a medias por otra carga: esta la hereda.
+          if (!done) this.deliveryChanges.restore(touched);
+        }),
+      )
       .subscribe((sessions) => {
+        done = sessions.every((s) => s != null);
         const loaded = sessions
           .map((s, i) => s ?? (silent ? previous.get(ids[i]) ?? null : null))
           .filter((s): s is TableSession => s != null);
@@ -677,14 +822,27 @@ export class TablesFloorPageComponent implements OnInit {
     );
   }
 
+  /**
+   * Con el plano a la vista, una pestaña elegida con el mouse suelta el foco para
+   * que las flechas muevan el mapa. Con teclado (`detail` 0) lo conserva.
+   */
+  releaseTabFocus(ev: MouseEvent): void {
+    if (ev.detail === 0 || (this.view() !== 'all' && this.view() !== 'mine')) return;
+    if (ev.target instanceof Element) ev.target.closest<HTMLElement>('[data-tab-id]')?.blur();
+  }
+
   onTabChanged(id: string): void {
     const view = toFloorView(id);
-    if (view === this.view()) return;
+    const previous = this.view();
+    if (view === previous) return;
     this.view.set(view);
-    if (this.needsKitchenStream()) this.connectKitchenStream();
     if (view === 'deliveries') this.loadDeliveries();
     // Entra con las cuentas al día, sin vaciar lo que ya se ve.
-    if (view === 'occupied') this.refreshOccupied$.next();
+    // Desde «Mis entregas», el plano pudo quedar atrás: ahí no se relee solo.
+    if (view === 'occupied' || (previous === 'deliveries' && this.showsAccounts())) {
+      this.floorChanges.addAll();
+      this.refreshOccupied$.next();
+    }
     try {
       localStorage.setItem(this.viewStorageKey(), view);
     } catch {
@@ -709,8 +867,9 @@ export class TablesFloorPageComponent implements OnInit {
     this.kdsSse.connect();
   }
 
-  private needsKitchenStream(): boolean {
-    return this.view() === 'deliveries' || this.view() === 'occupied';
+  /** «Ocupadas» y el plano muestran el estado y el saldo de cada cuenta. */
+  private showsAccounts(): boolean {
+    return this.view() !== 'deliveries';
   }
 
   private viewStorageKey(): string {
@@ -726,6 +885,7 @@ export class TablesFloorPageComponent implements OnInit {
   }
 
   onTableClick(t: Table): void {
+    this.stayOnFloor.set(false);
     const status = t.effective_status ?? t.status;
     // Shortcut 1: occupied + active session → navigate (current behavior).
     if (status === 'occupied' && t.active_session) {
@@ -775,38 +935,97 @@ export class TablesFloorPageComponent implements OnInit {
   }
 
   onQuickStatusChanged(_status: TableStatus): void {
-    // Modal already closed itself; reload the floor map to reflect the
-    // new status on every cell.
+    // Modal already closed itself; re-read the floor to reflect the new
+    // status, keeping the operator's zoom and position.
     this.closeQuickStatus();
-    this.loadFloor();
+    this.refreshFloor();
   }
 
-  /** Engranaje de «Ocupadas»: las mismas acciones del menú «Opciones» de la cuenta. */
-  openTableOptions(t: Table): void {
-    this.optionsTable.set(t);
-    this.isTableOptionsOpen.set(true);
+  /** La mesa como está ahora en el plano, no como estaba al abrir el menú. */
+  private freshTable(table: Table): Table {
+    return this.tables().find((t) => t.id === table.id) ?? table;
   }
 
-  openTransfer(): void {
-    this.isTableOptionsOpen.set(false);
-    this.isTransferOpen.set(true);
-  }
-
-  openOptionsStatus(): void {
-    const t = this.optionsTable();
-    this.isTableOptionsOpen.set(false);
-    if (t) this.openQuickStatus(t);
-  }
-
-  /** El modal ya hizo el traslado y avisa sus propios errores. */
-  onTransferConfirmed(result: TransferResult): void {
-    this.isTransferOpen.set(false);
-    this.toastService.success(
-      result.mode === 'swap'
-        ? 'Cuentas intercambiadas entre mesas'
-        : 'Cuenta trasladada a la mesa de destino',
+  /** «⋯» del plano y de «Ocupadas». */
+  openTableActions({ table, anchor }: TableActionsRequest): void {
+    const fresh = this.freshTable(table);
+    if (!hasOpenAccount(fresh)) {
+      this.stateMenu.set({ table: fresh, anchor });
+      return;
+    }
+    const busy = new Set(
+      this.accountMenuRefs()
+        .filter((menu) => menu.busy())
+        .map((menu) => menu.anchor()),
     );
-    this.loadFloor();
+    this.accountMenus.update((menus) => [
+      ...menus.filter((menu) => busy.has(menu.anchor)),
+      { table: fresh, anchor, key: ++this.lastMenuKey },
+    ]);
+  }
+
+  /** Al volver, el plano queda con el mismo acercamiento y posición. */
+  rememberFloorView(): void {
+    this.floorMap()?.rememberView();
+  }
+
+  closeAccountMenu(key: number): void {
+    this.accountMenus.update((menus) => menus.filter((menu) => menu.key !== key));
+  }
+
+  onStateAction(id: string): void {
+    const menu = this.stateMenu();
+    this.stateMenu.set(null);
+    if (!menu) return;
+    menu.anchor.focus({ preventScroll: true });
+    const table = this.freshTable(menu.table);
+    const action = buildTableStateActions(table, this.can()).find((a) => a.id === id);
+    if (!action || action.disabled) {
+      this.toastService.warning(`${table.name} cambió en otro equipo. Revisa su estado.`);
+      this.refreshFloor();
+      return;
+    }
+    this.runStateAction(action.id, table);
+  }
+
+  private runStateAction(id: TableStateActionId, table: Table): void {
+    switch (id) {
+      case 'open':
+        this.stayOnFloor.set(true);
+        this.selectedTable.set(table);
+        this.isOpenModalOpen.set(true);
+        return;
+      case 'seat':
+        this.stayOnFloor.set(true);
+        this.seatTable.set(table);
+        this.isSeatModalOpen.set(true);
+        return;
+      case 'status':
+        this.openQuickStatus(table);
+        return;
+      case 'release':
+        this.releaseTable(table);
+        return;
+    }
+  }
+
+  /** «Dejar libre»: lo mismo que tocar la píldora «Limpieza». */
+  private releaseTable(table: Table): void {
+    this.tablesService
+      .releaseTable(table.id, table.active_session?.id ?? null)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toastService.success(`${table.name} disponible`);
+          this.refreshFloor();
+        },
+        error: (err: unknown) => {
+          this.toastService.error(
+            typeof err === 'string' ? err : 'No se pudo marcar la mesa como disponible',
+          );
+          this.refreshFloor();
+        },
+      });
   }
 
   closeSeatModal(): void {
@@ -815,7 +1034,8 @@ export class TablesFloorPageComponent implements OnInit {
   }
 
   onBookingSeated(): void {
-    this.loadFloor();
+    if (this.stayOnFloor()) this.refreshFloor();
+    else this.loadFloor();
   }
 
   onOpenSession(dto: OpenTableSessionDto): void {
@@ -832,6 +1052,10 @@ export class TablesFloorPageComponent implements OnInit {
           this.isOpenModalOpen.set(false);
           this.selectedTable.set(null);
           this.toastService.success(`Mesa abierta — sesión #${session.id}`);
+          if (this.stayOnFloor()) {
+            this.refreshFloor();
+            return;
+          }
           this.router.navigate([
             '/admin/restaurant-ops/tables/session',
             session.id,
@@ -842,7 +1066,8 @@ export class TablesFloorPageComponent implements OnInit {
           this.isOpeningSession.set(false);
           this.isOpenModalOpen.set(false);
           this.selectedTable.set(null);
-          this.loadFloor();
+          if (this.stayOnFloor()) this.refreshFloor();
+          else this.loadFloor();
           const msg = typeof err === 'string' ? err : 'Error al abrir la mesa';
           this.toastService.warning(
             msg.toLowerCase().includes('abierta') ||

@@ -80,22 +80,14 @@
               (ngModelChange)="onPeriodFilterChange($any($event))"
             />
           </div>
-          <div class="md:col-span-3">
-            <app-input
-              label="Desde"
-              type="date"
-              size="sm"
-              [control]="dateRange.controls.from"
-            />
-          </div>
-          <div class="md:col-span-3">
-            <app-input
-              label="Hasta"
-              type="date"
-              size="sm"
-              [control]="dateRange.controls.to"
-            />
-          </div>
+          <app-date-range-picker
+            class="md:col-span-6"
+            label="Fechas"
+            [block]="true"
+            [initialFrom]="dateRange.controls.from.value"
+            [initialTo]="dateRange.controls.to.value"
+            (dateRangeChange)="dateRange.setValue({ from: $event.from ?? '', to: $event.to ?? '' })"
+          ></app-date-range-picker>
         </div>
       </ng-container>
     </app-list-search-bar>

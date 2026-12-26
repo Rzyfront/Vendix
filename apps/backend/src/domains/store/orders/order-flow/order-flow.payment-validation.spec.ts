@@ -56,7 +56,9 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
       orders: ['update', 'updateMany', 'findFirst'],
       payments: ['update', 'updateMany'],
       order_events: ['findFirst'],
+      refunds: ['findMany'],
     });
+    prismaMock.refunds.findMany.mockResolvedValue([]);
     prismaMock.order_events.findFirst.mockResolvedValue(null);
     prismaMock.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'pending_payment' }]);
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
@@ -126,6 +128,54 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
       service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true }),
     ).rejects.toMatchObject({ errorCode: 'PAYVAL_PARTIAL_PAYMENT' });
     expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1360: venta a crédito con abonos hechos en Cuentas por cobrar', () => {
+    const credit = (amount: number, paid: number, due: number) =>
+      pendingOrder([manualPayment({ id: 5001, amount: new Prisma.Decimal(amount) })], {
+        payment_form: '2',
+        grand_total: new Prisma.Decimal(100000),
+        total_paid: new Prisma.Decimal(paid),
+        remaining_balance: new Prisma.Decimal(due),
+      });
+    const validate = (service: OrderFlowService) =>
+      service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true });
+
+    it.each([
+      ['mayor que el saldo', 100000, 40000, 60000, 'Este pago es de $100.000 y a la venta a crédito solo le faltan $60.000'],
+      ['de una venta ya saldada', 100000, 100000, 0, 'ya está pagada'],
+    ])('rechaza una transferencia %s, sin confirmar nada', async (_case, amount, paid, due, text) => {
+      const { service, orderHistoryService } = buildHarness();
+      // El abono entró entre la primera lectura y el bloqueo de la orden.
+      jest.spyOn(service as any, 'getOrder')
+        .mockResolvedValueOnce(credit(amount, 0, 100000))
+        .mockResolvedValue(credit(amount, paid, due));
+
+      await expect(validate(service)).rejects.toMatchObject({
+        errorCode: 'PAYVAL_EXCEEDS_CREDIT_BALANCE',
+        message: expect.stringContaining(text),
+        response: { details: { remaining_balance: due, payment_amount: amount } },
+      });
+      expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+      expect(orderHistoryService.record).not.toHaveBeenCalled();
+    });
+
+    it('la transferencia por el saldo exacto deja la orden en cero', async () => {
+      const { service } = buildHarness();
+      const order = credit(60000, 40000, 60000);
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+      prismaMock.orders.findUnique = jest.fn().mockResolvedValue({ ...order, store_id: 100 });
+      prismaMock.payments.findMany = jest.fn().mockResolvedValue([{ state: 'succeeded', amount: 60000, withheld_amount: 0 }]);
+      prismaMock.ar_payments = { findMany: jest.fn().mockResolvedValue([{ amount: 40000 }]) };
+      prismaMock.order_installments = { findMany: jest.fn().mockResolvedValue([]) };
+
+      await validate(service);
+
+      expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ total_paid: 100000, remaining_balance: 0 }),
+      }));
+    });
   });
 
   it('ronda 3 P3-1: un rechazo concurrente (payment_rejected después del último comprobante) aborta la validación', async () => {

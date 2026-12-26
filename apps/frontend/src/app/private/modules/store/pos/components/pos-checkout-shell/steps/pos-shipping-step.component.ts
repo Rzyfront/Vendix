@@ -184,6 +184,12 @@ export class PosShippingStepComponent {
    * precio a mano (el backend también lo rechaza).
    */
   readonly canOverridePrice = input(false);
+  /**
+   * QUI-1312 — la orden se crea sin pasar por el cobro, que es quien actualiza
+   * la libreta: una guardada corregida aquí viaja completa y sin su id, para
+   * que la orden quede con la dirección en vista y no con la anterior.
+   */
+  readonly addressForOrderOnly = input(false);
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDeliveryDetails');
   // ── Address capture (owned by shipping step according to method type) ───
   readonly address = signal<AddressPayload | null>(null);
@@ -241,9 +247,18 @@ export class PosShippingStepComponent {
   readonly addressScope = signal<AddressScope | null>(null);
   private readonly shippingEdited = signal(false);
   private readonly freeAddressEdited = signal(false);
+  /** QUI-1312 — la dirección en vista la escribió, ubicó o eligió la persona. */
+  readonly addressByHand = signal(false);
   private quoteGeneration = 0;
   /** Manual tax quotes depend on amount/rate, not on address requotes. */
   private manualQuoteGeneration = 0;
+  /**
+   * Tarifa que el cajero tenía al rechazarse el cobro o el borrador: la
+   * recotización la vuelve a elegir. Vive hasta que llega esa respuesta;
+   * cambiar de método, dirección, cliente o precio la descarta
+   * (`invalidateQuote`).
+   */
+  private rejectedRateId: number | null = null;
   private walletMultiAttemptKey: string | null = null;
   private walletMultiAttemptSignature: string | null = null;
   readonly shippingRateId = signal<number | null>(null);
@@ -861,7 +876,8 @@ export class PosShippingStepComponent {
           .subscribe({
             // Domicilio ya elegido sin dirección: el valor aparece en cuanto llega.
             next: () => {
-              if (!this.address()?.city && this.fixedRateApplies() && !this.manualCostOverride() &&
+              // Con tarifa puesta ya se aplicó: repetirlo perdería la elegida.
+              if (this.shippingRateId() == null && !this.address()?.city && this.fixedRateApplies() && !this.manualCostOverride() &&
                 (!this.originalShipping() || this.hasShippingChanges())) {
                 this.calculateShippingCost();
               }
@@ -1109,12 +1125,24 @@ export class PosShippingStepComponent {
     this.shippingEdited.set(true);
   }
 
+  /**
+   * QUI-1312 — dirección que el cliente escribió en un chat: entra al
+   * formulario como si se hubiera digitado, se ubica si el método cobra por
+   * distancia y la persona la completa o la corrige.
+   */
+  prefillTypedAddress(address: AddressPayload): void {
+    this.beginNewAddress();
+    this.adoptTypedAddress(address);
+    this.locateTypedAddress();
+  }
+
   private setAddress(address: AddressPayload | null, id: number | null): void {
     // Whatever address was in view, its pending location no longer applies.
     this.cancelSavedAddressGeocode();
     this.typedAddressLocatePending = false;
     this.coordsLocationKey = this.hasCoords(address) ? this.locationKey(address) : null;
     this.savedAddressBackfillAllowed = false;
+    this.addressByHand.set(false);
     this.address.set(address);
     this.initialAddress.set(address);
     this.addressId.set(id);
@@ -1281,6 +1309,7 @@ export class PosShippingStepComponent {
   /** Tap on a saved address of the customer (programmatic selections do not emit). */
   onSavedAddressTap(id: number): void {
     this.selectSavedAddress(id);
+    this.addressByHand.set(true);
     this.selectionMade.emit();
   }
 
@@ -1292,12 +1321,18 @@ export class PosShippingStepComponent {
     // Preserve in-progress edits when the current saved address is already open.
     if (this.addressId() !== id || this.addressCustomerId() !== (customer.id ?? null)) {
       this.selectSavedAddress(id, { backfillCoordinates: false });
+      this.addressByHand.set(true);
     }
     this.addressEditing.set(true);
     if (!this.detailsInCliente()) this.goToShipSubStep(1);
   }
 
   onAddressChange(payload: AddressPayload, formDirty = this.addressForm()?.form.dirty ?? true): void {
+    // QUI-1312 — mover solo el punto de una dirección precargada no marca el
+    // formulario como editado: sin esto el punto corregido se perdía.
+    formDirty ||= !!payload.pin_confirmed &&
+      (this.isNewTypedAddress() || (this.addressForOrderOnly() && !this.originalShipping())) &&
+      this.hasCoords(payload) && !this.sameCoords(payload, this.address());
     // Country/municipality lookup and initial form hydration also emit. Only
     // a dirty form opened deliberately can author an existing order's address.
     if (this.originalShipping() &&
@@ -1319,6 +1354,7 @@ export class PosShippingStepComponent {
     if (!this.hasCoords(payload)) this.coordsLocationKey = null;
     else if (!this.sameCoords(payload, this.address())) this.coordsLocationKey = this.locationKey(payload);
     this.address.set(payload);
+    this.addressByHand.set(true);
     this.addressGeocodePrecision.set(payload.geocode_precision ?? null);
     this.addressPinConfirmed.set(!!payload.pin_confirmed);
     if (!this.manualCostOverride() && !this.isPickupMethod()) {
@@ -1398,6 +1434,7 @@ export class PosShippingStepComponent {
 
   private invalidateQuote(preserveBreakdown = false): void {
     this.quoteGeneration++;
+    this.rejectedRateId = null;
     this.isCalculatingShipping.set(false);
     this.quoteError.set(null);
     this.quoteServerFailed.set(false);
@@ -1571,7 +1608,10 @@ export class PosShippingStepComponent {
   }
 
   private calculateShippingCost(): void {
+    // Volver a cotizar lo mismo (p. ej. «Reintentar») no olvida la elección.
+    const rejectedRateId = this.rejectedRateId;
     this.invalidateQuote();
+    this.rejectedRateId = rejectedRateId;
     const generation = this.quoteGeneration;
     const method = this.selectedShippingMethod();
     if (!method || !this.cartState()?.items?.length) return;
@@ -1606,9 +1646,10 @@ export class PosShippingStepComponent {
         this.applyQuoteOptions(method, cached);
         return;
       }
-      if (preview) {
+      if (preview && this.rejectedRateId == null) {
         // La precarga de la ciudad de cobertura sigue en vuelo (o falló): al
         // llegar se aplica sola; sin ella el valor espera a la dirección.
+        // Tras un rechazo no hay precarga en camino: se vuelve a pedir abajo.
         this.resetQuoteResult();
         return;
       }
@@ -1655,16 +1696,19 @@ export class PosShippingStepComponent {
     // B6 — el backend devuelve TODAS las tarifas del método (zona/tipo
     // variados), no solo una. Antes `.find` se quedaba con la primera y
     // descartaba el resto; ahora se conservan todas para el selector y
-    // se preselecciona la tarifa original (si sigue vigente) o la primera.
+    // se preselecciona la tarifa que el cajero tenía al rechazarse el cobro,
+    // la original (si sigue vigente) o la primera.
     const matches = options.filter((o) => o.method_id === method.id);
     this.rateOptions.set(matches);
+    const rejectedRateId = this.rejectedRateId;
+    this.rejectedRateId = null;
     if (matches.length > 0) {
       const original = this.originalShipping();
-      const preferred =
-        original?.shippingRateId != null
-          ? matches.find((o) => (o.rate_id ?? o.id) === original.shippingRateId)
-          : undefined;
-      this.applyRateSelection(preferred ?? matches[0]);
+      const byRate = (rateId: number | null | undefined) =>
+        rateId != null ? matches.find((o) => (o.rate_id ?? o.id) === rateId) : undefined;
+      this.applyRateSelection(
+        byRate(rejectedRateId) ?? byRate(original?.shippingRateId) ?? matches[0],
+      );
     } else {
       this.calculatedShippingCost.set(null);
       this.shippingRateId.set(null);
@@ -1811,6 +1855,23 @@ export class PosShippingStepComponent {
    */
   retryQuote(): void {
     if (this.manualCostOverride()) return;
+    this.calculateShippingCost();
+  }
+
+  /**
+   * El cobro o el borrador se rechazó por el envío (`client_shipping_cost`): las
+   * tarifas fijas guardadas ya no valen. Se borran y se vuelve a cotizar con
+   * la misma tarifa elegida (la recogida en tienda no la conserva); un precio
+   * puesto a mano o el envío original de la orden no se tocan.
+   */
+  requoteRejectedShipping(error: unknown): void {
+    const details = (error as { details?: unknown } | null)?.details;
+    if (!details || typeof details !== 'object' || !('client_shipping_cost' in details)) return;
+    this.fixedQuoteResults.clear();
+    this.fixedQuoteRequests.clear();
+    if (this.manualCostOverride()) return;
+    if (this.originalShipping() && !this.hasShippingChanges()) return;
+    if (!this.isPickupMethod()) this.rejectedRateId = this.shippingRateId() ?? this.rejectedRateId;
     this.calculateShippingCost();
   }
 
@@ -2129,12 +2190,12 @@ export class PosShippingStepComponent {
       : {};
     return {
       address_line1: a?.address_line1 || '',
-      ...(this.customerAlias().trim() && a?.address_line2
+      ...((this.customerAlias().trim() || this.addressForOrderOnly()) && a?.address_line2
         ? { address_line2: a.address_line2 }
         : {}),
       city: a?.city || '',
       state_province: a?.state_province || '',
-      ...(this.customerAlias().trim() && a?.postal_code
+      ...((this.customerAlias().trim() || this.addressForOrderOnly()) && a?.postal_code
         ? { postal_code: a.postal_code }
         : {}),
       country_code: a?.country_code || 'CO',
@@ -2167,7 +2228,8 @@ export class PosShippingStepComponent {
       shippingAddress: this.buildShippingAddress(),
       customerAlias: this.customerAlias().trim() || undefined,
       deliveryNotes: this.notesControl.value || undefined,
-      shippingAddressId: this.isPickupMethod() || this.customerAlias().trim()
+      shippingAddressId: this.isPickupMethod() || this.customerAlias().trim() ||
+        (this.addressForOrderOnly() && this.freeAddressEdited())
         ? undefined : (this.addressId() ?? undefined),
       // El borrador aplica `posShippingRateIdForPayload`; el editor lee
       // `shippingRateId` crudo (su backend ya rechaza costo manual vs tarifa).
@@ -2377,6 +2439,7 @@ export class PosShippingStepComponent {
               change: response.change,
               message: response.message,
               isShippingOrder: true,
+              deliveryType,
             });
           } else {
             this.toastService.show({
@@ -2388,6 +2451,7 @@ export class PosShippingStepComponent {
         },
         error: (error) => {
           this.isProcessing.set(false);
+          this.requoteRejectedShipping(error);
           this.toastService.show({
             variant: 'error',
             title: 'Error',
