@@ -2325,6 +2325,74 @@ describe('ProductsService', () => {
     });
   });
 
+  // El editor reenvía al guardar lo que leyó del detalle.
+  describe('excluido de IVA y categoría fiscal: abrir, editar y guardar', () => {
+    let row: any;
+
+    beforeEach(() => {
+      row = {
+        id: 9,
+        store_id: 1,
+        name: 'Huevos',
+        slug: 'huevos',
+        base_price: 100,
+        state: ProductState.ACTIVE,
+        iva_excluded: true,
+        fiscal_category_code: 'HUEVOS',
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        product_categories: [],
+        product_tax_assignments: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+      // Sin impuestos asignados: otros casos dejan un IVA programado en el doble.
+      mockPrismaService.product_tax_assignments.findMany.mockResolvedValue([]);
+      mockPrismaService.tax_categories.findMany.mockResolvedValue([]);
+      mockPrismaService.products.findFirst.mockImplementation(async () => ({ ...row }));
+      mockPrismaService.products.update.mockImplementation(async ({ data }: any) => {
+        row = { ...row, ...data };
+        return row;
+      });
+      mockPrismaService.$transaction.mockImplementation((callback) =>
+        callback(mockPrismaService),
+      );
+    });
+
+    /** Lo fiscal, tal como el editor lo lee del detalle y lo envía. */
+    const openEditor = async () => {
+      const detail: any = await service.findOne(9);
+      return {
+        tax_category_ids: detail.product_tax_assignments.map((ta: any) => ta.tax_category_id),
+        fiscal_category_code: detail.fiscal_category_code || null,
+        iva_excluded: detail.iva_excluded === true,
+      };
+    };
+
+    it('cambiar solo el precio conserva ambos datos', async () => {
+      const form = await openEditor();
+      await service.update(9, { ...form, base_price: 150 } as UpdateProductDto);
+
+      expect(row).toMatchObject({
+        base_price: 150,
+        iva_excluded: true,
+        fiscal_category_code: 'HUEVOS',
+      });
+      expect(await openEditor()).toEqual(form);
+    });
+
+    it('apagar la marca a propósito sí la quita', async () => {
+      const form = await openEditor();
+      await service.update(9, { ...form, iva_excluded: false } as UpdateProductDto);
+
+      expect(await openEditor()).toEqual({
+        ...form,
+        iva_excluded: false,
+        fiscal_category_code: 'HUEVOS',
+      });
+    });
+  });
+
   describe('update', () => {
     const updateDto: UpdateProductDto = {
       name: 'Updated Product',

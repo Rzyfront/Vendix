@@ -4467,6 +4467,10 @@ export class ProductsService {
       available_for_ecommerce: product.available_for_ecommerce,
       is_featured: product.is_featured,
       allow_pos_price_override: product.allow_pos_price_override,
+      // El editor los lee de este mapeo y los reenvía al guardar: sin ellos,
+      // cualquier edición borraba la marca y la categoría fiscal.
+      iva_excluded: product.iva_excluded,
+      fiscal_category_code: product.fiscal_category_code,
       // Service-specific fields
       service_duration_minutes: product.service_duration_minutes,
       service_duration_unit: product.service_duration_unit,
