@@ -45,6 +45,8 @@ export interface ImportRevertRecord {
   named: ImportRevertItem;
   /** Why it stays. */
   block?: Block;
+  /** The item `block` is of: the stock of a product may be what keeps it. */
+  held_by?: ImportRevertItem;
 }
 
 /** What earlier undos left written on an item. */
@@ -76,10 +78,10 @@ const HEAD_ORDER: readonly ImportRevertItemOutcome['state'][] = ['failed', 'bloc
  * would not be enough (a rejected one first), before «another record of the
  * import stays».
  */
-function mainBlock(blocks: readonly Block[]): Block | undefined {
+function mainBlock(blocks: readonly Required<Pick<ImportRevertRecord, 'block' | 'held_by'>>[]) {
   const weight = (block: Block) =>
     block.ref?.ref_table === 'import_run_items' ? 3 : block.reason === 'approval_required' ? (block.rejected ? 1 : 2) : 0;
-  return [...blocks].sort((a, b) => weight(a) - weight(b))[0];
+  return [...blocks].sort((a, b) => weight(a.block) - weight(b.block))[0];
 }
 
 const blockedState = (block: Block | undefined): 'blocked' | 'approval' =>
@@ -147,7 +149,7 @@ export function importRevertRecords(
       with_stock: false,
       item,
       named,
-      ...(block ? { block } : {}),
+      ...(block ? { block, held_by: item } : {}),
     });
   };
   for (const item of items) {
@@ -160,26 +162,28 @@ export function importRevertRecords(
   }
 
   for (const { item, sizes, parts, stock } of heads) {
-    const outcomes = parts.map(outcomeOf);
+    const outcomes = parts.map((part) => ({ ...outcomeOf(part), part }));
     const state = HEAD_ORDER.find((s) => outcomes.some((o) => o.state === s)) ?? 'out';
     const stays = state === 'blocked' || state === 'failed';
-    const together: ImportRevertItemOutcome[] = [];
+    const together: typeof outcomes = [];
     for (const part of stock) {
       const outcome = outcomeOf(part);
       const partStays = outcome.state === 'blocked' || outcome.state === 'failed';
-      if (stays ? partStays : state === 'reverted' && outcome.state === 'reverted') together.push(outcome);
+      if (stays ? partStays : state === 'reverted' && outcome.state === 'reverted') together.push({ ...outcome, part });
       else if (outcome.state !== 'gone') alone(part, item);
     }
     if (state === 'out') continue;
-    const block = stays ? mainBlock([...outcomes, ...together].flatMap((o) => o.block ?? [])) : undefined;
+    const main = stays
+      ? mainBlock([...outcomes, ...together].flatMap(({ block, part }) => (block ? [{ block, held_by: part }] : [])))
+      : undefined;
     out.push({
       target: 'products',
       sizes,
-      state: state === 'blocked' ? blockedState(block) : state,
+      state: state === 'blocked' ? blockedState(main?.block) : state,
       with_stock: !stays && together.length > 0,
       item,
       named: item,
-      ...(block ? { block } : {}),
+      ...main,
     });
   }
   return out;

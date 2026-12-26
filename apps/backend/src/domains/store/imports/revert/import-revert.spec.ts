@@ -1158,7 +1158,8 @@ describe('what stays, and who said no (u5-22)', () => {
     askedBy.length = 0;
     const view = await h.as({ id: OTHER, permissions: [IMPORT_PERMISSIONS.read] }, () => h.service.latest(RUN_UUID));
     expect(view?.so_far).toEqual(seen.records);
-    expect(askedBy).toEqual([[AUTHOR, false]]);
+    expect(askedBy.length).toBeGreaterThan(0);
+    for (const asked of askedBy) expect(asked).toEqual([AUTHOR, false]);
     // Out of time nobody can approve it any more: both simply stay, and it is still said who said no.
     h.clock.advance(10 * DAY);
     askedBy.length = 0;
@@ -1185,6 +1186,9 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(seen.blocked_records?.map((r) => r.label)).toEqual(['Camiseta · XL']);
     expect(seen.so_far).toEqual([{ ...none, target: 'inventory_adjustments', blocked: 1, approval: 1 }]);
     expect(await file()).toEqual([['Camiseta · XL', 'El inventario tuvo movimientos después (ventas, traslados o ajustes)']]);
+    // Who may only look has no preview: the last undo already says the same.
+    const looked = () => h.as({ id: OTHER, permissions: [IMPORT_PERMISSIONS.read] }, () => h.service.latest(RUN_UUID));
+    expect((await looked())?.so_far).toEqual(seen.so_far);
 
     // The other one is approved: it can be undone, so it is not among the ones that stay.
     handler.blocked.delete(2);
@@ -1193,6 +1197,31 @@ describe('what stays, and who said no (u5-22)', () => {
     // Out of time nothing is calculated again: both stay.
     h.clock.advance(10 * DAY);
     expect(await file()).toHaveLength(2);
+    expect((await looked())?.so_far).toEqual([{ ...none, target: 'inventory_adjustments', blocked: 2 }]);
+  });
+
+  it('a product kept by its stock says the cause its stock left written, in the list and in the file', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    h.addItem(products, 1, 'products', 100, { group_key: 'p', after: { name: 'Camisa' } });
+    h.addItem(products, 2, 'inventory_adjustments', 600, { group_key: 'p', after: null });
+    h.effect(2, { product_id: 100 });
+    Object.assign(h.store.item(1), {
+      revert_status: 'blocked', revert_reason: 'used_downstream', revert_message: 'imports.revert.blocked.used_downstream',
+      revert_ref: { ref_table: 'import_run_items', ref_id: 2 },
+    });
+    Object.assign(h.store.item(2), {
+      revert_status: 'blocked', revert_reason: 'changed_after_import', revert_message: 'imports.revert.stock.entry_without_entity',
+    });
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'changed_after_import' });
+    const cause = 'Su asiento no se puede anular desde aquí; revísalo en Contabilidad';
+    expect((await see(h)).blocked_records).toEqual([
+      expect.objectContaining({ label: 'Camisa', revert_reason: 'changed_after_import', message: cause }),
+    ]);
+    for (const file of [() => h.service.blockedFile(RUN_UUID, ALL), () => h.service.latestBlockedFile(RUN_UUID)]) {
+      expect((await sheetOf(await h.admin(file))).slice(1).map((r) => [r[4], r[5]])).toEqual([['Camisa', cause]]);
+    }
   });
 
   it('a product stays blocked, not waiting, when the approval of its stock was rejected', async () => {

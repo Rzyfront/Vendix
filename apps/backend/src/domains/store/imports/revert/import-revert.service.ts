@@ -2208,17 +2208,22 @@ export class ImportRevertService {
     assertImportUndoOn();
     const caller = this.caller();
     const run = await this.visibleRun(publicId, caller);
-    const base = this.tx.base();
-    let outcome = await this.engine.outcome(base, run);
-    if (outcome.records.some((r) => r.state === 'approval') && this.undoRefusal(run) === null) {
-      // What waited may have been sold since: the same calculation as the list and the figures of the screen.
-      outcome = await this.readOnly(run, caller, async (db, _adoption, tx) => {
-        const { data, held } = await this.decide(db, run, normalizeRequest({ scope: 'all' }), tx);
-        return this.engine.outcome(db, run, data, held);
-      });
-    }
+    const outcome = await this.outcomeNow(run, caller, await this.engine.outcome(this.tx.base(), run));
     assertRevertPermissions(blockedOf(outcome.records).map((r) => r.item), caller);
-    return this.fileOf(base, run, outcome, caller);
+    return this.fileOf(this.tx.base(), run, outcome, caller);
+  }
+
+  /**
+   * `left` = how the undos left the import. While it can still be undone, what
+   * waited for an approval may have been sold since: the same calculation as
+   * the preview, so the list, the figures and the file say the same.
+   */
+  private async outcomeNow(run: ImportRevertRunRow, caller: Caller, left: ImportRevertDecided): Promise<ImportRevertDecided> {
+    if (!left.records.some((r) => r.state === 'approval') || this.undoRefusal(run) !== null) return left;
+    return this.readOnly(run, caller, async (db, _adoption, tx) => {
+      const { data, held } = await this.decide(db, run, normalizeRequest({ scope: 'all' }), tx);
+      return this.engine.outcome(db, run, data, held);
+    });
   }
 
   /** `read` over the run as it is; what a cut page left is recognised in a transaction that rolls back. */
@@ -2357,7 +2362,10 @@ export class ImportRevertService {
   ): Promise<ImportRevertLine[]> {
     const full = new Map(
       (
-        await this.store.liveItems(db, run, { ids: [...new Set(records.flatMap((r) => [r.item.id, r.named.id]))], full: true })
+        await this.store.liveItems(db, run, {
+          ids: [...new Set(records.flatMap((r) => [r.item.id, r.named.id, r.held_by?.id ?? r.item.id]))],
+          full: true,
+        })
       ).map((i) => [i.id, i]),
     );
     const linked = (item: ImportRunItem, entity: string): number | null =>
@@ -2374,14 +2382,15 @@ export class ImportRevertService {
     return records.map((record, index) => {
       const { item, block } = record;
       const row = full.get(item.id) ?? item;
+      const holder = full.get(record.held_by?.id ?? item.id) ?? row;
       const named = full.get(record.named.id) ?? record.named;
       const { product, size: sizeId } = ofCatalog[index];
       const own = isVariant(named) ? importRevertSizeName(named.after ?? named.before) : null;
       const size = canRead(record.named.target, caller) ? (own ?? names.sizes.get(sizeId ?? 0) ?? null) : null;
       const message = block?.rejected
         ? importRevertRejectedText(block.rejected)
-        : block && row.revert_reason === block.reason
-          ? importRevertMessageText(row.revert_message, size)
+        : block && holder.revert_reason === block.reason
+          ? importRevertMessageText(holder.revert_message, size)
           : undefined;
       return {
         target: record.target,
@@ -2632,9 +2641,19 @@ export class ImportRevertService {
     const kinds = (Object.keys(DOCUMENT_TARGETS) as ImportRevertDocuments['kind'][]).filter((kind) =>
       canRead(DOCUMENT_TARGETS[kind], caller),
     );
+    const left = await this.engine.outcome(base, run);
+    // Who may undo asks for the preview, which already says it: it is not calculated twice.
+    const undoes = caller.granted === 'all' || caller.granted.includes(IMPORT_PERMISSIONS.revert);
+    const { records } = undoes
+      ? left
+      : await this.outcomeNow(run, caller, left).catch((error: unknown) => {
+          // «Continuar» goes first: until then, what the undos left written.
+          if (error instanceof VendixHttpException) return left;
+          throw error;
+        });
     return {
       ...view,
-      so_far: await this.engine.soFar(base, run),
+      so_far: importRevertRecordRows(records),
       documents: kinds.length > 0 ? await this.store.documents(base, run, kinds) : [],
     };
   }
@@ -3782,9 +3801,9 @@ export class PrismaImportRevertStore extends ImportRevertStore {
           SELECT f."compensated_by_ref_id" FROM "import_run_effects" f
           WHERE f."run_id" = ${run.id} AND ${tenantSql(scope, 'f')} AND f."kind" = 'accounting_entry'
           UNION
-          SELECT (i."revert_ref" ->> 'ref_id')::int FROM "import_run_items" i
-          WHERE i."run_id" = ${run.id} AND ${tenantSql(scope, 'i')} AND i."revert_status" = 'reverted'
-            AND i."revert_ref" ->> 'ref_table' = 'accounting_entries')
+          SELECT CASE WHEN i."revert_ref" ->> 'ref_table' = 'accounting_entries'
+            THEN (i."revert_ref" ->> 'ref_id')::int END FROM "import_run_items" i
+          WHERE i."run_id" = ${run.id} AND ${tenantSql(scope, 'i')} AND i."revert_status" = 'reverted')
         ORDER BY e."id" DESC LIMIT ${DOCUMENTS_SHOWN}`,
     };
     const out: ImportRevertDocuments[] = [];

@@ -657,6 +657,22 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         expect(asked).toBeInstanceOf(ImportApprovalRequiredError);
         expect(asked).toMatchObject({ status: 'pending', required: 1, approved: 0 });
         expect((await gates()).map((g) => g.store_id)).toEqual([h.c.store_id, h.c.store_id]);
+
+        // Rejected in C: read from A it is the item of C, and only that one, in time and out of time.
+        const asking = (await gates())[1].id;
+        const answer = (status: string) =>
+          h.tx.$executeRaw(Prisma.sql`UPDATE workflow_approval_gates SET status = ${status}::workflow_gate_status_enum WHERE id = ${asking}`);
+        const rejections = (store: HarnessStore, closed: boolean) => w.as(store, () => w.target.revertRejections(items, h.tx, closed));
+        expect(await rejections(h.a, false)).toEqual([]);
+        await answer('rejected');
+        for (const closed of [false, true]) {
+          expect(await rejections(h.a, closed)).toEqual([{ item_id: items[1].id, gate_id: asking }]);
+          // The import is of A: nobody reads it from another store.
+          expect(await rejections(h.c, closed)).toEqual([]);
+        }
+        expect(await w.as(h.a, () => w.target.revertApprovalState(items, h.tx))).toMatchObject({
+          required: 1, rejected: 1, rejections: [{ item_id: items[1].id, gate_id: asking }],
+        });
         await approve();
         const last = await w.undo(second.run, [items[1]]);
         expect(last.outcomes[0].status).toBe('reverted');
