@@ -1699,7 +1699,7 @@ describe('permissions', () => {
     h.addItem(h.table('customers'), 1, 'customers', 1);
     const own = importRevertPermissions('customers', 'created') ?? [];
 
-    const error = await failure(h.as({ id: OTHER, permissions: own }, () => h.service.start(RUN_UUID, { scope: 'all' })));
+    const error = await failure(h.as({ id: OTHER, permissions: [...own] }, () => h.service.start(RUN_UUID, { scope: 'all' })));
     expect(error.getStatus()).toBe(403);
 
     const view = await h.as({ id: OTHER, permissions: [...own, IMPORT_PERMISSIONS.read] }, () =>
