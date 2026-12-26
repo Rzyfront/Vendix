@@ -34,6 +34,8 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../contracts/imports-contract';
+import type { ExistingRawClient } from '../match/import-existing.reader';
+import { createdInWindow, pageAttempts, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../match/import-interrupted';
 import {
   cellText,
   isEmailText,
@@ -257,6 +259,15 @@ function jsonSafe(value: unknown): unknown {
   return value;
 }
 
+/** The writer trims the texts; `hire_date` counts by day and the salary by its amount. */
+function sameValue(column: string, asked: unknown, saved: unknown): boolean {
+  if (column === 'hire_date') return String(saved).slice(0, 10) === String(asked).slice(0, 10);
+  if (column === 'base_salary') return Math.abs(Number(saved) - Number(asked)) <= 0.0051;
+  return String(saved ?? '').trim() === String(asked ?? '').trim();
+}
+
+const accessEffect = (userId: number) => ({ kind: 'user_provisioning' as const, ref_table: 'users', ref_id: userId });
+
 type RawClient = { $queryRaw<T>(query: Prisma.Sql): Promise<T> };
 
 function rows<T>(db: unknown, query: ImportScopedSql): Promise<T[]> {
@@ -371,6 +382,12 @@ interface ExistingEmployee {
   arl_risk_level: number | null;
 }
 
+/** Access a cut page gave before writing the employee. */
+interface AccessLeft {
+  user_created: boolean;
+  role_ids: number[];
+}
+
 interface ParsedEmployee {
   dto: Partial<BulkEmployeeItemDto> & { document_type: string; document_number: string };
   /** Columns of `employees` the row sets. */
@@ -380,7 +397,7 @@ interface ParsedEmployee {
 
 // ─── Adapter ────────────────────────────────────────────────────────────────
 
-export class EmployeesImportTarget implements ImportTargetHandler {
+export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptionHook {
   private readonly logger = new Logger(EmployeesImportTarget.name);
 
   readonly key = 'employees' as const;
@@ -857,6 +874,10 @@ export class EmployeesImportTarget implements ImportTargetHandler {
       pending.push({ row, dto: parsed.dto as BulkEmployeeItemDto });
     }
 
+    // Accounts an earlier attempt of the page left without their employee: the
+    // writer takes them for people the store already had.
+    const left = await this.accessLeft(pending, ctx);
+
     const user = { id: snapshot.user_id, store_id: snapshot.store_id, organization_id: snapshot.organization_id };
     for (let i = 0; i < pending.length; i += WRITER_CHUNK) {
       const chunk = pending.slice(i, i + WRITER_CHUNK);
@@ -876,7 +897,7 @@ export class EmployeesImportTarget implements ImportTargetHandler {
         continue;
       }
       chunk.forEach(({ row }, j) => {
-        results.set(row.id, this.toApplyResult(row, written[j]));
+        results.set(row.id, this.toApplyResult(row, written[j], left));
       });
     }
     return stagingRows.map((row) => results.get(row.id) as ApplyRowResult);
@@ -885,6 +906,7 @@ export class EmployeesImportTarget implements ImportTargetHandler {
   private toApplyResult(
     row: ImportStagingRow,
     written: BulkEmployeeItemResultDto | undefined,
+    left: ReadonlyMap<number, AccessLeft>,
   ): ApplyRowResult {
     const rowId = BigInt(row.id);
     if (!written) {
@@ -908,7 +930,20 @@ export class EmployeesImportTarget implements ImportTargetHandler {
     }
     const employeeId = Number(written.employee.id);
     if (written.action === 'created') {
-      const receipt = written.receipt;
+      const recovered = written.receipt?.user_id != null ? left.get(written.receipt.user_id) : undefined;
+      // That access is of this import too: its undo has to take it away. The
+      // writer invites only the accounts it creates, so nobody was invited.
+      const receipt =
+        written.receipt && recovered
+          ? {
+              employee_id: written.receipt.employee_id,
+              user_id: written.receipt.user_id,
+              user_created: recovered.user_created,
+              store_user_created: true,
+              role_ids_added: [...new Set([...recovered.role_ids, ...written.receipt.role_ids_added])],
+              ...(recovered.user_created ? { invitation_requested: false } : {}),
+            }
+          : written.receipt;
       return {
         row_id: rowId,
         status: 'created',
@@ -926,11 +961,128 @@ export class EmployeesImportTarget implements ImportTargetHandler {
         effects:
           receipt?.user_id != null &&
           (receipt.user_created || receipt.store_user_created || receipt.role_ids_added.length > 0)
-            ? [{ kind: 'user_provisioning', ref_table: 'users', ref_id: receipt.user_id }]
+            ? [accessEffect(receipt.user_id)]
             : [],
       };
     }
     return { row_id: rowId, status: 'updated', entity_id: employeeId };
+  }
+
+  /**
+   * Employees an interrupted page created (§13.4). The document is unique in
+   * the organization, so the employee with the document of the row that the
+   * page created is its own; the writer saves it with its link to the store in
+   * one transaction. The receipt is read back from what is there: only the
+   * access the page is known to have given, never the rest.
+   */
+  async adoptCreated({ unmatched, createdByPage }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const out: AdoptedRows = new Map();
+    const { store_id, organization_id } = ctx.snapshot;
+    const numbers = unmatched.flatMap((row) => text(row.data.document_number) ?? []);
+    const existing = await this.existingEmployees(numbers, { store_id, organization_id }, ctx.tx);
+    const own = await createdByPage('employees', [...existing.values()].map((employee) => employee.id));
+    const saved = await this.readTracked([...own], [], ctx);
+    for (const row of unmatched) {
+      const number = text(row.data.document_number);
+      const current = number ? existing.get(documentKey(text(row.data.document_type) ?? 'CC', number)) : undefined;
+      // Of another import or of a person: the writer answers the row as in any load.
+      if (!current || !own.delete(current.id)) continue;
+      const { dto, provided, issues } = this.parse(row.data, null);
+      const record = saved[current.id] as Record<string, unknown>;
+      // Without a date the writer put the one of that day.
+      const columns = provided.filter((column) => column !== 'hire_date' || text(row.data.hire_date) !== null);
+      const whole =
+        !issues.some((i) => i.severity === 'error') &&
+        current.in_store &&
+        !current.inactive_in_store &&
+        columns.every((column) => sameValue(column, (dto as Record<string, unknown>)[column], record[column]));
+      const receipt = whole ? await this.receiptLeft(current.id, dto.is_user === true, createdByPage, ctx) : null;
+      out.set(
+        row.id,
+        receipt
+          ? {
+              row_id: BigInt(row.id),
+              status: 'created',
+              entity_id: current.id,
+              receipt,
+              effects: receipt.user_id !== null && (receipt.user_created || receipt.store_user_created) ? [accessEffect(receipt.user_id)] : [],
+            }
+          : null,
+      );
+    }
+    return out;
+  }
+
+  /**
+   * Access the page gave with an employee, as far as it can be proved: the
+   * account and the link with the store by when they were made, and the
+   * `employee` role of this store only with one of them (`user_roles` keeps no
+   * date). `null` = the row asked for an access that is not there.
+   */
+  private async receiptLeft(
+    employeeId: number,
+    asked: boolean,
+    createdByPage: InterruptedRows['createdByPage'],
+    ctx: ApplyCtx,
+  ): Promise<(EmployeeProvisioningReceipt & { invitation_requested?: boolean }) | null> {
+    const { store_id, organization_id } = ctx.snapshot;
+    const employee = await ctx.tx.employees.findFirst({ where: { id: employeeId, organization_id }, select: { user_id: true } });
+    const userId = employee?.user_id ?? null;
+    if (userId === null) {
+      return asked ? null : { employee_id: employeeId, user_id: null, user_created: false, store_user_created: false, role_ids_added: [] };
+    }
+    const link = await ctx.tx.store_users.findFirst({ where: { store_id, user_id: userId }, select: { id: true } });
+    const userCreated = (await createdByPage('users', [userId])).has(userId);
+    const linkCreated = link !== null && (await createdByPage('store_users', [link.id])).has(link.id);
+    const roles = userCreated || linkCreated ? await this.storeRoles([userId], ctx) : new Map<number, number[]>();
+    return {
+      employee_id: employeeId,
+      user_id: userId,
+      user_created: userCreated,
+      store_user_created: linkCreated,
+      role_ids_added: roles.get(userId) ?? [],
+      ...(userCreated ? { invitation_requested: (await ctx.tx.password_reset_tokens.count({ where: { user_id: userId } })) > 0 } : {}),
+    };
+  }
+
+  /** The `employee` role each user has in the store, the only one the writer gives. */
+  private async storeRoles(userIds: readonly number[], ctx: ApplyCtx): Promise<Map<number, number[]>> {
+    const { store_id, organization_id } = ctx.snapshot;
+    const found = await ctx.tx.user_roles.findMany({
+      where: { user_id: { in: [...userIds] }, store_id, users: { organization_id }, roles: { name: 'employee' } },
+      select: { user_id: true, role_id: true },
+    });
+    const out = new Map<number, number[]>();
+    for (const { user_id, role_id } of found) if (user_id !== null && role_id !== null) out.set(user_id, [...(out.get(user_id) ?? []), role_id]);
+    return out;
+  }
+
+  /**
+   * Access an earlier attempt of the page gave before it was cut, with no
+   * employee yet, by user: the account when the page made it (still waiting
+   * for the person's first password), or only its link with the store.
+   */
+  private async accessLeft(
+    pending: readonly { row: ImportStagingRow; dto: BulkEmployeeItemDto }[],
+    ctx: ApplyCtx,
+  ): Promise<Map<number, AccessLeft>> {
+    const asked = pending.filter(({ dto }) => dto.is_user);
+    if (asked.length === 0) return new Map();
+    const attempts = await pageAttempts(asked[0].row.table_id, ctx);
+    if (attempts.length < 2) return new Map();
+    const { store_id, organization_id } = ctx.snapshot;
+    const found = await ctx.tx.users.findMany({
+      where: { organization_id, document_number: { in: asked.map(({ dto }) => dto.document_number) }, employees_link: { none: {} } },
+      select: { id: true, state: true, store_users: { where: { store_id }, select: { id: true } } },
+    });
+    const made = (entity: 'users' | 'store_users', ids: number[]) =>
+      createdInWindow(ctx.tx as unknown as ExistingRawClient, ctx, entity, ids, attempts);
+    const accounts = await made('users', found.filter((user) => user.state === 'pending_verification').map((user) => user.id));
+    const links = await made('store_users', found.flatMap((user) => user.store_users.map((link) => link.id)));
+    const left = found.filter((user) => accounts.has(user.id) || user.store_users.some((link) => links.has(link.id)));
+    if (left.length === 0) return new Map();
+    const roles = await this.storeRoles(left.map((user) => user.id), ctx);
+    return new Map(left.map((user) => [user.id, { user_created: accounts.has(user.id), role_ids: roles.get(user.id) ?? [] }]));
   }
 
   /** Tracked columns of `ids` before the write, in `ctx.tx` with the organization explicit. */
