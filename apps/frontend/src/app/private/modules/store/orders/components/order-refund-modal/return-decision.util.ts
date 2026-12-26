@@ -59,11 +59,39 @@ export const PRODUCT_ACTIONS: readonly { value: InventoryAction; icon: IconName 
 const returnableOf = ({ decision, limits, isPart }: ReturnItemState): number =>
   isPart || decision === 'replace' || decision === 'customer_assumes' ? limits.held : limits.returnable;
 
+/** De las que se pueden elegir, las que ya están en la tienda. */
+const inStoreOf = (item: ReturnItemState): number =>
+  (!item.isPart && (item.decision === 'replace' || item.decision === 'customer_assumes')
+    ? item.limits.decidable
+    : item.limits.available) - returnableOf(item);
+
+/** Unas ya están en la tienda y otras no: ninguna respuesta sirve para todas a la vez. */
+export interface ReturnSplit {
+  in_store: number;
+  missing: number;
+  /** Las que van en esta devolución; las demás, en la siguiente. */
+  now: number;
+  /** Al reponer van primero las que ya están: el cliente queda con todas y no se vuelve a partir. */
+  is_store_first: boolean;
+}
+
+export function splitOf(item: ReturnItemState): ReturnSplit | null {
+  // Una parte del dinero de algo sin entregar no mueve el producto.
+  if (item.isPart && !item.limits.is_delivered) return null;
+  const in_store = inStoreOf(item);
+  if (item.quantity <= returnableOf(item) || item.quantity <= in_store) return null;
+  const missing = item.quantity - in_store;
+  const is_store_first = item.decision === 'replace';
+  return { in_store, missing, now: is_store_first ? in_store : missing, is_store_first };
+}
+
 export function productActionLabel(item: ReturnItemState, action: InventoryAction): string {
   if (action === 'restock') return 'Vuelve a la venta';
   if (action === 'write_off') return 'Está dañado';
   if (item.isPart && !item.limits.is_delivered) return 'Sigue en el pedido';
   if (item.quantity > returnableOf(item)) return 'Ya está en la tienda';
+  // Puede ser una que ya está en la tienda o una que tiene el cliente.
+  if (item.quantity <= inStoreOf(item)) return 'No vuelve ahora';
   return item.decision === 'customer_assumes' ? 'Se lo queda el cliente' : 'No volvió';
 }
 
@@ -81,6 +109,7 @@ export function blockedChoice(
 }
 
 export function blockedAction(item: ReturnItemState, action: InventoryAction): boolean {
+  if (splitOf(item)) return true;
   const is_back = item.quantity > returnableOf(item);
   if (action !== 'no_return') return is_back || (item.isPart === true && !item.limits.is_delivered);
   // Devolver todo el dinero de lo que no ha salido lo deja en la tienda: no puede «no volver».

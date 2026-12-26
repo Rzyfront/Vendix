@@ -23,7 +23,9 @@ import {
   RETURN_CHOICES,
   ReturnChoice,
   ReturnItemState,
+  ReturnSplit,
   serialsNeeded,
+  splitOf,
 } from './return-decision.util';
 
 /** `id` nulo: el cambio es para todos los productos elegidos. */
@@ -137,6 +139,30 @@ const OPTION =
         }
 
         @if (first.decision) {
+          @for (item of group.items; track item.orderItem.id) {
+            @if (split(item); as parts) {
+              <div
+                class="p-3 rounded-xl border border-warning/25 bg-warning/10 flex flex-wrap items-center justify-between gap-2"
+                role="status"
+                data-testid="return-split"
+              >
+                <p class="text-sm text-text-primary min-w-0">
+                  De {{ item.quantity }} × «{{ item.orderItem.product_name }}»,
+                  {{ parts.in_store }} ya {{ parts.in_store === 1 ? 'está' : 'están' }} en la tienda y
+                  {{ parts.missing }} {{ parts.missing === 1 ? 'falta' : 'faltan' }} por volver.
+                  Hazlo en dos devoluciones: ahora
+                  {{ parts.is_store_first ? 'lo que ya está en la tienda' : 'lo que falta por volver' }}
+                  y después el resto.
+                </p>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  data-testid="return-split-now"
+                  (clicked)="keepNow(group, item, parts)"
+                >Seguir con {{ parts.now }}</app-button>
+              </div>
+            }
+          }
           <div>
             <p class="text-xs font-semibold text-text-secondary mb-2">¿Qué pasa con el producto?</p>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Qué pasa con el producto">
@@ -260,6 +286,7 @@ export class ReturnDecisionStepComponent {
   ];
   readonly names = namesOf;
   readonly short = isShort;
+  readonly split = splitOf;
   readonly needed = serialsNeeded;
   readonly actionLabel = productActionLabel;
 
@@ -308,6 +335,18 @@ export class ReturnDecisionStepComponent {
 
   setAction(group: DecisionGroup, inventoryAction: InventoryAction): void {
     this.change.emit({ id: group.id, patch: { inventoryAction, returnedSerialIds: [], replaceLater: false } });
+  }
+
+  /** Deja en esta devolución solo las que admiten una misma respuesta. */
+  keepNow(group: DecisionGroup, item: ReturnItemState, { now, is_store_first }: ReturnSplit): void {
+    // Las que ya están en la tienda no vuelven a entrar. Compartida, la respuesta es de todos:
+    // se vuelve a preguntar.
+    const inventoryAction = is_store_first && group.items.length === 1 ? 'no_return' : null;
+    this.change.emit({ id: group.id, patch: { inventoryAction } });
+    this.patch(item, {
+      quantity: now, isOutOfStock: false, replaceLater: false,
+      returnedSerialIds: [], replacementSerialIds: [],
+    });
   }
 
   patch(item: ReturnItemState, patch: Partial<ReturnItemState>): void {

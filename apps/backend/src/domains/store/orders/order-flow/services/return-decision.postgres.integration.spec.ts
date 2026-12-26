@@ -643,6 +643,52 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(await onHand(shop, product)).toBe(before + 2);
     });
 
+    for (const how of ['decisión', 'remisión'] as const) {
+      for (const first of ['restock', 'no_return'] as const) {
+        it(`dos unidades y una ya volvió por ${how}: en dos devoluciones, primero ${first}`, async () => {
+          const shop = await openShop();
+          const product = await addProduct(shop);
+          const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+          // La remisión de prueba no mueve existencias: solo la decisión suma la que volvió.
+          if (how === 'decisión') await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+          else await returnNote(sale, product, 1);
+          const before = await onHand(shop, product);
+          const back = (action: 'restock' | 'no_return', quantity = 1) =>
+            decide(sale, [line(sale.items[0], 'refund', action, { quantity })], { money: cash });
+
+          const { lines } = await as(shop, () => returns.getOptions(sale.id));
+          expect(lines[0]).toMatchObject({ available: 2, returnable: 1, held: 1 });
+          expect(await codeOf(back('restock', 2))).toBe('RET_DECISION_ALREADY_BACK_001');
+
+          await back(first);
+          const second = first === 'restock' ? 'no_return' : 'restock';
+          if (second === 'no_return') {
+            expect(await codeOf(back('restock'))).toBe('RET_DECISION_ALREADY_BACK_001');
+          }
+          await back(second);
+          expect(await onHand(shop, product)).toBe(before + 1);
+          const refunds = await db.refunds.findMany({ where: { order_id: sale.id } });
+          expect(refunds.map((row) => Number(row.amount))).toEqual([1000, 1000]);
+          expect(await codeOf(back('no_return'))).not.toBe('sin error');
+          expect(await onHand(shop, product)).toBe(before + 1);
+        });
+      }
+    }
+
+    it('reponer dos cuando una ya volvió: la que estaba y luego la que falta, cada una entra una vez', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      expect(await onHand(shop, product)).toBe(9);
+      await decide(sale, [line(sale.items[0], 'replace', 'no_return')]);
+      expect(await onHand(shop, product)).toBe(8);
+      const { lines } = await as(shop, () => returns.getOptions(sale.id));
+      expect(lines[0]).toMatchObject({ available: 2, decidable: 2, held: 2 });
+      await decide(sale, [line(sale.items[0], 'replace', 'restock')]);
+      expect(await onHand(shop, product)).toBe(8);
+    });
+
     it('una remisión de un pedido sin decisiones se recibe como siempre', async () => {
       const shop = await openShop();
       const product = await addProduct(shop);
