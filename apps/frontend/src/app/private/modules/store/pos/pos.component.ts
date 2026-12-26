@@ -3417,6 +3417,7 @@ export class PosComponent {
    * in lock-step. `submit as any` is gone — the DTO is typed end-to-end.
    */
   onPaymentSubmitted(submit: PaymentSubmit): void {
+    if (this.isCharging()) return;
     const order = this.readyToPayOrder();
     if (!order || !order.id) {
       this.toastService.error('No hay una orden lista para cobrar.');
@@ -3444,7 +3445,7 @@ export class PosComponent {
         : {}),
       // Al quitar la propina se cobra el saldo completo: `amount` aún la trae.
       ...(submit.amount != null && !submit.removesPriorTip
-        ? { amount: Number(submit.amount) }
+        ? { amount: this.amountWithTip(order, submit) }
         : {}),
       ...(submit.reference ? { payment_reference: submit.reference } : {}),
       ...(submit.tip != null && submit.tip > 0
@@ -3472,6 +3473,20 @@ export class PosComponent {
         : {}),
       ...(submit.walletId != null ? { wallet_id: Number(submit.walletId) } : {}),
     };
+    // Varios métodos: cada tramo viaja en `payments[]`, igual que en el detalle de
+    // la orden. Sin esto todo quedaba registrado en el primer método.
+    const legs = submit.legs ?? [];
+    if (legs.length >= 2) {
+      delete dto.amount;
+      dto.payment_type = 'direct';
+      dto.payments = legs.map((leg) => ({
+        store_payment_method_id: leg.storePaymentMethodId,
+        amount: leg.amount,
+        ...(leg.amountReceived != null ? { amount_received: leg.amountReceived } : {}),
+        ...(leg.reference ? { payment_reference: leg.reference } : {}),
+        ...(leg.bankAccountId != null ? { bank_account_id: leg.bankAccountId } : {}),
+      }));
+    }
     this.isCharging.set(true);
     this.ordersService
       .flowPayOrder(String(order.id), dto)
@@ -3512,6 +3527,15 @@ export class PosComponent {
           );
         },
       });
+  }
+
+  /** El servidor puede cobrar justo `amount`: lleva la propina, que reemplaza a la anterior. */
+  private amountWithTip(order: Order, submit: PaymentSubmit): number {
+    const amount = Number(submit.amount);
+    const tip = Number(submit.tip ?? 0);
+    return tip > 0
+      ? Math.round((amount + tip - (Number(order.tip_amount) || 0)) * 100) / 100
+      : amount;
   }
 
   /**

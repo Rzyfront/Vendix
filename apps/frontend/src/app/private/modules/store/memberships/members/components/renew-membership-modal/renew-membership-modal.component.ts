@@ -47,14 +47,13 @@ import { MembershipsService } from '../../services';
       [(open)]="open"
       title="Renovar membresía"
       [subtitle]="modalSubtitle()"
-      size="md"
       context="membership"
       [amount]="planPrice()"
       [isProcessing]="isSubmitting()"
       (submit)="onCollectorSubmit($event)"
     >
       @if (chargeTax(); as tax) {
-        <app-plan-tax-summary paymentHeader class="mb-3 block" [tax]="tax" />
+        <app-plan-tax-summary paymentHeader class="block" [tax]="tax" />
       }
     </app-payment-modal>
   `,
@@ -107,7 +106,7 @@ export class RenewMembershipModalComponent {
    */
   onCollectorSubmit(submit: PaymentSubmit): void {
     const membership = this.membership();
-    if (!membership) return;
+    if (!membership || this.isSubmitting()) return;
 
     // The membership context always charges against a real store payment method
     // (loaded from the catalog); a null id would mean a manual method, which

@@ -1077,6 +1077,19 @@ export class SplitAccountsPanelComponent {
     this.gatewayUrl.set(null);
     this.paymentOpen.set(true);
   }
+  /** Reinicia el cobrador cuando un cobro con varios métodos quedó a medias. */
+  readonly paymentReset = signal(0);
+
+  /** Lo que identifica un cobro al reintentarlo: método, monto, cuenta y referencia. */
+  private paymentContent(request: Omit<SplitAccountPayDto, 'idempotency_key'>): string {
+    return JSON.stringify([
+      request.store_payment_method_id,
+      Math.round(money(request.amount) * 100),
+      request.payment_reference ?? null,
+      request.bank_account_id ?? null,
+      request.wompi_payment_method ?? null,
+    ]);
+  }
   async pay(submit: PaymentSubmit): Promise<void> {
     const account = this.payingAccount();
     if (!account?.id || this.busy()) return;
@@ -1149,7 +1162,13 @@ export class SplitAccountsPanelComponent {
     try {
       for (let i = 0; i < requests.length; i++) {
         const request = requests[i];
-        const fingerprint = JSON.stringify([account.id, i, request]);
+        // Dos tramos iguales del mismo cobro son pagos distintos; el mismo tramo
+        // reintentado (aunque cambie de posición) conserva su clave.
+        const content = this.paymentContent(request);
+        const twin = requests
+          .slice(0, i)
+          .filter((r) => this.paymentContent(r) === content).length;
+        const fingerprint = JSON.stringify([account.id, twin, content]);
         let key = this.paymentKeys.get(fingerprint);
         if (!key) {
           key = crypto.randomUUID();
@@ -1165,10 +1184,16 @@ export class SplitAccountsPanelComponent {
           registered.push(money(request.amount));
           this.paymentKeys.delete(fingerprint);
         } catch (error) {
+          if (parseApiError(error).errorCode === 'SPLIT_IDEMPOTENCY_CONFLICT') {
+            await this.showAlreadySent(account.id, money(request.amount), fingerprint);
+            return;
+          }
           if (lastSplit) {
             this.applyResult(lastSplit);
             const fresh = lastSplit.accounts.find((a) => a.id === account.id);
             if (fresh) this.payingAccount.set(fresh);
+            // Lo ya registrado sale del reparto: queda por cobrar solo el resto.
+            this.paymentReset.update((n) => n + 1);
           }
           if (multi) {
             const done = registered.length
@@ -1199,6 +1224,36 @@ export class SplitAccountsPanelComponent {
     } finally {
       this.busy.set(false);
     }
+  }
+  /**
+   * El servidor ya tenía ese cobro (se envió antes y la respuesta se perdió):
+   * trae los saldos al día para que la persona no lo cobre otra vez.
+   */
+  private async showAlreadySent(
+    accountId: number,
+    amount: number,
+    fingerprint: string,
+  ): Promise<void> {
+    const before = this.group();
+    await this.reload(true);
+    if (this.destroyed) return;
+    const sent = `El cobro anterior de ${this.currencyFormat.format(amount)} ya se había enviado y no se cobró otra vez.`;
+    const group = this.group();
+    const fresh = group?.accounts.find((a) => a.id === accountId);
+    if (!group || group === before || !fresh) {
+      // Sin saldo al día se conserva la clave: otro intento tampoco duplica.
+      this.toast.warning(`${sent} Recarga la página y revisa los pagos de la cuenta.`);
+      return;
+    }
+    this.paymentKeys.delete(fingerprint);
+    this.changed.emit(group);
+    this.payingAccount.set(fresh);
+    this.paymentReset.update((n) => n + 1);
+    const left = money(fresh.available_to_pay);
+    if (left <= 0) this.paymentOpen.set(false);
+    this.toast.warning(
+      `${sent} Saldo por cobrar de la cuenta: ${this.currencyFormat.format(left)}.`,
+    );
   }
   async confirmPayment(
     account: SplitFinancialAccount,

@@ -346,11 +346,28 @@
     gap: 16px;
   }
 }
-.payment-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
+/* Avisos y datos de la orden dentro de las columnas del cobrador. */
+.payment-slot {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.payment-slot:empty {
+  display: none;
+}
+
+.payment-slot .credit-cap,
+.payment-slot .credit-cap-error {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+}
+
+.payment-slot .paid-lines {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
 }
 
 .credit-cap,
@@ -397,12 +414,4 @@
 .paid-line-amount {
   font-family: var(--font-mono, monospace);
   white-space: nowrap;
-}
-
-/* Qué falta para registrar el pago, junto al botón apagado. */
-.payment-missing {
-  margin: 0;
-  font-size: 0.875rem;
-  text-align: center;
-  color: var(--color-text-secondary);
 }

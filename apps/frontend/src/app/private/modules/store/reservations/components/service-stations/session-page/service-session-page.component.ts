@@ -1439,7 +1439,7 @@ export class ServiceSessionPageComponent {
 
   onPaymentSubmitted(submit: PaymentSubmit): void {
     const order = this.payTarget();
-    if (!order) return;
+    if (!order || this.paying()) return;
     if (submit.storePaymentMethodId == null) {
       this.toast.error('Selecciona un método de pago válido');
       return;

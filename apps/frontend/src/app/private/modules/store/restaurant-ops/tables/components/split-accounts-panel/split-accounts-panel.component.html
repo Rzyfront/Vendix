@@ -360,6 +360,9 @@
 >
     <app-payment-collector
       #collector
+      layout="columns"
+      [autoSelectMethod]="true"
+      [paymentResetKey]="paymentReset()"
       context="order"
       [showKeypad]="true"
       [allowMultiTender]="true"
@@ -375,17 +378,24 @@
       [customer]="paymentCustomer()"
       [isProcessing]="busy()"
       (submit)="pay($event)"
-    />
-    @if (collector.effectiveBase() > paymentAmount() + 0.005) {
-      <p class="mt-2 text-sm font-medium text-[var(--color-destructive)]" role="alert">
-        El cobro de {{ collector.effectiveBase() | currency }} supera el saldo de la cuenta de {{ paymentAmount() | currency }}.
-      </p>
-    } @else if (paymentAmount() - collector.effectiveBase() > 0.005) {
-      <p class="mt-2 text-sm text-[var(--color-text-secondary)]" role="status">
-        Saldo pendiente tras este cobro: <strong>{{ paymentAmount() - collector.effectiveBase() | currency }}</strong>
-      </p>
-    }
-    <div slot="footer" class="grid gap-2">
+    >
+      <div paymentNotice class="empty:hidden">
+        @if (collector.effectiveBase() > paymentAmount() + 0.005) {
+          <p class="text-sm font-medium text-[var(--color-destructive)]" role="alert">
+            El cobro de {{ collector.effectiveBase() | currency }} supera el saldo de la cuenta de {{ paymentAmount() | currency }}.
+          </p>
+        } @else if (paymentAmount() - collector.effectiveBase() > 0.005) {
+          <p class="text-sm text-[var(--color-text-secondary)]" role="status">
+            Saldo pendiente tras este cobro: <strong>{{ paymentAmount() - collector.effectiveBase() | currency }}</strong>
+          </p>
+        }
+      </div>
+    </app-payment-collector>
+    <div slot="footer" class="grid grid-cols-[minmax(96px,170px)_minmax(0,1fr)] gap-x-2.5 gap-y-2">
+      @if (collector.missingHint(); as missing) {
+        <p class="col-span-2 text-center text-sm text-[var(--color-text-secondary)]" role="status" data-testid="payment-missing">{{ missing }}</p>
+      }
+      <app-button variant="outline" [fullWidth]="true" [disabled]="busy()" (clicked)="paymentOpen.set(false)">Cancelar</app-button>
       <app-button
         variant="primary"
         [fullWidth]="true"
@@ -394,9 +404,8 @@
         (clicked)="collector.triggerSubmit()"
       >
         <app-icon slot="icon" name="check-circle" [size]="18" />
-        Cobrar
+        Cobrar {{ collector.effectiveTotal() | currency }}
       </app-button>
-      <app-button variant="ghost" [fullWidth]="true" [disabled]="busy()" (clicked)="paymentOpen.set(false)">Cancelar</app-button>
     </div>
 </app-modal>
 }

@@ -260,6 +260,60 @@ describe('OrderDetailsPageComponent — «Registrar Pago» con un solo método',
       }),
     );
 
+  it('mientras un cobro está en curso no envía otro', () => {
+    const self = pay(of({}));
+    self.ordersService.flowPayOrder.calls.reset();
+    self.isProcessingAction.set(true);
+    self.onPaymentSubmitted({ storePaymentMethodId: 1, methodType: 'cash', mode: 'contado', amount: 595 });
+    expect(self.ordersService.flowPayOrder).not.toHaveBeenCalled();
+  });
+
+  it('un cobro parcial sin respuesta se reintenta con la misma clave; otro monto lleva otra', () => {
+    const self = pay(of({}));
+    self.isManualPayPending.set(true);
+    self.remainingBalance = signal(600);
+    const flow = self.ordersService.flowPayOrder;
+    flow.calls.reset();
+    flow.and.returnValue(throwError(() => new Error('sin respuesta')));
+    const partial = { storePaymentMethodId: 1, methodType: 'cash', mode: 'contado', amount: 200 };
+    self.onPaymentSubmitted(partial);
+    self.onPaymentSubmitted(partial);
+    self.onPaymentSubmitted({ ...partial, amount: 300 });
+    const keys = flow.calls.allArgs().map((args: any[]) => args[1].idempotency_key);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it('si el saldo ya bajó, el mismo monto es otro cobro y lleva otra clave', () => {
+    const self = pay(of({}));
+    self.isManualPayPending.set(true);
+    self.remainingBalance = signal(400);
+    const flow = self.ordersService.flowPayOrder;
+    flow.calls.reset();
+    flow.and.returnValue(throwError(() => new Error('sin respuesta')));
+    const half = { storePaymentMethodId: 1, methodType: 'cash', mode: 'contado', amount: 200 };
+    self.onPaymentSubmitted(half);
+    self.remainingBalance.set(200);
+    self.onPaymentSubmitted(half);
+    const keys = flow.calls.allArgs().map((args: any[]) => args[1].idempotency_key);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it('la propina de «Registrar Pago» viaja aparte y dentro del monto cobrado', () => {
+    const self = pay(of({}));
+    self.isManualPayPending.set(true);
+    self.remainingBalance = signal(50000);
+    self.settingsFacade = { tipPolicy: signal({ manualEnabled: true, suggested: null }) };
+    self.onPaymentSubmitted({
+      storePaymentMethodId: 1, methodType: 'cash', mode: 'contado',
+      amount: 55000, tip: 5000, tipType: 'fixed', tipValue: 5000, amountReceived: 55000,
+    });
+    expect(self.ordersService.flowPayOrder.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ amount: 55000, tip_amount: 5000, amount_received: 55000 }),
+    );
+  });
+
   it('contra entrega no se anuncia como plata recibida', () => {
     const self = pay(of({ order: {}, payment: {}, payment_recorded: false }));
     expect(self.toastService.success).toHaveBeenCalledOnceWith('Queda por cobrar al entregar');

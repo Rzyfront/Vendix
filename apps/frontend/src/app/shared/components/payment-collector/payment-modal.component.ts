@@ -2,9 +2,12 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   input,
   model,
   output,
+  signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 
@@ -49,10 +52,11 @@ import type {
       [dialog]="dialog()"
       (closed)="onModalClosed()"
     >
-      <!-- Datos propios del cobro que abre el modal, antes de los métodos. -->
-      <ng-content select="[paymentHeader]" />
       <app-payment-collector
         #collector
+        layout="columns"
+        [autoSelectMethod]="true"
+        [paymentResetKey]="openings()"
         [amount]="amount()"
         [remainingBalance]="remainingBalance()"
         [paymentMethods]="paymentMethods()"
@@ -83,10 +87,28 @@ import type {
         (requestCustomer)="requestCustomer.emit()"
         (walletLookup)="walletLookup.emit($event)"
         (closed)="close()"
-      />
+      >
+        <!-- Datos propios del cobro que abre el modal, junto al total. -->
+        <ng-container ngProjectAs="[paymentHeader]">
+          <ng-content select="[paymentHeader]" />
+        </ng-container>
+      </app-payment-collector>
 
-      <div slot="footer" class="pm-footer">
+      <div slot="footer" class="payment-actions">
+        @if (collector.missingHint(); as missing) {
+          <p class="payment-actions-missing" role="status" data-testid="payment-missing">{{ missing }}</p>
+        }
         <app-button
+          class="payment-actions-cancel"
+          variant="outline"
+          [fullWidth]="true"
+          [disabled]="isProcessing()"
+          (clicked)="close()"
+        >
+          Cancelar
+        </app-button>
+        <app-button
+          class="payment-actions-submit"
           variant="primary"
           [fullWidth]="true"
           [loading]="isProcessing()"
@@ -96,34 +118,17 @@ import type {
           <app-icon slot="icon" name="check-circle" [size]="18" />
           {{ submitLabel() || ('Cobrar ' + (collector.effectiveTotal() | currency)) }}
         </app-button>
-        <app-button
-          variant="ghost"
-          [fullWidth]="true"
-          [disabled]="isProcessing()"
-          (clicked)="close()"
-        >
-          Cancelar
-        </app-button>
       </div>
     </app-modal>
   `,
-  styles: [
-    `
-      .pm-footer {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        width: 100%;
-      }
-    `,
-  ],
+  styleUrl: './payment-actions.scss',
 })
 export class PaymentModalComponent {
   // Modal chrome
   readonly open = model<boolean>(false);
   readonly title = input<string>('Cobrar');
   readonly subtitle = input<string>();
-  readonly size = input<ModalSize>('md');
+  readonly size = input<ModalSize>('lg');
   readonly submitLabel = input<string>();
   /**
    * Round 3 BLOCKER #1 — the payment modal is ALWAYS a dialog (ARIA + focus
@@ -174,6 +179,15 @@ export class PaymentModalComponent {
   readonly chargeTotal = computed(
     () => this.collectorRef()?.effectiveTotal() ?? this.amount(),
   );
+
+  /** Cada apertura empieza de cero: ni propina, ni montos del cobro anterior. */
+  protected readonly openings = signal(0);
+
+  constructor() {
+    effect(() => {
+      if (this.open()) untracked(() => this.openings.update((n) => n + 1));
+    });
+  }
 
   close(): void {
     this.open.set(false);

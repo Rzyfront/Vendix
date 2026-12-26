@@ -4654,13 +4654,16 @@ export class OrderDetailsPageComponent {
     }${done.reference ? ` (ref. ${done.reference})` : ''}.`;
   }
 
-  /** Mismo contenido que la huella del servidor: métodos, montos y cuota. */
-  private abonoIdempotencyKey(dto: PayOrderDto): string {
+  /**
+   * Mismo contenido que la huella del servidor: métodos, montos y cuota. En contado
+   * suma la propina y el saldo: con otro saldo, el mismo monto es otro cobro.
+   */
+  private abonoIdempotencyKey(dto: PayOrderDto, tip = 0, balance = 0): string {
     const cents = (amount: unknown) => Math.round(Number(amount ?? 0) * 100);
     const legs = dto.payments?.length
       ? dto.payments.map((leg) => [leg.store_payment_method_id, cents(leg.amount)])
       : [[dto.store_payment_method_id, cents(dto.amount)]];
-    const content = JSON.stringify([this.orderId, legs, dto.installment_id ?? null]);
+    const content = JSON.stringify([this.orderId, legs, dto.installment_id ?? null, cents(tip), cents(balance)]);
     if (this.abonoAttempt?.content !== content) {
       this.abonoAttempt = { content, key: crypto.randomUUID() };
     }
@@ -4943,7 +4946,7 @@ export class OrderDetailsPageComponent {
 
   onPaymentSubmitted(submit: PaymentSubmit): void {
     if (this.order()?.active_financial_split_id) return;
-    if (!this.orderId) return;
+    if (!this.orderId || this.isProcessingAction()) return;
 
     // Map the collector's normalized submit → PayOrderDto. A null method id would
     // mean a manual method, which this order context never enables.
@@ -5009,6 +5012,8 @@ export class OrderDetailsPageComponent {
       // charges `amount`: partial when below the balance, exact otherwise.
       // Every other contado lane keeps omitting it (partial not allowed there).
       dto.amount = submit.amount;
+      // Un cobro parcial cuya respuesta se perdió no se registra otra vez al reintentar.
+      dto.idempotency_key = this.abonoIdempotencyKey(dto, submit.tip ?? 0, this.remainingBalance());
     }
 
     // Propina (T3). El collector la trae ya resuelta a monto en `tip`, mas los
@@ -5052,6 +5057,7 @@ export class OrderDetailsPageComponent {
         } else if (!isCredit) {
           this.toastService.success('Queda por cobrar al entregar');
         }
+        this.abonoAttempt = null;
         if (isCredit) this.onAbonoRegistered(res);
         this.loadData();
         // QUI-1303: si la orden es de mesa y la sesión sigue abierta,

@@ -1739,3 +1739,490 @@
     color: var(--color-destructive);
   }
 }
+
+/* ══════════════════════════════ COLUMNS layout ══════════════════════════════
+   Contado en una sola vista. Mobile-first: una columna con el total fijo arriba;
+   desde 768px, dos columnas que llegan al borde del modal (los márgenes
+   negativos igualan el padding del cuerpo de `app-modal`). */
+.pc-cols {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* En celular los hijos viven en `.pc-cols`: así el total queda fijo en todo el
+   recorrido y no solo mientras se ve la primera sección. */
+.pc-cols-left {
+  display: contents;
+}
+
+.pc-cols-right,
+.pc-cols-methods {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+
+.pc-cols-total {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  column-gap: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  // El color de la tienda, más profundo: con cualquier marca, en claro y en
+  // oscuro, el texto blanco alcanza 4.5:1.
+  background: color-mix(in srgb, var(--color-primary) 45%, #000);
+  color: #fff;
+
+  p {
+    margin: 0;
+  }
+}
+
+.pc-cols-total-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pc-cols-total-amount {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.15;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.pc-cols-total-detail {
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+
+.pc-cols-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pc-cols-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.pc-cols-seg {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--color-background);
+  border: 1px solid var(--color-border);
+}
+
+.pc-cols-seg-btn {
+  flex: 1 1 0;
+  min-height: 36px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+
+  &.is-on {
+    border-color: var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+    box-shadow: 0 1px 2px rgba(var(--color-neutral-900-rgb), 0.12);
+  }
+}
+
+.pc-cols-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pc-cols-method,
+.pc-cols-choice {
+  min-width: 0;
+  border: 1.5px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    border-color: var(--color-primary);
+  }
+
+  &.is-on {
+    border-color: var(--color-primary);
+    background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
+    color: var(--vx-primary-text, var(--color-primary));
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.pc-cols-method {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 6px 12px;
+  text-align: left;
+
+  app-icon {
+    flex: 0 0 auto;
+  }
+
+  span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.pc-cols-choice {
+  min-height: 44px;
+  padding: 4px 8px;
+}
+
+.pc-cols-seg-btn,
+.pc-cols-method,
+.pc-cols-choice,
+.pc-cols-icon-btn {
+  &:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
+
+.pc-cols-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface);
+}
+
+.pc-cols-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.pc-cols-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.pc-cols-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+
+  &.is-ok {
+    color: var(--color-success-700);
+  }
+
+  &.is-off {
+    color: var(--color-error);
+  }
+}
+
+.pc-cols-tip {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.pc-cols-tip-edit {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+
+  app-store-user-select {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+}
+
+.pc-cols-cash,
+.pc-cols-cash-main {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+}
+
+.pc-cols-change {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(var(--color-success-rgb), 0.1);
+  color: var(--color-text-primary);
+  font-size: 14px;
+
+  strong {
+    font-size: 17px;
+  }
+
+  &.is-error {
+    background: rgba(var(--color-error-rgb), 0.1);
+    color: var(--color-error);
+  }
+}
+
+.pc-cols-leg {
+  display: grid;
+  grid-template-columns: minmax(98px, 1fr) minmax(0, 1.5fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+
+  & + & {
+    padding-top: 8px;
+    border-top: 1px solid var(--color-border);
+  }
+}
+
+.pc-cols-leg-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.pc-cols-leg-amount {
+  position: relative;
+  min-width: 0;
+
+  .pc-input {
+    text-align: right;
+    font-weight: 700;
+  }
+
+  .is-auto {
+    border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
+    background: color-mix(in srgb, var(--color-primary) 8%, var(--color-surface));
+  }
+}
+
+.pc-cols-auto {
+  // En celular no cabe junto al monto: queda el borde del color de la tienda.
+  display: none;
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  pointer-events: none;
+}
+
+.pc-cols-leg-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.pc-cols-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 40px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--color-text-primary);
+    border-color: var(--color-primary);
+  }
+}
+
+.pc-cols-leg-extra {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 8px;
+
+  > :only-child {
+    grid-column: 1 / -1;
+  }
+}
+
+.pc-cols-leg-wide {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.pc-cols-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.pc-cols-leg-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+
+  .pc-cols-leg-extra > & {
+    grid-column: auto;
+    text-align: right;
+  }
+
+  &.is-error {
+    color: var(--color-error);
+  }
+}
+
+.pc-cols {
+  .pc-input {
+    min-height: 44px;
+    padding: 8px 12px;
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+    // Los campos nativos (lista de cuentas) siguen el tema de la tienda.
+    color-scheme: inherit;
+
+    &.error {
+      background: color-mix(in srgb, var(--color-error) 6%, var(--color-surface));
+    }
+
+    option {
+      background: var(--color-surface);
+      color: var(--color-text-primary);
+    }
+
+    &::placeholder {
+      color: var(--color-text-muted);
+      opacity: 1;
+    }
+  }
+
+  .pc-hint,
+  .pc-warn,
+  .quick-amounts,
+  .keypad,
+  .error-text {
+    margin: 0;
+  }
+
+  .no-methods {
+    padding: 16px 0;
+  }
+}
+
+@media (min-width: 768px) {
+  .pc-cols {
+    grid-template-columns: minmax(260px, 372fr) minmax(0, 528fr);
+    gap: 0;
+    margin: -1rem -1.25rem;
+  }
+
+  .pc-cols-left {
+    display: grid;
+    gap: 12px;
+    align-content: start;
+    min-width: 0;
+    padding: 16px 18px;
+    border-right: 1px solid var(--color-border);
+    background: var(--color-background);
+    // Los campos sobre el fondo del panel se ven como campos, no como el fondo.
+    --vx-field-surface: var(--color-surface);
+  }
+
+  .pc-cols-right {
+    padding: 16px 18px;
+  }
+
+  .pc-cols-total {
+    position: static;
+    display: block;
+    padding: 14px 18px;
+    border-radius: 16px;
+  }
+
+  .pc-cols-total-amount {
+    font-size: 32px;
+    text-align: left;
+  }
+
+  .pc-cols-seg {
+    background: var(--color-surface);
+  }
+
+  .pc-cols-auto {
+    display: block;
+  }
+
+  .pc-cols-leg-amount .is-auto {
+    padding-left: 78px;
+  }
+
+  .pc-cols-tip-edit {
+    grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1.3fr);
+
+    app-store-user-select {
+      grid-column: auto;
+    }
+  }
+
+  .pc-cols .pc-input {
+    min-height: 42px;
+  }
+
+  .pc-cols .quick-btn {
+    padding: 8px;
+  }
+}
+
+/* Con ancho suficiente el teclado va al lado del recibido, no debajo. */
+@media (min-width: 900px) {
+  .pc-cols-cash.has-keypad {
+    grid-template-columns: minmax(0, 1fr) 190px;
+    gap: 14px;
+  }
+
+  .pc-cols .keypad {
+    gap: 6px;
+  }
+
+  .pc-cols .keypad-btn {
+    padding: 6px;
+    min-height: 40px;
+  }
+}

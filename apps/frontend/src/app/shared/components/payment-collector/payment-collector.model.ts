@@ -42,8 +42,10 @@ export type PaymentMode = 'contado' | 'credito';
  *  - `flat`    : the classic single-scroll stack (default; unchanged).
  *  - `stepped` : an opt-in vertical sub-wizard (mode → method → amount) with
  *    collapse-on-select panels and the touch keypad docked to the right.
+ *  - `columns` : contado in one view. Total + methods on the left, tip + payment
+ *    data on the right; a single column below 768px. No credit mode.
  */
-export type PaymentCollectorLayout = 'flat' | 'stepped';
+export type PaymentCollectorLayout = 'flat' | 'stepped' | 'columns';
 
 /**
  * Visual variant. `default` keeps each context's current rendering;
