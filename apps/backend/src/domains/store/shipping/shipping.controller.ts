@@ -55,6 +55,8 @@ export class ShippingController {
   }
 
   @Post('methods')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async createMethod(
     @CurrentStore() storeId: number,
     @Body() dto: CreateShippingMethodDto,
@@ -63,6 +65,8 @@ export class ShippingController {
   }
 
   @Put('methods/:id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async updateMethod(
     @CurrentStore() storeId: number,
     @Param('id', ParseIntPipe) id: number,
@@ -72,6 +76,8 @@ export class ShippingController {
   }
 
   @Delete('methods/:id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async deleteMethod(
     @CurrentStore() storeId: number,
     @Param('id', ParseIntPipe) id: number,
