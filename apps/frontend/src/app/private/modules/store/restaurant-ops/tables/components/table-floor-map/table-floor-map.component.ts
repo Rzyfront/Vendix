@@ -450,6 +450,8 @@ export class TableFloorMapComponent {
   private gestureMoved = false;
   /** El toque solo detuvo el mapa: al soltar no abre la mesa que quedó debajo. */
   private suppressClick = false;
+  /** El toque ya abrió la mesa: su clic no debe caer en lo que se abrió encima. */
+  private swallowTap = false;
   /** Últimos puntos del arrastre del mapa, para medir el impulso al soltar. */
   private panSamples: PanSample[] = [];
   private glideFrame: number | null = null;
@@ -1160,6 +1162,7 @@ export class TableFloorMapComponent {
       if (cell && this.isPicking()) {
         this.togglePicked(wasDragging);
       } else if (cell) {
+        this.swallowTap = ev.pointerType !== 'mouse';
         this.tableClicked.emit(cell.table);
       }
     }
@@ -1175,6 +1178,17 @@ export class TableFloorMapComponent {
       else this.isMoving.set(false);
     }
     ev.preventDefault();
+  }
+
+  /**
+   * Con el dedo, el clic llega después de abrir la mesa y a lo que haya en ese
+   * punto: presionaría la ventana recién abierta. «⋯» y «Dejar libre» sí usan
+   * su clic y no pasan por aquí.
+   */
+  onTouchEnd(ev: TouchEvent): void {
+    if (!this.swallowTap) return;
+    this.swallowTap = false;
+    if (ev.cancelable) ev.preventDefault();
   }
 
   onPointerCancel(ev: PointerEvent): void {
@@ -1386,6 +1400,7 @@ export class TableFloorMapComponent {
 
   /** Un toque detiene el mapa; si iba en movimiento, no cuenta como clic. */
   private holdMap(): void {
+    this.swallowTap = false;
     // Con otro dedo ya apoyado manda lo que decidió el primero.
     if (this.pointers.size === 0) this.suppressClick = this.glideFrame != null || this.travel.active;
     this.panSamples = [];

@@ -17,6 +17,7 @@ import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { KitchenTicketsService } from '../../../kds/services';
 import { KdsSseService } from '../../../kds/services/kds-sse.service';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
+import { OpenTableModalComponent } from '../../components/open-table-modal/open-table-modal.component';
 import { TableAccountWindowsComponent } from '../../components/table-account-windows/table-account-windows.component';
 import { TableActionsMenuComponent } from '../../components/table-actions-menu/table-actions-menu.component';
 import { TableFloorMapComponent } from '../../components/table-floor-map/table-floor-map.component';
@@ -108,7 +109,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
         { provide: StoreOrdersService, useValue: {} },
         { provide: LodgingReservationsService, useValue: {} },
         { provide: PanelHistoryService, useValue: {} },
-        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null), pos: signal({ allow_anonymous_sales: true }) } },
       ],
     })
       .overrideComponent(TablesFloorPageComponent, {
@@ -237,6 +238,76 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
         }
       });
     }
+
+    /** Toque de dedo: el clic llega al final y cae en lo que haya en ese punto. */
+    const touch = async (x: number, y: number, afterUp: () => Promise<void> = settle) => {
+      const target = document.elementFromPoint(x, y)!;
+      const init = { bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: 'touch', clientX: x, clientY: y };
+      target.dispatchEvent(new PointerEvent('pointerdown', init));
+      target.dispatchEvent(new PointerEvent('pointerup', init));
+      await afterUp();
+      if (target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true }))) {
+        (document.elementFromPoint(x, y) as HTMLElement).click();
+      }
+      await settle();
+    };
+
+    for (const label of ['Consumidor final', 'Alias', 'Cancelar']) {
+      it(`con el dedo, el toque que abre la ventana no presiona «${label}»`, async () => {
+        const window_ = TestBed.createComponent(OpenTableModalComponent);
+        document.body.append(el()); // TestBed saca de la página al componente anterior.
+        const opened = jasmine.createSpy('open');
+        const closed = jasmine.createSpy('isOpenChange');
+        window_.componentInstance.open.subscribe(opened);
+        window_.componentInstance.isOpenChange.subscribe(closed);
+        try {
+          el().style.width = '390px';
+          await settle();
+          const at = cell(1).getBoundingClientRect();
+          const [x, y] = [at.left + at.width / 2, at.top + at.height / 2];
+          expect(cell(1).contains(document.elementFromPoint(x, y))).toBeTrue();
+          await touch(x, y, async () => {
+            await settle();
+            expect(modal().isOpen).toBeTrue();
+            // La ventana se dibuja con esa opción justo debajo del dedo.
+            const host: HTMLElement = window_.nativeElement;
+            Object.assign(host.style, { position: 'fixed', inset: '0', zIndex: '100000', transform: 'translate(0, 0)' });
+            window_.componentRef.setInput('table', mesa(1, 'available'));
+            window_.componentRef.setInput('isOpen', true);
+            await settle();
+            host.getAnimations({ subtree: true }).forEach((animation) => animation.finish());
+            const option = Array.from(host.querySelectorAll('button')).find((b) => b.textContent!.includes(label))!;
+            option.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const box = option.getBoundingClientRect();
+            host.style.transform = `translate(${x - box.left - box.width / 2}px, ${y - box.top - box.height / 2}px)`;
+            expect(option.contains(document.elementFromPoint(x, y))).toBeTrue();
+          });
+          expect(opened).not.toHaveBeenCalled();
+          expect(closed).not.toHaveBeenCalled();
+          expect(window_.componentInstance.mode()).toBeNull();
+          expect(modal().isOpen).toBeTrue();
+        } finally {
+          window_.destroy();
+        }
+      });
+    }
+
+    it('con el dedo, «⋯» sigue recibiendo su clic, también después de abrir una mesa', async () => {
+      const center = (target: Element) => {
+        const box = target.getBoundingClientRect();
+        return [box.left + box.width / 2, box.top + box.height / 2] as const;
+      };
+      // Un lápiz sin `touchend` no deja pendiente el clic siguiente.
+      const init = { bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: 'pen' };
+      cell(1).dispatchEvent(new PointerEvent('pointerdown', init));
+      cell(1).dispatchEvent(new PointerEvent('pointerup', init));
+      await settle();
+      expect(modal().isOpen).toBeTrue();
+      page().onCloseModal();
+      await settle();
+      await touch(...center(dots(3)));
+      expect(labels()).toEqual(['release']);
+    });
 
     it('arrastrar o pellizcar desde la mesa no abre nada; Enter sí', async () => {
       pointer(cell(1), 'pointerdown', 50, 50);
