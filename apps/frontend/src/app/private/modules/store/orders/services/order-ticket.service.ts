@@ -4,6 +4,7 @@ import { TicketData, TicketItem } from '../../pos/models/ticket.model';
 import { customerDisplayName } from '../../../../../shared/utils/customer-display-name.util';
 import { formatStoreDate } from '../../../../../shared/utils/date.util';
 import { onlineAbonoUnapplied, pendingOnlineSurplus } from '../utils/order-settlement.util';
+import { creditTotalToday } from '../utils/order-net-total.util';
 import { isTipOnlyRefundRow } from '../utils/order-refund-tip.util';
 
 /**
@@ -336,7 +337,11 @@ export class OrderTicketService {
       return undefined;
     }
     const tz = timeZone || 'America/Bogota';
-    const total = Number(order.total_with_interest ?? order.grand_total ?? 0);
+    const total = creditTotalToday(
+      Number(order.total_with_interest ?? order.grand_total ?? 0),
+      Number(order.grand_total ?? 0),
+      order.refunds || [],
+    );
     const balance = Math.max(Number(order.remaining_balance ?? 0), 0);
     // Derivado, no sumado: condonaciones y redondeos ya viven en el saldo.
     const paidTotal = Math.max(Math.round((total - balance) * 100) / 100, 0);

@@ -291,6 +291,7 @@ import {
   type RefundNoteState,
 } from './refund-note-mapping.util';
 import {
+  creditTotalToday,
   orderNetTotal,
   orderSoldTotal,
   refundedOutOfTotal,
@@ -3771,18 +3772,9 @@ export class OrderDetailsPageComponent {
   readonly creditTotal = computed(() => {
     const order = this.order();
     if (!order) return 0;
-    const financed = Number(order.total_with_interest) || 0;
-    if (!financed) return Number(order.grand_total) || 0;
-    // El descuento de una devolución baja `grand_total`, pero no este otro total. Si fue
-    // antes de pasar la venta a crédito ya viene restado: nunca menos que lo que vale hoy.
-    const discounted = this.orderRefunds()
-      .filter((refund) => refund.state === 'completed')
-      .reduce((sum, refund) => sum + (Number(refund.order_discount_amount) || 0), 0);
-    if (!discounted) return financed;
-    return Math.max(
-      Math.round((financed - discounted) * 100) / 100,
-      Number(order.grand_total) || 0,
-    );
+    const grandTotal = Number(order.grand_total) || 0;
+    const financed = Number(order.total_with_interest) || grandTotal;
+    return creditTotalToday(financed, grandTotal, this.orderRefunds());
   });
 
   readonly totalPaid = computed(() => Number(this.order()?.total_paid) || 0);
