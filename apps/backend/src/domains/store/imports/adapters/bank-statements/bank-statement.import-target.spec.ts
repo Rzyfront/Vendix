@@ -276,13 +276,14 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
   /** Services over the harness tx; `scope` is the organization's fiscal scope. */
   const services = (h: TwoStoreHarness, scope: 'STORE' | 'ORGANIZATION' = 'STORE') => {
     const accounts = new BankAccountsService(h.tx as never, { getFiscalScope: async () => scope } as never);
-    // develop (QUI-1330): the per-store switch and the statements service;
-    // the importer's insert path never reaches them.
+    // develop (QUI-1330): the screen's importStatement asks the per-store
+    // switch first; off = the path these cases load through. The statements
+    // service only runs with the switch on.
     const transactions = new BankTransactionsService(
       h.tx as never,
       accounts,
       bankStatementParserFactory(),
-      forbidden('bank reconciliation access'),
+      { isEnabled: async () => false } as never,
       forbidden('bank statements service'),
     );
     return { accounts, transactions };
