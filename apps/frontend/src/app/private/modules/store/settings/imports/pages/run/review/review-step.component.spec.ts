@@ -901,7 +901,9 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     it('cada grupo y cada fila tienen nombre propio, y ningún id se repite', async () => {
       server.rows['10'] = [importRepeatedFixture(3), importRepeatedFixture(4)];
       await open({ tables: [table(50, { keep: 27 }, { keep: 3 })] });
-      for (const holder of Array.from(el().querySelectorAll('app-import-choice-pills [role="group"]'))) {
+      const holders = Array.from(el().querySelectorAll('app-import-choice-pills [role="group"]'));
+      expect(holders.length).toBe(4);
+      for (const holder of holders) {
         const ids = holder.getAttribute('aria-labelledby')?.split(' ') ?? [];
         const name = holder.getAttribute('aria-label') ?? ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ');
         expect(name.trim()).not.toBe('');
