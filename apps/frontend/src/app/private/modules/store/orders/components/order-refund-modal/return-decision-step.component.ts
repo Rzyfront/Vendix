@@ -15,7 +15,10 @@ import {
   asksReturnedSerials,
   blockedAction,
   blockedChoice,
+  isMixedBack,
+  isSharedReplaceSplit,
   isShort,
+  lostSplitOf,
   MoneyBlocks,
   namesOf,
   PRODUCT_ACTIONS,
@@ -23,7 +26,10 @@ import {
   RETURN_CHOICES,
   ReturnChoice,
   ReturnItemState,
+  returnedSerialsNeeded,
+  ReturnSplit,
   serialsNeeded,
+  splitOf,
 } from './return-decision.util';
 
 /** `id` nulo: el cambio es para todos los productos elegidos. */
@@ -35,6 +41,15 @@ export interface ReturnItemChange {
 interface DecisionGroup {
   id: number | null;
   items: ReturnItemState[];
+}
+
+interface SerialPick {
+  key: 'returnedSerialIds' | 'replacementSerialIds';
+  label: string;
+  serials: ReturnSerial[];
+  chosen: number[];
+  /** Cuántos hay que elegir. */
+  needed: number;
 }
 
 const OPTION =
@@ -137,6 +152,99 @@ const OPTION =
         }
 
         @if (first.decision) {
+          @for (item of group.items; track item.orderItem.id) {
+            @if (splitIn(group, item); as parts) {
+              <div
+                class="p-3 rounded-xl border border-warning/25 bg-warning/10 flex flex-wrap items-center justify-between gap-2"
+                role="status"
+                data-testid="return-split"
+              >
+                <p class="text-sm text-text-primary min-w-0">
+                  De {{ item.quantity }} × «{{ item.orderItem.product_name }}»,
+                  {{ parts.in_store }} ya {{ parts.in_store === 1 ? 'está' : 'están' }} en la tienda y
+                  {{ parts.missing }} {{ parts.missing === 1 ? 'falta' : 'faltan' }} por volver.
+                  @if (parts.later > 0) {
+                    Hazlo en dos devoluciones: ahora
+                    {{ parts.is_store_first ? 'lo que ya está en la tienda' : 'lo que falta por volver' }}
+                    y después otra solo por {{ parts.later }}.
+                    @if (isCardRefund() && item.decision === 'refund') {
+                      <span class="block mt-1" data-testid="return-split-card">
+                        Para devolver todo a la tarjeta: sigue con {{ parts.now }}, elige «El cliente lo asume»
+                        y di qué pasa con lo que vuelve. Después devuelve el dinero de todo junto.
+                      </span>
+                    }
+                    @if (isMoney(item)) {
+                      <span class="block mt-1">
+                        Si lo que falta no va a volver, dilo aquí y devuelve todo de una vez.
+                      </span>
+                    }
+                  } @else {
+                    Sigue solo con lo que falta por volver.
+                  }
+                </p>
+                <div class="flex flex-wrap gap-2">
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    data-testid="return-split-now"
+                    (clicked)="keepNow(group, item, parts)"
+                  >Seguir con {{ parts.now }}</app-button>
+                  @if (isMoney(item) && !item.isPart) {
+                    <app-button
+                      variant="ghost"
+                      size="sm"
+                      data-testid="return-split-lost"
+                      (clicked)="setLost(group, item, parts.missing)"
+                    >Lo que falta no va a volver</app-button>
+                  }
+                </div>
+              </div>
+            }
+            @if (lost(item); as parts) {
+              <div
+                class="p-3 rounded-xl border border-warning/25 bg-warning/10 flex flex-wrap items-center justify-between gap-2"
+                role="status"
+                data-testid="return-lost"
+              >
+                <p class="text-sm text-text-primary min-w-0">
+                  De {{ item.quantity }} × «{{ item.orderItem.product_name }}»,
+                  {{ parts.in_store }} ya {{ parts.in_store === 1 ? 'está' : 'están' }} en la tienda y
+                  {{ parts.missing }} no {{ parts.missing === 1 ? 'va' : 'van' }} a volver.
+                  No entra nada más a bodega.
+                </p>
+                <app-button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="return-lost-undo"
+                  (clicked)="setLost(group, item, 0)"
+                >Cambiar</app-button>
+              </div>
+            }
+          }
+          @if (mixed(group.items)) {
+            <div
+              class="p-3 rounded-xl border border-warning/25 bg-warning/10 flex flex-wrap items-center justify-between gap-2"
+              role="status"
+              data-testid="return-mixed"
+            >
+              <p class="text-sm text-text-primary min-w-0">
+                Unos productos ya están en la tienda y otros faltan por volver.
+                @if (first.isPart) {
+                  Vuelve al paso anterior y deja solo los que faltan por volver.
+                } @else {
+                  Decide cada uno por aparte.
+                }
+              </p>
+              @if (!first.isPart) {
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  data-testid="return-mixed-split"
+                  (clicked)="perProductChange.emit(true)"
+                >Decidir por producto</app-button>
+              }
+            </div>
+          }
           <div>
             <p class="text-xs font-semibold text-text-secondary mb-2">¿Qué pasa con el producto?</p>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Qué pasa con el producto">
@@ -213,7 +321,7 @@ const OPTION =
           @for (pick of serialPicks(item); track pick.key) {
             <div [attr.data-testid]="'return-serials-' + pick.key">
               <p class="text-xs font-semibold text-text-secondary mb-2">
-                {{ pick.label }} «{{ item.orderItem.product_name }}» ({{ pick.chosen.length }}/{{ needed(item) }})
+                {{ pick.label }} «{{ item.orderItem.product_name }}» ({{ pick.chosen.length }}/{{ pick.needed }})
               </p>
               <div class="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
                 @for (serial of pick.serials; track serial.id) {
@@ -222,8 +330,8 @@ const OPTION =
                     type="button"
                     role="checkbox"
                     [attr.aria-checked]="on"
-                    [disabled]="!on && needed(item) > 1 && pick.chosen.length >= needed(item)"
-                    (click)="toggleSerial(item, pick.key, pick.chosen, serial.id)"
+                    [disabled]="!on && pick.needed > 1 && pick.chosen.length >= pick.needed"
+                    (click)="toggleSerial(item, pick, serial.id)"
                     class="min-h-11 px-3 rounded-xl border text-sm font-mono break-all transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                     [ngClass]="on
                       ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
@@ -246,6 +354,8 @@ export class ReturnDecisionStepComponent {
   readonly isPart = input<boolean | null>(null);
   readonly money = input.required<MoneyBlocks>();
   readonly locations = input<SelectorOption[]>([]);
+  /** El pago todavía puede volver completo a la tarjeta; por partes no. */
+  readonly isCardRefund = input(false);
 
   readonly change = output<ReturnItemChange>();
   readonly perProductChange = output<boolean>();
@@ -260,7 +370,8 @@ export class ReturnDecisionStepComponent {
   ];
   readonly names = namesOf;
   readonly short = isShort;
-  readonly needed = serialsNeeded;
+  readonly lost = lostSplitOf;
+  readonly mixed = isMixedBack;
   readonly actionLabel = productActionLabel;
 
   readonly groups = computed<DecisionGroup[]>(() =>
@@ -279,8 +390,13 @@ export class ReturnDecisionStepComponent {
     return null;
   }
 
+  /** Al reponer varios juntos no basta con bajar la cantidad: primero se decide por producto. */
+  splitIn(group: DecisionGroup, item: ReturnItemState): ReturnSplit | null {
+    return isSharedReplaceSplit(group.items) ? null : splitOf(item);
+  }
+
   isActionBlocked(group: DecisionGroup, action: InventoryAction): boolean {
-    return group.items.some((item) => blockedAction(item, action));
+    return isMixedBack(group.items) || group.items.some((item) => blockedAction(item, action));
   }
 
   /** Si algo del grupo ya se entregó, «Sigue en el pedido» no vale para todos. */
@@ -296,9 +412,9 @@ export class ReturnDecisionStepComponent {
     this.change.emit({
       id: group.id,
       patch: {
-        decision, replaceLater: false, isOutOfStock: false,
-        // «Sigue en el pedido» solo responde por una parte del dinero.
-        ...(group.items.some((item) => item.isPart && item.decision !== decision)
+        decision, replaceLater: false, isOutOfStock: false, lostUnits: 0,
+        // «Sigue en el pedido» solo responde por una parte del dinero, y «no vuelve nada más», por todo.
+        ...(group.items.some((item) => lostSplitOf(item) || (item.isPart && item.decision !== decision))
           ? { inventoryAction: null }
           : {}),
         returnedSerialIds: [], replacementSerialIds: [],
@@ -310,16 +426,30 @@ export class ReturnDecisionStepComponent {
     this.change.emit({ id: group.id, patch: { inventoryAction, returnedSerialIds: [], replaceLater: false } });
   }
 
+  /** Deja en esta devolución solo las que admiten una misma respuesta. */
+  keepNow(group: DecisionGroup, item: ReturnItemState, { now, is_store_first }: ReturnSplit): void {
+    // Las que ya están en la tienda no vuelven a entrar.
+    const inventoryAction = is_store_first ? 'no_return' : null;
+    this.change.emit({ id: group.id, patch: { inventoryAction } });
+    this.patch(item, {
+      quantity: now, isOutOfStock: false, replaceLater: false,
+      returnedSerialIds: [], replacementSerialIds: [],
+    });
+  }
+
+  /** Con `units`, la persona dice que esas no van a volver; con 0, lo deshace. */
+  setLost(group: DecisionGroup, item: ReturnItemState, units: number): void {
+    // Compartida, la respuesta es de todos: se vuelve a preguntar.
+    const inventoryAction = units > 0 && group.items.length === 1 ? 'no_return' : null;
+    this.change.emit({ id: group.id, patch: { inventoryAction } });
+    this.patch(item, { lostUnits: units });
+  }
+
   patch(item: ReturnItemState, patch: Partial<ReturnItemState>): void {
     this.change.emit({ id: item.orderItem.id, patch });
   }
 
-  serialPicks(item: ReturnItemState): {
-    key: 'returnedSerialIds' | 'replacementSerialIds';
-    label: string;
-    serials: ReturnSerial[];
-    chosen: number[];
-  }[] {
+  serialPicks(item: ReturnItemState): SerialPick[] {
     return [
       ...(asksReturnedSerials(item)
         ? [{
@@ -327,6 +457,7 @@ export class ReturnDecisionStepComponent {
             label: item.inventoryAction === 'no_return' ? 'Seriales que se reponen de' : 'Seriales que volvieron de',
             serials: item.limits.sold_serials,
             chosen: item.returnedSerialIds,
+            needed: returnedSerialsNeeded(item),
           }]
         : []),
       ...(asksReplacementSerials(item)
@@ -335,20 +466,16 @@ export class ReturnDecisionStepComponent {
             label: 'Seriales que entregas de',
             serials: item.limits.available_serials,
             chosen: item.replacementSerialIds,
+            needed: serialsNeeded(item),
           }]
         : []),
     ];
   }
 
-  toggleSerial(
-    item: ReturnItemState,
-    key: 'returnedSerialIds' | 'replacementSerialIds',
-    chosen: number[],
-    id: number,
-  ): void {
+  toggleSerial(item: ReturnItemState, { key, chosen, needed }: SerialPick, id: number): void {
     const next = chosen.includes(id)
       ? chosen.filter((row) => row !== id)
-      : [...(this.needed(item) === 1 ? [] : chosen), id];
+      : [...(needed === 1 ? [] : chosen), id];
     this.patch(item, { [key]: next });
   }
 }

@@ -53,6 +53,9 @@ export async function returnChoices(returns: ReturnDecisionService | undefined, 
         por_decidir: line.available,
         se_puede_reponer_o_asumir: line.is_delivered ? line.decidable : 0,
         pueden_volver_a_la_tienda: line.returnable,
+        ...(line.returnable > 0 && line.returnable < line.available && {
+          aviso: `${units(line.available - line.returnable)} ya en la tienda y ${line.returnable} por volver. Pregunta si lo que falta va a volver. Si vuelve, al devolver el dinero haz dos devoluciones: primero ${line.returnable} con lo que pase con el producto y después las demás con no_return. Usa no_return para todas juntas solo si la persona dice que lo que falta no va a volver.`,
+        }),
         ...(line.held !== line.returnable && { pueden_volver_sin_devolver_dinero: line.held }),
         ...(line.replaceable !== null && { existencias_para_reponer: line.replaceable }),
         ...(line.is_serialized && {
@@ -137,15 +140,30 @@ export function createReturnDecisionTool(deps: {
       if (!line.is_delivered) return { error: `«${name}» todavía no se ha entregado: solo se puede devolver su dinero.` };
       if (item.quantity > line.decidable) return { error: `De «${name}» quedan ${units(line.decidable)} por decidir.` };
       if (item.inventory_action !== 'no_return' && item.quantity > line.held) {
+        if (line.held > 0) {
+          const rest = item.decision === 'replace'
+            ? `Hazlo en dos devoluciones: primero repón ${units(item.quantity - line.held)} con no_return y después ${units(line.held)} con ${item.inventory_action}.`
+            : `Registra solo ${units(line.held)}: las demás no lo necesitan.`;
+          return { error: `Parte de «${name}» ya está en la tienda: solo pueden volver ${units(line.held)}. ${rest}` };
+        }
         return { error: `De «${name}» solo pueden volver ${units(line.held)} a la tienda. Pregúntale si el producto no volvió (no_return).` };
       }
       if ((item.returned_serial_ids ?? []).some((id) => !line.sold_serials.some((serial) => serial.id === id))) {
         const has = line.sold_serials.map((serial) => `${serial.id}: ${serial.serial_number}`).join(', ');
         return { error: `Esos seriales de «${name}» no los tiene el cliente. Tiene: ${has}.` };
       }
-      const own = line.serials_per_unit * item.quantity;
+      // Reponer lo que ya está en la tienda no le quita ningún serial al cliente.
+      const in_store =
+        item.decision === 'replace' && item.inventory_action === 'no_return'
+          ? line.decidable - line.held
+          : 0;
+      const own = line.serials_per_unit * Math.max(0, item.quantity - in_store);
+      if (line.is_serialized && own === 0 && item.returned_serial_ids?.length) {
+        return { error: `Lo que se repone de «${name}» ya está en la tienda: no lleva returned_serial_ids.` };
+      }
       if (
         (item.decision === 'replace' || item.inventory_action !== 'no_return') &&
+        own > 0 &&
         line.sold_serials.length > own &&
         (item.returned_serial_ids ?? []).length !== own
       ) {

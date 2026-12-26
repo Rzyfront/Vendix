@@ -534,6 +534,349 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
     expect(modal.canAdvance()).toBeTrue();
   });
 
+  describe('varias unidades y una ya había vuelto a la tienda', () => {
+    const mixed = (extra: Partial<ReturnLineOptions> = {}) =>
+      line({ available: 2, returnable: 1, decidable: 2, held: 1, ...extra });
+    const actions = ['restock', 'write_off', 'no_return'];
+    const text = (id: string) => find(id)!.textContent!.replace(/\s+/g, ' ').trim();
+
+    for (const choice of ['refund', 'store_credit', 'customer_assumes', 'replace']) {
+      it(`«${choice}» no deja seguir con las dos juntas y dice cuántas están y cuántas faltan`, async () => {
+        const modal = await reach([mixed()]);
+        await tap(`return-choice-${choice}`);
+        if (choice === 'refund') await tap('return-whole');
+        for (const action of actions) {
+          expect(find(`return-product-${action}`)!.disabled).withContext(action).toBeTrue();
+        }
+        expect(text('return-split')).toContain('1 ya está en la tienda y 1 falta por volver');
+        expect(modal.canAdvance()).toBeFalse();
+      });
+    }
+
+    it('sigue con la que falta y la envía a bodega; la otra queda para la siguiente', async () => {
+      const modal = await reach([mixed()]);
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      expect(text('return-split')).toContain('ahora lo que falta por volver');
+      await tap('return-split-now');
+      expect(find('return-split')).toBeNull();
+      expect(modal.canAdvance()).withContext('nada viene marcado').toBeFalse();
+      expect(text('return-product-no_return')).toBe('No vuelve ahora');
+      await tap('return-product-restock');
+      expect(modal.canAdvance()).toBeTrue();
+      expect(modal['buildDecision']().lines).toEqual([
+        jasmine.objectContaining({ quantity: 1, decision: 'refund', inventory_action: 'restock', location_id: 7 }),
+      ]);
+    });
+
+    it('en la siguiente, la que ya estaba solo deja «Ya está en la tienda»', async () => {
+      const modal = await reach([line({ returnable: 0, held: 0 })]);
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      expect(find('return-split')).toBeNull();
+      expect(find('return-product-restock')!.disabled).toBeTrue();
+      expect(text('return-product-no_return')).toBe('Ya está en la tienda');
+      await tap('return-product-no_return');
+      expect(modal.canAdvance()).toBeTrue();
+    });
+
+    it('al reponer va primero la que ya está en la tienda, sin volver a entrarla', async () => {
+      const modal = await reach([mixed()]);
+      await tap('return-choice-replace');
+      expect(text('return-split')).toContain('ahora lo que ya está en la tienda');
+      await tap('return-split-now');
+      expect(modal.canAdvance()).toBeTrue();
+      expect(modal['buildDecision']().lines).toEqual([
+        jasmine.objectContaining({ quantity: 1, decision: 'replace', inventory_action: 'no_return' }),
+      ]);
+    });
+
+    it('dice cuántas van en la siguiente, y solo pide otra devolución cuando hace falta', async () => {
+      await reach([mixed({ available: 4, decidable: 4, returnable: 1, held: 1 })]);
+      await tap('return-choice-replace');
+      expect(text('return-split')).toContain('después otra solo por 1.');
+      await tap('return-choice-refund');
+      expect(text('return-split')).toContain('después otra solo por 3.');
+      await tap('return-part');
+      expect(text('return-split')).toContain('Sigue solo con lo que falta por volver.');
+      await tap('return-choice-customer_assumes');
+      expect(text('return-split')).toContain('Sigue solo con lo que falta por volver.');
+      expect(text('return-split')).not.toContain('dos devoluciones');
+    });
+
+    for (const [type, is_shown] of [['wompi', true], ['cash', false]] as const) {
+      it(`pago con ${type}: ${is_shown ? 'dice' : 'no habla de'} cómo devolver todo a la tarjeta`, async () => {
+        const modal = await reach([mixed()], {
+          order: { payments: [{ state: 'succeeded', store_payment_method: { system_payment_method: { type } } }] },
+        });
+        modal.availableMethods.update((methods) => [
+          ...methods, { value: 'original_payment', label: 'Pago original', icon: 'rotate-ccw', available: true },
+        ]);
+        await tap('return-choice-refund');
+        expect(find('return-split-card') !== null).toBe(is_shown);
+        await tap('return-choice-store_credit');
+        expect(find('return-split-card')).toBeNull();
+      });
+    }
+
+    const card = async (lines: ReturnLineOptions[]) => {
+      const modal = await reach(lines, {
+        order: { payments: [{ state: 'succeeded', store_payment_method: { system_payment_method: { type: 'wompi' } } }] },
+      });
+      modal.availableMethods.update((methods) => [
+        ...methods, { value: 'original_payment', label: 'Pago original', icon: 'rotate-ccw', available: true },
+      ]);
+      return modal;
+    };
+
+    it('con tarjeta, si lo que falta no va a volver, devuelve todo junto sin entrar nada a bodega', async () => {
+      const modal = await card([mixed()]);
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      expect(modal.canAdvance()).withContext('hay que decirlo').toBeFalse();
+      await tap('return-split-lost');
+      expect(find('return-split')).toBeNull();
+      expect(text('return-lost')).toContain('1 ya está en la tienda y 1 no va a volver');
+      expect(text('return-product-no_return')).toBe('No vuelve nada más');
+      expect(find('return-product-restock')!.disabled).toBeTrue();
+      expect(modal.canAdvance()).toBeTrue();
+      expect(modal['buildDecision']().lines).toEqual([
+        jasmine.objectContaining({ quantity: 2, decision: 'refund', inventory_action: 'no_return' }),
+      ]);
+    });
+
+    it('se puede deshacer, y cambiar la decisión, la parte o la cantidad obliga a decirlo otra vez', async () => {
+      const modal = await card([mixed()]);
+      const lose = async () => {
+        await tap('return-choice-refund');
+        await tap('return-whole');
+        await tap('return-split-lost');
+        expect(modal.canAdvance()).toBeTrue();
+      };
+      await lose();
+      await tap('return-lost-undo');
+      expect(find('return-split')).not.toBeNull();
+      expect(modal.selectedItems()[0].inventoryAction).toBeNull();
+      await lose();
+      await tap('return-choice-store_credit');
+      expect(find('return-split')).not.toBeNull();
+      expect(modal.canAdvance()).toBeFalse();
+      await lose();
+      await tap('return-part');
+      expect(find('return-split')).not.toBeNull();
+      expect(find('return-split-lost')).toBeNull();
+      expect(modal.canAdvance()).toBeFalse();
+      await lose();
+      modal.decrementQuantity(1);
+      await settle();
+      expect(modal.canAdvance()).toBeFalse();
+      modal.incrementQuantity(1);
+      await settle();
+      expect(find('return-split')).not.toBeNull();
+    });
+
+    for (const choice of ['refund', 'store_credit'] as const) {
+      it(`«${choice}» sin tarjeta: si lo que falta no va a volver, sale todo junto y nada entra a bodega`, async () => {
+        const modal = await reach([mixed()]);
+        await tap(`return-choice-${choice}`);
+        if (choice === 'refund') await tap('return-whole');
+        expect(text('return-split')).toContain('Si lo que falta no va a volver, dilo aquí');
+        expect(modal.canAdvance()).withContext('hay que decirlo').toBeFalse();
+        await tap('return-split-lost');
+        expect(find('return-split')).toBeNull();
+        expect(text('return-lost')).toContain('1 ya está en la tienda y 1 no va a volver');
+        expect(find('return-product-restock')!.disabled).toBeTrue();
+        expect(find('return-product-write_off')!.disabled).toBeTrue();
+        expect(modal.canAdvance()).toBeTrue();
+        expect(modal['buildDecision']().lines).toEqual([
+          jasmine.objectContaining({ quantity: 2, decision: choice, inventory_action: 'no_return' }),
+        ]);
+        await tap('return-lost-undo');
+        expect(find('return-split')).not.toBeNull();
+        expect(modal.canAdvance()).toBeFalse();
+      });
+    }
+
+    it('si no sale todo el dinero, no ofrece «Lo que falta no va a volver»', async () => {
+      await reach([mixed()]);
+      for (const choice of ['replace', 'customer_assumes']) {
+        await tap(`return-choice-${choice}`);
+        expect(find('return-split')).not.toBeNull();
+        expect(find('return-split-lost')).withContext(choice).toBeNull();
+      }
+    });
+
+    it('reponer varios con uno repartido lleva a decidir por producto, también si se baja la cantidad', async () => {
+      const modal = await reach([mixed(), line({ order_item_id: 2 })]);
+      const isStopped = () => {
+        expect(find('return-split-now')).toBeNull();
+        expect(find('return-mixed')).not.toBeNull();
+        expect(find('return-product-restock')!.disabled).toBeTrue();
+        expect(modal.canAdvance()).toBeFalse();
+      };
+      await tap('return-choice-replace');
+      isStopped();
+      modal.decrementQuantity(1);
+      await settle();
+      isStopped();
+      modal.incrementQuantity(1);
+      await tap('return-mixed-split');
+      const [a, b] = [find('return-group-1')!, find('return-group-2')!];
+      await tap('return-split-now', a);
+      await tap('return-product-restock', b);
+      expect(modal.canAdvance()).toBeTrue();
+      expect(modal['buildDecision']().lines.map((row) => [row.quantity, row.inventory_action])).toEqual([
+        [1, 'no_return'], [1, 'restock'],
+      ]);
+      // Volver a una sola respuesta no deja entrar otra vez la que ya estaba.
+      await tap('return-per-product');
+      await tap('return-choice-replace');
+      isStopped();
+    });
+
+    for (const choice of ['replace', 'customer_assumes']) {
+      it(`«${choice}» con más de las que se pueden decidir no ofrece separar ni deja seguir`, async () => {
+        const modal = await reach([mixed({ decidable: 1 })]);
+        modal.decrementQuantity(1);
+        await settle();
+        await tap(`return-choice-${choice}`);
+        await tap('return-product-restock');
+        expect(modal.canAdvance()).toBeTrue();
+        modal.incrementQuantity(1);
+        await settle();
+        expect(find('return-split')).toBeNull();
+        expect(find(`return-choice-${choice}`)!.textContent).toContain('Ya volvió con una remisión');
+        expect(modal.canAdvance()).toBeFalse();
+      });
+    }
+
+    it('al reponer con serial lo que ya está en la tienda no pregunta por los del cliente', async () => {
+      const serial = (id: number) => ({ id, serial_number: `S-${id}` });
+      const modal = await reach([mixed({
+        available: 3, decidable: 3, returnable: 2, held: 2, is_serialized: true, serials_per_unit: 1,
+        sold_serials: [serial(2), serial(3)], available_serials: [serial(8), serial(9)],
+      })]);
+      await tap('return-choice-replace');
+      await tap('return-split-now');
+      expect(find('return-serials-returnedSerialIds')).toBeNull();
+      find('return-serials-replacementSerialIds')!.querySelectorAll('button')[0].click();
+      await settle();
+      expect(modal.canAdvance()).toBeTrue();
+      const [sent_line] = modal['buildDecision']().lines;
+      expect(sent_line.returned_serial_ids).toBeUndefined();
+      expect(sent_line.replacement_serial_ids).toEqual([8]);
+      // Si vuelve uno del cliente, sí pregunta cuál.
+      await tap('return-product-restock');
+      expect(find('return-serials-returnedSerialIds')!.textContent).toContain('(0/1)');
+      expect(modal.canAdvance()).toBeFalse();
+    });
+
+    it('«Una parte» también se separa', async () => {
+      const modal = await reach([mixed()]);
+      quotePart(modal);
+      await tap('return-choice-refund');
+      await tap('return-part');
+      expect(find('return-split')).not.toBeNull();
+      await tap('return-split-now');
+      await tap('return-product-restock');
+      expect(modal['buildDecision']().lines).toEqual([
+        jasmine.objectContaining({ quantity: 1, decision: 'partial_refund', inventory_action: 'restock' }),
+      ]);
+    });
+
+    it('con varios productos en una sola decisión solo cambia el que está repartido', async () => {
+      const modal = await reach([mixed(), line({ order_item_id: 2, available: 3, returnable: 3, decidable: 3, held: 3 })]);
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      expect(document.querySelectorAll('[data-testid="return-split"]').length).toBe(1);
+      expect(modal.canAdvance()).toBeFalse();
+      modal.changeItems({ id: null, patch: { inventoryAction: 'restock' } });
+      await tap('return-split-now');
+      expect(modal.selectedItems().map((item) => item.inventoryAction)).toEqual([null, null]);
+      await tap('return-product-restock');
+      expect(modal.canAdvance()).toBeTrue();
+      expect(modal['buildDecision']().lines.map((row) => [row.quantity, row.inventory_action])).toEqual([
+        [1, 'restock'], [3, 'restock'],
+      ]);
+    });
+
+    it('si la cantidad cabe toda en lo que ya está en la tienda, no pide separarla', async () => {
+      const modal = await reach([line({ available: 3, returnable: 1, decidable: 3, held: 1 })]);
+      modal.decrementQuantity(1);
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      expect(find('return-split')).toBeNull();
+      expect(find('return-product-restock')!.disabled).toBeTrue();
+      await tap('return-product-no_return');
+      expect(modal.canAdvance()).toBeTrue();
+    });
+
+    for (const [name, returnable, label] of [
+      ['ninguna había vuelto', 2, 'No volvió'], ['ya habían vuelto todas', 0, 'Ya está en la tienda'],
+    ] as const) {
+      it(`${name}: igual que siempre`, async () => {
+        const modal = await reach([mixed({ returnable, held: returnable })]);
+        await tap('return-choice-refund');
+        await tap('return-whole');
+        expect(find('return-split')).toBeNull();
+        expect(find('return-product-restock')!.disabled).toBe(returnable === 0);
+        expect(text('return-product-no_return')).toBe(label);
+        await tap('return-product-no_return');
+        expect(modal.canAdvance()).toBeTrue();
+        expect(modal['buildDecision']().lines[0].quantity).toBe(2);
+      });
+    }
+  });
+
+  describe('un producto ya está en la tienda y otro vuelve hoy, con una decisión para todo', () => {
+    const pair = () => [line({ returnable: 0, held: 0 }), line({ order_item_id: 2 })];
+
+    for (const choice of ['refund', 'store_credit', 'customer_assumes']) {
+      it(`«${choice}» no deja una misma respuesta y lleva a decidir por producto`, async () => {
+        const modal = await reach(pair());
+        await tap(`return-choice-${choice}`);
+        if (choice === 'refund') await tap('return-whole');
+        expect(find('return-mixed')).not.toBeNull();
+        for (const action of ['restock', 'write_off', 'no_return']) {
+          expect(find(`return-product-${action}`)!.disabled).withContext(action).toBeTrue();
+        }
+        modal.changeItems({ id: null, patch: { inventoryAction: 'no_return' } });
+        expect(modal.canAdvance()).toBeFalse();
+        modal.changeItems({ id: null, patch: { inventoryAction: null } });
+        await settle();
+
+        await tap('return-mixed-split');
+        expect(find('return-mixed')).toBeNull();
+        await tap('return-product-no_return', find('return-group-1')!);
+        await tap('return-product-restock', find('return-group-2')!);
+        expect(modal.canAdvance()).toBeTrue();
+        expect(modal['buildDecision']().lines.map((row) => [row.order_item_id, row.inventory_action])).toEqual([
+          [1, 'no_return'], [2, 'restock'],
+        ]);
+      });
+    }
+
+    it('en «Una parte» pide dejar solo los que faltan, sin cambiar a devolver todo', async () => {
+      const modal = await reach(pair());
+      await tap('return-choice-refund');
+      await tap('return-part');
+      expect(find('return-mixed')!.textContent).toContain('deja solo los que faltan por volver');
+      expect(find('return-mixed-split')).toBeNull();
+      expect(modal.canAdvance()).toBeFalse();
+    });
+
+    for (const returnable of [0, 1]) {
+      it(`si ${returnable ? 'ninguno había vuelto' : 'todos ya están en la tienda'}, no aparece`, async () => {
+        const modal = await reach([1, 2].map((id) => line({ order_item_id: id, returnable, held: returnable })));
+        await tap('return-choice-refund');
+        await tap('return-whole');
+        expect(find('return-mixed')).toBeNull();
+        await tap('return-product-no_return');
+        expect(modal.canAdvance()).toBeTrue();
+      });
+    }
+  });
+
   it('«Una parte» con varios seriales pregunta cuál volvió', async () => {
     const modal = await reach([line({
       is_serialized: true, serials_per_unit: 1,

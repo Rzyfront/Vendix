@@ -310,7 +310,7 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   RET_DECISION_QUANTITY_001:
     'No quedan tantas unidades por decidir de este producto.',
   RET_DECISION_ALREADY_BACK_001:
-    'Estas unidades ya volvieron a la tienda. Elige «No volvió» para no sumarlas dos veces.',
+    'Algunas o todas estas unidades ya volvieron a la tienda. Si otras faltan por volver, haz dos devoluciones: primero solo las que faltan y después las que ya están, con «No volvió». Si ya volvieron todas, elige «No volvió».',
   RET_DECISION_NOT_DELIVERED_001:
     'Este producto todavía no se ha entregado: solo se puede devolver su dinero.',
   RET_DECISION_PENDING_001:

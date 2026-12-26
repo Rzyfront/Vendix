@@ -1,4 +1,5 @@
 import { createReturnDecisionTool, refundDecisionProblem, returnChoices } from './return-decision.tool';
+import { describeToolError } from '../tool-error-guide';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 const CONTEXT = { store_id: 7, user_id: 9 } as never;
@@ -81,6 +82,42 @@ describe('resolve_return (QUI-1402)', () => {
     expect((await preview(decide({ decision: 'replace' }))).message).toContain('40: SN-40');
     const shown = await preview(decide({ decision: 'replace', replacement_serial_ids: [40] }));
     expect(JSON.stringify(shown.changes)).toContain('SN-40');
+  });
+
+  it('reponer lo que ya está en la tienda no pregunta por los seriales del cliente', async () => {
+    const { preview } = build({
+      available: 3, decidable: 3, returnable: 2, held: 2,
+      is_serialized: true, serials_per_unit: 1, available_serials: [{ id: 40, serial_number: 'SN-40' }],
+      sold_serials: [{ id: 10, serial_number: 'SN-10' }, { id: 11, serial_number: 'SN-11' }],
+    });
+    const args = { decision: 'replace', inventory_action: 'no_return', replacement_serial_ids: [40] };
+    expect(await preview(decide(args))).toMatchObject({ status: 'ok' });
+    expect((await preview(decide({ ...args, returned_serial_ids: [11] }))).message).toContain('ya está en la tienda');
+  });
+
+  it('si solo una parte ya está en la tienda, no propone «no volvió» para todas', async () => {
+    const { preview } = build({ held: 1, returnable: 1 });
+    const args = { quantity: 2, inventory_action: 'restock' };
+    const replace = (await preview(decide({ ...args, decision: 'replace' }))).message;
+    expect(replace).toContain('primero repón 1 unidad con no_return y después 1 unidad con restock');
+    const assumed = (await preview(decide({ ...args, decision: 'customer_assumes' }))).message;
+    expect(assumed).toContain('Registra solo 1 unidad');
+    expect(assumed).not.toContain('no_return');
+  });
+
+  it('antes de devolver el dinero avisa que una parte ya está en la tienda, y solo entonces', async () => {
+    const hint = async (line: object) =>
+      (await returnChoices(build(line).returns as never, 3))!.por_renglon[0].aviso;
+    const mixed = await hint({ returnable: 1, held: 1 });
+    expect(mixed).toContain('1 unidad ya en la tienda y 1 por volver');
+    expect(mixed).toContain('Pregunta si lo que falta va a volver');
+    expect(await hint({})).toBeUndefined();
+    expect(await hint({ returnable: 0, held: 0 })).toBeUndefined();
+  });
+
+  it('el rechazo de lo que ya volvió dice qué hacer si otras faltan por volver', () => {
+    const { message } = describeToolError(new VendixHttpException(ErrorCodes.RET_DECISION_ALREADY_BACK_001));
+    expect(message).toContain('haz dos devoluciones');
   });
 
   it('si el cliente tiene varios seriales, pregunta cuál es de esta devolución', async () => {
