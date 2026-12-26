@@ -447,19 +447,16 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       expect(navigate).not.toHaveBeenCalled();
     });
 
-    it('una mesa libre solo ofrece abrirla; al abrirla sigue en el plano', () => {
-      openOn(FLOOR[0]);
-      expect(page.stateActions().map((a) => a.id)).toEqual(['open']);
-      page.onStateAction('open');
-      expect(page.stateMenu()).toBeNull();
-      expect(page.isOpenModalOpen()).toBeTrue();
-      page.onOpenSession({ table_id: 1 } as never);
-      expect(navigate).not.toHaveBeenCalled();
-      expect(page.isLoading()).toBeFalse();
-      expect(reload).toHaveBeenCalledTimes(1);
-
-      // Tocar la mesa sigue entrando a la cuenta, como siempre.
+    it('tocar una mesa libre abre la ventana, con o sin permiso; al abrirla entra a la cuenta (T144)', () => {
+      permissions.set([]);
       page.onTableClick(FLOOR[0]);
+      expect(page.isOpenModalOpen()).toBeTrue();
+      page.onCloseModal();
+      permissions.set(['store:table_sessions:create']);
+      page.onTableClick(FLOOR[0]);
+      expect(page.isOpenModalOpen()).toBeTrue();
+      expect(page.selectedTable()?.id).toBe(1);
+      expect(page.stateMenu()).toBeNull();
       page.onOpenSession({ table_id: 1 } as never);
       expect(navigate).toHaveBeenCalledOnceWith(['/admin/restaurant-ops/tables/session', 20]);
     });
@@ -487,18 +484,20 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
     });
 
     it('si otra persona abrió la mesa con el menú abierto, avisa y no actúa', () => {
-      openOn(FLOOR[0]);
-      floorTables.set([table(1, 99), ...FLOOR.slice(1)]);
-      page.onStateAction('open');
-      expect(page.isOpenModalOpen()).toBeFalse();
+      const dirty: Table = { ...table(8), status: 'cleaning', effective_status: 'cleaning' };
+      floorTables.set([...FLOOR, dirty]);
+      openOn(dirty);
+      floorTables.set([...FLOOR, table(8, 99)]);
+      page.onStateAction('release');
+      expect(releaseTable).not.toHaveBeenCalled();
       expect(toast.warning).toHaveBeenCalledTimes(1);
     });
 
     it('«⋯» sale solo donde la persona tiene algo que hacer', () => {
       // Leer las cuentas sin poder hacer nada en ellas no muestra el botón.
-      expect([...page.actionTableIds()]).toEqual([1]);
+      expect([...page.actionTableIds()]).toEqual([]);
       permissions.update((current) => [...current, 'store:orders:read']);
-      expect(page.actionTableIds().size).toBe(4);
+      expect([...page.actionTableIds()]).toEqual([2, 3, 4]);
       permissions.set([]);
       expect(page.actionTableIds().size).toBe(0);
     });

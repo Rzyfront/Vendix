@@ -93,6 +93,7 @@
     (pointermove)="onPointerMove($event)"
     (pointerup)="onPointerUp($event)"
     (pointercancel)="onPointerCancel($event)"
+    (touchend)="onTouchEnd($event)"
     (wheel)="onWheel($event)"
   >
     @if (cells().length === 0) {

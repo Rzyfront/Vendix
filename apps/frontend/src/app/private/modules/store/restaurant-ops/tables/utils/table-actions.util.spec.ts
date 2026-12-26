@@ -82,8 +82,9 @@ describe('acciones de una mesa (QUI-1389)', () => {
   });
 
   it('mesa sin cuenta: lo que corresponde a su estado', () => {
-    expect(ids(buildTableStateActions(table(), all))).toEqual(['open']);
-    expect(ids(buildTableStateActions(table({ status: 'occupied' }), all))).toEqual(['open']);
+    // T144: libre u ocupada por un QR sin cuenta, basta tocarla: no hay menú.
+    expect(buildTableStateActions(table(), all)).toEqual([]);
+    expect(buildTableStateActions(table({ status: 'occupied' }), all)).toEqual([]);
     expect(ids(buildTableStateActions(table({ status: 'cleaning' }), all))).toEqual(['release']);
     expect(ids(buildTableStateActions(table({ status: 'reserved', pending_bookings: [{} as never] }), all)))
       .toEqual(['seat']);
@@ -106,13 +107,20 @@ describe('acciones de una mesa (QUI-1389)', () => {
   });
 
   it('el «⋯» sale solo donde hay algo que hacer', () => {
-    const floor = [table(), { ...occupied(), id: 2 }, table({ id: 3, status: 'cleaning' })];
-    expect([...tablesWithActions(floor, all)]).toEqual([1, 2, 3]);
+    const floor = [
+      table(),
+      { ...occupied(), id: 2 },
+      table({ id: 3, status: 'cleaning' }),
+      table({ id: 4, status: 'occupied' }),
+      table({ id: 5, status: 'reserved' }),
+      table({ id: 6, status: 'reserved', pending_bookings: [{} as never] }),
+    ];
+    expect([...tablesWithActions(floor, all)]).toEqual([2, 3, 5, 6]);
     const see = (tables: Table[], ...permissions: string[]) =>
       [...tablesWithActions(tables, permissionCheck(permissions, []))];
     // Leer la cuenta no basta: el menú saldría vacío.
     expect(see(floor, 'store:table_sessions:read')).toEqual([]);
-    expect(see(floor, 'store:table_sessions:read', 'store:tables:update')).toEqual([3]);
+    expect(see(floor, 'store:table_sessions:read', 'store:tables:update')).toEqual([3, 5]);
     expect(see(floor, 'store:table_sessions:read', 'store:orders:read')).toEqual([2]);
     // Un cajero no tiene nada que hacer con una cuenta vacía.
     expect(see([occupied()], 'store:table_sessions:read', 'store:pos:access')).toEqual([1]);

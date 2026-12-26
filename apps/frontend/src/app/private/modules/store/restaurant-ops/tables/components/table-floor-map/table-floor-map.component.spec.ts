@@ -1061,6 +1061,18 @@ describe('TableFloorMapComponent información y movimiento', () => {
     }
   });
 
+  it('sin «⋯», la mesa libre deja ese espacio a los datos y mide lo mismo (T144)', () => {
+    fixture.componentRef.setInput('actionTableIds', new Set([2]));
+    for (const zoom of [1, 0.6, 0.4]) {
+      render([table(1, 0, 0), occupied(2, account())], zoom);
+      const [free, busy] = tiles();
+      expect([free.offsetWidth, free.offsetHeight]).toEqual([busy.offsetWidth, busy.offsetHeight]);
+      const room = (tile: Element) => getComputedStyle(tile.querySelector('.cell-footer')!).paddingRight;
+      expect(room(free)).withContext(`${zoom}`).toBe('0px');
+      if (zoom > 0.4) expect(room(busy)).withContext(`${zoom}`).toBe(zoom === 1 ? '52px' : '56px');
+    }
+  });
+
   it('de lejos deja nombre, valor y estado, y cerca del límite no parpadea', () => {
     render([occupied(1, account({ to_deliver_count: 3 }))]);
     const level = () => {

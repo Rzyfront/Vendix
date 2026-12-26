@@ -31,8 +31,8 @@ export type TableAccountActionId =
   | 'history'
   | 'close';
 
-/** Acciones de una mesa sin cuenta. */
-export type TableStateActionId = 'open' | 'seat' | 'release';
+/** Acciones de una mesa sin cuenta. Abrirla no es una: basta tocar la mesa. */
+export type TableStateActionId = 'seat' | 'release';
 
 /** Una acción de la cuenta. Apagada, siempre dice por qué. */
 export interface TableAccountAction extends TableAction<TableAccountActionId> {
@@ -275,9 +275,6 @@ export function tablesWithActions(tables: Table[], can: CanAny): ReadonlySet<num
 /** Acciones de una mesa sin cuenta abierta, según su estado. */
 export function buildTableStateActions(table: Table, can: CanAny): TableStateAction[] {
   if (hasOpenAccount(table)) return [];
-  const open: TableStateAction[] = can('store:table_sessions:create')
-    ? [{ id: 'open', label: 'Abrir mesa', icon: 'door-open' }]
-    : [];
   const release: TableStateAction[] = can('store:tables:update')
     ? [{ id: 'release', label: 'Dejar libre', icon: 'sparkles' }]
     : [];
@@ -291,7 +288,8 @@ export function buildTableStateActions(table: Table, can: CanAny): TableStateAct
         ? [{ id: 'seat', label: 'Sentar la reserva', icon: 'user-check' }]
         : [];
     default:
-      // Libre, u «ocupada» por un QR sin cuenta: se abre igual que al tocarla.
-      return open;
+      // Libre, u «ocupada» por un QR sin cuenta: tocarla ya la abre. Sin otra
+      // opción no hay menú ni «⋯».
+      return [];
   }
 }
