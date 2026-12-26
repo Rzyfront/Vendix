@@ -195,6 +195,33 @@ describe('PosShippingStepComponent — tarifa fija inmediata (hotfix pos-cliente
     expect(component.quoteError()).toContain('No hay una tarifa disponible');
   });
 
+  it('cobro rechazado con la segunda tarifa fija elegida: sigue elegida, con su costo e impuesto nuevos', () => {
+    const rate = (id: number, cost: number, tax: number): PosShippingOption => ({
+      ...option(1, cost), id, rate_id: id,
+      base: cost - tax, shipping_tax_amount: tax, tax_is_inclusive: true,
+    });
+    mount(cart(), [fixedMethod]);
+    quotes[0].response.next([rate(51, 6000, 0), rate(52, 11900, 1900)]);
+    quotes[0].response.complete();
+    component.selectShippingMethod(fixedMethod, { advance: false });
+    component.onAddressChange(typed, true);
+    fixture.detectChanges();
+    component.onRateSelected(52);
+    expect(component.totalWithShipping()).toBe(31900);
+
+    component.requoteRejectedShipping({ details: { shipping_rate_id: 52, client_shipping_cost: 11900 } });
+    fixture.detectChanges();
+    quotes[1].response.next([rate(51, 7000, 0), rate(52, 14280, 2280)]);
+    quotes[1].response.complete();
+    fixture.detectChanges();
+
+    expect(calculate).toHaveBeenCalledTimes(2);
+    expect(component.shippingRateId()).toBe(52);
+    expect(component.shippingCost()).toBe(14280);
+    expect(component.shippingTaxBreakdown()).toEqual({ base: 12000, tax: 2280, taxIsInclusive: true });
+    expect(component.totalWithShipping()).toBe(34280);
+  });
+
   it('si la precarga aún no llega, el valor aparece en cuanto responde (sin dirección)', () => {
     mount(cart(), [fixedMethod]);
     component.selectShippingMethod(fixedMethod, { advance: false });

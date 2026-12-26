@@ -1625,6 +1625,158 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(component.shippingCost()).toBe(7000);
   });
 
+  /**
+   * Como cajero en el Punto de Venta, si el cobro o el borrador se rechaza
+   * porque cambió el envío, quiero que siga elegida la tarifa que yo puse,
+   * con su valor nuevo, para no cobrar otra sin darme cuenta.
+   */
+  describe('recotizar un envío rechazado conserva la tarifa elegida', () => {
+    const rejected = { details: { client_shipping_cost: 9500 } };
+    const newSale = () => {
+      const state = cart();
+      state.shippingContext = undefined;
+      state.linkedOrderId = null;
+      return state;
+    };
+    const answer = (request: Subject<PosShippingOption[]>, options: PosShippingOption[]) => {
+      request.next(options);
+      fixture.detectChanges();
+    };
+    /** Venta nueva con dos tarifas del método 1 y la segunda (202) elegida. */
+    const chooseSecond = (state = newSale()) => {
+      mount(state);
+      answer(latestQuote(), [quote(1, 7000, 201), quote(1, 9500, 202)]);
+      component.onRateSelected(202);
+      fixture.detectChanges();
+      expect(component.shippingRateId()).toBe(202);
+    };
+    const reject = () => {
+      component.requoteRejectedShipping(rejected);
+      fixture.detectChanges();
+    };
+
+    it('sigue la segunda con su costo, impuesto y total nuevos', () => {
+      chooseSecond();
+      reject();
+      answer(latestQuote(), [
+        quote(1, 7500, 201),
+        { ...quote(1, 11900, 202), base: 10000, shipping_tax_amount: 1900, tax_is_inclusive: false },
+      ]);
+      expect(component.shippingRateId()).toBe(202);
+      expect(component.shippingCost()).toBe(11900);
+      expect(component.shippingTaxBreakdown()).toEqual({ base: 10000, tax: 1900, taxIsInclusive: false });
+      expect(component.totalWithShipping()).toBe(12900);
+      expect(calculate).toHaveBeenCalledTimes(2);
+    });
+
+    it('si la recotización falla y se reintenta, la elección no se pierde', () => {
+      chooseSecond();
+      reject();
+      latestQuote().error({ status: 503 });
+      fixture.detectChanges();
+      expect(component.shippingRateId()).toBeNull();
+      component.retryQuote();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      expect(component.shippingRateId()).toBe(202);
+      expect(component.shippingCost()).toBe(9900);
+    });
+
+    it('dos rechazos seguidos y la respuesta vieja al final no cambian la elección', () => {
+      chooseSecond();
+      reject();
+      const stale = latestQuote();
+      reject();
+      const fresh = latestQuote();
+      expect(fresh).not.toBe(stale);
+      answer(fresh, [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      answer(stale, [quote(1, 1000, 201), quote(1, 2000, 202)]);
+      expect(component.shippingRateId()).toBe(202);
+      expect(component.shippingCost()).toBe(9900);
+
+      reject();
+      answer(latestQuote(), [quote(1, 7600, 201), quote(1, 9950, 202)]);
+      expect(component.shippingRateId()).toBe(202);
+      expect(component.shippingCost()).toBe(9950);
+    });
+
+    it('si la elegida ya no viene, queda la primera y no revive después', () => {
+      chooseSecond();
+      reject();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 8800, 203)]);
+      expect(component.shippingRateId()).toBe(201);
+      expect(component.shippingCost()).toBe(7500);
+      component.retryQuote();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      expect(component.shippingRateId()).toBe(201);
+    });
+
+    it('orden existente con otra dirección: conserva la elegida y, si ya no viene, vuelve a la original', () => {
+      mount();
+      component.selectSavedAddress(1);
+      fixture.detectChanges();
+      answer(latestQuote(), [quote(7, 7000, 87), quote(7, 8000, 88), quote(7, 9500, 89)]);
+      expect(component.shippingRateId()).toBe(88);
+      component.onRateSelected(89);
+      fixture.detectChanges();
+      reject();
+      answer(latestQuote(), [quote(7, 7100, 87), quote(7, 8100, 88), quote(7, 9600, 89)]);
+      expect(component.shippingRateId()).toBe(89);
+      expect(component.shippingCost()).toBe(9600);
+      reject();
+      answer(latestQuote(), [quote(7, 7100, 87), quote(7, 8100, 88)]);
+      expect(component.shippingRateId()).toBe(88);
+      expect(component.shippingCost()).toBe(8100);
+    });
+
+    it('cambiar de método y volver, con la recotización en vuelo, no arrastra la elección', () => {
+      chooseSecond();
+      reject();
+      component.selectShippingMethod(originalMethod);
+      fixture.detectChanges();
+      component.selectShippingMethod(firstMethod);
+      fixture.detectChanges();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      expect(component.shippingRateId()).toBe(201);
+    });
+
+    it('cambiar de dirección con la recotización en vuelo no arrastra la elección', () => {
+      chooseSecond();
+      reject();
+      component.selectSavedAddress(33);
+      fixture.detectChanges();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      expect(component.shippingRateId()).toBe(201);
+    });
+
+    it('envío original sin tocar y precio puesto a mano: el rechazo no recotiza', () => {
+      mount();
+      reject();
+      expect(calculate).not.toHaveBeenCalled();
+      expect(component.shippingRateId()).toBe(88);
+      expect(component.shippingCost()).toBe(12500.5);
+
+      component.onShippingCostChange(4000);
+      fixture.detectChanges();
+      reject();
+      expect(calculate).not.toHaveBeenCalled();
+      expect(component.shippingRateId()).toBe(88);
+      expect(component.shippingCost()).toBe(4000);
+    });
+
+    it('recogida en tienda: recotiza y queda la primera, como antes', () => {
+      const pickup: PosShippingMethod = { id: 9, name: 'Recoger en tienda', type: 'pickup', is_active: true };
+      mount(newSale(), [firstMethod, pickup]);
+      component.selectShippingMethod(pickup);
+      fixture.detectChanges();
+      answer(pickupQuotes[pickupQuotes.length - 1], [quote(9, 0, 301), quote(9, 2000, 302)]);
+      component.onRateSelected(302);
+      reject();
+      answer(pickupQuotes[pickupQuotes.length - 1], [quote(9, 0, 301), quote(9, 2500, 302)]);
+      expect(component.shippingRateId()).toBe(301);
+      expect(component.shippingCost()).toBe(0);
+    });
+  });
+
   // Zoneless: sin zone.js/testing, `fakeAsync` no existe en este arnés (ver
   // pos-order-confirmation.component.spec.ts). Se usa `jasmine.clock()` para
   // controlar el debounce de 500ms del forward-geocode del formulario real.
