@@ -376,6 +376,12 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
       expect(await stockNow()).toEqual([9, 9]);
       expect(costs).toMatchObject([{ movement: 'returned', total_cost: 1200 }]);
+
+      // Reponerla después y que vuelva otra vez: el producto y su adición entran juntos.
+      await decide(sale, [line(sale.items[0], 'replace', 'no_return')]);
+      expect(await stockNow()).toEqual([8, 8]);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      expect(await stockNow()).toEqual([9, 9]);
     });
 
     it('lo repuesto se puede devolver después en dinero, y se devuelve una sola vez', async () => {
@@ -904,7 +910,7 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
     it('la utilidad y el reporte cuentan la reposición el mes en que se entregó', async () => {
       const shop = await openShop();
       const product = await addProduct(shop);
-      const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+      const sale = await sell(shop, [{ product_id: product, quantity: 2, extra: { cost_price: 600 } }]);
       await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
       await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
       const [replaced, assumed] = await rowsOf(sale);
@@ -930,6 +936,68 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       ]);
       expect((await summary(11)).without_refund).toMatchObject({ customer_units: 1, store_cost: 0 });
       expect((await summary(12)).without_refund).toMatchObject({ replaced_units: 1, store_cost: 600 });
+    });
+
+    it('con adiciones, lo que vuelve baja el costo de la venta y no más', async () => {
+      const shop = await openShop();
+      const [product, addon] = [await addProduct(shop), await addProduct(shop)];
+      const order_item_options = {
+        create: [{
+          store_id: shop.storeId, group_name: 'Extras', option_name: 'Tapa', scope: 'per_unit',
+          price_delta: 0, component_type: 'product', component_product_id: addon, quantity: 1,
+        }],
+      };
+      const sale = await sell(shop, [{
+        product_id: product,
+        extra: { fulfillment_destination: 'stock', cost_price: 600, order_item_options },
+      }]);
+      const today = new Date().toISOString().slice(0, 10);
+      const near = (days: number) =>
+        new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10);
+      const now = () =>
+        as(shop, () => analytics.getProfitLossSummary({ date_from: near(-1), date_to: near(1) } as any));
+      expect((await now()).costs.cost_of_goods_sold).toBe(600);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      const assumed = await now();
+      expect(assumed.costs.cost_of_goods_sold).toBe(0);
+      expect(assumed.cash.net_profit).toBe(1000);
+    });
+
+    it('reponer una unidad que ya había vuelto no le cuesta a la tienda, y la nueva puede volver', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const [changed, late] = [
+        await sell(shop, [{ product_id: product }]), await sell(shop, [{ product_id: product }]),
+      ];
+      // El cliente lo asumía y el dueño cambió de idea.
+      await decide(changed, [line(changed.items[0], 'customer_assumes', 'restock')]);
+      await decide(changed, [line(changed.items[0], 'replace', 'no_return')]);
+      // «Reponer cuando llegue», «Ya no se repone» y al final sí.
+      await decide(late, [line(late.items[0], 'replace', 'restock', { replace_later: true })]);
+      const [pending] = await rowsOf(late);
+      await as(shop, () => returns.cancel(late.id, pending.id, user));
+      await decide(late, [line(late.items[0], 'replace', 'no_return')]);
+      expect(await onHand(shop, product)).toBe(8);
+
+      await db.order_return_decisions.updateMany({
+        where: { store_id: shop.storeId, replacement_status: 'delivered' },
+        data: { replacement_at: new Date('2025-11-20T15:00:00Z') },
+      });
+      const { data } = await as(shop, () => analytics.getReturnsWithoutRefundList(month(11)));
+      expect(data.map((row) => [row.replacement_status, row.store_cost])).toEqual([
+        ['delivered', 0], ['delivered', 0],
+      ]);
+      expect((await as(shop, () => analytics.getRefundsSummary(month(11)))).without_refund)
+        .toMatchObject({ replaced_units: 2, store_cost: 0 });
+
+      const { lines } = await as(shop, () => returns.getOptions(changed.id));
+      expect(lines[0]).toMatchObject({ available: 1, returnable: 1, held: 1 });
+      for (const sale of [changed, late]) {
+        await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+      }
+      expect(await onHand(shop, product)).toBe(10);
+      expect(await codeOf(decide(changed, [line(changed.items[0], 'customer_assumes', 'restock')])))
+        .not.toBe('sin error');
     });
   });
 

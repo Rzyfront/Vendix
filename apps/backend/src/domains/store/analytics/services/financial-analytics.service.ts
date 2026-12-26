@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { Prisma } from '@prisma/client';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient, order_return_decisions } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { AnalyticsQueryDto, Granularity } from '../dto/analytics-query.dto';
@@ -39,6 +39,8 @@ import {
 } from '../analytics-metrics.contract';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { UNBOOKED_REFUND_KEY } from '../../accounting/auto-entries/manual-refund-accounting.util';
+import { REFUND_LEDGER_STATES } from '../../orders/order-flow/services/refund-calculation.service';
+import { replacedFromStore } from '../../orders/order-flow/utils/return-decision.util';
 import {
   isServiceDepositSale,
   SERVICE_DEPOSIT_MOVEMENT_SOURCE,
@@ -50,6 +52,16 @@ import {
 
 // Aggregated P&L tolerates 1-2 min of staleness → short TTL (ms).
 const PROFIT_LOSS_CACHE_TTL_MS = 120_000;
+
+/**
+ * QUI-1402 — cost the sale carries for the units of a decision (`d` on line `oi`) that came
+ * back sellable: the refunded-line rule of `aggregateRestockedCogs`. `returned_cost` is what
+ * entered the stock, add-ons included, and the sale's own cost never had them.
+ */
+const RETURNED_SALE_COST_SQL = Prisma.sql`(CASE
+  WHEN d.returned_cost > 0 AND (oi.cancelled_at IS NULL OR ${REFUNDED_LINE_CLOSED_BY_CANCEL_SQL})
+  THEN ${lineCogsSql()} * LEAST(d.quantity::numeric / NULLIF(oi.quantity, 0), 1)
+  ELSE 0 END)`;
 
 // QUI-631 refunds list paging bounds.
 const REFUNDS_LIST_DEFAULT_LIMIT = 20;
@@ -1100,10 +1112,11 @@ export class FinancialAnalyticsService {
 
     // QUI-1402 — goods back on the shelf without giving their money back.
     const returnedGoods = Prisma.sql`
-      SELECT d.order_id, d.returned_cost, d.created_at AS at,
+      SELECT d.order_id, ${RETURNED_SALE_COST_SQL} AS sale_cost, d.created_at AS at,
         CASE WHEN d.replacement_status = 'delivered' THEN d.replacement_at END AS replaced_at
       FROM order_return_decisions d
       INNER JOIN orders o ON o.id = d.order_id
+      INNER JOIN order_items oi ON oi.id = d.order_item_id
       WHERE o.store_id = ${storeId}
         AND o.state IN (${sqlStateList(REVENUE_STATES)})
         AND d.returned_cost > 0
@@ -1267,9 +1280,9 @@ export class FinancialAnalyticsService {
           -- sale igual, y lo que falta cuando el cliente termine de pagar. Si ya se
           -- repuso sale completo: compensa la unidad que se entregó en su lugar.
           SELECT
-            SUM(goods.returned_cost
+            SUM(goods.sale_cost
               * CASE WHEN goods.replaced_at <= ${endDate} THEN 1 ELSE paid.to_date END)
-            - COALESCE(SUM(goods.returned_cost
+            - COALESCE(SUM(goods.sale_cost
               * CASE WHEN goods.replaced_at < ${startDate} THEN 1 ELSE paid.before END)
               FILTER (WHERE goods.at < ${startDate}), 0) AS cogs
           FROM (${returnedGoods}) goods
@@ -1466,27 +1479,35 @@ export class FinancialAnalyticsService {
    * QUI-1402 — cost of the returns settled without giving the units' money back: what left
    * as a replacement minus what came back sellable. Each part counts on the day its journal
    * entry is posted (delivery / decision). Same order states as {@link aggregateCogs}.
+   * What came back leaves at the cost the sale carries, so a delivered replacement adds what
+   * the store really paid (left minus came back) on top of it.
    * The cash basis takes `returned` from {@link aggregateCashIncome}, on the paid ratio.
    */
   private async aggregateReturnDecisionCogs(
+    storeId: number,
     start: Date,
     end: Date,
   ): Promise<{ delivered: number; returned: number }> {
-    const orders = { state: { in: [...REVENUE_STATES] } };
-    const window = { gte: start, lte: end };
-    const [delivered, returned] = await Promise.all([
-      this.prisma.order_return_decisions.aggregate({
-        where: { orders, replacement_status: 'delivered', replacement_at: window },
-        _sum: { replacement_cost: true },
-      }),
-      this.prisma.order_return_decisions.aggregate({
-        where: { orders, created_at: window },
-        _sum: { returned_cost: true },
-      }),
-    ]);
+    const delivered = Prisma.sql`d.replacement_status = 'delivered'
+      AND d.replacement_at >= ${start} AND d.replacement_at <= ${end}`;
+    const returned = Prisma.sql`d.created_at >= ${start} AND d.created_at <= ${end}`;
+    const rows = await (this.prisma.withoutScope() as any).$queryRaw<
+      Array<{ delivered_cost: unknown; returned_sale_cost: unknown }>
+    >`
+      SELECT
+        SUM(d.replacement_cost - d.returned_cost + ${RETURNED_SALE_COST_SQL})
+          FILTER (WHERE ${delivered}) AS delivered_cost,
+        SUM(${RETURNED_SALE_COST_SQL}) FILTER (WHERE ${returned}) AS returned_sale_cost
+      FROM order_return_decisions d
+      INNER JOIN orders o ON o.id = d.order_id
+      INNER JOIN order_items oi ON oi.id = d.order_item_id
+      WHERE o.store_id = ${storeId}
+        AND o.state IN (${sqlStateList(REVENUE_STATES)})
+        AND ((${delivered}) OR (${returned}))
+    `;
     return {
-      delivered: Number(delivered._sum.replacement_cost ?? 0),
-      returned: Number(returned._sum.returned_cost ?? 0),
+      delivered: Number(rows?.[0]?.delivered_cost ?? 0),
+      returned: Number(rows?.[0]?.returned_sale_cost ?? 0),
     };
   }
 
@@ -1917,8 +1938,8 @@ export class FinancialAnalyticsService {
         previousEndDate,
         'cash',
       ),
-      this.aggregateReturnDecisionCogs(startDate, endDate),
-      this.aggregateReturnDecisionCogs(previousStartDate, previousEndDate),
+      this.aggregateReturnDecisionCogs(storeId, startDate, endDate),
+      this.aggregateReturnDecisionCogs(storeId, previousStartDate, previousEndDate),
     ]);
 
     const {
@@ -2645,12 +2666,68 @@ export class FinancialAnalyticsService {
     };
   }
 
-  private async aggregateReturnsWithoutRefund(start: Date, end: Date) {
-    const rows = await this.prisma.order_return_decisions.groupBy({
-      by: ['decision', 'replacement_status'],
-      where: this.returnsWithoutRefundIn(start, end),
-      _sum: { quantity: true, replacement_cost: true, returned_cost: true },
+  /**
+   * QUI-1402 — a replacement of a unit that was already back in the store by an earlier
+   * decision costs what left minus what came back then. That cost, by replacement id.
+   */
+  private async costAlreadyBack(
+    where: Prisma.order_return_decisionsWhereInput,
+  ): Promise<Map<number, number>> {
+    const costs = new Map<number, number>();
+    const replaced = await this.prisma.order_return_decisions.findMany({
+      where: {
+        AND: [
+          where,
+          {
+            decision: 'replace',
+            replacement_status: 'delivered',
+            inventory_action: 'no_return',
+            order_items: { return_decisions: { some: { returned_cost: { gt: 0 } } } },
+          },
+        ],
+      },
+      select: { id: true, order_item_id: true },
     });
+    const line_ids = [...new Set(replaced.map((row) => row.order_item_id))];
+    if (line_ids.length === 0) return costs;
+    const lines = { order_item_id: { in: line_ids } };
+    const [decided, refunds] = await Promise.all([
+      this.prisma.order_return_decisions.findMany({ where: lines }),
+      this.prisma.refunds.findMany({
+        where: { state: { in: [...REFUND_LEDGER_STATES] }, refund_items: { some: lines } },
+        select: { refund_items: { where: lines } },
+      }),
+    ]);
+    const refunded = refunds.flatMap((refund) => refund.refund_items);
+    for (const id of line_ids) {
+      const slices = replacedFromStore<order_return_decisions>(
+        refunded.filter((row) => row.order_item_id === id),
+        decided.filter((row) => row.order_item_id === id),
+      );
+      for (const row of replaced.filter((item) => item.order_item_id === id)) {
+        costs.set(
+          row.id,
+          (slices.get(row.id) ?? []).reduce(
+            (sum, { source, units }) =>
+              sum + (Number(source.returned_cost) * units) / source.quantity,
+            0,
+          ),
+        );
+      }
+    }
+    return costs;
+  }
+
+  private async aggregateReturnsWithoutRefund(start: Date, end: Date) {
+    const where = this.returnsWithoutRefundIn(start, end);
+    const [rows, already_back] = await Promise.all([
+      this.prisma.order_return_decisions.groupBy({
+        by: ['decision', 'replacement_status'],
+        where,
+        _sum: { quantity: true, replacement_cost: true, returned_cost: true },
+      }),
+      this.costAlreadyBack(where),
+    ]);
     const units = (pick: (row: (typeof rows)[number]) => boolean) =>
       rows.filter(pick).reduce((sum, row) => sum + Number(row._sum.quantity ?? 0), 0);
     const store_cost = rows
@@ -2658,7 +2735,7 @@ export class FinancialAnalyticsService {
       .reduce(
         (sum, row) =>
           sum + Number(row._sum.replacement_cost ?? 0) - Number(row._sum.returned_cost ?? 0),
-        0,
+        0 - [...already_back.values()].reduce((sum, cost) => sum + cost, 0),
       );
     return {
       replaced_units: units((row) => row.replacement_status === 'delivered'),
@@ -2697,6 +2774,7 @@ export class FinancialAnalyticsService {
       }),
       this.prisma.order_return_decisions.count({ where }),
     ]);
+    const already_back = await this.costAlreadyBack({ id: { in: rows.map((row) => row.id) } });
     return {
       data: rows.map((row) => ({
         id: row.id,
@@ -2713,7 +2791,11 @@ export class FinancialAnalyticsService {
         reason: row.reason,
         store_cost:
           row.replacement_status === 'delivered'
-            ? this.round2(Number(row.replacement_cost) - Number(row.returned_cost))
+            ? this.round2(
+                Number(row.replacement_cost) -
+                  Number(row.returned_cost) -
+                  (already_back.get(row.id) ?? 0),
+              )
             : 0,
         decided_by:
           [row.decided_by?.first_name, row.decided_by?.last_name].filter(Boolean).join(' ') || null,

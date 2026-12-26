@@ -23,7 +23,7 @@ type MockStorePrismaService = {
     findMany?: jest.Mock;
   };
   expenses: { aggregate: jest.Mock; findMany: jest.Mock };
-  order_return_decisions: { groupBy?: jest.Mock; aggregate: jest.Mock };
+  order_return_decisions: { groupBy?: jest.Mock; findMany: jest.Mock };
   cash_register_sessions: {
     findMany: jest.Mock;
     count: jest.Mock;
@@ -64,7 +64,7 @@ describe('FinancialAnalyticsService', () => {
       order_items: { findMany: jest.fn() },
       refunds: { aggregate: jest.fn() },
       expenses: { aggregate: jest.fn(), findMany: jest.fn() },
-      order_return_decisions: { aggregate: jest.fn().mockResolvedValue({ _sum: {} }) },
+      order_return_decisions: { findMany: jest.fn().mockResolvedValue([]) },
       cash_register_sessions: {
         findMany: jest.fn(),
         count: jest.fn(),
@@ -783,12 +783,9 @@ describe('FinancialAnalyticsService', () => {
       prisma.$queryRaw.mockImplementation((...args: unknown[]) =>
         /AS returned_cogs/.test(sqlOf(args))
           ? Promise.resolve([{ income: 100000, cogs: 60000, returned_cogs: 150 }])
-          : sql(...args),
-      );
-      prisma.order_return_decisions.aggregate.mockImplementation(({ where }) =>
-        Promise.resolve({
-          _sum: where.replacement_at ? { replacement_cost: 900 } : { returned_cost: 300 },
-        }),
+          : /AS delivered_cost/.test(sqlOf(args))
+            ? Promise.resolve([{ delivered_cost: 900, returned_sale_cost: 300 }])
+            : sql(...args),
       );
 
       const result = await service.getProfitLossSummary(QUERY as any);

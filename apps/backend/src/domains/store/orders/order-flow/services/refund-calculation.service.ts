@@ -30,7 +30,7 @@ import { returnLimits } from '../utils/return-decision.util';
 
 const DECIDED_ROW_SELECT = {
   id: true, order_item_id: true, decision: true, quantity: true, inventory_action: true,
-  replacement_status: true,
+  replacement_status: true, created_at: true, replacement_at: true,
 } satisfies Prisma.order_return_decisionsSelect;
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the

@@ -88,6 +88,14 @@
         </app-alert-banner>
       }
 
+      @if (activeTab() === 'sales' || activeTab() === 'refunds') {
+        <p class="text-sm text-text-secondary">
+          Lo repuesto y lo que asumió el cliente está en
+          <a class="font-semibold text-primary underline" routerLink="/admin/analytics/financial/refunds"
+            [queryParams]="refundsParams()" data-testid="reversals-to-refunds">Reembolsos</a>.
+        </p>
+      }
+
       <div id="sale-reversals-panel" role="tabpanel" class="space-y-4">
         @if (summary(); as s) {
           @switch (activeTab()) {

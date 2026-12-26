@@ -1,5 +1,6 @@
 import { Prisma, refunds_state_enum } from '@prisma/client';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
+import { decidedUnitsBack } from '../orders/order-flow/utils/return-decision.util';
 import { createAddonStockConverter, expandProduction } from './addon-consumption';
 
 /**
@@ -159,7 +160,7 @@ export async function restockedRefundUnitsBefore(
   });
   return (
     rows.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0) +
-    (await restockedDecisionUnits(tx, args.order_item_id))
+    (await restockedDecisionUnits(tx, args.order_item_id, args.ledger_states))
   );
 }
 
@@ -167,18 +168,21 @@ export async function restockedRefundUnitsBefore(
 export async function restockedDecisionUnits(
   tx: Prisma.TransactionClient,
   order_item_id: number,
+  ledger_states: readonly refunds_state_enum[],
 ): Promise<number> {
-  const rows = await tx.order_return_decisions?.findMany({
-    where: {
-      order_item_id,
-      inventory_action: 'restock',
-      // Una reposición entregada volvió a sacar lo que había entrado.
-      OR: [
-        { decision: { in: ['partial_refund', 'customer_assumes'] } },
-        { decision: 'replace', replacement_status: { not: 'delivered' } },
-      ],
-    },
-    select: { quantity: true },
-  });
-  return (rows ?? []).reduce((sum, row) => sum + row.quantity, 0);
+  const rows = (await tx.order_return_decisions?.findMany({ where: { order_item_id } })) ?? [];
+  // Los reembolsos solo dicen qué unidad repuso una reposición que «no volvió».
+  const refunded = rows.some(
+    (row) => row.replacement_status === 'delivered' && row.inventory_action === 'no_return',
+  )
+    ? await tx.refund_items.findMany({
+        where: {
+          order_item_id,
+          inventory_action: 'no_return',
+          refunds: { state: { in: [...ledger_states] } },
+        },
+        select: { quantity: true, inventory_action: true, created_at: true },
+      })
+    : [];
+  return decidedUnitsBack(refunded, rows, 'restock');
 }
