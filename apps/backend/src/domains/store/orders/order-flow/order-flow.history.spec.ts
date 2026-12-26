@@ -693,6 +693,37 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
     );
   });
 
+  it('anular otro abono deja la orden en created y conserva el dinero del que se devolvió en parte', async () => {
+    const { service } = buildHarness();
+    const order: any = buildOrder({
+      id: ORDER_ID,
+      state: 'pending_payment',
+      grand_total: new Prisma.Decimal(80000),
+      tip_amount: new Prisma.Decimal(0),
+      stores: { organization_id: 1 },
+      payments: [
+        directCashPayment({ id: 5001, amount: new Prisma.Decimal(40000), state: 'partially_refunded' }),
+        directCashPayment({ id: 5002, amount: new Prisma.Decimal(10000) }),
+      ],
+    } as any);
+    prismaMock.refunds = {
+      findMany: jest.fn().mockResolvedValue([{
+        id: 1, state: 'completed', payment_id: 5001, amount: 20000, order_effect: 'discount',
+        order_discount_amount: 20000, refund_items: [],
+      }]),
+    } as any;
+    prismaMock.$queryRaw = jest.fn(async () => [{ id: ORDER_ID, state: 'pending_payment' }]) as any;
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+
+    await service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
+
+    expect(prismaMock.payments.update).toHaveBeenCalledTimes(1);
+    expect(prismaMock.payments.update.mock.calls[0][0].where).toEqual({ id: 5002 });
+    const { data } = prismaMock.orders.update.mock.calls[0][0];
+    expect(data.state).toBe('created');
+    expect([Number(data.total_paid), Number(data.remaining_balance)]).toEqual([20000, 60000]);
+  });
+
   describe('QUI-1362: la mesa abierta deja de estar pagada', () => {
     const run = async (abono?: string) => {
       const { service } = buildHarness();
