@@ -74,6 +74,7 @@ import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kit
 import { saleKitchenTicketIds } from '../utils/sale-kitchen-tickets.util';
 import { cartOptionLines } from '../models/cart.model';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { orderDiscountRows } from '../../orders/utils/order-discount-rows.util';
 import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
@@ -209,7 +210,7 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
                     <span class="confirm-sum-promo-code">({{ promo.code }})</span>
                   }
                 </span>
-                <span class="confirm-sum-promo-amount">-{{ formatCurrency(promo.discount_amount) }}</span>
+                <span class="confirm-sum-promo-amount">-{{ formatCurrency(discountRows().promotions[$index]) }}</span>
               </div>
             }
             @for (cp of derivedAppliedCoupons(); track cp.coupon_id || cp.id || cp.code) {
@@ -218,13 +219,13 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
                   <app-icon name="ticket" [size]="12"></app-icon>
                   Cupón <strong>{{ cp.code }}</strong>
                 </span>
-                <span class="confirm-sum-promo-amount">-{{ formatCurrency(cp.discount_applied) }}</span>
+                <span class="confirm-sum-promo-amount">-{{ formatCurrency(discountRows().coupons[$index]) }}</span>
               </div>
             }
-            @if (hasDiscount()) {
+            @if (discountRows().other > 0) {
               <div class="confirm-sum-row confirm-sum-discount">
-                <span>Descuento total:</span>
-                <span>-{{ formatCurrency(orderDiscount) }}</span>
+                <span>{{ derivedAppliedPromotions().length || derivedAppliedCoupons().length ? 'Otro descuento:' : 'Descuento total:' }}</span>
+                <span>-{{ formatCurrency(discountRows().other) }}</span>
               </div>
             }
             @if (derivedOrderShipping() > 0) {
@@ -1193,6 +1194,23 @@ export class PosOrderConfirmationComponent {
   readonly derivedAppliedCoupons = computed(() => {
     const d = this.orderData();
     return d?.applied_coupons || d?.appliedCoupons || this.appliedCoupons || [];
+  });
+
+  /** V16 — cada descuento una sola vez, y entre todos suman lo que baja el total. */
+  readonly discountRows = computed(() => {
+    const d = this.orderData();
+    const tax = this.derivedOrderTax();
+    return orderDiscountRows(
+      {
+        // Los de la orden: el subtotal de la factura ya trae el envío.
+        subtotal: Number(d?.subtotal ?? d?.subtotal_amount ?? this.derivedOrderSubtotal()),
+        discount: this.derivedOrderDiscount(),
+        tax: Number(d?.tax_amount ?? d?.tax ?? tax),
+      },
+      this.derivedAppliedPromotions().map((p: any) => Number(p.discount_amount) || 0),
+      this.derivedAppliedCoupons().map((c: any) => Number(c.discount_applied) || 0),
+      !this.printsVatBreakdown() && tax > 0,
+    );
   });
 
   orderId: string | null = null;
@@ -2699,10 +2717,6 @@ private authFacade = inject(AuthFacade);
         ? 'Consultar el estado de la factura electrónica'
         : 'Emitir la factura electrónica de esta venta',
   );
-
-  hasDiscount(): boolean {
-    return (this.derivedOrderDiscount() || this.orderDiscount) > 0;
-  }
 
   formatCurrency(amount: number): string {
     return this.currencyService.format(amount);
