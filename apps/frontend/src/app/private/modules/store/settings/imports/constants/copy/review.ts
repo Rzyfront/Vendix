@@ -1,11 +1,16 @@
-import type {
-  ImportDecisionView,
-  ImportRowChoice,
-  ImportUnsupportedKind,
-  MovementKind,
+import {
+  type ImportAiBatchReason,
+  type ImportDecisionView,
+  type ImportLookupEntity,
+  type ImportRelationTarget,
+  type ImportRowChoice,
+  type ImportTargetKey,
+  type ImportUnsupportedKind,
+  type MovementKind,
+  isImportTargetKey,
 } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_ENABLED_SCOPE } from '../../../../../../../shared/constants/import-decisions';
-import { importThousands } from './common';
+import { IMPORT_TARGET_LABELS, importThousands } from './common';
 
 /** Texts of «Revisar» (ODD §14.4, §14.5, §14.9 «Entrega básica»). */
 
@@ -34,7 +39,7 @@ export const IMPORT_REVIEW_COPY = {
   busy: 'Estamos guardando un cambio. Intenta de nuevo en unos segundos',
   cannotConfirm:
     'Todavía no podemos cargar esta importación. Vuelve a intentarlo; si sigue igual, deja por fuera la hoja con problemas o sube otra vez el archivo',
-  subscriptionState: 'Tu suscripción no está activa: no podemos cargar datos',
+  subscriptionState: 'Tu suscripción no está activa: no podemos usar IA ni cargar datos',
   goToSubscription: 'Ir a mi suscripción',
   noPermission: (module: string): string => `No tienes permiso para cargar ${module}: no se cargarán`,
   noPermissionColumn: (header: string): string =>
@@ -151,6 +156,15 @@ export const IMPORT_REVIEW_COPY = {
   ignoreColumns: 'No importar estas columnas',
   ignoreColumn: 'No importar esta columna',
   retryAnalysis: 'Reintentar análisis',
+  discardOther: 'Descartar',
+  discardOtherOf: (n: number): string => `Descartar la importación #${n}`,
+  discardedOther: (n: number): string => `Descartaste la importación #${n}`,
+  goToAccounting: 'Ir a Contabilidad',
+  uploadReduced: 'Subir versión reducida',
+  uploadCorrected: 'Subir versión corregida',
+  uploadCorrectedOf: (name: string): string => `Subir versión corregida de ${name}`,
+  /** Under a card whose answer was «Corregir el archivo». */
+  fixHint: 'Corrige el archivo y súbelo otra vez: solo cambian sus filas',
   openImport: (n: number): string => `Abrir la importación #${n}`,
 
   // Table bar
@@ -333,14 +347,212 @@ export const IMPORT_REVIEW_COPY = {
         : `${importThousands(n)} filas no admiten esa opción y quedan como estaban: repiten otras filas de tu archivo`,
   },
 
+  // Pages and AI
+  pagesUnread: (pages: string): string => `${pages} sin leer`,
+  writeByHand: 'Escribir a mano',
+  aiUnavailable: 'Tu plan no incluye saldo de IA',
+  aiUnavailableHelp: 'Puedes mapear todo a mano y escribir los datos de fotos y escaneados',
+  withoutAi: 'Sin IA: las páginas sin leer se pueden escribir a mano',
+  failedPages: (pages: string, file: string): string => `No pudimos leer ${pages} de ${file}`,
+  rereadFailed: (pages: string, file: string): string => `No pudimos mejorar ${pages} de ${file}: conservan lo que tenían`,
+  emptyManual: (page: string, file: string): string =>
+    `Todavía no escribiste nada de ${page} de ${file}: sus datos no se cargarán`,
+  writeIt: 'Escribirla',
+  excludeOnePage: 'Excluir esta página',
+
+  // Split (u2-10)
+  splitTitle: 'Dividir en 2 importaciones',
+  splitError: 'No pudimos dividir el archivo; intenta de nuevo',
+  part: (part: number, total: number): string => `Parte ${part} de ${total}`,
+  siblingPart: (part: number, n: number): string => `Ir a la parte ${part} (importación #${n})`,
+  partOrder: 'Carga primero la parte 1: esta parte usa registros que se crean allí',
+  goToPart1: 'Ir a la parte 1',
+
+  // Electronic documents
+  received: {
+    pending: 'Factura electrónica: se registra en Documentos recibidos',
+    registering: 'Registrando en Documentos recibidos…',
+    registered: 'Registrada en Documentos recibidos',
+    failed: (why: string): string => `No pudimos registrarla en Documentos recibidos${why ? `: ${why}` : ''}`,
+    register: 'Registrar en Documentos recibidos',
+    retry: 'Reintentar',
+  },
+
+  // Assistant
+  toPurchase: 'Llevar a la orden de compra',
+  toDispatch: 'Llevar a la remisión',
+
+  // Document
+  document: {
+    title: 'Datos del documento',
+    invoiceTitle: 'Datos de la factura',
+    origin: { sheet: 'Leído del archivo', pdf_text: 'Leído del PDF', ai: 'Leído por IA', manual: 'Escrito por ti' },
+    missing: (label: string): string => `Falta ${label}`,
+    matches: (name: string): string => `Coincide con: ${name}`,
+    totalUnchecked: 'No pudimos comparar el total impreso con la suma de las líneas: revísalo contra el documento',
+    save: 'Guardar datos',
+    saved: 'Guardamos los datos del documento',
+    doubt: 'Revisa este dato',
+  },
+
+  // Viewer
+  viewer: {
+    title: 'Documento original',
+    open: 'Ver documento',
+    hide: 'Ocultar documento',
+    pageOf: (page: number, total: number | null): string => (total ? `pág. ${page} de ${total}` : `pág. ${page}`),
+    previous: 'Página anterior',
+    next: 'Página siguiente',
+    enlarge: 'Ampliar',
+    exclude: 'Excluir página',
+    excluded: (rows: number): string => `Página excluida${rows > 0 ? `: ${plural(rows, 'fila quitada', 'filas quitadas')}` : ''}`,
+    improve: 'Mejorar con IA',
+    loading: 'Cargando la página',
+    error: 'No pudimos mostrar esta página; intenta de nuevo',
+    empty: 'Esta página no tiene texto para mostrar',
+    truncatedText: 'Mostramos solo el comienzo del texto de esta página',
+    imageAlt: (page: number, file: string): string => `Página ${page} de ${file}`,
+    origin: { sheet: '', pdf_text: 'Leído del PDF', ai: 'Leído por IA', manual: 'Escrito a mano' },
+  },
+
+  // Reading again with AI
+  reread: {
+    improveTitle: 'Mejorar con IA',
+    retryTitle: 'Volver a intentar',
+    confirm: 'Leer con IA',
+    text: (kind: 'improve' | 'retry', n: number, percent: string | null): string => {
+      const verb = kind === 'improve' ? 'Mejorar' : 'Volver a leer';
+      const what = plural(n, 'página', 'páginas');
+      return percent === null ? `${verb} ${what} usa saldo de IA` : `${verb} ${what} usa ${percent} de tu saldo de IA`;
+    },
+    lessThanOne: 'menos del 1 %',
+    percent: (value: number): string => `≈ ${value} %`,
+    replaced: (rows: number, edits: number): string => {
+      if (rows <= 0) return edits > 0 ? `Perderás ${plural(edits, 'edición', 'ediciones')}` : '';
+      const start = rows === 1 ? 'Se reemplazará 1 fila' : `Se reemplazarán ${importThousands(rows)} filas`;
+      return `${start}${edits > 0 ? ` y perderás ${plural(edits, 'edición', 'ediciones')}` : ''}`;
+    },
+    left: (n: number): string =>
+      n === 1 ? 'Quedará 1 página para la siguiente vez' : `Quedarán ${importThousands(n)} páginas para la siguiente vez`,
+    noBalance: 'Tu saldo de IA todavía no alcanza para leer estas páginas',
+    error: 'No pudimos preparar la lectura; intenta de nuevo',
+    nothing: 'No hay páginas que se puedan leer otra vez',
+  },
+
+  // By hand
+  manual: {
+    title: (file: string): string => `Escribir a mano · ${file}`,
+    question: '¿Qué datos hay en esta imagen?',
+    questionPage: '¿Qué datos hay en esta página?',
+    page: 'Página',
+    pageOption: (page: number): string => `pág. ${page}`,
+    start: 'Empezar a escribir',
+    chooseModule: 'Elige qué datos hay',
+    addRow: 'Agregar fila',
+    removeRow: 'Quitar fila',
+    removeRowOf: (name: string): string => `Quitar ${name}`,
+    photo: 'Foto del documento',
+    showPhoto: 'Ver la foto',
+    hidePhoto: 'Ocultar la foto',
+  },
+
+  // Relations
+  relations: {
+    title: 'Lo que encontramos',
+    summary: (n: number): string => plural(n, 'módulo', 'módulos'),
+    records: (n: number): string => plural(n, 'registro', 'registros'),
+    edge: (from: string, to: string): string => `${from} usa ${to}`,
+    counts: (matched: number, created: number): string =>
+      [matched > 0 && plural(matched, 'coincide', 'coinciden'), created > 0 && plural(created, 'nueva', 'nuevas')]
+        .filter(Boolean)
+        .join(' · ') || 'Sin coincidencias',
+    willCreate: (names: readonly string[], more: number): string =>
+      `Se crearán: ${names.join(', ')}${more > 0 ? ` y ${importThousands(more)} más` : ''}`,
+    withErrors: (n: number): string => `${importThousands(n)} con error`,
+    edit: 'Cambiar relación',
+    relate: 'Relacionar con…',
+    list: 'Relaciones',
+    question: (from: string, to: string): string => `¿Cómo se relacionan ${from} y ${to}?`,
+    questionOpen: (from: string): string => `¿Con qué se relaciona ${from}?`,
+    column: (from: string): string => `Columna de ${from}`,
+    other: 'Se relaciona con',
+    field: (to: string): string => `Campo de ${to}`,
+    save: 'Guardar relación',
+    none: 'No relacionar',
+    missing: 'Elige la columna y con qué se relaciona',
+    saved: 'Relación guardada',
+    relatedTo: (module: string): string => `Se relaciona con ${module}`,
+  },
+
+  // Adjusting the columns of a document
+  layout: {
+    merge: 'Unir con la siguiente',
+    mergeOf: (header: string): string => `Unir «${header}» con la siguiente`,
+    split: 'Partir…',
+    splitOf: (header: string): string => `Partir la columna «${header}»`,
+    separator: 'Partir por',
+    separators: {
+      spaces: 'Dos o más espacios',
+      semicolon: 'Punto y coma ( ; )',
+      pipe: 'Barra ( | )',
+      tab: 'Tabulación',
+      text: 'Otro texto…',
+    },
+    separatorText: 'Texto que separa',
+    separatorHelp: 'Entre 1 y 10 caracteres, con sus espacios. Ejemplo: « talla »',
+    separatorMissing: 'Escribe el texto que separa, de 1 a 10 caracteres',
+    preview: 'Así quedará',
+    previewSame: 'Con ese separador la columna queda igual',
+    apply: 'Partir columna',
+    undoSplit: 'Volver a unir',
+    undoSplitOf: (header: string): string => `Volver a unir «${header}»`,
+    rowsTitle: 'Filas de la tabla',
+    header: 'Usar esta fila como encabezados',
+    headerOf: (row: number): string => `Usar la fila ${row} como encabezados`,
+    selectRow: (row: number): string => `Marcar la fila ${row} para quitarla`,
+    drop: (n: number): string => (n === 1 ? 'Quitar esta fila' : `Quitar estas filas${n > 0 ? ` (${n})` : ''}`),
+    editsLost: (n: number): string =>
+      `Cambiaste la forma de la tabla: ${n === 1 ? 'se perdió 1 edición' : `se perdieron ${importThousands(n)} ediciones`}`,
+  },
+
+  // Accounts nobody has yet (accounting rows)
+  accountMissing: 'Elegir cuenta',
+  createInChart: 'Crear en el PUC',
+  accountFor: (code: string): string => `Cuenta para ${code}`,
+
   // Bar
   barLabel: 'Pendientes y carga',
-  counters: (errors: number, decisions: number): string =>
-    [plural(errors, 'error', 'errores'), plural(decisions, 'decisión', 'decisiones')].join(' · '),
+  errorsCount: (n: number): string => plural(n, 'error', 'errores'),
+  decisionsCount: (n: number): string => plural(n, 'decisión', 'decisiones'),
   nextPending: 'Siguiente pendiente',
   load: (n: number): string => (n > 0 ? `Cargar ${plural(n, 'registro', 'registros')}` : 'Cargar registros'),
   saveFile: 'Guardar archivo',
 } as const;
+
+/** Why some pages could not be read with AI (§14.9). */
+export const IMPORT_AI_PAGE_REASONS: Readonly<Record<ImportAiBatchReason, string>> = {
+  provider_error: 'La IA no respondió a tiempo',
+  rate_limited: 'La IA está ocupada; intenta en unos minutos',
+  invalid_output: 'La IA devolvió algo que no pudimos entender',
+  truncated:
+    'La página tiene demasiados datos para leerla de una sola vez. Tu archivo está bien: puedes volver a intentar, escribirla a mano o excluirla',
+  deferred: 'La IA todavía no lee este tipo de documento',
+  skipped: 'No alcanzamos a leerlas',
+};
+
+/** «la pág. 3» · «las págs. 3–5 y 8». */
+export function importPageList(pages: readonly number[], article = true): string {
+  const sorted = [...new Set(pages)].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    const from = sorted[i];
+    while (sorted[i + 1] === sorted[i] + 1) i += 1;
+    ranges.push(from === sorted[i] ? `${from}` : `${from}–${sorted[i]}`);
+  }
+  const list = ranges.length > 1 ? `${ranges.slice(0, -1).join(', ')} y ${ranges[ranges.length - 1]}` : (ranges[0] ?? '');
+  const one = sorted.length === 1;
+  return `${article ? (one ? 'la ' : 'las ') : ''}${one ? 'pág.' : 'págs.'} ${list}`;
+}
 
 /** Names of the movements (§5); a card of the server may bring only the key. */
 export const IMPORT_MOVEMENT_LABELS: Readonly<Record<MovementKind, string>> = {
@@ -358,6 +570,21 @@ export const IMPORT_MOVEMENT_LABELS: Readonly<Record<MovementKind, string>> = {
   chart_upsert: 'Crear o actualizar cuentas',
   journal_entry: 'Asiento contable',
 };
+
+/** What a column points to without being a module that is imported. */
+export const IMPORT_LOOKUP_LABELS: Readonly<Record<ImportLookupEntity, string>> = {
+  categories: 'Categorías',
+  brands: 'Marcas',
+  locations: 'Bodegas',
+  tax_categories: 'Impuestos',
+  menus: 'Cartas',
+  menu_sections: 'Secciones de la carta',
+  roles: 'Roles',
+  membership_plans: 'Planes de membresía',
+};
+
+export const importRelationLabel = (target: ImportRelationTarget): string =>
+  isImportTargetKey(target) ? IMPORT_TARGET_LABELS[target] : IMPORT_LOOKUP_LABELS[target];
 
 /** Data Vendix recognizes and does not load yet (§18.3). */
 export const IMPORT_UNSUPPORTED_LABELS: Readonly<Record<ImportUnsupportedKind, string>> = {
@@ -388,6 +615,7 @@ export function importOptionLabel(decision: Pick<ImportDecisionView, 'kind' | 'o
   if (decision.kind === 'column_movement' && IMPORT_LEAVE_OUT_VALUES.includes(value)) {
     return 'No es stock: no importar esta columna';
   }
+  if (decision.kind === 'puc_seed' && value === 'exclude') return 'No cargar las tablas contables';
   if (decision.kind === 'movement' || decision.kind === 'column_movement') {
     return IMPORT_MOVEMENT_LABELS[value as MovementKind] ?? value;
   }
@@ -406,13 +634,69 @@ export interface ImportDecisionText {
   name: string;
 }
 
-/** Title of each card (§14.5). `sheet` and `column` as the file names them. */
+/** Cards of accounting and governance: the server writes their message; the title here stands in without it. */
+const MESSAGE_CARDS: Readonly<Partial<Record<ImportDecisionView['kind'], ImportDecisionText>>> = {
+  approval: { title: 'Esta tienda exige aprobación para ajustes de inventario', name: 'Aprobación de ajustes' },
+  period: { title: '¿A qué fecha son estos saldos?', name: 'Fecha de corte' },
+  balance_columns: { title: '¿Qué columnas son el saldo al corte?', name: 'Columnas del saldo' },
+  balance_sign: { title: '¿Cómo vienen los signos de los saldos?', name: 'Signo de los saldos' },
+  result_accounts: { title: 'Tu balance trae cuentas de resultado', name: 'Cuentas de resultado' },
+  opening_plug: { title: 'El balance no cuadra', name: 'Cuadre de apertura' },
+  opening_includes_subledgers: {
+    title: '¿Tus saldos contables ya incluyen el inventario y la cartera?',
+    name: 'Inventario y cartera',
+  },
+  opening_double_count: {
+    title: 'Ya registraste inventario o cartera con asiento: el balance los contaría dos veces',
+    name: 'Saldos ya registrados',
+  },
+  opening_exists: { title: 'Parece que ya cargaste saldos iniciales', name: 'Saldos iniciales anteriores' },
+  opening_overlap: {
+    title: 'Ya hay asientos hasta esa fecha; los saldos iniciales se sumarán a ellos',
+    name: 'Asientos anteriores',
+  },
+  auto_entries_overlap: {
+    title: 'Vendix ya contabilizó asientos automáticos en esos periodos',
+    name: 'Asientos automáticos',
+  },
+  puc_seed: {
+    title: 'Tu tienda no tiene plan de cuentas: sembraremos el PUC colombiano y lo completaremos con tu archivo. La siembra no se deshace',
+    name: 'Plan de cuentas',
+  },
+  puc_intermediate: { title: 'Se crearán las cuentas intermedias que faltan', name: 'Cuentas intermedias' },
+  puc_existing_conflict: {
+    title: 'Hay cuentas que ya existen con otros datos',
+    name: 'Cuentas que ya existen',
+  },
+  puc_nature_conflict: {
+    title: 'Hay cuentas con una naturaleza distinta a la de su cuenta padre',
+    name: 'Naturaleza de las cuentas',
+  },
+  puc_leaf_with_entries: {
+    title: 'Hay cuentas con movimientos: no pueden tener subcuentas nuevas',
+    name: 'Cuentas con movimientos',
+  },
+  puc_leaf_mapped: {
+    title: 'Hay cuentas de Mapeo de cuentas a las que tu archivo les crea subcuentas',
+    name: 'Cuentas de Mapeo de cuentas',
+  },
+  reactivate_inactive: { title: 'Hay registros que estaban desactivados. ¿Qué hacemos con ellos?', name: 'Desactivados' },
+};
+
+const detail = (decision: Pick<ImportDecisionView, 'details'>, key: string): string => {
+  const value = decision.details?.[key];
+  return typeof value === 'string' ? value.trim() : '';
+};
+
+/** Title of each card (§14.5). `sheet` and `column` as the file names them; `target` tells a purchase from an adjustment. */
 export function importDecisionText(
   decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'>,
-  where: { sheet: string; column: string },
+  where: { sheet: string; column: string; target?: ImportTargetKey | null },
 ): ImportDecisionText {
   const keys = Number(decision.details?.['keys'] ?? 0);
   const offers = (value: string): boolean => decision.options.some((option) => option.value === value);
+  const card = MESSAGE_CARDS[decision.kind];
+  if (card) return { title: detail(decision, 'message') || card.title, name: card.name };
   switch (decision.kind) {
     case 'target':
       return { title: `¿Qué datos tiene «${where.sheet}»?`, name: `Datos de «${where.sheet}»` };
@@ -421,18 +705,29 @@ export function importDecisionText(
     case 'column_movement':
       return { title: `¿Qué hacemos con la columna «${where.column}»?`, name: `Columna «${where.column}»` };
     case 'location':
-      return { title: '¿A qué bodega entra este inventario?', name: 'Bodega' };
+      return where.target === 'purchase_orders'
+        ? { title: '¿A qué bodega llega esta compra?', name: 'Bodega de la compra' }
+        : { title: '¿A qué bodega entra este inventario?', name: 'Bodega' };
+    case 'supplier':
+      return { title: '¿Quién es el proveedor de esta factura?', name: 'Proveedor' };
+    case 'purchase_lines': {
+      const lines = Number(decision.details?.['lines'] ?? 0);
+      return {
+        title:
+          lines > 0
+            ? `${plural(lines, 'línea no está', 'líneas no están')} en tu catálogo. ¿Qué hacemos con ${lines === 1 ? 'ella' : 'ellas'}?`
+            : '¿Qué hacemos con las líneas que no están en tu catálogo?',
+        name: 'Líneas sin producto',
+      };
+    }
+    case 'segment':
+      return { title: '¿A qué segmento entran estos clientes?', name: 'Segmento' };
+    case 'relation':
+      return { title: `¿Con qué se relaciona «${where.column || where.sheet}»?`, name: `Relación de «${where.column || where.sheet}»` };
     case 'duplicate':
       return {
         title: keys > 0 ? `${plural(keys, 'registro se repite', 'registros se repiten')} en el archivo` : 'Hay registros repetidos en el archivo',
         name: 'Duplicados',
-      };
-    case 'reactivate_inactive':
-      return { title: 'Hay registros que estaban desactivados. ¿Qué hacemos con ellos?', name: 'Desactivados' };
-    case 'approval':
-      return {
-        title: typeof decision.details?.['message'] === 'string' ? (decision.details['message'] as string) : 'Esta tienda exige aprobación para ajustes de inventario',
-        name: 'Aprobación de ajustes',
       };
     case 'price_change':
       return { title: 'Hay precios que cambian más de la mitad', name: 'Cambios de precio' };
@@ -443,22 +738,70 @@ export function importDecisionText(
       if (offers('comma')) return { title: `¿Cómo vienen los decimales de «${where.column}»?`, name: `Decimales de «${where.column}»` };
       if (offers('split')) return { title: `¿Partimos la columna «${where.column}»?`, name: `Partir «${where.column}»` };
       return { title: `¿Quitamos la unidad de «${where.column}»?`, name: `Unidad de «${where.column}»` };
-    case 'row_limit':
-      return {
-        title: typeof decision.details?.['reason'] === 'string' ? (decision.details['reason'] as string) : 'Este archivo trae más filas de las que se pueden cargar',
-        name: 'Máximo de filas',
-      };
+    case 'row_limit': {
+      const reason = detail(decision, 'reason');
+      return { title: `No pudimos dividir tu archivo${reason ? `: ${reason}` : ''}`, name: 'Máximo de filas' };
+    }
     case 'staging_capacity':
       return {
         title: `Tienes ${importThousands(Number(decision.details?.['live_rows'] ?? 0))} filas en importaciones abiertas; termina o descarta una para analizar esta`,
         name: 'Importaciones abiertas',
       };
-    case 'document_total':
+    case 'fiscal_not_ready': {
+      const missing = decision.details?.['missing'];
+      const list = Array.isArray(missing) ? missing.filter((item): item is string => typeof item === 'string') : [];
       return {
-        title: typeof decision.details?.['reason'] === 'string' ? (decision.details['reason'] as string) : 'El total impreso no coincide con la suma de las líneas',
-        name: 'Total del documento',
+        title: `Antes de cargar contabilidad${list.length ? `: ${list.join(' · ')}` : ', termina de configurarla'}`,
+        name: 'Contabilidad',
       };
+    }
+    case 'document_total':
+      return { title: detail(decision, 'reason') || 'El total impreso no coincide con la suma de las líneas', name: 'Total del documento' };
     default:
-      return { title: 'Necesitamos que elijas cómo seguir', name: 'Decisión' };
+      return { title: detail(decision, 'message') || 'Necesitamos que elijas cómo seguir', name: 'Decisión' };
   }
 }
+
+/** What the person accepts by typing CARGAR; it is shown next to the field. */
+const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], string>>> = {
+  opening_double_count: 'Inventario y cartera quedarán dos veces',
+  opening_exists: 'Los saldos iniciales quedarán dos veces',
+  opening_overlap: 'Los saldos iniciales se sumarán a lo que ya está contabilizado',
+  result_accounts: 'Las cuentas de resultado quedarán con saldo en el año nuevo',
+  auto_entries_overlap: 'Esos periodos quedarán contabilizados dos veces',
+  puc_leaf_with_entries: 'La cuenta tiene movimientos y pasará a agrupar subcuentas',
+  puc_leaf_mapped: 'Los asientos automáticos seguirán cayendo en la cuenta que agrupa',
+};
+
+export const importTypedConsequence = (kind: ImportDecisionView['kind']): string => TYPED_CONSEQUENCE[kind] ?? '';
+
+/** The answers that load anyway: only they ask to type CARGAR (§14.5), like the server checks them. */
+export function importNeedsTyped(
+  decision: Pick<ImportDecisionView, 'kind' | 'requires_typed_confirmation'>,
+  value: string | null,
+): boolean {
+  if (!decision.requires_typed_confirmation || !value) return false;
+  switch (decision.kind) {
+    case 'opening_exists':
+      // Replacing one that lives beside another leaves those balances twice.
+      return value === 'load_anyway' || /^replace:\d+\+/.test(value);
+    case 'opening_double_count':
+    case 'opening_overlap':
+      return value === 'load_anyway';
+    case 'result_accounts':
+      return value === 'load_december';
+    case 'auto_entries_overlap':
+      return value === 'import_anyway';
+    case 'puc_leaf_with_entries':
+    case 'puc_leaf_mapped':
+      return value === 'create';
+    default:
+      return !IMPORT_LEAVE_OUT_VALUES.includes(value) && value !== 'fix' && value !== 'exclude';
+  }
+}
+
+/** What stays after undoing the import. */
+export const importLastingText = (decision: Pick<ImportDecisionView, 'kind' | 'options'>): string => {
+  if (decision.kind === 'puc_seed') return 'Este cambio queda aunque deshagas la importación';
+  return '';
+};

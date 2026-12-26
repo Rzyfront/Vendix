@@ -5,6 +5,7 @@ import { parseApiError } from '../../../../../../../../core/utils/parse-api-erro
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import type {
   ImportDecisionView,
+  ImportRelationTarget,
   ImportRowChoice,
   ImportSetExistingChoiceResult,
   ImportTargetKey,
@@ -13,6 +14,11 @@ import type {
 import { IMPORT_REVIEW_COPY } from '../../../constants/copy/review';
 import {
   type ImportExistingGroup,
+  type ImportHeaderChange,
+  type ImportLayoutOp,
+  type ImportPageContent,
+  type ImportRereadPreview,
+  type ImportRereadScope,
   ImportReviewApi,
   type ImportReviewColumns,
   type ImportReviewRow,
@@ -22,10 +28,14 @@ import {
   type ImportRowsPage,
 } from '../../../services/review.api';
 import { isForeignImport } from '../../../state/import-run-screen';
-import { ImportRunStore } from '../../../state/import-run.store';
-import { type ImportRowFilter, importFilterQuery, importRowFilters, importTableStaysOut } from './review-model';
+import { type ImportManualTable, ImportRunStore } from '../../../state/import-run.store';
+import { importAddLayoutOp } from './layout-ops';
+import { type ImportRowFilter, importFilterQuery, importRowFilters, importRowPage, importTableStaysOut } from './review-model';
 
 export const IMPORT_ROWS_PAGE_SIZE = 50;
+
+/** Reasons whose rows are counted in the other pages. */
+const COUNTED_GROUPS = 10;
 
 /** One reason of the rows with an error on screen. */
 export interface ImportErrorGroup {
@@ -36,9 +46,17 @@ export interface ImportErrorGroup {
   /** Column of `field`; `null` when the file does not bring it. */
   column: string | null;
   label: string;
-  /** `null` when there are more pages: it is not known here. */
+  /** `null` while the server has not counted the rows of the other pages. */
   count: number | null;
+  /** Accounts nobody has yet: the code the rows bring and the rows themselves. */
+  account?: { code: string; name: string; rows: ImportReviewRow[] };
 }
+
+/** What reading again answered, or why it cannot be done. */
+export type ImportRereadAnswer = { preview: ImportRereadPreview } | { refused: string };
+
+/** The account of a row is not in the chart (u3-10). */
+const ACCOUNT_MISSING = 'account_missing';
 
 /**
  * State of «Revisar» (ODD §14.4, §14.12): the open table, its filter and its
@@ -59,9 +77,9 @@ export class ReviewStore {
     return !view || isForeignImport(view);
   });
 
-  /** Tables with their own tab: what loads and what still has to be told what it is. */
+  /** Tables with their own tab: what loads and what still has to be told what it is; an XML is registered from «Archivos». */
   readonly tables = computed<ImportReviewTable[]>(() =>
-    (this.view()?.tables ?? []).filter((table) => !importTableStaysOut(table)),
+    (this.view()?.tables ?? []).filter((table) => !importTableStaysOut(table) && !table.received_document),
   );
   private readonly wantedTable = signal<string | null>(null);
   readonly table = computed<ImportReviewTable | null>(() => {
@@ -97,6 +115,8 @@ export class ReviewStore {
   private readonly savingSig = signal(0);
   readonly saving = computed(() => this.savingSig() > 0);
   readonly conflict = signal(false);
+  /** Table whose electronic document is on its way to «Documentos recibidos». */
+  readonly registering = signal<string | null>(null);
   /** Edits the server refused: a selector that shows one goes back to what is saved. */
   private readonly refusedSig = signal(0);
   readonly refused = this.refusedSig.asReadonly();
@@ -105,8 +125,8 @@ export class ReviewStore {
 
   /**
    * With «Con error»: each reason and the column it is about. The same reason
-   * («Falta…») serves several columns, so there is a number only when every
-   * row with an error is on this page and the count is exact.
+   * («Falta…») serves several columns. The rows of this page are counted here
+   * when they are all; the server counts the ones of the other pages.
    */
   readonly errorGroups = computed<ImportErrorGroup[]>(() => {
     const page = this.rows();
@@ -117,12 +137,15 @@ export class ReviewStore {
     for (const row of page.rows) {
       const seen = new Set<string>();
       for (const issue of row.issues) {
-        const key = `${issue.code}|${issue.field ?? ''}`;
+        // Each account is solved on its own: one value does not serve them all.
+        const account = issue.code === ACCOUNT_MISSING ? this.accountOf(row, issue.field ?? null) : null;
+        const key = `${issue.code}|${issue.field ?? ''}${account ? `|${account.code}` : ''}`;
         if (issue.severity !== 'error' || seen.has(key)) continue;
         seen.add(key);
         const known = groups.get(key);
         if (known) {
-          if (known.count !== null) known.count += 1;
+          if (whole && known.count !== null) known.count += 1;
+          known.account?.rows.push(row);
           continue;
         }
         const column = issue.field
@@ -135,12 +158,16 @@ export class ReviewStore {
           field: issue.field ?? null,
           column: column?.column ?? null,
           label: columns?.fields.find((field) => field.key === issue.field)?.label ?? column?.header ?? '',
-          count: whole ? 1 : null,
+          count: whole ? 1 : (this.groupCounts()[key] ?? null),
+          ...(account ? { account: { ...account, rows: [row] } } : {}),
         });
       }
     }
     return [...groups.values()];
   });
+
+  /** Rows of each reason in the whole table, by the key of its group. */
+  private readonly groupCounts = signal<Readonly<Record<string, number>>>({});
 
   private queue: Promise<unknown> = Promise.resolve();
   private rowsRequest = 0;
@@ -291,6 +318,131 @@ export class ReviewStore {
     return saved ? result : null;
   }
 
+  // ─── By hand, document and pages (§7.6) ───────────────────────────────────
+
+  /** Opens an empty table with its first row, ready to be written; `null` when it was not created. */
+  async createTable(table: {
+    target_key: ImportTargetKey;
+    movement?: MovementKind;
+    source_id?: number;
+    page?: number;
+  }): Promise<ImportManualTable | null> {
+    let created: string | null = null;
+    const saved = await this.edit((id, revision) => this.api.createTable(id, revision, table), {
+      done: (answer) => (created = answer.table_id),
+    });
+    if (!saved || !created) return null;
+    this.openTable(created);
+    return { table_id: created, row_ref: await this.addRow(created) };
+  }
+
+  /** «Agregar fila»: it goes last, so its page opens. Answers the new row. */
+  async addRow(tableId: string): Promise<string | null> {
+    let added: string | null = null;
+    await this.edit((id, revision) => this.api.addRows(id, tableId, revision, 1), {
+      rowsOnly: true,
+      done: (answer) => (added = answer.row_refs[0] ?? null),
+    });
+    if (added) {
+      this.setFilter('all');
+      const total = this.tables().find((table) => table.table_id === tableId)?.counts.total ?? 0;
+      this.setPage(Math.max(1, Math.ceil(total / IMPORT_ROWS_PAGE_SIZE)));
+    }
+    return added;
+  }
+
+  removeRow(tableId: string, row: ImportReviewRow): Promise<boolean> {
+    return this.edit((id, revision) => this.api.removeRow(id, tableId, revision, row.row_ref), { rowsOnly: true });
+  }
+
+  setHeader(tableId: string, fields: Record<string, ImportHeaderChange>): Promise<boolean> {
+    return this.edit((id, revision) => this.api.setHeader(id, tableId, revision, fields));
+  }
+
+  /** The server replaces the whole list: the adjustments in force go again with the new one. */
+  async adjust(tableId: string, op: ImportLayoutOp): Promise<boolean> {
+    return this.saveLayout(tableId, (ops) => importAddLayoutOp(ops, op));
+  }
+
+  /** «Volver a unir». */
+  async undoSplit(tableId: string, col: number): Promise<boolean> {
+    return this.saveLayout(tableId, (ops) => ops.filter((op) => !(op.op === 'split' && op.col === col)));
+  }
+
+  setRelation(
+    tableId: string,
+    relation: { column: string; to_target: ImportRelationTarget | null; to_field?: string },
+  ): Promise<boolean> {
+    return this.edit((id, revision) => this.api.setRelation(id, tableId, revision, relation));
+  }
+
+  /** Rows that left with the pages; `null` when it was not saved. */
+  async excludePages(sourceId: number, pages: readonly number[]): Promise<number | null> {
+    let removed = 0;
+    const saved = await this.edit((id, revision) => this.api.excludePages(id, sourceId, revision, pages), {
+      done: (answer) => (removed = answer.rows_removed),
+    });
+    return saved ? removed : null;
+  }
+
+  page(sourceId: number, page: number): Observable<ImportPageContent> {
+    return this.api.page(this.view()?.public_id ?? '', sourceId, page);
+  }
+
+  /** Every page the rows of a table were read from, by its first and its last row. */
+  async tablePages(tableId: string, fallback: number): Promise<number[]> {
+    const id = this.view()?.public_id;
+    const at = async (page: number): Promise<ImportRowsPage> =>
+      firstValueFrom(this.api.rows(id ?? '', tableId, { page, page_size: 1 }));
+    try {
+      const first = await at(1);
+      const last = first.total > 1 ? await at(first.total) : first;
+      const from = importRowPage(first.rows[0]?.row_ref ?? '') ?? fallback;
+      const to = Math.max(from, importRowPage(last.rows[0]?.row_ref ?? '') ?? from);
+      return Array.from({ length: to - from + 1 }, (_, index) => from + index);
+    } catch {
+      return [fallback];
+    }
+  }
+
+  /** What reading those pages again costs; nothing is spent. */
+  async previewReread(scope: ImportRereadScope): Promise<ImportRereadAnswer> {
+    await this.queue;
+    const view = this.view();
+    const { reread } = IMPORT_REVIEW_COPY;
+    if (!view || this.readOnly()) return { refused: reread.error };
+    try {
+      return { preview: await firstValueFrom(this.api.previewReread(view.public_id, view.revision, scope)) };
+    } catch (error) {
+      const { errorCode, devMessage } = parseApiError(error);
+      if (errorCode === 'IMPORT_RUN_REVISION_CONFLICT') this.conflict.set(true);
+      if (errorCode === 'IMPORT_AI_QUOTA_STILL_PAUSED') return { refused: reread.noBalance };
+      if (errorCode === 'IMPORT_AI_RANGE_INVALID') return { refused: reread.nothing };
+      return { refused: (error as { status?: number })?.status === 409 && devMessage ? devMessage : reread.error };
+    }
+  }
+
+  /** The person accepted: this one spends the balance and the import goes back to «Analizando». */
+  confirmReread(scope: ImportRereadScope): Promise<boolean> {
+    return this.edit((id, revision) => this.api.confirmReread(id, revision, scope));
+  }
+
+  /** «Registrar en Documentos recibidos» and «Reintentar». */
+  async registerDocument(tableId: string): Promise<void> {
+    const view = this.view();
+    if (!view || this.readOnly() || this.registering()) return;
+    this.registering.set(tableId);
+    try {
+      this.run.adoptView(await firstValueFrom(this.api.registerDocument(view.public_id, tableId)));
+    } catch (error) {
+      this.onEditError(error);
+    } finally {
+      this.registering.set(null);
+      // Also after a failure: the reason comes in the table.
+      await this.run.refresh();
+    }
+  }
+
   async extend(): Promise<void> {
     const view = this.view();
     if (!view) return;
@@ -332,6 +484,26 @@ export class ReviewStore {
     return step.finally(() => this.savingSig.update((n) => n - 1));
   }
 
+  private async saveLayout(tableId: string, change: (ops: ImportLayoutOp[]) => ImportLayoutOp[]): Promise<boolean> {
+    let lost = 0;
+    const saved = await this.edit(
+      (id, revision) => this.api.setLayout(id, tableId, revision, change(this.allColumns()[tableId]?.layout_ops ?? [])),
+      { done: (answer) => (lost = answer.edits_lost) },
+    );
+    if (saved && lost > 0) this.toast.info(IMPORT_REVIEW_COPY.layout.editsLost(lost));
+    return saved;
+  }
+
+  private accountOf(row: ImportReviewRow, field: string | null): { code: string; name: string } | null {
+    const columns = this.columns()?.columns ?? [];
+    const valueOf = (key: string | null): string => {
+      const column = columns.find((entry) => entry.field === key)?.column;
+      return row.cells.find((cell) => cell.column === column)?.value.trim() ?? '';
+    };
+    const code = valueOf(field);
+    return code ? { code, name: valueOf('account_name') } : null;
+  }
+
   private onEditError(error: unknown): void {
     this.refusedSig.update((n) => n + 1);
     const { errorCode, devMessage, details } = parseApiError(error);
@@ -365,7 +537,7 @@ export class ReviewStore {
     try {
       const page = await firstValueFrom(
         this.api.rows(view.public_id, table.table_id, {
-          ...importFilterQuery(this.filter()),
+          ...importFilterQuery(this.filter(), table),
           page: this.page(),
           page_size: IMPORT_ROWS_PAGE_SIZE,
         }),
@@ -377,13 +549,42 @@ export class ReviewStore {
       if (this.page() > last) this.pageSig.set(last);
       else {
         this.rowsReadKey.set(key);
+        if (this.rowsSig()?.table_id !== page.table_id) this.groupCounts.set({});
         this.rowsSig.set(page);
+        void this.countGroups(page, request);
       }
     } catch {
       if (request === this.rowsRequest) this.rowsFailed.set(true);
     } finally {
       if (request === this.rowsRequest) this.rowsLoading.set(false);
     }
+  }
+
+  /** «Poner el mismo valor a las 212»: the bulk edit reaches every page, so its number does too. */
+  private async countGroups(page: ImportRowsPage, request: number): Promise<void> {
+    const id = this.view()?.public_id;
+    if (!id || page.total <= page.rows.length) return;
+    const groups = this.errorGroups().filter((group) => !group.account).slice(0, COUNTED_GROUPS);
+    const counts = await Promise.all(
+      groups.map(async (group): Promise<[string, number] | null> => {
+        try {
+          const { total } = await firstValueFrom(
+            this.api.rows(id, page.table_id, {
+              error_code: group.code,
+              ...(group.field ? { error_field: group.field } : {}),
+              page: 1,
+              page_size: 1,
+            }),
+          );
+          return [group.key, total];
+        } catch {
+          // Without its number, the reason and its actions stay.
+          return null;
+        }
+      }),
+    );
+    if (request !== this.rowsRequest) return;
+    this.groupCounts.set(Object.fromEntries(counts.filter((entry): entry is [string, number] => entry !== null)));
   }
 
   private async readColumns(): Promise<void> {
