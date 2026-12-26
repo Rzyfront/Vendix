@@ -2,30 +2,31 @@
 
 > Como dueño de una tienda que viene de otro sistema, quiero subir mis productos, clientes y proveedores en Excel y ver cuáles ya tengo, para empezar a trabajar en Vendix sin digitarlos y sin dañar lo que ya había.
 
-Corrido el 25 de diciembre de 2026 en un portátil, con otros agentes usándolo a la vez. Retención, la compuerta y el recorrido se corrieron de 13:35 a 13:50 sobre el commit `cf39ab021d`, que trae la integración hasta `30c34c853d` («Dividir», u2-10, incluida). Retención se repitió de 15:29 a 15:33 sobre `ae9d9d619d` (u6-32). H1, M4E, M8 y M9 son de las 11:00, sobre `60422118b5`. Karma y las demás mediciones son de esa misma mañana, anteriores a unir u4-08, u3-19, u4-03 y u2-10; M1 a M4 también son anteriores a `7434691f6f`, que cambió el adaptador de productos. La evidencia de cada caso está en [`EVIDENCIA.jsonl`](EVIDENCIA.jsonl). App real (`main.ts`, guards, colas y workers), Postgres y Redis desechables y S3 simulado. Cómo repetirlo: [`README.md`](README.md). Lo que falta de personas y de AWS: [`PUERTA-B1.md`](PUERTA-B1.md).
+Corrido el 25 de diciembre de 2026 en un portátil, con otros agentes usándolo a la vez. **El recorrido, retención, M1 y M2 se repitieron de 20:11 a 20:51 sobre `c96994556f` (u6-33)**; esas son las cifras de sus tablas. La compuerta es anterior: junto con el recorrido y retención de esa hora, se corrió de 13:35 a 13:50 sobre el commit `cf39ab021d`, que trae la integración hasta `30c34c853d` («Dividir», u2-10, incluida). Retención se repitió de 15:29 a 15:33 sobre `ae9d9d619d` (u6-32). H1, M4E, M8 y M9 son de las 11:00, sobre `60422118b5`. Karma y las demás mediciones son de esa misma mañana, anteriores a unir u4-08, u3-19, u4-03 y u2-10; M3 y M4 también son anteriores a `7434691f6f`, que cambió el adaptador de productos. La evidencia de cada caso está en [`EVIDENCIA.jsonl`](EVIDENCIA.jsonl). App real (`main.ts`, guards, colas y workers), Postgres y Redis desechables y S3 simulado. Cómo repetirlo: [`README.md`](README.md). Lo que falta de personas y de AWS: [`PUERTA-B1.md`](PUERTA-B1.md).
 
 ## Conclusión
 
-**B1 todavía no se debe entregar: C07 está en rojo por el defecto D5, y falta u6-33.** En la última corrida pasaron 31 de los 32 casos del recorrido, los 8 de la compuerta, los 6 de retención y, en su corrida aparte, el de la base sin seed. C07 carga 500 productos con cantidad: quedaron los 500 creados, pero 239 sin inventario (1.305 unidades de 2.500). El mismo caso, con la misma exigencia, había pasado a las 12:04.
+**Los defectos D1 a D5 están corregidos.** En la última corrida pasaron los 32 casos del recorrido y los 6 de retención, y ningún producto quedó sin inventario por falta de tiempo. La compuerta (8 de 8) y la base sin seed (H1) pasaron antes, en los commits que dice el párrafo de arriba, y no se repitieron.
 
 | Corrida del recorrido | Commit | Resultado | Máquina |
 |---|---|---|---|
 | Terminó a las 12:08 | `765b750d15` | 32 de 32 | Compartida; no se anotó la carga. Páginas de C07: 3,3 a 4,0 s en existencias |
-| 13:42 a 13:50 | `cf39ab021d` | **31 de 32, C07 en rojo** | Muy cargada: 21 a 26 % de memoria libre mientras esperaba su turno, y carga de 10 a 11 dos minutos después de terminar |
+| 13:42 a 13:50 | `cf39ab021d` | **31 de 32, C07 en rojo por D5** | Muy cargada: 21 a 26 % de memoria libre mientras esperaba su turno, y carga de 10 a 11 dos minutos después de terminar |
+| 20:11 a 20:17 | `c96994556f` (u6-33) | **32 de 32**, con C20 exigiendo también su inventario | Compartida, menos cargada que a las 13:42: carga de 4 a 5 al terminar |
 
-No se repitió: el rojo cuenta igual aunque otra corrida salga en verde.
+**Esa última corrida no tuvo la máquina tan cargada como la del rojo**, así que por sí sola no prueba que D5 esté corregido. Lo prueban los casos de servidor lento de `import-apply.products.postgres.spec.ts`: escriben en un Postgres real con un reloj simulado, que avanza lo que tardaría en un servidor lento cada fila de existencias, y fallan con el código anterior.
 
-Las dos mediciones de memoria de criterio quedan bajo 2.253 MiB (2,2 GiB): **1.936 MiB** (M1) y **1.771 MiB** (M2). Se hallaron además tres defectos graves, ya corregidos y comprobados (D1 a D3).
+Las dos mediciones de memoria de criterio quedan bajo 2.253 MiB (2,2 GiB): **1.490 MiB** (M1) y **1.622 MiB** (M2).
 
-**D4 está corregido (u6-32, 25-dic).** Si la carga se corta a mitad de una página y nadie pulsa «Continuar» en 7 días, la importación se cierra diciendo todo lo que quedó creado: 150 en el recuento y 150 en el catálogo. Los 50 de la página cortada salen como creados sin existencias.
+**D4 (u6-32, 25-dic).** Si la carga se corta a mitad de una página y nadie pulsa «Continuar» en 7 días, la importación se cierra diciendo todo lo que quedó creado: 150 en el recuento y 150 en el catálogo. Los 50 de la página cortada salen como creados sin existencias.
 
-**Queda abierto D5, y pesa más de lo que parecía:** con el servidor lento, a una página de 100 productos se le acaban los 13 s que tiene para las existencias. Los productos quedan creados pero sin inventario, y la pantalla lo dice con un motivo que no es el verdadero. En la corrida de las 13:35, con la máquina cargada, pasó en 5 de las 6 cargas grandes: **834 de 2.300 productos quedaron sin inventario**. Con la máquina más libre no pasó en ninguna, ni con 10.000 productos. No daña ni duplica datos y el recuento es honesto, pero **B1 no se entrega a `develop` sin u6-33**, que lo arregla (decisión del 25-dic a las 14:00).
+**D5 (u6-33, 25-dic).** Con el servidor lento, a una página de 100 productos se le acababan los 13 s que tiene para las existencias. En la corrida de las 13:35 pasó en 5 de las 6 cargas grandes: **834 de 2.300 productos quedaron sin inventario**, con un motivo que no era el verdadero. Ahora la página es de 50 y las existencias que no alcanzan se parten. Si aun así falta tiempo, la pantalla dice «No alcanzó el tiempo para cargar su cantidad», y la fila, cuál producto es.
 
 Antes de publicar en `main` faltan las personas y AWS ([`PUERTA-B1.md`](PUERTA-B1.md)). Quedan dos propuestas que no frenan B1: la búsqueda de repetidos en tiendas con muchos terceros (M5) y los proveedores con Ciudad y sin Dirección.
 
 ## Casos
 
-En todos, cuando la importación termina, el recuento de la pantalla suma lo recibido y la base tiene lo mismo, comprobado con SQL aparte. Hay una salvedad: mientras una carga cortada espera «Continuar» (C12), en la base hay más productos de los que dice el recuento. Con una página lenta (D5) el recuento de productos sí cuadra: lo que falta es el inventario, y lo dice.
+En todos, cuando la importación termina, el recuento de la pantalla suma lo recibido y la base tiene lo mismo, comprobado con SQL aparte. Hay una salvedad: mientras una carga cortada espera «Continuar» (C12), en la base hay más productos de los que dice el recuento. Si a una página lenta no le alcanza el tiempo (D5), el recuento de productos sí cuadra: lo que falta es el inventario, y lo dice.
 
 | Caso | Qué hace la persona | Qué pasó |
 |---|---|---|
@@ -38,12 +39,12 @@ En todos, cuando la importación termina, el recuento de la pantalla suma lo rec
 | C05 | Un archivo solo con Ventas | 25 filas fuera de alcance; el archivo queda guardado |
 | C06 | Todo repetido | 5 «ya existen»; ningún registro cambió |
 | C06b | 3 clientes con dirección y 2 proveedores que ya están; el archivo trae otro nombre, teléfono, correo, dirección y ciudad | 5 «ya existen» (por documento, correo, código o NIT). Clientes, sus direcciones, proveedores y las suyas quedan idénticos, y no aparece ninguno nuevo |
-| C07 | 500 productos y 12.000 ventas | **ROJO en la última corrida (13:45), por D5.** El recuento sí cuadra: 12.500 = 500 + 12.000. Pero solo 261 productos recibieron inventario: 1.305 unidades de 2.500; los otros 239 lo dicen. A las 12:04 había pasado entero, con 500 asientos por 5.000.000 y 41 s de carga |
+| C07 | 500 productos y 12.000 ventas | 12.500 = 500 + 12.000. Los 500 con su inventario: 2.500 unidades y 500 asientos por 5.000.000; 49,6 s de carga. A las 13:45, antes de u6-33, salió en rojo: solo 261 recibieron inventario (D5) |
 | C08 | Código de barras y sin SKU | El código de barras queda de SKU |
 | C09 | Proveedores solo con Nombre y NIT | Pregunta a qué módulo van, con Proveedores de primera opción, y no carga hasta responder; 5 proveedores y 0 clientes |
 | C10 | Columna «Proveedor» sin NIT, categorías nuevas y «Cantidad» | 3 productos, 0 proveedores, 0 errores, con su aviso |
 | C11 | Corrige y reintenta filas con error | Las corregidas entran; las ya creadas no se repiten |
-| C12 | La carga se corta a mitad de la segunda página: se simula con un error dentro del proceso, que pierde la transacción y desde ahí no vuelve a escribir. No se mata el proceso | Queda «Incompleta»: el recuento dice 100 creados y 150 pendientes, pero la base ya tiene **200** productos. Los 100 de la página cortada existen, sin inventario, y salen como pendientes. «Continuar» los reconoce y termina en 250, sin duplicar, con sus existencias y asientos: ahí cuadra |
+| C12 | La carga se corta a mitad de la cuarta página, de 50: se simula con un error dentro del proceso, que pierde la transacción y desde ahí no vuelve a escribir. No se mata el proceso | Queda «Incompleta»: el recuento dice 150 creados y 100 pendientes, pero la base ya tiene **200** productos. Los 50 de la página cortada existen, sin inventario, y salen como pendientes. «Continuar» los reconoce y termina en 250, sin duplicar, con sus existencias y asientos: ahí cuadra |
 | C13 | Variantes en una celda, con una cantidad que no dice de cuál | El producto queda creado y sin inventario, con el motivo; el recuento y su descarga traen las cifras escritas a mano. Es una exclusión prevista (`multi_variant_cell`): aquí no se provocó un fallo real del ajuste de inventario, como `stock_busy`; ese lo cubren `import-apply.products.postgres.spec.ts` e `import-apply.interrupted.postgres.spec.ts` |
 | C14 | Hoja de existencias de productos ya cargados | 3 «ya existen» (`stock_of_existing`); 15 unidades y 3 asientos por 30.000, igual que antes |
 | C15 | Clientes homónimos sin documento | 3 creados y 1 «ya existe» |
@@ -51,7 +52,7 @@ En todos, cuando la importación termina, el recuento de la pantalla suma lo rec
 | C17 | Crear o desactivar una bodega entre Revisar y Cargar | No carga (409), vuelve a preguntar la bodega; 0 productos, 0 existencias, 0 asientos. El caso ya exige justo eso |
 | C18 | Quita uno de dos archivos antes de analizar | Solo carga el que queda |
 | C19 | Quita uno ya analizado que pasaba del máximo | Antes no dejaba cargar (409); al quitarlo, analiza y carga el otro |
-| C20 | `.xlsx` de más de 5 MB: enlace, subida directa y analizar | 900 creados; el original se descarga. El caso no exige el inventario |
+| C20 | `.xlsx` de más de 5 MB: enlace, subida directa y analizar | 900 creados, todos con su inventario: 4.500 unidades y 900 asientos por 9.000.000; el original se descarga. Hasta u6-33 el caso no exigía el inventario |
 | C21 | Gerente y cajero | El gerente importa y no descarga ni elimina el original; el cajero no entra |
 | C22 | Dos tiendas | Ni se ven ni se mezclan. El dueño de la otra tienda recibe 404 al ver, confirmar, editar una celda, cambiar el módulo, quitar el archivo y cancelar; la importación queda idéntica y su dueño sí la edita y la carga |
 | C23 | Cliente que ya está en otra tienda de la organización | Sale como repetido. Antes de subir el archivo se cambian el nombre y el teléfono en la otra tienda: ni esos datos ni el id del cliente aparecen en las filas, en el resultado ni en la importación |
@@ -80,11 +81,11 @@ En todos, cuando la importación termina, el recuento de la pantalla suma lo rec
 | R01 | Tomada por otra conexión, el barrido la salta y no borra ninguna de sus 20 filas; al soltarla, la purga en la pasada siguiente. El recuento y el original siguen |
 | R02a | La purga y «Continuar» encuentran a la vez una importación cortada, y **entra primero la purga**. «Continuar» recibe 409 y la importación queda cerrada con 150 creados y 0 pendientes; en la base hay 150 productos, cada uno con su ítem. Los 50 de la página cortada salen sin existencias, y la importación dice cuáles son. El cierre no escribió productos, existencias ni asientos: 100 filas con inventario antes y después |
 | R02b | Lo mismo, y **entra primero «Continuar»**: 200, termina con 150 creados y los 150 con inventario, y el barrido no la cierra ni le quita nada |
-| R03 | 1.587 barridos durante una carga de 400 productos: terminan los 400 con su inventario y ninguna fila pierde nada por la purga |
+| R03 | 1.402 barridos durante una carga de 400 productos: terminan los 400 con su inventario y ninguna fila pierde nada por la purga |
 | R04 | Un nombre de persona en la hoja, un encabezado y las celdas, también de una fila con error: 0 apariciones en las tablas `import_*` tras purgar (sin contar `import_archive*`); antes estaba en 4 columnas: `import_tables.locator`, `import_tables.column_map` y `data` y `raw` de `import_staging_rows`. El nombre **nunca llegó** a `import_decisions` ni a los mensajes de error, así que ahí el 0 no prueba que la purga los limpie |
 | R05 | Una importación cancelada pierde sus filas en la primera pasada |
 
-Pasaron los 6 en una sola corrida, repetida para u6-32 (15:29 a 15:33, commit `ae9d9d619d`). La de las 13:35, sobre `cf39ab021d`, también pasó los 6, pero con D4 anotado como defecto conocido en R02a y con D5 en R02a, R02b y R03.
+Pasaron los 6 en una sola corrida, repetida para u6-33 (20:17 a 20:21, commit `c96994556f`) y antes para u6-32 (15:29 a 15:33, `ae9d9d619d`). La de las 13:35, sobre `cf39ab021d`, también pasó los 6, pero con D4 anotado como defecto conocido en R02a y con D5 en R02a, R02b y R03.
 
 **Cómo se fuerza el orden en R02.** Otra conexión toma la fila de la importación; la primera operación llega a esperarla, la segunda se pone detrás, y al soltarla Postgres las deja pasar en ese orden. No depende de retrasos. Las existencias y los asientos se comparan con las filas que sí recibieron su inventario, y a las demás se les exige el aviso `stock_not_loaded`: al corte, en la fila, antes de purgar; al final, en el recuento.
 
@@ -98,15 +99,15 @@ Pasaron los 6 en una sola corrida, repetida para u6-32 (15:29 a 15:33, commit `a
 
 M1, M2 y M3 se midieron en Node sin Jest, con el heap del worker de producción (2.048 MB). Es un solo proceso con la API, los workers y el cliente de la prueba.
 
-**Reserva sobre la memoria:** es el RSS de macOS, con la máquina cargada. macOS comprime memoria y el RSS puede salir más bajo de lo que pediría Linux; por eso M2 da menos que M1. Además, son de antes de los últimos cambios de código. La cifra que decide es la del contenedor del worker, que está pendiente en [`PUERTA-B1.md`](PUERTA-B1.md).
+**Reserva sobre la memoria:** es el RSS de macOS, con la máquina cargada. macOS comprime memoria y el RSS puede salir más bajo de lo que pediría Linux; por eso las cifras de M1 y M2 cambian tanto de una corrida a otra, y la baja frente a la mañana no se le puede atribuir a u6-33. M1 y M2 son del código de u6-33; M3 es anterior. La cifra que decide es la del contenedor del worker, que está pendiente en [`PUERTA-B1.md`](PUERTA-B1.md).
 
 | Qué | Medido | Límite | Lectura |
 |---|---|---|---|
-| **M1 · memoria con 10.000 productos y sus 10.000 asientos (criterio)** | **1.936 MiB** de pico; 1.536 antes de importar | 2.253 MiB | Cumple, quedan 317 |
-| M1 · tiempo | 3,3 s de análisis y 10 min 39 s de carga; 10.000 asientos por 100.000.000, 0 descuadrados | — | Unos 940 productos por minuto |
-| **M2 · 10.000 por cargar + 40.000 fuera de alcance (criterio)** | **1.771 MiB** de pico; 4,6 s de análisis y 10 min 33 s de carga | 2.253 MiB | Cumple, quedan 482 |
+| **M1 · memoria con 10.000 productos y sus 10.000 asientos (criterio)** · 25-dic 20:37, `c96994556f` | **1.490 MiB** de pico; 1.301 antes de importar | 2.253 MiB | Cumple, quedan 763. Antes de u6-33: 1.936 |
+| M1 · tiempo | 4,0 s de análisis y 15 min 33 s de carga; 10.000 asientos por 100.000.000, 0 descuadrados, 0 sin inventario | — | Unos 640 productos por minuto. Antes, 10 min 39 s; ver «Tiempo de carga» |
+| **M2 · 10.000 por cargar + 40.000 fuera de alcance (criterio)** · 25-dic 20:51, `c96994556f` | **1.622 MiB** de pico; 5,5 s de análisis y 13 min 52 s de carga; 0 sin inventario | 2.253 MiB | Cumple, quedan 631. Antes de u6-33: 1.771 y 10 min 33 s |
 | M3 · 50.000 por cargar (informativo, u5-15) | Análisis: 22,6 s y 1.672 MiB. Primeros 5 minutos de carga: 4.600 productos y 1.758 MiB | — | Parcial: entera serían unos 54 minutos (calculado). Responder «Cantidad» tarda 25,6 s dentro de la petición, y el proxy corta a 60 |
-| M4 · página de 100 productos con existencias | 6,9 s la mayor de 600 transacciones, unas 3 por página: cerca de 200 páginas entre M1 y M2 | **13 s** para las existencias, 15 s de corte | Quedan 6,1 s hasta los 13. En M3 una llegó a 8,3 s. **Con la máquina cargada no alcanza:** a las 13:35 pasó en 10 páginas. Ver D5 |
+| M4 · página de 50 productos con existencias (u6-33) | 8,7 s la mayor en M1 y 6,8 s en M2, de 600 transacciones cada una, unas 3 por página | **13 s** para las existencias, 15 s de corte | Quedan 4,3 s hasta los 13. Con páginas de 100 la mayor fue de 6,9 s, y de 8,3 s en M3, en corridas de la mañana; con la máquina cargada, a las 13:35, no alcanzó en 10 páginas |
 | M4 · página de 25 clientes nuevos | 6,6 s la mayor; 7,7 s en una tienda con 50.000 clientes; 9,4 s en una corrida con la máquina cargada (07:01, guardada en la evidencia) | 8 s de presupuesto, 15 s de corte | Quedan 1,4 s, y con la máquina cargada se pasa: se cifra una clave por cliente. En un servidor lento quedarían filas por reintentar. **Arreglo propuesto:** bajar la página de 25 a 10 clientes; lo hace u5-23. El caso solo falla desde los 15 s |
 | M4 · abrir un borrador de 10.000 con inventario | 0,14 s | 2 s | Sin arreglo |
 | M4 · editar una celda de Productos en ese borrador | 0,18 s | 2 s | Sin arreglo. Ese libro no trae hoja de existencias; el caso caro es el siguiente |
@@ -119,6 +120,8 @@ M1, M2 y M3 se midieron en Node sin Jest, con el heap del worker de producción 
 | M7 · 3 descargas a la vez de un original de 50 MB | 0,45 s cada una; +151 MiB, y el cliente de la prueba guarda 150 en el mismo proceso | — | La API casi no suma memoria. Falta en AWS |
 | M8 · hojas ocultas muy largas | «Cargar» entero, con el cierre: 12,7 s con 1.000.000 de filas, 29,1 s con 2.000.000 y 63,1 s con 5.000.000. Las tres terminan completas y con el recuento cuadrado | 100 s | **Con un solo libro**, el plazo se alcanzaría cerca de 8.000.000 de filas (calculado), y el lector rechaza lo que pase de 128 MB descomprimidos por libro. Esas filas son las más cortas posibles (26 bytes cada una; caben unos 5.100.000). **Con filas como las que escribe Excel el tope llega mucho antes:** un libro de 15,8 MB con 2.000.000 de filas ocultas de una sola celda terminó en `file_unreadable` y no se pudo cargar nada. Cada fila ocupa unos 89 bytes, unos 177 MB en total; el tope llegaría cerca de 1.500.000 (calculado). Con 500.000 (4 MB) sí cargó, en 8,2 s. Pero el plazo es por importación y caben 10 archivos: dos libros de 5.000.000 de filas mínimas podrían pasarlo y dejarla en «cargando», con los datos ya cargados (deducido, no probado). Es el límite ya aceptado para B1 |
 | M9 · una subida que nunca llegó | HEAD 404: ese archivo sale con error, se quita y el otro se carga (2 de 2). HEAD 403: falla toda la importación (`analysis_infra`), sin cargar nada | — | Falta comprobar en AWS que responde 404 |
+
+**Tiempo de carga (M1 y M2).** Tardan un 46 % y un 31 % más que en la mañana. El tamaño de página explica solo una parte pequeña. Para separarlo se cargaron 400 productos 8 veces seguidas, alternando páginas de 50 y de 100 con el código de u6-33 (25-dic, 21:13). En las cuatro últimas, las más parejas, las de 50 tardaron 18,9 y 19,6 s, y las de 100, 18,6 y 18,0: un 5 % más. En las cuatro primeras la máquina varió demasiado para comparar (de 20,8 a 38,0 s). El resto no se aisló: puede ser la máquina, compartida, o los cambios unidos entre las dos mediciones.
 
 **Búsqueda de repetidos en tiendas con muchos terceros (M5).** Con 50.000 clientes y 50.000 proveedores ya guardados, la vista previa de 10.000 filas pasa de segundos a cerca de minuto y medio. No falla ni pierde filas, y corre en segundo plano. Mide **el tiempo de buscar, no que encuentre**: los NIT del archivo (800 millones) no se cruzan con los guardados (700 millones), así que las 10.000 filas son nuevas. Que los repetidos se encuentran lo prueban C06, C06b y C23, con pocos registros. **Tampoco mide el aviso de NIT repetido dentro del archivo** (`tax_id_repeated_in_file`): su consulta corre dentro de esos tiempos, pero ningún NIT se repite, así que el aviso nunca sale. Lo mide u5-24.
 
@@ -139,13 +142,13 @@ M1, M2 y M3 se midieron en Node sin Jest, con el heap del worker de producción 
 | D2 | Las empresas de Alegra salían «30 nuevos, 0 errores» y al cargar fallaban las 30 (`missing_legal_name`) | Corregido en `72b94951ff`; C02 lo comprueba |
 | D3 | El celular de Alegra se perdía sin aviso cuando «Teléfono 1» venía vacío | Corregido en `72b94951ff`; C02 lo comprueba |
 | D4 | Un gerente carga 150 productos y el servidor se cae a mitad de una página. Si nadie pulsa «Continuar» en 7 días, la importación queda terminada con «100 creados, 50 pendientes», y ya no se puede continuar. Pero en su catálogo hay **150**: esos 50 existen sin existencias, sin asiento y sin nada que los una a la importación | Corregido en `ae9d9d619d` (u6-32); R02a lo comprueba |
-| D5 | Carga productos con cantidad mientras el servidor va lento. Los productos quedan creados, pero hasta 100 por página sin inventario ni asiento. La pantalla dice cuántos son, con el motivo «Otra operación estaba usando el producto en ese momento», que no es cierto: se acabó el tiempo | **Abierto, dueña u6-33 (O2).** Visto el 25-dic a las 12:42 y, en 5 cargas, de las 13:36 a las 13:49 |
+| D5 | Cargaba productos con cantidad mientras el servidor iba lento. Los productos quedaban creados, pero hasta 100 por página sin inventario ni asiento. La pantalla decía cuántos eran, con el motivo «Otra operación estaba usando el producto en ese momento», que no era cierto: se acabó el tiempo | Corregido en `de09e8cbad` (u6-33); lo comprueban `import-apply.products.postgres.spec.ts`, C07 y C20 |
 
 **D4, causa y arreglo.** Los productos de una página se guardan antes que la transacción que registra sus ítems, sus existencias y sus asientos. «Continuar» reconocía lo que quedó de la página cortada (`page_mark`), pero el cierre automático solo cambiaba el estado. Ahora `ImportRunControlService.closePartial` los reconoce en la misma transacción, con la función que ya usaban «Continuar» y «Deshacer». Si eso falla, la importación no se cierra ni pierde sus filas, y la pasada siguiente lo intenta otra vez.
 
 **D4, lo que sigue igual.** El cierre no carga existencias: a esos productos se les pone el inventario a mano, porque al volver a subir el archivo B1 los toma como «ya existen». Un registro al que la persona le cambió otros datos (el nombre, el precio), o que no se distingue de otro, queda como error por revisar y no cuenta como creado. **Si le cambió el SKU o lo archivó, no hay ese aviso:** el cierre ya no lo encuentra, y la fila queda como sin cargar.
 
-**D5, qué pasó.** Las dos veces, con otros procesos pesados en la máquina:
+**D5, qué pasaba.** Las dos veces, con otros procesos pesados en la máquina:
 
 | Carga | Creados | Sin inventario |
 |---|---|---|
@@ -157,13 +160,20 @@ M1, M2 y M3 se midieron en Node sin Jest, con el heap del worker de producción 
 | C12 (13:46) | 250 | 0 |
 | C20 (13:48) | 900 | 76 |
 
-En todas, el recuento dice cuántos son, con el motivo `stock_busy`, aunque nadie más usaba esos productos.
+En todas, el recuento decía cuántos eran, con el motivo `stock_busy`, aunque nadie más usaba esos productos.
 
 **No lo trajo la última unión.** Con el mismo commit, las páginas normales de C20 escribieron sus existencias en 3,1 a 4,8 s, y las de la mañana en 2,8 a 4,3. En casi todas las que fallaron, guardar los 100 productos, que va antes, también tardó más: de 4,2 a 8,2 s, contra 1,3 a 3,7.
 
-**D5, causa** (leída en `import-apply.runner.ts` y confirmada en la base). De las 315 filas sin inventario de C07 y C20, 297 guardan el aviso «no alcanzó el tiempo para cargar su cantidad». Las otras 18 dicen «otra operación estaba usando el producto»: el código da ese mismo mensaje cuando el tiempo se acaba con una fila a medias. El resumen junta las dos en `stock_busy` y muestra solo la segunda frase. La transacción de una página dura como mucho 15 s y deja de escribir existencias a los 13 (`STOCK_BUDGET_MS`). Las 100 se escriben en un solo bloque: si no alcanza, el bloque se deshace entero y se repite fila por fila con el tiempo que quede. Alcanzó para entre 9 y 32 de cada 100.
+**D5, causa** (leída en el `import-apply.runner.ts` de entonces y confirmada en la base). De las 315 filas sin inventario de C07 y C20, 297 guardan el aviso «no alcanzó el tiempo para cargar su cantidad». Las otras 18 dicen «otra operación estaba usando el producto»: el código daba ese mismo mensaje cuando el tiempo se acababa con una fila a medias. El resumen juntaba las dos en `stock_busy` y mostraba solo la segunda frase. La transacción de una página dura como mucho 15 s y deja de escribir existencias a los 13 (`STOCK_BUDGET_MS`); eso no cambió. Las 100 se escribían en un solo bloque: si no alcanzaba, el bloque se deshacía entero y se repetía fila por fila con el tiempo que quede. Alcanzó para entre 9 y 32 de cada 100.
 
-**D5, alcance.** No daña ni duplica nada, y los asientos corresponden a lo que sí entró. Pero volver a subir el archivo no lo arregla: B1 toma esos productos como «ya existen», y hay que ponerles el inventario a mano. En M1 y M2 no pasó con 10.000 productos cada una. **Falta saber qué tan rápido es el servidor de producción:** si se parece a esta máquina cargada, pasaría en la mayoría de las cargas con cantidades. El ritmo real lo mide u5-15.
+**D5, arreglo.**
+
+- **Página de 50** si la tabla de productos trae «Cantidad»; las demás siguen en 100. En las páginas lentas, guardar 100 productos tomó hasta 8,2 s y dejaba 4,8 s de los 13, justo lo que tardaban las existencias en una página normal (3,1 a 4,8 s). Con la mitad de filas, esa misma página gasta unos 4,1 s en guardar y deja 8,9 para unas existencias que a ritmo normal piden 2,4: aguanta que vayan más de tres veces más lentas (calculado). Bajar a 25 daría más margen y duplicaría otra vez las páginas; no hizo falta.
+- **Las existencias van por partes.** Las primeras filas miden el ritmo del servidor; las partes siguientes solo se intentan si caben en el tiempo que queda, y la que no cabe se divide en mitades. Lo que ya entró no se repite. Cada fila cuesta casi lo mismo en una parte de 25 (17 ms) que en una de 50 (16 ms), medido a las 21:13.
+- **Cada motivo dice lo que pasó:** `stock_no_time` si faltó tiempo, también con una fila a medias, y `stock_busy` solo si otra operación tenía el producto. Las importaciones ya cerradas conservan el motivo que guardaron.
+- **Una importación empezada con páginas de 100** se puede continuar, y la página que quedó cortada se reconoce entera (`import-apply.interrupted.postgres.spec.ts`).
+
+**D5, lo que sigue igual.** Un servidor bastante más lento todavía puede dejar productos sin inventario. Volver a subir el archivo no lo arregla, porque B1 los toma como «ya existen»: la pantalla manda a cargarlos en Inventario → Ajustes → Carga con plantilla. **Falta saber qué tan rápido es el servidor de producción:** el ritmo real lo mide u5-15.
 
 Sin corregir, para decidir:
 
