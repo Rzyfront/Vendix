@@ -321,8 +321,8 @@
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
 **/planillas-rutas/components/planilla-quick-close/planilla-quick-close.component.spec.ts
 **/planillas-rutas/components/planilla-wizard/planilla-wizard.component.spec.ts
-**/planillas-rutas/components/route-serials/route-serials.component.spec.ts
 **/planillas-rutas/components/planillas-list/planillas-list.pending-close.spec.ts
+**/planillas-rutas/components/route-serials/route-serials.component.spec.ts
 **/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
@@ -351,6 +351,7 @@
 **/pos/components/pos-document/pos-document.component.spec.ts
 **/pos/components/pos-holder-warning.component.spec.ts
 **/pos/components/pos-manual-weight-modal.component.spec.ts
+**/pos/components/pos-open-table-modal.component.spec.ts
 **/pos/components/pos-option-selector/pos-option-selector.component.spec.ts
 **/pos/components/pos-order-confirmation.component.spec.ts
 **/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts
@@ -360,6 +361,7 @@
 **/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts
 **/pos/components/pos-session-detail-modal.component.spec.ts
 **/pos/components/pos-session-open-modal.component.spec.ts
+**/pos/components/pos-table-picker.util.spec.ts
 **/pos/components/pos-variant-selector/pos-variant-selector.component.spec.ts
 **/pos/models/pos-line-option-ids.spec.ts
 **/pos/pos-checkout-shortcut.spec.ts
