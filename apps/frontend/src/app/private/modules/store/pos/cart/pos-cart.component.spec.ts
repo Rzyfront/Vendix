@@ -19,6 +19,11 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { TaxesService } from '../../products/services/taxes.service';
 import { PriceTierCacheService } from '../../price-tiers';
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
+import { PosProductService } from '../services/pos-product.service';
+import { PosStationBookingService } from '../services/pos-station-booking.service';
+import { PriceResolverService } from '../../../../../shared/services/pricing';
+import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import type { CartItem, CartState } from '../models/cart.model';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 
@@ -805,5 +810,106 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
 
     expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
     expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+});
+
+/** V10 — con el servicio real: la promoción se recalcula al cambiar la línea, no solo su cantidad. */
+describe('PosCartComponent · promociones al cambiar lista de precios o precio', () => {
+  let service: PosCartService;
+  const tier = { id: 501, name: 'Mayorista', discount_percentage: 0 } as any;
+  const samePrice = [
+    { variant_id: null, price_tier_id: 501, override_price: 5000, override_units_per_package: null },
+  ] as any;
+  const soap: any = {
+    id: 'a', itemType: 'product', quantity: 3, unitPrice: 10000, finalPrice: 11900, totalPrice: 35700, taxAmount: 5700,
+    product: {
+      id: '1', name: 'Jabón', price: 10000, category_ids: [1],
+      tax_assignments: [{ tax_categories: { tax_rates: [{ rate: '0.19' }] } }],
+    },
+  };
+  const cookie: any = {
+    id: 'b', itemType: 'product', quantity: 1, unitPrice: 5000, finalPrice: 5000, totalPrice: 5000, taxAmount: 0,
+    product: {
+      id: '2', name: 'Galleta', price: 5000, final_price: 5000, category_ids: [2], tax_assignments: [],
+      has_multiple_price_tiers: true, enabled_price_tier_ids: [501], track_inventory: false,
+    },
+  };
+  const promo = {
+    id: 5, name: 'Galleta', priority: 0, is_auto_apply: true, state: 'active', rule_type: 'flat',
+    type: 'fixed_amount', value: 1000, scope: 'product', promotion_products: [{ product_id: 2 }],
+  };
+  const summary = () => service.getCurrentState().summary;
+
+  function setup(activePromo: unknown): void {
+    localStorage.removeItem('vendix_pos_cart_1');
+    TestBed.configureTestingModule({
+      imports: [PosCartComponent],
+      providers: [
+        ...cartProviders(null),
+        PosCartService,
+        PriceResolverService,
+        { provide: PosApiService, useValue: loose({ getActivePromotions: () => of([activePromo]) }) },
+        { provide: PosProductService, useValue: loose({}) },
+        { provide: PosStationBookingService, useValue: loose({}) },
+        {
+          provide: PosSaleUnitService,
+          useValue: loose({
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          }),
+        },
+        {
+          provide: WithholdingTaxService,
+          useValue: loose({ previewWithholding: () => of({ lines: [], total_withholding: 0 }) }),
+        },
+        {
+          provide: AuthFacade,
+          useValue: loose({
+            userStore: () => ({ id: 1 }),
+            userPermissions: signal<string[]>([]),
+            userRoles: signal<string[]>([]),
+          }),
+        },
+        {
+          provide: StoreSettingsFacade,
+          useValue: loose({ settings: () => ({ promotions: { exclude_tier_priced_lines: true } }) }),
+        },
+      ],
+    });
+    TestBed.overrideComponent(PosCartComponent, { set: { template: '' } });
+    service = TestBed.inject(PosCartService);
+    jasmine.clock().install();
+    TestBed.createComponent(PosCartComponent);
+    jasmine.clock().tick(1); // carga de promociones (`timer(0)`)
+    TestBed.tick();
+    service.cartState.set({ ...service.getCurrentState(), items: [soap, cookie], appliedDiscounts: [] });
+    TestBed.tick();
+  }
+
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    localStorage.removeItem('vendix_pos_cart_1');
+  });
+
+  it('la lista puesta después de agregar quita la promoción excluida, y al quitarla vuelve', () => {
+    setup(promo);
+    expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
+
+    service.applyTierToCartItem('b', tier, samePrice).subscribe();
+    TestBed.tick();
+    expect(service.getCurrentState().items[1].applied_price_tier_id).toBe(501);
+    expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 0, taxAmount: 5700, total: 40700 }));
+
+    service.applyTierToCartItem('b', null).subscribe();
+    TestBed.tick();
+    expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
+  });
+
+  it('editar el precio recalcula la promoción en porcentaje', () => {
+    setup({ ...promo, type: 'percentage', value: 10 });
+    expect(summary().discountAmount).toBe(500);
+
+    service.updateCartItemPrice({ itemId: 'b', finalPrice: 4000 }).subscribe();
+    TestBed.tick();
+    expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 400, taxAmount: 5700, total: 39300 }));
   });
 });
