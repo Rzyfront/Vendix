@@ -3,8 +3,10 @@ import {
   accountStateFromSummary,
   allowedAccountActions,
   buildTableAccountActions,
+  buildTableMenuActions,
   buildTableStateActions,
   permissionCheck,
+  summaryIsEnough,
   TableAccountState,
   tablesWithActions,
 } from './table-actions.util';
@@ -25,7 +27,7 @@ const state = (patch: Partial<TableAccountState> = {}): TableAccountState => ({
 });
 const table = (patch: Partial<Table> = {}): Table =>
   ({ id: 1, name: 'Mesa 1', status: 'available', active_session: null, ...patch }) as Table;
-const occupied = (patch: object = {}): Table =>
+const occupied = (patch: object = {}, sessionPatch: object = {}): Table =>
   table({
     status: 'occupied',
     active_session: {
@@ -35,6 +37,7 @@ const occupied = (patch: object = {}): Table =>
         money: { grand_total: 100, balance_due: 100, payment_state: 'unpaid' },
         ...patch,
       },
+      ...sessionPatch,
     },
   });
 const all = () => true;
@@ -79,14 +82,12 @@ describe('acciones de una mesa (QUI-1389)', () => {
   });
 
   it('mesa sin cuenta: lo que corresponde a su estado', () => {
-    expect(ids(buildTableStateActions(table(), all))).toEqual(['open', 'status']);
-    expect(ids(buildTableStateActions(table({ status: 'occupied' }), all))).toEqual(['open', 'status']);
+    expect(ids(buildTableStateActions(table(), all))).toEqual(['open']);
+    expect(ids(buildTableStateActions(table({ status: 'occupied' }), all))).toEqual(['open']);
     expect(ids(buildTableStateActions(table({ status: 'cleaning' }), all))).toEqual(['release']);
     expect(ids(buildTableStateActions(table({ status: 'reserved', pending_bookings: [{} as never] }), all)))
       .toEqual(['seat']);
-    const empty = buildTableStateActions(table({ status: 'reserved' }), all);
-    expect(ids(empty)).toEqual(['seat', 'status']);
-    expect(empty[0].disabledReason).toBeTruthy();
+    expect(ids(buildTableStateActions(table({ status: 'reserved' }), all))).toEqual(['release']);
     expect(buildTableStateActions(occupied(), all)).toEqual([]);
   });
 
@@ -96,20 +97,89 @@ describe('acciones de una mesa (QUI-1389)', () => {
       ids(allowedAccountActions(actions, permissionCheck(permissions, [])));
     expect(see('store:pos:access')).toEqual([]);
     expect(see('store:table_sessions:read')).toEqual(['room-charge']);
-    expect(see('store:table_sessions:read', 'store:tables:update')).toEqual(['room-charge', 'table-status', 'history']);
     expect(see('store:table_sessions:read', 'store:pos:access')).toContain('pay');
     expect(see('store:table_sessions:read', 'store:table_sessions:update')).not.toContain('pay');
     expect(see('store:table_sessions:read', 'store:kitchen_fire:create')).not.toContain('fire');
     expect(see('store:table_sessions:read', 'store:kitchen_fire:create', 'store:kitchen_fire:read'))
       .toContain('fire');
-    expect(allowedAccountActions(actions, permissionCheck([], ['super_admin'])).length).toBe(actions.length);
+    expect(allowedAccountActions(actions, permissionCheck([], ['super_admin'])).length).toBe(actions.length - 2);
   });
 
   it('el «⋯» sale solo donde hay algo que hacer', () => {
     const floor = [table(), { ...occupied(), id: 2 }, table({ id: 3, status: 'cleaning' })];
     expect([...tablesWithActions(floor, all)]).toEqual([1, 2, 3]);
-    expect([...tablesWithActions(floor, permissionCheck(['store:table_sessions:read'], []))]).toEqual([2]);
+    const see = (tables: Table[], ...permissions: string[]) =>
+      [...tablesWithActions(tables, permissionCheck(permissions, []))];
+    // Leer la cuenta no basta: el menú saldría vacío.
+    expect(see(floor, 'store:table_sessions:read')).toEqual([]);
+    expect(see(floor, 'store:table_sessions:read', 'store:tables:update')).toEqual([3]);
+    expect(see(floor, 'store:table_sessions:read', 'store:orders:read')).toEqual([2]);
+    // Un cajero no tiene nada que hacer con una cuenta vacía.
+    expect(see([occupied()], 'store:table_sessions:read', 'store:pos:access')).toEqual([1]);
+    expect(see([occupied({ item_count: 0 })], 'store:table_sessions:read', 'store:pos:access')).toEqual([]);
+    const booked = table({ status: 'reserved', pending_bookings: [{} as never] });
+    expect(see([booked], 'store:tables:update')).toEqual([]);
+    expect(see([booked], 'store:reservations:update')).toEqual([1]);
     expect([...tablesWithActions(floor, permissionCheck([], []))]).toEqual([]);
+  });
+
+  describe('menú «⋯» (T138)', () => {
+    const menu = (patch: Partial<TableAccountState> = {}) => buildTableMenuActions(state(patch), all);
+    const labels = (patch: Partial<TableAccountState> = {}) => menu(patch).map((a) => a.label);
+    const PAID = { settled: true, addItemsBlockedReason: 'La cuenta ya se cobró', pendingFire: 0 };
+    const EMPTY = { hasItems: false, canPrint: false, pendingFire: 0 };
+    const SPLIT = { split: true, addItemsBlockedReason: 'Cuenta dividida' };
+
+    it('nunca lleva opciones apagadas ni motivos, ni estado ni historial', () => {
+      for (const patch of [{}, PAID, EMPTY, SPLIT, { ...SPLIT, ...PAID }, { pendingBalance: 50 }]) {
+        for (const action of menu(patch)) {
+          expect(action.disabled).withContext(action.id).toBeFalsy();
+          expect(action.disabledReason).withContext(action.id).toBeUndefined();
+          expect(['table-status', 'history']).not.toContain(action.id);
+        }
+      }
+    });
+
+    it('con platos por enviar ofrece «Enviar todo a cocina»; sin ellos no sale', () => {
+      expect(labels({ pendingFire: 1 })).toContain('Enviar todo a cocina');
+      expect(ids(menu({ pendingFire: 0 }))).not.toContain('fire');
+    });
+
+    it('cuenta cobrada: solo lo que sirve; dividida conserva «Ver cuentas»', () => {
+      const customer = { hasCustomer: true };
+      expect(labels({ ...PAID, ...customer })).toEqual(['Cambiar de mesa', 'Imprimir ticket', 'Ver orden', 'Cerrar mesa']);
+      // Cobrada con la orden todavía en borrador: tampoco se agregan productos.
+      expect(ids(menu({ ...PAID, addItemsBlockedReason: null }))).not.toContain('add-items');
+      expect(labels({ ...PAID, ...SPLIT, ...customer }))
+        .toEqual(['Ver cuentas', 'Cambiar de mesa', 'Imprimir ticket', 'Ver orden', 'Cerrar mesa']);
+    });
+
+    it('cuenta vacía o con todo cancelado: no se cobra, divide, imprime ni carga', () => {
+      const expected = ['add-items', 'transfer', 'customer', 'view-order', 'close'];
+      expect(ids(menu(EMPTY))).toEqual(expected);
+      expect(ids(menu({ canPrint: false, pendingFire: 0 }))).toEqual(expected);
+    });
+
+    it('sin cliente ofrece «Asignar cliente»; con cliente o alias, nada', () => {
+      expect(labels()).toContain('Asignar cliente');
+      expect(ids(menu({ hasCustomer: true }))).not.toContain('customer');
+    });
+
+    it('respeta los permisos', () => {
+      const can = permissionCheck(['store:table_sessions:read', 'store:orders:read'], []);
+      expect(ids(buildTableMenuActions(state({ canChargeToRoom: false }), can))).toEqual(['print', 'view-order']);
+    });
+
+    it('el resumen solo basta con la cuenta vacía y sin cobrar', () => {
+      const empty = occupied({ item_count: 0 });
+      expect(summaryIsEnough(empty)).toBeTrue();
+      const shown = accountStateFromSummary(empty, { checkoutEnabled: true, canChargeToRoom: true });
+      expect(ids(buildTableMenuActions(shown, all))).toEqual(ids(menu(EMPTY)));
+      // Con productos no se sabe si está dividida; cocina no recibe si está cobrada.
+      expect(summaryIsEnough(occupied())).toBeFalse();
+      expect(summaryIsEnough(occupied({ item_count: 0, money: null }))).toBeFalse();
+      expect(summaryIsEnough(occupied({}, { account: null }))).toBeFalse();
+    });
   });
 
   it('el resumen del plano da el estado provisional', () => {

@@ -6,7 +6,7 @@ import { TableActionsMenuComponent } from './table-actions-menu.component';
 
 const ACTIONS: TableAction[] = [
   { id: 'pay', label: 'Cobrar', icon: 'credit-card' },
-  { id: 'fire', label: 'Enviar a cocina', icon: 'chef-hat', disabled: true, disabledReason: 'No hay platos por enviar' },
+  { id: 'fire', label: 'Enviar todo a cocina', icon: 'chef-hat' },
   { id: 'close', label: 'Cerrar mesa', icon: 'lock', danger: true },
 ];
 
@@ -20,7 +20,7 @@ describe('TableActionsMenuComponent (QUI-1389)', () => {
   const key = (name: string) =>
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
 
-  async function open(opts: { phone?: boolean; left?: string; top?: string } = {}): Promise<void> {
+  async function open(opts: { phone?: boolean; left?: string; top?: string; loading?: boolean } = {}): Promise<void> {
     const real = window.matchMedia.bind(window);
     spyOn(window, 'matchMedia').and.callFake((query: string) =>
       query === '(max-width: 767px)' ? ({ matches: opts.phone === true } as MediaQueryList) : real(query),
@@ -37,7 +37,8 @@ describe('TableActionsMenuComponent (QUI-1389)', () => {
     fixture = TestBed.createComponent(TableActionsMenuComponent);
     fixture.componentRef.setInput('anchor', anchor);
     fixture.componentRef.setInput('label', 'Mesa 4');
-    fixture.componentRef.setInput('actions', ACTIONS);
+    fixture.componentRef.setInput('actions', opts.loading ? [] : ACTIONS);
+    fixture.componentRef.setInput('loading', opts.loading === true);
     chosen = [];
     dismissed = 0;
     fixture.componentInstance.chosen.subscribe((id) => chosen.push(id));
@@ -60,14 +61,42 @@ describe('TableActionsMenuComponent (QUI-1389)', () => {
     expect(document.activeElement).toBe(items()[0]);
   });
 
-  it('la acción apagada muestra su motivo y no se puede elegir', async () => {
+  it('elegir una opción la avisa', async () => {
     await open();
-    expect(items()[1].textContent).toContain('No hay platos por enviar');
-    expect(items()[1].getAttribute('aria-disabled')).toBe('true');
-    items()[1].click();
-    expect(chosen).toEqual([]);
     items()[0].click();
     expect(chosen).toEqual(['pay']);
+  });
+
+  it('mientras se espera la cuenta lo dice, y al llegar enfoca la primera opción', async () => {
+    await open({ loading: true });
+    expect(items()).toEqual([]);
+    expect(panel().querySelector('[role="status"]')!.textContent).toContain('Cargando opciones');
+    const menu = panel().querySelector('[role="menu"]')!;
+    expect(menu.getAttribute('aria-busy')).toBe('true');
+    expect(document.activeElement).toBe(menu);
+    fixture.componentRef.setInput('loading', false);
+    fixture.componentRef.setInput('actions', ACTIONS);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(panel().querySelector('[role="status"]')).toBeNull();
+    expect(menu.getAttribute('aria-busy')).toBe('false');
+    expect(document.activeElement).toBe(items()[0]);
+  });
+
+  it('mientras carga, Tab lo cierra y devuelve el foco al «⋯»', async () => {
+    await open({ loading: true });
+    key('Tab');
+    expect(dismissed).toBe(1);
+    expect(document.activeElement).toBe(anchor);
+  });
+
+  it('si desaparece la opción enfocada, el foco pasa a la primera que queda', async () => {
+    await open();
+    fixture.componentRef.setInput('actions', ACTIONS.slice(1));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(items()[0]);
+    expect(items()[0].dataset['action']).toBe('fire');
   });
 
   it('mientras se consulta la cuenta no se elige otra acción', async () => {
@@ -119,8 +148,7 @@ describe('TableActionsMenuComponent (QUI-1389)', () => {
     const short = panel().getBoundingClientRect();
     expect(short.top).toBeGreaterThan(anchor.getBoundingClientRect().top);
     const full: TableAction[] = Array.from({ length: 11 }, (_, i) => ({
-      id: `a${i}`, label: `Acción ${i}`, icon: 'plus', disabled: i % 3 === 0,
-      disabledReason: 'La cuenta ya se cobró. Cierra la mesa y ábrela de nuevo para agregar productos.',
+      id: `a${i}`, label: `Acción ${i}`, icon: 'plus',
     }));
     fixture.componentRef.setInput('actions', [...full, ACTIONS[2]]);
     fixture.detectChanges();
