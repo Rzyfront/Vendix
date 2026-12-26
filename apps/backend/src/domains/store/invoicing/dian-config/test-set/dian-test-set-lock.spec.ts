@@ -169,7 +169,7 @@ describe('Candado del set de pruebas DIAN (QUI-1426)', () => {
   );
 
   it('las notas retenidas de facturación no salen por otra configuración', async () => {
-    const { service, expectNothingSpent } = build('support_document', SETP, {
+    const { service, expectNothingSpent } = build('equivalent_document', SETP, {
       last_test_result: {
         note_phase: { deferred: [{ name: 'nc.xml', content: '<x/>' }] },
       },

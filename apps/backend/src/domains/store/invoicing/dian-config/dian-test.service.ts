@@ -100,11 +100,19 @@ import {
   testSetSize,
 } from './dian-test-set-composition';
 import {
-  assertInvoiceTestSetConfig,
   assertTestSetNumbering,
+  DIAN_TEST_SET_EXECUTORS,
   resolveTestSetExecutor,
 } from './test-set/dian-test-set.registry';
-import type { DianTestSetRun } from './test-set/dian-test-set-executor.interface';
+import type {
+  DianTestSetRun,
+  DianTestSetRunOptions,
+} from './test-set/dian-test-set-executor.interface';
+import {
+  buildSupportTestSetPanel,
+  saveSupportTestNumbering,
+} from './test-set/support-test-set.numbering';
+import type { CreateSupportTestNumberingDto } from './dto/support-test-set.dto';
 
 /**
  * StatusCodes con los que la DIAN dice "no tengo ese documento".
@@ -587,10 +595,15 @@ export class DianTestService {
   async enqueueTestSet(
     config_id: number,
     resolution_id: number,
-    options: { smoke?: boolean; validate_only?: boolean } = {},
+    options: Pick<
+      DianTestSetRunOptions,
+      'smoke' | 'validate_only' | 'support_composition'
+    > = {},
   ): Promise<{ job_id: string }> {
     const config = await this.getConfigById(config_id);
     const executor = resolveTestSetExecutor(config);
+    executor.assertOptions?.(options);
+    await executor.assertConfig?.(this.prisma, config);
     // F5-R7: missing requirements answer the list; nothing is queued.
     assertTestSetRequirements(config, options);
 
@@ -671,6 +684,9 @@ export class DianTestService {
       resolution_id,
       smoke: options.smoke === true,
       validate_only: options.validate_only === true,
+      ...(options.support_composition
+        ? { support_composition: options.support_composition }
+        : {}),
       context: {
         // `store_id` puede quedar `undefined` legítimamente: la plataforma emite
         // con la organización como identidad fiscal, sin tienda.
@@ -818,6 +834,7 @@ export class DianTestService {
        * Con esto la pregunta cuesta 1.
        */
       validate_kind?: DianDocumentKind;
+      support_composition?: DianTestSetRunOptions['support_composition'];
     } = {},
   ) {
     // CONSULTA DE VEREDICTO — corta aquí, sin emitir ni reservar numeración.
@@ -861,6 +878,8 @@ export class DianTestService {
     const config = await this.getConfigById(config_id);
     // La configuración pudo cambiar de tipo entre el encolado y el worker.
     const executor = resolveTestSetExecutor(config);
+    executor.assertOptions?.(options);
+    await executor.assertConfig?.(this.prisma, config);
     // F5-R7: the queue can be fed without `enqueueTestSet`, so the worker
     // repeats the guard BEFORE reserving numbering or calling the DIAN.
     assertTestSetRequirements(config, options);
@@ -1077,6 +1096,23 @@ export class DianTestService {
         xml_signer: this.xml_signer,
         technical_key_vault: this.technicalKeyVault,
         runInvoiceTestSet: (run) => this.runInvoiceTestSet(run),
+        assertSendable: (xml) => {
+          this.assertStructurallyValid(xml);
+          this.assertTotalsCoherent(xml);
+        },
+        buildZip: (files) => this.buildMultiFileZip(files),
+        decodeRejection: (raw) => this.decodeRejection(raw),
+        waitForRegistered: (zip_keys, ws_credentials, poll_history, evidence) =>
+          this.waitForInvoicesRegistered(
+            zip_keys,
+            environment,
+            ws_credentials,
+            poll_history,
+            evidence,
+          ),
+        createAuditLog: (id, data) => this.createAuditLog(id, data),
+        recordTestSetPassed: () =>
+          this.recordTestSetPassed(config, 'run_test_set'),
       },
     );
   }
@@ -2587,6 +2623,9 @@ export class DianTestService {
       Array.isArray(previous.zip_keys) ? previous.zip_keys : []
     ).filter((k: unknown): k is string => typeof k === 'string' && k.length > 0);
     const batch_keys = zip_keys.length ? zip_keys : [zip_key];
+    // Un tipo con criterio propio siempre se agrega, aunque sea un solo ZipKey.
+    const aggregate = DIAN_TEST_SET_EXECUTORS[config.configuration_type]
+      ?.aggregate;
 
     const ws_credentials = await this.loadWsCredentials(config);
 
@@ -2596,7 +2635,7 @@ export class DianTestService {
     let zip_counts: TestSetZipCounts | undefined;
     let zip_aggregate: TestSetZipAggregate | undefined;
 
-    if (batch_keys.length === 1) {
+    if (batch_keys.length === 1 && !aggregate) {
       // Un lote único conserva el reintento acotado de siempre: el asistente
       // espera que UNA consulta lo resuelva, y con un solo ZipKey esos ~36 s de
       // espera sí caben en la petición.
@@ -2617,6 +2656,8 @@ export class DianTestService {
         poll_history,
         (previous.zip_verdicts ?? {}) as Record<string, TestSetZipVerdict>,
         documents_by_zip_key,
+        aggregate &&
+          ((keys, verdicts) => aggregate(previous, keys, verdicts)),
       );
       verdict = batch.primary;
       zip_verdicts = batch.verdicts;
@@ -2687,7 +2728,13 @@ export class DianTestService {
       string,
       any
     >;
-    if (current_result.zip_key !== zip_key) {
+    // Un set con notas en espera puede sumar envíos al MISMO lote mientras se
+    // consulta: escribir encima borraría sus ZipKeys.
+    const batch_grew =
+      !!aggregate &&
+      Array.isArray(current_result.zip_keys) &&
+      current_result.zip_keys.length !== batch_keys.length;
+    if (current_result.zip_key !== zip_key || batch_grew) {
       // Otro envío reemplazó el lote mientras consultábamos. El veredicto que
       // traemos es de un lote que ya no es el vigente: escribirlo perdería el
       // nuevo. Se descarta el resultado, no el lote.
@@ -3045,7 +3092,11 @@ export class DianTestService {
   async transmitDeferredNotes(config_id: number, limit?: number) {
     const started_at = Date.now();
     const config = await this.getConfigById(config_id);
-    assertInvoiceTestSetConfig(config);
+    const executor = resolveTestSetExecutor(config);
+    if (executor.assertHeldNotesReady) {
+      await this.assertNoLiveTestSetJob(config_id);
+      executor.assertHeldNotesReady(config);
+    }
     const environment = config.environment as 'test' | 'production';
 
     if (!config.test_set_id) {
@@ -3664,6 +3715,10 @@ export class DianTestService {
      * pudiendo sondear; lo único que pierde es el nombre del documento.
      */
     documents_by_zip_key: Record<string, TestSetDocumentRef> = {},
+    aggregateBatch: (
+      zip_keys: string[],
+      verdicts: Record<string, TestSetZipVerdict>,
+    ) => TestSetZipAggregate = aggregateZipVerdicts,
   ): Promise<{
     primary: DianSendBillResponse;
     verdicts: Record<string, TestSetZipVerdict>;
@@ -3743,7 +3798,7 @@ export class DianTestService {
       Array.from({ length: Math.min(CONCURRENCY, pending_keys.length) }, worker),
     );
 
-    const aggregate = aggregateZipVerdicts(zip_keys, verdicts);
+    const aggregate = aggregateBatch(zip_keys, verdicts);
 
     // `duration_ms: 0` porque este objeto no representa una llamada: reconstituye
     // un veredicto YA persistido para que el agregado tenga la misma forma que un
@@ -3930,6 +3985,8 @@ export class DianTestService {
         // Un `select` es un contrato con el resto del método, no una optimización.
         enablement_evidence: true,
         operation_mode: true,
+        configuration_type: true,
+        accounting_entity_id: true,
       },
     });
 
@@ -3953,7 +4010,30 @@ export class DianTestService {
       // Cuántos documentos y consecutivos implica un envío en ESTE modo de
       // operación. Sin esto la UI imprimía 50, la composición de 2019.
       composition: buildTestSetCompositionView(config.operation_mode),
+      ...(config.configuration_type === 'support_document'
+        ? { support_set: await buildSupportTestSetPanel(this.prisma, config) }
+        : {}),
     };
+  }
+
+  /** Un envío en curso todavía puede mandar esas mismas notas. */
+  private async assertNoLiveTestSetJob(config_id: number): Promise<void> {
+    const live = await this.testSetQueue.getJobs(['waiting', 'active']);
+    if (!live.some((job) => job?.data?.config_id === config_id)) return;
+    throw new VendixHttpException(
+      ErrorCodes.DIAN_TEST_SET_002,
+      'El set todavía se está enviando. Espera a que termine y consulta el resultado.',
+      { dian_configuration_id: config_id },
+    );
+  }
+
+  /** Registra la numeración de pruebas del set de documento soporte. */
+  async createTestNumbering(
+    config_id: number,
+    dto: CreateSupportTestNumberingDto,
+  ) {
+    const config = await this.getConfigById(config_id);
+    return saveSupportTestNumbering(this.prisma, config, dto);
   }
 
   /**

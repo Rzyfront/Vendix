@@ -1,0 +1,216 @@
+import {
+  indexDocumentsByZipKey,
+  rejectionMessages,
+  type TestSetZipAggregate,
+  type TestSetZipVerdict,
+} from '../test-set-zip-aggregate.util';
+import {
+  DEFAULT_SUPPORT_TEST_SET,
+  readSupportTestSetComposition,
+  type SupportTestSetComposition,
+} from './support-test-set.composition';
+
+/** Lectura pura del lote de documento soporte: veredicto y vista de pantalla. */
+
+export type SupportTestSetRowStatus =
+  | 'accepted'
+  | 'rejected'
+  | 'pending'
+  /** Nota firmada que espera a que la DIAN registre su documento. */
+  | 'held'
+  /** La DIAN no acusó recibo: no llegó a validarse. */
+  | 'not_received';
+
+export interface SupportTestSetRow {
+  number: string;
+  kind: 'support_document' | 'support_adjustment_note';
+  status: SupportTestSetRowStatus;
+  messages: string[];
+}
+
+export interface SupportTestSetKindCounts {
+  sent: number;
+  accepted: number;
+  rejected: number;
+  pending: number;
+  held: number;
+}
+
+export interface SupportTestSetView {
+  defaults: SupportTestSetComposition;
+  composition: SupportTestSetComposition;
+  documents: SupportTestSetKindCounts;
+  notes: SupportTestSetKindCounts;
+  rows: SupportTestSetRow[];
+  /** Las notas guardadas ya se pueden enviar: sus documentos están aceptados. */
+  can_send_notes: boolean;
+}
+
+type StoredResult = Record<string, any>;
+
+const NOTE = 'support_adjustment_note' as const;
+
+/**
+ * Veredicto del lote. Aprueba cuando la DIAN aceptó el mínimo de CADA tipo:
+ * con el mínimo global de facturación, un solo documento aprobaría el set.
+ */
+export function aggregateSupportTestSet(
+  result: StoredResult,
+  zip_keys: string[],
+  verdicts: Record<string, TestSetZipVerdict>,
+): TestSetZipAggregate {
+  const composition =
+    readSupportTestSetComposition(result?.composition) ??
+    DEFAULT_SUPPORT_TEST_SET;
+  const documents = indexDocumentsByZipKey(result);
+  const keys = [...new Set(zip_keys.filter(Boolean))];
+  const accepted = keys.filter((k) => verdicts[k]?.success === true);
+  const rejected = keys.filter((k) => verdicts[k]?.success === false);
+  const pending = keys.filter((k) => !verdicts[k]);
+  const notesIn = (list: string[]) =>
+    list.filter((k) => documents[k]?.kind === NOTE).length;
+
+  const accepted_notes = notesIn(accepted);
+  const accepted_docs = accepted.length - accepted_notes;
+  const pending_notes = notesIn(pending);
+  const pending_docs = pending.length - pending_notes;
+  const held_notes = heldNotes(result).length;
+
+  const success =
+    accepted_docs >= composition.min_support_documents &&
+    accepted_notes >= composition.min_adjustment_notes;
+  // Con notas guardadas el lote sigue vivo solo si todavía puede aprobarse.
+  const reachable =
+    accepted_docs + pending_docs >= composition.min_support_documents &&
+    accepted_notes + pending_notes + held_notes >=
+      composition.min_adjustment_notes;
+  const is_pending =
+    !success && (pending.length > 0 || (held_notes > 0 && reachable));
+
+  return {
+    counts: {
+      total: keys.length,
+      resolved: accepted.length + rejected.length,
+      rejected: rejected.length,
+      accepted: accepted.length,
+      pending: pending.length,
+    },
+    primary_key: success ? accepted[0] : (rejected[0] ?? null),
+    success,
+    pending: is_pending,
+    rejected: !success && !is_pending,
+  };
+}
+
+/** Las notas retenidas solo sirven si sus documentos ya están en la DIAN. */
+export function canSendHeldNotes(result: StoredResult): boolean {
+  if (result?.abandoned === true || heldNotes(result).length === 0) {
+    return false;
+  }
+  const composition =
+    readSupportTestSetComposition(result.composition) ??
+    DEFAULT_SUPPORT_TEST_SET;
+  const documents = buildRows(result).filter((r) => r.kind !== NOTE);
+  return (
+    documents.every((r) => r.status !== 'pending') &&
+    documents.filter((r) => r.status === 'accepted').length >=
+      composition.min_support_documents
+  );
+}
+
+export function buildSupportTestSetView(
+  last_test_result: unknown,
+): SupportTestSetView {
+  const result = (last_test_result ?? {}) as StoredResult;
+  // Un lote descartado conserva sus cantidades, no su resultado.
+  const rows = result.abandoned === true ? [] : buildRows(result);
+  return {
+    defaults: { ...DEFAULT_SUPPORT_TEST_SET },
+    composition: readSupportTestSetComposition(result.composition) ?? {
+      ...DEFAULT_SUPPORT_TEST_SET,
+    },
+    documents: countRows(rows.filter((r) => r.kind !== NOTE)),
+    notes: countRows(rows.filter((r) => r.kind === NOTE)),
+    rows,
+    can_send_notes: canSendHeldNotes(result),
+  };
+}
+
+function heldNotes(result: StoredResult): { name: string }[] {
+  const deferred = result?.note_phase?.deferred;
+  return Array.isArray(deferred) ? deferred : [];
+}
+
+function buildRows(result: StoredResult): SupportTestSetRow[] {
+  const documents: any[] = Array.isArray(result.documents)
+    ? result.documents
+    : [];
+  const submissions: any[] = Array.isArray(result.submissions)
+    ? result.submissions
+    : [];
+  const verdicts = (result.zip_verdicts ?? {}) as Record<
+    string,
+    TestSetZipVerdict
+  >;
+  const held = new Set(heldNotes(result).map((note) => note.name));
+
+  return documents.map((doc): SupportTestSetRow => {
+    // El último envío manda: una nota retenida puede haberse reintentado.
+    const submission = submissions
+      .filter((s) => s?.file_name === doc.file_name)
+      .pop();
+    const verdict = submission?.zip_key
+      ? verdicts[submission.zip_key]
+      : undefined;
+    const row = {
+      number: String(doc.number ?? ''),
+      kind: doc.kind === NOTE ? NOTE : ('support_document' as const),
+    };
+    if (verdict) {
+      return {
+        ...row,
+        status: verdict.success ? ('accepted' as const) : ('rejected' as const),
+        messages: verdict.success
+          ? []
+          : withFallback(rejectionMessages(verdict), verdict.status_message),
+      };
+    }
+    if (submission?.zip_key) return { ...row, status: 'pending', messages: [] };
+    if (held.has(doc.file_name)) {
+      return { ...row, status: 'held', messages: submissionErrors(submission) };
+    }
+    return {
+      ...row,
+      status: 'not_received',
+      messages: submissionErrors(submission),
+    };
+  });
+}
+
+function submissionErrors(submission: any): string[] {
+  if (!submission) return [];
+  const rules = (submission.rejection_rules ?? []).map((r: any) =>
+    r.code && r.code !== 'DIAN_VALIDATION' ? `${r.code}: ${r.message}` : r.message,
+  );
+  return withFallback(
+    [...new Set<string>([...rules, ...(submission.error_messages ?? [])])],
+    submission.error ?? submission.status_message,
+  );
+}
+
+function withFallback(messages: string[], fallback?: string): string[] {
+  const clean = messages.filter(Boolean);
+  return clean.length ? clean : fallback ? [fallback] : [];
+}
+
+function countRows(rows: SupportTestSetRow[]): SupportTestSetKindCounts {
+  const count = (status: SupportTestSetRowStatus) =>
+    rows.filter((r) => r.status === status).length;
+  return {
+    sent: rows.length - count('held'),
+    accepted: count('accepted'),
+    rejected: count('rejected') + count('not_received'),
+    pending: count('pending'),
+    held: count('held'),
+  };
+}

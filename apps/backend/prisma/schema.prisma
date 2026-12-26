@@ -10009,6 +10009,9 @@ model invoice_resolutions {
   /// plataforma. Contra la columna cifrada esa igualdad nunca coincide y su
   /// vacío se lee como «no hay contaminación».
   technical_key_fingerprint String?                   @db.VarChar(64)
+  /// Numeración de PRUEBAS de un set DIAN: nunca se activa ni numera un
+  /// documento real, aunque no se haya usado.
+  is_test_numbering         Boolean                   @default(false)
   created_at                DateTime?                 @default(now()) @db.Timestamp(6)
   updated_at                DateTime?                 @default(now()) @db.Timestamp(6)
   /// Archivado lógico (nunca hay borrado físico). `null` = no archivada. Una fila

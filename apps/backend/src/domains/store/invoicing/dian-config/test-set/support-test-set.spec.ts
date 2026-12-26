@@ -1,0 +1,403 @@
+import { RequestContextService } from '../../../../../common/context/request-context.service';
+import { DianTestService } from '../dian-test.service';
+import { assertTestNumberingStaysTest } from '../../utils/test-numbering.util';
+import { supportTestSetExecutor } from './support-test-set.executor';
+import { saveSupportTestNumbering } from './support-test-set.numbering';
+import {
+  aggregateSupportTestSet,
+  buildSupportTestSetView,
+} from './support-test-set.verdict';
+
+/**
+ * QUI-1426 · Set de documento soporte. Todo simulado: ninguna prueba llama a la
+ * DIAN ni toca una base de datos.
+ */
+const COMPOSITION = {
+  support_documents: 2,
+  adjustment_notes: 1,
+  min_support_documents: 2,
+  min_adjustment_notes: 1,
+};
+
+const TEST_NUMBERING = {
+  id: 9,
+  organization_id: 1,
+  accounting_entity_id: 5,
+  document_type: 'support_document',
+  resolution_number: '18760000777',
+  resolution_date: new Date('2026-01-01'),
+  prefix: 'SEDS',
+  range_from: 984000000,
+  range_to: 985000000,
+  current_number: 983999999,
+  valid_from: new Date('2020-01-01'),
+  valid_to: new Date('2099-01-01'),
+  is_active: false,
+  is_test_numbering: true,
+};
+
+const REAL_NUMBERING = {
+  ...TEST_NUMBERING,
+  prefix: 'DSRE',
+  range_from: 1,
+  range_to: 1000,
+  current_number: 0,
+  is_active: true,
+  is_test_numbering: false,
+};
+
+const ACCEPTED = { success: true, status_code: '00' };
+const REJECTED = {
+  success: false,
+  status_code: '99',
+  status_message: 'Documento rechazado',
+  error_messages: ['Regla: DSAK01, Rechazo: dirección inválida'],
+};
+
+function build(
+  resolution: Record<string, unknown> = TEST_NUMBERING,
+  overrides: Record<string, unknown> = {},
+) {
+  const config: any = {
+    id: 27,
+    organization_id: 1,
+    store_id: 10,
+    name: 'Tienda',
+    nit: '900123456',
+    configuration_type: 'support_document',
+    environment: 'test',
+    enablement_status: 'testing',
+    last_test_result: null,
+    operation_mode: 'own_software',
+    software_id: '0f8fad5b-d9cb-469f-a165-70867728950e',
+    software_pin_encrypted: 'pin',
+    test_set_id: '1b4e28ba-2fa1-41d2-883f-0016d3cca427',
+    certificate_s3_key: 'certs/27.p12',
+    certificate_password_encrypted: 'enc',
+    accounting_entity_id: 5,
+    ...overrides,
+  };
+  // Lo único que un set de pruebas puede escribir: su resultado y su numeración.
+  const forbidden = jest.fn();
+  const unscoped: any = {
+    invoices: { count: jest.fn().mockResolvedValue(0), create: forbidden },
+    accounting_entries: { create: forbidden },
+    accounts_payable: { create: forbidden },
+    dian_configurations: { findFirst: jest.fn().mockResolvedValue(null) },
+    accounting_entities: {
+      findFirst: jest.fn().mockResolvedValue({
+        name: 'Tienda',
+        legal_name: 'Tienda SAS',
+        fiscal_scope: 'STORE',
+        organization: { organization_settings: null, addresses: [] },
+        store: {
+          store_settings: {
+            settings: {
+              fiscal_data: {
+                nit: '900123456',
+                legal_name: 'Tienda SAS',
+                municipality_code: '85001',
+                department: 'Casanare',
+              },
+            },
+          },
+          addresses: [],
+        },
+      }),
+    },
+  };
+  const prisma: any = {
+    dian_configurations: {
+      findFirst: jest.fn().mockResolvedValue(config),
+      update: jest.fn(),
+    },
+    invoice_resolutions: {
+      findFirst: jest.fn().mockResolvedValue(resolution),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    organizations: { findFirst: jest.fn().mockResolvedValue(null) },
+    stores: { findFirst: jest.fn().mockResolvedValue(null) },
+    store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    withoutScope: () => unscoped,
+  };
+  const soap_client: any = { sendTestSetAsync: jest.fn(), sendBillSync: jest.fn() };
+  const queue: any = {
+    add: jest.fn().mockResolvedValue({ id: 'job-1' }),
+    getJobs: jest.fn().mockResolvedValue([]),
+  };
+  const service = new DianTestService(
+    prisma,
+    { decrypt: jest.fn().mockReturnValue('12345') } as any,
+    soap_client,
+    {} as any,
+    {} as any,
+    {} as any,
+    { upgradeInPlace: jest.fn() } as any,
+    {} as any,
+    queue,
+  );
+  return { config, prisma, unscoped, forbidden, soap_client, queue, service };
+}
+
+/** Corre el ejecutor con la DIAN simulada. */
+async function run(
+  wait: (keys: string[]) => { ready: boolean; verdicts: Record<string, any> },
+  overrides: Record<string, unknown> = {},
+) {
+  const ctx = build(TEST_NUMBERING, overrides);
+  let sent = 0;
+  ctx.soap_client.sendTestSetAsync.mockImplementation(() =>
+    Promise.resolve({ success: true, zip_key: `zip-${++sent}` }),
+  );
+  const signed: string[] = [];
+  const tools: any = {
+    prisma: ctx.prisma,
+    soap_client: ctx.soap_client,
+    s3_service: { downloadImage: jest.fn().mockResolvedValue(Buffer.from('p12')) },
+    xml_signer: {
+      buildWsCredentials: jest.fn(),
+      sign: jest.fn((xml: string) => {
+        signed.push(xml);
+        return Promise.resolve(xml);
+      }),
+    },
+    // Las mismas revisiones de estructura y totales que corren de verdad.
+    assertSendable: (xml: string) => {
+      (ctx.service as any).assertStructurallyValid(xml);
+      (ctx.service as any).assertTotalsCoherent(xml);
+    },
+    buildZip: jest.fn().mockReturnValue('zip'),
+    decodeRejection: jest.fn().mockReturnValue({}),
+    waitForRegistered: jest.fn((keys: string[]) =>
+      Promise.resolve({ reason: 'simulado', polls: 1, ...wait(keys) }),
+    ),
+    createAuditLog: jest.fn(),
+    recordTestSetPassed: jest.fn(),
+  };
+  const result: any = await supportTestSetExecutor.run(
+    {
+      config: ctx.config,
+      resolution: TEST_NUMBERING as any,
+      options: { support_composition: COMPOSITION },
+      software_pin: '12345',
+      cert_password: 'x',
+      started_at: Date.now(),
+    },
+    tools,
+  );
+  const saved =
+    ctx.prisma.dian_configurations.update.mock.calls.at(-1)[0].data;
+  return { ...ctx, tools, result, signed, saved };
+}
+
+describe('Set de pruebas de documento soporte (QUI-1426)', () => {
+  beforeEach(() =>
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ organization_id: 1 } as any),
+  );
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('envío', () => {
+    it('manda documentos soporte y notas de ajuste, nunca facturas, sin compras ni asientos', async () => {
+      const { result, signed, soap_client, prisma, forbidden, saved } =
+        await run((keys) => ({
+          ready: true,
+          verdicts: Object.fromEntries(keys.map((k) => [k, ACCEPTED])),
+        }));
+
+      expect(soap_client.sendTestSetAsync).toHaveBeenCalledTimes(3);
+      expect(
+        signed.map((xml) => /<cbc:(?:InvoiceTypeCode|CreditNoteTypeCode)[^>]*>(\d+)</.exec(xml)?.[1]),
+      ).toEqual(['05', '05', '95']);
+      expect(signed[2]).toContain('SEDS984000000');
+      expect(prisma.invoice_resolutions.updateMany).toHaveBeenCalledWith({
+        where: { id: 9, current_number: 983999999 },
+        data: { current_number: 984000002 },
+      });
+      expect(forbidden).not.toHaveBeenCalled();
+      // La nota todavía no tiene veredicto: no se aprueba antes de tiempo.
+      expect(result).toMatchObject({ success: false, pending: true });
+      expect(saved.enablement_status).toBeUndefined();
+      expect(result.support_set.documents).toMatchObject({ sent: 2, accepted: 2 });
+      expect(result.support_set.notes).toMatchObject({ sent: 1, pending: 1 });
+    });
+
+    it('si la DIAN no ha aceptado los documentos, guarda las notas sin enviarlas', async () => {
+      const { result, soap_client, saved, config } = await run(() => ({
+        ready: false,
+        verdicts: {},
+      }));
+      expect(soap_client.sendTestSetAsync).toHaveBeenCalledTimes(2);
+      expect(result.support_set.notes).toMatchObject({ sent: 0, held: 1 });
+      expect(() =>
+        supportTestSetExecutor.assertHeldNotesReady!({
+          ...config,
+          last_test_result: saved.last_test_result,
+        }),
+      ).toThrow(expect.objectContaining({ errorCode: 'DIAN_SUPPORT_SET_003' }));
+    });
+
+    it('un NIT distinto al del emisor corta antes de gastar numeración', async () => {
+      const ctx = run(() => ({ ready: true, verdicts: {} }), { nit: '800999888' });
+      await expect(ctx).rejects.toMatchObject({ errorCode: 'DIAN_TEST_SET_009' });
+    });
+  });
+
+  describe('candados', () => {
+    const nothingSent = ({ queue, soap_client, prisma }: ReturnType<typeof build>) => {
+      expect(queue.add).not.toHaveBeenCalled();
+      expect(soap_client.sendTestSetAsync).not.toHaveBeenCalled();
+      expect(prisma.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+    };
+
+    it.each([
+      ['real sin usar', REAL_NUMBERING],
+      ['de pruebas de facturas', { ...TEST_NUMBERING, document_type: 'sales_invoice' }],
+    ])('rechaza la numeración %s', async (_name, resolution) => {
+      const ctx = build(resolution);
+      for (const attempt of [
+        () => ctx.service.enqueueTestSet(27, 9, { support_composition: COMPOSITION }),
+        () => ctx.service.executeTestSet(27, 9, { support_composition: COMPOSITION }),
+      ]) {
+        await expect(attempt()).rejects.toMatchObject({ errorCode: 'DIAN_TEST_SET_012' });
+      }
+      nothingSent(ctx);
+    });
+
+    it('rechaza las pruebas de un solo documento, que son de facturas', async () => {
+      const ctx = build();
+      await expect(
+        ctx.service.enqueueTestSet(27, 9, { smoke: true }),
+      ).rejects.toMatchObject({ errorCode: 'DIAN_SUPPORT_SET_002' });
+      nothingSent(ctx);
+    });
+
+    it('rechaza el identificador del set de otro documento', async () => {
+      const ctx = build();
+      ctx.unscoped.dian_configurations.findFirst.mockResolvedValue({ id: 3 });
+      await expect(
+        ctx.service.enqueueTestSet(27, 9, { support_composition: COMPOSITION }),
+      ).rejects.toMatchObject({ errorCode: 'DIAN_SUPPORT_SET_005' });
+      nothingSent(ctx);
+    });
+
+    it('con numeración de pruebas encola las cantidades escritas en pantalla', async () => {
+      const ctx = build();
+      await expect(
+        ctx.service.enqueueTestSet(27, 9, { support_composition: COMPOSITION }),
+      ).resolves.toEqual({ job_id: 'job-1' });
+      expect(ctx.queue.add.mock.calls[0][1]).toMatchObject({
+        config_id: 27,
+        support_composition: COMPOSITION,
+      });
+    });
+  });
+
+  describe('veredicto', () => {
+    const result = {
+      composition: COMPOSITION,
+      documents: ['d1', 'd2', 'n1'].map((name) => ({
+        number: name,
+        file_name: name,
+        kind: name === 'n1' ? 'support_adjustment_note' : 'support_document',
+      })),
+      submissions: ['d1', 'd2', 'n1'].map((name) => ({
+        file_name: name,
+        zip_key: `z-${name}`,
+      })),
+    };
+    const keys = ['z-d1', 'z-d2', 'z-n1'];
+    const judge = (verdicts: Record<string, any>) =>
+      aggregateSupportTestSet(result, keys, verdicts);
+
+    it('aprueba solo con el mínimo de cada tipo', () => {
+      expect(
+        judge({ 'z-d1': ACCEPTED, 'z-d2': ACCEPTED, 'z-n1': ACCEPTED }),
+      ).toMatchObject({ success: true, pending: false });
+      expect(judge({ 'z-d1': ACCEPTED, 'z-d2': ACCEPTED })).toMatchObject({
+        success: false,
+        pending: true,
+      });
+      expect(
+        judge({ 'z-d1': ACCEPTED, 'z-d2': ACCEPTED, 'z-n1': REJECTED }),
+      ).toMatchObject({ success: false, rejected: true });
+    });
+
+    it('la pantalla recibe cuántos rechazó la DIAN y por qué', () => {
+      const view = buildSupportTestSetView({
+        ...result,
+        zip_verdicts: { 'z-d1': ACCEPTED, 'z-d2': REJECTED },
+      });
+      expect(view.documents).toMatchObject({ accepted: 1, rejected: 1 });
+      expect(view.notes).toMatchObject({ pending: 1 });
+      expect(view.rows[1].messages.join()).toContain('dirección inválida');
+    });
+  });
+
+  describe('numeración de pruebas', () => {
+    const dto = {
+      resolution_number: '18760000777',
+      prefix: 'SEDS',
+      range_from: 984000000,
+      range_to: 985000000,
+      valid_from: '2026-01-01',
+      valid_to: '2027-01-01',
+    };
+    const save = (existing: unknown, configuration_type = 'support_document') => {
+      const create = jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data }));
+      const tx: any = {
+        $executeRaw: jest.fn(),
+        $executeRawUnsafe: jest.fn(),
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        invoice_resolutions: {
+          findFirst: jest.fn().mockResolvedValueOnce(existing).mockResolvedValue(null),
+          findMany: jest.fn().mockResolvedValue([]),
+          create,
+        },
+        accounting_entities: {
+          findUnique: jest.fn().mockResolvedValue({ id: 5, tax_id: '900123456' }),
+          findFirst: jest.fn().mockResolvedValue({ id: 5, tax_id: '900123456' }),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        dian_configurations: { findMany: jest.fn().mockResolvedValue([]) },
+      };
+      const prisma: any = {
+        withoutScope: () => ({ $transaction: (fn: any) => fn(tx) }),
+      };
+      const config = build(undefined, { configuration_type }).config;
+      return { create, saving: saveSupportTestNumbering(prisma, config, dto) };
+    };
+
+    it('nace inactiva, marcada y sin clave técnica', async () => {
+      const { create, saving } = save(null);
+      await saving;
+      const { data } = create.mock.calls[0][0];
+      expect(data).toMatchObject({
+        document_type: 'support_document',
+        is_active: false,
+        is_test_numbering: true,
+        current_number: 983999999,
+      });
+      expect(data).not.toHaveProperty('technical_key');
+    });
+
+    it('nunca convierte en pruebas una numeración real ni entra a otra configuración', async () => {
+      await expect(save(REAL_NUMBERING).saving).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_007',
+      });
+      await expect(save(null, 'invoicing').saving).rejects.toMatchObject({
+        errorCode: 'DIAN_SUPPORT_SET_004',
+      });
+    });
+
+    it('no se puede activar para documentos reales', () => {
+      expect(() =>
+        assertTestNumberingStaysTest(TEST_NUMBERING, { is_active: true }),
+      ).toThrow(expect.objectContaining({ errorCode: 'DIAN_SUPPORT_SET_006' }));
+      expect(() =>
+        assertTestNumberingStaysTest(REAL_NUMBERING, { is_active: true }),
+      ).not.toThrow();
+    });
+  });
+});

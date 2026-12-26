@@ -6160,6 +6160,43 @@ export const ErrorCodes = {
     devMessage:
       'The numbering resolution is not a test range of the document type this test set sends',
   },
+  /** Set de pruebas del documento soporte (QUI-1426). */
+  DIAN_SUPPORT_SET_001: {
+    code: 'DIAN_SUPPORT_SET_001',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test set quantities',
+  },
+  DIAN_SUPPORT_SET_002: {
+    code: 'DIAN_SUPPORT_SET_002',
+    httpStatus: 422,
+    devMessage:
+      'The support-document test set has no single-document diagnostic lane',
+  },
+  DIAN_SUPPORT_SET_003: {
+    code: 'DIAN_SUPPORT_SET_003',
+    httpStatus: 409,
+    devMessage:
+      'Held adjustment notes cannot be sent until DIAN accepts their support documents',
+  },
+  DIAN_SUPPORT_SET_004: {
+    code: 'DIAN_SUPPORT_SET_004',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test numbering',
+  },
+  DIAN_SUPPORT_SET_005: {
+    code: 'DIAN_SUPPORT_SET_005',
+    httpStatus: 422,
+    devMessage:
+      'The test set id belongs to another electronic document of the company',
+  },
+  DIAN_SUPPORT_SET_006: {
+    code: 'DIAN_SUPPORT_SET_006',
+    httpStatus: 409,
+    devMessage:
+      'Test numbering can never be activated or used for real documents',
+  },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
     httpStatus: 422,

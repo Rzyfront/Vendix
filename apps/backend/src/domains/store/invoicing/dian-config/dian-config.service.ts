@@ -1128,8 +1128,13 @@ export class DianConfigService {
         }),
     });
 
+    // Pasar a producción exige numeración del MISMO documento.
+    const is_support = config.configuration_type === 'support_document';
     const resolutions = await this.prisma.invoice_resolutions.findMany({
-      where: { is_active: true, document_type: 'sales_invoice' },
+      where: {
+        is_active: true,
+        document_type: is_support ? 'support_document' : 'sales_invoice',
+      },
       select: {
         id: true,
         prefix: true,
@@ -1157,10 +1162,13 @@ export class DianConfigService {
 
     const resolution_check: ProductionReadinessCheck = {
       key: 'production_resolution',
-      label: 'Resolución de numeración de producción vigente',
+      label: is_support
+        ? 'Numeración real de documento soporte vigente'
+        : 'Resolución de numeración de producción vigente',
       satisfied: production_resolutions.length > 0,
-      action:
-        'Solicita la Autorización de Numeración de Facturación en Muisca y registra su prefijo, rango y clave técnica. El rango SETP de habilitación no sirve para facturar. Se sincroniza en el paso 5 · Resoluciones de producción.',
+      action: is_support
+        ? 'Solicita en Muisca la numeración de documento soporte y regístrala con su resolución, prefijo, rango y fechas. La de pruebas no sirve para documentos reales.'
+        : 'Solicita la Autorización de Numeración de Facturación en Muisca y registra su prefijo, rango y clave técnica. El rango SETP de habilitación no sirve para facturar. Se sincroniza en el paso 5 · Resoluciones de producción.',
       owner: 'tenant',
     };
 
@@ -1398,6 +1406,7 @@ export class DianConfigService {
           valid_from: true,
           valid_to: true,
           is_active: true,
+          is_test_numbering: true,
           technical_key: true,
         },
         orderBy: [{ document_type: 'asc' }, { id: 'desc' }],

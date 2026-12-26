@@ -81,6 +81,7 @@ export class DianTestSetProcessor extends WorkerHost {
       numbering_range,
       check_status,
       validate_kind,
+      support_composition,
       context,
     } = job.data;
 
@@ -121,6 +122,7 @@ export class DianTestSetProcessor extends WorkerHost {
             // Se pasa tal cual, sin default: `executeTestSet` resuelve el suyo
             // (`invoice`). Poner uno aquí duplicaría la decisión en dos sitios.
             ...(validate_kind ? { validate_kind } : {}),
+            ...(support_composition ? { support_composition } : {}),
           }),
       );
     } catch (error: any) {

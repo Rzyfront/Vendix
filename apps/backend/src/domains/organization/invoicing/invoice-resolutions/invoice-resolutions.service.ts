@@ -51,6 +51,7 @@ import {
 import { archiveResolutionInTx } from '../../../store/invoicing/utils/resolution-archive.util';
 import { assertNoCrossTenantNumberingOverlap } from '../../../store/invoicing/utils/cross-tenant-numbering-guard.util';
 import { assertNoSameIssuerRangeOverlap } from '../../../store/invoicing/utils/same-issuer-numbering.util';
+import { assertTestNumberingStaysTest } from '../../../store/invoicing/utils/test-numbering.util';
 import { ArchiveResolutionDto } from '../../../store/invoicing/resolutions/dto/archive-resolution.dto';
 import { CreateOrgInvoiceResolutionDto } from './dto/create-org-invoice-resolution.dto';
 import { UpdateOrgInvoiceResolutionDto } from './dto/update-org-invoice-resolution.dto';
@@ -431,6 +432,7 @@ export class OrgInvoiceResolutionsService {
         { resolution_id: id },
       );
     }
+    assertTestNumberingStaysTest(current, dto);
 
     // `current_number` arranca en `range_from - 1`. Alcanzar `range_from`
     // significa que la DIAN ya vio un consecutivo salido de este rango —incluido
