@@ -3270,6 +3270,29 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         expect(tx.invoices.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ order_id: 55 }) }));
       });
 
+      it.each([
+        ['owed', 400000, 380000, 20000],
+        ['discount', 380000, 380000, 0],
+      ])('QUI-1397: «Iniciar» conserva el saldo de lo devuelto (%s)', async (order_effect, grand_total, total_paid, remaining_balance) => {
+        stub({ ...STATION, rental_charge_timing: 'at_start' }, stationRateProduct);
+        prisma.bookings.findFirst.mockResolvedValue(bookingRow({ order_id: 55 }));
+        prisma.service_allocations.findFirst.mockResolvedValue(allocationRow(115));
+        prisma.service_sessions.findFirst.mockResolvedValue(null);
+        tx.orders.findFirst.mockResolvedValueOnce(bookingOrder({
+          grand_total, tip_amount: 0,
+          payments: [{ id: 1, amount: 400000, withheld_amount: 0, state: 'partially_refunded' }],
+          refunds: [{
+            state: 'completed', amount: 20000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+            order_effect, order_discount_amount: order_effect === 'discount' ? 20000 : null, refund_items: [],
+          }],
+        }));
+        orderLines([{ id: 1, order_id: 55, product_id: 10, service_line_kind: null, cancelled_at: null }]);
+        await service.open({ booking_id: 7 } as any);
+        expect(tx.orders.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ state: 'draft', total_paid, remaining_balance }),
+        }));
+      });
+
       it('QUI-1166: una orden de reserva created SIN alquiler (servicio común) también es la cuenta de la atención', async () => {
         stub(STATION, { ...RENTAL_PRODUCT, rental_pricing_mode: null });
         prisma.bookings.findFirst.mockResolvedValue(bookingRow({ order_id: 55 }));
@@ -3821,6 +3844,19 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       tx.orders.findFirst.mockImplementation((args: any) => base!(args).then((row: object) => (args.where.id === 150 ? { ...row, remaining_balance: 0 } : row)));
       await expect(service.transition(21, { action: 'close' } as any)).rejects.toMatchObject({ errorCode: 'STATION_006' });
       expect(tx.service_sessions.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1397: lo devuelto del alquiler que el cliente sigue debiendo bloquea «Finalizar»', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue(baseSession as any);
+      const tx = wire({ svc: 0, rental: 0 });
+      const base = tx.orders.findFirst.getMockImplementation();
+      const refund = { state: 'completed', amount: 20000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, order_effect: 'owed', order_discount_amount: null, refund_items: [] };
+      tx.orders.findFirst.mockImplementation((args: any) => base!(args).then((row: object) => (args.where.id === 150
+        ? { ...row, payments: [{ id: 1, amount: 100000, withheld_amount: 0, state: 'partially_refunded' }], refunds: [refund] }
+        : row)));
+      await expect(service.transition(21, { action: 'close' } as any)).rejects.toMatchObject({ errorCode: 'STATION_006' });
+      expect(tx.service_sessions.updateMany).not.toHaveBeenCalled();
+      await expect(service.closePending(21)).resolves.toMatchObject({ balance_pending: 20000 });
     });
 
     it('N1: at_end con el alquiler en la orden de la reserva no vuelve a cargar el alquiler en la cuenta de consumo', async () => {

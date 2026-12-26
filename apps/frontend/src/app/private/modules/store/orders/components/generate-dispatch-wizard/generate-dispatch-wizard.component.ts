@@ -29,6 +29,7 @@ import { SelectorOption } from '../../../../../../shared/components/selector/sel
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 
 import { Address, Order, OrderItem } from '../../interfaces/order.interface';
+import { dispatchLineValue, dispatchPriceRatio } from '../../utils/dispatch-line-value.util';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
 import {
@@ -51,6 +52,10 @@ interface DispatchItemRow {
   /** Pending quantity available to dispatch (currently the full ordered qty). */
   pending_quantity: number;
   unit_price: number;
+  /** Unidades de precio por unidad despachada (`dispatchPriceRatio`). */
+  price_ratio: number;
+  /** "kg" cuando el precio no es el de la unidad despachada. */
+  price_unit: string | null;
   // F-004 (C.8, blocker) — este campo existía pero nunca se leía (ni en el
   // template ni en `totalToDispatch()`, que recalcula `qty × unit_price` por
   // su cuenta): se eliminó en vez de "arreglarlo", porque su valor
@@ -211,7 +216,8 @@ export class GenerateDispatchWizardComponent {
   readonly totalToDispatch = computed(() => {
     const qty = this.quantities();
     return this.itemRows().reduce(
-      (sum, row) => sum + (qty[row.order_item_id] ?? 0) * row.unit_price,
+      (sum, row) =>
+        sum + dispatchLineValue(row.unit_price, qty[row.order_item_id] ?? 0, row.price_ratio),
       0,
     );
   });
@@ -362,14 +368,19 @@ export class GenerateDispatchWizardComponent {
     return (this.order()?.order_items ?? [])
       // Una línea cancelada conserva su cantidad: se excluye por `cancelled_at`.
       .filter((it: OrderItem) => !it.cancelled_at && Number(it.quantity) > 0)
-      .map((it: OrderItem) => ({
-        order_item_id: it.id,
-        product_name: it.product_name,
-        pending_quantity: Number(it.quantity),
-        // Contexto de venta: el wizard muestra el valor de la mercancía al
-        // precio del cliente (display-only; el DTO solo envía ids+cantidades).
-        unit_price: Number(it.final_unit_price ?? it.unit_price) || 0,
-      }));
+      .map((it: OrderItem) => {
+        const ratio = dispatchPriceRatio(it);
+        return {
+          order_item_id: it.id,
+          product_name: it.product_name,
+          pending_quantity: Number(it.quantity),
+          // Contexto de venta: el wizard muestra el valor de la mercancía al
+          // precio del cliente (display-only; el DTO solo envía ids+cantidades).
+          unit_price: Number(it.final_unit_price ?? it.unit_price) || 0,
+          price_ratio: ratio,
+          price_unit: ratio === 1 ? null : it.price_unit_code_snapshot || null,
+        };
+      });
   }
 
   private hydrateItems(rows: DispatchItemRow[]): void {

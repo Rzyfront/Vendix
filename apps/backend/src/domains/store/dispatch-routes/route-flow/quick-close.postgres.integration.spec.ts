@@ -1286,6 +1286,98 @@ describeDestructiveE2E('Cierre rápido de ruta contra Postgres real (QUI-1376)',
       });
       expect((await money(shop, {})).map(([refund]) => refund)).toEqual([0, 30, 0, 0, 0]);
     });
+
+    it('QUI-1397: el dinero devuelto sin producto con elección no paga lo que volvió', async () => {
+      // Pedido de $100.000 pagado; vuelven $30.000 y se devuelven $20.000 sin producto.
+      const due = async (
+        order_effect: 'owed' | 'discount' | null,
+        note?: 'return' | 'other',
+      ): Promise<number> => {
+        const shop = await openRoute([
+          { order: 'a', lines: [[10, 10_000]], paid: 100_000 },
+          { order: 'b', lines: [[1, 10]] },
+        ]);
+        await asStaff(shop, () =>
+          routes.settleStop(shop.routeId, shop.stopIds[0], {
+            result: 'partial',
+            collected_amount: 0,
+            change_amount: 0,
+            payment_method: 'prepaid',
+            partial_collection_mode: 'full',
+            partial_items: [
+              {
+                dispatch_note_item_id: shop.itemIds[0][0],
+                undelivered_quantity: 3,
+                reason: 'rejected_by_customer',
+                disposition: 'restock',
+              },
+            ],
+          }),
+        );
+        await drain();
+        const order_id = shop.orderIds[0];
+        const refund = await db.refunds.create({
+          data: {
+            order_id,
+            amount: 20_000,
+            state: 'completed',
+            requested_at: new Date(),
+            order_effect,
+          },
+        });
+        // Lo que deja la elección en el pedido.
+        if (order_effect === 'owed') {
+          await db.orders.update({
+            where: { id: order_id },
+            data: { total_paid: 80_000, remaining_balance: 20_000 },
+          });
+        }
+        if (order_effect === 'discount') {
+          await db.orders.update({
+            where: { id: order_id },
+            data: { grand_total: 80_000, total_paid: 80_000 },
+          });
+        }
+        if (note) {
+          const name = `Entidad ${shop.storeId}`;
+          const entity = await db.accounting_entities.create({
+            data: { organization_id: organizationId, scope: 'ORGANIZATION', name, legal_name: name },
+          });
+          const credit_note = await db.invoices.create({
+            data: {
+              organization_id: organizationId,
+              accounting_entity_id: entity.id,
+              store_id: shop.storeId,
+              order_id,
+              refund_id: refund.id,
+              invoice_number: `NC-${shop.storeId}`,
+              invoice_type: 'credit_note',
+              issue_date: new Date(),
+              total_amount: 30_000,
+            },
+          });
+          const stop = await db.dispatch_route_stops.findUniqueOrThrow({
+            where: { id: shop.stopIds[0] },
+          });
+          if (note === 'return') {
+            await db.dispatch_return_resolutions.create({
+              data: {
+                return_dispatch_note_id: stop.return_dispatch_note_id!,
+                decision: 'credit_note',
+                credit_note_id: credit_note.id,
+              },
+            });
+          }
+        }
+        return (await money(shop, {}))[0][0];
+      };
+      expect(await due(null)).toBe(10_000);
+      expect(await due('owed')).toBe(10_000);
+      expect(await due('discount')).toBe(30_000);
+      // La nota de esa devolución ya incluye el descuento; otra nota, no.
+      expect(await due('discount', 'return')).toBe(10_000);
+      expect(await due('discount', 'other')).toBe(30_000);
+    });
   });
 
   /**

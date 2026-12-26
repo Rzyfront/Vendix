@@ -292,4 +292,23 @@ describe('OrderMoneyRefundModalComponent — QUI-1397', () => {
     modal.submit();
     expect(outcomes).toEqual(['left_owed']);
   });
+
+  const ANSWERS: [string, object, MoneyRefundOutcome][] = [
+    ['el saldo no entró a la billetera', { wallet_credited: false, left_owed: false }, 'wallet_failed'],
+    ['la salida no quedó en la caja', { cash_movement: { status: 'pending' } }, 'cash_pending'],
+    ['la salida quedó en la caja', { cash_movement: { status: 'recorded' } }, 'done'],
+    ['la tienda no usa caja', { cash_movement: { status: 'skipped' } }, 'done'],
+  ];
+  for (const [name, answer, expected] of ANSWERS) {
+    it(`${name}: ${expected}`, () => {
+      api.refundMoney.and.returnValue(of(answer));
+      const modal = open();
+      type('20000');
+      modal.method.set('cash');
+      modal.orderEffect.set('owed');
+      modal.reason.set('Demora');
+      modal.submit();
+      expect(outcomes).toEqual([expected]);
+    });
+  }
 });

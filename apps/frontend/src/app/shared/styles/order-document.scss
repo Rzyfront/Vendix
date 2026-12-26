@@ -264,9 +264,13 @@
   border-top: 1px solid var(--color-border);
 }
 
+// Sin `z-index`: la ventana de búsqueda (F2) vive aquí dentro y una capa propia
+// la dejaría debajo del menú lateral y de la barra de arriba. La lista de
+// sugerencias sigue sobre la tabla y bajo «Finalizar venta».
 .doc__search {
+  --doc-suggestions-z: 5;
+
   position: relative;
-  z-index: 5;
   padding: 10px 16px;
 }
 

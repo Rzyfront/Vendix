@@ -175,8 +175,13 @@ describe('Order cancellation policy', () => {
     },
   );
 
-  it.each(['partially_refunded', 'refunded'])('a Wompi payment already %s still needs its own flow', (state) => {
-    expect(getCancellationBlocker(snapshot({ payments: [payment(state, 'ONLINE', 'wompi')] }))).toBe(PAYMENT_BLOCKER);
+  it('a Wompi payment returned only in part still needs its own flow', () => {
+    expect(getCancellationBlocker(snapshot({ payments: [payment('partially_refunded', 'ONLINE', 'wompi')] }))).toBe(PAYMENT_BLOCKER);
+  });
+
+  it('QUI-1397: a Wompi payment already returned whole lets the order be cancelled, never voided by hand', () => {
+    expect(getOrderCancellationPolicy(snapshot({ payments: [payment('refunded', 'ONLINE', 'wompi')] })))
+      .toEqual({ can_cancel: true, can_cancel_payment: false, reason_code: null });
   });
 
   it('a delivered order paid through Wompi is still not cancellable', () => {

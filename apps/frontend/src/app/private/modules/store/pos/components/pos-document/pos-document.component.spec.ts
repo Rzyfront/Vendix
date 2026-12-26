@@ -349,6 +349,44 @@ describe('Venta en tabla (QUI-1224)', () => {
     expect(JSON.stringify(await saleRequest(tableState))).toBe(JSON.stringify(graphicSale));
   });
 
+  describe('capas de la ventana de búsqueda (F2)', () => {
+    const chrome: HTMLElement[] = [];
+    /** Menú lateral y barra de arriba de la app, con sus capas reales. */
+    const addChrome = (menuWidth: number): void => {
+      for (const css of [`left:0;top:0;bottom:0;width:${menuWidth}px;z-index:30`, 'left:0;top:0;right:0;height:56px;z-index:35']) {
+        const el = document.createElement('div');
+        el.style.cssText = `position:fixed;${css}`;
+        document.body.appendChild(el);
+        chrome.push(el);
+      }
+    };
+    afterEach(() => chrome.splice(0).forEach((el) => el.remove()));
+
+    // Menú abierto, plegado y sin menú (teléfono, donde es un cajón).
+    for (const menuWidth of [240, 64, 0]) {
+      it(`queda encima del menú (${menuWidth}px) y de la barra de arriba`, async () => {
+        const fixture = await mount(SaleHost);
+        document.body.appendChild(fixture.nativeElement);
+        addChrome(menuWidth);
+        fixture.componentInstance.search().openPicker();
+        await settle(fixture);
+        for (const [x, y] of [[10, 10], [10, window.innerHeight - 10], [window.innerWidth - 10, 10]]) {
+          const top = document.elementFromPoint(x, y);
+          expect(top?.closest('app-modal')).withContext(`${x},${y}`).not.toBeNull();
+        }
+      });
+    }
+
+    it('la lista de sugerencias sigue sobre la tabla y bajo «Finalizar venta»', async () => {
+      const fixture = await mount(SaleHost);
+      const wrapper = fixture.nativeElement.querySelector('.doc__search') as HTMLElement;
+      expect(getComputedStyle(wrapper).zIndex).toBe('auto');
+      const suggestions = Number(getComputedStyle(wrapper).getPropertyValue('--doc-suggestions-z'));
+      expect(suggestions).toBeGreaterThan(2);
+      expect(suggestions).toBeLessThan(6);
+    });
+  });
+
   it('muestra la orden: datos arriba, líneas con código y total, y cobra con F9', async () => {
     const fixture = await mount(SaleHost);
     const host = fixture.componentInstance;

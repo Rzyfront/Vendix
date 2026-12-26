@@ -1132,6 +1132,21 @@ describe('ReservationDepositsService', () => {
       await expect(service.assertChargeMet(77, 'confirmar')).resolves.toBeUndefined();
     });
 
+    it.each([['owed', 'falta'], ['discount', 'cumple']])('QUI-1397: del mínimo pagado se devuelve una parte (%s): %s', async (order_effect, result) => {
+      const built = withQuote(build(), 400000, 200000);
+      built.tx.orders.findFirst.mockResolvedValue({
+        state: 'created', tip_amount: 0, grand_total: order_effect === 'discount' ? 350000 : 400000,
+        payments: [{ id: 1, amount: 200000, withheld_amount: 0, state: 'partially_refunded' }],
+        refunds: [{
+          state: 'completed', amount: 50000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+          order_effect, order_discount_amount: order_effect === 'discount' ? 50000 : null, refund_items: [],
+        }],
+      });
+      const check = built.service.assertChargeMet(77, 'iniciar');
+      if (result === 'cumple') await expect(check).resolves.toBeUndefined();
+      else await expect(check).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'STATION_BOOKING_021', message: expect.stringContaining('$50.000') }) });
+    });
+
     it('alquiler $0 + anticipo consumible sin recibir: rechaza y nombra «Registrar anticipo»; recibido: confirma', async () => {
       const built = build({ balance: 0 });
       built.tx.service_allocations.findFirst.mockResolvedValue({ id: 1, state: 'confirmed', start_at: new Date(), expires_at: null, station: station({ deposit_amount: 300000 }) });

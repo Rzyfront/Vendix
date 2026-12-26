@@ -4,6 +4,7 @@ import { colombiaToday } from 'src/common/services/official-fiscal-resolver';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 import { forgivenByRoute, getPaidTowardSale, returnedCharges, type getSettledOrderAmount } from '../services/payment-validator.service';
+import { arAgingDaysOverdue } from '../../accounts-receivable/services/ar-aging.service';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   creditMoneyCents,
@@ -258,7 +259,8 @@ const receivablesOf = (tx: Prisma.TransactionClient, order: { id: number; store_
   tx.accounts_receivable.findMany({
     where: { store_id: order.store_id, source_type: { in: CREDIT_SOURCES }, source_id: order.id },
     select: {
-      id: true, status: true, paid_amount: true, balance: true, cancelled_amount: true, due_date: true,
+      id: true, status: true, original_amount: true, paid_amount: true, balance: true,
+      cancelled_amount: true, due_date: true,
     },
     orderBy: { id: 'asc' },
   });
@@ -266,6 +268,10 @@ const receivablesOf = (tx: Prisma.TransactionClient, order: { id: number; store_
 /** A due date is a civil date kept at midnight UTC: what is due today is not overdue yet. */
 const isPastDue = (due_date: Date): boolean =>
   due_date < new Date(`${colombiaToday()}T00:00:00.000Z`);
+
+/** Cartera sorts by it, and the daily job skips an account that is already `overdue`. */
+const overdueDays = (due_date: Date): number =>
+  isPastDue(due_date) ? Math.max(arAgingDaysOverdue(due_date, new Date()), 0) : 0;
 
 /** With a payment agreement, its next installment says when the account is due (`registerPayment`). */
 const agreedDueDate = async (tx: Prisma.TransactionClient, receivable_id: number): Promise<Date | null> =>
@@ -276,6 +282,38 @@ const agreedDueDate = async (tx: Prisma.TransactionClient, receivable_id: number
       select: { due_date: true },
     })
   )?.due_date ?? null;
+
+/**
+ * QUI-1397 — money owed again that no installment had received: the initial payment of
+ * the sale. It goes to the first unpaid one, which is where `forgiveCreditDebt` starts.
+ */
+async function addToInstallments(
+  tx: Prisma.TransactionClient,
+  order_id: number,
+  cents: number,
+): Promise<void> {
+  const row =
+    (await tx.order_installments.findFirst({
+      where: { order_id, state: { in: ['pending', 'partial', 'overdue'] } },
+      orderBy: { installment_number: 'asc' },
+    })) ??
+    (await tx.order_installments.findFirst({
+      where: { order_id },
+      orderBy: { installment_number: 'desc' },
+    }));
+  // Crédito libre: no tiene cuotas.
+  if (!row) return;
+  await tx.order_installments.update({
+    where: { id: row.id },
+    data: {
+      amount: fromCents(toCents(row.amount) + cents),
+      capital_amount: fromCents(toCents(row.capital_amount) + cents),
+      remaining_balance: fromCents(toCents(row.remaining_balance) + cents),
+      state: isPastDue(row.due_date) ? 'overdue' : toCents(row.amount_paid) > 0 ? 'partial' : 'pending',
+      paid_at: null,
+    },
+  });
+}
 
 /**
  * QUI-1397 — the customer owes an abono again: order, Cuentas por cobrar and
@@ -339,6 +377,7 @@ async function reopenCreditDebt(
       },
     });
   }
+  if (left > 0) await addToInstallments(tx, order.id, left);
   // La cuenta vence con la primera cuota que vuelve a deberse, o con la del acuerdo de pago.
   const next = await tx.order_installments.findFirst({
     where: { order_id: order.id, state: { in: ['pending', 'partial', 'overdue'] } },
@@ -346,22 +385,30 @@ async function reopenCreditDebt(
     select: { due_date: true },
   });
   left = cents;
-  for (const row of (await receivablesOf(tx, order)).reverse()) {
+  const receivables = (await receivablesOf(tx, order)).reverse();
+  for (const [index, row] of receivables.entries()) {
     const part = Math.min(left, toCents(row.paid_amount));
-    if (part <= 0) continue;
     left -= part;
+    // Un pago anterior a la cuenta (el de un hotel antes de cargar el saldo a crédito) no
+    // figura en ella como pagado: lo que se vuelve a deber de él la hace más grande.
+    const added = index === receivables.length - 1 ? left : 0;
+    if (part + added <= 0) continue;
     const stillPaid = toCents(row.paid_amount) - part;
     const due_date = (await agreedDueDate(tx, row.id)) ?? next?.due_date ?? row.due_date;
     await tx.accounts_receivable.update({
       where: { id: row.id },
       data: {
         paid_amount: fromCents(stillPaid),
-        balance: fromCents(toCents(row.balance) + part),
+        balance: fromCents(toCents(row.balance) + part + added),
+        ...(added > 0 ? { original_amount: fromCents(toCents(row.original_amount) + added) } : {}),
         due_date,
         // Una cuenta castigada sigue castigada: su saldo ya se llevó a gasto.
         ...(row.status === 'written_off'
           ? {}
-          : { status: isPastDue(due_date) ? 'overdue' : stillPaid > 0 ? 'partial' : 'open' }),
+          : {
+              status: isPastDue(due_date) ? 'overdue' : stillPaid > 0 ? 'partial' : 'open',
+              days_overdue: overdueDays(due_date),
+            }),
         updated_at: new Date(),
       },
     });
@@ -424,7 +471,7 @@ export async function forgiveCreditDebt(
           : {
               status:
                 balance === 0 ? 'paid' : overdue ? 'overdue' : toCents(row.paid_amount) > 0 ? 'partial' : 'open',
-              ...(overdue ? {} : { days_overdue: 0 }),
+              days_overdue: overdue ? overdueDays(due_date) : 0,
             }),
         updated_at: new Date(),
       },

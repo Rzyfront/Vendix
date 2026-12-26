@@ -1531,6 +1531,78 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       expect(sectionState('cobro')).toBe('cs--todo');
     });
 
+    /** Cancela el cobro, deja el encabezado en `choice` y vuelve a pulsar F9. */
+    const cancelAndReopen = async (choice: 'llevar' | 'enviar' | 'mesa' | null): Promise<void> => {
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.detectChanges();
+      fixture.componentRef.setInput('headerEntrega', choice);
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      wireStubs();
+      fixture.detectChanges();
+    };
+    const withRegisteredCustomer = { customer: { id: 7, first_name: 'Ana', last_name: 'Ruiz' } };
+
+    it('V11: tocar «Para llevar» arriba tras cancelar cuenta como elegido y F9 abre en la forma de pago', async () => {
+      open(withRegisteredCustomer, { picked: false });
+      expect(component.currentStepKey()).toBe('entrega');
+
+      await cancelAndReopen('llevar');
+
+      expect(component.entregaPicked()).toBeTrue();
+      expect(component.currentStepKey()).toBe('cobro');
+    });
+
+    it('V11: si no se tocó nada arriba, vuelve a preguntar', async () => {
+      open(withRegisteredCustomer, { picked: false });
+
+      await cancelAndReopen(null);
+
+      expect(component.entregaPicked()).toBeFalse();
+      expect(component.currentStepKey()).toBe('entrega');
+    });
+
+    it('V11: cambiar entre domicilio, mesa y «Para llevar» respeta lo último tocado', async () => {
+      open(withRegisteredCustomer, { picked: false });
+
+      await cancelAndReopen('enviar');
+      expect(component.entregaChoice()).toBe('enviar');
+      expect(component.currentStepKey()).toBe('cobro'); // el envío del doble ya viene completo
+      const shipping = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      shipping.selectedShippingMethod.set(null);
+      fixture.detectChanges();
+      expect(component.currentStepKey()).toBe('entrega'); // falta el método de envío
+      await cancelAndReopen('mesa');
+      expect(component.entregaChoice()).toBe('mesa');
+      expect(component.entregaPicked()).toBeTrue();
+      await cancelAndReopen('llevar');
+      expect(component.entregaChoice()).toBe('llevar');
+      expect(component.currentStepKey()).toBe('cobro');
+    });
+
+    it('V11: reabrir sin tocar otra cosa conserva la sección donde iba el cajero', async () => {
+      open(withRegisteredCustomer, { picked: false });
+      await cancelAndReopen('llevar');
+      component.goToStep(component.stepKeys().indexOf('cliente'));
+
+      await cancelAndReopen('llevar');
+
+      expect(component.currentStepKey()).toBe('cliente');
+    });
+
+    it('V11: una venta nueva no hereda lo elegido', async () => {
+      open(withRegisteredCustomer, { picked: false });
+      await cancelAndReopen('llevar');
+
+      // Al vaciarse el carrito el encabezado vuelve a «sin elegir».
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T13:00:00.000Z'), withRegisteredCustomer));
+      await cancelAndReopen(null);
+
+      expect(component.entregaPicked()).toBeFalse();
+      expect(component.currentStepKey()).toBe('entrega');
+    });
+
     it('rafael-bugs: al abrir el cobro nada viene elegido (Pedido abierto, Cliente y Cobro pendientes)', () => {
       open({ customer: null }, { picked: false });
 

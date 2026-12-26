@@ -715,6 +715,71 @@ describe('RentalPrepayService', () => {
     });
   });
 
+  describe('QUI-1397: dinero devuelto sin producto', () => {
+    const paid = (amount: string, back: string, effect: 'owed' | 'discount', total = '150000') => ({
+      grand_total: total,
+      tip_amount: 0,
+      payments: [{ id: 1, amount, withheld_amount: 0, state: 'partially_refunded' }],
+      refunds: [
+        {
+          state: 'completed', amount: back, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+          order_effect: effect, order_discount_amount: effect === 'discount' ? back : null, refund_items: [],
+        },
+      ],
+    });
+    const cash = { id: 4, system_payment_method: { type: 'cash', processing_mode: 'DIRECT' } };
+
+    it('«lo sigue debiendo»: Agenda ofrece cobrar lo devuelto', async () => {
+      const { service } = build({ order: paid('150000', '20000', 'owed') });
+      expect(await service.summary(77)).toMatchObject({ paid_amount: 130000, remaining: 0, payable_max: 20000 });
+    });
+
+    it('«lo sigue debiendo»: el pago en persona cobra lo devuelto y la orden queda en cero', async () => {
+      const { service, tx } = build({ method: cash, order: paid('150000', '20000', 'owed') });
+      await service.registerInPerson(77, { store_payment_method_id: 4 });
+      expect(Number(tx.payments.create.mock.calls[0][0].data.amount)).toBe(20000);
+      expect(Number(tx.orders.update.mock.calls[0][0].data.remaining_balance)).toBe(0);
+    });
+
+    it('un abono con parte devuelta deja el saldo real, no el del abono completo', async () => {
+      const { service, tx } = build({ method: cash, order: paid('90000', '30000', 'owed') });
+      expect(await service.summary(77)).toMatchObject({ paid_amount: 60000, remaining: 15000, payable_max: 90000 });
+      await service.registerInPerson(77, { store_payment_method_id: 4, amount: 60000 });
+      expect(Number(tx.orders.update.mock.calls[0][0].data.remaining_balance)).toBe(30000);
+    });
+
+    it('como descuento no se debe nada ni se vuelve a pedir el mínimo', async () => {
+      const { service } = build({ order: paid('150000', '80000', 'discount', '70000') });
+      expect(await service.summary(77)).toMatchObject({ paid_amount: 70000, order_total: 70000, remaining: 0, payable_max: 0 });
+    });
+
+    it('el enlace pide solo lo que falta del mínimo, aunque un cobro anterior esté pagado', async () => {
+      const { service, tx, paymentRequests } = build({ order: paid('90000', '30000', 'owed') });
+      tx.payment_requests.findFirst.mockImplementation(async ({ where }: any) => (where.status === 'paid' ? { id: 30 } : null));
+      await expect(service.openLink(77)).resolves.toMatchObject({ amount: 15000 });
+      expect(paymentRequests.createInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ amount: 15000 }));
+    });
+
+    it('con el mínimo todavía cubierto el enlace responde RENTAL_PREPAY_003', async () => {
+      const { service } = build({ order: paid('150000', '20000', 'owed') });
+      await expect(service.openLink(77)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'RENTAL_PREPAY_003' }) });
+    });
+
+    it('cancelar la reserva solo decide sobre lo que la tienda todavía tiene', async () => {
+      const { service, tx } = build();
+      tx.orders.findFirst.mockResolvedValue({
+        id: 555, state: 'created', internal_notes: null,
+        payments: [
+          { id: 1, amount: '150000', state: 'partially_refunded', paid_at: new Date(), store_payment_method_id: 11, bank_account_id: null, store_payment_method: { system_payment_method: { type: 'cash' } } },
+        ],
+        refunds: [{ payment_id: 1, amount: '20000' }],
+      });
+      expect(await service.receivedCharge(1, 77)).toMatchObject({ receivedCents: 13000000, legs: [{ paymentId: 1, cents: 13000000 }] });
+      // Los reembolsos que hace la propia cancelación no traen elección y no se restan.
+      expect(tx.orders.findFirst.mock.calls[0][0].select.refunds.where).toEqual({ state: 'completed', payment_id: { not: null }, order_effect: { not: null } });
+    });
+  });
+
   describe('receivedCharge (S3: cancelar con cobro recibido)', () => {
     const pay = (id: number, amount: string, state: string, type: string, paid = true) => ({
       id,

@@ -699,6 +699,8 @@ export interface OrderItem {
   sale_quantity_snapshot?: number | string | null;
   /** QUI-1096 — unidad del precio al vender ("kg" en "$25.000/kg"). */
   price_unit_code_snapshot?: string | null;
+  /** A cuántas unidades de `quantity` corresponde `unit_price` (1000 g = 1 kg). */
+  price_unit_quantity?: number | null;
   item_type?: string;
   created_at: string;
   updated_at: string;
@@ -823,6 +825,8 @@ export interface Product {
   product_type?: 'physical' | 'prepared' | 'service' | string;
   /** Peso por unidad (Decimal llega como string). */
   weight?: number | string | null;
+  /** Escala vigente del precio, para líneas que no la guardaron. */
+  price_unit_quantity?: number | null;
   final_price: number;
   image_url?: string;
   /**

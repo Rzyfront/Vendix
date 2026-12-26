@@ -85,6 +85,26 @@ export interface OwedSale {
 
 const isClosed = (order: { state: string }) => ['cancelled', 'refunded'].includes(order.state);
 
+const RECEIVED_STATES = ['succeeded', 'captured', 'partially_refunded', 'refunded'];
+
+/**
+ * Sobrante de los abonos en línea de una venta a crédito: es del cliente y nunca pagó
+ * la venta. El que ya salió con su pago completo no se cuenta otra vez.
+ */
+function creditSurplusCents(order: {
+  payment_form: string | null;
+  payments: readonly { id: number; state: string; amount: unknown; gateway_response?: unknown }[];
+  refunds: readonly { payment_id: number | null; amount: unknown }[];
+}): number {
+  if (order.payment_form !== '2') return 0;
+  return order.payments
+    .filter((payment) => RECEIVED_STATES.includes(payment.state))
+    .filter((payment) => !order.refunds.some(
+      (row) => row.payment_id === payment.id && toCents(row.amount) >= toCents(payment.amount),
+    ))
+    .reduce((sum, payment) => sum + toCents(customerCreditAmount(payment)), 0);
+}
+
 /**
  * Lo que asentaría cobrar hoy todo lo que se debe. Con la orden bloqueada, se lee
  * antes y después de completar el reembolso: la diferencia es exactamente lo que
@@ -98,6 +118,7 @@ export async function readOwedSale(
     where: { id: order_id },
     select: {
       state: true,
+      payment_form: true,
       grand_total: true,
       tip_amount: true,
       payments: {
@@ -108,7 +129,8 @@ export async function readOwedSale(
   });
   if (!order) return { cents: 0, sale: null, closed: false };
   const closed = isClosed(order);
-  const cents = toCents(order.grand_total) - toCents(getPaidTowardSale(order));
+  const cents =
+    toCents(order.grand_total) - toCents(getPaidTowardSale(order)) + creditSurplusCents(order);
   if (cents <= 0) return { cents: 0, sale: {}, closed };
   const amount = fromCents(cents);
   const sale = await resolvePaymentReceivedSaleFields(tx, { order_id, payment_id: 0, amount });
@@ -262,8 +284,6 @@ function leftToReturn(
   }
   return left;
 }
-
-const RECEIVED_STATES = ['succeeded', 'captured', 'partially_refunded', 'refunded'];
 
 /**
  * Dinero sin asentar que sigue en la tienda, en todos los pagos de la orden. En los

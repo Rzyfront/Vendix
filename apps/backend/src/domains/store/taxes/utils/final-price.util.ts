@@ -369,6 +369,26 @@ export interface DispatchNoteLineGrossInput {
 }
 
 /**
+ * Base (antes de descuento e impuesto) de una línea de remisión cuyo
+ * `unit_price` NO es el de la unidad despachada: peso, volumen o docena. Su
+ * total guardado siempre incluye el impuesto. `null` si el total sí sale de
+ * `unit_price × cantidad`, en cualquiera de las convenciones guardadas (con
+ * impuesto, sin impuesto, sin descuento): esas líneas se leen como siempre.
+ */
+export function scaledNoteLineBase(
+  line: DispatchNoteLineGrossInput | null | undefined,
+): number | null {
+  if (line?.total_price == null) return null;
+  const plain = toFiniteNumber(line.unit_price) * toFiniteNumber(line.quantity);
+  const tax = toFiniteNumber(line.tax_amount);
+  const discount = toFiniteNumber(line.discount_amount);
+  const total = toFiniteNumber(line.total_price);
+  const known = [plain - discount + tax, plain - discount, plain];
+  if (known.some((value) => Math.abs(total - value) < 0.01)) return null;
+  return roundMoney2(total - tax + discount);
+}
+
+/**
  * Columnas BRUTAS de una línea de remisión (`dispatch_note_items`) para un
  * documento que declara `money_basis: 'gross'`.
  *
@@ -404,7 +424,8 @@ export function resolveDispatchNoteLinePrintedGross(
   const discount = toFiniteNumber(line?.discount_amount);
   const baseLine = baseUnit * quantity - discount;
   const totalIsGross =
-    Math.abs(persistedTotal - (baseLine + lineTax)) < 0.01;
+    Math.abs(persistedTotal - (baseLine + lineTax)) < 0.01 ||
+    scaledNoteLineBase(line) != null;
   const grossTotal = totalIsGross
     ? persistedTotal
     : roundMoney2(persistedTotal + lineTax);

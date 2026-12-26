@@ -245,8 +245,47 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     expect(text(REVERSALS)).not.toMatch(/Pendiente por devolver|Efectivo por salir de caja/);
   });
 
-  it('sin nada cancelado ni devuelto el correo no cambia', () => {
+  const none = { count: 0, total: 0, tax: 0 };
+  const NOTHING: typeof REVERSALS = {
+    ...REVERSALS, cancellations: none, refunds: none, in_both: 0, unexplained: none, rows: [], more: 0,
+    money: { cash_out: 0, other_out: 0, never_entered: 0, unrecorded_cash: 0, to_return: 0, cash_due: 0 },
+  };
+
+  it('sin nada cancelado ni devuelto dice 0 una sola vez, sin líneas vacías', () => {
+    const quiet = {
+      ...REPORT, reversals: NOTHING,
+      returns: { refunds_count: 0, refunds_total: 0, refunds_tax: 0, payments_cancelled_count: 0, payments_cancelled_total: 0 },
+      sales_summary: { ...REPORT.sales_summary, cancelled: { count: 0, total: 0 } },
+    };
+    const body = buildBlindCloseEmail({ report: quiet, storeName: 'T', openedAt: 'a', closedAt: 'b' }).text;
+    expect(body).toContain('\n\nCANCELADAS Y DEVUELTAS\nCanceladas (0): $0\nDevueltas (0): $0\n\nMOVIMIENTOS DE CAJA');
+    expect(body).not.toMatch(/DEVOLUCIONES Y CANCELACIONES|Pagos anulados|Cobradas y luego anuladas/);
+    expect(body).not.toContain('\n\n\n');
+  });
+
+  it('con 0 canceladas, un pago anulado se sigue diciendo con su propio nombre', () => {
+    const body = text(NOTHING);
+    expect(body).toContain('DEVOLUCIONES Y CANCELACIONES\nPagos anulados (1): $15.000\nCobradas y luego anuladas (2): $64.000\n\nCANCELADAS Y DEVUELTAS\nCanceladas (0): $0');
+    expect(body).not.toContain('Órdenes canceladas (');
+  });
+
+  it('con solo canceladas o solo devueltas, la otra sale en 0', () => {
+    expect(text({ ...REVERSALS, refunds: none })).toMatch(/Canceladas \(17\): \$90\.000[^]*Devueltas \(0\): \$0\n/);
+    expect(text({ ...REVERSALS, cancellations: none })).toMatch(/Canceladas \(0\): \$0\nDevueltas \(1\): \$10\.000/);
+  });
+
+  it('un cierre viejo sin datos no inventa un 0', () => {
     expect(text()).not.toContain('CANCELADAS Y DEVUELTAS');
+    const doubt = text({ ...NOTHING, uncertain: ['refund'] });
+    expect(doubt).toContain('Canceladas (0): $0\nNo se pudo confirmar si hubo devueltas: revisa el reporte por período');
+    expect(doubt).not.toContain('Devueltas (');
+    // What the closing did count is not hidden.
+    expect(doubt).toContain('Devoluciones (1): $10.000');
+    const both = text({ ...NOTHING, uncertain: ['cancellation', 'refund'] });
+    expect(both).toContain('CANCELADAS Y DEVUELTAS\nNo se pudo confirmar si hubo canceladas: revisa el reporte por período\nNo se pudo confirmar si hubo devueltas');
+    expect(text({ ...NOTHING, uncertain: ['refund'], refunds_elsewhere: 1 })).toContain(
+      'Canceladas (0): $0\nEl reembolso que cuenta este cierre salió de otra caja o de otro turno',
+    );
   });
 
   it('dice si no se pudieron cargar y si alguna no tiene caja', () => {
@@ -255,6 +294,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     }).text;
     expect(failed).toContain('No se pudieron cargar las canceladas y devueltas');
     expect(failed).toContain('Devoluciones (1): $10.000');
+    expect(failed).not.toMatch(/Canceladas \(|Devueltas \(/);
     expect(text({ ...REVERSALS, unassigned: 1 })).toContain('1 cancelación o devolución de este turno no tiene caja identificada');
     expect(text(REVERSALS)).not.toContain('caja identificada');
   });
