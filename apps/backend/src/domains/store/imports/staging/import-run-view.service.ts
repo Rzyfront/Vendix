@@ -148,6 +148,32 @@ export interface ImportExistingCounts {
   possible: number;
   /** Customers of another store of the organization. */
   other_store: number;
+  /**
+   * Of each group, what happens to its rows as they are chosen now (§18.4.3).
+   * The ones left are rows with something to correct. Absent when the table
+   * repeats nothing.
+   */
+  choices?: Record<ImportExistingGroup, ImportExistingChoiceCounts>;
+}
+
+export type ImportExistingGroup = 'existing' | 'possible' | 'other_store';
+
+export interface ImportExistingChoiceCounts {
+  update: number;
+  replace: number;
+  /** «Crear aparte» still waiting for a code of its own; with one, the row is just another `create`. */
+  create_separate: number;
+  /** Left as they are, also when the choice does not apply to them. */
+  keep: number;
+}
+
+const noChoices = (): ImportExistingChoiceCounts => ({ update: 0, replace: 0, create_separate: 0, keep: 0 });
+
+/** What a repeated row does as it is chosen now; `null` while it has something else to correct. */
+function choiceInEffect({ action, existing_choice }: StagingRowCount): keyof ImportExistingChoiceCounts | null {
+  if (action === 'skip') return 'keep';
+  if (action === 'update') return existing_choice === 'replace' ? 'replace' : 'update';
+  return action === 'error' && existing_choice === 'create_separate' ? 'create_separate' : null;
 }
 
 /**
@@ -981,10 +1007,13 @@ export class ImportRunViewService {
     const out = new Map<string, ImportExistingCounts>();
     for (const row of rows) {
       if (row.excluded || !row.matched_by) continue;
-      const c = out.get(row.table_id.toString()) ?? { existing: 0, possible: 0, other_store: 0 };
-      if (row.matched_by === IMPORT_MATCHED_OTHER_STORE) c.other_store += row.n;
-      else if (row.matched_by === 'name') c.possible += row.n;
-      else c.existing += row.n;
+      const c: ImportExistingCounts = out.get(row.table_id.toString()) ?? { existing: 0, possible: 0, other_store: 0 };
+      const group: ImportExistingGroup =
+        row.matched_by === IMPORT_MATCHED_OTHER_STORE ? 'other_store' : row.matched_by === 'name' ? 'possible' : 'existing';
+      c[group] += row.n;
+      c.choices ??= { existing: noChoices(), possible: noChoices(), other_store: noChoices() };
+      const choice = choiceInEffect(row);
+      if (choice) c.choices[group][choice] += row.n;
       out.set(row.table_id.toString(), c);
     }
     return out;

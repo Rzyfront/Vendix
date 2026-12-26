@@ -30,6 +30,7 @@ import {
 } from '../../../../../../../../shared/constants/imports-contract';
 import { importReviewProviders } from '../review/review.testing';
 import { environment } from '../../../../../../../../../environments/environment';
+import { RunShellComponent } from '../run-shell/run-shell.component';
 import { AnalyzeStepComponent, IMPORT_AI_WAKE_MS, IMPORT_ANALYZE_RECHECK_MS } from './analyze-step.component';
 
 const BASE = `${environment.apiUrl}/store/imports`;
@@ -114,6 +115,8 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
       remove: { imports: [AiTopupModalComponent] },
       add: { imports: [TopupModalStub] },
     });
+    // The shell keeps the compiled scope of an earlier spec: compile it again so it sees the stub.
+    TestBed.overrideComponent(RunShellComponent, { set: {} });
     harness = await RouterTestingHarness.create();
     http = TestBed.inject(HttpTestingController);
     router = TestBed.inject(Router);

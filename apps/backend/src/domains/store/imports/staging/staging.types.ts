@@ -38,6 +38,16 @@ export interface ImportTargetCard {
   subject?: string;
 }
 
+/** Notices a target gives about its own table (`ImportTableNotice.key`), worked out with every validation. */
+export const IMPORT_TARGET_NOTICES = {
+  /** «Débitos $X · Créditos $Y · Diferencia $Z» of an opening balance (§6.3). */
+  openingTotals: 'imports.notice.opening_totals',
+  /** The line «Cuadre de apertura» the person accepted (D16). */
+  openingPlug: 'imports.notice.opening_plug',
+} as const;
+const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
+export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);
+
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 
 /**

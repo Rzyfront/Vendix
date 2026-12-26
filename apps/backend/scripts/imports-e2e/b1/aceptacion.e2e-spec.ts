@@ -230,7 +230,7 @@ describe('B1 · archivos realistas', () => {
     await exigirCuadre(imp, { recibidas: 12_500, created: 500, out_of_scope: 12_000 });
     expect(await base.productos()).toBe(500);
     // Estricto a propósito: si una página se queda sin tiempo para su inventario
-    // (`stock_busy`, D5 del informe, u6-33), este caso debe avisarlo en rojo.
+    // (`stock_no_time`, D5 del informe, u6-33), este caso debe avisarlo en rojo.
     expect(await base.existencias()).toBe(2_500);
     // 500 × 5 × 2.000
     expect(await base.asentados(500)).toEqual({ n: 500, total: 5_000_000, descuadrados: 0 });
@@ -332,18 +332,18 @@ describe('B1 · archivos realistas', () => {
     anotar('C11', hijo);
   });
 
-  it('C12 · la carga se corta a mitad de la segunda página y «Continuar» la termina', async () => {
+  it('C12 · la carga se corta a mitad de la cuarta página y «Continuar» la termina', async () => {
     const { t, base } = await nueva();
     const imp = await abrir(t, await excel('corte.xlsx', [hojaProductos(filasProducto(250, 'CO'))]));
-    // La página 2 ya escribió sus productos, pero su transacción se pierde.
+    // Páginas de 50 (u6-33): la 4 ya escribió sus productos, pero su transacción se pierde.
     await cortarCarga(e, imp, async () => (await base.productos()) >= 200);
     const alCorte = await base.productos();
     expect(imp.vista.status).toBe('partial');
     const parcial = imp.vista.tally.total;
-    // Mientras nadie pulse «Continuar», la base va adelante del recuento: los 100
+    // Mientras nadie pulse «Continuar», la base va adelante del recuento: los 50
     // productos de la página cortada ya existen, sin inventario, y salen como pendientes.
-    expect([alCorte, parcial.received, parcial.outcomes.created, parcial.outcomes.pending]).toEqual([200, 250, 100, 150]);
-    await exigirInventario(imp, base, { creados: 100, cantidad: 5, costo: 2_000, avisos: true });
+    expect([alCorte, parcial.received, parcial.outcomes.created, parcial.outcomes.pending]).toEqual([200, 250, 150, 100]);
+    await exigirInventario(imp, base, { creados: 150, cantidad: 5, costo: 2_000, avisos: true });
 
     await imp.exigir('POST', '/continue', { revision: imp.vista.revision });
     await imp.asentar();
@@ -505,9 +505,12 @@ describe('B1 · archivos realistas', () => {
     await imp.cargar();
     await exigirCuadre(imp, { recibidas: 900, created: 900 });
     expect(await base.productos()).toBe(900);
+    // Con todo su inventario, como C07 (D5, u6-33): 900 × 5 unidades, y × 2.000 en asientos.
+    expect(await base.existencias()).toBe(4_500);
+    expect(await base.asentados(900)).toEqual({ n: 900, total: 9_000_000, descuadrados: 0 });
     const original = await imp.exigir('GET', `/sources/${imp.vista.sources[0].source_id}/original`);
     expect(sha256(original.raw)).toBe(sha256(archivo.contenido));
-    anotar('C20', imp, { mb: +(archivo.contenido.length / 1048576).toFixed(1) });
+    anotar('C20', imp, { asientos: await base.asientos(), mb: +(archivo.contenido.length / 1048576).toFixed(1) });
   });
 
   it('C21 · permisos: el gerente importa y no descarga el original; el cajero no entra', async () => {

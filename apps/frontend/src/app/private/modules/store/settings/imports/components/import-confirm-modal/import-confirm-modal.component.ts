@@ -2,11 +2,13 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   computed,
   inject,
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -23,9 +25,9 @@ import { formatStoreDate } from '../../../../../../../shared/utils/date.util';
 import { IMPORT_CONFIRM_COPY } from '../../constants/copy/apply';
 import { IMPORT_TARGET_LABELS } from '../../constants/copy/common';
 import { importShortDate } from '../../constants/copy/history';
-import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
+import { IMPORT_REVIEW_COPY, importChoicesOn } from '../../constants/copy/review';
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
-import { importBlockedTables, importReviewSummary, importTableStaysOut } from '../../pages/run/review/review-model';
+import { importBlockedTables, importReplacedRows, importReviewSummary, importTableStaysOut } from '../../pages/run/review/review-model';
 import { ImportApplyApi } from '../../services/apply.api';
 import type { ImportReviewView } from '../../services/review.api';
 
@@ -40,6 +42,7 @@ interface ConfirmLine {
  * «Confirmar» (ODD §14.4, §14.9 «Entrega básica», §18.4): the last look
  * before writing anything. It opens over «Revisar» with the same view, so its
  * figures are the ones on screen; the server only loads that revision.
+ * Replacing records asks for its own box (§18.4.3): an empty cell clears data.
  */
 @Component({
   selector: 'app-import-confirm-modal',
@@ -59,6 +62,9 @@ interface ConfirmLine {
         @if (saveOnly()) {
           <p>{{ copy.saveText }}</p>
         } @else {
+          @if (tally(); as text) {
+            <p class="font-semibold" data-testid="tally">{{ text }}</p>
+          }
           <ul class="flex flex-col gap-2" [attr.aria-label]="copy.linesLabel">
             @for (line of lines(); track line.key) {
               <li class="flex items-start gap-2" [attr.data-line]="line.key">
@@ -67,6 +73,31 @@ interface ConfirmLine {
               </li>
             }
           </ul>
+          @if (summary().replace > 0) {
+            <div class="flex flex-col gap-1 rounded-xl border border-warning/25 p-3">
+              <label class="flex min-h-8 cursor-pointer items-start gap-2">
+                <input
+                  #replaceBox
+                  type="checkbox"
+                  class="mt-1 accent-primary"
+                  data-testid="accept-replace"
+                  aria-required="true"
+                  [checked]="acceptsReplace()"
+                  [disabled]="sending()"
+                  [attr.aria-invalid]="replaceMissing() ? 'true' : null"
+                  [attr.aria-describedby]="replaceMissing() ? 'import-replace-missing' : null"
+                  (change)="onAcceptReplace(replaceBox.checked)"
+                />
+                <span class="min-w-0">{{ copy.replaceConfirm(summary().replace) }}</span>
+              </label>
+              @if (replaceMissing()) {
+                <p id="import-replace-missing" class="flex items-center gap-1 text-xs text-error" role="alert">
+                  <app-icon name="alert-circle" [size]="12" aria-hidden="true" />
+                  {{ copy.replaceMissing }}
+                </p>
+              }
+            </div>
+          }
           <p class="text-xs text-text-secondary" data-testid="not-undone">{{ copy.notUndone(undoUntil()) }}</p>
         }
         @if (error()) {
@@ -109,8 +140,19 @@ export class ImportConfirmModalComponent {
   readonly canClose = (): boolean => !this.sending();
 
   readonly saveOnly = computed(() => this.mode() === 'save_only');
-  private readonly summary = computed(() => importReviewSummary(this.view()));
-  readonly total = computed(() => this.summary().create + this.summary().update);
+  readonly summary = computed(() => importReviewSummary(this.view()));
+  readonly total = computed(() => this.summary().create + this.summary().update + this.summary().replace);
+
+  /** Each option apart, once the person chooses what to do with the repeated ones. */
+  readonly tally = computed(() => {
+    const { create, update, replace, existing, possible, other_store } = this.summary();
+    const keep = existing + possible + other_store;
+    return importChoicesOn() && update + replace + keep > 0 ? this.copy.tally({ create, update, replace, keep }) : '';
+  });
+
+  private readonly replaceBox = viewChild<ElementRef<HTMLInputElement>>('replaceBox');
+  readonly acceptsReplace = signal(false);
+  readonly replaceMissing = signal(false);
 
   /** The 7 days count from the end of the load: at least until this day. */
   readonly undoUntil = computed(() => {
@@ -137,6 +179,11 @@ export class ImportConfirmModalComponent {
 
   confirm(): void {
     if (this.sending()) return;
+    if (!this.saveOnly() && this.summary().replace > 0 && !this.acceptsReplace()) {
+      this.replaceMissing.set(true);
+      this.replaceBox()?.nativeElement.focus();
+      return;
+    }
     const { public_id, revision } = this.view();
     this.sending.set(true);
     this.error.set('');
@@ -149,6 +196,11 @@ export class ImportConfirmModalComponent {
       });
   }
 
+  onAcceptReplace(accepted: boolean): void {
+    this.acceptsReplace.set(accepted);
+    this.replaceMissing.set(false);
+  }
+
   onOpenChange(open: boolean): void {
     if (!open) this.closed.emit();
   }
@@ -157,21 +209,23 @@ export class ImportConfirmModalComponent {
   private modules(): ConfirmLine[] {
     const { tables, missing_permissions } = this.view();
     const blocked = importBlockedTables(missing_permissions ?? []);
-    const byTarget = new Map<ImportTargetKey, { create: number; update: number }>();
+    const byTarget = new Map<ImportTargetKey, { create: number; update: number; replace: number }>();
     for (const table of tables) {
       if (!table.target || importTableStaysOut(table) || blocked.has(table.table_id)) continue;
-      const sum = byTarget.get(table.target) ?? { create: 0, update: 0 };
+      const sum = byTarget.get(table.target) ?? { create: 0, update: 0, replace: 0 };
+      const replaced = importReplacedRows(table);
       sum.create += table.counts.create;
-      sum.update += table.counts.update;
+      sum.update += table.counts.update - replaced;
+      sum.replace += replaced;
       byTarget.set(table.target, sum);
     }
     return [...byTarget]
-      .filter(([, sum]) => sum.create + sum.update > 0)
+      .filter(([, sum]) => sum.create + sum.update + sum.replace > 0)
       .map(([target, sum]) => ({
         key: target,
         icon: IMPORT_TARGET_ICONS[target],
         css: 'text-text-secondary',
-        text: this.copy.line(IMPORT_TARGET_LABELS[target], sum.create, sum.update),
+        text: this.copy.line(IMPORT_TARGET_LABELS[target], sum.create, sum.update, sum.replace),
       }));
   }
 
@@ -190,7 +244,23 @@ export class ImportConfirmModalComponent {
       );
       texts.push(`${entries}. ${this.copy.stockEntriesStay}`);
     }
-    if (entry.applies && entry.without_cost > 0) texts.push(IMPORT_REVIEW_COPY.stockWithoutCost(entry.without_cost));
+    if (entry.counts) {
+      texts.push(this.copy.stockCounts);
+      for (const kind of ['surplus', 'shrinkage'] as const) {
+        const side = entry.counts[kind];
+        if (!entry.applies || side.entries_count === 0) continue;
+        const entries = IMPORT_REVIEW_COPY.stockCountEntries(
+          kind,
+          side.entries_count,
+          this.currency.format(side.total),
+          account(side.debit_account),
+          account(side.credit_account),
+        );
+        texts.push(`${entries}. ${this.copy.stockEntriesStay}`);
+      }
+    }
+    const costless = entry.without_cost + (entry.counts?.without_cost ?? 0);
+    if (entry.applies && costless > 0) texts.push(IMPORT_REVIEW_COPY.stockWithoutCost(costless));
     if (entry.without_location > 0) texts.push(this.copy.stockWithoutLocation(entry.without_location));
     return texts.map((text, index) => ({
       key: `stock:${index}`,

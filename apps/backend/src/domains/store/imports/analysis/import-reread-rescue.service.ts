@@ -53,27 +53,53 @@ export function rereadMarkOf(run: {
     : null;
 }
 
+/**
+ * A reread batch while it is read (u5-29). Its calls (the two halves of a cut
+ * page, a retry) share one `dedup_id`, so the call in the air is known by how
+ * many were already recorded. Never in a closed batch.
+ */
+export interface ImportRereadBatch extends ImportAiBatch {
+  /** Recorded right before each call: calls in `ai_usage` until then, and the estimate of this one. */
+  asked?: { before: number; estimate: number };
+}
+
 /** Batches of that reread nobody has closed yet. */
-const openBatches = (batches: unknown, acceptedAt?: string): ImportAiBatch[] =>
-  (Array.isArray(batches) ? (batches as ImportAiBatch[]) : []).filter(
+const openBatches = (batches: unknown, acceptedAt?: string): ImportRereadBatch[] =>
+  (Array.isArray(batches) ? (batches as ImportRereadBatch[]) : []).filter(
     (b) => b?.mode === 'reread' && b.status === 'in_flight' && (acceptedAt === undefined || b.accepted_at === acceptedAt),
   );
 
 /** `staged_from` is recorded right before asking the AI. */
 const wasAsked = (batch: ImportAiBatch): boolean => Array.isArray(batch.staged_from);
 
+/** The last call of an open batch; one written without `asked` made a single call. */
+const lastCallOf = (batch: ImportRereadBatch): ImportRereadBatch['asked'] | null =>
+  batch.asked ?? (wasAsked(batch) ? { before: 0, estimate: batch.estimate } : null);
+
+/** Calls of that batch already in `ai_usage`. */
+export const recordedCalls = (aiUsage: unknown, dedupId: string): number => {
+  const { entries } = record(aiUsage);
+  return Array.isArray(entries) ? entries.filter((e) => record(e).dedup_id === dedupId).length : 0;
+};
+
 /**
- * `ai_usage` with what a dead reread spent and did not record: the estimate of
- * each batch already asked, once per `dedup_id`. It adds to the run's total,
- * never to `since_consent` (a reread has its own acceptance, §7.6).
+ * `ai_usage` with what a reread spent and did not record: the estimate of the
+ * last call of each batch, unless its answer is there. Every other call of
+ * the batch was recorded before the next one, so each counts once, also when
+ * this runs again. It adds to the run's total, never to `since_consent` (a
+ * reread has its own acceptance, §7.6).
  */
-function usageWithAsked(aiUsage: unknown, batches: readonly ImportAiBatch[]): Record<string, unknown> {
+export function usageWithAsked(aiUsage: unknown, batches: readonly ImportRereadBatch[]): Record<string, unknown> {
   const usage = record(aiUsage);
   const entries = Array.isArray(usage.entries) ? (usage.entries as ImportAiUsageEntry[]) : [];
-  const known = new Set(entries.map((e) => e?.dedup_id));
-  const lost = batches.filter((b) => wasAsked(b) && !known.has(b.dedup_id));
+  const lost = batches.flatMap((b) => {
+    const call = lastCallOf(b);
+    return call && recordedCalls(usage, b.dedup_id) <= call.before
+      ? [{ dedup_id: b.dedup_id, tokens: Number(call.estimate) || 0 }]
+      : [];
+  });
   if (!lost.length) return usage;
-  const tokens = lost.reduce((sum, b) => sum + (Number(b.estimate) || 0), 0);
+  const tokens = lost.reduce((sum, call) => sum + call.tokens, 0);
   const plus = (value: unknown) => (Number(value) || 0) + tokens;
   return {
     ...usage,
@@ -83,13 +109,13 @@ function usageWithAsked(aiUsage: unknown, batches: readonly ImportAiBatch[]): Re
     has_estimates: true,
     entries: [
       ...entries,
-      ...lost.map((b) => ({
-        dedup_id: b.dedup_id,
+      ...lost.map((call) => ({
+        dedup_id: call.dedup_id,
         call_id: 'orphan',
         lane: 'llm',
         tokens_in: 0,
         tokens_out: 0,
-        total_tokens: Number(b.estimate) || 0,
+        total_tokens: call.tokens,
         estimated: true,
       })),
     ],
@@ -107,7 +133,9 @@ function usageWithAsked(aiUsage: unknown, batches: readonly ImportAiBatch[]): Re
  *
  * It never ends `failed`, never calls the AI, never reads the file again and
  * never looks at `ai_consent`. The caller answers for the job: with one alive
- * it must not be called. Safe to run again if it dies halfway.
+ * it must not be called. Safe to run again if it dies halfway, or if a table
+ * could not be put back: then it throws, the run stays `analyzing` and the
+ * next sweep goes on.
  */
 @Injectable()
 export class ImportRereadRescueService {
@@ -194,16 +222,19 @@ export class ImportRereadRescueService {
       });
     }
     const entries = (usage.entries ?? []) as ImportAiUsageEntry[];
-    const closed = (source.ai_batches as ImportAiBatch[]).map((batch): ImportAiBatch => {
+    const closed = (source.ai_batches as ImportRereadBatch[]).map((batch): ImportAiBatch => {
       if (!open.includes(batch)) return batch;
       const rest = { ...batch };
       delete rest.staged_from;
-      const answered = entries.filter((e) => e.dedup_id === batch.dedup_id && !e.estimated);
+      delete rest.asked;
+      const calls = entries.filter((e) => e.dedup_id === batch.dedup_id);
+      const answered = calls.filter((e) => !e.estimated);
       return {
         ...rest,
         tokens_in: answered.reduce((sum, e) => sum + e.tokens_in, 0),
         tokens_out: answered.reduce((sum, e) => sum + e.tokens_out, 0),
-        calls: Math.max(batch.calls, answered.length, wasAsked(batch) ? 1 : 0),
+        // The call in the air is not in the batch yet.
+        calls: Math.max(batch.calls + (batch.asked ? 1 : 0), calls.length, wasAsked(batch) ? 1 : 0),
         status: 'failed',
         reason: 'skipped',
       };
@@ -217,7 +248,9 @@ export class ImportRereadRescueService {
   /**
    * Tables still `rereading`: back to the status they had. The ones that did
    * change (new, or without the rows of a page already replaced) are validated
-   * first; one that cannot be is asked about, so it never loads unchecked.
+   * first; one that cannot be is asked about, so it never loads unchecked. One
+   * that can be neither would stay out of what can be loaded without a word:
+   * it throws once the others are back, and the next sweep tries again.
    */
   private async restoreTables(run: StagingRunRecord, before: Record<string, string>): Promise<void> {
     const tables = (await this.prisma.import_tables.findMany({
@@ -225,6 +258,7 @@ export class ImportRereadRescueService {
       orderBy: { id: 'asc' },
       select: { id: true, target_key: true, row_count: true },
     })) as { id: bigint; target_key: string | null; row_count: number | null }[];
+    let left = 0;
     for (const table of tables) {
       const previous = before[table.id.toString()];
       try {
@@ -249,10 +283,11 @@ export class ImportRereadRescueService {
           data: { status: previous ?? 'pending' },
         });
       } catch (error) {
-        // `rereading` cannot be confirmed: it stays out of what can be loaded.
+        left += 1;
         this.warn(run, `table=${table.id} not restored`, error);
       }
     }
+    if (left > 0) throw new Error(`IMPORT_REREAD_TABLES_NOT_RESTORED (${left})`);
   }
 
   /** `analyzing` → the preview, by compare-and-set. */

@@ -6,7 +6,7 @@ import {
   IMPORT_TARGET_LABELS,
   IMPORT_UNSUPPORTED_LABELS,
 } from '../classify/cascade/target-labels';
-import type { ImportRetryLink, ImportRowOutcome, ImportRunCountView } from '../contracts/imports-contract';
+import type { ImportReplacedBy, ImportRetryLink, ImportRowOutcome, ImportRunCountView } from '../contracts/imports-contract';
 import type { StagingRunRecord } from '../staging/staging.types';
 import type { QueryImportOutcomesDto } from './dto/query-import-outcomes.dto';
 import { IMPORT_TALLY_NEEDS_ANALYSIS, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
@@ -31,6 +31,9 @@ export interface ImportRowOutcomeView {
  * its rows are still the parent's to retry, as `retryErrors` allows.
  */
 const DROPPED_RETRY_STATUSES = ['cancelled', 'expired', 'failed', 'reverted'];
+
+const stockReasonsView = (reasons: Record<string, number> | undefined) =>
+  Object.entries(reasons ?? {}).map(([code, count]) => ({ code, count, text: importStockReasonText(code) }));
 
 const rowsText = (rows: number): string => `${rows} ${rows === 1 ? 'reintentada' : 'reintentadas'}`;
 
@@ -63,36 +66,36 @@ function tableLabel(table: TableNames | undefined): string {
 export class ImportRowOutcomesService {
   constructor(private readonly prisma: StorePrismaService) {}
 
-  async count(run: Pick<StagingRunRecord, 'id' | 'tally' | 'parent_run_id' | 'row_count'>): Promise<ImportRunCountView> {
+  async count(run: Pick<StagingRunRecord, 'id' | 'tally' | 'parent_run_id' | 'row_count'> & { status?: string }): Promise<ImportRunCountView> {
     const tally = this.stored(run.tally);
-    const [names, retry_of, retries] = await Promise.all([
+    const [names, retry_of, retries, replaced] = await Promise.all([
       tally ? this.names(run.id) : null,
       this.parentOf(run, tally),
       this.retriesOf(run.id),
+      this.replacedBy(run),
     ]);
-    if (!tally || !names) return { tally: null, retry_of, retries };
+    if (!tally || !names) return { tally: null, retry_of, retries, ...replaced };
     const byId = new Map(names.tables.map((t) => [t.id.toString(), t]));
     return {
       tally: {
         ...tally,
         tables: tally.tables.map((table) => {
           const named = byId.get(table.table_id);
+          const { updated_stock_reasons, ...rest } = table;
           return {
-            ...table,
+            ...rest,
             file_name: names.files.get(table.source_id) ?? '',
             locator: named?.locator ?? '',
             label: tableLabel(named),
-            stock_reasons: Object.entries(table.stock_reasons ?? {}).map(([code, count]) => ({
-              code,
-              count,
-              text: importStockReasonText(code),
-            })),
+            stock_reasons: stockReasonsView(table.stock_reasons),
+            ...(updated_stock_reasons ? { updated_stock_reasons: stockReasonsView(updated_stock_reasons) } : {}),
             ...(table.received === null ? { notice: IMPORT_TALLY_NEEDS_ANALYSIS } : {}),
           };
         }),
       },
       retry_of,
       retries,
+      ...replaced,
     };
   }
 
@@ -180,6 +183,19 @@ export class ImportRowOutcomesService {
     if (!parent) return null;
     const rows = tally?.total.received ?? run.row_count ?? 0;
     return { ...parent, rows, text: `${rowsText(rows)} de la importación #${parent.number}` };
+  }
+
+  /** The last undo that took something out was the «Reemplazar» of another import. */
+  private async replacedBy(run: { id: number; status?: string }): Promise<Pick<ImportRunCountView, 'replaced_by'>> {
+    if (run.status !== 'reverted' && run.status !== 'partially_reverted') return {};
+    const reverts = await this.prisma.import_reverts.findMany({
+      where: { run_id: run.id, status: { in: ['completed', 'partial'] } },
+      select: { scope_detail: true, counts: true },
+      orderBy: { id: 'desc' },
+    });
+    const last = reverts.find((r) => Number((r.counts as { reverted?: unknown } | null)?.reverted ?? 0) > 0);
+    const by = (last?.scope_detail as { replaced_by?: Partial<ImportReplacedBy> } | null)?.replaced_by;
+    return by?.public_id && by.number ? { replaced_by: { public_id: by.public_id, number: by.number } } : {};
   }
 
   private async retriesOf(runId: number): Promise<ImportRetryLink[]> {

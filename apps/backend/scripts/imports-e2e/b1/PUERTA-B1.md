@@ -1,10 +1,10 @@
 # Puerta para publicar B1 en `main` (ODD §18.4)
 
-Esta lista no frena el PR a `develop`; **u6-33 sí** (ver abajo). Aurora la revisa antes de publicar. Lo que ya quedó probado por API está en [`INFORME.md`](INFORME.md); aquí va solo lo que **necesita a una persona o a AWS**.
+Esta lista no frena el PR a `develop`. Aurora la revisa antes de publicar. Lo que ya quedó probado por API está en [`INFORME.md`](INFORME.md); aquí va solo lo que **necesita a una persona o a AWS**.
 
 Los tres defectos que frenaban la puerta (no se podía subir ningún archivo; las empresas de Alegra fallaban al cargar; se perdía el celular) ya están corregidos en `feat/importador-universal` y comprobados aquí (C00 y C02).
 
-**Deben estar integradas dos partes** que corrigen defectos del informe: u6-33 (D5, abierto) antes de entregar B1 a `develop`, y u6-32 (D4, corregido y probado) antes de publicar en `main`.
+**Deben estar integradas dos partes** que corrigen defectos del informe: u6-33 (D5, corregido y probado) antes de entregar B1 a `develop`, y u6-32 (D4, corregido y probado) antes de publicar en `main`.
 
 | ☐ | Parte | Qué pasa sin ella |
 |---|---|---|

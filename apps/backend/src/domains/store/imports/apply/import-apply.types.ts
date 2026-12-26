@@ -185,6 +185,8 @@ export interface ImportApplyHandlerHooks {
   prepareTable?(
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
     decisions: Partial<Record<string, string>>,
+    /** Permissions of the person who loads, read again when the job starts. */
+    granted?: readonly string[] | 'all',
   ): Promise<void>;
   requestApprovals?(
     rows: ImportStagingRow[],
@@ -200,6 +202,28 @@ export interface ImportApplyHandlerHooks {
     runPublicId: string,
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id'>,
   ): Promise<unknown>;
+  /**
+   * All-or-nothing tables: last step of their transaction, right before its
+   * commit (§6.1: the final number of the entries, whose lock must be held as
+   * little as possible).
+   */
+  finishTable?(ctx: ApplyCtx): Promise<void>;
+}
+
+/**
+ * Why an all-or-nothing table cannot load, told to the person on its rows.
+ * With `retries`, the runner first loads the table that many more times, each
+ * one in a new transaction (another writer won a unique value).
+ */
+export class ImportTableError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly options: { retries?: number; http_status?: number } = {},
+  ) {
+    super(message);
+    this.name = 'ImportTableError';
+  }
 }
 
 export type ImportApplyHandler = ImportTargetHandler & ImportApplyHandlerHooks;
@@ -236,6 +260,8 @@ export interface ImportApplyPageCtx extends ApplyCtx {
      * own and, in an organization run, the ones of `affectedStoreIds`.
      */
     store_ids?: readonly number[];
+    /** Permissions of the person who loads, read again when the job starts (never the ones the job was queued with). */
+    granted?: readonly string[] | 'all';
   };
 }
 

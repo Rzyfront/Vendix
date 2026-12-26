@@ -82,9 +82,14 @@ const isPossible = (row: ImportReviewRow): boolean =>
 function badgeOf(row: ImportReviewRow): ImportEditorRow['badge'] {
   const copy = IMPORT_REVIEW_COPY.status;
   if (row.excluded) return { label: copy.excluded, tone: 'neutral' };
-  if (row.action === 'error') return { label: copy.error, tone: 'error' };
+  if (row.action === 'error') {
+    return { label: row.match && row.existing_choice === 'create_separate' ? copy.needs_key : copy.error, tone: 'error' };
+  }
   if (row.action === 'create') return { label: copy.create, tone: 'success' };
-  if (row.action === 'update') return { label: copy.update, tone: 'info' };
+  if (row.action === 'update') {
+    const label = row.match?.other_store ? copy.link : row.existing_choice === 'replace' ? copy.replace : copy.update;
+    return { label, tone: 'info' };
+  }
   if (row.match?.other_store) return { label: copy.other_store, tone: 'neutral' };
   if (row.match?.by) {
     return isPossible(row) ? { label: copy.possible, tone: 'warning' } : { label: copy.existing, tone: 'neutral' };

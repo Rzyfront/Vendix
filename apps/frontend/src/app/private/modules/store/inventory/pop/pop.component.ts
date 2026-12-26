@@ -112,19 +112,21 @@ import {
   DocumentLinesApi,
   DocumentLinesNotice,
   ImportDocumentLine,
-  ImportDocumentLines,
+  ImportDocumentLineUnmatched,
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
+  documentLineDismissal,
   documentLineKey,
   documentLineLabel,
   documentLineName,
   documentLinesErrorMessage,
-  documentLinesFractionNotice,
   documentLinesHandOffWarning,
   documentLinesNotice,
+  documentLinesNotices,
   documentLinesRefused,
-  documentLinesUnpricedNotice,
   mergeDocumentLines,
+  mixedCostUnits,
+  pendingMixedUnits,
   readDocumentLinesHandoff,
 } from '../../settings/imports/services/document-lines.api';
 import { AlertBannerComponent } from '../../../../../shared/components/alert-banner/alert-banner.component';
@@ -198,6 +200,17 @@ function documentLineCartRequest(line: ImportDocumentLine, cartCost?: number): A
   };
 }
 
+/** The regular line of each product (and variant): the one the cart adds to. */
+function cartLinesByProduct(items: readonly PopCartItem[]): Map<string, PopCartItem> {
+  const lines = new Map<string, PopCartItem>();
+  for (const item of items) {
+    if (item.is_prebulk) continue;
+    const key = documentLineKey(item.product.id, item.variant?.id);
+    if (!lines.has(key)) lines.set(key, item);
+  }
+  return lines;
+}
+
 /** Identity of an import table in the draft that took it. */
 const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
   `${handoff.public_id}/${handoff.table_id}`;
@@ -241,26 +254,25 @@ const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
           <span class="text-sm text-[var(--color-text-secondary)]">{{ importLinesCopy.loading }}</span>
         </div>
       }
-      @for (notice of importLinesNotices(); track notice.kind) {
-        <app-alert-banner
-          class="flex-none"
-          variant="warning"
-          tone="token"
-          icon="alert-triangle"
-          [heading]="notice.title"
-        >
-          <p>{{ notice.hint }}</p>
-          <ul class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto break-words">
-            @for (label of notice.labels; track $index) {
-              <li>{{ label }}</li>
-            }
-          </ul>
-          <div bannerActions class="mt-2">
-            <app-button variant="ghost" size="sm" (clicked)="dismissImportLinesNotice(notice)">
-              {{ importLinesCopy.dismiss }}
-            </app-button>
-          </div>
-        </app-alert-banner>
+      <!-- u5-28 — tope común: los avisos se desplazan y el catálogo conserva su espacio -->
+      @if (importLinesNotices().length > 0) {
+        <div class="flex-none max-h-[25vh] overflow-y-auto space-y-2">
+          @for (notice of importLinesNotices(); track notice.kind) {
+            <app-alert-banner variant="warning" tone="token" icon="alert-triangle" [heading]="notice.title">
+              <p>{{ notice.hint }}</p>
+              <ul class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto break-words">
+                @for (label of notice.labels; track $index) {
+                  <li>{{ label }}</li>
+                }
+              </ul>
+              <div bannerActions class="mt-2">
+                <app-button variant="ghost" size="sm" (clicked)="dismissImportLinesNotice(notice)">
+                  {{ importLinesCopy.dismiss }}
+                </app-button>
+              </div>
+            </app-alert-banner>
+          }
+        </div>
       }
 
       <!-- Main Content Container with Shadow/Card styling like POS -->
@@ -512,29 +524,29 @@ export class PopComponent implements OnInit, OnDestroy {
   /**
    * u5-20 — avisos de «Llevar al asistente»: «2 líneas sin producto» con su
    * etiqueta, y las líneas de la importación que en el carrito siguen sin
-   * costo o con cantidad decimal (se van al corregirlas). Salen del borrador:
-   * sobreviven a recargar y terminan con él. Vacío sin importación.
+   * costo, con el costo de otras o con cantidad decimal (se van al
+   * corregirlas). Salen del borrador: sobreviven a recargar y terminan con él.
+   * Vacío sin importación.
    */
   readonly importLinesNotices = computed<DocumentLinesNotice[]>(() => {
     const cart = this.cartState();
     const handoff = cart?.import_handoff;
     if (!cart || !handoff) return [];
-    const keys = new Set(handoff.line_keys);
+    const ids = new Set(handoff.taken.flatMap((entry) => entry.item_ids));
     const lines = cart.items
-      .filter((item) => !item.is_prebulk && keys.has(documentLineKey(item.product.id, item.variant?.id)))
+      .filter((item) => ids.has(item.id))
       .map((item) => ({
+        key: item.id,
         name: documentLineLabel(item.product.name, item.variant?.id, item.variant?.sku),
         quantity: item.quantity,
         unit_cost: item.unit_cost,
+        uncosted: pendingMixedUnits(handoff.mixed[item.id], item.unit_cost, item.quantity),
       }));
+    const unmatched = documentLinesNotice(handoff.taken.flatMap((entry) => entry.unmatched));
     return [
-      documentLinesNotice(handoff.unmatched),
-      documentLinesUnpricedNotice(lines, DOCUMENT_LINES_COPY.unpricedOrderHint),
-      documentLinesFractionNotice(lines),
-    ].filter(
-      (notice): notice is DocumentLinesNotice =>
-        notice !== null && !handoff.dismissed.includes(notice.kind),
-    );
+      ...(unmatched ? [unmatched] : []),
+      ...documentLinesNotices(lines, DOCUMENT_LINES_COPY.unpricedOrderHint, new Set(handoff.dismissed)),
+    ];
   });
   readonly importLinesLoading = signal(false);
   /**
@@ -1051,42 +1063,42 @@ export class PopComponent implements OnInit, OnDestroy {
             if (view.unmatched.length === 0) {
               this.toastService.warning(DOCUMENT_LINES_COPY.empty);
             } else {
-              this.noteImportHandoff(handoff, view);
+              this.noteImportHandoff(handoff, view.unmatched);
               this.handOffImport(api, handoff);
             }
             return;
           }
-          if (this.popCartService.currentState.import_handoff?.taken.includes(importHandoffKey(handoff))) {
-            // Ya están en este borrador (el cierre falló y la persona repitió
-            // «Llevar…»): no se suman otra vez, solo se reintenta el cierre.
+          if (this.importIsInCart(handoff)) {
+            // Quedan líneas suyas en este borrador (el cierre falló y la persona
+            // repitió «Llevar…»): no se suman otra vez, solo se reintenta el
+            // cierre. Si las quitó todas, vuelven a entrar.
             void clearDocumentLinesHandoff(this.router, this.route);
             this.toastService.info(DOCUMENT_LINES_COPY.alreadyLoaded);
             this.handOffImport(api, handoff);
             return;
           }
           const merged = mergeDocumentLines(view.lines);
-          // Costos ya capturados en el borrador: una línea sin costo no los borra.
-          const cartCosts = new Map<string, number>();
           const draft = this.popCartService.currentState.items;
-          for (const item of draft) {
-            if (item.is_prebulk) continue;
-            const key = documentLineKey(item.product.id, item.variant?.id);
-            if (!cartCosts.has(key)) cartCosts.set(key, item.unit_cost);
-          }
-          const costInCart = (line: ImportDocumentLine): number | undefined =>
-            cartCosts.get(documentLineKey(line.product_id, line.product_variant_id));
-          const joined = merged.lines.filter((line) => costInCart(line) !== undefined).length;
+          const cartLines = cartLinesByProduct(draft);
+          const inCart = (line: ImportDocumentLine): PopCartItem | undefined =>
+            cartLines.get(documentLineKey(line.product_id, line.product_variant_id));
+          const joined = merged.lines.filter((line) => inCart(line)).length;
           // Alta en lote del carrito (un solo cálculo del resumen); las líneas
-          // regulares se suman a la misma línea del producto, como hoy.
+          // regulares se suman a la misma línea del producto, como hoy. Una
+          // línea sin costo no borra el ya capturado en el borrador.
           this.popCartService
-            .addPrebulkItems(merged.lines.map((line) => documentLineCartRequest(line, costInCart(line))))
+            .addPrebulkItems(merged.lines.map((line) => documentLineCartRequest(line, inCart(line)?.unit_cost)))
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
-              next: () => {
+              next: (state) => {
                 // El carrito persiste: sin los parámetros, recargar no las
                 // repite. Si falla, se quedan para reintentar al recargar.
                 void clearDocumentLinesHandoff(this.router, this.route);
-                this.noteImportHandoff(handoff, view);
+                this.noteImportHandoff(handoff, view.unmatched, {
+                  ...merged,
+                  before: cartLines,
+                  after: cartLinesByProduct(state.items),
+                });
                 this.toastService.success(
                   DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined, draft.length > 0),
                 );
@@ -1110,21 +1122,55 @@ export class PopComponent implements OnInit, OnDestroy {
       });
   }
 
-  /** Lo anota en el borrador, junto a lo que ya trajo otra importación. */
-  private noteImportHandoff(handoff: ImportDocumentLinesHandoff, view: ImportDocumentLines): void {
+  /** Queda en el borrador alguna línea que trajo esta importación. */
+  private importIsInCart(handoff: ImportDocumentLinesHandoff): boolean {
+    const { items, import_handoff } = this.popCartService.currentState;
+    const entry = import_handoff?.taken.find((taken) => taken.key === importHandoffKey(handoff));
+    return !!entry && items.some((item) => entry.item_ids.includes(item.id));
+  }
+
+  /**
+   * Lo anota en el borrador, junto a lo que ya trajo otra importación. Los
+   * avisos cerrados de las líneas que vuelven a llegar se abren otra vez.
+   */
+  private noteImportHandoff(
+    handoff: ImportDocumentLinesHandoff,
+    unmatched: ImportDocumentLineUnmatched[],
+    placed?: {
+      lines: readonly ImportDocumentLine[];
+      uncosted: ReadonlyMap<string, number>;
+      before: ReadonlyMap<string, PopCartItem>;
+      after: ReadonlyMap<string, PopCartItem>;
+    },
+  ): void {
     const previous = this.popCartService.currentState.import_handoff;
-    if (previous?.taken.includes(importHandoffKey(handoff))) return;
-    const pending = previous && !previous.dismissed.includes('unmatched') ? previous.unmatched : [];
+    const key = importHandoffKey(handoff);
+    const mixed = { ...previous?.mixed };
+    const item_ids: string[] = [];
+    for (const line of placed?.lines ?? []) {
+      const lineKey = documentLineKey(line.product_id, line.product_variant_id);
+      const item = placed?.after.get(lineKey);
+      if (!item) continue;
+      item_ids.push(item.id);
+      const prior = placed?.before.get(lineKey);
+      const units = mixedCostUnits(line, placed?.uncosted.get(lineKey) ?? 0, prior && {
+        quantity: prior.quantity,
+        unit_cost: prior.unit_cost,
+        uncosted: pendingMixedUnits(mixed[prior.id], prior.unit_cost, prior.quantity),
+      });
+      if (units > 0) mixed[item.id] = { units, unit_cost: item.unit_cost };
+      else delete mixed[item.id];
+    }
+    const arrived = new Set(item_ids);
     this.popCartService.setImportHandoff({
-      taken: [...(previous?.taken ?? []), importHandoffKey(handoff)],
-      unmatched: [...pending, ...view.unmatched],
-      line_keys: [
-        ...new Set([
-          ...(previous?.line_keys ?? []),
-          ...view.lines.map((line) => documentLineKey(line.product_id, line.product_variant_id)),
-        ]),
+      taken: [
+        ...(previous?.taken ?? []).filter((entry) => entry.key !== key),
+        { key, item_ids, unmatched },
       ],
-      dismissed: [],
+      mixed,
+      dismissed: (previous?.dismissed ?? []).filter(
+        (closed) => !arrived.has(closed.slice(closed.indexOf('|') + 1)),
+      ),
     });
   }
 
@@ -1138,7 +1184,17 @@ export class PopComponent implements OnInit, OnDestroy {
   dismissImportLinesNotice(notice: DocumentLinesNotice): void {
     const handoff = this.popCartService.currentState.import_handoff;
     if (!handoff) return;
-    this.popCartService.setImportHandoff({ ...handoff, dismissed: [...handoff.dismissed, notice.kind] });
+    this.popCartService.setImportHandoff(
+      notice.kind === 'unmatched'
+        ? { ...handoff, taken: handoff.taken.map((entry) => ({ ...entry, unmatched: [] })) }
+        : {
+            ...handoff,
+            dismissed: [
+              ...handoff.dismissed,
+              ...notice.keys.map((key) => documentLineDismissal(notice.kind, key)),
+            ],
+          },
+    );
   }
 
   @HostListener('window:resize')

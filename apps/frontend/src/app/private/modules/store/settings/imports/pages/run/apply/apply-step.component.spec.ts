@@ -686,6 +686,28 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(solids().length).toBe(1);
     });
 
+    it('reemplazada por otra importación: dice cuál, también si solo se deshizo una parte; sin el dato, como siempre', async () => {
+      const replaced_by = { public_id: 'imp_9', number: 131 };
+      const cases: [Partial<ImportRunView>, string][] = [
+        [{ status: 'reverted', replaced_by }, 'Saldos iniciales reemplazados por la importación #131'],
+        [{ status: 'partially_reverted', replaced_by }, 'Saldos iniciales reemplazados por la importación #131'],
+        [{ status: 'reverted' }, 'Deshiciste esta importación'],
+        [{ status: 'partially_reverted' }, 'Deshiciste una parte'],
+        [{ status: 'completed', replaced_by }, 'Importación completada'],
+      ];
+      for (const [patch, title] of cases) {
+        store.reset();
+        fixture?.destroy();
+        await open(undone(patch));
+        for (const request of http.match(`${RUN}/revert/preview`)) {
+          if (!request.cancelled) request.flush(ok(importRevertPreviewFixture(blocked14)));
+        }
+        await settle(2);
+        fixture.detectChanges();
+        expect(h1()).toBe(title);
+      }
+    });
+
     it('sin botón: pasados los 7 días, sin permiso, de otra persona sin poder ver lo de todos, sin nada cargado o apagado', async () => {
       const cases: [string, () => ImportRunView][] = [
         ['vencida', () => loaded({ undo_until: '2020-01-01T00:00:00.000Z' })],

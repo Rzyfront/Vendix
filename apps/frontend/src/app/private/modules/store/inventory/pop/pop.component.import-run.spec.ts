@@ -362,7 +362,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
 
       // Taking the same import again does not repeat its labels.
       await TestBed.createComponent(PopComponent).componentInstance.ngOnInit();
-      expect(cart.currentState.import_handoff?.unmatched.length).toBe(1);
+      expect(cart.currentState.import_handoff?.taken.map((entry) => entry.unmatched.length)).toEqual([1]);
     });
 
     it('en una orden existente (/pop/:id) no toma las líneas: lo dice y limpia la URL', async () => {
@@ -431,9 +431,15 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
         [55, null, 12, 5000],
       ]);
       expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(3, 2, true));
-      // Only the one that stayed at 0, not the ones that kept their cost.
-      expect(component.importLinesNotices()).toEqual([
+      // «Sin costo» is only the one that stayed at 0; the others took the cost of the draft.
+      expect(component.importLinesNotices().map(({ keys, ...notice }) => notice)).toEqual([
         { kind: 'unpriced', title: '1 línea sin costo', hint: DOCUMENT_LINES_COPY.unpricedOrderHint, labels: ['Nuevo'] },
+        {
+          kind: 'mixed',
+          title: '2 productos con unidades sin costo',
+          hint: DOCUMENT_LINES_COPY.mixedHint,
+          labels: ['Tornillo (T-1-M): 3 unidades venían sin costo', 'Tornillo: 2 unidades venían sin costo'],
+        },
       ]);
     });
 
@@ -458,7 +464,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
 
     it('avisa de las cantidades decimales según lo que quedó en el carrito', async () => {
       await takeOver([{ product_id: 5, sku: 'CAB', name: 'Cable', quantity: 2.5, unit_cost: 900 }], false);
-      expect(component.importLinesNotices()).toEqual([
+      expect(component.importLinesNotices().map(({ keys, ...notice }) => notice)).toEqual([
         {
           kind: 'fraction',
           title: '1 línea con cantidad decimal',
@@ -559,9 +565,10 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       store = { id: 7720 };
       try {
         await takeOver([{ product_id: 60, sku: 'N-1', name: 'Cable', quantity: 1 }], false);
+        const handoff = realCart.currentState.import_handoff!;
         realCart.setImportHandoff({
-          ...realCart.currentState.import_handoff!,
-          unmatched: [{ row_ref: 'S1!A2', label: 'REF-1' }],
+          ...handoff,
+          taken: handoff.taken.map((entry) => ({ ...entry, unmatched: [{ row_ref: 'S1!A2', label: 'REF-1' }] })),
         });
         TestBed.tick();
         component.dismissImportLinesNotice(component.importLinesNotices()[1]);
@@ -584,6 +591,229 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       } finally {
         localStorage.removeItem(key);
       }
+    });
+
+    /** Avisos en pantalla, como `[título, etiquetas en orden alfabético]`. */
+    const shown = (from: PopComponent = component): [string, string[]][] =>
+      from.importLinesNotices().map((n) => [n.title, [...n.labels].sort()]);
+
+    const removeLine = (productId: number): void => {
+      for (const item of realCart.currentState.items.filter((i) => i.product.id === productId)) {
+        realCart.removeFromCart(item.id).subscribe();
+      }
+      TestBed.tick();
+    };
+
+    describe('repetidas con y sin costo (u5-28)', () => {
+      const MIXED = [
+        { product_id: 7, sku: 'T-7', name: 'Tuerca', quantity: 1, unit_cost: 1000 },
+        { product_id: 7, sku: 'T-7', name: 'Tuerca', quantity: 99 },
+      ];
+
+      it('1 a $1.000 y 99 sin costo: dice el producto y las 99, hasta que se corrige el costo', async () => {
+        await takeOver(MIXED, false);
+
+        expect(cartLines()).toEqual([[7, null, 100, 1000]]);
+        expect(shown()).toEqual([
+          ['1 producto con unidades sin costo', ['Tuerca: 99 unidades venían sin costo']],
+        ]);
+        editLine(7, { unit_cost: 950 });
+        expect(shown()).toEqual([]);
+      });
+
+      it('unidades en 0 en el archivo también se avisan; el total del documento no cambia', async () => {
+        await takeOver([MIXED[0], { ...MIXED[1], unit_cost: 0 }], false);
+
+        expect(cartLines()).toEqual([[7, null, 100, 10]]);
+        expect(shown()[0][1]).toEqual(['Tuerca: 99 unidades venían sin costo']);
+      });
+
+      it('todas con costo o todas sin costo: como antes', async () => {
+        await takeOver(
+          [
+            { product_id: 7, sku: 'T-7', name: 'Tuerca', quantity: 1, unit_cost: 1000 },
+            { product_id: 7, sku: 'T-7', name: 'Tuerca', quantity: 1, unit_cost: 1200 },
+            { product_id: 8, sku: 'T-8', name: 'Codo', quantity: 2 },
+            { product_id: 8, sku: 'T-8', name: 'Codo', quantity: 3 },
+          ],
+          false,
+        );
+
+        expect(cartLines()).toEqual([
+          [8, null, 5, 0],
+          [7, null, 2, 1100],
+        ]);
+        expect(shown()).toEqual([['1 línea sin costo', ['Codo']]]);
+      });
+
+      it('una línea sin costo que se suma a una del borrador con costo también lo dice', async () => {
+        await takeOver([{ product_id: 55, sku: 'T-1', name: 'Tornillo', quantity: 1 }]);
+
+        expect(cartLines()).toContain([55, null, 11, 5000]);
+        expect(shown()).toEqual([
+          ['1 producto con unidades sin costo', ['Tornillo: 1 unidad venía sin costo']],
+        ]);
+      });
+
+      it('otra importación que trae más unidades del mismo producto conserva la cuenta', async () => {
+        await takeOver(MIXED, false);
+        queryParams['table'] = '43';
+        api.lines.and.returnValue(
+          of({ lines: [{ product_id: 7, sku: 'T-7', name: 'Tuerca', quantity: 10, unit_cost: 1100 }], unmatched: [] }),
+        );
+        const again = await enterAgain();
+        TestBed.tick();
+
+        expect(cartLines()).toEqual([[7, null, 110, 1100]]);
+        expect(shown(again)[0][1]).toEqual(['Tuerca: 99 unidades venían sin costo']);
+      });
+    });
+
+    it('un costo con más decimales entra en centavos (=4000/1,19)', async () => {
+      await takeOver([{ product_id: 5, sku: 'CAB', name: 'Cable', quantity: 2, unit_cost: 3361.34453781513 }], false);
+      expect(cartLines()).toEqual([[5, null, 2, 3361.34]]);
+    });
+
+    describe('repetir «Llevar…» después de quitar líneas (u5-28)', () => {
+      const LINES = [
+        { product_id: 60, sku: 'N-1', name: 'Cable', quantity: 4, unit_cost: 100 },
+        { product_id: 61, sku: 'N-2', name: 'Tubo', quantity: 1, unit_cost: 800 },
+      ];
+      const DRAFT = [
+        [55, 8, 1, 7000],
+        [55, null, 10, 5000],
+      ];
+
+      it('sin ninguna de sus líneas en la orden, entran otra vez y el resto del borrador queda', async () => {
+        await takeOver(LINES);
+        removeLine(60);
+        removeLine(61);
+        expect(cartLines()).toEqual(DRAFT);
+
+        await enterAgain();
+        expect(cartLines()).toEqual([[61, null, 1, 800], [60, null, 4, 100], ...DRAFT]);
+        expect(toast.info).not.toHaveBeenCalled();
+      });
+
+      it('una línea del mismo producto agregada a mano no cuenta como de la importación', async () => {
+        await takeOver([LINES[0]]);
+        removeLine(60);
+        realCart
+          .addToCart({
+            product: { id: 60, name: 'Cable', code: 'N-1', cost: 90, price: 0, stock: 0, is_active: true },
+            quantity: 1,
+            unit_cost: 90,
+          })
+          .subscribe();
+
+        await enterAgain();
+        expect(cartLines()).toEqual([[60, null, 5, 100], ...DRAFT]);
+      });
+
+      it('mientras quede alguna, no se duplican', async () => {
+        await takeOver(LINES);
+        removeLine(61);
+        const before = cartLines();
+
+        await enterAgain();
+        expect(cartLines()).toEqual(before);
+        expect(toast.info).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.alreadyLoaded);
+      });
+    });
+
+    describe('cerrar un aviso (u5-28)', () => {
+      const CABLE = { product_id: 60, sku: 'N-1', name: 'Cable', quantity: 1 };
+
+      it('no oculta el de otra línea de la importación que queda sin costo después', async () => {
+        await takeOver([CABLE, { product_id: 61, sku: 'N-2', name: 'Tubo', quantity: 1, unit_cost: 800 }], false);
+        component.dismissImportLinesNotice(component.importLinesNotices()[0]);
+        TestBed.tick();
+        expect(shown()).toEqual([]);
+
+        editLine(61, { unit_cost: 0 });
+        expect(shown()).toEqual([['1 línea sin costo', ['Tubo']]]);
+      });
+
+      it('otra importación vuelve a avisar de lo suyo, sin repetir lo que ya se cerró', async () => {
+        await takeOver([CABLE], false);
+        component.dismissImportLinesNotice(component.importLinesNotices()[0]);
+        queryParams['table'] = '43';
+        api.lines.and.returnValue(
+          of({
+            lines: [{ product_id: 61, sku: 'N-2', name: 'Tubo', quantity: 1 }],
+            unmatched: [{ row_ref: 'S1!A2', label: 'REF-1' }],
+          }),
+        );
+        const again = await enterAgain();
+        TestBed.tick();
+
+        expect(shown(again)).toEqual([
+          ['1 línea sin producto', ['REF-1']],
+          ['1 línea sin costo', ['Tubo']],
+        ]);
+      });
+    });
+
+    describe('ninguna línea tiene producto (u5-28)', () => {
+      const key = 'vendix_pop_cart_7721';
+      const saved = () => new Promise((resolve) => setTimeout(resolve, 350)); // debounced save
+      const FIVE = Array.from({ length: 5 }, (_, i) => ({ row_ref: `S1!A${i + 2}`, label: `REF-${i + 1}` }));
+      const NOTICE: [string, string[]] = ['5 líneas sin producto', FIVE.map((row) => row.label)];
+
+      async function reload(): Promise<void> {
+        await saved();
+        TestBed.resetTestingModule();
+        queryParams = {};
+        component = create();
+        realCart = TestBed.inject(PopCartService);
+        TestBed.tick();
+        await new Promise((resolve) => setTimeout(resolve));
+        TestBed.tick();
+      }
+
+      beforeEach(async () => {
+        localStorage.removeItem(key);
+        store = { id: 7721 };
+        await takeOver([], false);
+        api.lines.and.returnValue(of({ lines: [], unmatched: FIVE }));
+        queryParams['table'] = '44';
+        await enterAgain();
+        TestBed.tick();
+        expect(shown()).toEqual([NOTICE]);
+      });
+
+      afterEach(() => localStorage.removeItem(key));
+
+      it('recargar conserva el aviso, y cerrarlo lo quita del todo', async () => {
+        await reload();
+        expect(cartLines()).toEqual([]);
+        expect(shown()).toEqual([NOTICE]);
+
+        component.dismissImportLinesNotice(component.importLinesNotices()[0]);
+        TestBed.tick();
+        await reload();
+        expect(shown()).toEqual([]);
+        expect(localStorage.getItem(key)).toBeNull();
+      });
+
+      it('agregar una a mano y quitarla no borra la lista; «Vaciar orden» sí', async () => {
+        realCart
+          .addToCart({
+            product: { id: 60, name: 'Cable', code: 'N-1', cost: 0, price: 0, stock: 0, is_active: true },
+            quantity: 1,
+            unit_cost: 10,
+          })
+          .subscribe();
+        removeLine(60);
+        expect(shown()).toEqual([NOTICE]);
+        await reload();
+        expect(shown()).toEqual([NOTICE]);
+
+        realCart.clearCart().subscribe();
+        TestBed.tick();
+        await reload();
+        expect(shown()).toEqual([]);
+      });
     });
 
     it('una línea con costo actualiza el del borrador', async () => {
@@ -620,6 +850,37 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       await fixture.whenStable();
       fixture.detectChanges();
       expect(host.textContent).not.toContain('2 líneas sin producto');
+    });
+
+    it('en un celular, los avisos juntos no dejan sin espacio el catálogo (u5-28)', async () => {
+      cartProvider = [
+        PopCartService,
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+      ];
+      api.lines.and.returnValue(
+        of({
+          lines: Array.from({ length: 20 }, (_, i) => ({
+            product_id: i + 1,
+            sku: `S-${i}`,
+            name: `Producto ${i}`,
+            quantity: 2.5,
+          })),
+          unmatched: Array.from({ length: 20 }, (_, i) => ({ row_ref: `S1!A${i}`, label: `REF-${i}` })),
+        }),
+      );
+      const fixture = createFixture(true);
+      const host: HTMLElement = fixture.nativeElement;
+      Object.assign(host.style, { display: 'block', width: '390px', height: `${window.innerHeight}px` });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(host.querySelectorAll('app-alert-banner').length).toBe(3);
+      const catalog = host.querySelector<HTMLElement>('.shadow-card')!;
+      expect(catalog.clientHeight).toBeGreaterThan(window.innerHeight * 0.6);
     });
 
     it('sin ?import_run no hay aviso', async () => {

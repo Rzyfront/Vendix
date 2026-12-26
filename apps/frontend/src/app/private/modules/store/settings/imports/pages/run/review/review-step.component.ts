@@ -34,6 +34,7 @@ import {
   IMPORT_TARGET_KEYS,
   IMPORT_TARGET_MOVEMENTS,
   type ImportDecisionView,
+  type ImportRowChoice,
   type ImportTargetKey,
   importTargetEnabled,
   isImportMovementKind,
@@ -46,13 +47,20 @@ import {
   ImportDecisionCardComponent,
   type ImportDecisionAnswer,
 } from '../../../components/import-decision-card/import-decision-card.component';
+import { importChoosable } from '../../../components/import-existing-match/existing-choice';
+import {
+  ImportChoiceForAllComponent,
+  type ImportChoiceForAll,
+} from '../../../components/import-existing-match/import-choice-for-all.component';
+import { importChoiceLabel } from '../../../components/import-existing-match/import-choice-pills.component';
+import { ImportRowChoiceComponent } from '../../../components/import-existing-match/import-row-choice.component';
 import { ImportFilesPanelComponent } from '../../../components/import-files-panel/import-files-panel.component';
 import { ImportFilterPillsComponent } from '../../../components/import-filter-pills/import-filter-pills.component';
 import { ImportTableEditorComponent } from '../../../components/import-table-editor/import-table-editor.component';
-import type { ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
+import { IMPORT_WIDE_SCREEN, type ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
 import { IMPORT_TARGET_LABELS, IMPORT_UPLOAD_COPY, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
-import { IMPORT_MOVEMENT_LABELS, IMPORT_REVIEW_COPY, importOptionLabel } from '../../../constants/copy/review';
+import { IMPORT_MOVEMENT_LABELS, IMPORT_REVIEW_COPY, importChoicesOn, importOptionLabel } from '../../../constants/copy/review';
 import { IMPORT_TARGET_ICONS } from '../../../constants/import-target-icons';
 import type { ImportMissingPermission, ImportReviewRow } from '../../../services/review.api';
 import { ImportRunStore } from '../../../state/import-run.store';
@@ -105,9 +113,10 @@ interface ActionCard {
  * Zones follow the fixed order of §14.4 and an empty one is not painted.
  *
  * Where others join: u5-03 puts the document header above «Módulo», the page
- * viewer beside the table and «Dividir» in the files; u6-18 projects its
- * choices, by row and for all, into `app-import-table-editor`; u5-04a listens to
- * `confirmRequested`, emitted once nothing blocks the primary.
+ * viewer beside the table and «Dividir» in the files; the choices for the
+ * repeated rows, one by one and for all, are projected into
+ * `app-import-table-editor` (§18.4.3); u5-04a listens to `confirmRequested`,
+ * emitted once nothing blocks the primary.
  */
 @Component({
   selector: 'app-import-review-step',
@@ -119,10 +128,12 @@ interface ActionCard {
     ExpandableCardComponent,
     IconComponent,
     ImportBulkValueModalComponent,
+    ImportChoiceForAllComponent,
     ImportColumnMapperComponent,
     ImportDecisionCardComponent,
     ImportFilesPanelComponent,
     ImportFilterPillsComponent,
+    ImportRowChoiceComponent,
     ImportTableEditorComponent,
     RouterLink,
     ScrollableTabsComponent,
@@ -187,6 +198,9 @@ interface ActionCard {
         <div class="flex flex-col gap-1 text-xs text-text-secondary" data-testid="stock-entry">
           @if (entry.entries) {
             <p class="text-text-primary">{{ entry.entries }}</p>
+          }
+          @for (line of entry.counts; track $index) {
+            <p class="text-text-primary" data-testid="stock-count">{{ line }}</p>
           }
           @if (entry.withoutCost) {
             <p>{{ entry.withoutCost }}</p>
@@ -538,7 +552,27 @@ interface ActionCard {
                 (pageChange)="review.setPage($event)"
                 (openColumns)="openColumns(table.table_id, $event)"
                 (nextPending)="nextPending()"
-              />
+              >
+                @if (choosable() && !review.readOnly()) {
+                  <app-import-choice-for-all
+                    choiceForAll
+                    [table]="table"
+                    [busy]="review.saving()"
+                    (chosen)="onChoiceForAll($event)"
+                  />
+                }
+                <ng-template #rowChoice let-row>
+                  <app-import-row-choice
+                    [row]="row"
+                    [target]="table.target"
+                    [columns]="review.columns()"
+                    [readOnly]="review.readOnly()"
+                    [inGrid]="wide()"
+                    (chosen)="onRowChoice(row, $event)"
+                    (writeKey)="editor()?.editField(row.row_ref, $event)"
+                  />
+                </ng-template>
+              </app-import-table-editor>
               @if (ignoredColumns() > 0) {
                 <p class="text-xs text-text-secondary" data-testid="ignored-columns">
                   {{ copy.ignoredColumns(ignoredColumns()) }}
@@ -615,7 +649,8 @@ export class ReviewStepComponent {
   private readonly toast = inject(ToastService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
-  private readonly editor = viewChild(ImportTableEditorComponent);
+  readonly editor = viewChild(ImportTableEditorComponent);
+  readonly wide = inject(IMPORT_WIDE_SCREEN);
 
   /** Nothing blocks the primary: whoever confirms (u5-04a) takes it from here. */
   readonly confirmRequested = output<'load' | 'save_only'>();
@@ -658,10 +693,13 @@ export class ReviewStepComponent {
     const sum = this.summary();
     const labels = this.copy.summary;
     const leftOut = sum.errors + sum.excluded + sum.skipped + sum.left_out + sum.out_of_scope;
+    const kept = importChoicesOn() ? this.copy.keptHint : '';
     const items: SummaryItem[] = [
       { key: 'create', label: labels.create, count: sum.create, hint: '' },
-      { key: 'existing', label: labels.existing, count: sum.existing, hint: '' },
-      { key: 'possible', label: labels.possible, count: sum.possible, hint: '' },
+      { key: 'update', label: labels.update, count: sum.update, hint: '' },
+      { key: 'replace', label: labels.replace, count: sum.replace, hint: '' },
+      { key: 'existing', label: labels.existing, count: sum.existing, hint: kept },
+      { key: 'possible', label: labels.possible, count: sum.possible, hint: kept },
       {
         key: 'other_store',
         label: labels.other_store,
@@ -722,9 +760,25 @@ export class ReviewStepComponent {
             account(entry.credit_account),
           )
         : null;
-    const withoutCost = entry.applies && entry.without_cost > 0 ? this.copy.stockWithoutCost(entry.without_cost) : null;
+    const costless = entry.without_cost + (entry.counts?.without_cost ?? 0);
+    const withoutCost = entry.applies && costless > 0 ? this.copy.stockWithoutCost(costless) : null;
     const withoutLocation = entry.without_location > 0 ? this.copy.stockWithoutLocation(entry.without_location) : null;
-    return entries || withoutCost || withoutLocation ? { entries, withoutCost, withoutLocation } : null;
+    const counts = (['surplus', 'shrinkage'] as const).flatMap((kind) => {
+      const side = entry.applies && !entry.block ? entry.counts?.[kind] : undefined;
+      if (!side?.entries_count) return [];
+      return [
+        this.copy.stockCountEntries(
+          kind,
+          side.entries_count,
+          this.currency.format(side.total),
+          account(side.debit_account),
+          account(side.credit_account),
+        ),
+      ];
+    });
+    return entries || withoutCost || withoutLocation || counts.length > 0
+      ? { entries, withoutCost, withoutLocation, counts }
+      : null;
   });
 
   // ─── Strips ───────────────────────────────────────────────────────────────
@@ -870,6 +924,22 @@ export class ReviewStepComponent {
         case 'imports.notice.remembered':
           if (params?.['date']) lines.push({ icon: 'history', text: this.copy.remembered(this.shortDate(params['date'])) });
           break;
+        case 'imports.notice.opening_totals':
+          if (params) {
+            lines.push({
+              icon: params['difference'] === '0' ? 'check-circle' : 'alert-triangle',
+              text: this.copy.openingTotals(params['debits'], params['credits'], params['difference']),
+            });
+          }
+          break;
+        case 'imports.notice.opening_plug':
+          if (params) {
+            lines.push({
+              icon: 'info',
+              text: this.copy.openingPlug(params['line'], params['account'], params['side'], params['amount']),
+            });
+          }
+          break;
         case 'imports.notice.doubtful_format':
           lines.push({ icon: 'alert-triangle', text: this.copy.doubtfulFormat });
           break;
@@ -877,6 +947,9 @@ export class ReviewStepComponent {
     }
     return lines;
   });
+
+  /** The person says what to do with the repeated rows of this table (§18.4.3). */
+  readonly choosable = computed(() => importChoosable(this.review.table()?.target ?? null));
 
   readonly movements = computed<SelectorOption[]>(() => {
     const target = this.review.table()?.target;
@@ -947,7 +1020,7 @@ export class ReviewStepComponent {
     const waiting = this.pendingAnalysis().length;
     if (waiting > 0 && this.rowLimits().length === 0) return { kind: 'analyze', label: IMPORT_UPLOAD_COPY.analyze(waiting) };
     if (this.saveOnly()) return { kind: 'save', label: this.copy.saveFile };
-    return { kind: 'load', label: this.copy.load(this.summary().create + this.summary().update) };
+    return { kind: 'load', label: this.copy.load(this.summary().create + this.summary().update + this.summary().replace) };
   });
 
   private lastPending = { key: '', index: -1 };
@@ -1063,6 +1136,22 @@ export class ReviewStepComponent {
   onExcluded(change: { row: ImportReviewRow; excluded: boolean }): void {
     const table = this.review.table();
     if (table) void this.review.setExcluded(table.table_id, change.row, change.excluded);
+  }
+
+  async onRowChoice(row: ImportReviewRow, choice: ImportRowChoice): Promise<void> {
+    const table = this.review.table();
+    const saved = table && (await this.review.setExistingChoice(table.table_id, row, choice));
+    if (!saved) return;
+    const label = importChoiceLabel(choice, !!row.match?.other_store);
+    this.review.announcement.set(this.copy.choice.savedRow(row.row_number, label, saved.updated - 1));
+  }
+
+  async onChoiceForAll({ match, choice }: ImportChoiceForAll): Promise<void> {
+    const table = this.review.table();
+    const saved = table && (await this.review.setExistingChoices(table.table_id, match, choice));
+    if (!saved) return;
+    this.review.announcement.set(this.copy.choice.savedAll(saved.updated, importChoiceLabel(choice, match === 'other_store')));
+    if (saved.left > 0) this.toast.info(this.copy.choice.left(saved.left));
   }
 
   askValue(group: ImportErrorGroup): void {

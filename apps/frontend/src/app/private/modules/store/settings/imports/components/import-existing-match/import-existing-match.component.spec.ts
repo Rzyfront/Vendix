@@ -2,7 +2,12 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import type { ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
-import { importColumnsFixture, importRowFixture } from '../../pages/run/review/review.testing';
+import {
+  importColumnsFixture,
+  importRepeatedFixture,
+  importRowFixture,
+  useImportChoices,
+} from '../../pages/run/review/review.testing';
 import type { ImportReviewRow } from '../../services/review.api';
 import { ImportExistingMatchComponent } from './import-existing-match.component';
 
@@ -78,5 +83,57 @@ describe('ImportExistingMatch (u5-03a, §18.4.1 · §14.9)', () => {
 
   it('una fila que no repite nada no pinta nada', () => {
     expect(show({ action: 'create' }).textContent!.trim()).toBe('');
+  });
+
+  describe('cuando la persona puede elegir (u6-18, §18.4.3)', () => {
+    useImportChoices();
+    const changes = (el: HTMLElement): HTMLElement => el.querySelector('[data-testid="match-changes"]')!;
+    const words = (el: HTMLElement): string => el.textContent!.replace(/\s+/g, ' ').trim();
+
+    it('«Reemplazar»: dice lo que queda y resalta lo que se borra; «Dejar» lo muestra solo como diferencia', () => {
+      const row = importRepeatedFixture(4, {
+        action: 'update',
+        existing_choice: 'replace',
+        issues: [{ code: 'existing_record', message: 'Ya existe: mismo SKU SKU-4. Se reemplaza: las columnas del archivo quedan como en el archivo.', severity: 'warning' }],
+        changes: [
+          { field: 'base_price', before: '900', after: '1000' },
+          { field: 'barcode', before: '770123', after: null },
+        ],
+      });
+      let el = show(row, 'products');
+      expect(reason(el)).toContain('Se reemplaza');
+      expect(words(changes(el))).toContain('Lo que cambia:');
+      const cleared = changes(el).querySelectorAll('[data-cleared]');
+      expect(cleared.length).toBe(1);
+      expect(words(cleared[0] as HTMLElement)).toContain('Código de barras: Hoy: 770123');
+      expect(words(cleared[0] as HTMLElement)).toContain('se borra');
+
+      TestBed.resetTestingModule();
+      el = show({ ...row, action: 'skip', existing_choice: 'keep' }, 'products');
+      expect(words(changes(el))).toContain('Tu archivo trae distinto:');
+      expect(changes(el).querySelector('[data-cleared]')).toBeNull();
+      expect(words(changes(el))).toContain('vacío');
+    });
+
+    it('la cantidad dice en qué bodega queda y que cambia el inventario', () => {
+      const el = show(
+        importRepeatedFixture(4, {
+          action: 'update',
+          existing_choice: 'update',
+          changes: [{ field: 'stock_quantity', before: '7', after: '12', high_impact: true, location: 'Bodega Norte' }],
+        }),
+        'products',
+      );
+      expect(words(changes(el))).toContain('en Bodega Norte');
+      expect(words(changes(el))).toContain('cambia tu inventario');
+    });
+
+    it('ya no promete una próxima versión: ni en la de otra tienda, ni en la que solo queda como está', () => {
+      let el = show({ match: { by: 'document', other_store: true }, existing_choice: 'keep', existing_choices: ['keep', 'update'] });
+      expect(words(el)).toBe('Ya existe en otra tienda de tu organización');
+      TestBed.resetTestingModule();
+      el = show({ match: { by: 'sku', existing_id: 21 } }, 'inventory_adjustments');
+      expect(el.querySelector('[data-testid="match-choice"]')!.textContent).toBe('Se deja como está');
+    });
   });
 });

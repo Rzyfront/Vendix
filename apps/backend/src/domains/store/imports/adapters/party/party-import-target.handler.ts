@@ -46,9 +46,18 @@ import type {
 import { nameKey } from '../../match/import-existing.core';
 import { customerNames } from '../../match/import-existing.reader';
 import type { ImportFileRepeatHooks, ImportFileScope } from '../../match/import-file-repeats';
-import { isWhole, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../../match/import-interrupted';
+import {
+  isWhole,
+  type AdoptedRows,
+  type ImportAdoptionHook,
+  type ImportOriginals,
+  type ImportUpdateAdoptionHook,
+  type InterruptedRows,
+  type InterruptedUpdates,
+} from '../../match/import-interrupted';
 import type { ImportChoiceHooks, ImportChosenRow, ImportChosenScope, ImportExistingPlan } from '../../match/import-existing-choice';
 import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingHooks, type ImportHomonym, type ImportMatchRow, type ImportTogetherScope } from '../../match/import-existing.types';
+import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { CONSENT_KINDS } from '../../../customers/consent/customer-consent';
 import { CONSENT_COLUMNS, CONSENT_SELECT, CustomersExistingWriter, consentCells, type CustomersChoiceService } from './customers-existing.writer';
 import {
@@ -615,13 +624,18 @@ function pageOptions(ctx: ApplyCtx): PageOptions {
   };
 }
 
+/** Columns the writers fill from other cells of the row, or on their own. */
+const WRITER_DERIVED_COLUMNS: ReadonlySet<string> = new Set([
+  'first_name', 'last_name', 'legal_name', 'person_type', 'document_type', 'verification_digit', 'state', 'address_id',
+]);
+
 /**
  * Party target whose repeated rows are detected (§18.4.1): customers and
  * suppliers. The rule lives in the adapter; memberships have none.
  */
 abstract class MatchedPartyImportTarget<
   A extends PartyImportTargetAdapter & ImportExistingHooks & ImportFileRepeatHooks,
-> extends PartyImportTarget<A> implements ImportExistingHooks, ImportAdoptionHook, ImportChoiceHooks, ImportFileRepeatHooks {
+> extends PartyImportTarget<A> implements ImportExistingHooks, ImportAdoptionHook, ImportUpdateAdoptionHook, ImportChoiceHooks, ImportFileRepeatHooks {
   readonly derivedFields: readonly string[] = this.adapter.derivedFields;
   readonly fileRepeatCodes: readonly string[] = this.adapter.fileRepeatCodes;
 
@@ -662,6 +676,38 @@ abstract class MatchedPartyImportTarget<
         whole.has(row.id) ? { row_id: BigInt(row.id), status: 'created' as const, entity_id: record_id } : null,
       ]),
     );
+  }
+
+  /**
+   * Records an interrupted page changed (u6-34): whole when they have what the
+   * row says and nothing the row does not bring changed since. The undo gives
+   * back the originals.
+   */
+  async adoptUpdated(rows: InterruptedUpdates, originals: ImportOriginals, ctx: ApplyCtx): Promise<AdoptedRows> {
+    this.assertTenant(ctx);
+    const now = await this.adapter.captureAfter(rows.map(({ record_id }) => record_id), [...this.adapter.trackedColumns], ctx);
+    const whole = await this.wholeRecords(rows, ctx);
+    const out: AdoptedRows = new Map();
+    for (const { row, record_id } of rows) {
+      const before = originals[this.key]?.[record_id];
+      const saved = now[record_id];
+      if (!before || !saved) {
+        out.set(row.id, null);
+        continue;
+      }
+      const columns = Object.keys(before);
+      const changed = columns.filter((column) => computeImportAfterHash(before, [column]) !== computeImportAfterHash(saved, [column]));
+      // Of an inactive record the page keeps, and changes, only its state.
+      const reactivated = columns.length === 1 && columns[0] === 'state' && changed.length > 0;
+      const foreign = changed.some((column) => isEmptyValue(row.data[column]) && !WRITER_DERIVED_COLUMNS.has(column));
+      if (reactivated || (whole.has(row.id) && !foreign)) {
+        const after = Object.fromEntries(columns.map((column) => [column, saved[column] ?? null]));
+        const item = { entity: this.key, entity_id: record_id, action: 'updated' as const, before, after, after_hash: computeImportAfterHash(after, columns) };
+        const result: ImportApplyRowResult = { row_id: BigInt(row.id), status: 'updated', entity_id: record_id, items: [item] };
+        out.set(row.id, result);
+      } else if (changed.length > 0) out.set(row.id, null);
+    }
+    return out;
   }
 
   /** Rows whose record has everything the writer was given for them. */

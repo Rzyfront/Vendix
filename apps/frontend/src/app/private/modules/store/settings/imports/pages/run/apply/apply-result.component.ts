@@ -329,6 +329,9 @@ export class ApplyResultComponent {
       reverted: this.copy.reverted,
       partially_reverted: this.copy.partiallyReverted,
     };
+    // Nobody undid it by hand: «Reemplazar» of another import did.
+    const replacedBy = this.view()?.replaced_by;
+    if (this.undone() && replacedBy) return this.copy.replacedBy(replacedBy.number);
     // The date goes in the title of a partial load: it is what the person has to know first.
     const until = this.continueUntil();
     if (this.kind() !== 'partial' || !until) return titles[this.kind()];

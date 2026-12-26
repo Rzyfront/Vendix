@@ -22,7 +22,7 @@ import type {
   ImportDecisionOption,
   ImportDecisionView,
 } from '../../../../../../../shared/constants/imports-contract';
-import { IMPORT_REVIEW_COPY, importOptionLabel } from '../../constants/copy/review';
+import { IMPORT_APPROVAL_HINTS, IMPORT_REVIEW_COPY, importOptionLabel } from '../../constants/copy/review';
 
 export interface ImportDecisionAnswer {
   value: string;
@@ -206,14 +206,18 @@ export class ImportDecisionCardComponent {
   readonly typedMissing = signal(false);
 
   readonly high = computed(() => this.decision().impact === 'high');
-  readonly inventory = computed(() => ['movement', 'column_movement', 'location'].includes(this.decision().kind));
+  readonly inventory = computed(() => ['movement', 'column_movement', 'location', 'approval'].includes(this.decision().kind));
   /** Resolved before: what stays. Open: nothing is marked beforehand. */
   readonly selected = computed(() => this.marked() ?? this.decision().chosen ?? null);
   readonly leavesOut = computed(() => ['skip', 'none', 'ignore'].includes(this.selected() ?? ''));
 
   readonly options = computed<ImportDecisionOption[]>(() => {
     const decision = this.decision();
-    return decision.options.map((option) => ({ ...option, label: importOptionLabel(decision, option.value) }));
+    return decision.options.map((option) => ({
+      ...option,
+      label: importOptionLabel(decision, option.value),
+      ...(decision.kind === 'approval' && !option.description ? { description: IMPORT_APPROVAL_HINTS[option.value] } : {}),
+    }));
   });
 
   /** The suggested one first; the rest as the server ranks them. */

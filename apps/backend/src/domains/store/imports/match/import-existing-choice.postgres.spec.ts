@@ -3,6 +3,7 @@ jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec')
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { Logger } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -10,6 +11,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
@@ -857,8 +859,12 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     for (const r of [count, both]) await stocked(a, r.id, 7);
     const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[count.sku, count.name, 1_000, 12], [both.sku, both.name, 1_500, 12]]);
     await chooseAll(a, p, 'update');
-    const { counters, results, items } = await held('stock_levels', { product_id: { in: [count.id, both.id] } }, () => load(a, p));
+    const adjustments = app.get(InventoryAdjustmentsService, { strict: false });
+    jest.spyOn(adjustments, 'createAdjustmentInTransaction').mockRejectedValue(Object.assign(new Error('lock timeout'), { code: '55P03' }));
+    const { counters, results, items, run } = await load(a, p);
     expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['unchanged', 'stock_not_loaded'], ['updated', 'stock_not_loaded']]);
+    // Of the updated ones the count says why too, apart from the created ones (u6-34).
+    expect(run.tally.tables[0]).toMatchObject({ created_without_stock: 0, stock_reasons: {}, updated_without_stock: 1, updated_stock_reasons: { stock_busy: 1 } });
     expect(counters).toMatchObject({ updated: 1, skipped: 1, errors: 0 });
     expect(items.map((i) => [i.entity, i.entity_id])).toEqual([['products', both.id]]);
     const said = (await rowsOf(a, p)).map((r) => r.issues.find((i) => i.code === 'stock_not_loaded')?.message);
@@ -887,10 +893,8 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await planned(9))?.block).toBeNull();
   });
 
-  it('una tienda con flujo de aprobación: tarjeta, solicitud, y el conteo entra una vez aprobado', async () => {
-    const a = await createStore('A');
-    const old = await product(a);
-    await stocked(a, old.id, 7);
+  /** The store asks for approval of every adjustment. */
+  async function governed(a: SpecStore): Promise<void> {
     await db().stores.update({ where: { id: a.store_id }, data: { industries: ['administration'] } });
     const definition = await db().workflow_definitions.create({
       data: { organization_id: a.organization_id, store_id: a.store_id, key: `govern-${uid()}`, created_by_user_id: a.user_id, name: 'Aprobar ajustes', status: 'active' },
@@ -902,6 +906,13 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       },
     });
     await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
+  }
+
+  it('una tienda con flujo de aprobación: tarjeta, solicitud, y el conteo entra una vez aprobado', async () => {
+    const a = await createStore('A');
+    const old = await product(a);
+    await stocked(a, old.id, 7);
+    await governed(a);
     const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[old.sku, old.name, 1_500, 12]]);
     const card = () => db().import_decisions.findFirst({ where: { run_id: p.run.id, kind: 'approval' } });
     expect(await card()).toBeNull();
@@ -928,6 +939,229 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await load(a, q)).counters).toMatchObject({ updated: 1, errors: 0 });
     expect([Number((await db().products.findUnique({ where: { id: old.id } })).base_price), await stockOf(old.id)]).toEqual([1_800, 12]);
     expect(await db().workflow_approval_gates.count({ where: { store_id: a.store_id } })).toBe(1);
+  });
+
+  // ─── Pendientes antes de encenderlo (u6-34) ─────────────────────────────
+
+  /**
+   * Como dueño, quiero que «Actualizar» y «Reemplazar» respeten las mismas
+   * reglas que la aplicación, y que un conteo no borre lo que vendí mientras
+   * se cargaba, para no tener que revisar mi catálogo después.
+   */
+  it('si el flujo rechaza el conteo, el inventario queda como estaba y el motivo queda en la fila y en el recuento', async () => {
+    const a = await createStore('A');
+    const [count, both] = [await product(a), await product(a)];
+    for (const r of [count, both]) await stocked(a, r.id, 7);
+    await governed(a);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[count.sku, count.name, 1_000, 12], [both.sku, both.name, 1_500, 3]]);
+    await chooseAll(a, p, 'update');
+    await db().import_decisions.updateMany({ where: { run_id: p.run.id, kind: 'approval' }, data: { status: 'resolved', chosen: { value: 'request' } } });
+    expect((await load(a, p)).run.status).toBe('needs_input');
+    await db().workflow_approval_gates.updateMany({ where: { store_id: a.store_id }, data: { status: 'rejected' } });
+
+    const { run, results, items } = await load(a, p);
+    expect(run.status).toBe('completed');
+    expect([await stockOf(count.id), await stockOf(both.id)]).toEqual([7, 7]);
+    expect(await db().inventory_adjustments.count({ where: { product_id: { in: [count.id, both.id] } } })).toBe(0);
+    expect(items.map((i) => [i.entity, i.entity_id])).toEqual([['products', both.id]]);
+    expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['unchanged', 'stock_not_loaded'], ['updated', 'stock_not_loaded']]);
+    expect(run.tally.tables[0].updated_stock_reasons).toEqual({ IMPORT_APPROVAL_REJECTED: 1 });
+  });
+
+  const roomOf = (store: SpecStore, product_id: number) =>
+    db().lodging_unit_types.create({ data: { store_id: store.store_id, product_id, name: `Doble ${uid()}`, max_adults: 2, max_occupancy: 2 } });
+  const noticeOf = (row: StagingRowView, code: string) => row.issues.find((i) => i.code === code);
+
+  it('la noche de un tipo de habitación no cambia de nombre ni se reactiva: error en su fila; su precio sí, como en la aplicación', async () => {
+    const [a, b] = [await createStore('A'), await createStore('B')];
+    const night = { product_type: 'service', track_inventory: false };
+    // Only what the undo of an import archived comes back: what a person archived cannot be chosen.
+    const first = await preview(a, 'products', ['sku', 'name', 'base_price'], [[`GONE-${uid()}`, `Vuelve ${uid()}`, 1_000]]);
+    const [{ entity_id }] = (await load(a, first)).items;
+    expect(await undo(a, first)).toBe('reverted');
+    const gone = await db().products.findUnique({ where: { id: entity_id } });
+    expect(gone.state).toBe('archived');
+    const [renamed, priced, plain] = [await product(a, night), await product(a, night), await product(a)];
+    for (const r of [renamed, gone, priced]) await roomOf(a, r.id);
+    // The same SKU in another store, where it is no room.
+    const other = await product(b, { sku: renamed.sku });
+    const ids = [renamed.id, gone.id];
+    const before = await photo('products', ids);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price'], [
+      [renamed.sku, 'Otro nombre', 2_000],
+      [gone.sku, gone.name, 2_000],
+      [priced.sku, priced.name, 2_000],
+      [plain.sku, 'Nombre nuevo', 2_000],
+    ]);
+    await chooseAll(a, p, 'update');
+    const rows = await rowsOf(a, p);
+    expect(rows.map((r) => codes(r).includes('lodging_product'))).toEqual([true, true, false, false]);
+    expect(noticeOf(rows[0], 'lodging_product')).toMatchObject({ severity: 'error', message: expect.stringContaining('edítalo desde Hotelería') });
+
+    const { items } = await load(a, p);
+    expect(items.map((i) => i.entity_id).sort((x, y) => x - y)).toEqual([priced.id, plain.id]);
+    expect(await photo('products', ids)).toEqual(before);
+    expect((await photo('products', [plain.id]))[0]).toMatchObject({ name: 'Nombre nuevo', base_price: '2000' });
+
+    const q = await preview(b, 'products', ['sku', 'name'], [[other.sku, 'Cambia aquí']]);
+    await chooseAll(b, q, 'update');
+    expect((await load(b, q)).counters).toMatchObject({ updated: 1, errors: 0 });
+  });
+
+  it('si el producto pasa a ser de una habitación después de la vista previa, la carga tampoco lo cambia', async () => {
+    const a = await createStore('A');
+    const old = await product(a, { product_type: 'service', track_inventory: false });
+    const p = await preview(a, 'products', ['sku', 'name'], [[old.sku, 'Otro nombre']]);
+    await chooseAll(a, p, 'update');
+    await roomOf(a, old.id);
+    const { results } = await load(a, p);
+    expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['error', 'lodging_product']]);
+    expect((await photo('products', [old.id]))[0].name).toBe(old.name);
+  });
+
+  it('un insumo no recibe precio ni oferta del archivo, y uno de uso interno no recibe oferta: la fila lo avisa y lo demás se carga', async () => {
+    const a = await createStore('A');
+    const [supply, legacy, internal, plain] = [
+      await product(a, { usage_nature: 'supply', is_ingredient: true, is_sellable: false, base_price: 0 }),
+      // Before `usage_nature` existed: marked only as an ingredient that is not sold.
+      await product(a, { is_ingredient: true, is_sellable: false, base_price: 0 }),
+      await product(a, { usage_nature: 'internal_use', is_sellable: false }),
+      await product(a),
+    ];
+    const all = [supply, legacy, internal, plain];
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'sale_price', 'is_on_sale', 'description'], all.map((r) => [r.sku, r.name, 9_000, 8_000, 'Sí', 'Del archivo']));
+    await chooseAll(a, p, 'update');
+    const rows = await rowsOf(a, p);
+    expect(rows.map((r) => noticeOf(r, 'sale_not_allowed')?.severity)).toEqual(['warning', 'warning', 'warning', undefined]);
+    expect(noticeOf(rows[0], 'sale_not_allowed')?.message).toContain('«Insumo»');
+    expect(noticeOf(rows[2], 'sale_not_allowed')?.message).toContain('«Uso interno»');
+    expect(changed(rows[0])).toEqual({ description: [null, 'Del archivo'] });
+
+    expect((await load(a, p)).counters).toMatchObject({ updated: 4, errors: 0 });
+    const now = await photo('products', all.map((r) => r.id));
+    expect(now.map((r) => [Number(r.base_price), Number(r.sale_price ?? 0), r.is_on_sale, r.description])).toEqual([
+      [0, 0, false, 'Del archivo'],
+      [0, 0, false, 'Del archivo'],
+      [9_000, 0, false, 'Del archivo'],
+      [9_000, 8_000, true, 'Del archivo'],
+    ]);
+  });
+
+  it('«Reemplazar» con costo, tipo o «Controla inventario» vacíos los conserva y la fila lo dice; «Actualizar» no los toca ni avisa', async () => {
+    const a = await createStore('A');
+    const [one, two] = [await product(a, { track_inventory: true }), await product(a, { track_inventory: true })];
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'cost_price', 'product_type', 'track_inventory'], [one, two].map((r) => [r.sku, r.name, 2_000, '', '', '']));
+    await chooseAll(a, p, 'replace');
+    await choose(a, p, 1, 'update');
+    const [replaced, updated] = await rowsOf(a, p);
+    const said = ['cost_not_updated', 'product_type_not_changed', 'track_inventory_not_changed'];
+    expect(said.map((code) => noticeOf(replaced, code)?.severity)).toEqual(['warning', 'warning', 'warning']);
+    expect(codes(updated).filter((code) => said.includes(code))).toEqual([]);
+    expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+    for (const r of await photo('products', [one.id, two.id])) {
+      expect([Number(r.cost_price), r.product_type, r.track_inventory, Number(r.base_price)]).toEqual([400, one.product_type, true, 2_000]);
+    }
+  });
+
+  /** Some connection waits for a row of the database. */
+  const waiting = async (atLeast = 1): Promise<void> => {
+    for (let i = 0; i < 200; i += 1) {
+      const [{ n }] = await db().$queryRawUnsafe(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+      if (n >= atLeast) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error('nobody waited');
+  };
+  const sell = (client: any, product_id: number) =>
+    client.$executeRawUnsafe(`UPDATE stock_levels SET quantity_on_hand = quantity_on_hand - 1, quantity_available = quantity_available - 1 WHERE product_id = $1`, product_id);
+
+  it('una venta entre la comparación y la escritura del conteo no se pierde: espera y descuenta de lo contado', async () => {
+    const [a, b] = [await createStore('A'), await createStore('B')];
+    const [old, other] = [await product(a), await product(b)];
+    await stocked(a, old.id, 7);
+    await stocked(b, other.id, 7);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[old.sku, old.name, 1_500, 12]]);
+    await chooseAll(a, p, 'update');
+    const adjustments = app.get(InventoryAdjustmentsService, { strict: false });
+    const real = adjustments.createAdjustmentInTransaction.bind(adjustments);
+    let sale: Promise<unknown> | undefined;
+    jest.spyOn(adjustments, 'createAdjustmentInTransaction').mockImplementation(async (...args: any[]) => {
+      // Compared already, not written yet: the sale goes in now, or waits for the page.
+      sale ??= sell(db(), old.id);
+      await Promise.race([sale, new Promise((resolve) => setTimeout(resolve, 700))]);
+      return (real as any)(...args);
+    });
+    // A sale of another store does not wait for this load.
+    const elsewhere = sell(db(), other.id);
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    await Promise.all([sale, elsewhere]);
+    expect([await stockOf(old.id), await stockOf(other.id)]).toEqual([11, 6]);
+  });
+
+  it('si la venta ya tenía las existencias, el conteo la espera sin bloquearse con ella y la fila va a revisión', async () => {
+    const a = await createStore('A');
+    const old = await product(a);
+    await stocked(a, old.id, 7);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[old.sku, old.name, 1_500, 12]]);
+    await chooseAll(a, p, 'update');
+    let loading: Promise<any> | undefined;
+    await db().$transaction(
+      async (tx: any) => {
+        await tx.$queryRawUnsafe('SELECT id FROM stock_levels WHERE product_id = $1 FOR UPDATE', old.id);
+        loading = load(a, p);
+        loading.catch(() => undefined);
+        await waiting();
+        // The movement of a sale takes its product after its stock.
+        await tx.$queryRawUnsafe('SELECT id FROM products WHERE id = $1 FOR KEY SHARE', old.id);
+        await sell(tx, old.id);
+      },
+      { maxWait: 10_000, timeout: 60_000 },
+    );
+    const { results } = await loading;
+    expect(results.map((r: any) => [r.outcome, r.failure_code])).toEqual([['existing', 'changed_since_preview']]);
+    expect([await stockOf(old.id), (await photo('products', [old.id]))[0].base_price]).toEqual([6, '1000']);
+  });
+
+  it('dos cargas sobre los mismos productos, con las filas al revés, no se bloquean entre sí', async () => {
+    const a = await createStore('A');
+    const old: any[] = [];
+    for (let i = 0; i < 5; i += 1) old.push(await product(a));
+    for (const r of old) await stocked(a, r.id, 7);
+    const sheet = (list: any[], quantity: number) =>
+      preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], list.map((r) => [r.sku, r.name, 1_500, quantity]));
+    const [p, q] = [await sheet(old, 12), await sheet([...old].reverse(), 20)];
+    await chooseAll(a, p, 'update');
+    await chooseAll(a, q, 'update');
+    const warned = jest.spyOn(Logger.prototype, 'warn');
+    // Each load with its own keys, as if they were of two servers.
+    const own = runner;
+    const second = new ImportApplyRunner(
+      new ImportApplyRepository(), new ImportApplyLockService(new FakeRedis() as any), registry, new PrismaImportApplyTransactions(prisma), granted, new ManualSignals(), new SystemImportApplyClock(),
+    );
+    let loads: Promise<any[]> | undefined;
+    try {
+      // Somebody holds the one in the middle until both are inside the page.
+      await db().$transaction(
+        async (tx: any) => {
+          await tx.$queryRawUnsafe('SELECT id FROM products WHERE id = $1 FOR UPDATE', old[2].id);
+          const first = load(a, p);
+          await waiting(1);
+          runner = second;
+          loads = Promise.all([first, load(a, q)]);
+          loads.catch(() => undefined);
+          await waiting(2);
+        },
+        { maxWait: 10_000, timeout: 60_000 },
+      );
+      const [one, two] = await (loads as Promise<any[]>);
+      expect(warned.mock.calls.map(([message]) => String(message)).filter((m) => /deadlock/i.test(m))).toEqual([]);
+      // Whoever comes second finds another number than the one it showed.
+      expect(one.counters).toMatchObject({ updated: 5, errors: 0 });
+      expect(two.counters.updated).toBe(0);
+      for (const r of old) expect(await stockOf(r.id)).toBe(12);
+    } finally {
+      runner = own;
+    }
   });
 
   // ─── Productos con variantes ────────────────────────────────────────────
@@ -1616,5 +1850,41 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await stagedCodes(p)).map((found) => found.includes('tax_id_other_supplier'))).toEqual([true, false]);
     expect(messageOf((await rowsOf(a, p))[0], 'tax_id_other_supplier')).toContain(owner.name);
     expect((await photo('suppliers', [one.id]))[0].tax_id).toBe(taken);
+  });
+
+  it('u6-18 · los totales de Revisar cuentan cada opción y la carga da lo mismo: crear 51, actualizar 28, dejar 1', async () => {
+    const a = await createStore('A');
+    const name = `Pan ${uid()}`;
+    const known = [];
+    for (let i = 0; i < 29; i += 1) known.push(await product(a));
+    await product(a, { name });
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price'], [
+      ...known.map((k): Cells => [k.sku, k.name, 2_000]),
+      ['', name, 3_000],
+      ...Array.from({ length: 50 }, (_, i): Cells => [`N-${uid()}`, `Nuevo ${uid()}`, 2_000 + i]),
+    ]);
+    const totals = async () => {
+      const { tables } = await inStore(a, async () => view.view(await runOf(p)));
+      const { counts, existing } = tables[0] as any;
+      return { create: counts.create, update: counts.update, skip: counts.skip, error: counts.error, existing };
+    };
+    const none = { update: 0, replace: 0, create_separate: 0, keep: 0 };
+    const other_store = none;
+
+    expect(await chooseAll(a, p, 'update', 'existing')).toMatchObject({ updated: 29, left: 0 });
+    expect(await totals()).toEqual({
+      create: 50, update: 29, skip: 1, error: 0,
+      existing: { existing: 29, possible: 1, other_store: 0, choices: { existing: { ...none, update: 29 }, possible: { ...none, keep: 1 }, other_store } },
+    });
+    await choose(a, p, 1, 'replace');
+    await choose(a, p, 0, 'create_separate');
+    expect((await totals()).existing.choices.existing).toEqual({ update: 27, replace: 1, create_separate: 1, keep: 0 });
+    await choose(a, p, 1, 'update');
+    await edit(a, p, 0, { sku: `AP-${uid()}` });
+    expect(await totals()).toEqual({
+      create: 51, update: 28, skip: 1, error: 0,
+      existing: { existing: 28, possible: 1, other_store: 0, choices: { existing: { ...none, update: 28 }, possible: { ...none, keep: 1 }, other_store } },
+    });
+    expect((await load(a, p)).counters).toMatchObject({ created: 51, updated: 28, errors: 0 });
   });
 });

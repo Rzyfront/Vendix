@@ -63,6 +63,7 @@ import {
   syncProductSaleUoms,
   SaleUomRow,
 } from './services/sale-uoms-sync.util';
+import { lodgingNightProductMessage } from './services/lodging-night-product.util';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   assertSaleUomsValid as assertSaleUomsValidShared,
@@ -931,6 +932,24 @@ export class ProductsService {
       is_featured: false,
       online_purchase_url: null,
     } as T;
+  }
+
+  /**
+   * Lo que la naturaleza del producto existente deja de un cambio: sin oferta
+   * ni precio donde no se vende. La usan `update()` y «Actualizar» del
+   * importador, para que la regla sea una sola.
+   */
+  applyProductNature<
+    T extends Parameters<ProductsService['sanitizeIngredientPayload']>[0] &
+      Parameters<typeof applyUsageNatureRules>[0],
+  >(
+    dto: T,
+    existing: { usage_nature?: string | null; is_ingredient?: boolean | null },
+  ): T {
+    return this.sanitizeIngredientPayload(
+      applyUsageNatureRules(dto, existing.usage_nature),
+      existing.is_ingredient,
+    );
   }
 
   /**
@@ -4655,10 +4674,7 @@ export class ProductsService {
         existingProduct.is_ingredient,
       );
       // Naturaleza de uso (update parcial hereda la del producto existente).
-      sanitizedDto = this.sanitizeIngredientPayload(
-        applyUsageNatureRules(sanitizedDto, existingProduct.usage_nature),
-        existingProduct.is_ingredient,
-      );
+      sanitizedDto = this.applyProductNature(sanitizedDto, existingProduct);
 
       assertProductSaleValid(
         {
@@ -5907,7 +5923,7 @@ export class ProductsService {
     if (unitType) {
       throw new VendixHttpException(
         ErrorCodes.LODGING_UNIT_TYPE_PRODUCT_001,
-        `Este servicio pertenece al tipo de habitación "${unitType.name}"; edítalo desde Hotelería`,
+        lodgingNightProductMessage(unitType.name),
       );
     }
   }

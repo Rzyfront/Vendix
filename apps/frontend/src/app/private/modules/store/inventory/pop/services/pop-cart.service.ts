@@ -158,7 +158,7 @@ export class PopCartService {
         this.lastHydratedStoreId = storeId;
         if (this._cartState().items.length > 0) return;
         const saved = this.loadFromStorage();
-        if (saved && saved.items && saved.items.length > 0) {
+        if (saved && ((saved.items?.length ?? 0) > 0 || this.unmatchedOnly(saved))) {
           this._cartState.set(saved);
         }
       }
@@ -187,7 +187,7 @@ export class PopCartService {
       const key = this.getStorageKey();
       if (!key) return;
 
-      if (!state.items || state.items.length === 0) {
+      if (!(state.items?.length > 0) && !this.unmatchedOnly(state)) {
         localStorage.removeItem(key);
         return;
       }
@@ -201,6 +201,18 @@ export class PopCartService {
     } catch {
       // Persistencia best-effort: acceso, cuota y borrado pueden fallar.
     }
+  }
+
+  /**
+   * u5-28 — lo que falta agregar a mano de una importación, sin ninguna línea
+   * en el carrito: la lista se conserva aunque la orden esté vacía. `undefined`
+   * si no hay nada pendiente.
+   */
+  private unmatchedOnly(state: PopCartState): PopImportHandoff | undefined {
+    const taken = (state.import_handoff?.taken ?? [])
+      .filter((entry) => entry.unmatched.length > 0)
+      .map((entry) => ({ ...entry, item_ids: [] }));
+    return taken.length > 0 ? { taken, mixed: {}, dismissed: [] } : undefined;
   }
 
   private loadFromStorage(): PopCartState | null {
@@ -1098,9 +1110,10 @@ export class PopCartService {
       items: updatedItems,
       summary: this.calculateSummary(updatedItems),
       // La factura escaneada pertenece a las líneas que trajo: sin líneas no
-      // hay orden a la que adjuntarla (igual que `clearCart`).
+      // hay orden a la que adjuntarla (igual que `clearCart`). De una
+      // importación queda solo lo que falta agregar a mano.
       ...(updatedItems.length === 0
-        ? { scan_attachment: undefined, import_handoff: undefined }
+        ? { scan_attachment: undefined, import_handoff: this.unmatchedOnly(currentState) }
         : {}),
       updatedAt: new Date(),
     };

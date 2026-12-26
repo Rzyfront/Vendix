@@ -271,17 +271,20 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     b = await createStore('B');
   });
 
-  beforeEach(() => {
-    signals = new ManualSignals();
-    runner = new ImportApplyRunner(
+  const runnerWith = (clock: SystemImportApplyClock) =>
+    new ImportApplyRunner(
       new ImportApplyRepository(),
       new ImportApplyLockService(new FakeRedis() as any),
       registry,
       new PrismaImportApplyTransactions(prisma),
       new FixedPermissions('all'),
       signals,
-      new SystemImportApplyClock(),
+      clock,
     );
+
+  beforeEach(() => {
+    signals = new ManualSignals();
+    runner = runnerWith(new SystemImportApplyClock());
   });
 
   afterEach(async () => {
@@ -340,13 +343,13 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     expect(await db().products.count({ where: { store_id: b.store_id } })).toBe(0);
   });
 
-  it('100 products with stock fit in one page', async () => {
+  it('100 products with stock go in two pages of 50 (u6-33)', async () => {
     const rows = products(100);
     const job = await load(a, rows);
     expect(await productsOf(a, rows)).toHaveLength(100);
     expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(100);
     const table = await db().import_tables.findFirst({ where: { run_id: job.run_id } });
-    expect(table.apply_cursor.pages_done).toBe(1);
+    expect(table.apply_cursor.pages_done).toBe(2);
     expect(await entriesOf(a, job, 100)).toHaveLength(100);
   });
 
@@ -356,7 +359,7 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     expect(await itemsOf(job, 'products')).toHaveLength(230);
     expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(230);
     expect(await entriesOf(a, job, 230)).toHaveLength(230);
-    expect((await db().import_tables.findFirst({ where: { run_id: job.run_id } })).apply_cursor.pages_done).toBe(3);
+    expect((await db().import_tables.findFirst({ where: { run_id: job.run_id } })).apply_cursor.pages_done).toBe(5);
   });
 
   it('a file that mixes «SKU Padre» with repeated names loads the products of the preview, page after page', async () => {
@@ -544,9 +547,9 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
   });
 
   it('a product whose variants fall across the edge of the page is never split', async () => {
-    const [parent, ...rest] = products(99);
+    const [parent, ...rest] = products(49);
     const variant = (size: string) => ({ parent_sku: parent.sku, sku: `${parent.sku}-${size}`, variant_size: size, stock_quantity: 2 });
-    // Rows 1–98 fill the page; the group takes rows 99–101 and, far below, 103.
+    // Rows 1–48 fill the page of 50; the group takes rows 49–51 and, far below, 53.
     const rows = [...rest, parent, variant('S'), variant('M'), ...products(1), variant('L')];
     const job = await createRun(a, rows);
     const pages: number[][] = [];
@@ -557,13 +560,13 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
       return apply(page, ctx);
     });
     expect(await execute(a, job)).toBe('completed');
-    expect(pages.map((p) => p.length)).toEqual([98, 5]);
-    expect(pages[1]).toEqual([99, 100, 101, 102, 103]);
+    expect(pages.map((p) => p.length)).toEqual([48, 5]);
+    expect(pages[1]).toEqual([49, 50, 51, 52, 53]);
     const saved = await productsOf(a, [parent]);
     expect(saved).toHaveLength(1);
     expect(saved[0].product_variants).toHaveLength(3);
-    expect(await itemsOf(job, 'products')).toHaveLength(100);
-    expect((await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).counters).toMatchObject({ created: 103, errors: 0 });
+    expect(await itemsOf(job, 'products')).toHaveLength(50);
+    expect((await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).counters).toMatchObject({ created: 53, errors: 0 });
   });
 
   it('a database failure while the groups are stored stops the load, frees it and it can go on', async () => {
@@ -743,6 +746,140 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     expect(await itemsOf(job, 'products')).toHaveLength(2);
     expect(await adjustmentIds(job)).toHaveLength(1);
     expect(await entriesOf(a, job, 1)).toHaveLength(1);
+  });
+
+  /**
+   * Como dueño de una tienda, quiero que mis productos entren con su inventario
+   * aunque el servidor vaya lento, y que si alguno no alcanza la pantalla diga
+   * que faltó tiempo y cuál es, para no contar a mano lo que ya venía en mi Excel.
+   *
+   * Pasos en pantalla: Importar → subir 150 productos con «Cantidad» → Cargar →
+   * «150 creados», y en Inventario los 150 tienen su existencia.
+   *
+   * The clock moves only with the stock written: the outcome is the same on a
+   * loaded machine.
+   */
+  describe('a slow server (u6-33)', () => {
+    class WorkClock extends SystemImportApplyClock {
+      private at = Date.now();
+      override now(): number {
+        return this.at;
+      }
+      pass(ms: number): void {
+        this.at += ms;
+      }
+    }
+
+    /** Every stock takes `ms`: how many of a page fit is decided here, not by the machine. */
+    function slowStock(ms: number, before?: (dto: any, tx: any) => Promise<void>) {
+      const clock = new WorkClock();
+      runner = runnerWith(clock);
+      const service = app.get(InventoryAdjustmentsService, { strict: false });
+      const real = service.createAdjustmentInTransaction.bind(service);
+      jest.spyOn(service, 'createAdjustmentInTransaction').mockImplementation(async (...args: any[]) => {
+        clock.pass(ms);
+        await before?.(args.find((arg) => arg && typeof arg === 'object' && 'product_id' in arg), args.find((arg) => arg?.$executeRawUnsafe));
+        return (real as any)(...args);
+      });
+    }
+
+    const pagesOf = (): number[][] => {
+      const pages: number[][] = [];
+      const writer = handlerOf('products');
+      const apply = writer.applyPage.bind(writer);
+      jest.spyOn(writer, 'applyPage').mockImplementation(async (page, ctx) => {
+        pages.push(page.map((r) => r.row_number));
+        return apply(page, ctx);
+      });
+      return pages;
+    };
+
+    /** One adjustment and one entry per product with stock, each with the quantity of its row; the others have nothing. */
+    async function checkStock(job: ImportApplyJobData, rows: Data[], without: readonly number[]) {
+      const saved = await productsOf(a, rows);
+      expect(saved).toHaveLength(rows.length);
+      const onHand = rows.map((row) =>
+        saved.find((p) => p.sku === row.sku).stock_levels.reduce((sum: number, s: any) => sum + Number(s.quantity_on_hand), 0),
+      );
+      expect(onHand).toEqual(rows.map((row, i) => (without.includes(i + 1) ? 0 : row.stock_quantity)));
+      const loaded = rows.length - without.length;
+      expect(await db().inventory_adjustments.count({ where: { product_id: { in: saved.map((p) => p.id) } } })).toBe(loaded);
+      expect(new Set(await adjustmentIds(job)).size).toBe(loaded);
+      expect(await entriesOf(a, job, loaded)).toHaveLength(loaded);
+      expect((await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).counters).toMatchObject({ created: rows.length, errors: 0 });
+    }
+
+    it('100 stocks do not fit in a page and 50 do: 150 products, all with their stock and entry, no notice', async () => {
+      // 100 × 130 ms = 13 s, all the time a page has for its stock.
+      slowStock(130);
+      const rows = products(150);
+      const job = await load(a, rows);
+      expect(await noticesOf(job)).toEqual({});
+      await checkStock(job, rows, []);
+    });
+
+    it('not even 50 fit: what fits stays, and the rest says there was no time', async () => {
+      slowStock(400);
+      const rows = products(50);
+      const job = await load(a, rows);
+      const notices = await noticesOf(job);
+      const without = Object.keys(notices).map(Number);
+      // 13 s hold 32 stocks; finding the pace may cost some of them.
+      expect(50 - without.length).toBeGreaterThanOrEqual(20);
+      expect(without.length).toBeGreaterThan(0);
+      expect(new Set(Object.values(notices).map((n) => n.reason))).toEqual(new Set(['stock_no_time']));
+      expect(notices[without[0]].message).toBe('Se guardó el producto, pero no su inventario: no alcanzó el tiempo para cargar su cantidad');
+      await checkStock(job, rows, without);
+    });
+
+    it('the time ends with a row halfway: it says there was no time, not that the product was busy', async () => {
+      slowStock(14_000);
+      const rows = products(2);
+      const job = await load(a, rows);
+      expect(Object.values(await noticesOf(job)).map((n) => n.reason)).toEqual(['stock_no_time', 'stock_no_time']);
+      await checkStock(job, rows, [1, 2]);
+    });
+
+    it('a product another connection holds: only that one is left out, as busy', async () => {
+      const rows = products(50);
+      const busy = rows[29].sku as string;
+      let free: () => void = () => undefined;
+      let sale: Promise<unknown> | undefined;
+      slowStock(1, async (dto, tx) => {
+        if (!sale) {
+          await new Promise<void>((locked, failed) => {
+            sale = db().$transaction(
+              async (other: any) => {
+                await other.$queryRawUnsafe('SELECT "id" FROM "products" WHERE "store_id" = $1 AND "sku" = $2 FOR UPDATE', a.store_id, busy);
+                locked();
+                await new Promise<void>((resolve) => (free = resolve));
+              },
+              { timeout: 60_000 },
+            );
+            sale?.catch(failed);
+          });
+        }
+        await tx.$queryRawUnsafe('SELECT "id" FROM "products" WHERE "id" = $1 FOR UPDATE', dto.product_id);
+      });
+      const job = await createRun(a, rows);
+      try {
+        expect(await execute(a, job)).toBe('completed');
+      } finally {
+        free();
+        await sale;
+      }
+      const notices = await noticesOf(job);
+      expect(Object.entries(notices).map(([n, e]) => [n, e.reason])).toEqual([['30', 'stock_busy']]);
+      await checkStock(job, rows, [30]);
+    });
+
+    it('a table without «Cantidad» keeps its pages of 100', async () => {
+      const pages = pagesOf();
+      const rows = products(150, () => ({ stock_quantity: null }));
+      const job = await load(a, rows, { quantity: null });
+      expect(pages.map((p) => p.length)).toEqual([100, 50]);
+      expect(await itemsOf(job, 'products')).toHaveLength(150);
+    });
   });
 
   it('without a movement for «Cantidad» no stock is written, and every row says so', async () => {

@@ -61,6 +61,7 @@ import {
   STAGING_IGNORED_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
   importPendingAnalysis,
+  isTargetNotice,
   type StagingColumnMapEntry,
   type StagingLayoutOp,
   type StagingRaw,
@@ -973,7 +974,12 @@ export class ImportStagingService {
     if (run.revision !== revision || !this.access.isEditable(run)) return { revision };
     const tables = await this.view.tables(run.id);
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
-    if (documents.length === 0 && !tables.some((t) => t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock')) return { revision };
+    if (
+      documents.length === 0 &&
+      !tables.some((t) => t.target_key === 'opening_balances' || (t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock'))
+    ) {
+      return { revision };
+    }
     try {
       return await this.access.edit(run, revision, async (bumped) => {
         await this.validation.revalidateDocuments(bumped, documents);
@@ -1355,7 +1361,8 @@ export class ImportStagingService {
     const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format');
     const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');
     const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter(
-      (n) => record(n).key !== key && !(settled && record(n).key === IMPORT_CASCADE_NOTICES.doubtfulFormat),
+      // What a target said of its table goes with it to no other module.
+      (n) => record(n).key !== key && !(target !== table.target_key && isTargetNotice(n)) && !(settled && record(n).key === IMPORT_CASCADE_NOTICES.doubtfulFormat),
     );
     const refs = target && isImportTargetKey(target) && isProductTarget(target) ? columns.filter((c) => !c.field && isSupplierDataHeader(c.header)).map((c) => c.ref) : [];
     if (!refs.length) return rest;

@@ -133,4 +133,32 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(format('split')).toBe('¿Partimos la columna «Fecha»?');
     expect(format('strip')).toBe('¿Quitamos la unidad de «Fecha»?');
   });
+
+  it('aprobación de ajustes: dice cuántas filas, qué hace cada respuesta y nada viene marcado (u6-18)', () => {
+    const decision = importDecisionFixture({
+      kind: 'approval',
+      impact: 'high',
+      options: [
+        { value: 'request', label: 'Solicitar aprobación para las 12 filas' },
+        { value: 'exclude', label: 'Excluir conteos y ajustes' },
+      ],
+      details: { governed: 12, message: 'Esta tienda exige aprobación para ajustes de inventario: 12 filas' },
+    });
+    expect(importDecisionText(decision, { sheet: '', column: '' }).title).toBe(
+      'Esta tienda exige aprobación para ajustes de inventario: 12 filas',
+    );
+    const card = TestBed.createComponent(ImportDecisionCardComponent);
+    card.componentRef.setInput('decision', decision);
+    card.componentRef.setInput('title', 'x');
+    const answers: unknown[] = [];
+    card.componentInstance.answer.subscribe((value) => answers.push(value));
+    card.detectChanges();
+    const el: HTMLElement = card.nativeElement;
+    expect(el.querySelectorAll('input:checked').length).toBe(0);
+    expect(el.textContent).toContain('La carga espera a que los aprueben y sigue sola');
+    expect(el.textContent).toContain('Ese inventario queda como está; lo demás se carga');
+    el.querySelector<HTMLInputElement>('input[value="exclude"]')!.click();
+    card.componentInstance.save();
+    expect(answers).toEqual([{ value: 'exclude' }]);
+  });
 });

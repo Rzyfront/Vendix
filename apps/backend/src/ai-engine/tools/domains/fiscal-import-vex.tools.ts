@@ -17,6 +17,13 @@ import type {
   JournalImportMeta,
 } from '../../../domains/store/bulk-import/handlers/journal-entries-bulk-import.handler';
 import type { S3Service } from '../../../common/services/s3.service';
+import {
+  failToImporter,
+  importVexEnabled,
+  newRunUrl,
+  toImporter,
+  type ImportVexHandoff,
+} from './import.tools';
 
 /**
  * FV8 · TV8 (R6, R11 · RV0.8, RV1.1) — Vex: importación general fiscal.
@@ -32,6 +39,12 @@ import type { S3Service } from '../../../common/services/s3.service';
  *    confirmación explícita lo que se revisó, todo o nada: con una fila con
  *    error, un asiento que no cuadra o más de 500 filas no se escribe nada.
  *    Los asientos quedan en borrador, igual que en la pantalla.
+ *
+ * u5-14 (D7, D12, §10.3): la contabilidad nunca se carga desde el chat. Con el
+ * Importador abierto a Vex (`importVexEnabled`, O5), `apply_fiscal_import` no
+ * escribe: responde `requires_importer` con el enlace, y `prepare_fiscal_import`
+ * sigue de solo lectura y lo entrega con su contexto. Mientras esté cerrado, el
+ * Importador rechaza la contabilidad y esta es la única vía: nada cambia.
  *
  * Nada de lo que se muestra lleva ids internos (DT-68): asientos por su
  * número en el archivo y por el consecutivo que les da Contabilidad.
@@ -108,15 +121,24 @@ const OPENING_EXAMPLES: Array<Array<string | number>> = [
   ['310505', 'Capital suscrito y pagado', '', 12000000, '', '', '', ''],
 ];
 
-const COMMON_INSTRUCTIONS = [
+const commonInstructions = (): string[] => [
   'Una fila es una línea. Cada línea lleva valor en Débito o en Crédito, nunca en los dos.',
   'Código de cuenta: la subcuenta del plan de cuentas de la tienda que acepta movimientos (p. ej. 110505).',
   'Los valores van sin signo; puedes escribirlos como 1190000 o 1.190.000.',
   'Tercero (opcional): tipo de documento, NIT o documento sin puntos, DV y nombre.',
-  `Desde Vex se importan hasta ${BULK_IMPORT_MAX_RECORDS} filas por archivo. Para más, usa la pantalla de importación.`,
-  'Vex revisa el archivo sin guardar nada y te muestra las filas buenas, las filas con error y el cuadre. Solo importa cuando confirmas.',
+  ...(importVexEnabled()
+    ? [
+        `Vex revisa hasta ${BULK_IMPORT_MAX_RECORDS} filas por archivo, sin guardar nada: te muestra las filas buenas, las filas con error y el cuadre.`,
+        'La carga se confirma en el Importador (Configuración > Importación inteligente); Vex te da el enlace.',
+      ]
+    : [
+        `Desde Vex se importan hasta ${BULK_IMPORT_MAX_RECORDS} filas por archivo. Para más, usa la pantalla de importación.`,
+        'Vex revisa el archivo sin guardar nada y te muestra las filas buenas, las filas con error y el cuadre. Solo importa cuando confirmas.',
+      ]),
   'Si una fila tiene error o un asiento no cuadra, no se importa nada hasta corregirlo.',
-  'Los asientos quedan en borrador: no afectan los informes hasta contabilizarlos en Contabilidad > Asientos.',
+  ...(importVexEnabled()
+    ? []
+    : ['Los asientos quedan en borrador: no afectan los informes hasta contabilizarlos en Contabilidad > Asientos.']),
   'Borra las filas de ejemplo antes de subir el archivo.',
 ];
 const KIND_INSTRUCTIONS: Record<FiscalImportKind, string[]> = {
@@ -210,6 +232,29 @@ function applyBlocker(session: BulkImportSessionRecord): string | null {
   return null;
 }
 
+/** The link of an accounting load. `kind` is the target the Importer opens with. */
+function importerHandoff(kind?: FiscalImportKind, rows = 0): ImportVexHandoff {
+  return {
+    reason: 'accounting',
+    message:
+      rows > 0
+        ? `Incluye contabilidad: ${rows.toLocaleString('es-CO')} ${rows === 1 ? 'fila' : 'filas'}`
+        : 'Incluye contabilidad',
+    url: newRunUrl(kind),
+  };
+}
+
+/** What `prepare_fiscal_import` adds once accounting is loaded in the Importer. */
+const handoffFields = (kind: FiscalImportKind, rows = 0) =>
+  importVexEnabled()
+    ? { requires_importer: true, handoff: importerHandoff(kind, rows) }
+    : {};
+
+const loadInImporterNote = (kind: FiscalImportKind, attachmentId?: string): string =>
+  attachmentId
+    ? `La carga se confirma en el Importador, nunca en el chat: si la persona quiere cargarlo, llama import_start con attachment_ids ["${attachmentId}"] y context "${kind}" y muestra el enlace que devuelve. Si no tienes import_start, muestra handoff.url tal cual.`
+    : 'La carga se confirma en el Importador, nunca en el chat: muestra handoff.message y handoff.url tal cual.';
+
 function buildTemplate(kind: FiscalImportKind): Buffer {
   const wb = XLSX.utils.book_new();
   const headers = kind === 'opening_balances' ? OPENING_HEADERS : ENTRY_HEADERS;
@@ -219,7 +264,7 @@ function buildTemplate(kind: FiscalImportKind): Buffer {
   XLSX.utils.book_append_sheet(wb, data, KIND_LABELS[kind]);
   const instructions = XLSX.utils.aoa_to_sheet([
     ['Instrucciones'],
-    ...[...KIND_INSTRUCTIONS[kind], ...COMMON_INSTRUCTIONS].map((line) => [line]),
+    ...[...KIND_INSTRUCTIONS[kind], ...commonInstructions()].map((line) => [line]),
     [''],
     ['Columna', 'Obligatoria'],
     ...headers.map((h) => [
@@ -247,6 +292,16 @@ export function createFiscalImportVexTools(
       );
     }
     return deps.bulkImport.getSessionRecord(reference);
+  }
+
+  /** Answers with the link even when the review expired: nothing is written either way. */
+  async function applyHandoff(args: Record<string, any>): Promise<ImportVexHandoff> {
+    const session = await loadSession(args).catch(() => null);
+    const kind = session?.entity === ENTITY ? metaOf(session)?.kind : undefined;
+    return importerHandoff(
+      kind,
+      kind ? (session!.total_file_rows ?? session!.rows.length) : 0,
+    );
   }
 
   function previewOf(session: BulkImportSessionRecord): ToolPreview {
@@ -348,7 +403,11 @@ export function createFiscalImportVexTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        `Revisa un archivo del importador fiscal (asientos contables o saldos iniciales) SIN guardar nada: cuántas filas están bien, cuáles tienen error y por qué (fila por fila, en español), y la revisión de cuadre de cada asiento y del total. Hasta ${BULK_IMPORT_MAX_RECORDS} filas desde Vex; con más, se rechaza y se remite a la pantalla de importación. Usa el Excel/CSV adjunto en el chat o filas escritas en el chat. Para importar después, apply_fiscal_import con la revisión que devuelve.`,
+        `Revisa un archivo del importador fiscal (asientos contables o saldos iniciales) SIN guardar nada: cuántas filas están bien, cuáles tienen error y por qué (fila por fila, en español), y la revisión de cuadre de cada asiento y del total. Hasta ${BULK_IMPORT_MAX_RECORDS} filas desde Vex; con más, se rechaza y se remite a la pantalla de importación. Usa el Excel/CSV adjunto en el chat o filas escritas en el chat. ${
+          importVexEnabled()
+            ? 'Solo revisa: la carga se hace en el Importador, con import_start o con el enlace que devuelve (handoff.url).'
+            : 'Para importar después, apply_fiscal_import con la revisión que devuelve.'
+        }`,
       parameters: {
         type: 'object',
         properties: {
@@ -384,8 +443,8 @@ export function createFiscalImportVexTools(
       },
       requiredPermissions: [FISCAL_IMPORT_PERMISSION],
       handler: async (args) => {
+        const kind = kindArg(args?.kind);
         try {
-          const kind = kindArg(args?.kind);
           const cutoff = cleanString(args?.cutoff_date);
           if (kind === 'opening_balances' && (!cutoff || !DATE_ONLY.test(cutoff))) {
             return JSON.stringify({
@@ -472,6 +531,7 @@ export function createFiscalImportVexTools(
             ...(session.unmapped_with_data.length
               ? { columnas_sin_usar: session.unmapped_with_data }
               : {}),
+            ...handoffFields(kind, session.summary.total_rows),
             listo_para_importar: ready,
             ...(ready ? {} : { por_que_no: blocker }),
             ...(session.untrusted_warnings.length > 0
@@ -481,11 +541,17 @@ export function createFiscalImportVexTools(
                 }
               : {}),
             note: ready
-              ? 'Nada se escribió. Muestra el resumen, los errores (si hay) y la revisión de cuadre tal cual. Si la persona quiere importar, llama apply_fiscal_import con import_reference (es interno: no lo muestres); Vex mostrará la vista previa y pedirá confirmación.'
+              ? importVexEnabled()
+                ? `Nada se escribió. Muestra el resumen, los errores (si hay) y la revisión de cuadre tal cual. ${loadInImporterNote(kind, dto.attachment_id)}`
+                : 'Nada se escribió. Muestra el resumen, los errores (si hay) y la revisión de cuadre tal cual. Si la persona quiere importar, llama apply_fiscal_import con import_reference (es interno: no lo muestres); Vex mostrará la vista previa y pedirá confirmación.'
               : 'Nada se escribió y no se puede importar todavía: nunca se importa a medias. Muestra fila por fila qué falla y por qué, sin inventar datos, y pide corregir el archivo para revisarlo de nuevo.',
           });
         } catch (error: any) {
-          return JSON.stringify({ prepared: false, error: describeError(error) });
+          return JSON.stringify({
+            prepared: false,
+            error: describeError(error),
+            ...handoffFields(kind),
+          });
         }
       },
     },
@@ -495,8 +561,9 @@ export function createFiscalImportVexTools(
       name: 'apply_fiscal_import',
       version: '1',
       domain: 'accounting',
-      description:
-        `Importa los asientos contables o los saldos iniciales que se revisaron con prepare_fiscal_import, exactamente como se revisaron, todo o nada. Solo tras la vista previa y la confirmación explícita de la persona. No importa si hay filas con error, si un asiento no cuadra o si el archivo pasa de ${BULK_IMPORT_MAX_RECORDS} filas. Los asientos quedan en borrador.`,
+      description: importVexEnabled()
+        ? 'Ya no carga desde el chat: la contabilidad se confirma en el Importador. No escribe nada; responde requires_importer con el enlace (handoff.url). Para cargar asientos o saldos iniciales de un archivo usa import_start.'
+        : `Importa los asientos contables o los saldos iniciales que se revisaron con prepare_fiscal_import, exactamente como se revisaron, todo o nada. Solo tras la vista previa y la confirmación explícita de la persona. No importa si hay filas con error, si un asiento no cuadra o si el archivo pasa de ${BULK_IMPORT_MAX_RECORDS} filas. Los asientos quedan en borrador.`,
       parameters: {
         type: 'object',
         properties: {
@@ -512,6 +579,9 @@ export function createFiscalImportVexTools(
       requiresConfirmation: true,
       fiscalResponsibility: 'standard',
       preview: async (args): Promise<ToolPreview> => {
+        if (importVexEnabled()) {
+          return toImporter('Importación contable', await applyHandoff(args ?? {}));
+        }
         let session: BulkImportSessionRecord;
         try {
           session = await loadSession(args ?? {});
@@ -537,6 +607,11 @@ export function createFiscalImportVexTools(
         return previewOf(session);
       },
       handler: async (args) => {
+        // Also a card approved before the Importer opened: accounting never
+        // loads from the chat (D7).
+        if (importVexEnabled()) {
+          return failToImporter(await applyHandoff(args ?? {}));
+        }
         try {
           const session = await loadSession(args ?? {});
           const blocker = applyBlocker(session);
