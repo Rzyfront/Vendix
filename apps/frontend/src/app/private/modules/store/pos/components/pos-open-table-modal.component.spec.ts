@@ -40,7 +40,8 @@ function table(id: number, status = 'available', extra: Record<string, unknown> 
   } as unknown as Table;
 }
 
-const FLOOR = [
+/** Se arma en cada prueba: «35 min» cuenta desde que empieza, no desde que cargó el archivo. */
+const newFloor = (): Table[] => [
   table(2, 'occupied', { active_session: { opened_at: new Date(Date.now() - 35 * 60_000).toISOString() } }),
   table(7),
   table(10),
@@ -52,6 +53,7 @@ const FLOOR = [
 describe('PosOpenTableModalComponent (QUI-1434)', () => {
   let fixture: ComponentFixture<HostComponent>;
   let host: HostComponent;
+  let FLOOR: Table[];
   let floor: Table[];
   let permissions: string[];
   let allowAnonymous: boolean;
@@ -113,6 +115,7 @@ describe('PosOpenTableModalComponent (QUI-1434)', () => {
   }
 
   beforeEach(async () => {
+    FLOOR = newFloor();
     floor = FLOOR;
     permissions = ['store:tables:create'];
     allowAnonymous = true;
