@@ -1039,6 +1039,28 @@ describe('TableFloorMapComponent información y movimiento', () => {
     }
   });
 
+  it('el «⋯» se ve más grande, dentro de la mesa y sin tapar al cliente ni «Dejar libre»', () => {
+    const list: Table[] = [
+      occupied(1, account(), {}, { customer_label: 'Inversiones y Eventos del Caribe S.A.S.' }),
+      { ...table(2, 160, 0), status: 'cleaning' },
+    ];
+    fixture.componentRef.setInput('actionTableIds', new Set([1, 2]));
+    for (const [zoom, level, width, height] of [[1, 'full', 50, 43], [0.6, 'mid', 55, 48], [0.4, 'far', 57, 43]] as const) {
+      render(list, zoom);
+      expect(fixture.nativeElement.querySelector('.floor-layer').getAttribute('data-detail')).toBe(level);
+      for (const tile of tiles()) {
+        const button = tile.querySelector<HTMLElement>('.cell-actions')!;
+        expect([button.offsetWidth, button.offsetHeight]).withContext(level).toEqual([width, height]);
+        const [box, own] = [button, tile].map((el) => el.getBoundingClientRect());
+        expect(box.right).withContext(level).toBeLessThan(own.right);
+        expect(box.bottom).withContext(level).toBeLessThan(own.bottom);
+        const data = tile.querySelector('.account, .action')!.getBoundingClientRect();
+        if (data.width === 0) continue;
+        expect(data.right <= box.left || data.bottom <= box.top).withContext(`${level} ${tile.dataset['tone']}`).toBeTrue();
+      }
+    }
+  });
+
   it('de lejos deja nombre, valor y estado, y cerca del límite no parpadea', () => {
     render([occupied(1, account({ to_deliver_count: 3 }))]);
     const level = () => {
