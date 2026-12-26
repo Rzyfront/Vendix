@@ -1,4 +1,13 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { seedPermissionsAndRoles } from '../../../../prisma/seeds/permissions-roles.seed';
+import { ErrorCodes } from '../../../common/errors';
+import { StoreShippingMethodsController } from '../../../domains/store/shipping/controllers/store-shipping-methods.controller';
+import { StoreShippingZonesController } from '../../../domains/store/shipping/controllers/store-shipping-zones.controller';
+import { routeHandlerPermissions } from '../../../testing/controller-permissions';
+import { fakeSeedClient } from '../../../testing/fake-seed-client';
 import { withoutReadBack } from '../../../testing/write-readback-cases/case';
+import { AIToolRegistry } from '../ai-tool-registry';
+import { roleDeniedAreasPrompt } from '../role-denied-areas';
 import {
   createShippingTools,
   ShippingToolDeps,
@@ -128,7 +137,10 @@ describe('shipping.tools · D-8 quote_shipping', () => {
         const tool = getTool(tools, name);
         expect(tool.requiresConfirmation).toBe(true);
         expect(typeof tool.preview).toBe('function');
-        expect(tool.requiredPermissions).toEqual(['store:orders:update']);
+        expect(tool.requiredPermissions).toEqual([
+          'store:settings:write',
+          'store:settings:update',
+        ]);
         expect(tool.description).toMatch(/list_shipping_config/);
       }
     });
@@ -966,5 +978,134 @@ describe('shipping.tools · D-8 quote_shipping', () => {
       expect(noOriginAnswer.origen).toBeNull();
       expect(noOriginAnswer.nota).toMatch(/rige precio de zona/);
     });
+  });
+});
+
+/** Con los roles reales del seed: ofrecer, proponer y ejecutar piden lo mismo que la pantalla. */
+describe('shipping.tools · permisos por rol', () => {
+  const WRITES: Array<[string, Record<string, unknown>, string]> = [
+    ['manage_shipping_method', { action: 'enable', method_id: 4 }, 'enableForStore'],
+    ['manage_shipping_method', { action: 'update', method_id: 4, name: 'Moto' }, 'updateStoreMethod'],
+    ['manage_shipping_method', { action: 'disable', method_id: 4 }, 'disableForStore'],
+    ['manage_shipping_method', { action: 're-enable', method_id: 4 }, 'reEnableForStore'],
+    ['manage_shipping_method', { action: 'remove', method_id: 4 }, 'removeFromStore'],
+    ['manage_shipping_rates', { action: 'create-zone', name: 'Norte', countries: ['CO'] }, 'createStoreZone'],
+    ['manage_shipping_rates', { action: 'update-zone', zone_id: 3, name: 'Norte' }, 'updateStoreZone'],
+    ['manage_shipping_rates', { action: 'delete-zone', zone_id: 3 }, 'deleteStoreZone'],
+    [
+      'manage_shipping_rates',
+      { action: 'create-rate', zone_id: 3, shipping_method_id: 4, type: 'flat', base_cost: 8000 },
+      'createStoreRate',
+    ],
+    ['manage_shipping_rates', { action: 'update-rate', rate_id: 9, base_cost: 9000 }, 'updateStoreRate'],
+    ['manage_shipping_rates', { action: 'delete-rate', rate_id: 9 }, 'deleteStoreRate'],
+  ];
+  const WRITE_TOOLS = ['manage_shipping_method', 'manage_shipping_rates'];
+  const READ_TOOLS = ['quote_shipping', 'list_shipping_config'];
+  const SCREEN = ['store:settings:write', 'store:settings:update'];
+  const SAID = 'Su rol tampoco permite cambiar los métodos, las zonas ni las tarifas de envío';
+
+  const seed = fakeSeedClient();
+  const called = jest.fn();
+  const confirmations = {
+    issue: jest.fn().mockResolvedValue('token'),
+    redeem: jest.fn().mockResolvedValue('ok'),
+  };
+  const zone = { id: 3, name: 'Centro', countries: ['CO'], is_active: true };
+  const rate = { id: 9, shipping_zone_id: 3, name: 'Fija', type: 'flat', base_cost: 8000, is_active: true };
+  const READS: Record<string, unknown> = {
+    findOne: { id: 4, name: 'Moto', is_active: true },
+    getStoreZones: [zone],
+    getStoreZoneRates: [rate],
+  };
+  const service = new Proxy({} as Record<string, unknown>, {
+    get: (_target, name) => async () => {
+      if (String(name) in READS) return READS[String(name)];
+      called(name);
+      return { id: 4, name: 'Moto' };
+    },
+  });
+  const registry = new AIToolRegistry(confirmations as never);
+  registry.registerMany(
+    createShippingTools({
+      shippingCalculatorService: service,
+      shippingDistanceService: service,
+      methodsService: service,
+      zonesService: service,
+    } as never),
+  );
+
+  const as = <T>(permissions: string[], run: () => Promise<T>): Promise<T> =>
+    RequestContextService.asyncLocalStorage.run(
+      { store_id: 7, organization_id: 3, user_id: 11, permissions, roles: [] } as never,
+      run,
+    );
+  const offered = (permissions: string[]) =>
+    registry.getAvailableDefinitions(permissions).map((d) => d.function.name);
+
+  beforeAll(() => seedPermissionsAndRoles(seed.client as never));
+  beforeEach(() => jest.clearAllMocks());
+
+  it('pide exactamente lo mismo que las rutas de la pantalla', () => {
+    const routes = [StoreShippingMethodsController, StoreShippingZonesController]
+      .flatMap((controller) => routeHandlerPermissions(controller))
+      .filter((r) => !r.route.startsWith('GET '));
+    expect(routes.length).toBeGreaterThan(0);
+    for (const r of routes) expect(r.permissions).toEqual(SCREEN);
+    for (const name of WRITE_TOOLS) {
+      expect(registry.get(name)?.requiredPermissions).toEqual(SCREEN);
+    }
+  });
+
+  describe.each(['waiter', 'cashier'])('%s', (role) => {
+    it('no se le ofrecen los cambios, conserva las consultas y Vex sabe decirlo', () => {
+      const held = seed.permissionNamesOf(role);
+      expect(held.length).toBeGreaterThan(0);
+      expect(offered(held).filter((n) => WRITE_TOOLS.includes(n))).toEqual([]);
+      if (held.includes('store:orders:read')) {
+        expect(offered(held)).toEqual(expect.arrayContaining(READ_TOOLS));
+      }
+      expect(roleDeniedAreasPrompt(registry.getDeniedPermissions(held))).toContain(SAID);
+    });
+
+    it.each(WRITES)('%s %j no se propone ni se ejecuta, ni con una aprobación ya dada', async (name, args) => {
+      const held = seed.permissionNamesOf(role);
+      const denied = { errorCode: ErrorCodes.AI_AGENT_004.code };
+      await expect(as(held, () => registry.previewForConsent(name, args))).rejects.toMatchObject(denied);
+      await expect(as(held, () => registry.executeTool(name, args))).rejects.toMatchObject(denied);
+      await expect(
+        as(held, () => registry.executeTool(name, args, { confirmationToken: 'token' })),
+      ).rejects.toMatchObject(denied);
+      expect(confirmations.issue).not.toHaveBeenCalled();
+      expect(confirmations.redeem).not.toHaveBeenCalled();
+      expect(called).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each(['owner', 'admin'])('%s', (role) => {
+    it.each(WRITES)('%s %j se ofrece, se propone y se ejecuta', async (name, args, method) => {
+      const held = seed.permissionNamesOf(role);
+      expect(offered(held)).toContain(name);
+      await expect(as(held, () => registry.previewForConsent(name, args))).resolves.toBeDefined();
+      await as(held, () => registry.executeTool(name, args, { confirmationToken: 'token' }));
+      expect(called).toHaveBeenCalledWith(method);
+    });
+  });
+
+  it.each(SCREEN)('basta con %s', (permission) => {
+    expect(offered([permission])).toEqual(expect.arrayContaining(WRITE_TOOLS));
+    expect(roleDeniedAreasPrompt(registry.getDeniedPermissions([permission])) ?? '').not.toContain(SAID);
+    // Aunque otra herramienta niegue el permiso que le falta.
+    const other = SCREEN.filter((p) => p !== permission);
+    expect(roleDeniedAreasPrompt(other)).not.toContain(SAID);
+  });
+
+  it('una aprobación dada antes de perder el permiso no se aplica', async () => {
+    const [name, args] = WRITES[4];
+    await as(SCREEN, () => registry.previewForConsent(name, args));
+    await expect(
+      as(['store:orders:update'], () => registry.executeTool(name, args, { confirmationToken: 'token' })),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.AI_AGENT_004.code });
+    expect(called).not.toHaveBeenCalled();
   });
 });
