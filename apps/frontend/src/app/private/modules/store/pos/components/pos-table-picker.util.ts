@@ -1,7 +1,7 @@
 import { normalizeText } from '../../../../../shared/utils/highlight-parts';
 import type { Table, TableStatus } from '../../restaurant-ops/tables/interfaces';
 import { nextBookingOf } from '../../restaurant-ops/tables/utils/next-booking.util';
-import { occupiedElapsedShort } from '../../restaurant-ops/tables/utils/occupied-tables.util';
+import { occupiedCardOf, occupiedElapsedShort } from '../../restaurant-ops/tables/utils/occupied-tables.util';
 import { type FloorSearchItem, searchFloorTables } from '../../restaurant-ops/tables/utils/table-search.util';
 import { TablesService } from '../../restaurant-ops/tables/services/tables.service';
 
@@ -49,6 +49,54 @@ export function isPickable(table: Table): boolean {
   return status !== 'occupied' && status !== 'reserved';
 }
 
+/** «Mesa 7», también si la mesa se llama solo «7». */
+export function tableTitleOf(name: string): string {
+  const text = name.trim();
+  return /^\d+$/.test(text) ? `Mesa ${text}` : text;
+}
+
+/** «Mesa 7 · Salón» */
+export function tableLabelOf(table: { name: string; zone: string | null }): string {
+  return [tableTitleOf(table.name), table.zone?.trim()].filter(Boolean).join(' · ');
+}
+
+/** La cuenta que tiene ocupada una mesa, como se le muestra a quien quiere usarla. */
+export interface PickerAccount {
+  sessionId: number;
+  /** «Ana Gómez», o «Consumidor final». */
+  who: string;
+  /** «Debe $ 45.000», «Ya está pagada»…; `null` si la persona no puede ver montos. */
+  due: string | null;
+  /** Tiene saldo; `null` si no se sabe. */
+  owes: boolean | null;
+  /** Cambia si cambia la cuenta: lo que se confirma es lo que se vio. */
+  key: string;
+}
+
+export function pickerAccountOf(table: Table, money: (amount: number) => string): PickerAccount | null {
+  const card = occupiedCardOf(table);
+  if (!card) return null;
+  const balance = card.money ? Number(card.money.balance_due) || 0 : null;
+  const owes = balance === null ? null : balance > 0.01;
+  const due =
+    balance === null
+      ? null
+      : card.status === 'credit'
+        ? 'Venta a crédito'
+        : owes
+          ? `Debe ${money(balance)}`
+          : card.status === 'paid'
+            ? 'Ya está pagada'
+            : 'No debe nada';
+  return {
+    sessionId: card.sessionId,
+    who: card.customer ?? 'Consumidor final',
+    due,
+    owes,
+    key: JSON.stringify([card.sessionId, card.customer, card.itemCount, card.money]),
+  };
+}
+
 /** «35 min» que lleva ocupada, o la hora de la reserva; `null` si no se sabe. */
 function reasonOf(table: Table, status: TableStatus, now: number, storeClock: string): string | null {
   if (status === 'occupied') {
@@ -64,8 +112,7 @@ function reasonOf(table: Table, status: TableStatus, now: number, storeClock: st
 export function toPickerTables(tables: readonly Table[], now: number, storeClock: string): PickerTable[] {
   return tables.map((table) => {
     const status = pickerStatusOf(table);
-    const name = table.name.trim();
-    const title = /^\d+$/.test(name) ? `Mesa ${name}` : name;
+    const title = tableTitleOf(table.name);
     const zone = table.zone?.trim() || null;
     const seats = table.capacity ? `${table.capacity} ${table.capacity === 1 ? 'puesto' : 'puestos'}` : null;
     const detail = reasonOf(table, status, now, storeClock);

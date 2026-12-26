@@ -13,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subscription, finalize, firstValueFrom } from 'rxjs';
+import { Observable, Subscription, finalize, firstValueFrom, switchMap } from 'rxjs';
 
 import {
   SpinnerComponent,
@@ -53,6 +53,7 @@ import {
 } from '../../../../../../../shared/services/wompi.service';
 import { CartState } from '../../../models/cart.model';
 import { PosCartService } from '../../../services/pos-cart.service';
+import { PosRestaurantIntegrationService } from '../../../services/pos-restaurant-integration.service';
 import { extractApiError } from '../../../../../../../shared/utils/http-error.util';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
@@ -688,6 +689,7 @@ export class PosPaymentStepComponent implements OnInit {
   private readonly ordersService = inject(StoreOrdersService);
   private readonly cartService = inject(PosCartService);
   private readonly toastService = inject(ToastService);
+  private readonly integration = inject(PosRestaurantIntegrationService);
   private readonly walletService = inject(PosWalletService);
   private readonly wompiService = inject(WompiService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
@@ -1528,7 +1530,7 @@ export class PosPaymentStepComponent implements OnInit {
         tip: submit.tip ?? 0,
         methodType: method.type,
       });
-    const obs: Observable<PosSalePaymentResponse> = route === 'existing_digital_tip' && editingId != null
+    const charge = (): Observable<PosSalePaymentResponse> => route === 'existing_digital_tip' && editingId != null
       ? this.paymentService.processExistingDigitalTip(selectedCart, payment_request, editingId)
       : route === 'flow_pay' && editingId != null
       ? this.ordersService.flowPayOrder(String(editingId), {
@@ -1563,6 +1565,17 @@ export class PosPaymentStepComponent implements OnInit {
           immediateSerials || walletMultiInExistingOrder,
           this.deliveryType(),
         );
+
+    // Sin cuenta propia en la mesa, el servidor usaría la que esté abierta allí:
+    // se comprueba en este momento que no sea de otra persona. `flow/pay` y la
+    // propina digital cobran una orden ya guardada y no envían la mesa.
+    const tableId = this.tableId();
+    const sendsTable = route !== 'flow_pay' && route !== 'existing_digital_tip';
+    const obs = tableId != null && this.sessionId() == null && sendsTable
+      ? this.integration
+          .ensureTableIsFree(tableId, editingId ?? selectedCart.linkedOrderId ?? null)
+          .pipe(switchMap(charge))
+      : charge();
 
     obs.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (response) => {

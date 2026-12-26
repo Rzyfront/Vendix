@@ -18,6 +18,7 @@ import { WompiService } from '../../../../../../../shared/services/wompi.service
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { PosPaymentService } from '../../../services/pos-payment.service';
 import { PosWalletService } from '../../../services/pos-wallet.service';
+import { PosRestaurantIntegrationService } from '../../../services/pos-restaurant-integration.service';
 import { PosCartService } from '../../../services/pos-cart.service';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
@@ -78,6 +79,7 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
         { provide: PosPaymentService, useValue: { getPaymentMethods: () => of([cash]) } },
         { provide: PosWalletService, useValue: {} },
         { provide: PosCartService, useValue: {} },
+        { provide: PosRestaurantIntegrationService, useValue: {} },
         { provide: PosCashRegisterService, useValue: { getActiveSessionSnapshot: () => null } },
         { provide: StoreOrdersService, useValue: {} },
         { provide: SerialNumbersService, useValue: {} },

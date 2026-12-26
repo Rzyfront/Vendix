@@ -346,6 +346,7 @@
 **/pos/components/pos-category-pills/pos-category-pills.component.spec.ts
 **/pos/components/pos-checkout-shell/pos-checkout-shell.component.spec.ts
 **/pos/components/pos-checkout-shell/pos-checkout-shell.pedido-motor.spec.ts
+**/pos/components/pos-checkout-shell/steps/pos-entrega-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.collector-mount.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts

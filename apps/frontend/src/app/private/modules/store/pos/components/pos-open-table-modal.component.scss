@@ -70,16 +70,25 @@
   color: inherit;
 }
 
-// Muchas zonas: en celular se deslizan; en computador pasan a otra línea.
+// Muchas zonas: siempre una sola fila, que se desliza de borde a borde.
 .zones {
   display: flex;
+  flex-shrink: 0;
   gap: 7px;
   margin: 0 -16px;
   padding: 3px 16px;
+  scroll-padding: 0 28px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
-
-  &::-webkit-scrollbar { display: none; }
+}
+// Con ratón se ve la barra: es la pista de que hay más zonas.
+@media (hover: hover) and (pointer: fine) {
+  .zones {
+    padding-bottom: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--color-text-primary) 22%, transparent) transparent;
+  }
 }
 
 .zone {
@@ -100,6 +109,12 @@
     background: var(--color-primary);
     color: var(--color-text-on-primary);
   }
+}
+
+.zone-name {
+  max-width: min(240px, 60vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 small { font-size: 12px; font-weight: 700; }
@@ -240,6 +255,16 @@ small { font-size: 12px; font-weight: 700; }
     font-weight: 500;
   }
   b { font-size: 15px; }
+  .reason { margin-top: 2px; font-size: 13px; }
+}
+
+.ask {
+  color: var(--color-text-primary);
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+
+  p + p { margin-top: 8px; }
 }
 
 .buttons {
@@ -251,15 +276,14 @@ small { font-size: 12px; font-weight: 700; }
 }
 
 @media (min-width: 768px) {
-  .tools { flex-direction: row; align-items: center; padding: 14px 24px; }
-  .search { flex: 0 0 270px; }
-  .zones { flex: 1; flex-wrap: wrap; margin: 0; padding: 0; overflow: visible; }
+  .tools { padding: 14px 24px 10px; }
+  .zones { margin: 0 -24px; padding-right: 24px; padding-left: 24px; }
   .scroller { padding: 4px 24px 22px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 13px; }
   .guests { padding: 12px 24px; }
   .foot { flex-direction: row; align-items: center; justify-content: space-between; }
-  .buttons { max-width: 60%; }
-  .buttons > app-button { flex: 0 1 auto; }
+  .foot .buttons { max-width: 60%; }
+  .foot .buttons > app-button { flex: 0 1 auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {
