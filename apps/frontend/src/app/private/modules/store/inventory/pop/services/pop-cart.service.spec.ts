@@ -8,6 +8,7 @@ import {
   normalizePopLineTaxType,
   submitBlockMessage,
 } from './pop-cart.service';
+import { cartToPurchaseOrderRequest, isVatDeclared } from '../interfaces/pop-order.interface';
 import { WithholdingTaxService } from '../../../withholding-tax/services/withholding-tax.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
@@ -463,6 +464,50 @@ describe('PopCartService — QUI-855 correcciones de auditoría', () => {
     });
   });
 
+  describe('¿alguien dijo si lleva IVA?', () => {
+    const sent = () => cartToPurchaseOrderRequest(service.currentState, 1).items[0];
+
+    it('sin tocar el interruptor la línea viaja sin tasa; «no lleva» viaja en 0', () => {
+      add({ tax_rate: 19 } as any);
+      expect('tax_rate' in sent()).toBeFalse();
+      service.setHasVat(false); // ya estaba apagado: igual es una respuesta
+      expect(sent().tax_rate).toBe(0);
+      service.setHasVat(true);
+      expect(sent().tax_rate).toBe(19);
+      service.setHasVat(false);
+      expect(sent().tax_rate).toBe(0);
+    });
+
+    it('vaciar el carrito olvida la respuesta', () => {
+      add({ tax_rate: 19 } as any);
+      service.setHasVat(false);
+      service.removeFromCart(service.currentState.items[0].id).subscribe();
+      expect(isVatDeclared(service.currentState)).toBeFalse();
+    });
+
+    const order = (status: string, tax_rate: number | null): any => ({
+      status,
+      purchase_order_items: [
+        { product_id: 1, products: { id: 1, name: 'A' }, quantity_ordered: 1, unit_cost: 100, tax_rate },
+      ],
+    });
+
+    it('un borrador sin confirmar se reabre sin confirmar; uno en 0 %, declarado', () => {
+      service.loadOrder(order('draft', null));
+      expect(isVatDeclared(service.currentState)).toBeFalse();
+      expect(service.currentState.items[0].tax_needs_review).toBeTrue();
+      service.loadOrder(order('draft', 0));
+      expect(isVatDeclared(service.currentState)).toBeTrue();
+      expect(service.currentState.items[0].tax_needs_review).toBeFalsy();
+    });
+
+    it('una orden ya aprobada no se marca', () => {
+      service.loadOrder(order('approved', null));
+      expect(service.currentState.items[0].tax_rate).toBe(0);
+      expect(service.currentState.items[0].tax_needs_review).toBeFalsy();
+    });
+  });
+
   describe('bloqueo de envío por impuesto sin confirmar', () => {
     it('línea manual sin tasa + has_vat ⇒ bloquea con el mensaje; has_vat apagado ⇒ no', () => {
       add({ tax_rate: null } as any);
@@ -815,5 +860,67 @@ describe('PopCartService — QUI-891 la última línea eliminada no resucita', (
     expect(service.currentState.items[0].id).toBe(snapshot.items[0].id);
     expect(getItem.calls.allArgs()).toEqual([[KEY], [OTHER_KEY], [KEY]]);
     flushPersistence();
+  });
+});
+
+describe('PopCartService — retención estimada por tipo de línea (QUI-1208)', () => {
+  it('envía las líneas para separar bienes de servicios, sin fecha: la orden se guarda con la de hoy', async () => {
+    const preview = jasmine
+      .createSpy('previewWithholding')
+      .and.returnValue(of({ lines: [], total_withholding: 25 }));
+    TestBed.configureTestingModule({
+      providers: [
+        PopCartService,
+        { provide: WithholdingTaxService, useValue: { previewWithholding: preview } },
+        {
+          provide: AuthFacade,
+          useValue: { activeFiscalAreas: () => ['accounting'], userStore: () => ({ id: 1 }) },
+        },
+      ],
+    });
+    const service = TestBed.inject(PopCartService);
+    const settle = async () => {
+      TestBed.tick();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    };
+    service.setSupplier(4);
+    service.setOrderDate(new Date(2027, 0, 2));
+    service
+      .addToCart({
+        product: { id: 1, name: 'P', code: 'P', price: 1000, cost: 1000, stock: 1, is_active: true } as unknown as PopProduct,
+        quantity: 1,
+        unit_cost: 1000,
+      })
+      .subscribe();
+    await settle();
+    const request = preview.calls.mostRecent().args[0];
+    expect(request.items).toEqual([
+      { product_id: 1, product_type: null, base: 1000, ivaAmount: 0 },
+    ]);
+    expect(request.on_date).toBeUndefined();
+    expect(service.currentState.summary.withholding_amount).toBe(25);
+
+    // Mismo valor con otro concepto y aviso: el resumen también cambia.
+    const lines = [{ concept_code: 'SERV', concept_name: 'Servicios', rate: 0.04, base: 625, amount: 25 }];
+    preview.and.returnValue(
+      of({ lines, total_withholding: 25, review_concepts: ['Honorarios'] }),
+    );
+    service.setSupplier(5);
+    await settle();
+    const honorarios = [{ ...lines[0], concept_code: 'HON', concept_name: 'Honorarios' }];
+    expect(service.currentState.summary.withholding_lines?.[0].concept_code).toBe('SERV');
+    expect(service.currentState.summary.withholding_review).toEqual(['Honorarios']);
+    preview.and.returnValue(of({ lines: honorarios, total_withholding: 25, review_concepts: [] }));
+    service.setSupplier(6);
+    await settle();
+    expect(service.currentState.summary.withholding_lines?.[0].concept_code).toBe('HON');
+    expect(service.currentState.summary.withholding_review).toEqual([]);
+    // Solo cambia el aviso de mercancía: también llega al resumen.
+    preview.and.returnValue(
+      of({ lines: honorarios, total_withholding: 25, review_concepts: [], missing_purchase_concept: true }),
+    );
+    service.setSupplier(7);
+    await settle();
+    expect(service.currentState.summary.withholding_missing_purchase).toBeTrue();
   });
 });

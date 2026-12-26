@@ -644,10 +644,19 @@ export class RolesService {
     // Extraer solo los IDs de los permisos
     const permissionIds = rolePermissions.map((rp) => rp.permission_id);
 
+    // People, not assignments: one person can hold the role in several stores.
+    const people_count = await this.prismaService.users.count({
+      where: {
+        organization_id: actor.organization_id,
+        user_roles: { some: { role_id } },
+      },
+    });
+
     return {
       role_id: role_id,
       permission_ids: permissionIds,
       total_permissions: permissionIds.length,
+      people_count,
     };
   }
 

@@ -114,7 +114,7 @@ interface RoomDraft {
             }
             @if (!hasCleaningStaff()) {
               <p class="text-xs text-text-secondary" data-testid="checkout-clean-no-staff">
-                Nadie tiene el rol «{{ roleLabel }}». Asígnalo en Configuración › Usuarios; mientras tanto la
+                Nadie tiene el rol «{{ roleLabel }}». Asígnalo en Configuración → Equipo y acceso; mientras tanto la
                 tarea queda sin asignar{{ staff().length > 0 ? ' o puedes elegir a otra persona' : '' }}.
               </p>
             }

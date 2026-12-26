@@ -85,6 +85,11 @@ export interface ReportSheet {
    * `tz`. Falls back to the platform default when omitted.
    */
   tz?: string;
+  /**
+   * True for sheets that only describe the report (KPIs, applied filters). They
+   * do not count as data when deciding whether there is something to download.
+   */
+  informative?: boolean;
 }
 
 /**

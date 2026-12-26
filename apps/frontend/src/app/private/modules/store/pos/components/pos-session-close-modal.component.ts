@@ -30,6 +30,7 @@ import {
   CashRegisterSession,
   CashSessionSummary,
   CashSessionCloseReport,
+  SessionReversalKind,
   CashSessionPendingOrder,
   CashSessionPendingOrders,
   CashSessionCloseDecision,
@@ -38,6 +39,8 @@ import {
   CashSessionReportComponent,
   CASH_METHOD_LABELS,
 } from './cash-session-report.component';
+import { CashSessionReversalsComponent } from './cash-session-reversals.component';
+import { CashSessionReturn } from '../services/cash-session-return.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { extractApiError } from '../../../../../shared/utils/http-error.util';
@@ -108,6 +111,7 @@ function staleExpectedNow(err: unknown): number | null {
     IconComponent,
     CurrencyPipe,
     CashSessionReportComponent,
+    CashSessionReversalsComponent,
     RouterLink,
     OrderCompleteModalComponent,
   ],
@@ -172,6 +176,16 @@ function staleExpectedNow(err: unknown): number | null {
             </div>
           } @else if (report(); as rep) {
             <app-cash-session-report [report]="rep"></app-cash-session-report>
+            @if (rep.reversals; as reversals) {
+              <app-cash-session-reversals
+                [sessionId]="rep.session.id"
+                [totals]="reversals"
+                [returnUrl]="returnUrl()"
+                [(open)]="openReversals"
+                (explained)="refreshReport()"
+                (leave)="finish()"
+              ></app-cash-session-reversals>
+            }
           } @else {
             <div class="sc-report-state" role="alert">
               <p>No pudimos cargar el resumen del cierre. La caja ya quedó cerrada.</p>
@@ -1094,6 +1108,11 @@ export class PosSessionCloseModalComponent {
   readonly closedSession = signal<CashRegisterSession | null>(null);
   readonly report = signal<CashSessionCloseReport | null>(null);
   readonly reportLoading = signal(false);
+  /** QUI-1378 — listados desplegados y URL para volver a esta misma sesión. */
+  readonly openReversals = signal<SessionReversalKind[]>([]);
+  readonly returnUrl = computed(() =>
+    this.sessionReturn.url(this.closedSession()?.id, this.openReversals()),
+  );
   readonly printing = signal(false);
   /** `sessionClosed` se emite una sola vez, al salir del estado Resultado. */
   private finished = false;
@@ -1103,6 +1122,7 @@ export class PosSessionCloseModalComponent {
   private fb = inject(FormBuilder);
   private cashRegisterService = inject(PosCashRegisterService);
   private toastService = inject(ToastService);
+  private sessionReturn = inject(CashSessionReturn);
   private reportPrint = inject(CashSessionReportPrintService);
   private paymentMethodsService = inject(PaymentMethodsService);
 
@@ -1120,6 +1140,7 @@ export class PosSessionCloseModalComponent {
           this.blindClosed.set(false);
           this.closedSession.set(null);
           this.report.set(null);
+          this.openReversals.set([]);
           this.reportLoading.set(false);
           this.printing.set(false);
           this.difference.set(null);
@@ -1917,6 +1938,21 @@ export class PosSessionCloseModalComponent {
           this.report.set(null);
           this.reportLoading.set(false);
         },
+      });
+  }
+
+  /** QUI-1378 — cifras al día tras aclarar un producto, sin cerrar el listado. */
+  refreshReport(): void {
+    const id = this.closedSession()?.id;
+    if (!id) return;
+    this.cashRegisterService
+      .getCloseReport(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (report) => {
+          if (this.closedSession()?.id === id) this.report.set(report);
+        },
+        error: () => undefined,
       });
   }
 

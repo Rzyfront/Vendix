@@ -2,6 +2,7 @@ import { createReducer, on } from '@ngrx/store';
 import { InvoicingState, initialInvoicingState } from '../invoicing.state';
 import * as InvoicingActions from '../actions/invoicing.actions';
 import * as ProfileActions from '../actions/invoice-profile.actions';
+import { pageSizeChanged } from '../../../../../../core/store/auth/auth.actions';
 
 export const invoicingReducer = createReducer(
   initialInvoicingState,
@@ -361,6 +362,8 @@ export const invoicingReducer = createReducer(
     search,
     page: 1,
   })),
+  // QUI-1395: con otra cantidad por página, la guardada ya no apunta a lo mismo.
+  on(pageSizeChanged, (state) => ({ ...state, page: 1, profilesPage: 1 })),
   on(InvoicingActions.setPage, (state, { page }) => ({
     ...state,
     page,

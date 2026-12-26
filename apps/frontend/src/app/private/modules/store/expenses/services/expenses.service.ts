@@ -5,6 +5,8 @@ import { SKIP_APPROVAL_GATE_NOTICE } from '../../../../../core/interceptors/appr
 import { environment } from '../../../../../../environments/environment';
 import {
   Expense,
+  ExpenseReceipt,
+  ExpenseReceiptPage,
   ExpenseCategory,
   CreateExpenseDto,
   UpdateExpenseDto,
@@ -119,6 +121,22 @@ export class ExpensesService {
     return this.http.post<{ key: string; url: string }>(
       `${environment.apiUrl}/upload`,
       formData,
+    );
+  }
+
+  /** Enlace privado y temporal al comprobante guardado. */
+  getReceipt(id: number): Observable<ApiResponse<ExpenseReceipt>> {
+    return this.http.get<ApiResponse<ExpenseReceipt>>(
+      this.getApiUrl(`${id}/receipt`),
+    );
+  }
+
+  getReceiptPage(
+    id: number,
+    page: number,
+  ): Observable<ApiResponse<ExpenseReceiptPage>> {
+    return this.http.get<ApiResponse<ExpenseReceiptPage>>(
+      this.getApiUrl(`${id}/receipt/pages/${page}`),
     );
   }
 

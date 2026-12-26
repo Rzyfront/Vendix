@@ -1,4 +1,5 @@
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
+import type { PayrollSettlement } from '../../interfaces/payroll.interface';
 
 /** Estados posibles de una liquidacion laboral. */
 export type SettlementStatus =
@@ -50,10 +51,26 @@ export const SETTLEMENT_REASON_LABELS: Record<string, string> = {
 
 export const SETTLEMENT_CONTRACT_LABELS: Record<string, string> = {
   indefinite: 'Indefinido',
-  fixed_term: 'Termino Fijo',
+  fixed_term: 'Término Fijo',
+  obra_labor: 'Obra o Labor',
   service: 'Prestación de Servicios',
   apprentice: 'Aprendizaje',
 };
+
+export const SETTLEMENT_CONCEPT_LABELS: Record<string, string> = {
+  severance: 'Cesantías',
+  severance_interest: 'Intereses sobre Cesantías',
+  bonus: 'Prima de Servicios',
+  vacation: 'Vacaciones',
+  pending_salary: 'Salario Pendiente',
+  indemnification: 'Indemnización',
+  health_deduction: 'Salud',
+  pension_deduction: 'Pensión',
+};
+
+export function getSettlementConceptLabel(concept: string): string {
+  return SETTLEMENT_CONCEPT_LABELS[concept] || concept;
+}
 
 export function getSettlementStatusLabel(status: string): string {
   return SETTLEMENT_STATUS_LABELS[status] || status;
@@ -69,4 +86,17 @@ export function getSettlementReasonLabel(reason: string): string {
 
 export function getSettlementContractLabel(type: string): string {
   return SETTLEMENT_CONTRACT_LABELS[type] || type || '-';
+}
+
+/** Igual a SETTLEMENT_CALCULATION_VERSION del servidor. */
+const CURRENT_SETTLEMENT_FORMULA = 2;
+
+/** Calculada con la fórmula anterior: hay que recalcularla para aprobarla. */
+export function usesPreviousSettlementFormula(
+  settlement: PayrollSettlement | null,
+): boolean {
+  return (
+    (settlement?.calculation_detail?.calculation_version ?? 1) <
+    CURRENT_SETTLEMENT_FORMULA
+  );
 }

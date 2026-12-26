@@ -109,4 +109,28 @@ describe('OrderCouponSectionComponent', () => {
     expect(removed).toBe(0);
     fixture.destroy();
   });
+
+  it('QUI-1368: releer la orden conserva el código a medio escribir; aplicar un cupón o cambiar de orden lo limpia', () => {
+    const fixture = TestBed.createComponent(OrderCouponSectionComponent);
+    const component = fixture.componentInstance;
+    const show = (order: object) => {
+      fixture.componentRef.setInput('order', order as Order);
+      fixture.detectChanges();
+    };
+    show({ id: 1, coupon_uses: [] });
+    component.openReplace();
+    component.couponCode.set('PROM');
+    show({ id: 1, coupon_uses: [] });
+    expect(component.couponCode()).toBe('PROM');
+    expect(component.showReplaceInput()).toBeTrue();
+
+    show({ id: 1, coupon_id: 11, coupon_code: 'PROMO', coupon_uses: [] });
+    expect(component.couponCode()).toBe('');
+    expect(component.showReplaceInput()).toBeFalse();
+
+    component.couponCode.set('OTRO');
+    show({ id: 2, coupon_id: 11, coupon_code: 'PROMO', coupon_uses: [] });
+    expect(component.couponCode()).toBe('');
+    fixture.destroy();
+  });
 });

@@ -6,17 +6,15 @@ import { HttpClient } from '@angular/common/http';
 import { concatMap, from, of } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 import { environment } from '../../../../../../../../environments/environment';
-import {
-  InputComponent,
-  SelectorComponent,
-  TextareaComponent,
-  ToggleComponent,
-  IconComponent,
-  ButtonComponent,
-  SpinnerComponent,
-  AttachmentListComponent,
-  type AttachmentItem,
-} from '../../../../../../../shared/components';
+import { InputComponent } from '../../../../../../../shared/components/input/input.component';
+import { SelectorComponent } from '../../../../../../../shared/components/selector/selector.component';
+import { TextareaComponent } from '../../../../../../../shared/components/textarea/textarea.component';
+import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
+import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
+import { SpinnerComponent } from '../../../../../../../shared/components/spinner/spinner.component';
+import { AttachmentListComponent } from '../../../../../../../shared/components/attachment-list/attachment-list.component';
+import type { AttachmentItem } from '../../../../../../../shared/components/attachment-list/attachment-list.util';
 import {
   checkDocumentFile,
   DOCUMENT_KINDS,

@@ -205,6 +205,12 @@ export interface InvoicePdfData {
    * Si se informa se imprimen en lugar de los códigos crudos.
    */
   company_tax_responsibility_labels?: string[];
+  /** Título del documento; reemplaza el que sale de `invoice_type`. */
+  document_title?: string;
+  /** Título del recuadro de la contraparte (default `DATOS DEL CLIENTE`). */
+  counterparty_title?: string;
+  /** Rótulo de la huella (default `CUFE`; un documento soporte lleva `CUDS`). */
+  document_key_label?: string;
   /** Leyenda del pie; reemplaza la leyenda fija de «válida conforme a la DIAN». */
   validity_legend?: string;
   /**
@@ -560,7 +566,7 @@ export class InvoicePdfBuilder {
         // --- CUFE ---
         if (data.cufe) {
           doc.moveDown(0.8);
-          this.drawCufe(doc, L, data.cufe, opaque);
+          this.drawCufe(doc, L, data.cufe, opaque, data.document_key_label);
         }
 
         // --- QR Code ---
@@ -1019,7 +1025,8 @@ export class InvoicePdfBuilder {
       purchase_invoice: 'FACTURA DE COMPRA',
     };
 
-    const title = type_labels[data.invoice_type] || 'FACTURA';
+    const title =
+      data.document_title ?? (type_labels[data.invoice_type] || 'FACTURA');
     const center = { align: 'center' as const, width: L.content };
 
     doc
@@ -1111,7 +1118,11 @@ export class InvoicePdfBuilder {
     L: PdfLayout,
     data: InvoicePdfData,
   ): void {
-    this.drawSectionTitle(doc, L, 'DATOS DEL CLIENTE');
+    this.drawSectionTitle(
+      doc,
+      L,
+      data.counterparty_title ?? 'DATOS DEL CLIENTE',
+    );
 
     doc.font('Helvetica').fontSize(this.fs(L, 9));
 
@@ -1627,8 +1638,9 @@ export class InvoicePdfBuilder {
     L: PdfLayout,
     cufe: string,
     opaque = false,
+    label = 'CUFE',
   ): void {
-    this.drawSectionTitle(doc, L, 'CUFE');
+    this.drawSectionTitle(doc, L, label);
 
     doc.font('Courier').fontSize(this.fs(L, 7));
     if (opaque) {

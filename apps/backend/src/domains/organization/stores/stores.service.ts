@@ -49,6 +49,7 @@ import { StaffProvisioningService } from '@common/services/staff-provisioning.se
 import { PwaCacheService } from '@common/services/pwa-cache.service';
 import { ensureDefaultStoreHomeApp } from '../../store/apps/store-home/store-home-default';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
+import { keepStoredPanelOrder } from '@common/utils/panel-order.util';
 
 // Aggregated store dashboards tolerate 1-2 min of staleness → short TTL (ms).
 const STORE_DASHBOARD_CACHE_TTL_MS = 120_000;
@@ -595,6 +596,8 @@ export class StoresService {
           ? { ...merged[section], ...value }
           : value;
     }
+    // QUI-1392: el orden del panel solo cambia por su propia entrada.
+    keepStoredPanelOrder(merged, stored);
     return merged;
   }
 

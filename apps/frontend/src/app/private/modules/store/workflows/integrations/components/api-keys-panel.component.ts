@@ -13,7 +13,7 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 import { ApiKeyCreated, ApiKeyRow } from '../interfaces/integrations.interfaces';
 import { IntegrationsApiService } from '../services/integrations-api.service';
@@ -195,7 +195,7 @@ export class ApiKeysPanelComponent implements OnInit {
   }
 
   private dateText(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   private load(): void {

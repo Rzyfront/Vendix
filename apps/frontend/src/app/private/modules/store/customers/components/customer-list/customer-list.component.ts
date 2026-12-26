@@ -1,6 +1,7 @@
 import {
   Component,
   DestroyRef,
+  OnInit,
   TemplateRef,
   computed,
   effect,
@@ -56,6 +57,11 @@ export interface CustomerLocationFilter {
   city?: string;
 }
 
+export interface CustomerCrmFilter {
+  tag_id?: number;
+  segment_id?: number;
+}
+
 /** Customers added to or removed from a segment in one request (API limit). */
 const SEGMENT_BULK_MAX = 500;
 
@@ -90,6 +96,7 @@ const SEGMENT_BULK_MAX = 500;
         placeholder="Buscar clientes..."
         [filters]="filterConfigs()"
         [filterValues]="filterValues()"
+        [searchValue]="initialSearch()"
         [actions]="dropdownActions()"
         [isLoading]="loading()"
         (searchChange)="onSearch($event)"
@@ -215,7 +222,7 @@ const SEGMENT_BULK_MAX = 500;
     </app-card>
   `,
 })
-export class CustomerListComponent {
+export class CustomerListComponent implements OnInit {
   private currencyService = inject(CurrencyFormatService);
   private readonly crm = inject(CrmService);
   private readonly auth = inject(AuthFacade);
@@ -250,7 +257,12 @@ export class CustomerListComponent {
   /** Department/city filter, as the names stored on `addresses`. */
   readonly locationFilter = output<CustomerLocationFilter>();
   /** Segment/tag filter. Solo se emite lo que el usuario elige. */
-  readonly crmFilter = output<{ tag_id?: number; segment_id?: number }>();
+  readonly crmFilter = output<CustomerCrmFilter>();
+
+  /** QUI-1331 — filtros con los que se vuelve del detalle. Solo cuentan al abrir. */
+  readonly initialSearch = input('');
+  readonly initialLocation = input<CustomerLocationFilter>({});
+  readonly initialCrm = input<CustomerCrmFilter>({});
 
   /**
    * Valores vivos de la tienda. Si una lista viene vacia, su filtro no se
@@ -325,6 +337,11 @@ export class CustomerListComponent {
   private readonly memberships = signal<Map<number, CustomerCrmMemberships>>(new Map());
   private membershipsRequest = 0;
 
+  private opened = false;
+  private catalogReady = false;
+  /** Ya se restauró la ubicación, o la persona la cambió antes de que cargara. */
+  private locationTouched = false;
+
   constructor() {
     // Asegurar que la moneda esté cargada
     this.currencyService.loadCurrency();
@@ -334,8 +351,16 @@ export class CustomerListComponent {
       .listDepartments()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (departments) => this.departments.set(departments),
-        error: () => this.departments.set([]),
+        next: (departments) => {
+          this.departments.set(departments);
+          this.catalogReady = true;
+          this.restoreLocation();
+        },
+        error: () => {
+          this.departments.set([]);
+          this.catalogReady = true;
+          this.restoreLocation();
+        },
       });
 
     effect(() => {
@@ -527,6 +552,40 @@ export class CustomerListComponent {
     },
   ];
 
+  ngOnInit(): void {
+    this.opened = true;
+    const crm = this.initialCrm();
+    if (crm.segment_id || crm.tag_id) this.setCrmValues(crm);
+    this.restoreLocation();
+  }
+
+  setCrmValues({ segment_id, tag_id }: CustomerCrmFilter): void {
+    this.filterValues.update((values) => ({
+      ...values,
+      segment: segment_id ? String(segment_id) : null,
+      tag: tag_id ? String(tag_id) : null,
+    }));
+  }
+
+  /**
+   * El padre ya filtró por los nombres guardados; aquí solo se marcan los
+   * selectores cuando llega el catálogo. Lo que no se pueda marcar se quita,
+   * para no dejar un filtro aplicado que no se ve.
+   */
+  private restoreLocation(): void {
+    if (!this.opened || !this.catalogReady || this.locationTouched) return;
+    this.locationTouched = true;
+    const { state_province, city } = this.initialLocation();
+    if (!state_province && !city) return;
+    const code = this.departments().find((d) => d.name === state_province)?.code;
+    if (!code) {
+      this.emitLocationFilter();
+      return;
+    }
+    this.filterValues.update((values) => ({ ...values, department: code }));
+    this.loadMunicipalities(code, city);
+  }
+
   onSearch(query: string) {
     this.search.emit(query);
   }
@@ -542,7 +601,10 @@ export class CustomerListComponent {
 
     const locationChanged =
       department !== previous['department'] || city !== (previous['city'] ?? null);
-    if (locationChanged) this.emitLocationFilter();
+    if (locationChanged) {
+      this.locationTouched = true;
+      this.emitLocationFilter();
+    }
 
     const segmentId = toCrmFilterId(values['segment']);
     const tagId = toCrmFilterId(values['tag']);
@@ -553,13 +615,14 @@ export class CustomerListComponent {
   }
 
   clearFilters(): void {
+    this.locationTouched = true;
     this.filterValues.set({});
     this.municipalities.set([]);
     this.emitLocationFilter();
     this.crmFilter.emit({});
   }
 
-  private loadMunicipalities(departmentCode: string | null): void {
+  private loadMunicipalities(departmentCode: string | null, restoreCity?: string): void {
     this.municipalities.set([]);
     if (!departmentCode) return;
     this.dane
@@ -570,10 +633,21 @@ export class CustomerListComponent {
           // Ignore a late answer for a department that is no longer selected.
           if (this.filterValues()['department'] === departmentCode) {
             this.municipalities.set(rows);
+            this.restoreCity(restoreCity);
           }
         },
-        error: () => this.municipalities.set([]),
+        error: () => {
+          this.municipalities.set([]);
+          this.restoreCity(restoreCity);
+        },
       });
+  }
+
+  private restoreCity(name?: string): void {
+    if (!name) return;
+    const code = this.municipalities().find((m) => m.name === name)?.code;
+    if (code) this.filterValues.update((values) => ({ ...values, city: code }));
+    else this.emitLocationFilter();
   }
 
   /** Sends names, not DANE codes: `addresses` stores the names. */

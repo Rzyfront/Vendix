@@ -21,7 +21,10 @@ import type {
   SettleStopDto,
 } from '../interfaces/repartos.interface';
 import type { PublishPositionPoint } from '../../store/planillas-rutas/interfaces/route-tracking.interface';
-import type { DispatchNote } from '../../store/dispatch-notes/interfaces/dispatch-note.interface';
+import type {
+  ConfirmDispatchNoteItemSerialsDto,
+  DispatchNote,
+} from '../../store/dispatch-notes/interfaces/dispatch-note.interface';
 import type { DispatchNoteAddressPayload } from '../../../../shared/components/dispatch-note-address-editor/dispatch-note-address-editor.service';
 
 /**
@@ -105,9 +108,15 @@ export class RepartosService {
    * `POST /store/carrier/route/dispatch` — inicia el recorrido (status →
    * dispatched). 404 `CARRIER_NO_ACTIVE_ROUTE` si no hay ruta.
    */
-  dispatchRoute(routeId?: number | null): Observable<DispatchRoute> {
+  dispatchRoute(
+    routeId?: number | null,
+    item_serials?: ConfirmDispatchNoteItemSerialsDto[],
+  ): Observable<DispatchRoute> {
     return this.http
-      .post<any>(this.routeUrl('store/carrier/route/dispatch', routeId), {})
+      .post<any>(
+        this.routeUrl('store/carrier/route/dispatch', routeId),
+        item_serials ? { item_serials } : {},
+      )
       .pipe(
         map((r) => r.data as DispatchRoute),
         catchError((e) => this.handleError(e)),

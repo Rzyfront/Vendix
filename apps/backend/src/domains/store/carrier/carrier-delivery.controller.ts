@@ -29,6 +29,7 @@ import {
   ReleaseStopDto,
   CloseDispatchRouteDto,
   ReorderStopsDto,
+  RouteSerialsDto,
 } from '../dispatch-routes/dto';
 import { PublishPositionsDto } from '../dispatch-routes/tracking/dto/publish-positions.dto';
 import { UpdateDispatchNoteAddressDto } from '../dispatch-notes/dto';
@@ -146,8 +147,9 @@ export class CarrierDeliveryController {
   @Permissions('store:carrier:dispatch')
   async dispatchRoute(
     @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
+    @Body() dto?: RouteSerialsDto,
   ) {
-    const result = await this.carrierService.dispatch(route_id);
+    const result = await this.carrierService.dispatch(route_id, dto?.item_serials);
     return this.responseService.success(result, 'Ruta despachada');
   }
 

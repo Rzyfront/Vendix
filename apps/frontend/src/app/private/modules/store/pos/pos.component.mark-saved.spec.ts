@@ -23,7 +23,12 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
 
   const harness = () => {
     const component = Object.create(PosComponent.prototype) as any;
-    const cartService = { markSaved: jasmine.createSpy('markSaved') };
+    const live = { items: [{ id: 'line-1', finalPrice: 7000 }], summary: { total: 7000 } };
+    const cartService = {
+      markSaved: jasmine.createSpy('markSaved'),
+      getCurrentState: () => live,
+      saveOrder: jasmine.createSpy('saveOrder').and.callFake((work: () => unknown) => work()),
+    };
     const ordersService = {
       updateOrderFromEditor: jasmine.createSpy('updateOrderFromEditor').and.returnValue(of(savedOrder)),
       extractApiError: () => ({ message: 'No se pudo guardar' }),
@@ -42,9 +47,10 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
       readyToPayOrder: signal<any>(null),
       currentOrderId: signal<string | null>(null),
       currentOrderNumber: signal<string | null>(null),
-      cartState: signal<any>({ items: [{ id: 'line-1' }], summary: { total: 1000 } }),
+      // La copia de la pantalla todavía trae el precio anterior.
+      cartState: signal<any>({ items: [{ id: 'line-1', finalPrice: 1000 }], summary: { total: 1000 } }),
       destroyRef: { onDestroy: () => () => undefined },
-      buildEditorRequest: () => ({ items: [] }),
+      buildEditorRequest: (state: any) => ({ items: state.items.map((item: any) => item.finalPrice) }),
       fetchPaymentMethodsCatalog: jasmine.createSpy('fetchPaymentMethodsCatalog'),
     });
     return { component, cartService, ordersService };
@@ -55,8 +61,9 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
 
     component.updateExistingOrder();
 
-    expect(ordersService.updateOrderFromEditor).toHaveBeenCalledOnceWith('777', { items: [] });
-    expect(cartService.markSaved).toHaveBeenCalledTimes(1);
+    expect(ordersService.updateOrderFromEditor).toHaveBeenCalledOnceWith('777', { items: [7000] });
+    expect(cartService.saveOrder).toHaveBeenCalledTimes(1);
+    expect(cartService.markSaved).toHaveBeenCalledOnceWith(savedOrder);
     expect(component.editingOrder()).toBe(savedOrder);
     expect(component.toastService.success).toHaveBeenCalledOnceWith('Orden #ORD-777 guardada');
   });
@@ -76,7 +83,7 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
 
     component.onEditorUpdated(savedOrder);
 
-    expect(cartService.markSaved).toHaveBeenCalledTimes(1);
+    expect(cartService.markSaved).toHaveBeenCalledOnceWith(savedOrder);
     expect(component.currentOrderId()).toBe('777');
     expect(component.currentOrderNumber()).toBe('ORD-777');
   });
@@ -121,5 +128,75 @@ describe('POS «Cobrar saldo» y la propina que la orden ya traía (QUI-1362)', 
     const dto = charge({});
     expect('tip_amount' in dto).toBeFalse();
     expect(dto.amount).toBe(110000);
+  });
+});
+
+describe('POS «Cobrar saldo» con varios métodos', () => {
+  const setup = (charging = false) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const flowPayOrder = jasmine.createSpy('flowPayOrder').and.returnValue(of({}));
+    Object.assign(component, {
+      ordersService: { flowPayOrder },
+      toastService: { success: () => undefined, error: () => undefined, warning: () => undefined },
+      readyToPayOrder: signal<any>({ id: 777, grand_total: 11933.33 }),
+      isCharging: signal(charging),
+      chargeModalOpen: signal(true),
+      destroyRef: { onDestroy: () => () => undefined },
+      focusSearchSoon: () => undefined,
+      refreshReadyToPayOrder: () => undefined,
+    });
+    return { component, flowPayOrder };
+  };
+  const submit = {
+    storePaymentMethodId: 1,
+    methodType: 'cash',
+    amount: 11933.33,
+    mode: 'contado',
+    legs: [
+      { storePaymentMethodId: 1, methodType: 'cash', amount: 5000, amountReceived: 10000 },
+      { storePaymentMethodId: 3, methodType: 'bank_transfer', amount: 6933.33, bankAccountId: 8 },
+    ],
+  };
+
+  it('registra cada método con su monto, no todo en el primero', () => {
+    const { component, flowPayOrder } = setup();
+    component.onPaymentSubmitted(submit);
+    const dto = flowPayOrder.calls.mostRecent().args[1];
+    expect(dto.amount).toBeUndefined();
+    expect(dto.payments).toEqual([
+      { store_payment_method_id: 1, amount: 5000, amount_received: 10000 },
+      { store_payment_method_id: 3, amount: 6933.33, bank_account_id: 8 },
+    ]);
+  });
+
+  it('con un método, la propina va dentro del monto y reemplaza a la anterior', () => {
+    const { component, flowPayOrder } = setup();
+    const single = { ...submit, legs: undefined, amount: 50000, tip: 5000 };
+    component.onPaymentSubmitted(single);
+    expect(flowPayOrder.calls.mostRecent().args[1].amount).toBe(55000);
+
+    component.isCharging.set(false);
+    component.readyToPayOrder.set({ id: 777, grand_total: 50000, tip_amount: '2000.00' });
+    component.onPaymentSubmitted(single);
+    expect(flowPayOrder.calls.mostRecent().args[1].amount).toBe(53000);
+  });
+
+  it('mientras un cobro está en curso no envía otro', () => {
+    const { component, flowPayOrder } = setup(true);
+    component.onPaymentSubmitted(submit);
+    expect(flowPayOrder).not.toHaveBeenCalled();
+  });
+});
+
+// QUI-1228 — «¿Necesitas modificar los horarios?» lleva a los horarios, no a los datos de la tienda.
+describe('POS fuera de horario: botón de Configuración (QUI-1228)', () => {
+  it('abre la dirección de los horarios', () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const navigate = jasmine.createSpy('navigate');
+    Object.assign(component, { router: { navigate } });
+
+    component.goToSettings();
+
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/general/venta'], { fragment: 'section-hours' });
   });
 });

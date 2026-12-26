@@ -9,6 +9,7 @@ import {
   GATE_RETRY_BY_REQUESTER,
   consumeApproval,
   enforceApproval,
+  peekApproval,
   requestApproval,
 } from './approval-gate';
 import { ApprovalGateProcessor, GateOutboxRow } from './approval-gate.processor';
@@ -136,6 +137,43 @@ describe('approval gate (P1.3)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  it('peekApproval avisa lo que pasaría sin abrir ninguna solicitud', async () => {
+    seedDefinition(kit.db, governingFlow());
+    asRequester();
+    expect(await peekApproval(kit.prisma, PO_INPUT(1_000_000))).toEqual({ status: 'free' });
+    expect(await peekApproval(kit.prisma, PO_INPUT())).toEqual({ status: 'would_request' });
+    expect(gates()).toHaveLength(0);
+    expect(outbox('gate_start')).toHaveLength(0);
+
+    await requestApproval(kit.prisma, PO_INPUT());
+    expect((await peekApproval(kit.prisma, PO_INPUT())).status).toBe('pending');
+    expect(gates()).toHaveLength(1);
+  });
+
+  it('peekApproval de un pago mira la solicitud de ESE pago, no la de otro', async () => {
+    const d = governingFlow(10) as any;
+    d.key = 'pagos';
+    d.subject = undefined;
+    d.governs = { operation: 'supplier_payment.register', min_amount: 10 };
+    seedDefinition(kit.db, d);
+    const pay = (amount: number) => ({
+      operation: 'supplier_payment.register' as const,
+      entity_type: 'purchase_order',
+      entity_id: 7,
+      amount,
+      context: { amount },
+      request: { method: 'pay', args: [7, { amount }] },
+    });
+    expect(await peekApproval(kit.prisma, pay(500))).toEqual({ status: 'would_request' });
+    await requestApproval(kit.prisma, pay(500));
+    expect((await peekApproval(kit.prisma, pay(500))).status).toBe('pending');
+    expect(await peekApproval(kit.prisma, pay(300))).toEqual({ status: 'would_request' });
+    // Rechazado: repetirlo abre una solicitud nueva, igual que requestApproval.
+    gates()[0].status = 'rejected';
+    expect(await peekApproval(kit.prisma, pay(500))).toEqual({ status: 'would_request' });
+    expect(gates()).toHaveLength(1);
+  });
+
   it('no governing flow, or an amount under the threshold: the operation is free', async () => {
     expect(await requestApproval(kit.prisma, PO_INPUT())).toEqual({ status: 'free' });
     seedDefinition(kit.db, governingFlow());
@@ -208,7 +246,7 @@ describe('approval gate (P1.3)', () => {
     await kit.prisma.$transaction((tx: any) => consumeApproval(tx, decision));
     await expect(
       kit.prisma.$transaction((tx: any) => consumeApproval(tx, decision)),
-    ).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'WORKFLOW_APPROVAL_PENDING' }) });
+    ).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'WORKFLOW_APPROVAL_USED' }) });
   });
 
   it('expense saved without its request (QUI-1270): approve opens it, answers 409 and does not write', async () => {

@@ -6,7 +6,7 @@ import {
   TestBed,
 } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Observable, Subject, of } from 'rxjs';
 
 import { HomeComponent } from './home.component';
 import { CatalogService } from '../../services/catalog.service';
@@ -292,5 +292,62 @@ describe('HomeComponent · logo del slider (QUI-1310)', () => {
     const config = withSlider({ enabled: true });
     config.store_logo_url = '';
     expect(create(config).slider_profile_logo()).toBeNull();
+  });
+});
+
+/** Velocidad: los destacados se piden una vez, con el límite de la tienda. */
+describe('HomeComponent · destacados sin consultas repetidas', () => {
+  function open(config$: Observable<unknown>) {
+    const getProducts = jasmine.createSpy('getProducts').and.returnValue(of({ data: [] }));
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: CatalogService, useValue: { getProducts, getPublicConfig: () => of({ data: {} }) } },
+        { provide: CartService, useValue: {} },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        { provide: StoreUiService, useValue: {} },
+        { provide: TableContextService, useValue: {} },
+        {
+          provide: StoreSeoService,
+          useValue: { listingPage: () => null, apply: () => {}, release: () => {} },
+        },
+        {
+          provide: TenantFacade,
+          useValue: {
+            domainConfig$: config$,
+            getCurrentTenantConfig: () => null,
+            getCurrentStore: () => null,
+          },
+        },
+        { provide: AuthFacade, useValue: { isAuthenticated$: of(false) } },
+        { provide: ToastService, useValue: {} },
+      ],
+    });
+    TestBed.overrideTemplate(HomeComponent, '');
+    TestBed.createComponent(HomeComponent).componentInstance.ngOnInit();
+    return getProducts;
+  }
+
+  const config = (limit: number) => ({
+    customConfig: {
+      ecommerce: { home_sections: { featured_products: { enabled: true, limit } } },
+    },
+  });
+
+  it('con la configuración ya disponible hace una sola consulta', () => {
+    const getProducts = open(of(config(8)));
+    expect(getProducts).toHaveBeenCalledTimes(1);
+    expect(getProducts.calls.mostRecent().args[0].limit).toBe(8);
+  });
+
+  it('si la configuración llega después, solo repite cuando cambia lo que se pide', () => {
+    const late$ = new Subject<unknown>();
+    const getProducts = open(late$);
+    expect(getProducts).toHaveBeenCalledTimes(1);
+
+    late$.next(config(16));
+    expect(getProducts).toHaveBeenCalledTimes(1);
+    late$.next(config(4));
+    expect(getProducts).toHaveBeenCalledTimes(2);
   });
 });

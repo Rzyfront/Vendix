@@ -23,6 +23,7 @@ import {
   ExogenousRule,
   ExogenousTemplateConcept,
 } from './exogenous-config.interface';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 interface ConfigFormatOption {
   code: string;
@@ -617,7 +618,7 @@ export class ExogenousConfigEditorComponent {
     const date = new Date(value);
     return Number.isNaN(date.getTime())
       ? ''
-      : date.toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
+      : date.toLocaleString('es-CO', panelHour({ dateStyle: 'medium', timeStyle: 'short' }));
   }
 
   private blankRule(column_code: string, source: ExogenousDataSource): ExogenousRule {

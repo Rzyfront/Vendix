@@ -2,7 +2,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 
 import { parseApiError } from '../../core/utils/parse-api-error';
-import { SaveRequirement } from '../components/index';
+import { SaveRequirement } from '../components/save-requirements-modal/save-requirements.interface';
 import {
   FISCAL_RESTRICTION_MAP,
   FiscalConfigChecklistItem,

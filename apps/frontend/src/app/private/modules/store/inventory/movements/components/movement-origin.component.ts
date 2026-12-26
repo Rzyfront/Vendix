@@ -4,7 +4,7 @@ import { RouterLink } from '@angular/router';
 import { BadgeComponent, IconComponent } from '../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   kitchenStatusVariant,
   orderStateVariant,
@@ -344,6 +344,6 @@ export class MovementOriginComponent {
   }
 
   private dateTime(value: string | null | undefined): string {
-    return value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '';
+    return value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '';
   }
 }

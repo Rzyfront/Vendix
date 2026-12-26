@@ -1,3 +1,4 @@
+import { readBackLine } from '../../../ai-engine/tools/applied-output';
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -214,6 +215,7 @@ export class VexiActivityService {
       return;
     }
 
+    const readback = readBackLine(input.output);
     try {
       const row = await this.prisma.ai_messages.create({
         data: {
@@ -229,6 +231,8 @@ export class VexiActivityService {
               // Truncated to the same budget the loop uses when it persists a
               // result, so `wasApplied`'s tolerance for truncation still holds.
               result: input.output.slice(0, APPLIED_RESULT_MAX_CHARS),
+              // Aparte del resultado recortado: lo lee la continuación.
+              ...(readback ? { readback } : {}),
               ...(input.agent_key ? { agent_key: input.agent_key } : {}),
             },
           ],

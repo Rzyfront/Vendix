@@ -20,7 +20,7 @@ export function createPlaybookTools(): RegisteredTool[] {
       domain: 'playbooks',
       readOnly: true,
       description:
-        'Busca procesos Vendix de la versión publicada por intención. Devuelve títulos, entradas, disponibilidad y costo, no cuerpos ni permisos nuevos. Solo dentro de un turno autorizado.',
+        'Busca, por intención, guías paso a paso de procesos de Vendix ya publicadas. Úsala para «¿cómo hago el cierre del mes?» o «guíame para abrir la tienda del día», antes de un proceso de varios pasos. No la uses para instrucciones de una tarea puntual (search_skills), recetas de productos (search_recipes) ni artículos de ayuda (search_help). Requiere un turno de Vex o Vexi que autorice procesos. Devuelve títulos, datos de entrada, disponibilidad y costo, no el contenido ni permisos nuevos. Ejemplo: {"query":"cierre de caja","limit":3}.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -30,7 +30,7 @@ export function createPlaybookTools(): RegisteredTool[] {
             maxLength: 500,
             description: 'Intención concreta del proceso.',
           },
-          limit: { type: 'integer', minimum: 1, maximum: 10 },
+          limit: { type: 'integer', minimum: 1, maximum: 10, description: 'Cuántos procesos traer (máximo 10).' },
         },
         required: ['query'],
       },
@@ -45,13 +45,13 @@ export function createPlaybookTools(): RegisteredTool[] {
       domain: 'playbooks',
       readOnly: true,
       description:
-        'Carga una sección de un proceso publicado por id y versión exactos. Máximo dos procesos activos; presupuesto inicial 2000 tokens por proceso. Poda herramientas no autorizadas y no autoriza escrituras ni sustituye verificaciones.',
+        'Carga una sección de una guía de proceso publicada, con su id y versión exactos. Úsala para «sigamos ese proceso» después de encontrarlo. No la uses para buscar cuál existe (search_playbooks) ni para cargar una receta de producto (load_recipe). Requiere un turno de Vex o Vexi que autorice procesos y el id y la versión que dio search_playbooks; máximo dos procesos activos y 2000 tokens iniciales por proceso. Devuelve la sección, sin las herramientas que no tengas permitidas; no autoriza cambios ni reemplaza las verificaciones.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          id: { type: 'string', maxLength: 100 },
-          version: { type: 'string', maxLength: 40 },
+          id: { type: 'string', maxLength: 100, description: 'Id del proceso, de search_playbooks.' },
+          version: { type: 'string', maxLength: 40, description: 'Versión exacta del proceso.' },
           section: {
             type: 'string',
             maxLength: 100,

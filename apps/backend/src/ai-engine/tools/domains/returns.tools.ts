@@ -1,4 +1,4 @@
-import { HttpException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
@@ -6,13 +6,24 @@ import {
   return_order_type_enum,
 } from '@prisma/client';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
 import { ReturnOrdersService } from '../../../domains/store/orders/return-orders/return-orders.service';
 import { CreateReturnOrderDto } from '../../../domains/store/orders/return-orders/dto/create-return-order.dto';
 import { UpdateReturnOrderDto } from '../../../domains/store/orders/return-orders/dto/update-return-order.dto';
+import {
+  StockControlReader,
+  describeOff,
+  isOff,
+  offNextStep,
+  planStockControl,
+  stockControlResult,
+} from './stock-control.helper';
+import { describeToolError } from '../tool-error-guide';
+import { readBack } from './read-back';
 
 export interface ReturnToolDeps {
   returnOrdersService: ReturnOrdersService;
+  /** Dice qué productos manejan inventario. */
+  adjustmentsService?: StockControlReader;
 }
 
 // QUI-893 B1 — only supplier returns live here. A customer return (goods and
@@ -91,35 +102,6 @@ function toValidatedDto<T extends object>(
   };
 }
 
-function describeError(error: unknown): { code?: string; message: string } {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
-}
-
 function toPositiveInt(value: unknown): number | null {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) return null;
@@ -155,7 +137,53 @@ function returnLabel(r: any): string {
  * handler, porque el preview es proyección, no transacción.
  */
 export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
-  const { returnOrdersService } = deps;
+  const { returnOrdersService, adjustmentsService } = deps;
+
+  /** Líneas que se procesan y cuáles no manejan inventario (solo informa). */
+  async function processControl(order: any, items: any[]) {
+    const ids = new Set(items.map((raw) => Number(raw.id)));
+    const lines: any[] = (order.return_order_items ?? []).filter((line: any) =>
+      ids.has(Number(line.id)),
+    );
+    const control = await planStockControl(adjustmentsService, lines);
+    return {
+      control,
+      moved: lines.filter((line) => !isOff(control, line)).length,
+    };
+  }
+
+  const HOW_TO_CHECK = 'el módulo de Devoluciones';
+
+  /** Lo que quedó guardado de la devolución, leído de nuevo. */
+  const readSavedReturn = (returnId: number) =>
+    readBack(
+      () => returnOrdersService.findOne(returnId),
+      (saved: any) => ({
+        estado: saved.status,
+        tipo: RETURN_TYPE_LABEL[String(saved.type)] ?? saved.type,
+        proveedor_id: saved.partner_id ?? null,
+        orden_relacionada_id: saved.related_order_id ?? null,
+        remision_relacionada_id: saved.related_dispatch_id ?? null,
+        motivo_id: saved.reason_id ?? null,
+        lineas: (saved.return_order_items ?? []).map(compactReturnLine),
+      }),
+      HOW_TO_CHECK,
+    );
+
+  /** Borrada = la lectura responde «no encontrada»; otro fallo no lo prueba. */
+  const readDeletedReturn = (returnId: number) =>
+    readBack(
+      () =>
+        returnOrdersService.findOne(returnId).then(
+          () => ({ eliminada: false }),
+          (error: unknown) => {
+            if (error instanceof NotFoundException) return { eliminada: true };
+            throw error;
+          },
+        ),
+      (saved) => saved,
+      HOW_TO_CHECK,
+    );
 
   async function resolveReturnOrPreviewError(
     returnId: number,
@@ -164,7 +192,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
       const order = await returnOrdersService.findOne(returnId);
       return { ok: true, order };
     } catch (error) {
-      const info = describeError(error);
+      const info = describeToolError(error);
       return {
         ok: false,
         preview: previewError(
@@ -215,14 +243,15 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'returns',
       description:
-        'Crea, edita, procesa, cancela o elimina devoluciones A PROVEEDOR (purchase_return). Las devoluciones de CLIENTES no van aquí: se hacen con preview_refund + refund_order (Reembolsar desde el detalle de la orden). Solo el borrador acepta edición o proceso; procesar mueve stock (reingreso/baja/reparación) y no mueve dinero; cancelar cierra sin mover stock. Acciones: create (type + lines), update (solo borrador, sin líneas), process (process_items con acción por línea), cancel, delete.',
+        'Crea, edita, procesa, cancela o elimina devoluciones a proveedor. Úsala para «devuélvele al proveedor 2 cajas que llegaron dañadas» o «procesa la devolución 12». No la uses para devolver dinero o productos de un cliente (preview_refund y refund_order, o Reembolsar en el detalle de la orden). Requiere para editar o procesar que la devolución esté en borrador; para crear, type y al menos una línea (lines). Procesar mueve stock (reingreso, baja o reparación) sin mover dinero; cancelar cierra sin mover stock; borrar una ya procesada no revierte el stock. Al editar no se cambian las líneas. Devuelve el número de la devolución y su estado. Ejemplo: {"action":"create","type":"purchase_return","lines":[{"product_id":9,"quantity":2,"condition":"damaged"}]}.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
             enum: ['create', 'update', 'process', 'cancel', 'delete'],
-            description: 'Acción sobre la devolución.',
+            description:
+              'Acción: create (crear), update (editar), process (procesar), cancel (cancelar) o delete (eliminar).',
           },
           return_id: {
             type: 'number',
@@ -243,7 +272,10 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             type: 'string',
             enum: ['purchase_order'],
           },
-          related_dispatch_id: { type: 'number' },
+          related_dispatch_id: {
+            type: 'number',
+            description: 'Id de la remisión relacionada.',
+          },
           partner_id: {
             type: 'number',
             description: 'Proveedor.',
@@ -252,11 +284,14 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             type: 'string',
             enum: ['supplier'],
           },
-          reason_id: { type: 'number' },
+          reason_id: {
+            type: 'number',
+            description: 'Id del motivo de devolución.',
+          },
           lines: {
             type: 'array',
             description:
-              'Líneas (requerido para create): product_id, quantity y condition opcional.',
+              'Líneas (requerido para create): product_id, quantity y condition opcional (good, buen estado, por defecto; damaged, dañado).',
             items: {
               type: 'object',
               properties: {
@@ -271,7 +306,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
           process_items: {
             type: 'array',
             description:
-              'Líneas a procesar (requerido para process): id de línea + action (restock/write_off/repair) + location_id opcional.',
+              'Líneas a procesar (requerido para process): id de línea, action (restock reingresa, write_off da de baja, repair envía a reparación) y location_id (bodega) opcional.',
             items: {
               type: 'object',
               properties: {
@@ -308,7 +343,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
         if (!context.store_id && !context.organization_id) {
           return previewError(
             'Devolución',
-            'Sin tienda ni organización en contexto.',
+            'Sin tienda ni organización en contexto: entra a la tienda y pídelo desde ahí.',
           );
         }
 
@@ -358,7 +393,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
           if (!returnId) {
             return previewError(
               'Devolución',
-              `${action} exige return_id.`,
+              `${action} exige return_id: es el número de la devolución, que se ve en el módulo de Devoluciones.`,
             );
           }
           const resolved = await resolveReturnOrPreviewError(returnId);
@@ -419,7 +454,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             if (!items.length) {
               return previewError(
                 label,
-                'process exige process_items con id de línea + action.',
+                'process exige process_items: por cada línea, su id y la acción (restock, write_off o repair).',
               );
             }
             const unknown = items.find(
@@ -442,6 +477,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
                 return `${line?.product ?? `línea #${raw.id}`} x${line?.quantity ?? '?'} → ${what}`;
               })
               .join('; ');
+            const { control, moved } = await processControl(order, items);
             return {
               status: 'warning',
               target: label,
@@ -450,7 +486,9 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
                   field: 'status',
                   label: 'Estado',
                   from: 'draft',
-                  to: 'processed (mueve stock, sin mover dinero)',
+                  to: moved
+                    ? 'processed (mueve stock, sin mover dinero)'
+                    : 'processed (sin mover stock ni dinero)',
                 },
                 {
                   field: 'items',
@@ -459,8 +497,15 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
                   to: detail,
                 },
               ],
-              message:
-                'Procesar es irreversible: reingresa o da de baja el stock.',
+              message: [
+                control.off.length ? describeOff(control.off) : '',
+                offNextStep(control.off),
+                moved
+                  ? 'Procesar es irreversible: reingresa o da de baja el stock.'
+                  : 'Procesar es irreversible.',
+              ]
+                .filter(Boolean)
+                .join(' '),
               domain: 'returns',
             };
           }
@@ -469,7 +514,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             if (order.status === return_order_status_enum.processed) {
               return previewError(
                 label,
-                'La devolución ya está procesada: no puede cancelarse.',
+                'La devolución ya está procesada: no puede cancelarse y su stock ya se movió.',
               );
             }
             if (order.status === return_order_status_enum.cancelled) {
@@ -514,7 +559,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             domain: 'returns',
           };
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           return previewError('Devolución', info.message);
         }
       },
@@ -531,7 +576,12 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               );
             }
             const checked = buildCreateDto(args);
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) {
+              return toolError(
+                checked.message,
+                'Corrige los campos indicados; para crear hacen falta type y lines.',
+              );
+            }
             const created = await returnOrdersService.create(checked.dto);
             const kind =
               RETURN_TYPE_LABEL[String(created.type)] ?? created.type;
@@ -539,6 +589,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               resumen: `Devolución #${created.id} creada (${kind}, borrador)`,
               return_id: created.id,
               status: created.status ?? 'draft',
+              ...(await readSavedReturn(created.id)),
               siguiente_paso:
                 'Procésala con manage_return_orders (process) indicando la acción por línea.',
             });
@@ -546,7 +597,10 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
 
           const returnId = toPositiveInt(args.return_id);
           if (!returnId) {
-            return toolError(`${action} exige return_id.`);
+            return toolError(
+              `${action} exige return_id.`,
+              'El número de la devolución se ve en el módulo de Devoluciones.',
+            );
           }
           // Re-verificación común: sigue existiendo y se re-lee su estado.
           let fresh: any;
@@ -555,6 +609,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
           } catch {
             return toolError(
               `La devolución ${returnId} ya no existe.`,
+              'Revisa el número en el módulo de Devoluciones.',
             );
           }
 
@@ -562,11 +617,13 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             if (fresh.status !== return_order_status_enum.draft) {
               return toolError(
                 `La devolución ${returnId} pasó a «${fresh.status}»: solo un borrador acepta ediciones.`,
+                'Revisa la devolución en el módulo de Devoluciones para ver su estado y líneas actuales.',
               );
             }
             if (Array.isArray(args.lines) && args.lines.length) {
               return toolError(
                 'Las líneas no se editan por esta vía: manda solo campos escalares.',
+                'Para cambiar líneas, elimina el borrador con action delete y créalo de nuevo.',
               );
             }
             const checked = toValidatedDto(UpdateReturnOrderDto, {
@@ -590,7 +647,9 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
                 ? { reason_id: Number(args.reason_id) }
                 : {}),
             });
-            if (!checked.ok) return toolError(checked.message);
+            if (!checked.ok) {
+              return toolError(checked.message, 'Corrige los campos indicados.');
+            }
             const updated = await returnOrdersService.update(
               returnId,
               checked.dto,
@@ -599,6 +658,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               resumen: `Devolución #${returnId} actualizada (sigue en ${updated.status ?? 'draft'})`,
               return_id: returnId,
               status: updated.status ?? 'draft',
+              ...(await readSavedReturn(returnId)),
             });
           }
 
@@ -606,6 +666,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             if (fresh.status !== return_order_status_enum.draft) {
               return toolError(
                 `La devolución ${returnId} pasó a «${fresh.status}»: solo un borrador puede procesarse.`,
+                'Revisa la devolución en el módulo de Devoluciones para ver su estado y líneas actuales.',
               );
             }
             const items = Array.isArray(args.process_items)
@@ -614,6 +675,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             if (!items.length) {
               return toolError(
                 'process exige process_items con id de línea + action.',
+                'Revisa la devolución en el módulo de Devoluciones para ver su estado y líneas actuales.',
               );
             }
             const lines = (fresh.return_order_items ?? []).map(
@@ -625,6 +687,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               ) {
                 return toolError(
                   `La línea #${raw.id} no pertenece a la devolución ${returnId}.`,
+                  'Revisa la devolución en el módulo de Devoluciones para ver su estado y líneas actuales.',
                 );
               }
               if (
@@ -634,6 +697,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               ) {
                 return toolError(
                   `action "${raw.action}" inválida en la línea #${raw.id}. Usa restock, write_off o repair.`,
+                  'Pregunta a la persona qué hacer con esa línea.',
                 );
               }
               if (
@@ -643,9 +707,11 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               ) {
                 return toolError(
                   `location_id inválido en la línea #${raw.id}.`,
+                  'Usa get_inventory_locations para elegir la bodega.',
                 );
               }
             }
+            const { control, moved } = await processControl(fresh, items);
             const processed = await returnOrdersService.process(
               returnId,
               items.map((raw: any) => ({
@@ -658,9 +724,14 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               })),
             );
             return JSON.stringify({
-              resumen: `Devolución #${returnId} procesada: ${items.length} línea(s) con stock movido`,
+              resumen: `Devolución #${returnId} procesada: ${moved} línea(s) con stock movido${control.off.length ? `. ${describeOff(control.off)}` : ''}`,
               return_id: returnId,
               status: processed.status ?? 'processed',
+              ...(await readSavedReturn(returnId)),
+              ...(adjustmentsService && stockControlResult(control)),
+              ...(offNextStep(control.off) && {
+                next_step: offNextStep(control.off),
+              }),
             });
           }
 
@@ -668,11 +739,13 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
             if (fresh.status === return_order_status_enum.processed) {
               return toolError(
                 `La devolución ${returnId} ya está procesada: no puede cancelarse.`,
+                'Su stock ya se movió; si hay un error se corrige con un ajuste de inventario.',
               );
             }
             if (fresh.status === return_order_status_enum.cancelled) {
               return toolError(
                 `La devolución ${returnId} ya está cancelada: nada que cancelar.`,
+                'No hay nada más que hacer con esa devolución.',
               );
             }
             const cancelled = await returnOrdersService.cancel(returnId);
@@ -680,22 +753,31 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
               resumen: `Devolución #${returnId} cancelada (sin mover stock)`,
               return_id: returnId,
               status: cancelled.status ?? 'cancelled',
+              ...(await readSavedReturn(returnId)),
             });
           }
 
           if (action === 'delete') {
             await returnOrdersService.remove(returnId);
+            const deleted = await readDeletedReturn(returnId);
+            const stillThere = deleted.verificado && !deleted.quedo.eliminada;
             return JSON.stringify({
-              resumen: `Devolución #${returnId} eliminada`,
+              resumen: stillThere
+                ? `La devolución #${returnId} sigue existiendo: no quedó eliminada`
+                : deleted.verificado
+                  ? `Devolución #${returnId} eliminada`
+                  : `Se envió la eliminación de la devolución #${returnId}, pero no pude comprobarla`,
               return_id: returnId,
+              ...deleted,
             });
           }
 
           return toolError(
             `action "${action}" inválida. Usa create, update, process, cancel o delete.`,
+            'Elige una de esas acciones.',
           );
         } catch (error) {
-          const info = describeError(error);
+          const info = describeToolError(error);
           if (info.code === CUSTOMER_RETURN_CODE) {
             return toolError(
               CUSTOMER_RETURN_MESSAGE,
@@ -705,7 +787,7 @@ export function createReturnTools(deps: ReturnToolDeps): RegisteredTool[] {
           }
           return toolError(
             info.message,
-            'Lee la devolución (GET /store/return-orders/:id) para ver su estado y líneas actuales.',
+            'Revisa la devolución en el módulo de Devoluciones para ver su estado y líneas actuales.',
             info.code,
           );
         }

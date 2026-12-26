@@ -200,7 +200,7 @@ export class ServiceStationsService {
     if (!domain?.hostname) {
       throw new VendixHttpException(
         ErrorCodes.STATION_014,
-        'Configura y activa un dominio para tu tienda (Configuración > Dominios) para usar el QR público.',
+        'Configura y activa un dominio para tu tienda (Configuración → Legal y dominios) para usar el QR público.',
       );
     }
     const base = /^https?:\/\//i.test(domain.hostname) ? domain.hostname : `https://${domain.hostname}`;

@@ -1,7 +1,8 @@
-// The shared node_modules of the worktrees may lack nodemailer; providers are
-// replaced by a mock below, so a virtual module is enough.
-jest.mock('nodemailer', () => ({ createTransport: jest.fn() }), { virtual: true });
+// Not `virtual`: nodemailer is installed, and a virtual mock is skipped when an
+// earlier spec of the same Jest worker already resolved the real package.
+jest.mock('nodemailer', () => ({ createTransport: jest.fn() }));
 
+import { createTransport } from 'nodemailer';
 import { EmailService } from './email.service';
 import type {
   EmailProvider,
@@ -45,7 +46,6 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       sendVerificationEmail: jest.fn().mockResolvedValue({ ...SENT }),
       sendPasswordResetEmail: jest.fn().mockResolvedValue({ ...SENT }),
       sendWelcomeEmail: jest.fn().mockResolvedValue({ ...SENT }),
-      sendOnboardingEmail: jest.fn().mockResolvedValue({ ...SENT }),
       sendInvitationEmail: jest.fn().mockResolvedValue({ ...SENT }),
     };
   }
@@ -499,6 +499,47 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       );
       expect(resolve).not.toHaveBeenCalled();
       expect(provider.sendEmail.mock.calls.every((call) => call[4] === from)).toBe(true);
+    });
+  });
+});
+
+describe('EmailService — configuración del proveedor', () => {
+  const env = process.env;
+
+  beforeEach(() => {
+    process.env = { NODE_ENV: 'test' };
+    jest.mocked(createTransport).mockClear();
+  });
+  afterEach(() => {
+    process.env = env;
+  });
+
+  it('el correo sale por el proveedor configurado, con su configuración completa', async () => {
+    const sendMail = jest.fn().mockResolvedValue({ messageId: 'm1' });
+    jest.mocked(createTransport).mockReturnValueOnce({ sendMail } as never);
+    const fixed: Record<string, string> = {
+      EMAIL_PROVIDER: 'ses',
+      SMTP_PORT: '2587',
+      SMTP_SECURE: 'true',
+    };
+    const config = { get: (key: string) => fixed[key] ?? `valor-${key}` };
+    const service = new EmailService(config as never);
+
+    const [transport] = jest.mocked(createTransport).mock.calls[0] as unknown as [
+      { host: string; port: number; secure: boolean; auth: Record<string, string> },
+    ];
+    expect(transport).toMatchObject({ host: 'valor-SMTP_HOST', port: 2587, secure: true });
+    expect(Object.values(transport.auth)).toEqual([
+      expect.stringMatching(/^valor-/),
+      expect.stringMatching(/^valor-/),
+    ]);
+
+    const result = await service.sendVerificationEmail('a@x.co', 'token-1', 'Ana');
+    expect(result.success).toBe(true);
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(sendMail.mock.calls[0][0]).toMatchObject({
+      to: 'a@x.co',
+      html: expect.stringContaining('token-1'),
     });
   });
 });

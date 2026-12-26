@@ -43,6 +43,7 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
         create: jest.fn(),
       },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
       bookings: { updateMany: jest.fn() },
       order_items: { findMany: jest.fn().mockResolvedValue([]), update: jest.fn() },
       order_item_options: { count: jest.fn().mockResolvedValue(0) },

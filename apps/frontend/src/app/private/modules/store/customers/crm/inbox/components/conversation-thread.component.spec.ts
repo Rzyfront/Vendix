@@ -2,6 +2,7 @@ import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { CrmAgentStateView, CrmConversation, CrmMessage } from '../crm-inbox.interface';
+import { ChatOrderModalComponent } from '../chat-order/chat-order-modal.component';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
 import { ConversationCustomerComponent } from './conversation-customer.component';
 import { ConversationThreadComponent, ThreadAction } from './conversation-thread.component';
@@ -683,5 +684,143 @@ describe('ConversationThreadComponent customer', () => {
     const name = host.querySelector('[data-testid="thread-name"] a');
     expect(name?.textContent?.trim()).toBe('Óptica Panorama SAS');
     expect(name?.getAttribute('href')).toBe('/admin/customers/8');
+  });
+});
+
+/** QUI-1312: choosing messages to create an order. */
+describe('ConversationThreadComponent order from messages', () => {
+  const conversation = {
+    id: 3,
+    channel: 'whatsapp',
+    contact_address: '+573005551234',
+    status: 'open',
+    customer: { id: 5, first_name: 'Ana', last_name: 'Ruiz' },
+    created_at: '2026-12-23T15:00:00.000Z',
+    window_open: true,
+  } as unknown as CrmConversation;
+  const message = (id: number, extra: Partial<CrmMessage> = {}): CrmMessage =>
+    ({
+      id,
+      conversation_id: 3,
+      direction: 'inbound',
+      channel: 'whatsapp',
+      status: 'received',
+      body: `Mensaje ${id}`,
+      media: [],
+      created_at: '2026-12-23T15:00:00.000Z',
+      ...extra,
+    }) as unknown as CrmMessage;
+
+  let fixture: ComponentFixture<ConversationThreadComponent>;
+  let host: HTMLElement;
+
+  async function settle(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  async function render(allowed = true): Promise<void> {
+    TestBed.configureTestingModule({
+      imports: [ConversationThreadComponent],
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
+    });
+    TestBed.overrideComponent(ConversationThreadComponent, {
+      remove: {
+        imports: [
+          EmailMessageCardComponent,
+          MessageComposerComponent,
+          ConversationCustomerComponent,
+          ChatOrderModalComponent,
+        ],
+      },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    fixture = TestBed.createComponent(ConversationThreadComponent);
+    fixture.componentRef.setInput('conversation', conversation);
+    fixture.componentRef.setInput('messages', [
+      message(1),
+      message(2),
+      message(3, { channel: 'internal_note', body: 'Nota del equipo' }),
+      message(4, {
+        channel: 'internal_note',
+        is_automatic: true,
+        body: 'Orden ORD90 creada',
+        order_id: 90,
+      }),
+    ]);
+    fixture.componentRef.setInput('canCreateOrder', allowed);
+    host = fixture.nativeElement as HTMLElement;
+    await settle();
+  }
+
+  const find = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const boxes = () => host.querySelectorAll<HTMLInputElement>('[data-testid="select-message"]');
+  const row = (id: number) => host.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!;
+  const pointer = (type: string, x = 0) =>
+    new PointerEvent(type, { pointerType: 'touch', clientX: x, bubbles: true, cancelable: true });
+
+  it('without the permission nothing can be selected', async () => {
+    await render(false);
+    expect(boxes().length).toBe(0);
+  });
+
+  it('the boxes select messages, count them and hand them to the window', async () => {
+    await render();
+    expect(boxes().length).toBe(2);
+    expect(find('selection-bar')).toBeNull();
+    boxes()[0].click();
+    boxes()[1].click();
+    await settle();
+    expect(find('selection-count')?.textContent?.trim()).toBe('2 mensajes');
+    find('create-order-from-chat')!.click();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve));
+    await settle();
+    const modal = host.querySelector('app-crm-chat-order-modal') as HTMLElement & {
+      initialIds: number[];
+    };
+    expect(modal.initialIds).toEqual([1, 2]);
+  });
+
+  it('on a phone, holding selects and then a tap adds or removes', async () => {
+    await render();
+    row(1).dispatchEvent(pointer('pointerdown'));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    row(1).dispatchEvent(pointer('pointerup'));
+    row(1).click();
+    await settle();
+    expect(find('selection-count')?.textContent?.trim()).toBe('1 mensaje');
+    row(2).click();
+    await settle();
+    expect(find('selection-count')?.textContent?.trim()).toBe('2 mensajes');
+    row(1).click();
+    row(2).click();
+    await settle();
+    expect(find('selection-bar')).toBeNull();
+  });
+
+  it('scrolling or a plain tap selects nothing', async () => {
+    await render();
+    row(1).click();
+    row(1).dispatchEvent(pointer('pointerdown'));
+    row(1).dispatchEvent(pointer('pointermove', 40));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await settle();
+    expect(find('selection-bar')).toBeNull();
+  });
+
+  it('another chat starts without selection', async () => {
+    await render();
+    boxes()[0].click();
+    await settle();
+    fixture.componentRef.setInput('conversation', { ...conversation, id: 4 });
+    await settle();
+    expect(find('selection-bar')).toBeNull();
+  });
+
+  it('the note of the created order links to it', async () => {
+    await render();
+    expect(find('order-link')?.getAttribute('href')).toBe('/admin/orders/90');
   });
 });

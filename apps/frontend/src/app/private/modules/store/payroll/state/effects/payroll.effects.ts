@@ -19,6 +19,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import * as PayrollActions from '../actions/payroll.actions';
 import { selectPayrollState } from '../selectors/payroll.selectors';
 import { DianStatusValue } from '../../interfaces/payroll.interface';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Injectable()
 export class PayrollEffects {
@@ -45,7 +46,7 @@ export class PayrollEffects {
       switchMap(([, state]) =>
         this.payrollService.getEmployees({
           page: state.employeePage,
-          limit: state.employeeLimit,
+          limit: initialPageSize(state.employeeLimit),
           search: state.employeeSearch || undefined,
           sort_by: state.employeeSortBy,
           sort_order: state.employeeSortOrder,
@@ -196,7 +197,7 @@ export class PayrollEffects {
       switchMap(([, state]) =>
         this.payrollService.getPayrollRuns({
           page: state.payrollRunPage,
-          limit: state.payrollRunLimit,
+          limit: initialPageSize(state.payrollRunLimit),
           search: state.payrollRunSearch || undefined,
           sort_by: state.payrollRunSortBy,
           sort_order: state.payrollRunSortOrder,

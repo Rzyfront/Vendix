@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import {
   createFinanceOpsTools,
@@ -207,7 +208,12 @@ describe('finance-ops.tools · F-95..F-100', () => {
   describe('F-95 list_fixed_assets', () => {
     it('happy: devuelve la página con defaults de paginación', async () => {
       const { tools, deps } = buildTools();
-      expect(await run(tools, 'list_fixed_assets', {})).toEqual(ASSETS_PAGE);
+      expect(await run(tools, 'list_fixed_assets', {})).toEqual({
+        ...ASSETS_PAGE,
+        total: 2,
+        has_more: false,
+        summary: { total_assets: 2 },
+      });
       expect(deps.fixedAssetsService.findAll).toHaveBeenCalledWith({
         page: 1,
         limit: 20,
@@ -232,6 +238,22 @@ describe('finance-ops.tools · F-95..F-100', () => {
       });
     });
 
+    it('lista cortada: informa el total real y cómo seguir', async () => {
+      const { tools } = buildTools({
+        fixedAssetsService: {
+          findAll: jest.fn().mockResolvedValue({
+            data: ASSETS_PAGE.data,
+            meta: { total: 45, page: 1, limit: 20, total_pages: 3 },
+          }),
+        },
+      });
+      const out = await run(tools, 'list_fixed_assets', {});
+      expect(out.total).toBe(45);
+      expect(out.has_more).toBe(true);
+      expect(out.aviso).toMatch('page=2');
+      expect(out.summary).toEqual({ total_assets: 45 });
+    });
+
     it('sad: el service lanza → {error}', async () => {
       const { tools } = buildTools({
         fixedAssetsService: {
@@ -239,7 +261,7 @@ describe('finance-ops.tools · F-95..F-100', () => {
         },
       });
       const out = await run(tools, 'list_fixed_assets', {});
-      expect(out).toEqual({ error: 'DB_DOWN' });
+      expect(out).toEqual({ error: 'No se pudo completar por un fallo interno.' });
     });
   });
 
@@ -337,7 +359,12 @@ describe('finance-ops.tools · F-95..F-100', () => {
           budget_id: 5,
           month: 3,
         }),
-      ).toEqual(VARIANCE_REPORT);
+      ).toEqual({
+        ...VARIANCE_REPORT,
+        total: 1,
+        has_more: false,
+        summary: { total_lines: 1 },
+      });
       expect(deps.budgetVarianceService.getVarianceReport).toHaveBeenCalledWith(
         5,
         3,
@@ -359,10 +386,25 @@ describe('finance-ops.tools · F-95..F-100', () => {
         budget_id: 'xx',
       });
       expect(out.error).toMatch('budget_id');
-      expect(out.next_step).toMatch('numérico');
+      expect(out.next_step).toMatch('número del presupuesto');
       expect(
         deps.budgetVarianceService.getVarianceReport,
       ).not.toHaveBeenCalled();
+    });
+
+    it('lista cortada: 50 cuentas por defecto y total real', async () => {
+      const lines = Array.from({ length: 60 }, (_, i) => ({ account_id: i }));
+      const { tools } = buildTools({
+        budgetVarianceService: {
+          getVarianceReport: jest
+            .fn()
+            .mockResolvedValue({ ...VARIANCE_REPORT, lines }),
+        },
+      });
+      const out = await run(tools, 'get_budget_variance', { budget_id: 5 });
+      expect(out.lines).toHaveLength(50);
+      expect(out.total).toBe(60);
+      expect(out.has_more).toBe(true);
     });
 
     it('sad: month inválido → {error, next_step}', async () => {
@@ -392,6 +434,28 @@ describe('finance-ops.tools · F-95..F-100', () => {
       });
     });
 
+    it('no devuelve el número de cuenta ni quién la creó', async () => {
+      const { tools } = buildTools({
+        reconciliationService: {
+          findAll: jest.fn().mockResolvedValue([
+            {
+              ...RECONCILIATION,
+              bank_account: {
+                id: 4,
+                name: 'Bancolombia',
+                account_number: '123456789',
+              },
+              created_by: { id: 11, username: 'ana@tienda.co' },
+            },
+          ]),
+        },
+      });
+      const out = await run(tools, 'list_reconciliations', {});
+      expect(out[0].id).toBe(9);
+      expect(out[0].bank_account).toEqual({ id: 4, name: 'Bancolombia' });
+      expect(out[0].created_by).toBeUndefined();
+    });
+
     it('happy: sin filtros pasa query vacía', async () => {
       const { tools, deps } = buildTools();
       await run(tools, 'list_reconciliations', {});
@@ -405,7 +469,7 @@ describe('finance-ops.tools · F-95..F-100', () => {
         },
       });
       const out = await run(tools, 'list_reconciliations', {});
-      expect(out).toEqual({ error: 'DB_DOWN' });
+      expect(out).toEqual({ error: 'No se pudo completar por un fallo interno.' });
     });
   });
 
@@ -439,7 +503,7 @@ describe('finance-ops.tools · F-95..F-100', () => {
       expect(deps.reconciliationMatchingService.autoMatch).toHaveBeenCalledWith(
         9,
       );
-      expect(out).toEqual({
+      expect(withoutReadBack(out)).toEqual({
         matched: true,
         reconciliation_id: 9,
         total_matched: 4,
@@ -469,7 +533,7 @@ describe('finance-ops.tools · F-95..F-100', () => {
         reconciliation_id: 9,
       });
       expect(out.error).toMatch('completada');
-      expect(out.next_step).toMatch('F-98');
+      expect(out.next_step).toMatch('list_reconciliations');
       expect(deps.reconciliationMatchingService.autoMatch).not.toHaveBeenCalled();
     });
 
@@ -528,6 +592,8 @@ describe('finance-ops.tools · F-95..F-100', () => {
           created_at: '2026-03-10T00:00:00.000Z',
           created_by: { id: 11, first_name: 'Ana', last_name: 'Caja' },
         },
+        total: 1,
+        has_more: false,
       });
       expect(deps.consolidationService.findOneSession).toHaveBeenCalledWith(3);
       expect(
@@ -553,6 +619,8 @@ describe('finance-ops.tools · F-95..F-100', () => {
           },
         ],
         meta: { total: 1, page: 1, limit: 5, total_pages: 1 },
+        total: 1,
+        has_more: false,
       });
       expect(deps.consolidationService.findAllSessions).toHaveBeenCalledWith({
         status: 'in_progress',
@@ -582,7 +650,7 @@ describe('finance-ops.tools · F-95..F-100', () => {
       const out = await run(tools, 'get_consolidation_status', {
         session_id: 3,
       });
-      expect(out).toEqual({ error: 'MULTI_STORE_ONLY' });
+      expect(out).toEqual({ error: 'No se pudo completar por un fallo interno.' });
     });
   });
 });

@@ -17,6 +17,7 @@ import { Product, PosProductVariant } from '../../services/pos-product.service';
 import { PosCartService } from '../../services/pos-cart.service';
 import { PriceResolverService } from '../../../../../../shared/services/pricing';
 import { PosProductMissingVariantsBannerComponent } from '../pos-product-missing-variants-banner/pos-product-missing-variants-banner.component';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /** Stock state of one variant, already resolved for the template. */
 type VariantStockState = 'untracked' | 'in-stock' | 'low' | 'sold-out';
@@ -51,6 +52,7 @@ interface VariantView {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AppImageDirective,
     BadgeComponent,
     IconComponent,
     CurrencyPipe,
@@ -85,7 +87,7 @@ interface VariantView {
             class="w-12 h-12 shrink-0 rounded-xl overflow-hidden bg-surface-secondary border border-border flex items-center justify-center"
           >
             @if (productImage(); as src) {
-              <img [src]="src" [alt]="product().name" class="w-full h-full object-cover" />
+              <img [appImage]="src" display="112px" [alt]="product().name" class="w-full h-full object-cover" />
             } @else {
               <app-icon name="layers" [size]="20" class="text-text-secondary"></app-icon>
             }
@@ -153,7 +155,8 @@ interface VariantView {
                 >
                   @if (view.variant.image_url) {
                     <img
-                      [src]="view.variant.image_url"
+                      [appImage]="view.variant.image_url"
+                      display="(max-width: 767px) 112px, (max-width: 1023px) 300px, 240px"
                       [alt]="view.label"
                       class="w-full h-full object-cover"
                       [class.grayscale]="view.stockState === 'sold-out'"

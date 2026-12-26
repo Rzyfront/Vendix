@@ -7,6 +7,7 @@ import {
   ProductsAnalyticsQueryDto,
   SalesAnalyticsQueryDto,
 } from '../../../domains/store/analytics/dto/analytics-query.dto';
+import { withReadMany } from '../read-many';
 
 export interface SalesToolDeps {
   salesAnalyticsService: SalesAnalyticsService;
@@ -122,7 +123,7 @@ function resolveChannel(args: Record<string, any>): ChannelResult {
 export function createSalesTools(deps: SalesToolDeps): RegisteredTool[] {
   const { salesAnalyticsService, productsAnalyticsService } = deps;
 
-  return [
+  return withReadMany([
     // ─── get_sales_report ────────────────────────────────────────────
     {
       name: 'get_sales_report',
@@ -130,7 +131,7 @@ export function createSalesTools(deps: SalesToolDeps): RegisteredTool[] {
       domain: 'sales',
       readOnly: true,
       description:
-        'Cuánto vendió la tienda en un periodo: ingresos, número de órdenes, ticket promedio, unidades vendidas, clientes distintos y el crecimiento contra el periodo anterior equivalente. Úsala para "¿cómo vamos hoy?", "¿cuánto vendimos este mes?", "¿mejoramos respecto al mes pasado?" o cuando pidan comparar canales (POS vs ecommerce). Para el detalle orden por orden usa list_orders; para saber qué producto se vendió más usa get_top_products.',
+        'Dice cuánto vendió la tienda en un periodo y si creció. Úsala para «¿cómo van las ventas?», «¿cuánto vendimos este mes?» o para comparar canales (POS y tienda en línea). No la uses para el detalle orden por orden (list_orders) ni para saber qué producto se vendió más (get_top_products). No tiene requisitos. Devuelve ingresos, número de órdenes, ticket promedio, unidades, clientes distintos y la variación contra el periodo anterior equivalente; solo cuentan las órdenes entregadas o finalizadas. Ejemplo: {"date_preset": "thisMonth"}',
       parameters: {
         type: 'object',
         properties: {
@@ -229,7 +230,7 @@ export function createSalesTools(deps: SalesToolDeps): RegisteredTool[] {
       domain: 'sales',
       readOnly: true,
       description:
-        'Ranking de los productos más vendidos en un periodo, por facturación o por unidades. Devuelve, por producto, unidades vendidas, ingresos, precio promedio real de venta y margen estimado. Úsala para "¿qué es lo que más se vende?", "¿cuáles son mis productos estrella?" o para decidir qué reponer. Ojo: el ranking por facturación y el ranking por unidades pueden ser muy distintos — pregunta o elige según lo que el usuario quiera saber.',
+        'Da el ranking de los productos más vendidos en un periodo, por facturación o por unidades. Úsala para «¿qué es lo que más se vende?», «¿cuáles son mis productos estrella?» o para decidir qué reponer. No la uses para los totales de ventas (get_sales_report) ni para ver qué está por agotarse (get_stock_levels). No tiene requisitos. Devuelve por producto las unidades, ingresos, precio promedio real y margen estimado; el ranking por facturación y por unidades puede ser muy distinto, pregunta o elige según lo que la persona quiera saber.',
       parameters: {
         type: 'object',
         properties: {
@@ -262,7 +263,7 @@ export function createSalesTools(deps: SalesToolDeps): RegisteredTool[] {
           category_id: {
             type: 'number',
             description:
-              'Restringe el ranking a una categoría. Usa find_product o el catálogo para obtener el id.',
+              'Restringe el ranking a una categoría. Obtén el id con list_categories.',
           },
           channel: {
             type: 'string',
@@ -354,5 +355,5 @@ export function createSalesTools(deps: SalesToolDeps): RegisteredTool[] {
         }
       },
     },
-  ];
+  ]);
 }

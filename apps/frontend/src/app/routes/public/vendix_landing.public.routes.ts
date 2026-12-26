@@ -1,6 +1,9 @@
 import { Routes } from '@angular/router';
 import { pricingRoutes } from '../../public/pricing/pricing.routes';
-import { ROUTED_SECTOR_GUIDES } from '../../public/landing/guides/sector-guides.config';
+import {
+  PUBLISHED_SECTOR_GUIDES,
+  ROUTED_SECTOR_GUIDES,
+} from '../../public/landing/guides/sector-guides.config';
 import { SECTOR_PAGES_ENABLED, SECTOR_PAGE_PATHS } from '../../public/sectors/sector-pages.config';
 import { IMPLEMENTATION_PAGE_ENABLED } from '../../public/implementation/implementation-page.config';
 import {
@@ -173,6 +176,10 @@ export const MARKETING_PRERENDERED_PATHS: readonly string[] = [
   'sectores/restaurantes',
   'implementacion',
   'migracion',
+  // SEO-TECH-04 (resto, 23-dic-2026): la comparativa y las guías publicadas también salen
+  // prerenderizadas. Las guías no se repiten a mano: salen de PUBLISHED_SECTOR_GUIDES.
+  'comparativas/software-pos-colombia',
+  ...PUBLISHED_SECTOR_GUIDES.map((key) => `guias/${key}`),
 ];
 
 /** Las mismas rutas de la app para esas páginas (componentes reales y sus interruptores). */

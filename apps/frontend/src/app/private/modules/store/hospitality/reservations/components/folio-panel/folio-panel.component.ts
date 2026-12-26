@@ -563,18 +563,6 @@ function newRequestId(): string {
             />
             <ng-container [ngTemplateOutlet]="methodPicker" />
           </div>
-          <div class="flex flex-wrap gap-2" data-testid="folio-payment-quick">
-            @for (q of quickAmounts(); track q.label) {
-              <app-button
-                variant="outline"
-                size="sm"
-                customClasses="min-h-11 sm:min-h-0"
-                (clicked)="paymentForm.controls.amount.setValue(q.amount)"
-              >
-                {{ q.label }} · {{ money(q.amount) }}
-              </app-button>
-            }
-          </div>
           <div class="flex justify-end gap-2">
             <app-button variant="ghost" size="sm" customClasses="min-h-11 sm:min-h-0" (clicked)="cancelAction()">Volver</app-button>
             <app-button
@@ -757,16 +745,6 @@ export class FolioPanelComponent {
       Number(f.paid) === 0 &&
       f.lines.filter((l) => !l.cancelled_at).length >= 2
     );
-  });
-  /** U3 (R-FORM-08) — quick amounts of the payment: the whole balance and half of it. */
-  readonly quickAmounts = computed(() => {
-    const due = this.due();
-    if (due <= 0) return [];
-    const half = Math.round(due / 2);
-    return [
-      { label: 'Saldo total', amount: due },
-      ...(half > 0 && half < due ? [{ label: '50 %', amount: half }] : []),
-    ];
   });
   readonly statusLabel = computed(() => {
     const status = this.folio()?.status;

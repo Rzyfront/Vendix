@@ -2,6 +2,7 @@ import {
   canCorrectOrderSeller,
   orderCollectorNames,
   paymentCollectorLabel,
+  receivableCollectionLabel,
 } from './order-seller.util';
 import type { Payment } from '../../interfaces/order.interface';
 
@@ -35,6 +36,17 @@ describe('order-seller.util (QUI-1284)', () => {
       receivable_collections: [abono(3, 'Juan Paz'), abono(4, 'Luisa Gil')],
     };
     expect(orderCollectorNames(order)).toEqual(['Juan Paz', 'Luisa Gil']);
+  });
+
+  it('QUI-1360: el abono con saldo a favor lo dice y no cuenta como cobro de nadie', () => {
+    const abono = {
+      id: 5, amount: 20000, payment_date: '2026-12-01T00:00:00Z', payment_method: null,
+      collector: { kind: 'user' as const, user_id: 3, name: 'Juan Paz' },
+    };
+    const credit = { ...abono, from_customer_credit: true };
+    expect(receivableCollectionLabel(credit)).toBe('Saldo a favor');
+    expect(receivableCollectionLabel(abono)).toBe('Juan Paz');
+    expect(orderCollectorNames({ payments: [], receivable_collections: [credit] })).toEqual([]);
   });
 
   it('cada pago dice quién lo cobró; sin recibir no dice nada', () => {

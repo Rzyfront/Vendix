@@ -28,11 +28,17 @@ export interface OutboundTemplate {
   language: string;
   /** Positional body variables (`{{1}}`, `{{2}}`…), in order. */
   variables: string[];
-  header_media?: { type: 'image' | 'document' | 'video'; url: string; filename?: string };
+  header_media?: {
+    type: 'image' | 'document' | 'video';
+    url: string;
+    filename?: string;
+    /** File already uploaded to Meta; when present it replaces `url`. */
+    media_id?: string;
+  };
   /** Value of the header text `{{1}}`, when the template has one. */
   header_text?: string;
-  /** Dynamic part of a button: URL suffix or coupon code, by button index. */
-  buttons?: { index: number; sub_type: 'url' | 'copy_code'; value: string }[];
+  /** Dynamic part of a button: URL suffix, coupon code or quick reply payload, by button index. */
+  buttons?: { index: number; sub_type: 'url' | 'copy_code' | 'quick_reply'; value: string }[];
   /** Carousel template: the file, variables and buttons of every card. */
   carousel?: OutboundCarouselCard[];
   /** Limited-time offer with countdown: when the offer ends (ms since epoch). */
@@ -48,6 +54,11 @@ export type OutboundCarouselCard = {
   buttons: { index: number; sub_type: 'quick_reply' | 'url'; value: string }[];
 };
 
+/** WhatsApp: botones de respuesta (máx. 3) o una lista (máx. 10 filas). */
+export type OutboundInteractive =
+  | { type: 'buttons'; buttons: { id: string; title: string }[] }
+  | { type: 'list'; button: string; rows: { id: string; title: string; description?: string }[] };
+
 export interface OutboundMessage {
   store_id: number;
   channel: MessagingChannel;
@@ -57,6 +68,8 @@ export interface OutboundMessage {
    */
   to: string;
   body?: string;
+  /** WhatsApp only: choices shown under `body`. */
+  interactive?: OutboundInteractive;
   /**
    * Email only: ready-made, already sanitized HTML (a campaign rendered from a
    * library template). `body` stays the plain-text alternative. Absent means

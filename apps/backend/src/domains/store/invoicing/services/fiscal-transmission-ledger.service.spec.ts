@@ -97,6 +97,72 @@ describe('FiscalTransmissionLedgerService', () => {
     ).rejects.toMatchObject({ errorCode: 'FISCAL_IDEMPOTENCY_CONFLICT' });
   });
 
+  it('un envío sin respuesta guarda su propia llave para consultarla después', async () => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const { service } = createService({
+      fiscal_transmissions: { updateMany },
+      fiscal_evidences: { createMany: jest.fn() },
+    });
+    await service.markUnanswered(100, new Error('timeout'), {
+      success: false,
+      tracking_id: 'nuevo',
+      cuds: 'nuevo',
+    } as never);
+    expect(updateMany.mock.calls[0][0].data).toMatchObject({ transmission_status: 'error' });
+    expect(updateMany.mock.calls[1][0].data).toMatchObject({ cuds: 'nuevo' });
+  });
+
+  it('reservar la aceptación deja la evidencia con la que se puede terminar', async () => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const { service } = createService({
+      fiscal_transmissions: { updateMany },
+      fiscal_evidences: { createMany: jest.fn() },
+    });
+    await expect(
+      service.claimAcceptance(100, { cuds: 'k', tracking_id: 't' }),
+    ).resolves.toBe(true);
+    expect(updateMany.mock.calls[0][0].data).toMatchObject({
+      transmission_status: 'accepted',
+      dian_status: 'accepted',
+      accepted_at: expect.any(Date),
+      cuds: 'k',
+      tracking_id: 't',
+    });
+  });
+
+  // QUI-1382: el documento soporte rechazado se corrige y conserva su fila.
+  it('accepts a corrected payload only when the transmission was rejected', async () => {
+    const row = (transmission_status: string) => ({
+      id: 100,
+      request_hash: 'original',
+      transmission_status,
+      retry_count: 0,
+    });
+    const send = (transmission_status: string) => {
+      const update = jest.fn(({ data }) => Promise.resolve({ id: 100, ...data }));
+      const { service } = createService({
+        fiscal_transmissions: {
+          findFirst: jest.fn().mockResolvedValue(row(transmission_status)),
+          create: jest.fn(),
+          update,
+        },
+        fiscal_evidences: { createMany: jest.fn() },
+      });
+      return service.ensureInvoiceTransmission({
+        invoice,
+        provider_data: { total: 200 },
+        allow_corrected_payload: true,
+      });
+    };
+
+    const corrected = await send('rejected');
+    expect(corrected).toMatchObject({ id: 100, transmission_status: 'queued' });
+    expect(corrected.request_hash).not.toBe('original');
+    await expect(send('queued')).rejects.toMatchObject({
+      errorCode: 'FISCAL_IDEMPOTENCY_CONFLICT',
+    });
+  });
+
   // Reproduce el defecto reportado: un documento expedido bajo contingencia
   // (Anexo Técnico 1.9 §12.2) queda con `contingency_type` vacío en el primer
   // intento y `'04'` en el reintento que declara la contingencia — es el ÚNICO
@@ -203,6 +269,7 @@ describe('FiscalTransmissionLedgerService', () => {
 
     await expect(service.claimSubmission(100)).rejects.toMatchObject({
       errorCode: 'FISCAL_IDEMPOTENCY_CONFLICT',
+      response: { details: { transmission_status: 'accepted' } },
     });
   });
 

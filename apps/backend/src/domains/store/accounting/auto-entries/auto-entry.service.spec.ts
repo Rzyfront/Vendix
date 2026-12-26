@@ -458,6 +458,10 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
     return { id, accounting_entry_lines: lines };
   };
 
+  // The stored shape of the lines a settlement was posted with.
+  const asPosted = (lines: any[]) =>
+    lines.map((l) => ({ ...l, account: { code: l.account_code } }));
+
   // (i) approve → submit → reject → re-approve ⇒ net = L (NOT 0, NO correction).
   // 2a removed the reversal on reject, so a re-approval with the SAME amounts
   // must fall to the normal 'vat_declaration' path (dedup), never post a
@@ -591,6 +595,87 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
     expect(finalLedger['240802']).toBeCloseTo(2000, 3);
     expect(finalLedger['240804']).toBeCloseTo(-1000, 3);
     expect(finalLedger['240810']).toBeCloseTo(-1000, 3);
+  });
+
+  /**
+   * QUI-1381 — Una nota de ajuste resta su IVA en el período de su fecha. Sin
+   * otras compras que lo cubran, el descontable del período es negativo y sube
+   * lo que se paga: el asiento debe decir lo mismo que la declaración.
+   */
+  describe('QUI-1381: IVA descontable negativo', () => {
+    const settle = (
+      service: AutoEntryService,
+      generated: number,
+      deductible: number,
+      method: 'onVatSettlement' | 'onVatSettlementReversed' = 'onVatSettlement',
+    ) =>
+      service[method]({
+        declaration_id: 50,
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        generated_tax_amount: generated,
+        deductible_tax_amount: deductible,
+        period_end: new Date('2026-06-30T00:00:00Z'),
+      });
+    const posted = (createAutoEntry: jest.SpyInstance) => {
+      const { lines, source_type } = createAutoEntry.mock.calls[0][0];
+      expect(balances(lines)).toBe(true);
+      for (const line of lines) {
+        expect(line.debit_amount).toBeGreaterThanOrEqual(0);
+        expect(line.credit_amount).toBeGreaterThanOrEqual(0);
+      }
+      return { lines, source_type, net: netByCode(lines) };
+    };
+
+    it.each([
+      ['con ventas', 1000000, { '240802': 1000000, '240804': 190000, '240810': -1190000 }],
+      ['sin ventas', 0, { '240804': 190000, '240810': -190000 }],
+    ])('%s, lo suma a lo que se paga', async (_name, generated, expected) => {
+      const { service, createAutoEntry } = createVatService();
+      await settle(service, generated, -190000);
+      expect(posted(createAutoEntry).net).toEqual(expected);
+    });
+
+    it('volver a aprobar sin cambios no crea una corrección', async () => {
+      const first = createVatService();
+      await settle(first.service, 1000000, -190000);
+      const { lines } = posted(first.createAutoEntry);
+      const { service, createAutoEntry } = createVatService({
+        previousEntry: { id: 500, accounting_entry_lines: asPosted(lines) },
+      });
+      await settle(service, 1000000, -190000);
+      expect(posted(createAutoEntry).source_type).toBe('vat_declaration');
+    });
+
+    it('si el recálculo lo vuelve negativo, la corrección deja el valor nuevo', async () => {
+      const original = settlementEntry(500, 1000000, 100000);
+      const { service, createAutoEntry } = createVatService({
+        previousEntry: original,
+      });
+      await settle(service, 1000000, -190000);
+      const { lines, source_type } = posted(createAutoEntry);
+      expect(source_type).toBe('vat_declaration_correction');
+      expect(
+        netByCode([...original.accounting_entry_lines, ...lines]),
+      ).toEqual({ '240802': 1000000, '240804': 190000, '240810': -1190000 });
+    });
+
+    it.each([
+      ['espejo de lo contabilizado', true],
+      ['sin líneas guardadas, por los montos', false],
+    ])('anular la declaración deja todo en cero: %s', async (_name, stored) => {
+      const first = createVatService();
+      await settle(first.service, 1000000, -190000);
+      const { lines } = posted(first.createAutoEntry);
+      const { service, createAutoEntry } = createVatService({
+        previousEntry: { id: 500 },
+        postedLines: stored ? asPosted(lines) : [],
+      });
+      await settle(service, 1000000, -190000, 'onVatSettlementReversed');
+      const total = netByCode([...lines, ...posted(createAutoEntry).lines]);
+      expect(Object.values(total)).toEqual([0, 0, 0]);
+    });
   });
 
   /**

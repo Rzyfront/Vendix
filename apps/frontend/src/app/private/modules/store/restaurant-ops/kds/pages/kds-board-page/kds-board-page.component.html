@@ -51,7 +51,7 @@
         <app-icon name="chef-hat" [size]="12" />
         Turno de
         {{ session.opened_by_user?.first_name ?? 'operador' }}
-        · {{ session.opened_at | date: 'shortTime' }}
+        · {{ session.opened_at | panelDate: 'shortTime' }}
       </app-badge>
     }
 
@@ -230,6 +230,7 @@
                     [ticket]="ticket"
                     [isMutating]="isMutating(ticket.id)"
                     [mutatingItemIds]="mutatingItemIds()"
+                    [deliverLockedItemIds]="unconfirmedItemIds()"
                     [showDelivered]="column === 'delivered' || column === 'cancelled'"
                     (cardClicked)="openDetail($event)"
                     (startClicked)="startTicket($event)"
@@ -279,6 +280,7 @@
     [ticket]="detailTicket()"
     [isMutating]="detailMutating()"
     [mutatingItemIds]="mutatingItemIds()"
+    [deliverLockedItemIds]="unconfirmedItemIds()"
     (startClicked)="startTicket($event)"
     (readyClicked)="markTicketReady($event)"
     (deliverClicked)="markTicketDelivered($event)"
@@ -303,10 +305,29 @@
   >
     <p class="mb-3">El ticket #{{ cancelDispositionTicket()?.id }} ya entró en preparación. ¿Qué pasó con los insumos?</p>
     <p class="text-sm text-muted-foreground">Selecciona una opción explícita. Reutilizar los devuelve al inventario; desecharlos registra la merma.</p>
+    <label for="kds-cancel-reason" class="mb-2 mt-4 block text-sm font-semibold">Motivo de la cancelación</label>
+    <app-reason-chips
+      class="mb-3 block"
+      [selected]="cancelReason()"
+      (picked)="pickCancelReason($event)"
+    />
+    <textarea
+      id="kds-cancel-reason"
+      #cancelReasonInput
+      rows="2"
+      maxlength="500"
+      class="w-full rounded-lg border border-border bg-surface p-3 text-sm"
+      placeholder="Describe el motivo (mínimo 3 caracteres)"
+      [value]="cancelReason()"
+      (input)="cancelReason.set(cancelReasonInput.value)"
+    ></textarea>
+    @if (cancelReasonNeedsDetail()) {
+      <p role="alert" class="mt-1 text-xs text-error">{{ otherReasonHint }}</p>
+    }
     <div slot="footer" class="flex flex-wrap justify-end gap-2">
       <app-button variant="secondary" (clicked)="closeCancelDisposition()">Volver</app-button>
-      <app-button variant="primary" (clicked)="confirmCancelDisposition('reuse')">Reutilizar y reintegrar</app-button>
-      <app-button variant="danger" (clicked)="confirmCancelDisposition('waste')">Desechar insumos</app-button>
+      <app-button variant="primary" [disabled]="!cancelReasonReady()" (clicked)="confirmCancelDisposition('reuse')">Reutilizar y reintegrar</app-button>
+      <app-button variant="danger" [disabled]="!cancelReasonReady()" (clicked)="confirmCancelDisposition('waste')">Desechar insumos</app-button>
     </div>
   </app-modal>
 
@@ -352,7 +373,7 @@
           s.kds?.name ?? stationsService.selectedStation()?.name ?? 'Estación'
         }}</strong>
         · {{ s.opened_by_user?.first_name }} {{ s.opened_by_user?.last_name }}
-        · desde {{ s.opened_at | date: 'shortTime' }}
+        · desde {{ s.opened_at | panelDate: 'shortTime' }}
       </p>
     }
 
@@ -412,7 +433,7 @@
                 <li>
                   <span>
                     {{ m.ingredient?.name ?? '—' }} ·
-                    {{ m.consumed_at | date: 'short' }}
+                    {{ m.consumed_at | panelDate: 'short' }}
                   </span>
                   <span>{{ m.quantity }}</span>
                 </li>

@@ -2,7 +2,7 @@ import { crm_message_status_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import {
-  resolveLocalDateRange,
+  localInstantFilter,
   resolveStoreTimezone,
 } from '../../../../../common/utils/store-timezone.util';
 import {
@@ -67,7 +67,8 @@ export interface CreatedRange {
 }
 
 /**
- * `date_from`/`date_to` are calendar days (`YYYY-MM-DD`) of the store's
+ * `date_from`/`date_to` are calendar days (`YYYY-MM-DD`, or with hour:
+ * `YYYY-MM-DDTHH:mm`, whose whole minute is included) of the store's
  * business day: the bounds are the store-local midnight and 23:59:59.999 as
  * UTC instants (`vendix-date-timezone`). The timezone is only read when a
  * bound is given. A reversed range answers `CRM_EMAIL_INVALID_DATE_RANGE`.
@@ -80,24 +81,15 @@ export async function resolveCreatedRange(
   const { date_from, date_to } = query;
   if (!date_from && !date_to) return null;
   const invalidDay = [date_from, date_to].some(
-    (day) => day !== undefined && !isCalendarDay(day),
+    (day) => day !== undefined && !isCalendarDay(day.split('T')[0]),
   );
-  if (invalidDay || (date_from && date_to && date_from > date_to)) {
+  if (invalidDay) {
     throw new VendixHttpException(ErrorCodes.CRM_EMAIL_INVALID_DATE_RANGE);
   }
   const tz = await resolveStoreTimezone(prisma, storeId);
-  const range: CreatedRange = {};
-  if (date_from) {
-    range.gte = resolveLocalDateRange(
-      { date_from, date_to: date_from },
-      tz,
-    ).startDate;
-  }
-  if (date_to) {
-    range.lte = resolveLocalDateRange(
-      { date_from: date_to, date_to },
-      tz,
-    ).endDate;
+  const range: CreatedRange = localInstantFilter(date_from, date_to, tz) ?? {};
+  if (range.gte && range.lte && range.gte > range.lte) {
+    throw new VendixHttpException(ErrorCodes.CRM_EMAIL_INVALID_DATE_RANGE);
   }
   return range;
 }

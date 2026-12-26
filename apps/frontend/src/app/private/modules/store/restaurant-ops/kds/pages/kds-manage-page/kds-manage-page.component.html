@@ -283,9 +283,9 @@
                   }
                 </span>
                 <span class="session-meta">
-                  {{ s.opened_at | date: 'short' }}
+                  {{ s.opened_at | panelDate: 'short' }}
                   @if (s.closed_at) {
-                    → {{ s.closed_at | date: 'short' }}
+                    → {{ s.closed_at | panelDate: 'short' }}
                   }
                 </span>
               </div>
@@ -434,7 +434,7 @@
           </app-badge>
         </span>
         <span class="muted">
-          {{ operatorName(s.opened_by_user) }} · {{ s.opened_at | date: 'short' }}
+          {{ operatorName(s.opened_by_user) }} · {{ s.opened_at | panelDate: 'short' }}
         </span>
       </div>
 

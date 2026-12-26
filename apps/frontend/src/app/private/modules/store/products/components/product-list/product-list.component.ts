@@ -74,6 +74,7 @@ import {
 
 // Import styles
 import './product-list.component.css';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-product-list',
@@ -103,7 +104,7 @@ export class ProductListComponent {
   readonly isLoading = input(false);
   readonly categories = input<ProductCategory[]>([]);
   readonly brands = input<Brand[]>([]);
-  readonly paginationData = input({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly paginationData = input({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
 
   /**
    * QUI-1331 — búsqueda y filtros leídos de la URL. Al cambiar, el buscador, el
@@ -216,6 +217,7 @@ export class ProductListComponent {
   readonly bulkUpload = output<void>();
   readonly bulkImageUpload = output<void>();
   readonly bulkEdit = output<void>();
+  readonly taxExcel = output<void>();
   readonly downloadCurrentProducts = output<void>();
   readonly sort = output<{ column: string; direction: 'asc' | 'desc' | null }>();
   readonly pageChange = output<number>();
@@ -338,6 +340,7 @@ export class ProductListComponent {
       { label: 'Carga con plantilla', icon: 'file-spreadsheet', action: 'bulk-upload' },
       { label: 'Carga de Imágenes', icon: 'image', action: 'bulk-image-upload' },
       { label: 'Edición masiva', icon: 'list-checks', action: 'bulk-edit' },
+      { label: 'Impuestos por Excel', icon: 'percent', action: 'tax-excel' },
       {
         label: 'Descargar Plantilla con Productos Actuales',
         icon: 'download',
@@ -346,7 +349,9 @@ export class ProductListComponent {
     ];
     return all.filter((a) => {
       if (a.action === IMPORT_MENU_ACTION.action) return this.importEntry.visible();
-      if (a.action === 'bulk-edit') return canBulkEdit;
+      if (a.action === 'bulk-edit' || a.action === 'tax-excel') {
+        return canBulkEdit;
+      }
       if (creationActions.has(a.action)) return canCreate;
       return true;
     });
@@ -763,6 +768,9 @@ export class ProductListComponent {
         break;
       case 'bulk-edit':
         this.bulkEdit.emit();
+        break;
+      case 'tax-excel':
+        this.taxExcel.emit();
         break;
       case 'download-current-products':
         this.downloadCurrentProducts.emit();

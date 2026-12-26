@@ -113,6 +113,23 @@ export function hasNonDirectSettledPayment(
   });
 }
 
+/**
+ * A payment that cancelling the ORDER returns by itself: Wompi, still whole.
+ * `cancelOrder` asks Wompi for the full reversal and, without a confirmation, leaves
+ * the refund pending instead of returned. A wallet, a deposit advance or a payment
+ * already partly returned keep needing their own flow. QUI-1397 — one already returned
+ * whole does not block either: its money left, and cancelling returns nothing of it.
+ */
+function returnedByOrderCancellation(
+  payment: NonNullable<OrderCancellationSnapshot['payments']>[number],
+): boolean {
+  return (
+    ['succeeded', 'captured', 'refunded'].includes(payment.state) &&
+    !isDepositAdvancePayment(payment.transaction_id) &&
+    payment.store_payment_method?.system_payment_method?.type === 'wompi'
+  );
+}
+
 /** States where `cancelPayment` may void a settled, direct-only payment
  * without collapsing the order back to `created` — the goods already left,
  * so it lands back on the SAME state (`shipped` stays `shipped`, `delivered`
@@ -155,7 +172,9 @@ export function getCancellationBlocker(
     return 'ORD_CANCEL_STOCK_COMMITTED_001';
   }
 
-  return hasNonDirectSettledPayment(order.payments)
+  return hasNonDirectSettledPayment(
+    order.payments?.filter((payment) => !returnedByOrderCancellation(payment)),
+  )
     ? 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
     : null;
 }

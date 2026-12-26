@@ -15,7 +15,8 @@ export type AiScanKind =
   | 'product_image_enhance'
   | 'product_image_generate'
   | 'invoice_draft'
-  | 'data_collection_template';
+  | 'data_collection_template'
+  | 'bank_statement';
 
 export interface AiScanJobContext {
   store_id: number | null;

@@ -147,7 +147,11 @@ function fixture(directory: string) {
       findAll: jest.fn(async () => [
         {
           product_id: 900001,
-          products: { name: 'Producto sintético', sku: 'SYNTH-1' },
+          products: {
+            name: 'Producto sintético',
+            sku: 'SYNTH-1',
+            track_inventory: true,
+          },
           inventory_locations: { name: 'Bodega sintética', type: 'warehouse' },
           quantity_on_hand: 8,
           quantity_reserved: 3,
@@ -155,6 +159,7 @@ function fixture(directory: string) {
           reorder_point: 10,
         },
       ]),
+      getImplicitLocationForAgent: jest.fn(async () => null),
       getSourcingSuggestion: jest.fn(async () => ({
         suggestion: 'purchase',
         requested_quantity: 10,
@@ -178,7 +183,10 @@ function fixture(directory: string) {
         },
       ]),
     },
-    adjustmentsService: { create: jest.fn() },
+    adjustmentsService: {
+      create: jest.fn(),
+      loadStockControlForAgent: jest.fn(async () => []),
+    },
     movementsService: { findAll: jest.fn() },
     locationsService: {},
     transfersService: { create: jest.fn() },
@@ -674,7 +682,7 @@ describe('C three playbook pilots: offline real-factory integration', () => {
       });
       const loaded = h.service.load(h.session(), {
         id: 'reponer-inventario',
-        version: '1.0.0',
+        version: '1.0.1',
         section: 'recovery',
       }) as LoadedPlaybook;
       expect(loaded.section.body).toMatch(
@@ -688,7 +696,9 @@ describe('C three playbook pilots: offline real-factory integration', () => {
 
   it('refuses close before a human supplied actual_closing_amount; expected cash is not a substitute', () =>
     scoped(async () => {
-      const active = await h.read('active', 'get_active_cash_session', {});
+      const active = await h.read('active', 'get_cash_session_status', {
+        view: 'open_session',
+      });
       expect(data(active.data).session).toMatchObject({
         id: 900020,
         status: 'open',
@@ -847,8 +857,8 @@ describe('C three playbook pilots: offline real-factory integration', () => {
         );
         const inactive = await h.read(
           'verify',
-          'get_active_cash_session',
-          {},
+          'get_cash_session_status',
+          { view: 'open_session' },
           'close',
         );
         expect(data(inactive.data).session).toBeNull();
@@ -1256,7 +1266,7 @@ describe('C three playbook pilots: offline real-factory integration', () => {
           );
           const loaded = h.service.load(session, {
             id: 'facturar-venta',
-            version: '1.0.0',
+            version: '1.0.1',
             section: 'steps',
           }) as LoadedPlaybook;
           expect(loaded.mode).toBe('preparation_only');

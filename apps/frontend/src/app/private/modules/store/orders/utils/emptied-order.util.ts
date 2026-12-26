@@ -1,5 +1,9 @@
 import type { Order, OrderItem } from '../interfaces/order.interface';
-import { onlineAbonoUnapplied, sumSettledPayments } from './order-settlement.util';
+import {
+  onlineAbonoUnapplied,
+  pendingOnlineSurplus,
+  sumSettledPayments,
+} from './order-settlement.util';
 
 /** Línea sin nada vigente: cancelada, o reembolsada en toda su cantidad. */
 function isLineClosed(item: OrderItem): boolean {
@@ -34,6 +38,15 @@ export function canModifyEmptiedOrder(
   );
 }
 
+/** QUI-1341 — venta a crédito sin productos que otra venta puede reemplazar. */
+export function canReplaceEmptiedCredit(
+  order: Pick<Order, 'available_actions'> | null | undefined,
+): boolean {
+  return (order?.available_actions ?? []).some(
+    (a) => a.code === 'replace_credit_sale' && a.enabled,
+  );
+}
+
 const CASH_CANCELLATION_NOTES = 'Cancelación; pagos en efectivo: ';
 
 /**
@@ -47,7 +60,16 @@ function refundedPaymentIds(refund: NonNullable<Order['refunds']>[number]): numb
 }
 
 /** Lo que el cliente pagó de más en línea y conserva a favor al cancelar. */
-export function customerCreditMoney(order: Pick<Order, 'payments'> | null | undefined): number {
+export function customerCreditMoney(
+  order: Pick<Order, 'payments' | 'refunds'> | null | undefined,
+): number {
+  return (order?.payments ?? [])
+    .filter((p) => sumSettledPayments([p]) > 0)
+    .reduce((sum, p) => sum + pendingOnlineSurplus(p, false, order?.refunds), 0);
+}
+
+/** Dinero en línea que nunca fue de la venta, se haya devuelto o abonado ya o no. */
+function moneyOutsideSale(order: Pick<Order, 'payments'> | null | undefined): number {
   return (order?.payments ?? [])
     .filter((p) => sumSettledPayments([p]) > 0)
     .reduce((sum, p) => sum + onlineAbonoUnapplied(p), 0);
@@ -65,7 +87,7 @@ export function retainedOrderMoney(
     | null
     | undefined,
 ): number {
-  const settled = sumSettledPayments(order?.payments ?? []) - customerCreditMoney(order);
+  const settled = sumSettledPayments(order?.payments ?? []) - moneyOutsideSale(order);
   const received =
     order?.payment_form === '2' ? Math.max(settled, Number(order.total_paid ?? 0)) : settled;
   // El reembolso de pagos ya anulados no descuenta lo que se cobró después.

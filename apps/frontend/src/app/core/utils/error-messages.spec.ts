@@ -22,6 +22,7 @@ const DEBT_WORDS = ['pago', 'deuda', 'mora', 'pendiente'];
 describe('ERROR_MESSAGES — rechazos de cocina C.3', () => {
   for (const [code, status, action] of [
     ['KDS_STATION_LOCKED', 403, 'tome la estación'],
+    ['KITCHEN_FIRE_ALL_ALREADY_CONSUMED', 409, 'ya se envió a cocina'],
     ['KITCHEN_TICKET_NOT_TAKEAWAY', 422, 'desde la mesa'],
     ['ORDER_ITEM_NOT_DELIVERABLE', 409, 'KDS'],
   ] as const) {

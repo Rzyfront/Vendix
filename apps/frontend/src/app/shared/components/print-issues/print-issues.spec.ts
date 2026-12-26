@@ -1,0 +1,175 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
+
+import { STORE_TIMEZONE } from '../../services/store-timezone.token';
+import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
+import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
+import { PrintJob, PrintSummary } from '../../services/vendix-print/vendix-print.models';
+import { DialogService } from '../dialog/dialog.service';
+import { ToastService } from '../toast/toast.service';
+import { PrintIssuesNoticeComponent } from './print-issues-notice.component';
+
+const printer = (id: number, name: string, is_online = true) => ({
+  id,
+  name,
+  agent_name: `PC ${id}`,
+  is_available: true,
+  is_online,
+});
+const job = (over: Partial<PrintJob>): PrintJob => ({
+  id: 1,
+  format_type: 'kitchen_ticket',
+  title: 'Comanda Mesa 4',
+  copies: 1,
+  status: 'failed',
+  error_code: 'printer_error',
+  error_message: 'La impresora no tiene papel.',
+  created_at: '2026-12-01T15:00:00.000Z',
+  printed_at: null,
+  printer: { id: 7, name: 'Cocina', agent_id: 1 },
+  ...over,
+});
+
+describe('Avisos de falla de Vendix Print', () => {
+  let fixture: ComponentFixture<PrintIssuesNoticeComponent>;
+  let summary: ReturnType<typeof signal<PrintSummary | null>>;
+  let issuesOpen: ReturnType<typeof signal<boolean>>;
+  let api: jasmine.SpyObj<VendixPrintApiService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let announceSent: jasmine.Spy;
+
+  /** Las consultas van en promesas que la estabilidad de Angular no espera. */
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve));
+    }
+    await fixture.whenStable();
+  };
+  const page = () => document.body;
+  const button = (label: string) =>
+    Array.from(page().querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
+
+  const show = async (jobs: PrintJob[], over: Partial<PrintSummary> = {}) => {
+    api.jobs.and.returnValue(of(jobs));
+    summary.set({
+      direct_formats: [],
+      needs_attention: jobs.length,
+      waiting_offline: 0,
+      printers: [printer(7, 'Cocina'), printer(8, 'Barra')],
+      ...over,
+    });
+    issuesOpen.set(true);
+    await settle();
+  };
+
+  beforeEach(async () => {
+    summary = signal<PrintSummary | null>(null);
+    issuesOpen = signal(false);
+    api = jasmine.createSpyObj<VendixPrintApiService>('api', [
+      'jobs',
+      'retry',
+      'cancel',
+      'confirmPrinted',
+    ]);
+    api.retry.and.returnValue(of(job({ status: 'pending' })));
+    api.cancel.and.returnValue(of(job({ status: 'cancelled' })));
+    api.confirmPrinted.and.returnValue(of(job({ status: 'printed' })));
+    toast = jasmine.createSpyObj<ToastService>('toast', ['error']);
+    announceSent = jasmine.createSpy().and.resolveTo();
+    TestBed.configureTestingModule({
+      imports: [PrintIssuesNoticeComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: VendixPrintApiService, useValue: api },
+        {
+          provide: VendixPrintLiveService,
+          useValue: {
+            summary,
+            issuesOpen,
+            changes: signal(0),
+            issueCount: () =>
+              (summary()?.needs_attention ?? 0) + (summary()?.waiting_offline ?? 0),
+            isOffline: (id: number) =>
+              summary()?.printers.find((p) => p.id === id)?.is_online === false,
+            refresh: () => Promise.resolve(),
+            announceSent,
+          },
+        },
+        { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
+        { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
+      ],
+    });
+    fixture = TestBed.createComponent(PrintIssuesNoticeComponent);
+    await settle();
+  });
+
+  it('sin nada por resolver no pinta nada ni consulta', () => {
+    expect(page().querySelector('[data-testid="print-issues-notice"]')).toBeNull();
+    expect(api.jobs).not.toHaveBeenCalled();
+  });
+
+  it('dice en una línea qué no salió y qué espera a un equipo desconectado', async () => {
+    summary.set({ direct_formats: [], needs_attention: 1, waiting_offline: 2, printers: [] });
+    await settle();
+    expect(page().querySelector('[data-testid="print-issues-notice"]')?.textContent).toContain(
+      '1 impresión no salió · 2 impresiones esperan a un equipo desconectado',
+    );
+  });
+
+  it('muestra el motivo y reintenta en la misma impresora', async () => {
+    await show([job({})]);
+    expect(page().textContent).toContain('La impresora no tiene papel.');
+    button('Reintentar')!.click();
+    await settle();
+    expect(api.retry).toHaveBeenCalledOnceWith(1, undefined);
+    expect(announceSent).toHaveBeenCalled();
+  });
+
+  it('una impresión sin confirmar pide mirar la impresora antes de repetir', async () => {
+    await show([job({ status: 'needs_review', error_code: 'unconfirmed' })]);
+    expect(button('Reintentar')).toBeUndefined();
+    expect(button('No salió, reintentar')).toBeDefined();
+    button('Sí salió')!.click();
+    await settle();
+    expect(api.confirmPrinted).toHaveBeenCalledOnceWith(1);
+    expect(api.retry).not.toHaveBeenCalled();
+  });
+
+  it('lo que espera a un equipo desconectado se puede mandar a otra impresora; lo que va en camino no aparece', async () => {
+    await show(
+      [
+        job({ id: 1, status: 'pending', title: 'Espera' }),
+        job({
+          id: 2,
+          status: 'pending',
+          title: 'En camino',
+          printer: { id: 8, name: 'Barra', agent_id: 2 },
+        }),
+      ],
+      { printers: [printer(7, 'Cocina', false), printer(8, 'Barra')] },
+    );
+    expect(page().querySelector('[data-testid="print-job-1"]')).not.toBeNull();
+    expect(page().querySelector('[data-testid="print-job-2"]')).toBeNull();
+    expect(button('Reintentar')).toBeUndefined();
+    expect(button('Usar otra impresora')).toBeDefined();
+  });
+
+  it('si el reintento falla lo dice y vuelve a pedir la lista', async () => {
+    await show([job({})]);
+    api.retry.and.returnValue(throwError(() => new Error('x')));
+    button('Reintentar')!.click();
+    await settle();
+    expect(toast.error).toHaveBeenCalled();
+    expect(api.jobs).toHaveBeenCalledTimes(2);
+  });
+
+  it('descarta solo lo que la persona confirma', async () => {
+    await show([job({})]);
+    button('Descartar')!.click();
+    await settle();
+    expect(api.cancel).toHaveBeenCalledOnceWith(1);
+  });
+});

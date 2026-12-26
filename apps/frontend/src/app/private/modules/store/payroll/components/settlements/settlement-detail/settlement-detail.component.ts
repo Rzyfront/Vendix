@@ -10,15 +10,23 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { PayrollService } from '../../../services/payroll.service';
-import { PayrollSettlement } from '../../../interfaces/payroll.interface';
+import {
+  PayrollSettlement,
+  SettlementCalculationStep,
+} from '../../../interfaces/payroll.interface';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { StepsLineComponent } from '../../../../../../../shared/components/steps-line/steps-line.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import {
+  isPresentableApiMessage,
+  parseApiError,
+} from '../../../../../../../core/utils/parse-api-error';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import {
+  AlertBannerComponent,
   BadgeComponent,
   ResponsiveDataViewComponent,
   TableColumn,
@@ -26,10 +34,12 @@ import {
 } from '../../../../../../../shared/components';
 import type { StepsLineItem, BadgeVariant } from '../../../../../../../shared/components';
 import {
+  getSettlementConceptLabel,
   getSettlementContractLabel,
   getSettlementReasonLabel,
   getSettlementStatusBadgeVariant,
   getSettlementStatusLabel,
+  usesPreviousSettlementFormula,
 } from '../settlement-labels';
 import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
@@ -43,6 +53,7 @@ interface BreakdownRow {
   standalone: true,
   imports: [
     AccountingEntriesPanelComponent,
+    AlertBannerComponent,
     ModalComponent,
     ButtonComponent,
     IconComponent,
@@ -55,7 +66,7 @@ interface BreakdownRow {
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      [title]="settlement()?.settlement_number || 'Detalle de Liquidacion'"
+      [title]="settlement()?.settlement_number || 'Detalle de Liquidación'"
       [subtitle]="settlement()?.employee ? (settlement()!.employee.first_name + ' ' + settlement()!.employee.last_name) : ''"
       size="xl"
       >
@@ -135,20 +146,57 @@ interface BreakdownRow {
             ></app-responsive-data-view>
           </div>
           <!-- 5. CALCULATION BREAKDOWN -->
-          <div class="p-3 bg-[var(--color-info-light)] rounded-lg">
-            <h3 class="text-xs font-bold text-[var(--color-info)] uppercase tracking-wider mb-2">
-              Como se Calcula
-            </h3>
-            <div class="space-y-1.5 text-xs text-text-secondary">
-              <p><span class="font-semibold text-text-primary">Cesantías:</span> Salario &times; Dias trabajados &divide; 360</p>
-              <p><span class="font-semibold text-text-primary">Intereses Cesantías:</span> Cesantias &times; Dias trabajados &times; 12% &divide; 360</p>
-              <p><span class="font-semibold text-text-primary">Prima:</span> Salario &times; Dias trabajados en semestre &divide; 360</p>
-              <p><span class="font-semibold text-text-primary">Vacaciones:</span> Salario &times; Dias trabajados &divide; 720</p>
-              @if (s.indemnification > 0) {
-                <p><span class="font-semibold text-text-primary">Indemnización:</span> Aplica por despido sin justa causa según tipo de contrato</p>
+          @if (usesPreviousFormula()) {
+            <app-alert-banner variant="warning" tone="token" icon="alert-triangle">
+              Esta liquidación se calculó con la fórmula anterior. Pulsa «Recalcular» antes de aprobarla.
+            </app-alert-banner>
+          }
+          @if (warnings().length > 0) {
+            <app-alert-banner variant="warning" tone="token" icon="alert-triangle" [heading]="canRecalculate() ? 'Revisa antes de aprobar' : 'Avisos del cálculo'">
+              <ul class="list-disc pl-4 space-y-1">
+                @for (warning of warnings(); track $index) {
+                  <li>{{ warning }}</li>
+                }
+              </ul>
+              @if (canRecalculate()) {
+                <p class="mt-2">
+                  Si corriges la ficha del empleado o sus nóminas, pulsa «Recalcular». Para cambiar los días de vacaciones, cancela esta liquidación y créala de nuevo.
+                </p>
               }
-            </div>
-          </div>
+              <p class="mt-2">{{ reviewNote }}</p>
+            </app-alert-banner>
+          } @else {
+            <p class="text-xs text-text-secondary">{{ reviewNote }}</p>
+          }
+          <details class="p-3 bg-[var(--color-info-light)] rounded-lg">
+            <summary class="cursor-pointer text-xs font-bold text-[var(--color-info)] uppercase tracking-wider">
+              Cómo se Calcula
+            </summary>
+            @if (calculationSteps().length > 0) {
+              <ul class="mt-2 space-y-2 text-xs text-text-secondary">
+                @for (step of calculationSteps(); track step.concept) {
+                  <li>
+                    <div class="flex items-baseline justify-between gap-3">
+                      <span class="font-semibold text-text-primary">{{ conceptLabel(step.concept) }}</span>
+                      <span class="font-semibold text-text-primary whitespace-nowrap">{{ formatNumber(step.amount) }}</span>
+                    </div>
+                    <p>{{ step.explanation }}</p>
+                    <p class="opacity-80">Norma: {{ step.legal_basis }}</p>
+                  </li>
+                }
+              </ul>
+            } @else {
+              <div class="mt-2 space-y-1.5 text-xs text-text-secondary">
+                <p><span class="font-semibold text-text-primary">Cesantías:</span> Salario &times; Días trabajados &divide; 360</p>
+                <p><span class="font-semibold text-text-primary">Intereses Cesantías:</span> Cesantías &times; Días trabajados &times; 12% &divide; 360</p>
+                <p><span class="font-semibold text-text-primary">Prima:</span> Salario &times; Días trabajados en semestre &divide; 360</p>
+                <p><span class="font-semibold text-text-primary">Vacaciones:</span> Salario &times; Días trabajados &divide; 720</p>
+                @if (s.indemnification > 0) {
+                  <p><span class="font-semibold text-text-primary">Indemnización:</span> Aplica por despido sin justa causa según tipo de contrato</p>
+                }
+              </div>
+            }
+          </details>
           <!-- 6. DEDUCTIONS -->
           <div>
             <h3 class="text-xs font-bold text-text-primary uppercase tracking-wider mb-3">Deducciones</h3>
@@ -198,7 +246,7 @@ interface BreakdownRow {
                   <p class="text-xs text-text-secondary mt-1">Esta acción no se puede deshacer.</p>
                   <div class="flex items-center gap-2 mt-3">
                     <app-button variant="danger" size="sm" (clicked)="cancelConfirmStep = 2">
-                      Si, quiero cancelar
+                      Sí, quiero cancelar
                     </app-button>
                     <app-button variant="ghost" size="sm" (clicked)="cancelConfirmStep = 0">
                       No, volver
@@ -210,7 +258,7 @@ interface BreakdownRow {
                 <div class="p-3 bg-[var(--color-error-light)] rounded-xl border-2 border-[var(--color-error)]">
                   <p class="text-sm font-bold text-[var(--color-error)]">Confirmación final</p>
                   <p class="text-xs text-text-secondary mt-1">
-                    Presione "Confirmar cancelacion" para cancelar definitivamente la liquidacion {{ s.settlement_number }}.
+                    Presione "Confirmar cancelación" para cancelar definitivamente la liquidación {{ s.settlement_number }}.
                   </p>
                   <div class="flex items-center gap-2 mt-3">
                     <app-button variant="danger" size="sm" (clicked)="onCancel(); cancelConfirmStep = 0" [loading]="actionLoading()">
@@ -250,13 +298,13 @@ interface BreakdownRow {
               </app-button>
             }
 
-            @if (settlement()?.status === 'calculated' || settlement()?.status === 'draft') {
+            @if (canRecalculate()) {
               <app-button variant="outline" size="sm" (clicked)="onRecalculate()" [loading]="actionLoading()">
                 Recalcular
               </app-button>
             }
 
-            @if (settlement()?.status === 'calculated') {
+            @if (settlement()?.status === 'calculated' && !usesPreviousFormula()) {
               <app-button variant="success" size="sm" (clicked)="onApprove()" [loading]="actionLoading()">
                 Aprobar
               </app-button>
@@ -285,6 +333,9 @@ export class SettlementDetailComponent {
   actionLoading = signal(false);
   downloadLoading = signal(false);
   cancelConfirmStep: 0 | 1 | 2 = 0;
+
+  readonly reviewNote =
+    'Este resultado es una ayuda: debe revisarlo tu contador antes de pagar.';
 
   // ── StepsLine ─────────────────────────────────────────
   statusSteps: StepsLineItem[] = [
@@ -322,14 +373,14 @@ export class SettlementDetailComponent {
     const s = this.settlement();
     if (!s) return [];
     const rows: BreakdownRow[] = [
-      { concept: 'Cesantias', amount: Number(s.severance) || 0 },
-      { concept: 'Intereses sobre Cesantias', amount: Number(s.severance_interest) || 0 },
+      { concept: 'Cesantías', amount: Number(s.severance) || 0 },
+      { concept: 'Intereses sobre Cesantías', amount: Number(s.severance_interest) || 0 },
       { concept: 'Prima de Servicios', amount: Number(s.bonus) || 0 },
       { concept: 'Vacaciones', amount: Number(s.vacation) || 0 },
       { concept: 'Salario Pendiente', amount: Number(s.pending_salary) || 0 },
     ];
     if (Number(s.indemnification) > 0) {
-      rows.push({ concept: 'Indemnizacion', amount: Number(s.indemnification) });
+      rows.push({ concept: 'Indemnización', amount: Number(s.indemnification) });
     }
     return rows;
   });
@@ -339,13 +390,33 @@ export class SettlementDetailComponent {
     if (!s) return [];
     const rows: BreakdownRow[] = [
       { concept: 'Salud', amount: Number(s.health_deduction) || 0 },
-      { concept: 'Pension', amount: Number(s.pension_deduction) || 0 },
+      { concept: 'Pensión', amount: Number(s.pension_deduction) || 0 },
     ];
     if (Number(s.other_deductions) > 0) {
       rows.push({ concept: 'Otras Deducciones', amount: Number(s.other_deductions) });
     }
     return rows;
   });
+
+  /** Operación de cada concepto; vacía en liquidaciones de la fórmula anterior. */
+  readonly calculationSteps = computed<SettlementCalculationStep[]>(
+    () => this.settlement()?.calculation_detail?.steps ?? [],
+  );
+
+  /** Lo que el cálculo no cubre; también sirve al contador ya aprobada. */
+  readonly warnings = computed<string[]>(
+    () => this.settlement()?.calculation_detail?.warnings ?? [],
+  );
+
+  readonly canRecalculate = computed(() => {
+    const status = this.settlement()?.status;
+    return status === 'calculated' || status === 'draft';
+  });
+
+  readonly usesPreviousFormula = computed(
+    () =>
+      this.canRecalculate() && usesPreviousSettlementFormula(this.settlement()),
+  );
 
   formatNumber(value: number): string {
     return this.currencyService.format(Number(value) || 0);
@@ -363,12 +434,18 @@ export class SettlementDetailComponent {
       .subscribe({
         next: () => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'success', description: 'Liquidacion recalculada' });
+          this.toastService.show({ variant: 'success', description: 'Liquidación recalculada' });
           this.updated.emit();
         },
-        error: () => {
+        error: (error: unknown) => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'error', description: 'Error al recalcular' });
+          const { devMessage, userMessage } = parseApiError(error);
+          this.toastService.show({
+            variant: 'error',
+            description: isPresentableApiMessage(devMessage)
+              ? userMessage
+              : 'Error al recalcular',
+          });
         } });
   }
 
@@ -380,12 +457,15 @@ export class SettlementDetailComponent {
       .subscribe({
         next: () => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'success', description: 'Liquidacion aprobada' });
+          this.toastService.show({ variant: 'success', description: 'Liquidación aprobada' });
           this.updated.emit();
         },
-        error: () => {
+        error: (error: unknown) => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'error', description: 'Error al aprobar' });
+          this.toastService.show({
+            variant: 'error',
+            description: parseApiError(error).userMessage,
+          });
         } });
   }
 
@@ -397,7 +477,7 @@ export class SettlementDetailComponent {
       .subscribe({
         next: () => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'success', description: 'Liquidacion pagada y contrato terminado' });
+          this.toastService.show({ variant: 'success', description: 'Liquidación pagada y contrato terminado' });
           this.updated.emit();
         },
         error: () => {
@@ -414,7 +494,7 @@ export class SettlementDetailComponent {
       .subscribe({
         next: () => {
           this.actionLoading.set(false);
-          this.toastService.show({ variant: 'success', description: 'Liquidacion cancelada' });
+          this.toastService.show({ variant: 'success', description: 'Liquidación cancelada' });
           this.updated.emit();
         },
         error: () => {
@@ -455,6 +535,10 @@ export class SettlementDetailComponent {
 
   statusVariant(status: string): BadgeVariant {
     return getSettlementStatusBadgeVariant(status);
+  }
+
+  conceptLabel(concept: string): string {
+    return getSettlementConceptLabel(concept);
   }
 
   reasonLabel(reason: string): string {

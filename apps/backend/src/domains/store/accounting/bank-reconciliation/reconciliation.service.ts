@@ -17,7 +17,10 @@ import {
 } from '../../../../common/helpers/store-visibility.helper';
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
+import { CompleteReconciliationDto } from './dto/close-reconciliation.dto';
+import { UpdateStatementBalancesDto } from './dto/update-statement-balances.dto';
 import { BankAccountsService } from './bank-accounts.service';
+import { StatementReconciliationService } from './statement-reconciliation.service';
 
 @Injectable()
 export class ReconciliationService {
@@ -25,6 +28,8 @@ export class ReconciliationService {
     private readonly prisma: StorePrismaService,
     private readonly bank_accounts_service: BankAccountsService,
     private readonly fiscalScopeService: FiscalScopeService,
+    // QUI-1330: flujo nuevo, detrás del interruptor por tienda.
+    private readonly statementReconciliation: StatementReconciliationService,
   ) {}
 
   private getContext() {
@@ -121,6 +126,9 @@ export class ReconciliationService {
   }
 
   async findAll(query: { bank_account_id?: number; status?: string }) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.findAll(query);
+    }
     const policy = await this.resolvePolicy();
     const where: any = {
       ...(query.bank_account_id && { bank_account_id: query.bank_account_id }),
@@ -153,6 +161,9 @@ export class ReconciliationService {
   }
 
   async findOne(id: number) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.findOne(id);
+    }
     const policy = await this.resolvePolicy();
     const reconciliation = await this.prisma.bank_reconciliations.findFirst({
       where: {
@@ -250,6 +261,9 @@ export class ReconciliationService {
   }
 
   async create(create_dto: CreateReconciliationDto) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.create(create_dto);
+    }
     const context = this.getContext();
 
     // Validate bank account exists and is modifiable by the current context
@@ -293,7 +307,18 @@ export class ReconciliationService {
     return reconciliation;
   }
 
-  async complete(id: number) {
+  /** Solo existe en el flujo nuevo. */
+  async updateBalances(id: number, dto: UpdateStatementBalancesDto) {
+    if (!(await this.statementReconciliation.isEnabled())) {
+      throw new VendixHttpException(ErrorCodes.BANK_RECONCILIATION_NOT_FOUND);
+    }
+    return this.statementReconciliation.updateBalances(id, dto);
+  }
+
+  async complete(id: number, dto: CompleteReconciliationDto = {}) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.complete(id, dto);
+    }
     const reconciliation = await this.assertCanModifyReconciliation(id);
 
     if (reconciliation.status === ('completed' as any)) {
@@ -334,6 +359,9 @@ export class ReconciliationService {
   }
 
   async remove(id: number) {
+    if (await this.statementReconciliation.isEnabled()) {
+      return this.statementReconciliation.remove(id);
+    }
     const reconciliation = await this.assertCanModifyReconciliation(id);
 
     if (reconciliation.status === ('completed' as any)) {
@@ -342,10 +370,10 @@ export class ReconciliationService {
       );
     }
 
-    // Cascade deletes matches via DB relation
-    await this.prisma.bank_reconciliations.delete({
-      where: { id },
-    });
+    // QUI-1330: la tienda pudo usar el método nuevo antes de apagarlo.
+    await this.prisma.$transaction((tx: Prisma.TransactionClient) =>
+      this.statementReconciliation.removeWithoutHistory(id, tx),
+    );
   }
 
   async recalculateBalance(id: number) {

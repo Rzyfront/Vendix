@@ -49,6 +49,7 @@ import {
  */
 
 const FINANZAS_ORDER = [
+  'Cajas',
   'Gastos',
   'Impuestos de venta',
   'Operación fiscal',
@@ -61,6 +62,7 @@ const FINANZAS_ORDER = [
 
 /** Keys an owner sees (subset relevant to the moved entries). */
 const OWNER_KEYS = [
+  'settings_cash_registers',
   'expenses',
   'taxes',
   'fiscal_operations',
@@ -193,6 +195,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
     visibleModules$.next(selectVisibleModules(root));
   };
 
+  const storeSettings = signal<Record<string, unknown>>({});
   const setUserKeys = (keys: string[]) => {
     userKeys = keys;
     publish();
@@ -241,7 +244,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       operatingScope,
       activeFiscalAreas: activeAreas,
       fiscalStatus: status,
-      storeSettings: signal({}),
+      storeSettings,
       userIndustries: signal(['retail']),
       userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: rawPanelUi,
@@ -318,10 +321,17 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       }
     });
 
-    it('Canales vive en Configuración con su key de siempre', () => {
-      const canales = configuracion?.children?.find((child) => child.label === 'Canales');
-      expect(canales?.route).toBe('/admin/integrations/channels');
-      expect(canales?.panelUiKey).toBe('marketing_social_sales');
+    it('QUI-1228: Cajas deja Configuración con la misma key y dirección', () => {
+      const cajas = finanzasItem('Cajas');
+      expect(cajas.route).toBe('/admin/cash-registers');
+      expect(cajas.panelUiKey).toBe('settings_cash_registers');
+      expect(configuracion?.children?.some((child) => child.route === cajas.route)).toBe(false);
+    });
+
+    it('Conectores (antes Canales) vive en Configuración con su key de siempre', () => {
+      const conectores = configuracion?.children?.find((child) => child.label === 'Conectores');
+      expect(conectores?.route).toBe('/admin/integrations/connectors');
+      expect(conectores?.panelUiKey).toBe('marketing_social_sales');
     });
   });
 
@@ -353,6 +363,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(labels).toContain('Asistente fiscal');
       expect(labels).not.toContain('Activar facturación electrónica');
       expect(children.map((child) => child.route)).toEqual([
+        '/admin/cash-registers',
         '/admin/expenses',
         '/admin/taxes',
         '/admin/fiscal',
@@ -383,6 +394,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       setFiscal(ALL_ACTIVE());
       const labels = await childLabels();
       expect(labels).toEqual([
+        'Cajas',
         'Gastos',
         'Impuestos de venta',
         'Operación fiscal',
@@ -405,13 +417,13 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(await childLabels()).toEqual(['Gastos']);
     });
 
-    it('Canales y Historial de cargas siguen sus keys en Configuración', async () => {
+    it('Conectores y Historial de cargas siguen sus keys en Configuración', async () => {
       const configuracion = async () =>
         (await filtered()).find((item) => item.label === 'Configuración')?.children?.map((child) => child.label);
-      expect(await configuracion()).toContain('Canales');
+      expect(await configuracion()).toContain('Conectores');
       expect(await configuracion()).toContain('Historial de cargas');
       setUserKeys(OWNER_KEYS.filter((key) => key !== 'marketing_social_sales' && key !== 'settings_general'));
-      expect(await configuracion()).not.toContain('Canales');
+      expect(await configuracion()).not.toContain('Conectores');
       expect(await configuracion()).not.toContain('Historial de cargas');
     });
 
@@ -509,11 +521,27 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(await reportLabels()).toContain('Pagos');
     });
 
+    it('QUI-1375: «Reportes › Asistencia» existe solo con la función encendida y permiso', async () => {
+      const reportLabels = async (): Promise<string[]> =>
+        ((await filtered()).find((item) => item.label === 'Reportes')?.children ?? []).map((child) => child.label);
+      setUserKeys(['reports']);
+      permissions$.next(['store:attendance:read']);
+      owner = false;
+      storeSettings.set({});
+      expect(await reportLabels()).not.toContain('Asistencia');
+      storeSettings.set({ attendance: { enabled: true } });
+      expect(await reportLabels()).toContain('Asistencia');
+      permissions$.next(['store:analytics:read']);
+      expect(await reportLabels()).not.toContain('Asistencia');
+      storeSettings.set({});
+    });
+
     it('C5 (H5): cada entrada de Reportes y Analíticas pide el permiso del endpoint que llama su página', () => {
       // Endpoint → @Permissions del controlador backend:
       //   store/analytics/** y store/manufacturing/reports/** → store:analytics:read
       //   store/accounting/reports/**                        → store:accounting:reports:read
       //   store/reports/payroll/**                           → store:payroll:read
+      //   store/attendance/**                                → store:attendance:read
       //   store/hospitality/reports/**                       → store:lodging:reports:read
       //   store/hospitality/night-audit                      → store:lodging:night_audit:close
       const analytics = ['store:analytics:read'];
@@ -529,6 +557,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
           Pagos: analytics,
           Contabilidad: ['store:accounting:reports:read'],
           Nómina: ['store:payroll:read'],
+          Asistencia: ['store:attendance:read'],
           Despachos: analytics,
           Hotelería: ['store:lodging:reports:read', 'store:lodging:night_audit:close'],
         },
@@ -817,13 +846,13 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
   describe('tienda bajo ORGANIZATION: igual que hoy hasta F3b (F3-R7, DT-32)', () => {
     beforeEach(() => setOrganizationScope('ORGANIZATION', fiscalStatus({})));
 
-    it('el dueño ve solo Gastos mientras la organización no completa sus etapas', async () => {
-      expect(await childLabels()).toEqual(['Gastos']);
+    it('el dueño ve solo Cajas y Gastos mientras la organización no completa sus etapas', async () => {
+      expect(await childLabels()).toEqual(['Cajas', 'Gastos']);
     });
 
     it('Impuestos aparece cuando la organización completa esa etapa', async () => {
       setOrganizationScope('ORGANIZATION', fiscalStatus({ invoicing: { state: 'WIP', completed: ['default_taxes'] } }));
-      expect(await childLabels()).toEqual(['Gastos', 'Impuestos de venta']);
+      expect(await childLabels()).toEqual(['Cajas', 'Gastos', 'Impuestos de venta']);
     });
 
     it('el lector con invoicing:received:read conserva «Documentos recibidos»', async () => {

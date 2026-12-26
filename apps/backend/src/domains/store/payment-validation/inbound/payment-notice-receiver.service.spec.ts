@@ -269,6 +269,39 @@ describe('PaymentNoticeReceiverService', () => {
     expect(h.scoped.bank_payment_notices.create).not.toHaveBeenCalled();
   });
 
+  const gmailLinkMail = (link: string, type = 'text/plain', gmail_authenticated = true) =>
+    delivery(
+      Buffer.from(
+        `From: Gmail Team <forwarding-noreply@google.com>\r\nSubject: Confirmacion\r\nMessage-ID: <g2@google.com>\r\nContent-Type: ${type}\r\n\r\n${link}\r\n`,
+      ),
+      {
+        from_header: 'Gmail Team <forwarding-noreply@google.com>',
+        facts: { virus_status: 'PASS', spam_status: 'PASS', gmail_authenticated },
+      },
+    );
+
+  it.each([
+    ['text', 'https://mail-settings.google.com/mail/vf-tok\r\nCancel: https://mail-settings.google.com/mail/uf-tok', 'text/plain'],
+    ['html', '<p>Hola</p><a href="https://mail-settings.google.com/mail/vf-tok">Confirmar</a>', 'text/html'],
+  ])('without a code keeps the Google confirmation link encrypted (%s)', async (_name, body, type) => {
+    const h = build();
+    expect(await h.service.receive(gmailLinkMail(body, type))).toEqual({ status: 'accepted', notice_id: null, kind: 'gmail_code' });
+    expect(h.encryption.encrypt).toHaveBeenCalledWith('https://mail-settings.google.com/mail/vf-tok');
+    expect(JSON.stringify(h.scoped.payment_assistant_settings.updateMany.mock.calls)).not.toContain('vf-tok');
+    expect(h.created).toHaveLength(0);
+  });
+
+  it('discards a foreign link and a link from an unauthenticated sender', async () => {
+    for (const mail of [
+      gmailLinkMail('https://evil.example/mail/vf-tok'),
+      gmailLinkMail('https://mail-settings.google.com/mail/vf-tok', 'text/plain', false),
+    ]) {
+      const h = build();
+      expect(await h.service.receive(mail)).toEqual({ status: 'discarded' });
+      expect(h.encryption.encrypt).not.toHaveBeenCalled();
+    }
+  });
+
   it('does not store a code from a Gmail sender that was not authenticated', async () => {
     const h = build();
     const d = delivery(Buffer.from('From: x\r\n\r\nforward\r\nConfirmation code: 123456\r\n'), {

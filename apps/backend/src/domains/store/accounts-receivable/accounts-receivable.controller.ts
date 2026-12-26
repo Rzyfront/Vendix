@@ -17,11 +17,13 @@ import { ArAgingService } from './services/ar-aging.service';
 import { ArCollectionService } from './services/ar-collection.service';
 import { PaymentAgreementService } from './services/payment-agreement.service';
 import { ArCollectionActivityService } from './services/ar-collection-activity.service';
+import { CreditSurplusService } from './services/credit-surplus.service';
 import { ResponseService } from '../../../common/responses/response.service';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentDto } from './dto/register-ar-payment.dto';
 import { CreatePaymentAgreementDto } from './dto/create-payment-agreement.dto';
 import { CreateCollectionActivityDto } from './dto/create-collection-activity.dto';
+import { ApplySurplusDto, ReturnSurplusDto } from './dto/resolve-surplus.dto';
 
 @ApiTags('Accounts Receivable')
 @Controller('store/accounts-receivable')
@@ -33,6 +35,7 @@ export class AccountsReceivableController {
     private readonly collection_service: ArCollectionService,
     private readonly agreement_service: PaymentAgreementService,
     private readonly activity_service: ArCollectionActivityService,
+    private readonly surplus_service: CreditSurplusService,
     private readonly response_service: ResponseService,
   ) {}
 
@@ -95,6 +98,37 @@ export class AccountsReceivableController {
       result,
       'Deuda vencida por cliente obtenida',
     );
+  }
+
+  // ─── ONLINE PAYMENT SURPLUS (QUI-1360) ─────────────────────
+  @Get('surplus/:paymentId')
+  @Permissions('store:orders:order_flow:read')
+  async getSurplus(@Param('paymentId', ParseIntPipe) payment_id: number) {
+    return this.response_service.success(await this.surplus_service.getOptions(payment_id));
+  }
+
+  /** Same permission as any other refund of the order. */
+  @Post('surplus/:paymentId/return')
+  @Permissions('store:orders:order_flow:create')
+  async returnSurplus(
+    @Param('paymentId', ParseIntPipe) payment_id: number,
+    @Body() dto: ReturnSurplusDto,
+    @Req() req: any,
+  ) {
+    const result = await this.surplus_service.returnToCustomer(payment_id, dto, req.user.id);
+    return this.response_service.success(result, 'Sobrante devuelto al cliente');
+  }
+
+  /** Same permission as registering an abono in Cuentas por cobrar. */
+  @Post('surplus/:paymentId/apply')
+  @Permissions('store:accounts_receivable:payment')
+  async applySurplus(
+    @Param('paymentId', ParseIntPipe) payment_id: number,
+    @Body() dto: ApplySurplusDto,
+    @Req() req: any,
+  ) {
+    const result = await this.surplus_service.applyToReceivable(payment_id, dto, req.user.id);
+    return this.response_service.success(result, 'Sobrante aplicado a la venta');
   }
 
   // --- Parameter Routes (MUST be last) ---

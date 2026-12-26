@@ -37,6 +37,7 @@ import {
   CARD_TERMINAL_DUE_LABEL,
   cardTerminalDue,
 } from '../../store/planillas-rutas/utils/card-terminal-due.util';
+import { initialPageSize, panelHour } from '../../../../shared/utils/panel-reading.util';
 
 /**
  * Pool de reparto (`/repartos/pool`) — Fase F3.
@@ -172,7 +173,7 @@ export class PoolPageComponent implements OnInit {
   readonly takingId = signal<number | null>(null);
 
   /** Tamaño de página fijo del pool (paginación server-side obligatoria). */
-  readonly limit = 20;
+  readonly limit = initialPageSize(20);
 
   readonly tableColumns: TableColumn[] = [
     {
@@ -380,11 +381,11 @@ export class PoolPageComponent implements OnInit {
    */
   formatPooledAt(value: string): string {
     if (!value) return '—';
-    return new Date(value).toLocaleString('es-CO', {
+    return new Date(value).toLocaleString('es-CO', panelHour({
       day: '2-digit',
       month: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 }

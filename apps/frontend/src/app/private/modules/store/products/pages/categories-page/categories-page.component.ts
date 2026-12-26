@@ -35,6 +35,7 @@ import {
 import { CategoryFormModalComponent } from './components/category-form-modal.component';
 import { CategoryListComponent } from './components/category-list/category-list.component';
 import { ProductAssignmentModalComponent } from '../../components/product-assignment-modal/product-assignment-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-categories-page',
@@ -145,7 +146,7 @@ export class CategoriesPageComponent implements OnInit {
   categories = signal<ProductCategory[]>([]);
   selectedCategory = signal<ProductCategory | null>(null);
 
-  filters = signal<CategoryQuery>({ page: 1, limit: 10 });
+  filters = signal<CategoryQuery>({ page: 1, limit: initialPageSize(10) });
   totalItems = signal(0);
 
   stats = signal({

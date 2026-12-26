@@ -445,6 +445,20 @@ export class StoreRolesService {
     // Verify role exists and is accessible
     await this.findOne(role_id);
 
+    const { organization_id, store_id } = this.buildActor();
+    const scope = await this.operatingScope.getOperatingScope(organization_id);
+    // People, not assignments: one person can hold the role in several stores.
+    const people_count = await this.prisma.users.count({
+      where: {
+        user_roles: {
+          some: {
+            role_id,
+            ...this.buildUserRolesCountWhere(scope, store_id, organization_id),
+          },
+        },
+      },
+    });
+
     const role_permissions = await this.prisma.role_permissions.findMany({
       where: { role_id },
       select: { permission_id: true },
@@ -457,6 +471,7 @@ export class StoreRolesService {
       role_id,
       permission_ids,
       total_permissions: permission_ids.length,
+      people_count,
     };
   }
 

@@ -27,6 +27,7 @@ import {
 import { PromotionListComponent } from './components/promotion-list/promotion-list.component';
 import { PromotionFormModalComponent } from './components/promotion-form-modal/promotion-form-modal.component';
 import { PromotionsService } from './services/promotions.service';
+import { reloadOnPageSizeChange } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-promotions',
@@ -139,6 +140,7 @@ export class PromotionsComponent {
 
   constructor() {
     this.store.dispatch(PromotionsActions.loadPromotions());
+    reloadOnPageSizeChange(() => this.store.dispatch(PromotionsActions.loadPromotions()));
     this.store.dispatch(PromotionsActions.loadSummary());
 
     this.store

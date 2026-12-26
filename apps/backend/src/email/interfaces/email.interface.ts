@@ -49,11 +49,6 @@ export interface EmailProvider {
     username: string,
     options?: WelcomeEmailOptions,
   ): Promise<EmailResult>;
-  sendOnboardingEmail(
-    to: string,
-    username: string,
-    step: string,
-  ): Promise<EmailResult>;
   sendInvitationEmail(
     to: string,
     token: string,

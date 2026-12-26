@@ -4,44 +4,34 @@ import {Component,
   inject,
   signal,
   computed,
+  viewChild,
   DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { RouterModule, ActivatedRoute, Router } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
-import { forkJoin, of, firstValueFrom } from 'rxjs';
-import { switchMap, map } from 'rxjs/operators';
 import { environment } from '../../../../../../../../environments/environment';
 import { ShippingMethodsService } from '../../services/shipping-methods.service';
 import {
   StoreShippingMethod,
   ShippingMethodType,
 } from '../../interfaces/shipping-methods.interface';
-import {
-  ShippingZone,
-  ShippingRate,
-  ZoneWithRates} from '../../interfaces/shipping-zones.interface';
+import { ShippingZoneWithRates } from '../../interfaces/shipping-zones.interface';
 import {
   StickyHeaderComponent,
   StickyHeaderActionButton,
   StatsComponent,
   ButtonComponent,
   IconComponent,
-  InputsearchComponent,
-  BadgeComponent,
-  ResponsiveDataViewComponent,
+  ModalComponent,
   ToggleComponent,
   ToastService,
   DialogService} from '../../../../../../../shared/components/index';
-import { AddressMapPickerComponent } from '../../../../../ecommerce/components/address-map-picker/address-map-picker.component';
 import {
-  TableColumn,
-  TableAction} from '../../../../../../../shared/components/table/table.component';
-import { ItemListCardConfig } from '../../../../../../../shared/components/item-list/item-list.interfaces';
-import {
-  AddRateWizardModalComponent,
-  ZoneModalComponent,
-} from '../../components/index';
+  ShippingOriginComponent,
+  methodOrigin,
+} from '../../components/shipping-origin/shipping-origin.component';
+import { ShippingZonesManagerComponent } from '../../components/shipping-zones-manager/shipping-zones-manager.component';
 
 @Component({
   selector: 'app-method-detail',
@@ -52,13 +42,10 @@ import {
     StatsComponent,
     ButtonComponent,
     IconComponent,
-    InputsearchComponent,
-    BadgeComponent,
-    ResponsiveDataViewComponent,
+    ModalComponent,
     ToggleComponent,
-    AddressMapPickerComponent,
-    AddRateWizardModalComponent,
-    ZoneModalComponent,
+    ShippingOriginComponent,
+    ShippingZonesManagerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -86,70 +73,115 @@ import {
       >
         <app-stats
           title="Zonas"
-          [value]="zones_with_rates().length"
+          [value]="zones_failed() ? '—' : zones_count()"
           iconName="map-pin"
           iconBgColor="bg-emerald-100"
           iconColor="text-emerald-500"
-          [loading]="is_loading()"
+          [loading]="zones() === null && !zones_failed()"
         />
         <app-stats
           title="Tarifas activas"
-          [value]="active_rates_count()"
+          [value]="zones_failed() ? '—' : active_rates_count()"
           iconName="tag"
           iconBgColor="bg-purple-100"
           iconColor="text-purple-500"
-          [loading]="is_loading()"
+          [loading]="zones() === null && !zones_failed()"
         />
         <app-stats
-          title="Pedidos este mes"
-          [value]="0"
-          iconName="package"
+          title="Entrega"
+          [value]="getSubtitle()"
+          iconName="clock"
           iconBgColor="bg-orange-100"
           iconColor="text-orange-500"
-          [loading]="is_loading()"
-          smallText="—"
+          [loading]="!method()"
         />
         <app-stats
-          title="Ingresos envío"
-          [value]="'—'"
-          iconName="banknote"
+          title="Estado"
+          [value]="method()?.is_active ? 'Activo' : 'Apagado'"
+          iconName="truck"
           iconBgColor="bg-blue-100"
           iconColor="text-blue-500"
-          [loading]="is_loading()"
+          [loading]="!method()"
         />
       </div>
 
-      <!-- Dispatch route shortcut (only own_fleet / custom methods) -->
-      @if (supports_dispatch_routes()) {
-        <div class="mx-4 md:mx-0 mb-4">
-          <div
-            class="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4"
-          >
-            <div class="flex items-start gap-3">
-              <div
-                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-50"
-              >
-                <app-icon name="truck" [size]="20" class="text-primary-600" />
-              </div>
+      @if (method(); as m) {
+        <div class="mx-4 mb-4 flex flex-col gap-4 md:mx-0">
+          <!-- Punto de salida: se guarda solo, con o sin cobro por distancia. -->
+          <section class="rounded-2xl border border-border bg-surface p-4">
+            <div class="flex items-center justify-between gap-3">
               <div>
-                <h3 class="text-sm md:text-base font-semibold text-text-primary">
-                  Despacho con flota propia
+                <h3 class="text-sm font-semibold text-text-primary md:text-base">
+                  Punto de salida
                 </h3>
-                <p class="text-xs md:text-sm text-text-secondary">
-                  Crea una ruta (DSD) para agrupar remisiones y
-                  recaudar en ruta con este método.
+                <p class="text-xs text-text-secondary">
+                  {{ has_origin() ? 'Guardado' : 'Sin definir. Solo hace falta para cobrar por distancia' }}
                 </p>
               </div>
+              <app-button
+                class="shrink-0"
+                size="sm"
+                variant="outline"
+                (clicked)="editing_origin.set(!editing_origin())"
+              >
+                {{ editing_origin() ? 'Cerrar' : has_origin() ? 'Cambiar' : 'Definir' }}
+              </app-button>
             </div>
-            <app-button
-              size="sm"
-              variant="primary"
-              (clicked)="goToCreateRoute()"
-            >
-              <app-icon slot="icon" name="clipboard-list" [size]="16" />
-              Crear ruta
-            </app-button>
-          </div>
+            @if (editing_origin()) {
+              <div class="mt-4">
+                <app-shipping-origin [method]="m" (saved)="onOriginSaved($event)" />
+              </div>
+            }
+          </section>
+
+          <!-- Zonas y tarifas -->
+          <section>
+            <div class="mb-3 flex items-center justify-between gap-3">
+              <h3 class="text-sm font-semibold text-text-primary md:text-base">
+                Zonas y tarifas
+              </h3>
+              <app-button size="sm" variant="outline" (clicked)="goToZones()">
+                <app-icon slot="icon" name="map-pin" [size]="16" />
+                Gestionar zonas
+              </app-button>
+            </div>
+            <app-shipping-zones-manager
+              [method_id]="m.id"
+              [methods]="method_as_list()"
+              (loaded)="zones.set($event)"
+            />
+          </section>
+
+          <!-- Reglas de cobro -->
+          <section class="rounded-2xl border border-border bg-surface p-4">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <h3 class="text-sm font-semibold text-text-primary md:text-base">
+                  Cobro por distancia
+                </h3>
+                <p class="text-xs text-text-secondary">
+                  Cobra por los km desde el punto de salida. Sin escala de km, rige
+                  el precio de la tarifa.
+                </p>
+              </div>
+              <app-toggle
+                [checked]="distance_enabled()"
+                ariaLabel="Cobro por distancia"
+                (toggled)="onDistanceToggle($event)"
+              />
+            </div>
+            @if (distance_dirty()) {
+              <div class="mt-3 flex justify-end">
+                <app-button
+                  size="sm"
+                  [loading]="saving_distance()"
+                  (clicked)="saveDistanceConfig()"
+                >
+                  Guardar
+                </app-button>
+              </div>
+            }
+          </section>
         </div>
       }
 
@@ -164,7 +196,7 @@ import {
             <div class="flex items-center gap-2">
               <app-icon name="sliders-horizontal" [size]="18" class="text-text-secondary" />
               <h3 class="text-sm md:text-base font-semibold text-text-primary">
-                Comportamiento por defecto
+                Recaudo y costo del transportador
               </h3>
             </div>
             <app-button
@@ -174,7 +206,7 @@ import {
               [disabled]="!policy_dirty() || saving_policy()"
               [loading]="saving_policy()"
             >
-              Guardar política
+              Guardar
             </app-button>
           </div>
 
@@ -287,167 +319,54 @@ import {
         </div>
       </div>
 
-      <!--
-        Cobro por distancia (shipping-distance-pricing plan paso 4).
-        Toggle por método + pin de origen con el map picker existente.
-        Sin origen pineado no se puede activar (guard).
-      -->
-      @if (method()) {
+      <!-- Dispatch route shortcut (only own_fleet / custom methods) -->
+      @if (supports_dispatch_routes()) {
         <div class="mx-4 md:mx-0 mb-4">
-          <div class="bg-surface rounded-xl border border-border p-4">
-            <div class="flex items-center justify-between mb-3">
-              <div class="flex items-center gap-2">
-                <app-icon
-                  name="map-pin"
-                  [size]="18"
-                  class="text-text-secondary"
-                />
-                <h3
-                  class="text-sm md:text-base font-semibold text-text-primary"
-                >
-                  Cobro por distancia
-                </h3>
-              </div>
-              <app-button
-                size="sm"
-                variant="primary"
-                (clicked)="saveDistanceConfig()"
-                [disabled]="!distance_dirty() || saving_distance()"
-                [loading]="saving_distance()"
-              >
-                Guardar
-              </app-button>
-            </div>
-
-            <div
-              class="flex items-center justify-between gap-3 rounded-lg border border-border p-3"
-            >
-              <div>
-                <p class="text-sm font-medium text-text-primary">
-                  Cobrar por distancia real
-                </p>
-                <p class="text-xs text-text-secondary">
-                  Calcula el costo por los km recorridos por calles desde tu
-                  origen. Si falta algún dato, se cobra la tarifa de zona.
-                </p>
-              </div>
-              <app-toggle
-                [checked]="distance_enabled()"
-                [disabled]="!has_origin() && !distance_enabled()"
-                ariaLabel="Cobro por distancia"
-                (toggled)="onDistanceToggle($event)"
-              />
-            </div>
-
-            @if (!has_origin()) {
-              <p class="text-xs text-text-secondary mt-2">
-                Pinea el origen en el mapa para poder activar el cobro por
-                distancia.
-              </p>
-            }
-
-            <div class="mt-3">
-              <p class="block text-xs font-medium text-text-secondary mb-1">
-                Origen de los despachos
-              </p>
-              <app-address-map-picker
-                [center]="origin_center()"
-                (located)="onOriginLocated($event)"
-              />
-              @if (has_origin()) {
-                <p class="text-xs text-text-secondary mt-1">
-                  Origen pineado. Mueve el marcador si tu base cambia de lugar.
-                </p>
-              }
-            </div>
-          </div>
-        </div>
-      }
-
-      <!-- Zones Table Card -->
-      <div class="mx-4 md:mx-0 mb-6">
-        <div class="bg-surface rounded-xl border border-border overflow-hidden">
-          <!-- Table Header -->
           <div
-            class="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 border-b border-border gap-3"
+            class="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4"
           >
-            <div class="flex items-center gap-3">
-              <h3 class="text-sm md:text-base font-semibold text-text-primary">
-                Zonas y Tarifas
-              </h3>
-              <app-badge variant="neutral" size="xs"
-                >{{ zones_with_rates().length }} zonas</app-badge
+            <div class="flex items-start gap-3">
+              <div
+                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-50"
               >
+                <app-icon name="truck" [size]="20" class="text-primary-600" />
+              </div>
+              <div>
+                <h3 class="text-sm md:text-base font-semibold text-text-primary">
+                  Despacho con flota propia
+                </h3>
+                <p class="text-xs md:text-sm text-text-secondary">
+                  Crea una ruta (DSD) para agrupar remisiones y
+                  recaudar en ruta con este método.
+                </p>
+              </div>
             </div>
-            <div class="flex items-center gap-2 md:gap-3">
-              <app-inputsearch
-                placeholder="Buscar zona..."
-                class="flex-1 md:w-56"
-                (searchChange)="search_term.set($event)"
-              />
-              <app-button size="sm" variant="outline" (clicked)="openCreateZone()">
-                <app-icon slot="icon" name="map-pin" [size]="16" />
-                Nueva Zona
-              </app-button>
-              <app-button size="sm" (clicked)="openRateWizard()">
-                <app-icon slot="icon" name="plus" [size]="16" />
-                Agregar Tarifa
-              </app-button>
-            </div>
+            <app-button
+              size="sm"
+              variant="primary"
+              (clicked)="goToCreateRoute()"
+            >
+              <app-icon slot="icon" name="clipboard-list" [size]="16" />
+              Crear ruta
+            </app-button>
           </div>
-
-          <!-- Table / Card list -->
-          <app-responsive-data-view
-            [data]="table_data()"
-            [columns]="tableColumns"
-            [cardConfig]="cardConfig"
-            [actions]="tableActions"
-            [loading]="is_loading()"
-            [hoverable]="true"
-            emptyIcon="map-pin"
-            [emptyMessage]="'No hay tarifas configuradas'"
-            [emptyDescription]="'Agrega tu primera tarifa para este metodo'"
-            [showEmptyAction]="true"
-            [emptyActionText]="'Agregar Tarifa'"
-            (actionClick)="onTableAction($event)"
-            (emptyActionClick)="openRateWizard()"
-          />
         </div>
-      </div>
-
-      <!-- @if por fuera: un @defer (when) queda montado tras la primera
-           apertura y el wizard no se re-inicializa al reabrirlo. -->
-      @if (show_rate_wizard() && method()) {
-        @defer {
-          <app-add-rate-wizard-modal
-            [method_id]="method()!.id"
-            [existing_zones]="available_zones()"
-            [edit_rate]="edit_rate()"
-            [method_distance_enabled]="method()?.distance_pricing_enabled ?? false"
-            (close)="closeRateWizard()"
-            (saved)="onRateSaved()"
-            (zones_changed)="onZonesChanged()"
-          />
-        }
       }
 
-      <!-- Gestión de zonas: crear/editar con zone-modal (fuera de otros modales,
-           mismo patrón que el wizard evita anidamiento). -->
-      @if (show_zone_modal()) {
-        @if (editing_zone()) {
-          <app-zone-modal
-            mode="edit"
-            [zone]="editing_zone()!"
-            (close)="closeZoneModal()"
-            (saved)="onZoneSaved()"
+      <!-- Activar la distancia sin punto de salida lo pide aquí mismo. -->
+      @if (asking_origin() && method(); as m) {
+        <app-modal
+          [isOpen]="true"
+          title="¿Desde dónde salen los envíos?"
+          size="md"
+          (closed)="cancelOriginRequest()"
+        >
+          <app-shipping-origin
+            [method]="m"
+            [activate_distance]="true"
+            (saved)="onOriginSaved($event)"
           />
-        } @else {
-          <app-zone-modal
-            mode="create"
-            (close)="closeZoneModal()"
-            (saved)="onZoneSaved()"
-          />
-        }
+        </app-modal>
       }
     </div>
   `,
@@ -480,14 +399,14 @@ export class MethodDetailComponent implements OnInit {
   private http = inject(HttpClient);
 // ─── State ───
   method = signal<StoreShippingMethod | null>(null);
-  zones_with_rates = signal<ZoneWithRates[]>([]);
-  all_store_zones = signal<ShippingZone[]>([]);
-  is_loading = signal<boolean>(true);
-  search_term = signal<string>('');
-  show_rate_wizard = signal<boolean>(false);
-  edit_rate = signal<ShippingRate | null>(null);
-  show_zone_modal = signal<boolean>(false);
-  editing_zone = signal<ShippingZone | null>(null);
+  private readonly zones_manager = viewChild(ShippingZonesManagerComponent);
+  /** `null` mientras `app-shipping-zones-manager` las lee. */
+  zones = signal<ShippingZoneWithRates[] | null>(null);
+  /** La lista de zonas toma de aquí si el método cobra por distancia. */
+  method_as_list = computed(() => {
+    const m = this.method();
+    return m ? [m] : [];
+  });
 
   // Plan Despacho Economía — FASE 2 paso 10.
   // Estado de la política tipada del método (signals para reactividad sin zona).
@@ -507,20 +426,12 @@ export class MethodDetailComponent implements OnInit {
 
   // Cobro por distancia (shipping-distance-pricing plan paso 4).
   distance_enabled = signal<boolean>(false);
-  origin_latitude = signal<number | null>(null);
-  origin_longitude = signal<number | null>(null);
   saving_distance = signal<boolean>(false);
   distance_dirty = signal<boolean>(false);
-
-  has_origin = computed(
-    () => this.origin_latitude() !== null && this.origin_longitude() !== null,
-  );
-
-  origin_center = computed<{ lat: number; lng: number } | null>(() => {
-    const lat = this.origin_latitude();
-    const lng = this.origin_longitude();
-    return lat !== null && lng !== null ? { lat, lng } : null;
-  });
+  has_origin = computed(() => methodOrigin(this.method()) !== null);
+  editing_origin = signal<boolean>(false);
+  /** Se pidió activar la distancia y falta el punto de salida. */
+  asking_origin = signal<boolean>(false);
 
   /** Tipo de método: helpers para gating del ejecutor por defecto. */
   is_own_fleet = computed(() => this.method()?.type === ShippingMethodType.OWN_FLEET);
@@ -531,18 +442,20 @@ export class MethodDetailComponent implements OnInit {
   );
 
   // ─── Computed ───
-  filtered_zones = computed(() => {
-    const term = this.search_term().toLowerCase();
-    if (!term) return this.zones_with_rates();
-    return this.zones_with_rates().filter(
-      (zr) =>
-        zr.zone.name.toLowerCase().includes(term) ||
-        (zr.zone.display_name || '').toLowerCase().includes(term),
-    );
-  });
-
+  private readonly method_rates = computed(() =>
+    (this.zones() ?? []).flatMap((zone) =>
+      zone.shipping_rates.filter((r) => r.shipping_method_id === this.method()?.id),
+    ),
+  );
+  /** Si nunca cargaron, los indicadores no se quedan esperando. */
+  zones_failed = computed(
+    () => this.zones() === null && (this.zones_manager()?.load_failed() ?? false),
+  );
+  zones_count = computed(
+    () => new Set(this.method_rates().map((r) => r.shipping_zone_id)).size,
+  );
   active_rates_count = computed(
-    () => this.zones_with_rates().filter((zr) => zr.rate.is_active).length,
+    () => this.method_rates().filter((r) => r.is_active).length,
   );
 
   // Shortcut: own_fleet / custom methods are dispatched via route planillas (DSD)
@@ -573,124 +486,6 @@ export class MethodDetailComponent implements OnInit {
     return actions;
   });
 
-  table_data = computed(() => {
-    return this.filtered_zones().map((zr) => ({
-      _original: zr,
-      zone_name: zr.rate.name
-        ? `${zr.rate.name} (${zr.zone.name})`
-        : zr.zone.name,
-      countries_display: this.formatCountries(zr.zone.countries),
-      rate_type_label: this.getRateTypeLabel(zr.rate.type),
-      cost_display: this.formatCost(zr.rate),
-      tax_label:
-        this.shippingService.getRateTaxLabel(zr.rate.tax_category) ?? 'Sin impuesto',
-      free_threshold_display:
-        zr.rate.free_shipping_threshold == null ||
-        isNaN(Number(zr.rate.free_shipping_threshold)) ||
-        Number(zr.rate.free_shipping_threshold) < 0
-          ? '—'
-          : Number(zr.rate.free_shipping_threshold) === 0
-            ? 'Envío gratis'
-            : `$${Number(zr.rate.free_shipping_threshold).toLocaleString('es-CO')}`,
-      status_label: zr.rate.is_active ? 'Activa' : 'Inactiva'}));
-  });
-
-  // ─── Table Configuration ───
-  tableColumns: TableColumn[] = [
-    { key: 'zone_name', label: 'Zona', sortable: true },
-    { key: 'countries_display', label: 'Cobertura' },
-    {
-      key: 'rate_type_label',
-      label: 'Tipo Tarifa',
-      badge: true,
-      badgeConfig: {
-        type: 'custom',
-        colorMap: {
-          'Tarifa plana': '#3B82F6',
-          'Por peso': '#F59E0B',
-          'Por precio': '#6366F1',
-          Calculado: '#6B7280',
-          Gratis: '#10B981'}}},
-    { key: 'cost_display', label: 'Costo' },
-    {
-      key: 'tax_label',
-      label: 'Impuesto',
-      badge: true,
-      badgeConfig: {
-        type: 'custom',
-        colorFn: (value: string) =>
-          value?.startsWith('IVA')
-            ? '#6366F1'
-            : value?.startsWith('INC')
-              ? '#0EA5E9'
-              : '#9CA3AF'}},
-    { key: 'free_threshold_display', label: 'Envío Gratis' },
-    {
-      key: 'status_label',
-      label: 'Estado',
-      badge: true,
-      badgeConfig: {
-        type: 'custom',
-        colorMap: {
-          Activa: '#10B981',
-          Inactiva: '#F59E0B'}}},
-  ];
-
-  tableActions: TableAction[] = [
-    {
-      label: 'Editar',
-      icon: 'pencil',
-      variant: 'info',
-      action: (item: any) => this.editRate(item)},
-    {
-      label: 'Eliminar',
-      icon: 'trash-2',
-      variant: 'danger',
-      action: (item: any) =>
-        this.confirmDeleteRate(item._original as ZoneWithRates)},
-    {
-      label: 'Editar zona',
-      icon: 'map-pin',
-      variant: 'secondary',
-      action: (item: any) => this.editZone(item)},
-    {
-      label: (item: any) =>
-        (item._original as ZoneWithRates).zone.is_active
-          ? 'Desactivar zona'
-          : 'Activar zona',
-      icon: (item: any) =>
-        (item._original as ZoneWithRates).zone.is_active
-          ? 'toggle-right'
-          : 'toggle-left',
-      variant: (item: any) =>
-        (item._original as ZoneWithRates).zone.is_active
-          ? 'warning'
-          : 'success',
-      action: (item: any) =>
-        this.toggleZoneActive(item._original as ZoneWithRates)},
-    {
-      label: 'Eliminar zona',
-      icon: 'trash-2',
-      variant: 'danger',
-      action: (item: any) =>
-        this.confirmDeleteZone(item._original as ZoneWithRates)},
-  ];
-
-  cardConfig: ItemListCardConfig = {
-    titleKey: 'zone_name',
-    subtitleKey: 'countries_display',
-    avatarFallbackIcon: 'map-pin',
-    avatarShape: 'circle',
-    badgeKey: 'rate_type_label',
-    badgeConfig: { type: 'custom' },
-    detailKeys: [
-      { key: 'cost_display', label: 'Costo' },
-      { key: 'tax_label', label: 'Impuesto' },
-      { key: 'status_label', label: 'Estado' },
-    ],
-    footerKey: 'free_threshold_display',
-    footerLabel: 'Envío gratis desde'};
-
   // ─── Lifecycle ───
 
   ngOnInit(): void {
@@ -704,8 +499,6 @@ export class MethodDetailComponent implements OnInit {
 // ─── Data Loading ───
 
   loadMethodData(methodId: number): void {
-    this.is_loading.set(true);
-
     // Plan Despacho Economía — FASE 2 paso 10: inicializa la política desde
     // el método cargado (single source of truth).
     this.shippingService
@@ -715,16 +508,6 @@ export class MethodDetailComponent implements OnInit {
         next: (method) => {
           this.method.set(method);
           this.distance_enabled.set(method.distance_pricing_enabled ?? false);
-          // El backend serializa DECIMAL como string: se coerciona a número
-          // para que el mapa y el PATCH reciban coordenadas numéricas.
-          this.origin_latitude.set(
-            method.origin_latitude != null ? Number(method.origin_latitude) : null,
-          );
-          this.origin_longitude.set(
-            method.origin_longitude != null
-              ? Number(method.origin_longitude)
-              : null,
-          );
           this.distance_dirty.set(false);
           this.policy_collects_payment.set(method.collects_payment ?? false);
           this.policy_payment_timing.set(method.payment_timing ?? 'on_delivery');
@@ -744,40 +527,6 @@ export class MethodDetailComponent implements OnInit {
             description: 'Error al cargar el método'});
           this.router.navigate(['/admin/settings/shipping']);
         }});
-
-    this.loadZonesWithRates(methodId);
-  }
-
-  /** Zonas de la tienda y las tarifas de este método (sin tocar la política). */
-  loadZonesWithRates(methodId: number): void {
-    this.shippingService
-      .getStoreZones()
-      .pipe(
-        switchMap((zones) => {
-          this.all_store_zones.set(zones);
-          if (zones.length === 0) return of([]);
-          return forkJoin(
-            zones.map((zone) =>
-              this.shippingService
-                .getStoreZoneRates(zone.id)
-                .pipe(
-                  map((rates) =>
-                    rates
-                      .filter((r) => r.shipping_method_id === methodId)
-                      .map((rate) => ({ zone, rate }) as ZoneWithRates),
-                  ),
-                ),
-            ),
-          ).pipe(map((results) => results.flat()));
-        }),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe({
-        next: (zonesWithRates) => {
-          this.zones_with_rates.set(zonesWithRates);
-          this.is_loading.set(false);
-        },
-        error: () => this.is_loading.set(false)});
   }
 
   /**
@@ -884,56 +633,43 @@ export class MethodDetailComponent implements OnInit {
   // ─── Cobro por distancia ───
 
   /**
-   * Guard: sin origen pineado no se activa. El toggle además queda
-   * deshabilitado en ese caso; esto es defensa en profundidad.
+   * Sin punto de salida se pide ahí mismo y se sigue: el interruptor nunca
+   * queda bloqueado. `distance_enabled` refleja el clic para poder devolverlo
+   * si se cierra la ventana.
    */
   onDistanceToggle(next: boolean): void {
-    if (next && !this.has_origin()) {
-      this.toastService.show({
-        variant: 'error',
-        description:
-          'Pinea el origen en el mapa antes de activar el cobro por distancia',
-      });
-      // Resincroniza el toggle (su estado interno ya cambió con el clic).
-      this.distance_enabled.set(true);
-      this.distance_enabled.set(false);
+    this.distance_enabled.set(next);
+    if (next && !methodOrigin(this.method())) {
+      this.asking_origin.set(true);
       return;
     }
-    this.distance_enabled.set(next);
-    this.distance_dirty.set(true);
+    this.distance_dirty.set(next !== (this.method()?.distance_pricing_enabled ?? false));
   }
 
-  onOriginLocated(coord: { lat: number; lng: number }): void {
-    this.origin_latitude.set(coord.lat);
-    this.origin_longitude.set(coord.lng);
-    this.distance_dirty.set(true);
+  cancelOriginRequest(): void {
+    if (!this.asking_origin()) return;
+    this.asking_origin.set(false);
+    this.distance_enabled.set(this.method()?.distance_pricing_enabled ?? false);
   }
 
-  /**
-   * PATCH /store/shipping-methods/:id con toggle + origen. El origen solo se
-   * envía cuando hay pin (sin pin y apagado no hay nada que persistir).
-   */
+  /** El origen ya quedó guardado; un cambio de distancia sin guardar se respeta. */
+  onOriginSaved(method: StoreShippingMethod): void {
+    this.method.set(method);
+    this.editing_origin.set(false);
+    if (this.asking_origin()) {
+      this.asking_origin.set(false);
+      this.distance_enabled.set(method.distance_pricing_enabled ?? false);
+      this.distance_dirty.set(false);
+    }
+  }
+
   saveDistanceConfig(): void {
     const method = this.method();
     if (!method) return;
-    if (this.distance_enabled() && !this.has_origin()) {
-      this.toastService.show({
-        variant: 'error',
-        description:
-          'Pinea el origen en el mapa antes de activar el cobro por distancia',
-      });
-      return;
-    }
     this.saving_distance.set(true);
     this.shippingService
       .updateStoreShippingMethod(method.id, {
         distance_pricing_enabled: this.distance_enabled(),
-        ...(this.has_origin()
-          ? {
-              origin_latitude: this.origin_latitude(),
-              origin_longitude: this.origin_longitude(),
-            }
-          : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -943,14 +679,16 @@ export class MethodDetailComponent implements OnInit {
           this.saving_distance.set(false);
           this.toastService.show({
             variant: 'success',
-            description: 'Configuración de distancia guardada',
+            description: m.distance_pricing_enabled
+              ? 'Cobro por distancia activado'
+              : 'Cobro por distancia desactivado',
           });
         },
         error: () => {
           this.saving_distance.set(false);
           this.toastService.show({
             variant: 'error',
-            description: 'No se pudo guardar la configuración de distancia',
+            description: 'No se pudo guardar el cobro por distancia',
           });
         },
       });
@@ -986,8 +724,8 @@ export class MethodDetailComponent implements OnInit {
 
     const action = m.is_active ? 'desactivar' : 'activar';
     const confirmed = await this.dialogService.confirm({
-      title: `${m.is_active ? 'Desactivar' : 'Activar'} metodo`,
-      message: `¿Estás seguro de ${action} el método "${m.name}"?`,
+      title: `${m.is_active ? 'Desactivar' : 'Activar'} método`,
+      message: `¿Estás seguro de ${action} el método "${m.name}"?${m.is_active ? ' Sus tarifas también se apagan.' : ''}`,
       confirmText: m.is_active ? 'Desactivar' : 'Activar',
       confirmVariant: m.is_active ? 'danger' : 'primary'});
 
@@ -1000,6 +738,8 @@ export class MethodDetailComponent implements OnInit {
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (updated) => {
         this.method.set(updated);
+        // Desactivar apaga también las tarifas del método: se releen.
+        this.zones_manager()?.load();
         this.toastService.show({
           variant: 'success',
           description: `Método ${m.is_active ? 'desactivado' : 'activado'} correctamente`});
@@ -1011,232 +751,11 @@ export class MethodDetailComponent implements OnInit {
       }});
   }
 
-  // ─── Table Actions ───
-
-  onTableAction(event: { action: TableAction; item: any }): void {
-    // Actions are handled via the action callback in TableAction
-    if (event.action.action) {
-      event.action.action(event.item);
-    }
+  goToZones(): void {
+    this.router.navigate(['/admin/settings/shipping/zonas'], {
+      queryParams: { metodo: this.method()?.id },
+    });
   }
-
-  editRate(item: any): void {
-    const zr = item._original as ZoneWithRates;
-    this.edit_rate.set(zr.rate);
-    this.show_rate_wizard.set(true);
-  }
-
-  async confirmDeleteRate(zr: ZoneWithRates): Promise<void> {
-    const confirmed = await this.dialogService.confirm({
-      title: 'Eliminar tarifa',
-      message: `¿Estás seguro de eliminar la tarifa de la zona "${zr.zone.name}"? Esta acción no se puede deshacer.`,
-      confirmText: 'Eliminar',
-      confirmVariant: 'danger'});
-
-    if (!confirmed) return;
-
-    this.shippingService
-      .deleteRate(zr.rate.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.toastService.show({
-            variant: 'success',
-            description: 'Tarifa eliminada correctamente'});
-          const m = this.method();
-          if (m) this.loadMethodData(m.id);
-        },
-        error: () => {
-          this.toastService.show({
-            variant: 'error',
-            description: 'Error al eliminar la tarifa'});
-        }});
-  }
-
-  // ─── Rate Wizard ───
-
-  openRateWizard(): void {
-    this.edit_rate.set(null);
-    this.show_rate_wizard.set(true);
-  }
-
-  closeRateWizard(): void {
-    this.show_rate_wizard.set(false);
-    this.edit_rate.set(null);
-  }
-
-  onRateSaved(): void {
-    this.closeRateWizard();
-    const m = this.method();
-    if (m) this.loadMethodData(m.id);
-  }
-
-  /** Una zona editada desde el wizard cambia cobertura/nombre en la tabla. */
-  onZonesChanged(): void {
-    const m = this.method();
-    if (m) this.loadZonesWithRates(m.id);
-  }
-
-  // ─── Zone Modal (crear/editar) ───
-
-  openCreateZone(): void {
-    this.editing_zone.set(null);
-    this.show_zone_modal.set(true);
-  }
-
-  editZone(item: any): void {
-    const zr = item._original as ZoneWithRates;
-    this.editing_zone.set(zr.zone);
-    this.show_zone_modal.set(true);
-  }
-
-  closeZoneModal(): void {
-    this.show_zone_modal.set(false);
-    this.editing_zone.set(null);
-  }
-
-  /** zone-modal ya muestra su propio toast; aquí solo se refresca la lista. */
-  onZoneSaved(): void {
-    this.closeZoneModal();
-    const m = this.method();
-    if (m) this.loadZonesWithRates(m.id);
-  }
-
-  /**
-   * Release-853 paso 11 — tarifas de la zona que pertenecen a OTROS métodos
-   * (las zonas se comparten entre métodos). Se usa para avisar en el borrado
-   * y en el cambio de estado, con conteo y nombres.
-   */
-  private async otherMethodRates(zone_id: number): Promise<ShippingRate[]> {
-    try {
-      const rates = await firstValueFrom(
-        this.shippingService.getStoreZoneRates(zone_id),
-      );
-      const current_id = this.method()?.id;
-      return (rates ?? []).filter((r) => r.shipping_method_id !== current_id);
-    } catch {
-      return [];
-    }
-  }
-
-  /**
-   * Sufijo del diálogo con el conteo y los nombres de las tarifas de otros
-   * métodos afectadas. Nombres capados a 5 + "y N más" para no reventar el
-   * diálogo en zonas muy compartidas. Vacío si no hay afectadas.
-   */
-  private otherRatesSuffix(others: ShippingRate[]): string {
-    if (others.length === 0) return '';
-    const names = others.map(
-      (r) =>
-        `"${r.name?.trim() || `Tarifa #${r.id}`}" (${r.shipping_method?.name?.trim() || `método #${r.shipping_method_id}`})`,
-    );
-    const shown = names.slice(0, 5).join(', ');
-    const rest =
-      names.length > 5 ? `, y ${names.length - 5} más` : '';
-    return ` Afecta a ${others.length} tarifa${others.length === 1 ? '' : 's'} de otro${others.length === 1 ? '' : 's'} método${others.length === 1 ? '' : 's'}: ${shown}${rest}.`;
-  }
-
-  async confirmDeleteZone(zr: ZoneWithRates): Promise<void> {
-    const zone = zr.zone;
-    let rates_count: number | null = null;
-    let others: ShippingRate[] = [];
-    try {
-      const rates = await firstValueFrom(
-        this.shippingService.getStoreZoneRates(zone.id),
-      );
-      rates_count = rates.length;
-      const current_id = this.method()?.id;
-      others = (rates ?? []).filter((r) => r.shipping_method_id !== current_id);
-    } catch {
-      rates_count = null;
-    }
-
-    const cascade_suffix =
-      rates_count !== null && rates_count > 0
-        ? ` Se eliminarán también ${rates_count} tarifa${rates_count === 1 ? '' : 's'} asociada${rates_count === 1 ? '' : 's'}.`
-        : '';
-    const confirmed = await this.dialogService.confirm({
-      title: 'Eliminar zona',
-      message: `¿Estás seguro de eliminar la zona "${zone.name}"?${cascade_suffix}${this.otherRatesSuffix(others)} Esta acción no se puede deshacer.`,
-      confirmText: 'Eliminar',
-      confirmVariant: 'danger'});
-
-    if (!confirmed) return;
-
-    this.shippingService
-      .deleteZone(zone.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.toastService.show({
-            variant: 'success',
-            description: 'Zona eliminada correctamente'});
-          const m = this.method();
-          if (m) this.loadZonesWithRates(m.id);
-        },
-        error: () => {
-          this.toastService.show({
-            variant: 'error',
-            description: 'Error al eliminar la zona'});
-        }});
-  }
-
-  /**
-   * Release-853 regresión (paso 5): confirmar SOLO cuando la zona tiene
-   * tarifas de OTROS métodos afectadas (`otherMethodRates`). El paso 11
-   * original pedía confirmación siempre, incluso sin ningún efecto cruzado
-   * de por medio — regresión frente al toggle directo que existía antes de
-   * esa auditoría para el caso sin tarifas ajenas.
-   */
-  async toggleZoneActive(zr: ZoneWithRates): Promise<void> {
-    const zone = zr.zone;
-    const next_active = !zone.is_active;
-    const others = await this.otherMethodRates(zone.id);
-    if (others.length > 0) {
-      const action = next_active ? 'activar' : 'desactivar';
-      const confirmed = await this.dialogService.confirm({
-        title: `${next_active ? 'Activar' : 'Desactivar'} zona`,
-        message: `¿Estás seguro de ${action} la zona "${zone.name}"?${this.otherRatesSuffix(others)}`,
-        confirmText: next_active ? 'Activar' : 'Desactivar',
-        confirmVariant: next_active ? 'primary' : 'danger'});
-
-      if (!confirmed) return;
-    }
-
-    this.shippingService
-      .updateZone(zone.id, { is_active: next_active })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.toastService.show({
-            variant: 'success',
-            description: next_active
-              ? `Zona "${zone.name}" activada`
-              : `Zona "${zone.name}" desactivada`});
-          const m = this.method();
-          if (m) this.loadZonesWithRates(m.id);
-        },
-        error: () => {
-          this.toastService.show({
-            variant: 'error',
-            description: 'Error al cambiar el estado de la zona'});
-        }});
-  }
-
-  /**
-   * Zonas que el wizard puede ofrecer: las que aún no tienen tarifa de este
-   * método, más la zona de la tarifa en edición (si no, el paso de zona queda
-   * vacío al editar).
-   */
-  available_zones = computed<ShippingZone[]>(() => {
-    const editing_zone_id = this.edit_rate()?.shipping_zone_id ?? null;
-    const existingZoneIds = new Set(
-      this.zones_with_rates().map((zr) => zr.zone.id),
-    );
-    return this.all_store_zones().filter(
-      (z) => z.id === editing_zone_id || !existingZoneIds.has(z.id),
-    );
-  });
 
   // ─── Helpers ───
 
@@ -1255,41 +774,5 @@ export class MethodDetailComponent implements OnInit {
     if (min && max) return `${min}-${max} días hábiles`;
     if (min) return `${min}+ días hábiles`;
     return `Hasta ${max} días hábiles`;
-  }
-
-  formatCountries(countries: string[]): string {
-    if (!countries || countries.length === 0) return '—';
-    const names: Record<string, string> = {
-      CO: 'Colombia',
-      MX: 'Mexico',
-      US: 'Estados Unidos',
-      DO: 'Rep. Dominicana',
-      VE: 'Venezuela',
-      AR: 'Argentina',
-      CL: 'Chile',
-      PE: 'Peru',
-      PA: 'Panama',
-      PR: 'Puerto Rico',
-      ES: 'Espana'};
-    const mapped = countries.map((c) => names[c] || c);
-    if (mapped.length <= 2) return mapped.join(', ');
-    return `${mapped.slice(0, 2).join(', ')} +${mapped.length - 2}`;
-  }
-
-  getRateTypeLabel(type: string): string {
-    return this.shippingService.getZoneRateTypeLabel(type);
-  }
-
-  formatCost(rate: ShippingRate): string {
-    if (rate.type === 'free') return 'Gratis';
-    let cost = `$${Number(rate.base_cost).toLocaleString('es-CO')}`;
-    if (
-      rate.per_unit_cost &&
-      (rate.type === 'weight_based' || rate.type === 'price_based')
-    ) {
-      const unit = rate.type === 'weight_based' ? 'kg' : '$';
-      cost += ` + $${Number(rate.per_unit_cost).toLocaleString('es-CO')}/${unit}`;
-    }
-    return cost;
   }
 }

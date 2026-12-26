@@ -1,0 +1,38 @@
+{
+  "CallerReference": "vendix-public-images-1",
+  "Comment": "Vendix: imagenes publicas de las tiendas",
+  "Enabled": true,
+  "IsIPV6Enabled": true,
+  "HttpVersion": "http2and3",
+  "PriceClass": "PriceClass_All",
+  "Aliases": { "Quantity": 1, "Items": ["__IMAGE_HOST__"] },
+  "ViewerCertificate": {
+    "ACMCertificateArn": "__CERT_ARN__",
+    "SSLSupportMethod": "sni-only",
+    "MinimumProtocolVersion": "TLSv1.2_2021"
+  },
+  "Origins": {
+    "Quantity": 1,
+    "Items": [
+      {
+        "Id": "s3-public",
+        "DomainName": "__BUCKET__.s3.us-east-1.amazonaws.com",
+        "OriginPath": "/public",
+        "OriginAccessControlId": "__OAC_ID__",
+        "S3OriginConfig": { "OriginAccessIdentity": "" }
+      }
+    ]
+  },
+  "DefaultCacheBehavior": {
+    "TargetOriginId": "s3-public",
+    "ViewerProtocolPolicy": "redirect-to-https",
+    "AllowedMethods": {
+      "Quantity": 2,
+      "Items": ["GET", "HEAD"],
+      "CachedMethods": { "Quantity": 2, "Items": ["GET", "HEAD"] }
+    },
+    "Compress": false,
+    "CachePolicyId": "__CACHE_POLICY_ID__",
+    "ResponseHeadersPolicyId": "__HEADERS_POLICY_ID__"
+  }
+}

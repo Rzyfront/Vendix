@@ -11,6 +11,7 @@ describe('AutoEntryService.onPaymentReceived — route collection (S11)', () => 
       invoices: { findFirst: jest.fn().mockResolvedValue(invoiced ? { id: 1 } : null) },
       withoutScope: jest.fn().mockReturnValue({
         accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+        refunds: { findMany: jest.fn().mockResolvedValue([]) },
       }),
     };
     // account_code === mapping key, so assertions read by key.

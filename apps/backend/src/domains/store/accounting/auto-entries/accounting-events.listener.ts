@@ -1,11 +1,21 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  RETURN_DECISION_COST_EVENT,
+  type ReturnDecisionCostEvent,
+} from '../../orders/shared/return-decision-cost.event';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { AutoEntryService, AutoEntryLine, ExpenseEventKind } from './auto-entry.service';
+import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
+import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
 import type { CreditSaleLifecycleEvent } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import { ManualRefundDeliveryService } from './manual-refund-delivery.service';
+import {
+  CREDIT_SURPLUS_RESOLVED_EVENT,
+  type CreditSurplusResolvedEvent,
+} from '../../payments/utils/credit-payment-legs.util';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 
@@ -19,6 +29,7 @@ export class AccountingEventsListener {
     private readonly fiscal_gate: FiscalGateService,
     private readonly platform_org_service: PlatformOrgService,
     private readonly entry_failure_service: AccountingEntryFailureService,
+    @Optional() private readonly refund_delivery?: ManualRefundDeliveryService,
   ) {}
 
   /**
@@ -213,6 +224,9 @@ export class AccountingEventsListener {
     withholding_breakdown?: WithholdingLine[];
     total_amount: number;
     supplier_id?: number;
+    expense_account_code?: string;
+    tax_breakdown?: TaxBreakdownItem[];
+    written_off_amount?: number;
     user_id?: number;
   }) {
     try {
@@ -224,6 +238,13 @@ export class AccountingEventsListener {
         ))
       )
         return;
+      // Same switch as `ap.written_off`: without that entry there is no income
+      // to take back.
+      const written_off_amount =
+        event.written_off_amount &&
+        (await this.isFlowEnabled(event.store_id, 'ar_ap', event.organization_id))
+          ? event.written_off_amount
+          : 0;
       await this.auto_entry_service.onSupportDocumentAccepted({
         invoice_id: event.invoice_id,
         organization_id: event.organization_id,
@@ -236,6 +257,10 @@ export class AccountingEventsListener {
         withholding_breakdown: event.withholding_breakdown,
         total: Number(event.total_amount),
         user_id: event.user_id,
+        is_adjustment_note: event.invoice_type === 'support_adjustment_note',
+        expense_account_code: event.expense_account_code,
+        tax_breakdown: event.tax_breakdown,
+        written_off_amount,
       });
       this.logger.log(
         `Auto-entry created for support_document.accepted #${event.invoice_id}`,
@@ -461,6 +486,14 @@ export class AccountingEventsListener {
     );
   }
 
+  /** Se canceló un producto de una venta a crédito: sale de la venta y de la cartera. */
+  @OnEvent('credit_sale.reduced')
+  async handleCreditSaleReduced(event: CreditSaleLifecycleEvent) {
+    await this.runCreditSaleLifecycle('credit_sale.reduced', event, () =>
+      this.auto_entry_service.onCreditSaleReduced(event),
+    );
+  }
+
   /** QUI-1361 — reactivar esa venta la devuelve a la contabilidad. */
   @OnEvent('credit_sale.reactivated')
   async handleCreditSaleReactivated(event: CreditSaleLifecycleEvent) {
@@ -657,6 +690,7 @@ export class AccountingEventsListener {
     amount: number;
     user_id?: number;
     expense_kind?: ExpenseEventKind;
+    support_document?: SupportDocumentAmounts;
   }) {
     try {
       // Pass organization_id so platform-scoped expenses (store_id null, e.g.
@@ -677,6 +711,7 @@ export class AccountingEventsListener {
         amount: Number(event.amount),
         user_id: event.user_id,
         expense_kind: event.expense_kind,
+        support_document: event.support_document,
       });
       this.logger.log(
         `Auto-entry created for expense.approved #${event.expense_id}`,
@@ -689,6 +724,29 @@ export class AccountingEventsListener {
     }
   }
 
+  /** QUI-1381: nota de ajuste a un documento soporte de la plataforma. */
+  @OnEvent(SUPPORT_ADJUSTMENT_ENTRY_SOURCE)
+  async handleSupportDocumentAdjusted(
+    event: Parameters<AutoEntryService['onSupportDocumentAdjusted']>[0],
+  ) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          undefined,
+          'expenses',
+          event.organization_id,
+        ))
+      )
+        return;
+      await this.auto_entry_service.onSupportDocumentAdjusted(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for support adjustment #${event.adjustment_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   @OnEvent('expense.paid')
   async handleExpensePaid(event: {
     expense_id: number;
@@ -696,6 +754,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
   }) {
     try {
       if (
@@ -712,6 +771,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_kind: event.expense_kind,
       });
       this.logger.log(
         `Auto-entry created for expense.paid #${event.expense_id}`,
@@ -1104,11 +1164,16 @@ export class AccountingEventsListener {
     source?: 'return_order';
     /** Manual completion has a transactional delivery row; never post twice. */
     accounting_delivery?: 'manual_durable' | 'not_booked';
+    /** QUI-1397 — that row, when nobody has delivered it yet: it is posted here. */
+    delivery_id?: number;
     /** QUI-576 (P0-2) — retención sufrida reversada (CR 1355xx). */
     withholding_reversal?: WithholdingLine[];
     /** QUI-1231 — part of `amount` that returns the tip (its liability). */
     tip_amount?: number;
+    /** `amount` by channel, when part goes back to the wallet and the rest does not. */
+    payouts?: { effective_channel: string; amount: number }[];
   }) {
+    if (event.delivery_id != null) return this.deliverRefund(event.delivery_id);
     // `not_booked` (QUI-1311): el cobro devuelto nunca se asentó, no hay qué reversar.
     if (event.accounting_delivery) return;
     try {
@@ -1142,6 +1207,7 @@ export class AccountingEventsListener {
         ...(Number(event.tip_amount ?? 0) > 0
           ? { tip_amount: Number(event.tip_amount) }
           : {}),
+        ...(event.payouts?.length ? { payouts: event.payouts } : {}),
       });
       this.logger.log(
         `Auto-entry created for refund.completed #${event.refund_id}`,
@@ -1151,6 +1217,20 @@ export class AccountingEventsListener {
         `Failed to create auto-entry for refund.completed #${event.refund_id}: ${error.message}`,
         error.stack,
       );
+    }
+  }
+
+  /** The row stays saved until its entry is posted: if it fails, the queue retries it. */
+  private async deliverRefund(delivery_id: number): Promise<void> {
+    try {
+      await this.refund_delivery?.deliver(delivery_id);
+    } catch (error) {
+      this.logger.error(`Refund delivery #${delivery_id} is still unposted: ${error}`);
+      await this.refund_delivery
+        ?.enqueue(delivery_id)
+        .catch((cause) =>
+          this.logger.error(`Refund delivery #${delivery_id} could not be queued: ${cause}`),
+        );
     }
   }
 
@@ -2056,6 +2136,71 @@ export class AccountingEventsListener {
     }
   }
 
+  /** QUI-1360 — el sobrante se devolvió o se aplicó: sale del saldo a favor. */
+  @OnEvent(CREDIT_SURPLUS_RESOLVED_EVENT)
+  async handleCreditSurplusResolved(event: CreditSurplusResolvedEvent) {
+    try {
+      const organization_id =
+        event.organization_id || (await this.resolveOrgId(event.store_id));
+      if (!(await this.isFlowEnabled(event.store_id, 'installments', organization_id))) return;
+      const customer = event.customer_id
+        ? { customer: { id: event.customer_id, type: 'customer' as const } }
+        : {};
+      // Cada asiento por su cuenta: si uno falla queda en la bandeja con su propio
+      // registro, y el otro no se pierde (el dinero ya se movió).
+      const post = async (entry: string, run: () => Promise<unknown>) => {
+        try {
+          await run();
+        } catch (error) {
+          this.logger.error(
+            `Failed to create ${entry} auto-entry for ${CREDIT_SURPLUS_RESOLVED_EVENT} #${event.payment_id}: ${error.message}`,
+            error.stack,
+          );
+        }
+      };
+      // Su entrada primero (una sola vez por pago): los pagos tardíos de mesa
+      // guardados antes no la tenían, y sin ella saldría dinero que nunca entró.
+      await post('incoming', () =>
+        this.auto_entry_service.onInstallmentPaymentUnapplied({
+          payment_id: event.payment_id,
+          amount: event.surplus_amount,
+          store_id: event.store_id,
+          organization_id,
+          store_payment_method_id: event.store_payment_method_id,
+          order_id: event.order_id,
+          order_number: event.order_number,
+          ...customer,
+        }),
+      );
+      const { resolution } = event;
+      await post('outgoing', () =>
+        this.auto_entry_service.onCreditSurplusResolved({
+          payment_id: event.payment_id,
+          amount: resolution.amount,
+          store_id: event.store_id,
+          organization_id,
+          order_id: event.order_id,
+          order_number: event.order_number,
+          ...(resolution.kind === 'applied' && resolution.ar_payment_id
+            ? {
+                applied_to: {
+                  ar_payment_id: resolution.ar_payment_id,
+                  order_number: resolution.order_number ?? null,
+                },
+              }
+            : { returned_by: resolution.method }),
+          ...customer,
+          user_id: event.user_id ?? undefined,
+        }),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for ${CREDIT_SURPLUS_RESOLVED_EVENT} #${event.payment_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   // ===== PAYROLL SETTLEMENTS =====
 
   /**
@@ -2079,6 +2224,7 @@ export class AccountingEventsListener {
     bonus?: number;
     vacation?: number;
     pending_salary?: number;
+    pending_transport_subsidy?: number;
     indemnification?: number;
     net_settlement?: number;
     approved_by?: number;
@@ -2104,6 +2250,7 @@ export class AccountingEventsListener {
         bonus: Number(event.bonus || 0),
         vacation: Number(event.vacation || 0),
         pending_salary: Number(event.pending_salary || 0),
+        pending_transport_subsidy: Number(event.pending_transport_subsidy || 0),
         indemnification: Number(event.indemnification || 0),
         user_id: event.approved_by,
       });
@@ -2441,6 +2588,20 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for dispatch_note.delivered #${event.dispatch_note_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1402 — costo de reponer un producto y de lo que volvió sin devolver su dinero. */
+  @OnEvent(RETURN_DECISION_COST_EVENT)
+  async handleReturnDecisionCost(event: ReturnDecisionCostEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'inventory', event.organization_id))) return;
+      await this.auto_entry_service.onReturnDecisionCost(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for return decision #${event.decision_id}: ${error.message}`,
         error.stack,
       );
     }
@@ -3052,6 +3213,8 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
+    support_document_paid?: boolean;
   }) {
     try {
       if (
@@ -3068,6 +3231,8 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_kind: event.expense_kind,
+        support_document_paid: event.support_document_paid,
       });
       this.logger.log(
         `Auto-entry created for expense.cancelled #${event.expense_id}`,

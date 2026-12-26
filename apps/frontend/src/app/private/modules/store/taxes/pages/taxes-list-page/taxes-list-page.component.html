@@ -138,6 +138,14 @@
     }
   </app-card>
 
+  @if (!isOrganization) {
+    <app-reference-documents-card />
+  }
+
+  @if (canUseTaxExcel()) {
+    <app-tax-excel-modal [(isOpen)]="taxExcelOpen" (changed)="loadTaxes()" />
+  }
+
   <!-- Modal crear/editar -->
   <app-tax-form-modal
     [(isOpen)]="modalOpen"

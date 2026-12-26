@@ -32,6 +32,7 @@ import type {
   InvoiceDataRequestSummary,
 } from '../../interfaces/invoice-data-request.interface';
 import { describeApiFailure } from '../../utils/invoicing-errors.util';
+import { initialPageSize, panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Un identificador en MAYÚSCULAS_CON_GUIONES no es un mensaje.
@@ -67,14 +68,14 @@ function formatDateTime(value: string | Date | null | undefined): string {
   if (Number.isNaN(date.getTime())) {
     return '—';
   }
-  return new Intl.DateTimeFormat('es-CO', {
+  return new Intl.DateTimeFormat('es-CO', panelHour({
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
-  }).format(date);
+  })).format(date);
 }
 
 /** Copy en español de `invoice_data_request_status_enum`. */
@@ -304,7 +305,7 @@ export class InvoiceDataRequestsPageComponent {
   readonly statusFilter = signal<InvoiceDataRequestStatus | ''>('');
   readonly search = signal('');
   readonly searchValue = signal('');
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly filterValues = computed<FilterValues>(() => ({
     status: this.statusFilter() || null,

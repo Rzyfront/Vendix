@@ -74,7 +74,7 @@
         <app-stats
           title="Precio del plan"
           [value]="planPriceDisplay()"
-          smallText="Tarifa vigente"
+          [smallText]="planTax() ? 'Con ' + planTax()!.name : 'Tarifa vigente'"
           iconName="credit-card"
           iconBgColor="bg-emerald-100"
           iconColor="text-emerald-600"

@@ -33,6 +33,7 @@ import {
   ReactiveFormsModule,
   FormBuilder,
   FormGroup} from '@angular/forms';
+import { initialPageSize, panelHour } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-audit',
@@ -68,7 +69,7 @@ export class AuditComponent implements OnInit {
   filterForm: FormGroup;
 
   // Pagination state
-  pagination = { page: 1, limit: 20, total: 0, totalPages: 0 };
+  pagination = { page: 1, limit: initialPageSize(20), total: 0, totalPages: 0 };
 
   // Table configuration
   tableColumns: TableColumn[] = [
@@ -306,12 +307,12 @@ loadAuditLogs(): void {
   formatDate(dateString: string): string {
     if (!dateString) return '---';
     const date = new Date(dateString);
-    return date.toLocaleString('es-ES', {
+    return date.toLocaleString('es-ES', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
-      minute: '2-digit'});
+      minute: '2-digit'}));
   }
 
   getEmptyStateTitle(): string {

@@ -37,7 +37,7 @@ describe('AnalyticsController low-stock XLSX export', () => {
     settings = jest.fn().mockResolvedValue(null);
     const prisma = { products: { findMany: jest.fn() }, store_settings: { findFirst: settings } } as unknown as StorePrismaService;
     inventory = new InventoryAnalyticsService(prisma, new ResponseService());
-    controller = new AnalyticsController(null!, inventory, null!, null!, null!, null!, null!, null!, null!, null!, new ResponseService(), prisma, null!, null!);
+    controller = new AnalyticsController(null!, inventory, null!, null!, null!, null!, null!, null!, null!, null!, new ResponseService(), prisma, null!, null!, { describe: jest.fn().mockResolvedValue([]) } as any);
     headers = {};
     body = undefined;
     res = {
@@ -107,14 +107,12 @@ describe('AnalyticsController low-stock XLSX export', () => {
     expect(settings).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: 1 } }));
   });
 
-  it('produces a valid empty workbook with zero totals', async () => {
+  it('rejects the download with REPORT_EXPORT_EMPTY when there is no low stock', async () => {
     jest.spyOn(inventory, 'getLowStockForExport').mockResolvedValue([]);
-    await controller.exportLowStockAlerts({}, res);
-    const sheet = (await workbook()).getWorksheet('Stock Bajo')!;
-    expect(sheet.rowCount).toBe(2);
-    expect(sheet.getCell('A2').value).toBe('TOTAL');
-    expect(sheet.getCell('D2').value).toBe(0);
-    expect(sheet.getCell('H2').value).toBe(0);
+    await expect(controller.exportLowStockAlerts({}, res)).rejects.toMatchObject({
+      errorCode: 'REPORT_EXPORT_EMPTY',
+    });
+    expect(res.end).not.toHaveBeenCalled();
   });
 
   it('preserves complete totals metadata in the paginated screen response', async () => {

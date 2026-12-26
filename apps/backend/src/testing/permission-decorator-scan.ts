@@ -27,6 +27,11 @@ export interface PermissionUse {
   name: string;
   /** `path/relative/to/src.ts:line` of the decorator. */
   where: string;
+  /**
+   * Handlers it protects, `VERB /controller/route`. On a class, the methods
+   * without a `@Permissions` of their own (the method one wins).
+   */
+  routes: string[];
 }
 
 export interface PermissionScan {
@@ -35,6 +40,15 @@ export interface PermissionScan {
 }
 
 const DECORATOR_NAMES = new Set(['Permissions', 'RequirePermissions']);
+const HTTP_DECORATORS = new Set([
+  'Get',
+  'Post',
+  'Put',
+  'Patch',
+  'Delete',
+  'All',
+  'Sse',
+]);
 const WATCHED_NAMES = new Set([...DECORATOR_NAMES, 'PERMISSIONS_KEY']);
 /** Files (relative to `src/`) that define or read the permissions metadata. */
 const METADATA_FILES = new Set([
@@ -268,6 +282,51 @@ export function scanPermissionDecorators(srcRoot: string): PermissionScan {
     throw new Unresolved();
   };
 
+  const decoratorCalls = (node: ts.Node): ts.CallExpression[] =>
+    (ts.canHaveDecorators(node) ? (ts.getDecorators(node) ?? []) : [])
+      .map((decorator) => decorator.expression)
+      .filter(ts.isCallExpression);
+  /** Path of `@Get('x')`, `@Controller({ path: 'x' })`; its text otherwise. */
+  const routePath = (call?: ts.CallExpression): string => {
+    const arg = call?.arguments[0];
+    if (!arg) return '';
+    if (ts.isStringLiteralLike(arg)) return arg.text;
+    if (ts.isObjectLiteralExpression(arg)) {
+      for (const prop of arg.properties) {
+        if (
+          ts.isPropertyAssignment(prop) &&
+          prop.name.getText() === 'path' &&
+          ts.isStringLiteralLike(prop.initializer)
+        )
+          return prop.initializer.text;
+      }
+    }
+    return arg.getText();
+  };
+  const routesOf = (decorated: ts.Node): string[] => {
+    const host = ts.isClassDeclaration(decorated)
+      ? decorated
+      : decorated.parent;
+    const methods = ts.isClassDeclaration(decorated)
+      ? decorated.members.filter(
+          (member) => !decoratorCalls(member).some(isDirectDecorator),
+        )
+      : [decorated];
+    const base = routePath(
+      decoratorCalls(host).find((c) => c.expression.getText() === 'Controller'),
+    );
+    return methods.flatMap((method) =>
+      decoratorCalls(method)
+        .filter((call) => HTTP_DECORATORS.has(call.expression.getText()))
+        .map(
+          (call) =>
+            `${call.expression.getText().toUpperCase()} ${`/${base}/${routePath(call)}`
+              .replace(/\/+/g, '/')
+              .replace(/(.)\/$/, '$1')}`,
+        ),
+    );
+  };
+
   const uses: PermissionUse[] = [];
   const unresolved: string[] = [];
   /** `@Permissions(...)` / `@RequirePermissions(...)` with a direct identifier. */
@@ -327,6 +386,7 @@ export function scanPermissionDecorators(srcRoot: string): PermissionScan {
     const visit = (node: ts.Node) => {
       if (ts.isCallExpression(node) && isDirectDecorator(node)) {
         const where = at(node.parent);
+        const routes = routesOf(node.parent.parent);
         if (node.arguments.length === 0)
           report(node, '@Permissions sin argumentos');
         for (const arg of node.arguments) {
@@ -334,7 +394,7 @@ export function scanPermissionDecorators(srcRoot: string): PermissionScan {
             const names = ts.isSpreadElement(arg)
               ? evaluate(arg.expression, file)
               : evaluate(arg, file);
-            for (const name of names) uses.push({ name, where });
+            for (const name of names) uses.push({ name, where, routes });
           } catch (err) {
             if (!(err instanceof Unresolved)) throw err;
             unresolved.push(`${where} ${arg.getText(sf)}`);

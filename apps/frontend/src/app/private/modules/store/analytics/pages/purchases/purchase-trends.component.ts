@@ -23,7 +23,6 @@ import { ResponsiveDataViewComponent } from '../../../../../../shared/components
 import type { TableColumn, ItemListCardConfig } from '../../../../../../shared/components';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
@@ -46,11 +45,14 @@ import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.
 import { compactCountAxis } from '../../../../../../shared/utils/chart-labels.util';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-purchase-trends',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     RouterModule,
     CardComponent,
@@ -136,19 +138,17 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
             </span>
           </div>
           <div class="flex items-end gap-2 flex-wrap shrink-0">
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
             <app-options-dropdown
+              [adaptive]="true"
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"
-              [actions]="dropdownActions()"
-              [showActions]="true"
-              triggerLabel="Acciones"
-              triggerIcon="plus"
+              triggerLabel="Filtros"
+              triggerIcon="filter"
               [debounceMs]="350"
-              [isLoading]="exporting()"
               (filterChange)="onFiltersDropdownChange($event)"
               (clearAllFilters)="onClearAllFilters()"
-              (actionClick)="onActionsDropdownClick($event)"
             ></app-options-dropdown>
           </div>
         </div>
@@ -268,10 +268,10 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
   `,
 })
 export class PurchaseTrendsComponent implements OnInit, Refreshable {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private analyticsRefresh = inject(AnalyticsRefreshService);
-  private dateRangeSync = inject(DateRangeSyncService);
   private toastService = inject(ToastService);
   private currencyService = inject(CurrencyFormatService);
   private readonly route = inject(ActivatedRoute);
@@ -284,11 +284,8 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
   granularity = signal<'day' | 'week' | 'month'>('day');
   combinedChartOptions = signal<EChartsOption>({});
   aovChartOptions = signal<EChartsOption>({});
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   granularityOptions: SelectorOption[] = [
     { value: 'day', label: 'Diario' },
@@ -314,16 +311,9 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
 
     // Read date range from URL query params (e.g. when navigating from Reports)
     const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
-    const initial: DateRangeFilter =
-      urlRange ??
-      this.dateRangeSync.dateRange() ?? {
-        start_date: getDefaultStartDate(),
-        end_date: getDefaultEndDate(),
-        preset: 'thisMonth',
-      };
+    const initial: DateRangeFilter = urlRange ?? this.dateRange();
 
     this.dateRange.set(initial);
-    this.dateRangeSync.setDateRange(initial);
     this.dropdownFilterValues.set({
       date_range_start: initial.start_date,
       date_range_end: initial.end_date,
@@ -344,7 +334,6 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
             updatedRange.preset !== current.preset
           ) {
             this.dateRange.set(updatedRange);
-            this.dateRangeSync.setDateRange(updatedRange);
             this.dropdownFilterValues.update((prev) => ({
               ...prev,
               date_range_start: updatedRange.start_date,
@@ -420,7 +409,7 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
   });
 
   readonly filterConfigs = computed<FilterConfig[]>(() => [
-    { key: 'date_range', type: 'date-range', label: 'Período' },
+    { key: 'date_range', type: 'date-range', calendar: true, withTime: true, label: 'Período' },
     {
       key: 'granularity',
       label: 'Granularidad',
@@ -437,14 +426,6 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
     date_range_preset: 'thisMonth',
     granularity: 'day',
   });
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
   onFiltersDropdownChange(values: FilterValues): void {
     const start = values['date_range_start'] as string | null;
@@ -474,7 +455,6 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
         preset: (preset || 'custom') as DateRangeFilter['preset'],
       };
       this.dateRange.set(next);
-      this.dateRangeSync.setDateRange(next);
       this.dropdownFilterValues.update((prev) => ({
         ...prev,
         date_range_start: next.start_date,
@@ -501,7 +481,6 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
       preset: 'thisMonth',
     };
     this.dateRange.set(defaults);
-    this.dateRangeSync.setDateRange(defaults);
     this.granularity.set('day');
     this.dropdownFilterValues.set({
       date_range_start: defaults.start_date,
@@ -510,12 +489,6 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
       granularity: 'day',
     });
     this.loadData();
-  }
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
   }
 
   loadData(): void {
@@ -814,30 +787,13 @@ export class PurchaseTrendsComponent implements OnInit, Refreshable {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    const query = {
-      date_range: this.dateRange(),
-      granularity: this.granularity(),
-    };
-
-    this.analyticsService
-      .exportPurchaseTrends(query)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `tendencias_compra_${new Date().toISOString().split('T')[0]}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-          this.toastService.success('Reporte exportado correctamente');
-        },
-        error: () => {
-          this.toastService.error('Error al exportar reporte');
-          this.exporting.set(false);
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportReport('purchases/trends', {
+        date_range: this.dateRange(),
+        granularity: this.granularity(),
+      }),
+      { base: 'tendencias_compra', range: this.dateRange() },
+      this.exporting,
+    );
   }
 }

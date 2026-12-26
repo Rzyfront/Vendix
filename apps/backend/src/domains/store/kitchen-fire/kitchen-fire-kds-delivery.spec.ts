@@ -204,7 +204,7 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
         service_sessions: { findFirst: jest.fn().mockResolvedValue(open.station ? { id: 6 } : null) },
         kitchen_ticket_items: {
           findFirst: jest.fn().mockResolvedValue(r),
-          findMany: jest.fn().mockResolvedValue([]),
+          updateManyAndReturn: jest.fn().mockResolvedValue([]),
         },
         kitchen_tickets: {
           findFirst: jest.fn().mockResolvedValue({ id: 40, status: 'delivered', items: [] }),

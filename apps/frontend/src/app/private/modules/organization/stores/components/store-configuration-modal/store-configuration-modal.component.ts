@@ -34,11 +34,13 @@ import { DialogService } from '../../../../../../shared/components/dialog/dialog
 
 // Import service
 import { OrganizationStoreSettingsService } from '../../services/organization-store-settings.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-store-configuration-modal',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     ReactiveFormsModule,
     ModalComponent,
@@ -82,7 +84,7 @@ import { OrganizationStoreSettingsService } from '../../services/organization-st
           }
           @if (lastSaved()) {
             <span class="text-xs text-text-secondary italic">
-              Último guardado: {{ lastSaved() | date: 'HH:mm:ss' }}
+              Último guardado: {{ lastSaved() | panelDate: 'HH:mm:ss' }}
             </span>
           }
         </div>
@@ -460,6 +462,7 @@ export class StoreConfigurationModalComponent
       costing_method: 'cpp',
       pos_stock_scope: 'main_location',
       low_stock_alerts_scope: 'main_location',
+      purchase_layout_mode: 'table',
     },
     checkout: {
       require_customer_data: false,
@@ -496,6 +499,7 @@ export class StoreConfigurationModalComponent
       },
       enable_schedule_validation: false,
       show_onscreen_keypad: false,
+      layout_mode: 'graphic',
       auto_print_receipt: false,
       allow_price_edit: true,
       allow_discount: true,

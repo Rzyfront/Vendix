@@ -27,6 +27,7 @@ import {
   CardComponent,
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-plan-detail',
@@ -44,7 +45,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
           <button
             type="button"
             class="p-2 rounded-lg hover:bg-gray-100 text-text-secondary"
-            (click)="router.navigate(['/super-admin/subscriptions/plans'])"
+            (click)="panelHistory.back('/super-admin/subscriptions/plans')"
           >
             <app-icon name="arrow-left" [size]="20"></app-icon>
           </button>
@@ -304,6 +305,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
   `,
 })
 export class PlanDetailComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
   private destroyRef = inject(DestroyRef);
   readonly router = inject(Router);

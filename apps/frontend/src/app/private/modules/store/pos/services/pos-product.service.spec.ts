@@ -220,6 +220,12 @@ describe('PosProductService — editor de pedidos sin planes', () => {
     return params;
   }
 
+  it('QUI-1312: pide solo los productos indicados; sin ellos no manda el filtro', () => {
+    expect(paramsOf({ ids: [4, 9] }).get('ids')).toBe('4,9');
+    expect(paramsOf({ ids: [] }).has('ids')).toBeFalse();
+    expect(paramsOf({}).has('ids')).toBeFalse();
+  });
+
   it('editando un pedido pide exclude_plans=true', () => {
     expect(paramsOf({ exclude_plans: true }).get('exclude_plans')).toBe('true');
   });
@@ -251,6 +257,36 @@ describe('PosProductService — lookupProductByBarcode (QUI-1118)', () => {
   });
 
   afterEach(() => http.verify());
+
+  it('getCatalogProductById entrega precio, impuestos, listas y variantes del detalle', () => {
+    const read = (body: unknown) => {
+      let out: any;
+      service.getCatalogProductById('8001').subscribe((product) => (out = product));
+      http.expectOne((req) => req.url.endsWith('/store/products/8001')).flush(body as object);
+      return out;
+    };
+    const taxes = [{ tax_categories: { tax_rates: [{ rate: '0.19' }] } }];
+    const product = read({
+      success: true,
+      data: {
+        id: 8001,
+        name: 'Cerveza',
+        base_price: '6000',
+        final_price: 7140,
+        product_tax_assignments: taxes,
+        enabled_price_tier_ids: [5, 6],
+        product_variants: [{ id: 71, price_override: '7000' }],
+      },
+    });
+    expect(product.price).toBe(6000);
+    expect(product.final_price).toBe(7140);
+    expect(product.tax_assignments).toEqual(taxes);
+    expect(product.enabled_price_tier_ids).toEqual([5, 6]);
+    expect(product.product_variants[0]).toEqual(jasmine.objectContaining({ id: 71, price_override: 7000 }));
+    expect(read({ success: false, message: 'Error' })).toBeNull();
+    // Sin precio visible para el rol: no se confunde con $0.
+    expect(read({ success: true, data: { id: 8001, name: 'Cerveza' } })).toBeNull();
+  });
 
   function lookup(data: unknown[]): BarcodeLookupResult | undefined {
     let out: BarcodeLookupResult | undefined;

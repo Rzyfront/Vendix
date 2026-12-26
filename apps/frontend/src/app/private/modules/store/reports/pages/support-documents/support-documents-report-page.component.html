@@ -37,23 +37,27 @@
         <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
           Documentos soporte ({{ totalItems() }})
         </h2>
-        <div class="flex items-center gap-2 w-full md:w-auto">
+        <div class="flex items-center gap-2 flex-wrap w-full md:w-auto">
           <vendix-date-range-filter
             class="flex-1 md:flex-none md:max-w-md"
             [value]="dateRange()"
+            [calendar]="true"
+            calendarNote="Este reporte cuenta por días completos: no usa horas."
             (valueChange)="onDateRangeChange($event)"
           ></vendix-date-range-filter>
           <app-options-dropdown
-            [panelFit]="true"
+            [adaptive]="true"
             class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
             [filters]="filterConfigs()"
             [filterValues]="filterValues()"
-            [actions]="dropdownActions()"
+            [showActions]="false"
+            triggerLabel="Filtros"
+            triggerIcon="filter"
             [isLoading]="loading()"
             (filterChange)="onFilterChange($event)"
             (clearAllFilters)="onClearAll()"
-            (actionClick)="onActionClick($event)"
           ></app-options-dropdown>
+          <vendix-export-button [loading]="exporting()" [disabled]="loading()" (export)="exportReport()" />
         </div>
       </div>
     </div>

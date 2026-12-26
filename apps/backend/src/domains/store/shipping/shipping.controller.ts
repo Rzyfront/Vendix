@@ -55,6 +55,8 @@ export class ShippingController {
   }
 
   @Post('methods')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async createMethod(
     @CurrentStore() storeId: number,
     @Body() dto: CreateShippingMethodDto,
@@ -63,6 +65,8 @@ export class ShippingController {
   }
 
   @Put('methods/:id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async updateMethod(
     @CurrentStore() storeId: number,
     @Param('id', ParseIntPipe) id: number,
@@ -72,6 +76,8 @@ export class ShippingController {
   }
 
   @Delete('methods/:id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async deleteMethod(
     @CurrentStore() storeId: number,
     @Param('id', ParseIntPipe) id: number,
@@ -86,6 +92,8 @@ export class ShippingController {
   }
 
   @Post('zones')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async createZone(
     @CurrentStore() storeId: number,
     @Body() dto: CreateShippingZoneDto,
@@ -94,6 +102,8 @@ export class ShippingController {
   }
 
   @Put('zones/:id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async updateZone(
     @CurrentStore() storeId: number,
     @Param('id', ParseIntPipe) id: number,
@@ -103,6 +113,8 @@ export class ShippingController {
   }
 
   @Delete('zones/:id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async deleteZone(
     @CurrentStore() storeId: number,
     @Param('id', ParseIntPipe) id: number,
@@ -120,6 +132,8 @@ export class ShippingController {
   }
 
   @Post('rates')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async createRate(
     @CurrentStore() storeId: number,
     @Body() dto: CreateShippingRateDto,
@@ -128,6 +142,8 @@ export class ShippingController {
   }
 
   @Put('rates/:id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async updateRate(
     @CurrentStore() storeId: number,
     @Param('id', ParseIntPipe) id: number,
@@ -137,6 +153,8 @@ export class ShippingController {
   }
 
   @Delete('rates/:id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('store:settings:write', 'store:settings:update')
   async deleteRate(
     @CurrentStore() storeId: number,
     @Param('id', ParseIntPipe) id: number,

@@ -28,6 +28,8 @@ import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { StoreIndustry } from '../../stores/dto/index';
 import {
+  LAYOUT_MODES,
+  LayoutMode,
   PRINT_FORMATS,
   PrintDocument,
   PrintDocumentConfig,
@@ -202,6 +204,12 @@ export class InventorySettingsDto {
   @IsOptional()
   @IsIn(['main_location', 'all_locations'])
   low_stock_alerts_scope?: 'main_location' | 'all_locations';
+
+  /** QUI-1224 — «Diseño del punto de compra»: solo cambia la pantalla. */
+  @ApiProperty({ enum: LAYOUT_MODES, example: 'table', required: false })
+  @IsOptional()
+  @IsIn(LAYOUT_MODES)
+  purchase_layout_mode?: LayoutMode;
 }
 
 export class CheckoutSettingsDto {
@@ -449,6 +457,15 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   include_products_in_close?: boolean;
+
+  /**
+   * QUI-1378 — listado corto de canceladas y devueltas en el cierre impreso y en
+   * el correo. Apagado: solo los totales. Encendido por defecto.
+   */
+  @ApiProperty({ example: true, required: false })
+  @IsOptional()
+  @IsBoolean()
+  reversals_detail_in_close?: boolean;
 }
 
 /**
@@ -856,6 +873,12 @@ export class PosSettingsDto {
   @IsOptional()
   @IsBoolean()
   show_onscreen_keypad?: boolean;
+
+  /** QUI-1224 — «Diseño del punto de venta»: solo cambia la pantalla. */
+  @ApiProperty({ enum: LAYOUT_MODES, example: 'graphic', required: false })
+  @IsOptional()
+  @IsIn(LAYOUT_MODES)
+  layout_mode?: LayoutMode;
 
   @ApiProperty({
     enum: ['contado', 'credito'],
@@ -1384,6 +1407,32 @@ export class AvailabilitySettingsDto {
   @Min(0, { each: true })
   @Max(6, { each: true })
   working_days: number[];
+}
+
+/** Default tariff of a carrier without one of their own (Vendix Repartos). */
+export class CarrierDefaultTariffDto {
+  @ApiProperty({ enum: ['per_stop', 'per_route'], example: 'per_stop' })
+  @IsIn(['per_stop', 'per_route'])
+  mode: 'per_stop' | 'per_route';
+
+  @ApiProperty({ example: '1500.00', description: 'Decimal string, never a float' })
+  @Matches(/^\d{1,10}(\.\d{1,2})?$/, {
+    message: 'La tarifa del repartidor debe ser un valor de 0 en adelante',
+  })
+  amount: string;
+
+  @ApiProperty({ example: 'COP', required: false })
+  @IsOptional()
+  @IsIn(['COP'])
+  currency?: string;
+}
+
+export class CarrierSettingsDto {
+  @ApiProperty({ type: CarrierDefaultTariffDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CarrierDefaultTariffDto)
+  default_tariff?: CarrierDefaultTariffDto;
 }
 
 export class DispatchSettingsDto {
@@ -2407,6 +2456,19 @@ export class EcommerceInvoicingSettingsDto {
   auto_emit?: boolean;
 }
 
+/** QUI-1382 — documentos soporte creados a mano por la tienda. */
+export class SupportDocumentInvoicingSettingsDto {
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'Envía a la DIAN el documento soporte al crearlo. Default false: se guarda como borrador y se envía a mano.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  auto_emit?: boolean;
+}
+
 export class InvoicingSettingsDto {
   @ApiProperty({ type: AiuSettingsDto, required: false })
   @IsOptional()
@@ -2425,6 +2487,12 @@ export class InvoicingSettingsDto {
   @ValidateNested()
   @Type(() => EcommerceInvoicingSettingsDto)
   ecommerce?: EcommerceInvoicingSettingsDto;
+
+  @ApiProperty({ type: SupportDocumentInvoicingSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SupportDocumentInvoicingSettingsDto)
+  support_document?: SupportDocumentInvoicingSettingsDto;
 }
 
 /**
@@ -2756,6 +2824,28 @@ export class CrmSettingsDto {
   @IsOptional()
   @IsBoolean()
   email_replies_to_inbox?: boolean;
+}
+
+/** Espejo de `store_settings.settings.bank_reconciliation` (QUI-1330). */
+export class BankReconciliationSettingsDto {
+  @ApiProperty({
+    example: false,
+    required: false,
+    description: 'Conciliación bancaria nueva. Apagada por defecto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiProperty({
+    example: true,
+    required: false,
+    description:
+      'Quien tenga permiso puede reabrir una conciliación cerrada. En falso, nadie reabre.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  allow_reopen?: boolean;
 }
 
 /** Espejo de `store_settings.settings.product_options`. */

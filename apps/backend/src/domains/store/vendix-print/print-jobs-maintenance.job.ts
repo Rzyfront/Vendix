@@ -1,0 +1,83 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { StoreContextRunner } from '@common/context/store-context-runner.service';
+import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import {
+  FINISHED_JOB_RETENTION_DAYS,
+  PRINT_JOB_REASONS,
+  UNRESOLVED_JOB_RETENTION_DAYS,
+} from './vendix-print.constants';
+import { PrintJobsService } from './services/print-jobs.service';
+
+const daysAgo = (days: number, now: Date) => new Date(now.getTime() - days * 86_400_000);
+
+/**
+ * Vence reservas y trabajos viejos aunque nadie tenga una pantalla abierta, y
+ * limpia la cola. Solo corre en el worker (la API desmonta los `@Cron`).
+ */
+@Injectable()
+export class PrintJobsMaintenanceJob {
+  private readonly logger = new Logger(PrintJobsMaintenanceJob.name);
+  private isRunning = false;
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly storeRunner: StoreContextRunner,
+    private readonly jobs: PrintJobsService,
+  ) {}
+
+  @Cron(CronExpression.EVERY_30_SECONDS)
+  async settle(now = new Date()): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    try {
+      const stores = await this.prisma.print_jobs.findMany({
+        where: {
+          OR: [
+            { status: 'sent', lease_expires_at: { lte: now } },
+            { status: 'pending', expires_at: { lte: now } },
+          ],
+        },
+        distinct: ['store_id'],
+        select: { store_id: true },
+      });
+      for (const { store_id } of stores) {
+        try {
+          await this.storeRunner.runInStoreContext(store_id, () => this.jobs.settleOverdue(now));
+        } catch (error) {
+          this.logger.error(
+            `Tienda ${store_id}: ${error instanceof Error ? error.message : error}`,
+          );
+        }
+      }
+    } finally {
+      this.isRunning = false;
+    }
+  }
+
+  /**
+   * Los documentos traen datos de clientes: los que nadie resolvió se cierran a
+   * los 7 días y los terminados se borran a los 30.
+   */
+  @Cron(CronExpression.EVERY_DAY_AT_4AM)
+  async purge(now = new Date()): Promise<void> {
+    await this.prisma.print_jobs.updateMany({
+      where: {
+        status: { in: ['failed', 'needs_review'] },
+        updated_at: { lt: daysAgo(UNRESOLVED_JOB_RETENTION_DAYS, now) },
+      },
+      data: {
+        status: 'cancelled',
+        content_html: null,
+        claim_id: null,
+        error_code: PRINT_JOB_REASONS.ABANDONED,
+      },
+    });
+    await this.prisma.print_jobs.deleteMany({
+      where: {
+        status: { in: ['printed', 'cancelled'] },
+        updated_at: { lt: daysAgo(FINISHED_JOB_RETENTION_DAYS, now) },
+      },
+    });
+  }
+}

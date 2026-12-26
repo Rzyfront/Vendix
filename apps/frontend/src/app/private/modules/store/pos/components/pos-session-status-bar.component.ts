@@ -3,25 +3,25 @@ import {
   input,
   output,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { CashRegisterSession } from '../services/pos-cash-register.service';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-pos-session-status-bar',
   standalone: true,
-  imports: [DatePipe, IconComponent],
+  imports: [PanelDatePipe, IconComponent],
   template: `
     @if (variant() === 'compact') {
       @if (session()?.status === 'open') {
         <div class="sbc-strip">
           <div
             class="sbc-pill"
-            [title]="(session()!.register?.name || 'Caja principal') + ' · ' + (session()!.opened_at | date:'shortTime')"
+            [title]="(session()!.register?.name || 'Caja principal') + ' · ' + (session()!.opened_at | panelDate: 'shortTime')"
           >
             <span class="sbc-dot" aria-hidden="true"></span>
             <span class="sbc-name">{{ session()!.register?.name || 'Caja principal' }}</span>
-            <span class="sbc-time">&middot; {{ session()!.opened_at | date:'shortTime' }}</span>
+            <span class="sbc-time">&middot; {{ session()!.opened_at | panelDate: 'shortTime' }}</span>
           </div>
           <div class="sbc-actions">
             <button
@@ -86,7 +86,7 @@ import { CashRegisterSession } from '../services/pos-cash-register.service';
         <!-- Register info -->
         <span class="sb-name">{{ session()!.register?.name || 'Caja' }}</span>
         <span class="sb-sep" aria-hidden="true">&middot;</span>
-        <span class="sb-time">{{ session()!.opened_at | date:'shortTime' }}</span>
+        <span class="sb-time">{{ session()!.opened_at | panelDate: 'shortTime' }}</span>
 
         <!-- Action buttons -->
         <div class="sb-actions">

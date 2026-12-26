@@ -35,6 +35,13 @@ import {
   UpdatePlatformProfilePayload,
   UpdatePlatformResolutionDto,
   UpsertSubscriptionFiscalConfigDto,
+  PlatformWithholdingConcept,
+  VendorSupportDocument,
+  VendorSupportAdjustmentPayload,
+  VendorSupportAdjustmentPreview,
+  VendorSupportAdjustments,
+  VendorSupportDocumentPayload,
+  VendorSupportDocumentQuery,
   VendorSupportFiscalConfig,
   VendorSupportFiscalQuery,
   VendorSupportFiscalTransmission,
@@ -382,6 +389,145 @@ export class FiscalBillingAdminService {
         {},
       )
       .pipe(map((res) => res.data));
+  }
+
+  listVendorSupportDocuments(
+    query: VendorSupportDocumentQuery = {},
+  ): Observable<PaginatedEnvelope<VendorSupportDocument>> {
+    let params = new HttpParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value) params = params.set(key, String(value));
+    }
+    return this.http.get<PaginatedEnvelope<VendorSupportDocument>>(
+      this.inboundBase,
+      { params },
+    );
+  }
+
+  getVendorSupportDocument(id: number): Observable<VendorSupportDocument> {
+    return this.http
+      .get<ApiEnvelope<VendorSupportDocument>>(`${this.inboundBase}/${id}`)
+      .pipe(map((res) => res.data));
+  }
+
+  /** Crea, o actualiza si trae `id`. */
+  saveVendorSupportDocument(
+    payload: VendorSupportDocumentPayload,
+    id: number | null,
+  ): Observable<VendorSupportDocument> {
+    const request$ = id
+      ? this.http.patch<ApiEnvelope<VendorSupportDocument>>(
+          `${this.inboundBase}/${id}`,
+          payload,
+        )
+      : this.http.post<ApiEnvelope<VendorSupportDocument>>(
+          this.inboundBase,
+          payload,
+        );
+    return request$.pipe(map((res) => res.data));
+  }
+
+  deleteVendorSupportDocument(id: number): Observable<unknown> {
+    return this.http.delete(`${this.inboundBase}/${id}`);
+  }
+
+  runVendorSupportDocumentAction(
+    id: number,
+    action: 'approve' | 'mark-paid' | 'void' | 'transmit',
+  ): Observable<unknown> {
+    return this.http
+      .post<ApiEnvelope<unknown>>(`${this.inboundBase}/${id}/${action}`, {})
+      .pipe(map((res) => res.data));
+  }
+
+  uploadVendorSupportDocumentPdf(id: number, file: File): Observable<unknown> {
+    const body = new FormData();
+    body.append('file', file);
+    return this.http.post(`${this.inboundBase}/${id}/upload-pdf`, body);
+  }
+
+  /** PDF que entregó el proveedor (enlace temporal). */
+  getVendorSupportAttachmentUrl(id: number): Observable<string> {
+    return this.http
+      .get<
+        ApiEnvelope<{ url: string }>
+      >(`${this.inboundBase}/${id}/attachment`)
+      .pipe(map((res) => res.data.url));
+  }
+
+  /** PDF del documento soporte aceptado por la DIAN. */
+  downloadVendorSupportPdf(id: number): Observable<Blob> {
+    return this.http.get(`${this.inboundBase}/${id}/pdf`, {
+      responseType: 'blob',
+    });
+  }
+
+  // ── Notas de ajuste al documento soporte (QUI-1381) ──────
+
+  getVendorSupportAdjustments(
+    document_id: number,
+  ): Observable<VendorSupportAdjustments> {
+    return this.http
+      .get<
+        ApiEnvelope<VendorSupportAdjustments>
+      >(`${this.inboundBase}/${document_id}/adjustment-notes`)
+      .pipe(map((res) => res.data));
+  }
+
+  previewVendorSupportAdjustment(
+    document_id: number,
+    payload: VendorSupportAdjustmentPayload,
+  ): Observable<VendorSupportAdjustmentPreview> {
+    return this.http
+      .post<
+        ApiEnvelope<VendorSupportAdjustmentPreview>
+      >(`${this.inboundBase}/${document_id}/adjustment-notes/preview`, payload)
+      .pipe(map((res) => res.data));
+  }
+
+  /** `version`: la de la vista previa que la persona confirmó. */
+  sendVendorSupportAdjustment(
+    document_id: number,
+    payload: VendorSupportAdjustmentPayload & { version: string },
+  ): Observable<VendorSupportAdjustments> {
+    return this.http
+      .post<
+        ApiEnvelope<VendorSupportAdjustments>
+      >(`${this.inboundBase}/${document_id}/adjustment-notes`, payload)
+      .pipe(map((res) => res.data));
+  }
+
+  runVendorSupportAdjustmentAction(
+    document_id: number,
+    note_id: number,
+    action: 'confirm' | 'discard' | 'post-entry',
+  ): Observable<VendorSupportAdjustments> {
+    return this.http
+      .post<
+        ApiEnvelope<VendorSupportAdjustments>
+      >(`${this.inboundBase}/${document_id}/adjustment-notes/${note_id}/${action}`, {})
+      .pipe(map((res) => res.data));
+  }
+
+  downloadVendorSupportAdjustmentPdf(
+    document_id: number,
+    note_id: number,
+  ): Observable<Blob> {
+    return this.http.get(
+      `${this.inboundBase}/${document_id}/adjustment-notes/${note_id}/pdf`,
+      { responseType: 'blob' },
+    );
+  }
+
+  listWithholdingConcepts(
+    on_date: string,
+  ): Observable<PlatformWithholdingConcept[]> {
+    return this.http
+      .get<ApiEnvelope<{ data: PlatformWithholdingConcept[] }>>(
+        `${this.base}/withholding-concepts`,
+        { params: { on_date } },
+      )
+      .pipe(map((res) => res.data?.data ?? []));
   }
 
   // ─────────────────────────────────────────────────────────

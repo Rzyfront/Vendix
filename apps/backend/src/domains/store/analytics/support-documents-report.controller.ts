@@ -3,11 +3,9 @@ import { Response } from 'express';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { ResponseService } from '../../../common/responses/response.service';
-import { buildReportBuffer } from '@common/reports/report-builder';
-import {
-  sendXlsxReport,
-  buildReportFilename,
-} from '@common/reports/report-response.util';
+import { emitReportExport } from '@common/reports/report-export';
+import { ReportFilterLabelsService } from './services/report-filter-labels.service';
+import { truncationNotice } from './utils/report-export.helpers';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -46,6 +44,7 @@ export class SupportDocumentsReportController {
     private readonly report_service: SupportDocumentsReportService,
     private readonly response_service: ResponseService,
     private readonly prisma: StorePrismaService,
+    private readonly report_filter_labels_service: ReportFilterLabelsService,
   ) {}
 
   private async resolveReportTz(): Promise<string> {
@@ -145,8 +144,17 @@ export class SupportDocumentsReportController {
       supplier_tax_id: g.supplier_tax_id ?? '',
     }));
 
-    const buffer = await buildReportBuffer({
-      sheets: [
+    const filters = await this.report_filter_labels_service.describe(
+      query,
+      ['supplier_id', 'invoice_type', 'status', 'dian_status'],
+      tz,
+    );
+    if (rows.length >= 10_000) filters.push(truncationNotice(rows.length));
+
+    await emitReportExport(
+      res,
+      'documentos_soporte',
+      [
         {
           name: 'Documentos soporte',
           columns: detailColumns,
@@ -165,6 +173,7 @@ export class SupportDocumentsReportController {
             ...summary.net,
           },
           tz,
+          informative: true,
         },
         {
           name: 'Resumen',
@@ -176,13 +185,10 @@ export class SupportDocumentsReportController {
             ...summary.net,
           },
           tz,
+          informative: true,
         },
       ],
-    });
-    sendXlsxReport(
-      res,
-      buffer,
-      buildReportFilename('documentos_soporte', { tz }),
+      { title: 'Documentos Soporte', tz, range: query, dayOnly: true, filters },
     );
   }
 

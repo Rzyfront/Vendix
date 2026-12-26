@@ -24,7 +24,33 @@ import {
 } from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { PaginationComponent } from '../../../../../../../shared/components/pagination/pagination.component';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlDate,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
+
+/** QUI-1331 — filtros que se conservan al abrir la orden y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/customers/reviews',
+  rules: {
+    rating: urlOneOf(['1', '2', '3', '4', '5']),
+    quick_tag: urlOneOf(Object.keys(ORDER_REVIEW_QUICK_TAG_LABELS)),
+    date_from: urlDate(),
+    date_to: urlDate(),
+  },
+};
+
+const reviewFiltersFromValues = (values: FilterValues): Partial<OrderReviewFilters> => ({
+  rating: values['rating'] ? Number(values['rating']) : undefined,
+  quick_tag: (values['quick_tag'] as OrderReviewQuickTag) || undefined,
+  date_from: (values['date_from'] as string) || undefined,
+  date_to: (values['date_to'] as string) || undefined,
+});
 
 const stars = (v: unknown): string => {
   const n = Number(v);
@@ -53,6 +79,7 @@ const stars = (v: unknown): string => {
         </h2>
         <app-options-dropdown
           class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+          [adaptive]="true"
           [filters]="filterConfigs"
           [filterValues]="filterValues()"
           (filterChange)="onFilterChange($event)"
@@ -97,9 +124,15 @@ export class OrderReviewsListComponent {
   readonly listError = signal<string | null>(null);
   readonly totalItems = signal(0);
   readonly totalPages = signal(0);
-  readonly currentPage = signal(1);
-  readonly filters = signal<OrderReviewFilters>({ page: 1, limit: 10 });
-  readonly filterValues = signal<FilterValues>({});
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly restored = this.listUrl.read(LIST_URL);
+  readonly currentPage = signal(this.restored.page);
+  readonly filters = signal<OrderReviewFilters>({
+    ...reviewFiltersFromValues(this.restored.values),
+    page: this.restored.page,
+    limit: initialPageSize(10),
+  });
+  readonly filterValues = signal<FilterValues>(this.restored.values);
 
   readonly filterConfigs: FilterConfig[] = [
     {
@@ -122,13 +155,16 @@ export class OrderReviewsListComponent {
       key: 'date',
       label: 'Fecha',
       type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
       startKey: 'date_from',
       endKey: 'date_to',
     },
   ];
 
   private formatDate(value: string): string {
-    return formatStoreDateTime(value, this.settingsFacade.timezone());
+    return formatPanelDateTime(value, this.settingsFacade.timezone());
   }
 
   readonly columns = computed<TableColumn[]>(() => [
@@ -205,6 +241,11 @@ export class OrderReviewsListComponent {
       .subscribe({
         next: (res: any) => {
           const data = Array.isArray(res?.data) ? res.data : [];
+          const last = lastPageIfEmptied(data.length, res?.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.reviews.set(data);
           const meta = res?.meta;
           this.totalItems.set(meta?.total ?? data.length);
@@ -224,21 +265,30 @@ export class OrderReviewsListComponent {
     this.filterValues.set(values);
     this.filters.update((f) => ({
       ...f,
-      rating: values['rating'] ? Number(values['rating']) : undefined,
-      quick_tag: (values['quick_tag'] as OrderReviewQuickTag) || undefined,
-      date_from: (values['date_from'] as string) || undefined,
-      date_to: (values['date_to'] as string) || undefined,
+      ...reviewFiltersFromValues(values),
       page: 1,
     }));
+    this.saveUrl();
     this.load();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
+    this.saveUrl();
     this.load();
   }
 
+  private saveUrl(): void {
+    this.listUrl.write(LIST_URL, {
+      search: '',
+      page: this.filters().page ?? 1,
+      values: this.filterValues(),
+    });
+  }
+
   openOrder(item: AdminOrderReview): void {
-    this.router.navigate(['/admin/orders', item.order_id]);
+    this.router.navigate(['/admin/orders', item.order_id], {
+      queryParams: { return_to: this.router.url },
+    });
   }
 }

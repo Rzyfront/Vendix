@@ -4,7 +4,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Observable, Subscription, firstValueFrom, of, throwError } from 'rxjs';
-import { catchError, last, map, retry, switchMap, tap } from 'rxjs/operators';
+import { catchError, finalize, last, map, retry, switchMap, tap } from 'rxjs/operators';
 
 import type { SelectorOption } from '../../../../../shared/components/selector/selector.component';
 
@@ -19,6 +19,7 @@ import {
 } from './services/pop-cart.service';
 import {
   cartToPurchaseOrderRequest,
+  isVatDeclared,
   mapPopLineTaxesToRequest,
   CreatePurchaseOrderRequest,
 } from './interfaces/pop-order.interface';
@@ -26,6 +27,7 @@ import {
 // Shared Components
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import { PurchaseTaxConfirmService } from '../../../../../shared/components/purchase-tax-confirm-modal';
 
 // Services
 import { PurchaseOrdersService } from '../services';
@@ -40,11 +42,16 @@ import { ProductsService } from '../../products/services/products.service';
 
 // Auth
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { resolvePurchaseLayout } from '../../../../../core/utils/layout-mode.util';
 
 // POP Components
 import { PopProductSelectionComponent } from './components/pop-product-selection.component';
 import { PopCartComponent } from './components/pop-cart.component';
 import { PopHeaderComponent } from './components/pop-header.component';
+import { PopDocumentComponent } from './components/pop-document.component';
+import { PopDocumentHeaderComponent } from './components/pop-document-header.component';
+import { PopDocumentSearchComponent } from './components/pop-document-search.component';
 import { PopSupplierQuickCreateComponent } from './components/pop-supplier-quick-create.component';
 import { PopWarehouseQuickCreateComponent } from './components/pop-warehouse-quick-create.component';
 import { PopLotModalComponent } from './components/pop-lot-modal.component';
@@ -56,6 +63,12 @@ import {
 } from './components/pop-product-config-modal.component';
 import { PopCheckoutShellComponent } from './components/pop-checkout-shell/pop-checkout-shell.component';
 import { PopOrderConfirmationModalComponent } from './components/pop-checkout-shell/pop-order-confirmation-modal/pop-order-confirmation-modal.component';
+import {
+  allocateSerialsToOrderItems,
+  buildReceiptSerialsBody,
+  missingSerialsMessage,
+  ReceiptSerialsMap,
+} from './utils/receipt-serials.util';
 import { PopPricingOverridesMap } from './components/pop-checkout-shell/steps/pop-receive-step.component';
 import {
   buildScanAttachment,
@@ -227,6 +240,9 @@ const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
     PopProductSelectionComponent,
     PopCartComponent,
     PopHeaderComponent,
+    PopDocumentComponent,
+    PopDocumentHeaderComponent,
+    PopDocumentSearchComponent,
     PopSupplierQuickCreateComponent,
     PopWarehouseQuickCreateComponent,
     PopLotModalComponent,
@@ -279,6 +295,37 @@ const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
       <div
         class="flex-1 flex flex-col bg-surface rounded-card shadow-card border border-border min-h-0 overflow-hidden"
       >
+        @if (tableLayout()) {
+          <!-- QUI-1224: la compra como documento — datos, buscador e ítems en tabla. -->
+          <div
+            class="flex-1 min-h-0 flex flex-col overflow-y-auto lg:overflow-hidden"
+            data-testid="purchase-document"
+          >
+            <app-pop-document-header
+              class="flex-none"
+              (openSupplierModal)="supplierModalOpen.set(true)"
+              (openWarehouseModal)="warehouseModalOpen.set(true)"
+              (configDone)="onConfigDone()"
+            ></app-pop-document-header>
+            <app-pop-document-search
+              class="flex-none px-4 py-3"
+              (productAddedToCart)="onProductAdded($event)"
+              (requestManualAdd)="onManualAddRequested()"
+              (bulkDataLoaded)="onBulkDataReceived($event)"
+              (scanInvoice)="showInvoiceScanner.set(true)"
+            ></app-pop-document-search>
+            <app-pop-document
+              class="flex-1 lg:min-h-0"
+              [readOnly]="readOnlyOrder()"
+              (codeScanned)="documentSearch()?.readCode($event)"
+              (saveDraft)="onSaveAsDraft()"
+              (submitOrder)="onSubmitOrder()"
+              (createAndReceive)="onCreateAndReceive()"
+              (requestLotConfig)="openLotModal($event)"
+              (requestItemConfig)="openItemConfigModal($event)"
+            ></app-pop-document>
+          </div>
+        } @else {
         <!-- Header (Supplier, Location, Dates) -->
         <app-pop-header
           class="flex-none border-b border-border"
@@ -319,11 +366,12 @@ const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
             </div>
           </div>
         </div>
+        }
       </div>
     </div>
 
     <!-- Mobile Footer -->
-    @if (isMobile()) {
+    @if (usesMobileCart()) {
       <app-pop-mobile-footer
         [cartSummary]="cartSummary()"
         [itemCount]="cartItemCount()"
@@ -337,7 +385,7 @@ const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
 
     <!-- Mobile Cart Modal -->
     <app-pop-cart-modal
-      [isOpen]="showCartModal() && isMobile()"
+      [isOpen]="showCartModal() && usesMobileCart()"
       [cartState]="cartState()"
       [supplierName]="selectedSupplierName()"
       [locationName]="selectedLocationName()"
@@ -412,6 +460,7 @@ const importHandoffKey = (handoff: ImportDocumentLinesHandoff): string =>
       (viewOrder)="onPartialViewOrder()"
       (pricingOverridesChange)="onPricingOverridesChange($event)"
       (ackReceiveChange)="ackReceive.set($event)"
+      (receiptSerialsChange)="receiptSerials.set($event)"
       (paymentPlanChange)="paymentPlan.set($event)"
       (configComplete)="loadCostPreview()"
       (configSupplierChange)="onShellSupplierChange($event)"
@@ -518,6 +567,8 @@ export class PopComponent implements OnInit, OnDestroy {
     }
   > = [];
   private vexiHosts = inject(VexiUiHostRegistry);
+  private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
+  private askingVat = false;
   private dispatchNotesService = inject(DispatchNotesService);
   private injector = inject(Injector);
   readonly importLinesCopy = DOCUMENT_LINES_COPY;
@@ -678,6 +729,15 @@ export class PopComponent implements OnInit, OnDestroy {
   readonly readOnlyOrder = signal(false);
 
   isMobile = signal(false);
+  private readonly storeSettingsFacade = inject(StoreSettingsFacade);
+  /** QUI-1224: la tienda elige cómo se ve la compra; sin elegir, en tabla. */
+  readonly tableLayout = computed(
+    () => resolvePurchaseLayout(this.storeSettingsFacade.settings()?.inventory) === 'table',
+  );
+  /** El pie y la ventana del carrito en celular son de la vista gráfica. */
+  readonly usesMobileCart = computed(() => this.isMobile() && !this.tableLayout());
+  private readonly documentView = viewChild(PopDocumentComponent);
+  protected readonly documentSearch = viewChild(PopDocumentSearchComponent);
   showCartModal = signal(false);
   isProcessingOrder = signal(false);
 
@@ -825,6 +885,15 @@ export class PopComponent implements OnInit, OnDestroy {
    * sobre ESTA orden en vez de crear una segunda OC para la misma compra.
    */
   readonly pendingReceptionOrder = signal<any>(null);
+
+  /**
+   * Remisión de entrada que un intento fallido ya dejó creada para
+   * `pendingReceptionOrder`. El reintento sigue sobre ella en vez de crear otra.
+   */
+  private pendingReceiptId: number | null = null;
+
+  /** Seriales capturados en el paso Recepción, por producto. */
+  readonly receiptSerials = signal<ReceiptSerialsMap>(new Map());
 
   /**
    * QUI-647 — ref legible de la OC pendiente de recepción para el banner de
@@ -1200,6 +1269,32 @@ export class PopComponent implements OnInit, OnDestroy {
   @HostListener('window:resize')
   onResize(): void {
     this.checkMobile();
+  }
+
+  /** QUI-1224 — comprar sin mouse en la vista en tabla. Con una ventana abierta manda la ventana. */
+  @HostListener('document:keydown', ['$event'])
+  onDocumentKeydown(event: KeyboardEvent): void {
+    if (!this.tableLayout() || event.defaultPrevented) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (document.querySelector('[data-vendix-modal-wrapper], [role="dialog"]')) return;
+    if (event.key === 'F2') {
+      event.preventDefault();
+      this.documentSearch()?.openPicker();
+      return;
+    }
+    if (this.documentView()?.handleShortcut(event)) {
+      event.preventDefault();
+      return;
+    }
+    // Sin un campo enfocado, lo que se teclea o lee el escáner va al buscador.
+    const target = event.target as HTMLElement | null;
+    if (
+      event.key.length === 1 &&
+      /^[\p{L}\p{N}]$/u.test(event.key) &&
+      !target?.closest?.('input, textarea, select, [contenteditable="true"]')
+    ) {
+      this.documentSearch()?.focusSearch();
+    }
   }
 
   private checkMobile(): void {
@@ -2216,6 +2311,7 @@ export class PopComponent implements OnInit, OnDestroy {
       // Vaciar el carrito descarta el reintento pendiente: el próximo carrito ya
       // no corresponde a esa OC y reanudar su recepción ignoraría la compra nueva.
       this.pendingReceptionOrder.set(null);
+      this.pendingReceiptId = null;
       // QUI-1004 — la carga masiva vaciada no terminó en ninguna orden.
       this.pendingBulkUploads = [];
       this.popCartService.clearCart().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -2429,7 +2525,10 @@ export class PopComponent implements OnInit, OnDestroy {
     // Líneas nuevas ya resueltas por lotes: viajan con su product_id.
     this._applyResolvedLines(request, draftState);
 
-    this.purchaseOrdersService.createPurchaseOrder(request).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (response) => {
         this.toastService.success('Orden guardada como borrador');
         this._recordBulkUpload(response?.data);
@@ -2450,7 +2549,7 @@ export class PopComponent implements OnInit, OnDestroy {
     const state = this.popCartService.currentState;
 
     if (state.items.length === 0) {
-      if (this.isMobile()) {
+      if (this.usesMobileCart()) {
         this.showCartModal.set(true);
       }
       this.toastService.warning(
@@ -2469,7 +2568,7 @@ export class PopComponent implements OnInit, OnDestroy {
     const state = this.popCartService.currentState;
 
     if (state.items.length === 0) {
-      if (this.isMobile()) {
+      if (this.usesMobileCart()) {
         this.showCartModal.set(true);
       }
       this.toastService.warning(
@@ -2490,6 +2589,7 @@ export class PopComponent implements OnInit, OnDestroy {
    * config, arranca en Pago (comportamiento previo intacto).
    */
   private openCheckoutShell(action: 'create' | 'create-receive'): void {
+    if (this.askVatIfUndeclared(() => this.openCheckoutShell(action))) return;
     const state = this.popCartService.currentState;
 
     // Con IVA encendido, una línea con el impuesto sin confirmar viajaría con
@@ -2522,6 +2622,7 @@ export class PopComponent implements OnInit, OnDestroy {
     this.ackReceive.set(true);
     this.paymentPlan.set(null);
     this.pricingOverrides.set(new Map());
+    this.receiptSerials.set(new Map());
     // Sin bodega el preview de costeo no tiene dónde costear: el service lo
     // ignora y se recarga cuando el paso Configuración queda completo.
     this.loadCostPreview();
@@ -2575,6 +2676,40 @@ export class PopComponent implements OnInit, OnDestroy {
     return true;
   }
 
+  /**
+   * Nadie ha dicho si la compra lleva IVA: se pregunta aquí mismo y se sigue
+   * con la respuesta. Cerrar sin responder detiene la acción. Devuelve true si
+   * hubo que preguntar.
+   */
+  private askVatIfUndeclared(proceed: () => void): boolean {
+    if (isVatDeclared(this.popCartService.currentState)) return false;
+    // Doble toque: una sola pregunta abierta.
+    if (this.askingVat) return true;
+    this.askingVat = true;
+    this.purchaseTaxConfirm
+      .askHasVat()
+      .pipe(
+        finalize(() => (this.askingVat = false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((hasVat) => {
+        if (hasVat === null) return;
+        this.popCartService.setHasVat(hasVat);
+        // «Sí» con líneas sin tasa: `proceed` avisa y no avanza; en celular se
+        // abre el carrito, que es donde se elige la tasa.
+        if (
+          hasVat &&
+          this.usesMobileCart() &&
+          submitBlockMessage(this.popCartService.currentState)
+        ) {
+          this.showOrderConfirmModal.set(false);
+          this.showCartModal.set(true);
+        }
+        proceed();
+      });
+    return true;
+  }
+
   private blockSubmitIfTaxUnconfirmed(): boolean {
     const msg = submitBlockMessage(this.popCartService.currentState);
     if (!msg) return false;
@@ -2595,6 +2730,7 @@ export class PopComponent implements OnInit, OnDestroy {
         );
         return;
       }
+      if (this.askVatIfUndeclared(() => this.onOrderConfirmed())) return;
       if (this.blockSubmitIfTaxUnconfirmed()) return;
       if (
         this.confirmOrderAction === 'create-receive' &&
@@ -2653,12 +2789,17 @@ export class PopComponent implements OnInit, OnDestroy {
    * Limpiamos el resultado y el error, y navegamos al detalle de la OC
    * recién creada. Si el id no llegó (caso defensivo), no navegamos.
    */
-  onViewOrder(): void {
+  onViewOrder(pendingReceiptId: number | null = null): void {
     const id = this.orderResult()?.id;
     this.orderResult.set(null);
     this.orderError.set(null);
     if (typeof id === 'number' && id > 0) {
-      this.router.navigate(['/admin/orders/purchase-orders', id]);
+      const route = ['/admin/orders/purchase-orders', id];
+      if (pendingReceiptId) {
+        this.router.navigate(route, { state: { pendingReceiptId } });
+      } else {
+        this.router.navigate(route);
+      }
     }
   }
 
@@ -2683,17 +2824,21 @@ export class PopComponent implements OnInit, OnDestroy {
    */
   onPartialViewOrder(): void {
     const partial = this.orderResult();
+    // El detalle sigue sobre la remisión que ya quedó creada, si la hay.
+    const receiptId = this.pendingReceiptId;
     this.showOrderConfirmModal.set(false);
     if (partial?.failedStage === 'receive') this._finalizeAfterOrder();
-    this.onViewOrder();
+    this.onViewOrder(receiptId);
   }
 
   onNavigateToSettings(): void {
     this.showOrderConfirmModal.set(false);
     // QUI-859: la ruta `/store/settings/general` no existe en el admin y caía
-    // al catch-all (dashboard). La configuración logística real vive en
-    // `/admin/settings/general/logistica`.
-    this.router.navigate(['/admin/settings/general/logistica']);
+    // al catch-all (dashboard). El costeo comparte pantalla y fragmento con
+    // Existencias: `ajuste` lo distingue (QUI-1228).
+    this.router.navigate(['/admin/settings/general/logistica'], {
+      queryParams: { ajuste: 'costeo-inventario' },
+    });
   }
 
   /**
@@ -3038,6 +3183,7 @@ export class PopComponent implements OnInit, OnDestroy {
     this._applyResolvedLines(request, state);
 
     this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
       switchMap((response) => {
         if (!response?.success || !response.data) return of(response);
         // La aprobación NO puede tumbar una orden que ya existe: si falla, la
@@ -3677,6 +3823,11 @@ export class PopComponent implements OnInit, OnDestroy {
     this.bulkRetryAction = null;
   }
 
+  /** T37.5: la compra se creó, pero no cambió impuestos de productos. */
+  private warnKeptTaxes(order?: { tax_warning?: string } | null): void {
+    if (order?.tax_warning) this.toastService.warning(order.tax_warning);
+  }
+
   /**
    * A.10 — aprueba la OC recién creada por la VÍA CORRECTA.
    *
@@ -3736,6 +3887,7 @@ export class PopComponent implements OnInit, OnDestroy {
     this._applyResolvedLines(request, state);
 
     return this.purchaseOrdersService.createPurchaseOrder(request).pipe(
+      tap((r) => this.warnKeptTaxes(r?.data)),
       switchMap((response) =>
         response.success && response.data
           ? of(response.data)
@@ -3812,6 +3964,10 @@ export class PopComponent implements OnInit, OnDestroy {
     pendingOnly = false,
   ): Observable<unknown> {
     let orderItems: any[] = order.purchase_order_items || [];
+    const serials = allocateSerialsToOrderItems(
+      orderItems,
+      this.receiptSerials(),
+    );
     if (pendingOnly) {
       // Reintento: solo lo pendiente (pedido - recibido). Una línea sin
       // pendiente se omite; si no queda ninguna, no hay nada que recibir y la
@@ -3874,11 +4030,46 @@ export class PopComponent implements OnInit, OnDestroy {
       items,
     } as any;
 
-    return this.dispatchNotesService.createPurchaseReceipt(dto).pipe(
-      switchMap((dn) =>
-        this.dispatchNotesService.confirm(dn.id).pipe(map(() => dn)),
-      ),
+    // Red final: el paso Recepción ya pide los seriales antes de crear la orden.
+    // Si aun así falta alguno se dice aquí, sin crear una remisión que el
+    // servidor no va a dejar confirmar.
+    const missing = missingSerialsMessage(
+      orderItems
+        .filter((item: any) => item.products?.requires_serial_numbers)
+        .map((item: any) => ({
+          name: item.products.name,
+          needed: Number(item.quantity_ordered) || 0,
+          captured: serials.get(item.id)?.length ?? 0,
+        })),
+    );
+
+    return this._resumePendingReceipt$(order).pipe(
+      switchMap((pending) => {
+        if (pending?.status === 'confirmed') return of(pending);
+        if (missing) {
+          return throwError(
+            () =>
+              `${missing} La orden ya quedó creada: ábrela y captura los seriales para recibirla.`,
+          );
+        }
+        const note$: Observable<any> = pending
+          ? of(pending)
+          : this.dispatchNotesService
+              .createPurchaseReceipt(dto)
+              .pipe(tap((dn) => (this.pendingReceiptId = dn.id)));
+        return note$.pipe(
+          switchMap((dn) =>
+            this.dispatchNotesService
+              .confirm(
+                dn.id,
+                buildReceiptSerialsBody(dn.dispatch_note_items, serials),
+              )
+              .pipe(map(() => dn)),
+          ),
+        );
+      }),
       switchMap((dn) => this.dispatchNotesService.receive(dn.id)),
+      tap(() => (this.pendingReceiptId = null)),
       // Más de 100 líneas: el backend recibe en segundo plano y devuelve el
       // job. Se espera con poll y barra; con 100 o menos no viene y todo sigue
       // igual que antes.
@@ -3887,6 +4078,27 @@ export class PopComponent implements OnInit, OnDestroy {
           ?.po_receive_job_id;
         return jobId ? this._waitReceiveJob$(jobId, order) : of(received);
       }),
+    );
+  }
+
+  /**
+   * La remisión que dejó un intento fallido, si todavía se puede continuar
+   * (borrador o confirmada, y de esta orden). `null` ⇒ hay que crear una. Un
+   * fallo al leerla no crea otra a ciegas: se propaga, salvo que ya no exista.
+   */
+  private _resumePendingReceipt$(order: any): Observable<any> {
+    const id = this.pendingReceiptId;
+    if (!id) return of(null);
+    return this.dispatchNotesService.getDispatchNote(id).pipe(
+      map((dn: any) =>
+        dn?.purchase_order_id === order.id &&
+        (dn.status === 'draft' || dn.status === 'confirmed')
+          ? dn
+          : null,
+      ),
+      catchError((err) =>
+        err?.status === 404 ? of(null) : throwError(() => err),
+      ),
     );
   }
 
@@ -3996,7 +4208,9 @@ export class PopComponent implements OnInit, OnDestroy {
   /** Cierre común tras crear/recibir/pagar: limpia overrides + carrito y navega. */
   private _finalizeAfterOrder(): void {
     this.pricingOverrides.set(new Map());
+    this.receiptSerials.set(new Map());
     this.pendingReceptionOrder.set(null);
+    this.pendingReceiptId = null;
     this.popCartService
       .clearCart()
       .pipe(takeUntilDestroyed(this.destroyRef))

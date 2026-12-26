@@ -138,6 +138,8 @@ export async function loadPendingKdsDeliveryLines(
     orderItemIds?: number[];
     allowScheduled?: boolean;
     onlyScheduled?: boolean;
+    /** `store_settings.settings` ya leído por quien llama: ahorra esa consulta. */
+    settings?: unknown;
     /** Corre justo antes de leer las líneas (el emisor toma su lock aquí). */
     beforeLinesRead?: () => Promise<void>;
   } = {},
@@ -146,11 +148,15 @@ export async function loadPendingKdsDeliveryLines(
   tableId: number | null;
   lines: PendingKdsDeliveryLine[];
 } | null> {
-  const settingsRow = await client.store_settings.findFirst({
-    where: { store_id: storeId },
-    select: { settings: true },
-  });
-  const settings: unknown = settingsRow?.settings ?? null;
+  const settings: unknown =
+    opts.settings !== undefined
+      ? opts.settings
+      : ((
+          await client.store_settings.findFirst({
+            where: { store_id: storeId },
+            select: { settings: true },
+          })
+        )?.settings ?? null);
   const rawMode = (settings as { restaurant?: { kds_delivery_mode?: unknown } } | null)
     ?.restaurant?.kds_delivery_mode;
   if (normalizeKdsDeliveryMode(rawMode) === 'off') return null;

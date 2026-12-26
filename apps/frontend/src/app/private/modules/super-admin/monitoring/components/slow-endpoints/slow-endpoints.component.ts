@@ -110,6 +110,14 @@ import { CardComponent } from '../../../../../../shared/components/card/card.com
                       style="color: var(--color-text-primary);"
                       >{{ ep.path }}</span
                     >
+                    @if (ep.live) {
+                      <span
+                        class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded"
+                        style="background: var(--color-surface); color: var(--color-text-secondary);"
+                        title="Tiempo hasta el primer mensaje"
+                        >En vivo</span
+                      >
+                    }
                     <div
                       class="flex items-center gap-4 shrink-0 text-xs font-mono"
                     >

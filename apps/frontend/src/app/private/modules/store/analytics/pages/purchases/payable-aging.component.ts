@@ -1,11 +1,4 @@
-import {
-  Component,
-  OnInit,
-  inject,
-  signal,
-  computed,
-  DestroyRef,
-} from '@angular/core';
+import { Component, OnInit, inject, signal, DestroyRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import type { EChartsOption } from 'echarts';
@@ -19,9 +12,6 @@ import {
 import {
   OptionsDropdownComponent,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
-import type {
-  DropdownAction,
-} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CurrencyPipe,
   CurrencyFormatService,
@@ -34,11 +24,14 @@ import type {
 } from '../../interfaces/purchases-analytics.interface';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-payable-aging',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     ChartComponent,
@@ -118,15 +111,7 @@ import { getViewsByCategory, AnalyticsView } from '../../config/analytics-regist
             </span>
           </div>
           <div class="flex items-center gap-2 flex-wrap shrink-0">
-            <app-options-dropdown
-              class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              [actions]="dropdownActions()"
-              [showActions]="true"
-              triggerLabel="Acciones"
-              triggerIcon="plus"
-              [isLoading]="exporting()"
-              (actionClick)="onActionClick($event)"
-            ></app-options-dropdown>
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
           </div>
         </div>
 
@@ -161,6 +146,7 @@ import { getViewsByCategory, AnalyticsView } from '../../config/analytics-regist
   `,
 })
 export class PayableAgingComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly toastService = inject(ToastService);
@@ -185,14 +171,6 @@ export class PayableAgingComponent implements OnInit {
   readonly purchasesViews: AnalyticsView[] = getViewsByCategory('purchases').filter(
     (v) => v.key !== 'purchases_payable_aging',
   );
-
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
   ngOnInit(): void {
     this.currencyService.loadCurrency();
@@ -247,34 +225,12 @@ export class PayableAgingComponent implements OnInit {
       });
   }
 
-  onActionClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
-
   exportReport(): void {
-    this.exporting.set(true);
-
-    this.analyticsService
-      .exportPayableAging()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `cuentas_por_pagar_proveedor_${new Date().toISOString().split('T')[0]}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-          this.toastService.success('Reporte exportado exitosamente');
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toastService.error('No se pudo exportar el reporte');
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportReport('purchases/payable-aging'),
+      { base: 'cuentas_por_pagar_proveedor' },
+      this.exporting,
+    );
   }
 
   // Etiquetas cortas para el eje en móvil ($1,2 M / $45 mil).

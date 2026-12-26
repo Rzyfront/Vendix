@@ -1,5 +1,6 @@
-import { Component, OnInit, OnDestroy, inject, computed } from '@angular/core';
+import { Component, OnInit, OnDestroy, inject, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { toSignal } from '@angular/core/rxjs-interop';
 
@@ -24,6 +25,10 @@ import { getDefaultStartDate, getDefaultEndDate, formatChartPeriod } from '../..
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { comparisonLabelFor } from '../../utils/comparison-label.util';
 import { NO_PURCHASE_CHANNEL } from '../../utils/acquisition-channel.util';
+import { AnalyticsService } from '../../services/analytics.service';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 /** Colores del tema leídos una vez por render de gráfica (un solo acento). */
 function themeColors() {
@@ -41,6 +46,7 @@ function themeColors() {
   selector: 'vendix-customer-acquisition',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     StatsComponent,
@@ -53,7 +59,12 @@ function themeColors() {
   styleUrls: ['./customer-acquisition.component.scss'],
 })
 export class CustomerAcquisitionComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
+  private readonly downloads = inject(ReportDownloadService);
+  readonly exporting = signal(false);
   private store = inject(Store);
+  private readonly route = inject(ActivatedRoute);
+  private readonly analyticsService = inject(AnalyticsService);
   private currencyService = inject(CurrencyFormatService);
 
   readonly summary = toSignal(this.store.select(AcquisitionSelectors.selectSummary), {
@@ -257,7 +268,7 @@ export class CustomerAcquisitionComponent implements OnInit, OnDestroy {
     {
       key: 'date_range',
       label: 'Período',
-      type: 'date-range' },
+      type: 'date-range', calendar: true, withTime: true },
     {
       key: 'granularity',
       label: 'Granularidad',
@@ -291,8 +302,14 @@ export class CustomerAcquisitionComponent implements OnInit, OnDestroy {
   readonly customersViews: AnalyticsView[] = getViewsByCategory('customers');
 
   ngOnInit(): void {
-    this.store.dispatch(AcquisitionActions.loadAcquisitionTrends());
-    this.store.dispatch(AcquisitionActions.loadAcquisitionChannels());
+    const initialRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
+    if (initialRange) {
+      // Cambiar el rango ya recarga todas las secciones.
+      this.store.dispatch(AcquisitionActions.setDateRange({ dateRange: initialRange }));
+    } else {
+      this.store.dispatch(AcquisitionActions.loadAcquisitionTrends());
+      this.store.dispatch(AcquisitionActions.loadAcquisitionChannels());
+    }
   }
 
   ngOnDestroy(): void {
@@ -338,6 +355,14 @@ export class CustomerAcquisitionComponent implements OnInit, OnDestroy {
     );
     this.store.dispatch(
       AcquisitionActions.setGranularity({ granularity: 'day' }),
+    );
+  }
+
+  exportReport(): void {
+    this.downloads.download(
+      this.analyticsService.exportReport('customers/channels', { date_range: this.dateRange() }),
+      { base: 'adquisicion_clientes', range: this.dateRange() },
+      this.exporting,
     );
   }
 }

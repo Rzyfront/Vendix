@@ -52,6 +52,7 @@ describe('PaymentGatewayService', () => {
 
   beforeEach(async () => {
     const mockPrismaService = {
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       payments: {
         create: jest.fn(),
         update: jest.fn(),
@@ -77,6 +78,7 @@ describe('PaymentGatewayService', () => {
       refunds: {
         create: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       // Candado de ciclo de vida de la orden (SELECT … FOR UPDATE).
@@ -486,6 +488,25 @@ describe('PaymentGatewayService', () => {
       expect(result.transactionId).toBe('txn_1234567890_abc123');
     });
 
+    it.each(['cash', 'voucher'])(
+      '%s ya devuelto: responde lo guardado, no «confirmado»',
+      async (type) => {
+        const paid_at = new Date('2026-12-01T15:00:00Z');
+        jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({
+          state: 'refunded',
+          amount: 50000,
+          paid_at,
+          store_payment_method: { system_payment_method: { type } },
+        } as any);
+        expect(await service.getPaymentStatus('txn_m')).toEqual({
+          status: 'refunded',
+          transactionId: 'txn_m',
+          amount: 50000,
+          paidAt: paid_at,
+        });
+      },
+    );
+
     it('should throw error for non-existent payment', async () => {
       jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue(null);
 
@@ -555,6 +576,7 @@ describe('PaymentGatewayService', () => {
         store_payment_methods: ['findFirst', 'findUnique'],
         stores: ['findUnique'],
       });
+      prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) } as any;
 
       prismaMock.store_payment_methods.findFirst.mockResolvedValue(
         paymentMethodRow,
@@ -711,7 +733,11 @@ describe('PaymentGatewayService', () => {
 
   describe('B06: onSucceeded corre en la tx que confirma el pago', () => {
     const arrange = (methodType: string, status: payments_state_enum) => {
-      const tx = { payments: { update: jest.fn().mockResolvedValue({}) } };
+      const tx = {
+        payments: { update: jest.fn().mockResolvedValue({}) },
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'created' }]),
+      };
+      (prisma as any).payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
       (prisma as any).$transaction = jest.fn(async (fn: any) => fn(tx));
       jest.spyOn(service as any, 'validatePaymentData').mockResolvedValue(undefined);
       jest.spyOn(service as any, 'getPaymentMethod').mockResolvedValue({

@@ -6,6 +6,10 @@ import {
   OrderFlowController,
   OrderRefundsController,
 } from './order-flow.controller';
+import { MoneyRefundsController } from './money-refunds.controller';
+import { ReturnedMoneyService } from './services/returned-money.service';
+import { ReturnDecisionsController } from './return-decisions.controller';
+import { ReturnDecisionService } from './services/return-decision.service';
 import { PrismaModule } from '../../../../prisma/prisma.module';
 import { ResponseModule } from '@common/responses/response.module';
 import { RefundCalculationService } from './services/refund-calculation.service';
@@ -14,6 +18,7 @@ import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-no
 import { RefundFlowService } from './services/refund-flow.service';
 import { RefundMethodsService } from './services/refund-methods.service';
 import { RefundTicketService } from './services/refund-ticket.service';
+import { CreditSaleReplacementService } from './services/credit-sale-replacement.service'; // QUI-1341
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
@@ -23,6 +28,7 @@ import { OrderEtaService } from '../services/order-eta.service';
 import { OrderAutoFulfillmentListener } from './listeners/order-auto-fulfillment.listener';
 import { KitchenOrderDeliveredListener } from './listeners/kitchen-order-delivered.listener';
 import { KitchenOrderDeliveryRevertedListener } from './listeners/kitchen-order-delivery-reverted.listener';
+import { ReturnCreditNoteAcceptedListener } from './listeners/return-credit-note-accepted.listener';
 import { PaymentFromDispatchRouteListener } from './listeners/payment-from-dispatch-route.listener';
 import { InventorySerialNumbersModule } from '../../inventory/serial-numbers/inventory-serial-numbers.module';
 import { OrderStockCommitModule } from '../../inventory/shared/order-stock-commit.module';
@@ -62,7 +68,7 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     // payments.module.ts) so DI resolves on both sides of the cycle.
     forwardRef(() => PaymentsModule),
   ],
-  controllers: [OrderFlowController, OrderRefundsController],
+  controllers: [OrderFlowController, OrderRefundsController, MoneyRefundsController, ReturnDecisionsController],
   providers: [
     OrderFlowService,
     // QUI-1015: retention of the advance when a scheduled order is cancelled. All
@@ -76,7 +82,10 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     CreditNoteBalanceService,
     RefundFlowService,
     RefundMethodsService,
+    ReturnedMoneyService, // QUI-1397
+    ReturnDecisionService, // QUI-1402
     RefundTicketService,
+    CreditSaleReplacementService,
     StockLevelManager,
     // docs/plans/no-overselling-stock-guard-plan.md step 4 — re-declared
     // locally per the established pattern (see `OrderStockCommitModule`'s
@@ -93,9 +102,19 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     KitchenOrderDeliveryRevertedListener,
     // COD: dispatch route settlement -> COD order balance bridge (paso 7).
     PaymentFromDispatchRouteListener,
+    // QUI-1383: nota crédito de una entrega parcial aceptada -> baja la deuda.
+    ReturnCreditNoteAcceptedListener,
     // B07/B11: retries the close of orders paid but left pending close.
     FinishPendingSweepJob,
   ],
-  exports: [OrderFlowService, RefundFlowService, RefundTicketService, OrderEtaService],
+  exports: [
+    OrderFlowService,
+    RefundFlowService,
+    RefundTicketService,
+    ReturnedMoneyService,
+    ReturnDecisionService,
+    OrderEtaService,
+    CreditSaleReplacementService,
+  ],
 })
 export class OrderFlowModule {}

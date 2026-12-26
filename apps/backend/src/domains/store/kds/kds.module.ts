@@ -1,10 +1,14 @@
-import { Module } from '@nestjs/common';
+import { Module, OnModuleInit } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { KdsController } from './kds.controller';
 import { KdsService } from './kds.service';
 import { KdsSessionsController } from './sessions/kds-sessions.controller';
 import { KdsSessionsService } from './sessions/kds-sessions.service';
+import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { createKitchenScreenTools } from '../../../ai-engine/tools/domains/venue-lists.tools';
+import { StoreLookupsService } from '../../../ai-engine/store-lookups.service';
+import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 
 /**
  * KdsModule — estaciones de preparación y sus turnos (QUI-651).
@@ -23,4 +27,21 @@ import { KdsSessionsService } from './sessions/kds-sessions.service';
   providers: [KdsService, KdsSessionsService],
   exports: [KdsService, KdsSessionsService],
 })
-export class KdsModule {}
+export class KdsModule implements OnModuleInit {
+  constructor(
+    private readonly toolRegistry: AIToolRegistry,
+    private readonly kdsService: KdsService,
+    private readonly storeLookups: StoreLookupsService,
+    private readonly storeModuleGate: StoreModuleGateService,
+  ) {}
+
+  onModuleInit(): void {
+    this.toolRegistry.registerMany(
+      createKitchenScreenTools({
+        kdsService: this.kdsService,
+        lookups: this.storeLookups,
+        moduleGate: this.storeModuleGate,
+      }),
+    );
+  }
+}

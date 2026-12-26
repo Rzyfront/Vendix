@@ -216,6 +216,8 @@ export interface CrmMessage {
   bounced_at?: string | null;
   /** QUI-1215 · Sent by the AI of a flow. */
   is_ai?: boolean;
+  /** QUI-1312 · Order created from the chat that this automatic note announces. */
+  order_id?: number | null;
 }
 
 /** Why an email cannot be sent again (detail of `/crm/emails/:id`). */

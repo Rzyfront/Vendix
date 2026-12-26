@@ -18,6 +18,7 @@ import { EmployeeCreateComponent } from '../components/employees/employee-create
 import { EmployeeDetailComponent } from '../components/employees/employee-detail/employee-detail.component';
 import { EmployeeBulkUploadModalComponent } from '../components/employees/bulk-upload-modal/employee-bulk-upload-modal.component';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { reloadOnPageSizeChange } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'vendix-payroll-employees-page',
@@ -81,6 +82,7 @@ readonly employees = toSignal(this.store.select(selectEmployees), {
   constructor() {
     this.currencyService.loadCurrency();
     this.store.dispatch(loadEmployees());
+    reloadOnPageSizeChange(() => this.store.dispatch(loadEmployees()));
     this.store.dispatch(loadEmployeeStats());
 
     this.destroyRef.onDestroy(() => {

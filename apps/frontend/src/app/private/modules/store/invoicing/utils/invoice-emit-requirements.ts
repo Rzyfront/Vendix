@@ -267,53 +267,53 @@ export const INVOICE_EMIT_REQUIREMENTS_MAP: Record<
 
   // ── Resolución de numeración y clave técnica ───────────────
   // Se arreglan en otra pantalla, y esa pantalla EXISTE: es la pestaña
-  // «Resoluciones» del propio módulo de facturación.
+  // «Impuestos y numeración» del propio módulo de facturación.
   resolution: {
     label: 'Resolución de numeración',
     actionKind: 'navigate',
-    actionLabel: 'Ir a Resoluciones',
+    actionLabel: 'Ir a Impuestos y numeración',
     actionTarget: ROUTE_RESOLUTIONS,
   },
   'resolution.resolution_number': {
     label: 'Número de la resolución',
     actionKind: 'navigate',
-    actionLabel: 'Ir a Resoluciones',
+    actionLabel: 'Ir a Impuestos y numeración',
     actionTarget: ROUTE_RESOLUTIONS,
   },
   'resolution.prefix': {
     label: 'Prefijo de la resolución',
     actionKind: 'navigate',
-    actionLabel: 'Ir a Resoluciones',
+    actionLabel: 'Ir a Impuestos y numeración',
     actionTarget: ROUTE_RESOLUTIONS,
   },
   'resolution.is_active': {
     label: 'Resolución inactiva',
     actionKind: 'navigate',
-    actionLabel: 'Ir a Resoluciones',
+    actionLabel: 'Ir a Impuestos y numeración',
     actionTarget: ROUTE_RESOLUTIONS,
   },
   'resolution.current_number': {
     label: 'Consecutivo de la resolución',
     actionKind: 'navigate',
-    actionLabel: 'Ir a Resoluciones',
+    actionLabel: 'Ir a Impuestos y numeración',
     actionTarget: ROUTE_RESOLUTIONS,
   },
   'resolution.range_to': {
     label: 'Rango autorizado',
     actionKind: 'navigate',
-    actionLabel: 'Ir a Resoluciones',
+    actionLabel: 'Ir a Impuestos y numeración',
     actionTarget: ROUTE_RESOLUTIONS,
   },
   'resolution.valid_to': {
     label: 'Vigencia de la resolución',
     actionKind: 'navigate',
-    actionLabel: 'Ir a Resoluciones',
+    actionLabel: 'Ir a Impuestos y numeración',
     actionTarget: ROUTE_RESOLUTIONS,
   },
   'resolution.technical_key': {
     label: 'Clave técnica (ClTec)',
     actionKind: 'navigate',
-    actionLabel: 'Ir a Resoluciones',
+    actionLabel: 'Ir a Impuestos y numeración',
     actionTarget: ROUTE_RESOLUTIONS,
   },
 
@@ -390,7 +390,7 @@ function lookupInfo(key: string): InvoiceEmitRequirementInfo | undefined {
 
 /** Etiqueta del botón según la ruta de configuración a la que lleva. */
 export function configActionLabel(cta: string): string {
-  if (cta.includes('/resolutions')) return 'Ir a Resoluciones';
+  if (cta.includes('/resolutions')) return 'Ir a Impuestos y numeración';
   if (cta.includes('/fiscal/')) return 'Completar datos fiscales';
   if (cta.includes('/dian-config')) return 'Configurar DIAN';
   if (/\/(customers|clientes)/.test(cta)) return 'Editar ficha del cliente';

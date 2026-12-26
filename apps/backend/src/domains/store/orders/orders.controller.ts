@@ -15,10 +15,13 @@ import {
   Sse,
   ForbiddenException,
   MessageEvent,
+  Header,
+  Res,
 } from '@nestjs/common';
 import { Observable, defer, from, interval, merge } from 'rxjs';
 import { catchError, filter, map } from 'rxjs/operators';
-import { Request } from 'express';
+import { Request, Response } from 'express';
+import { sendXlsxReport } from '@common/reports/report-response.util';
 import { Logger } from '@nestjs/common';
 import { OrdersService } from './orders.service';
 import {
@@ -343,6 +346,15 @@ export class OrdersController {
     );
 
     return merge(snapshot$, live$, heartbeat$);
+  }
+
+  /** Excel de la lista con sus mismos filtros. Va antes de `:id`. */
+  @Get('export')
+  @Permissions('store:orders:read')
+  @Header('Cache-Control', 'no-store')
+  async exportReport(@Query() query: OrderQueryDto, @Res() res: Response): Promise<void> {
+    const { buffer, filename } = await this.ordersService.exportReport(query);
+    sendXlsxReport(res, buffer, filename);
   }
 
   @Get(':id')

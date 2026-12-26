@@ -42,6 +42,8 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { StoreSeoService } from '../../services/store-seo';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
 import { ViewFocusDirective } from '../../directives/view-focus.directive';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 type AvailabilityDisplay = 'hide' | 'badge';
 
@@ -67,6 +69,7 @@ interface RenderMenu extends PublicMenu {
   selector: 'app-menus-page',
   standalone: true,
   imports: [
+    AppImageDirective,
     RouterModule,
     CurrencyPipe,
     ButtonComponent,
@@ -82,6 +85,7 @@ interface RenderMenu extends PublicMenu {
   styleUrls: ['./menus-page.component.scss'],
 })
 export class MenusPageComponent implements OnInit {
+  protected readonly cardDisplay = IMAGE_DISPLAY.card;
   // SEO de la tienda: página de cartas con canonical propio.
   private readonly storeSeo = inject(StoreSeoService);
   private readonly storeSeoOwner = {};
@@ -174,6 +178,7 @@ export class MenusPageComponent implements OnInit {
   }
 
   readonly isLoading = signal(true);
+  protected readonly skeletonCards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   readonly availabilityDisplay = signal<AvailabilityDisplay>('hide');
   readonly shipping_badge_enabled = signal(false);
   private readonly menus = signal<PublicMenu[]>([]);
@@ -421,6 +426,7 @@ export class MenusPageComponent implements OnInit {
       is_available: item.is_available_now && !item.is_sold_out,
       final_price: p.final_price ?? (on_sale ? p.sale_price! : p.base_price),
       image_url: p.image_url,
+      image_url_sizes: p.image_url_sizes,
       brand: null,
       categories: [],
       variant_count: p.variant_count,
