@@ -494,7 +494,9 @@ describe.each(CASES)('AnalyticsController $path (QUI-1354)', (c) => {
     if (c.path === 'financial/refunds/export') {
       service.getRefundsSummary = jest.fn().mockResolvedValue({
         total_refunds: 12, subtotal_refunds: 10, tax_refunds: 2, shipping_refunds: 0,
+        without_refund: { replaced_units: 1, pending_units: 0, customer_units: 0, store_cost: 7 },
       });
+      service.getReturnsWithoutRefundList = jest.fn().mockResolvedValue({ data: [], total: 0 });
     }
     return { reader, controller: buildController({ [c.service]: service }) };
   };

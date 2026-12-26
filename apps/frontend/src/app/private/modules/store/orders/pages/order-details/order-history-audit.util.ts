@@ -36,6 +36,9 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   item_ready: 'items',
   item_delivered: 'items',
   item_delivery_reverted: 'items',
+  return_decided: 'items',
+  replacement_delivered: 'items',
+  replacement_cancelled: 'items',
   kitchen_fired: 'items',
   payment_registered: 'payments',
   payment_cancelled: 'payments',
@@ -246,6 +249,19 @@ export function orderEventReason(
   return typeof reason === 'string' && reason.trim() ? reason.trim() : null;
 }
 
+/** «1 × Camiseta: se repuso» por cada producto de la devolución (QUI-1402). */
+function returnedLines(raw: unknown): string {
+  return (Array.isArray(raw) ? (raw as Record<string, unknown>[]) : [])
+    .map((line) => {
+      const decided =
+        line['decision'] === 'replace'
+          ? line['replacement_status'] === 'pending' ? 'por reponer' : 'se repuso'
+          : line['decision'] === 'customer_assumes' ? 'lo asumió el cliente' : 'una parte del dinero';
+      return `${line['quantity']} × ${line['product_name']}: ${decided}`;
+    })
+    .join(', ');
+}
+
 function sellerLabel(raw: unknown): string | null {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
@@ -314,6 +330,17 @@ export function auditEventLabel(
       }
       const rest = typeof after === 'number' ? ` (quedan ${after})` : '';
       return `Ítem cancelado parcialmente — ${cancelled} de ${before} × ${productName}${rest}`;
+    }
+    case 'return_decided': {
+      const lines = returnedLines(payload['lines']);
+      return lines ? `Devolución registrada — ${lines}` : null;
+    }
+    case 'replacement_delivered':
+    case 'replacement_cancelled': {
+      if (typeof payload['product_name'] !== 'string') return null;
+      const title =
+        evt.event_type === 'replacement_delivered' ? 'Reposición entregada' : 'Ya no se repone';
+      return `${title} — ${payload['quantity']} × ${productName}`;
     }
     case 'item_removed':
       return `Ítem quitado — ${productName}`;

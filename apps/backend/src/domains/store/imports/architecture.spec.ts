@@ -400,6 +400,10 @@ const TRANSACTIONAL: Record<string, string> = {
     SALES_DOC,
   'domains/store/orders/order-flow/order-flow.controller.ts#OrderFlowController.refundOrder':
     SALES_DOC,
+  'domains/store/orders/order-flow/return-decisions.controller.ts#ReturnDecisionsController.decide':
+    SALES_DOC,
+  'domains/store/orders/order-flow/return-decisions.controller.ts#ReturnDecisionsController.deliver':
+    SALES_DOC,
   'domains/store/orders/orders.controller.ts#OrdersController.create':
     SALES_DOC,
   'domains/store/orders/orders.controller.ts#OrdersController.update':

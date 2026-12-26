@@ -259,6 +259,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'intercompany_transfer.received': doc('Traslado entre empresas', null),
   'dispatch_note.delivered': doc('Remisión', null),
   'dispatch_note.received': doc('Remisión', null),
+  'return_decision.delivered': doc('Reposición sin cobro', null),
+  'return_decision.returned': doc('Producto devuelto', null),
   'dispatch_note.void': doc('Remisión anulada', null),
   'dispatch_route.closed': doc('Ruta de despacho', null),
   'dispatch_route.settlement': doc('Liquidación de ruta', null),

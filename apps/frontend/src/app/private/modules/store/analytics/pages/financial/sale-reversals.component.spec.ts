@@ -122,6 +122,18 @@ describe('SaleReversalsComponent', () => {
     expect(text()).toContain('4,3 %');
   });
 
+  it('QUI-1402: lleva a «Reembolsos», en el mismo período, a ver lo repuesto', async () => {
+    const component = await open();
+    const link = () =>
+      fixture.nativeElement.querySelector('[data-testid="reversals-to-refunds"]') as HTMLAnchorElement | null;
+    expect(link()?.getAttribute('href')).toBe(
+      '/admin/analytics/financial/refunds?start_date=2026-12-01&end_date=2026-12-31&preset=custom',
+    );
+    component.selectTab('cancellations');
+    await fixture.whenStable();
+    expect(link()).toBeNull();
+  });
+
   it('Cocina solo aparece en restaurantes', async () => {
     await open(true);
     expect(tabIds()).toEqual(['sales', 'cancellations', 'kitchen', 'refunds', 'review']);

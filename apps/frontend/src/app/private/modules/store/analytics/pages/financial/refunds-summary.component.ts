@@ -55,6 +55,7 @@ import {
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { ExportButtonComponent } from '../../components/export-button/export-button.component';
+import { ReturnsWithoutRefundComponent } from './returns-without-refund.component';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Spanish labels for `refunds_state_enum`. */
@@ -108,6 +109,7 @@ const LIST_LIMIT = 20;
     CurrencyPipe,
     AnalyticsCardComponent,
     OptionsDropdownComponent,
+    ReturnsWithoutRefundComponent,
   ],
   styles: [
     `
@@ -380,6 +382,11 @@ const LIST_LIMIT = 20;
               ></app-pagination>
             </div>
           </app-card>
+
+          <vendix-returns-without-refund
+            [dateRange]="dateRange()"
+            [summary]="data()?.without_refund ?? null"
+          ></vendix-returns-without-refund>
 
           <!-- Quick Links -->
           <app-card shadow="none" [responsivePadding]="true" class="md:mt-4">

@@ -64,6 +64,7 @@ import { SerialNumberEnforcementService } from '../../../inventory/serial-number
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import {
   restockStockLineAddons,
+  restockedDecisionUnits,
   restockedRefundUnitsBefore,
 } from '../../../kitchen-fire/addon-return';
 import {
@@ -148,6 +149,7 @@ import {
   refundedOnCancelledLines,
 } from '../../shared/refund-cancelled-lines.util';
 import { refundTipCents } from '../utils/refund-tip.util';
+import { decidedNotRefunded, decidedUnitsBack } from '../utils/return-decision.util';
 import { totalsAfterRefund } from '../../shared/cancellation-refund-split.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
@@ -1713,7 +1715,17 @@ export class RefundFlowService {
       : calculation;
   }
 
-  async createRefund(orderId: number, dto: CreateRefundDto) {
+  /**
+   * `onRecorded` corre una sola vez, en la misma transacción que registra el reembolso y
+   * antes de llamar a la pasarela (QUI-1402: las decisiones que no devuelven dinero).
+   * `shippingSubtotal`: ver `CalculateRefundParams.shipping_subtotal`.
+   */
+  async createRefund(
+    orderId: number,
+    dto: CreateRefundDto,
+    onRecorded?: (tx: Prisma.TransactionClient, refund: { id: number }) => Promise<void>,
+    shippingSubtotal?: number,
+  ) {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
       include: {
@@ -1794,6 +1806,7 @@ export class RefundFlowService {
         )
       ).items,
       include_shipping: dto.include_shipping,
+      ...(shippingSubtotal !== undefined ? { shipping_subtotal: shippingSubtotal } : {}),
       include_pending_states: true,
       include_tip: dto.include_tip === true,
       ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
@@ -2278,6 +2291,8 @@ export class RefundFlowService {
         // (también item-less): re-escribir valores idénticos es barato y
         // mantiene el caché auto-reparable en cada creación.
         await this.coverageService?.recomputeLineCache(tx, orderId);
+
+        if (!gatewayClaim) await onRecorded?.(tx, refund);
 
         // QUI-1359 — end of the claim: nothing moves until the gateway answers.
         if (awaitsReversal && !gatewayClaim) return refund;
@@ -2977,7 +2992,10 @@ export class RefundFlowService {
       storeId: number;
       refundId?: number;
       items: ReadonlyArray<
-        Pick<RefundStockItem, 'order_item_id' | 'quantity' | 'route_returned_quantity'>
+        Pick<
+          RefundStockItem,
+          'order_item_id' | 'quantity' | 'route_returned_quantity' | 'inventory_action'
+        >
       >;
       orderItems: ReadonlyArray<
         Pick<RefundStockOrderItem, 'id' | 'quantity' | 'product_id' | 'product_variant_id'>
@@ -3002,6 +3020,7 @@ export class RefundFlowService {
               refund_id: true,
               order_item_id: true,
               quantity: true,
+              inventory_action: true,
               route_returned_quantity: true,
               created_at: true,
             },
@@ -3009,6 +3028,14 @@ export class RefundFlowService {
         },
       })
     ).flatMap((refund) => refund.refund_items);
+    // QUI-1402 — lo que ya volvió por una decisión no lo puede traer el cliente otra vez.
+    const decided = await db.order_return_decisions.findMany({
+      where: {
+        order_id: input.orderId,
+        order_item_id: { in: [...returned.keys()] },
+        decision: { notIn: ['refund', 'store_credit'] },
+      },
+    });
     for (const item of input.items) {
       const line = input.orderItems.find((oi) => oi.id === item.order_item_id);
       const back = returned.get(item.order_item_id);
@@ -3016,12 +3043,20 @@ export class RefundFlowService {
       const rows = refunded.filter((row) => row.order_item_id === item.order_item_id);
       const is_own = (row: { refund_id: number }) =>
         input.refundId != null && row.refund_id === input.refundId;
+      const before = rows.filter((row) => !is_own(row));
+      const decided_units = decidedUnitsBack(
+        before, decided.filter((row) => row.order_item_id === item.order_item_id),
+      );
       result.set(
         item.order_item_id,
         unitsBackByRoute(back, {
           sold: Number(line.quantity),
-          before: rows.filter((row) => !is_own(row)),
+          before,
           quantity: Number(item.quantity),
+          decided_back:
+            item.inventory_action === 'no_return'
+              ? 0
+              : decidedNotRefunded(decided_units, before),
           asked:
             item.route_returned_quantity ??
             rows.find(is_own)?.route_returned_quantity,
@@ -3910,18 +3945,27 @@ export class RefundFlowService {
     // filtro, un refund `failed` previo inflaba `cumAfter` y el prorrateo
     // reponía insumos de más (o encolaba un reclass indebido).
     let cumAfter = refundQty;
+    let decidedUnits = 0;
     if (soldQuantity > 0 && refundQty > 0) {
       const ledger = await tx.refund_items.findMany({
         where: {
           order_item_id: orderItemId,
           refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
         },
-        select: { quantity: true },
+        select: { quantity: true, inventory_action: true },
       });
       cumAfter = ledger.reduce(
         (sum, row) => sum + Number(row.quantity ?? 0),
         0,
       );
+      // QUI-1402 — los insumos de estas unidades ya volvieron por una decisión, a su costo.
+      decidedUnits = Math.min(
+        Math.max(0, soldQuantity - cumAfter),
+        decidedNotRefunded(
+          await restockedDecisionUnits(tx, orderItemId, REFUND_LEDGER_STATES), ledger,
+        ),
+      );
+      cumAfter += decidedUnits;
     }
     const cumBefore = Math.max(0, cumAfter - refundQty);
     const fullCovered = soldQuantity > 0 && cumAfter >= soldQuantity;
@@ -4037,7 +4081,8 @@ export class RefundFlowService {
         order_item_id: orderItemId,
         organization_id: organizationId,
         disposition,
-        total_cost: Math.round(fullConsumedCost * 100) / 100,
+        total_cost:
+          Math.round(((fullConsumedCost * (soldQuantity - decidedUnits)) / soldQuantity) * 100) / 100,
       });
     }
   }

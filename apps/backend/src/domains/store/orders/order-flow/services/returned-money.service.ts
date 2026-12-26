@@ -73,6 +73,8 @@ const REFUNDS_SELECT = {
 type Payment = Prisma.paymentsGetPayload<{ select: typeof PAYMENTS_SELECT }>;
 type Refund = Prisma.refundsGetPayload<{ select: typeof REFUNDS_SELECT }>;
 
+type ClaimHook = (tx: Prisma.TransactionClient, refund: { id: number } | null) => Promise<void>;
+
 export interface ReturnablePayment {
   id: number;
   label: string;
@@ -106,6 +108,8 @@ export interface MoneyRefundPreview {
 }
 
 const RECEIVED: payments_state_enum[] = ['succeeded', 'captured', 'partially_refunded'];
+/** La reserva también mueve la mercancía de la devolución (QUI-1402). */
+const CLAIM_TX = { timeout: 20_000, maxWait: 5_000 };
 const RESERVING: refunds_state_enum[] = ['requested', 'approved', 'pending_approval', 'processing', 'completed'];
 
 /**
@@ -130,9 +134,9 @@ export class ReturnedMoneyService {
   ) {}
 
   async getOptions(orderId: number): Promise<MoneyRefundOptions> {
-    const { sale, payments, refunds } = await this.read(this.prisma, orderId);
+    const { sale, payments, refunds, pending_replacements } = await this.read(this.prisma, orderId);
     const { now } = previewOrderEffects(sale, 0);
-    let blocked_reason = this.blockedReason(sale, payments, refunds);
+    let blocked_reason = this.blockedReason(sale, payments, refunds, pending_replacements);
     if (!blocked_reason) {
       blocked_reason = await assertNoLiveDepositAdvance(
         this.prisma, orderId, LIVE_DEPOSIT_ADVANCE_REFUND_REASON, payments,
@@ -180,7 +184,13 @@ export class ReturnedMoneyService {
     };
   }
 
-  async refund(orderId: number, dto: CreateMoneyRefundDto, user: { id: number }) {
+  /** `onClaimed` corre en la transacción que reserva el dinero (QUI-1402). */
+  async refund(
+    orderId: number,
+    dto: CreateMoneyRefundDto,
+    user: { id: number },
+    onClaimed?: ClaimHook,
+  ) {
     const { payments, refunds } = await this.read(this.prisma, orderId);
     await assertNoLiveDepositAdvance(
       this.prisma, orderId, LIVE_DEPOSIT_ADVANCE_REFUND_REASON, payments,
@@ -196,7 +206,7 @@ export class ReturnedMoneyService {
 
     const type = this.typeOf(payment);
     if (awaitsExternalReversal(dto.refund_method, type)) {
-      await this.claim(orderId, payment.id, dto, null);
+      await this.claim(orderId, payment.id, dto, null, onClaimed);
       return this.throughGateway(payment, dto, user);
     }
 
@@ -204,7 +214,7 @@ export class ReturnedMoneyService {
     // Antes de reservar: sin caja abierta no sale efectivo.
     if (channel === 'cash') await this.sessions.assertSessionForSales(user.id);
     const refund = await this.prisma.$transaction((tx) =>
-      this.claim(orderId, payment.id, dto, user.id, tx),
+      this.claim(orderId, payment.id, dto, user.id, onClaimed, tx), CLAIM_TX,
     );
     let closed: Awaited<ReturnType<RefundFlowService['manuallyResolveRefund']>>;
     try {
@@ -307,7 +317,7 @@ export class ReturnedMoneyService {
     const own = await db.orders.findFirst({ where: { id: order_id }, select: { id: true } });
     const sale = own && (await readReturnedMoneyOrder(db, order_id));
     if (!sale) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
-    const [payments, refunds] = await Promise.all([
+    const [payments, refunds, pending_replacements] = await Promise.all([
       db.payments.findMany({
         where: { order_id, state: { in: RECEIVED } },
         select: PAYMENTS_SELECT,
@@ -316,8 +326,9 @@ export class ReturnedMoneyService {
       db.refunds.findMany({
         where: { order_id, state: { in: RESERVING } }, select: REFUNDS_SELECT,
       }),
+      db.order_return_decisions.count({ where: { order_id, replacement_status: 'pending' } }),
     ]);
-    return { sale, payments, refunds };
+    return { sale, payments, refunds, pending_replacements };
   }
 
   private async lockAndRead(tx: Prisma.TransactionClient, orderId: number) {
@@ -334,7 +345,11 @@ export class ReturnedMoneyService {
     sale: ReturnedMoneyOrder,
     payments: readonly Payment[],
     refunds: readonly Refund[],
+    pending_replacements: number,
   ): string | null {
+    if (pending_replacements > 0) {
+      return 'Este pedido tiene un producto por reponer. Entrégalo o marca que ya no se repone.';
+    }
     if (!REFUNDABLE_ORDER_STATES.includes(sale.state)) return 'Este pedido ya está cerrado.';
     if (sale.active_financial_split_id != null) return ErrorCodes.REF_ORDER_EFFECT_SPLIT_001.devMessage;
     if (refunds.some((row) => row.state !== 'completed')) {
@@ -462,13 +477,18 @@ export class ReturnedMoneyService {
     payment_id: number,
     dto: CreateMoneyRefundDto,
     user_id: number | null,
+    onClaimed?: ClaimHook,
     client?: Prisma.TransactionClient,
   ): Promise<{ id: number } | null> {
     if (!client) {
-      return this.prisma.$transaction((tx) => this.claim(orderId, payment_id, dto, user_id, tx));
+      return this.prisma.$transaction((tx) =>
+        this.claim(orderId, payment_id, dto, user_id, onClaimed, tx), CLAIM_TX,
+      );
     }
-    const { order, sale, payments, refunds } = await this.lockAndRead(client, orderId);
-    const blocked = this.blockedReason(sale, payments, refunds);
+    const { order, sale, payments, refunds, pending_replacements } = await this.lockAndRead(
+      client, orderId,
+    );
+    const blocked = this.blockedReason(sale, payments, refunds, pending_replacements);
     if (blocked) throw new VendixHttpException(ErrorCodes.REF_VALIDATE_001, blocked);
     if (
       dto.expected_paid != null &&
@@ -479,7 +499,10 @@ export class ReturnedMoneyService {
     const payment = this.pickPayment(payments, refunds, { ...dto, payment_id });
     const { withheld_cents, sale_cents } = this.valueOf(payment, refunds, dto.amount);
     assertOrderEffectFits(sale, dto.order_effect, sale_cents);
-    if (user_id == null) return null;
+    if (user_id == null) {
+      await onClaimed?.(client, null);
+      return null;
+    }
 
     const refund = await client.refunds.create({
       data: {
@@ -509,6 +532,7 @@ export class ReturnedMoneyService {
         order_effect: dto.order_effect,
       },
     });
+    await onClaimed?.(client, refund);
     return refund;
   }
 

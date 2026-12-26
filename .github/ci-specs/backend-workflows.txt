@@ -37,6 +37,7 @@ src/ai-engine/tools/domains/products.tools.spec.ts
 src/ai-engine/tools/domains/purchasing.tools.spec.ts
 src/ai-engine/tools/domains/reporting.tools.spec.ts
 src/ai-engine/tools/domains/reservations.tools.spec.ts
+src/ai-engine/tools/domains/return-decision.tool.spec.ts
 src/ai-engine/tools/domains/set-prices.tools.spec.ts
 src/ai-engine/tools/domains/settings-admin.tools.spec.ts
 src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
@@ -98,6 +99,7 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
@@ -232,6 +234,7 @@ src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
 src/domains/store/kds/sessions/kds-sessions.service.spec.ts
+src/domains/store/kitchen-fire/addon-return.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
@@ -277,6 +280,7 @@ src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
 src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
 src/domains/store/orders/order-flow/services/returned-money.spec.ts
+src/domains/store/orders/order-flow/utils/return-decision.util.spec.ts
 src/domains/store/orders/order-history/item-price-override.util.spec.ts
 src/domains/store/orders/order-history/order-history.service.spec.ts
 src/domains/store/orders/orders-bulk.service.spec.ts

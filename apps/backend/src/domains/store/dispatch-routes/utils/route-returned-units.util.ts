@@ -389,6 +389,46 @@ export async function loadRouteReturnedUnits(
   return units;
 }
 
+/**
+ * QUI-1402 — lo que ya volvió con una remisión de devolución hecha a mano, por línea. Las
+ * de una ruta no entran (`loadRouteReturnedUnits`), ni las unidades que se repusieron al cliente.
+ */
+export async function loadManualReturnedUnits(
+  db: ReturnsReader,
+  args: { order_id: number; store_id: number; lines: ReadonlyArray<OrderLineRef> },
+): Promise<Map<number, number>> {
+  const units = new Map<number, number>();
+  const notes = await db.dispatch_notes.findMany({
+    where: {
+      store_id: args.store_id,
+      subtype: 'customer_return',
+      status: 'received',
+      related_dispatch: { order_id: args.order_id },
+      dispatch_route_stops_as_return: { none: {} },
+    },
+    select: {
+      id: true,
+      dispatch_note_items: {
+        select: {
+          sales_order_item_id: true, product_id: true, product_variant_id: true,
+          dispatched_quantity: true,
+        },
+      },
+    },
+  });
+  const replaced = await replacedUnits(
+    db, args.store_id, notes.map(({ id }) => ({ return_dispatch_note: { id } })),
+  );
+  for (const note of notes) {
+    for (const item of withoutReplaced(note.dispatch_note_items, replaced.get(note.id))) {
+      const line_id = orderLineOf(item, args.lines);
+      if (line_id == null || Number(item.dispatched_quantity) <= 0) continue;
+      units.set(line_id, (units.get(line_id) ?? 0) + Number(item.dispatched_quantity));
+    }
+  }
+  return units;
+}
+
 /** Unidades de un producto que se le volvieron a enviar al cliente. */
 export interface ReplacedUnits {
   product_id: number | null;
@@ -512,6 +552,8 @@ export function unitsBackByRoute(
     before: ReadonlyArray<RefundedRow>;
     quantity: number;
     asked?: number | null;
+    /** Unidades que ya volvieron por una decisión sin dinero (QUI-1402). */
+    decided_back?: number;
   },
 ): {
   restocked: number;
@@ -540,7 +582,11 @@ export function unitsBackByRoute(
   );
   const held_and_unpaid = Math.max(
     0,
-    args.sold - paid.restocked - paid.discarded - (refunded - refunded_by_route),
+    args.sold -
+      paid.restocked -
+      paid.discarded -
+      (refunded - refunded_by_route) -
+      (args.decided_back ?? 0),
   );
   const held = Math.max(0, held_and_unpaid - never_paid);
   const max = Math.max(

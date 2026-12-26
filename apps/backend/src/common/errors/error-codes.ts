@@ -3229,6 +3229,41 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El pedido cambió mientras lo revisabas. Mira cómo queda e intenta otra vez.',
   },
+  RET_DECISION_STOCK_001: {
+    code: 'RET_DECISION_STOCK_001',
+    httpStatus: 409,
+    devMessage: 'No hay existencias para reponer. Elige otra opción o repónlo cuando llegue.',
+  },
+  RET_DECISION_CHANGED_001: {
+    code: 'RET_DECISION_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El pedido cambió mientras lo revisabas. Mira cómo quedó e intenta otra vez.',
+  },
+  RET_DECISION_QUANTITY_001: {
+    code: 'RET_DECISION_QUANTITY_001',
+    httpStatus: 409,
+    devMessage: 'No quedan tantas unidades por decidir de este producto.',
+  },
+  RET_DECISION_ALREADY_BACK_001: {
+    code: 'RET_DECISION_ALREADY_BACK_001',
+    httpStatus: 409,
+    devMessage: 'Estas unidades ya volvieron a la tienda. Elige «No volvió» para no sumarlas dos veces.',
+  },
+  RET_DECISION_NOT_DELIVERED_001: {
+    code: 'RET_DECISION_NOT_DELIVERED_001',
+    httpStatus: 409,
+    devMessage: 'Este producto todavía no se ha entregado: solo se puede devolver su dinero.',
+  },
+  RET_DECISION_PENDING_001: {
+    code: 'RET_DECISION_PENDING_001',
+    httpStatus: 409,
+    devMessage: 'Esta reposición ya no está pendiente.',
+  },
+  RET_DECISION_SERIAL_001: {
+    code: 'RET_DECISION_SERIAL_001',
+    httpStatus: 400,
+    devMessage: 'Elige los seriales.',
+  },
   REF_PAYOUT_REQUIRED_001: {
     code: 'REF_PAYOUT_REQUIRED_001',
     httpStatus: 400,

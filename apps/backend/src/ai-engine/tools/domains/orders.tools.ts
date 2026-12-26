@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
@@ -66,6 +67,12 @@ import { TOOL_ERROR_MESSAGES_ES } from '../tool-error-messages.es';
 import { findCashSessionBlock } from './tool-write-helpers';
 import { ReadBack, cautionSummary, readBack, warningsLine } from './read-back';
 import { withReadMany } from '../read-many';
+import type { ReturnDecisionService } from '../../../domains/store/orders/order-flow/services/return-decision.service';
+import {
+  createReturnDecisionTool,
+  refundDecisionProblem,
+  returnChoices,
+} from './return-decision.tool';
 
 /** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
 export const BLIND_CLOSE_STATUS_MESSAGE =
@@ -81,6 +88,8 @@ export interface OrdersToolDeps {
   ordersBulkService: OrdersBulkService;
   /** Dice qué productos manejan inventario. */
   adjustmentsService?: StockControlReader;
+  /** Reponer o que el cliente lo asuma (QUI-1402). */
+  returnDecisionService?: ReturnDecisionService;
 }
 
 // Derivados de los enums Prisma generados — nunca copias a mano: si el schema
@@ -501,6 +510,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
     stockValidatorService,
     ordersBulkService,
     adjustmentsService,
+    returnDecisionService,
   } = deps;
 
   /** Relee la orden con la misma lectura de su pantalla. */
@@ -2624,9 +2634,10 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
         }
         try {
-          const [calc, order] = await Promise.all([
+          const [calc, order, choices] = await Promise.all([
             refundFlowService.previewRefund(orderId, validated.dto),
             ordersService.findOne(orderId),
+            returnChoices(returnDecisionService, orderId),
           ]);
           const calcAny = calc as any;
           const control = await refundControl(order, calcAny.items);
@@ -2664,6 +2675,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             metodos_nota:
               'La cuenta bancaria destino (si eliges transferencia) se elige al aplicar el reembolso.',
             techo_preview: num(calcAny.max_refundable),
+            ...(choices && { que_hacemos: choices }),
             ...(control.off.length && stockControlResult(control)),
             ...(calcAny.voided_payment
               ? {
@@ -2674,7 +2686,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 }
               : {}),
             next_step:
-              'Pasa techo_preview tal cual a refund_order junto con el método elegido y el motivo. Si cambian los renglones, vuelve a llamar este preview.',
+              'Pregúntale a la persona qué hacemos con la devolución. Si elige devolver el dinero o saldo a favor, pasa techo_preview tal cual a refund_order con su decisión, el método y el motivo; si elige reponer o que el cliente lo asuma, usa resolve_return. Si cambian los renglones, vuelve a llamar este preview.',
           });
         } catch (error: any) {
           const info = describeToolError(error);
@@ -2693,7 +2705,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'orders',
       description:
-        'Devuelve dinero de renglones de una orden entregada. Úsala para «devuélvele la plata a Juan de la orden 88», incluso si pagó en efectivo. No la uses para un pago de pasarela por su transacción (refund_payment) ni para anular una orden no entregada (cancel_order). Requiere orden delivered o finished y haber llamado antes preview_refund: pasa su techo_preview tal cual (si cambió, hay que repetirlo), un motivo y un método de los disponibles. Devuelve el reembolso aplicado y sus avisos. Ejemplo: order_id 88, items con order_item_id 900, quantity 1 e inventory_action "restock", refund_method "cash", reason "Talla equivocada", techo_preview 45000.',
+        'Devuelve dinero de renglones de una orden entregada. Úsala para «devuélvele la plata a Juan de la orden 88», incluso si pagó en efectivo. No la uses para un pago de pasarela por su transacción (refund_payment) ni para anular una orden no entregada (cancel_order). Requiere orden delivered o finished y haber llamado antes preview_refund: pasa su techo_preview tal cual (si cambió, hay que repetirlo), que la persona haya elegido entre devolver el dinero, reponer, saldo a favor o que el cliente lo asuma (pregúntaselo; reponer y asumir van con resolve_return), un motivo y un método de los disponibles. Devuelve el reembolso aplicado y sus avisos. Ejemplo: order_id 88, items con order_item_id 900, quantity 1 e inventory_action "restock", return_decision "refund", refund_method "cash", reason "Talla equivocada", techo_preview 45000.',
       parameters: {
         type: 'object',
         properties: {
@@ -2742,6 +2754,12 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             type: 'number',
             description:
               'Valor en pesos enteros (> 0 y <= propina pendiente) a devolver cuando tip_mode es "amount".',
+          },
+          return_decision: {
+            type: 'string',
+            enum: ['refund', 'store_credit'],
+            description:
+              'Obligatorio: lo que eligió la persona, refund (devolver el dinero) o store_credit (saldo a favor). Si no lo ha dicho, pregúntaselo; nunca lo elijas tú.',
           },
           refund_method: {
             type: 'string',
@@ -2806,6 +2824,10 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             message:
               'Todo reembolso exige preview_refund primero: llama a esa lectura y pasa su techo_preview tal cual.',
           };
+        }
+        const undecided = refundDecisionProblem(args);
+        if (undecided) {
+          return { status: 'error', target: 'Reembolsar orden', changes: [], message: undecided };
         }
         const rawItems = Array.isArray(args.items) ? args.items : [];
         if (!rawItems.length) {
@@ -3025,6 +3047,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               'Llama preview_refund con los renglones a devolver y pasa su techo_preview tal cual.',
           });
         }
+        const undecided = refundDecisionProblem(args);
+        if (undecided) {
+          return JSON.stringify({
+            error: undecided,
+            error_code: 'INVALID_ARGS',
+            next_step: 'Pregúntale a la persona y repite con su respuesta en return_decision.',
+          });
+        }
         const rawItems = Array.isArray(args.items) ? args.items : [];
         if (!rawItems.length) {
           return JSON.stringify({
@@ -3123,10 +3153,16 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             });
           const control = await refundControl(order, (calc as any).items);
           before = orderFootprint(order);
-          const created: any = await refundFlowService.createRefund(
-            orderId,
-            validated.dto,
-          );
+          // QUI-1402 — queda registrado lo que eligió la persona, igual que en la pantalla.
+          const created: any =
+            returnDecisionService && context.user_id
+              ? await returnDecisionService.refund(
+                  orderId,
+                  validated.dto,
+                  { decision: args.return_decision, request_key: `vex-${randomUUID()}` },
+                  { id: context.user_id },
+                )
+              : await refundFlowService.createRefund(orderId, validated.dto);
           let saved: any = created;
           const check = await readBack(
             async () =>
@@ -3185,6 +3221,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         }
       },
     },
+
+    createReturnDecisionTool({ ordersService, returnDecisionService }),
 
     // ─── O-23 deliver_order_items ──────────────────────────────────────
     {

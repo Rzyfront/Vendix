@@ -75,6 +75,7 @@ export const APPROVABLE_CHANGES: Readonly<Record<string, AmountRule | null>> = {
     return balance && Number(balance.from) - Number(balance.to);
   },
   refund_order: from_preview('monto'),
+  resolve_return: NO_AMOUNT,
   collect_receivable: from_args('amount'),
   // Compras, gastos y proveedores.
   create_purchase_orders: NO_AMOUNT,

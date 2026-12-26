@@ -38,6 +38,8 @@ import {
   releaseOpenStopsOfNoteInTx,
 } from '../../dispatch-routes/utils/release-note-stops';
 import { emitCarrierRouteUpdated } from '../../dispatch-routes/utils/carrier-route-guard';
+import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
+import { assertReturnNoteFits } from '../../orders/order-flow/utils/return-decision-limits.util';
 
 /** Espacio del candado por remisión: `pg_try_advisory_xact_lock(KEY, id)`. */
 const RECEIVE_LOCK_KEY = 1396;
@@ -611,6 +613,7 @@ export class DispatchNoteFlowService {
         if (dispatch_note.subtype === 'customer_return') {
           await this.assertReturnWithoutNote(tx, id, dispatch_note.store_id);
         }
+        await this.assertNoReturnDecided(tx, dispatch_note);
         await this.claimTransition(tx, dispatch_note, 'voided');
         const updated = await tx.dispatch_notes.update({
           where: { id },
@@ -645,6 +648,34 @@ export class DispatchNoteFlowService {
 
     this.logger.log(`Dispatch note #${id} voided: ${dto.void_reason}`);
     return updated;
+  }
+
+  /**
+   * QUI-1402 — anular devuelve al inventario todo lo entregado: lo que ya volvió o se repuso
+   * en una devolución entraría dos veces. Con el pedido bloqueado, nadie decide mientras tanto.
+   */
+  private async assertNoReturnDecided(
+    tx: Prisma.TransactionClient,
+    note: { status: string; direction: string; order_id: number | null; store_id: number },
+  ): Promise<void> {
+    if (note.status !== 'delivered' || note.direction !== 'outbound' || note.order_id == null) return;
+    await lockOrderLifecycle(tx, note.order_id, note.store_id);
+    const decided = await tx.order_return_decisions.findFirst({
+      where: {
+        order_id: note.order_id,
+        decision: { in: ['replace', 'customer_assumes', 'partial_refund'] },
+        OR: [
+          { replacement_status: { in: ['pending', 'delivered'] } },
+          { inventory_action: { not: 'no_return' } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (!decided) return;
+    throw new VendixHttpException(
+      ErrorCodes.RET_DECISION_CHANGED_001,
+      'Este pedido ya tiene una devolución registrada, así que su remisión no se puede anular.',
+    );
   }
 
   async invoice(id: number) {
@@ -722,7 +753,7 @@ export class DispatchNoteFlowService {
       this.prisma.$transaction(
         async (tx: Prisma.TransactionClient) => {
           await this.lockReceipt(tx, id);
-          return this.receiveLocked(id);
+          return this.receiveLocked(id, tx);
         },
         { timeout: RECEIVE_TIMEOUT_MS },
       ),
@@ -742,7 +773,7 @@ export class DispatchNoteFlowService {
     }
   }
 
-  private async receiveLocked(id: number) {
+  private async receiveLocked(id: number, tx: Prisma.TransactionClient) {
     // QUI-1396 — aquí solo se usan columnas de la remisión; el detalle completo
     // lo devuelve el `update` del final.
     const dispatch_note = await this.prisma.dispatch_notes.findFirst({
@@ -757,6 +788,7 @@ export class DispatchNoteFlowService {
       'received',
       dispatch_note.direction as DispatchNoteDirection,
     );
+    if (dispatch_note.subtype === 'customer_return') await assertReturnNoteFits(tx, dispatch_note);
 
     const user_id = RequestContextService.getUserId();
 

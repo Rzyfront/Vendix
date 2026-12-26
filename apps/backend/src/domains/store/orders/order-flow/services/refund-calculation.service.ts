@@ -26,6 +26,12 @@ import {
   refundableAfterNotes,
 } from '../../../dispatch-routes/undelivered-returns/undelivered-return-money.util';
 import type { RefundTipMode } from '../dto/create-refund.dto';
+import { returnLimits } from '../utils/return-decision.util';
+
+const DECIDED_ROW_SELECT = {
+  id: true, order_item_id: true, decision: true, quantity: true, inventory_action: true,
+  replacement_status: true, created_at: true, replacement_at: true,
+} satisfies Prisma.order_return_decisionsSelect;
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
  * caller opts into a pending-aware ceiling. `failed` never reserves;
@@ -294,6 +300,12 @@ export interface CalculateRefundParams {
   items: RefundItemRequest[];
   include_shipping: boolean;
   /**
+   * QUI-1402 — subtotal del pedido sobre el que se reparte el envío, cuando una misma
+   * devolución sale en dos reembolsos: el primero pudo sacar sus líneas del pedido y
+   * bajar `subtotal_amount`. Ausente = el subtotal de hoy.
+   */
+  shipping_subtotal?: number;
+  /**
    * Step 1 (CP-REFUND-FLOW-REDESIGN): count `pending_approval`/`processing`
    * refunds against the ceiling, not just `completed`. Opt-in so
    * cancellation callers keep the legacy completed-only ceiling: their
@@ -460,6 +472,7 @@ export class RefundCalculationService {
             : { state: 'completed' },
           include: { refund_items: true },
         },
+        return_decisions: { select: DECIDED_ROW_SELECT },
       },
     });
 
@@ -562,6 +575,29 @@ export class RefundCalculationService {
           `Cannot refund ${reqItem.quantity} units of "${orderItem.product_name}". ` +
             `Max refundable: ${maxRefundableQty} (original: ${orderItem.quantity}, already refunded: ${alreadyRefundedQty})`,
         );
+      }
+
+      // QUI-1402 — lo pendiente por reponer se entrega, no se paga; y lo que ya volvió
+      // a la tienda no entra al inventario otra vez.
+      const decided = order.return_decisions ?? [];
+      if (decided.length > 0) {
+        const { available, returnable } = returnLimits(
+          orderItem,
+          order.refunds.flatMap((refund) => refund.refund_items),
+          decided,
+        );
+        if (reqItem.quantity > available) {
+          throw new VendixHttpException(ErrorCodes.RET_DECISION_QUANTITY_001, undefined, {
+            order_item_id: orderItem.id,
+            available,
+          });
+        }
+        if (reqItem.inventory_action !== 'no_return' && reqItem.quantity > returnable) {
+          throw new VendixHttpException(ErrorCodes.RET_DECISION_ALREADY_BACK_001, undefined, {
+            order_item_id: orderItem.id,
+            returnable,
+          });
+        }
       }
 
       if (reqItem.inventory_action === 'restock' && !reqItem.location_id) {
@@ -743,14 +779,15 @@ export class RefundCalculationService {
     // devolver todos los productos de una venta con promoción devuelve el
     // envío completo. Sin descuento coincide con la proporción de siempre.
     let shipping_refund = 0;
-    if (include_shipping && subtotal_amount > 0) {
+    const shipping_subtotal = params.shipping_subtotal ?? subtotal_amount;
+    if (include_shipping && shipping_subtotal > 0) {
       const shipping_cost = Number(order.shipping_cost) || 0;
       const shipping_base_refund = calculatedItems.reduce(
         (sum, i) => sum + i.gross_amount,
         0,
       );
       shipping_refund =
-        shipping_cost * Math.min(1, shipping_base_refund / subtotal_amount);
+        shipping_cost * Math.min(1, shipping_base_refund / shipping_subtotal);
     }
 
     const products_refund = subtotal_refund + tax_refund + shipping_refund;

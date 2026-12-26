@@ -1,3 +1,4 @@
+import type { ReturnDecisionCostEvent } from '../../orders/shared/return-decision-cost.event';
 import { unbookedRefundAmount } from './manual-refund-accounting.util';
 import { readManualItems } from '../../invoicing/credit-notes/manual-return-note.util';
 import { createHash } from 'crypto';
@@ -4799,6 +4800,8 @@ export class AutoEntryService {
       // Remisiones bidireccionales (Fase 4)
       'dispatch_note.delivered': 'auto_inventory',
       'dispatch_note.received': 'auto_inventory',
+      'return_decision.delivered': 'auto_inventory',
+      'return_decision.returned': 'auto_inventory',
       'dispatch_note.void': 'adjustment',
       cash_register_opened: 'adjustment',
       cash_register_closed: 'adjustment',
@@ -10243,6 +10246,40 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `Remisión entregada ${data.dispatch_number} — COGS`,
+      lines,
+      user_id: data.user_id,
+    });
+  }
+
+  /**
+   * QUI-1402 — reposición sin cobro (DR costo / CR inventario) o producto que volvió a la
+   * venta sin devolver su dinero (DR inventario / CR costo). Mismas cuentas que la
+   * reposición y la devolución por remisión. No toca ingreso, impuesto ni cartera.
+   */
+  async onReturnDecisionCost(data: ReturnDecisionCostEvent) {
+    const total = Number(data.total_cost || 0);
+    if (total <= 0) return null;
+    const out = data.movement === 'delivered';
+    const text = `${out ? 'Reposición sin cobro' : 'Producto devuelto'} — pedido ${data.order_number}`;
+    const line = (key: string, debit: number, credit: number) =>
+      this.resolveAccountLine(data.organization_id, key, text, debit, credit, data.store_id);
+    const lines = await Promise.all(
+      out
+        ? [
+            line('dispatch_note.delivered.cogs', total, 0),
+            line('dispatch_note.delivered.inventory', 0, total),
+          ]
+        : [
+            line('dispatch_note.return.inventory', total, 0),
+            line('dispatch_note.return.cogs', 0, total),
+          ],
+    );
+    return this.createAutoEntry({
+      source_type: `return_decision.${data.movement}`,
+      source_id: data.decision_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      description: text,
       lines,
       user_id: data.user_id,
     });

@@ -487,6 +487,7 @@ describe('reembolsos', () => {
       quantity: 1,
       inventory_action,
     })),
+    return_decision: 'refund',
     refund_method: 'cash',
     reason: 'Producto dañado',
     techo_preview: 9000,

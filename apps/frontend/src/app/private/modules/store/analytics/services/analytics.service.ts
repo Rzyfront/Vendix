@@ -379,6 +379,29 @@ export interface RefundsSummary {
   }>;
   /** Amount and count per LOCAL store period (`YYYY-MM-DD` for day granularity). */
   series: Array<{ period: string; amount: number; count: number }>;
+  /** QUI-1402 — returns settled without giving the units' money back; never part of `total_refunds`. */
+  without_refund: {
+    replaced_units: number;
+    pending_units: number;
+    customer_units: number;
+    store_cost: number;
+  };
+}
+
+/** One row of `GET /store/analytics/financial/refunds/without-refund`. */
+export interface ReturnWithoutRefundRow {
+  id: number;
+  /** When it counts: the delivery if it was replaced, otherwise the decision. ISO instant; render in the store timezone. */
+  created_at: string;
+  order_id: number;
+  order_number: string;
+  product_name: string;
+  quantity: number;
+  decision: 'replace' | 'customer_assumes';
+  replacement_status: 'pending' | 'delivered' | 'cancelled' | null;
+  reason: string | null;
+  store_cost: number;
+  decided_by: string | null;
 }
 
 /** One row of `GET /store/analytics/financial/refunds/list`. */
@@ -1389,6 +1412,17 @@ export class AnalyticsService {
     return this.withCache(cacheKey, () =>
       this.http.get<PaginatedResponse<RefundListRow>>(
         this.getApiUrl('financial/refunds/list'),
+        { params: this.buildParams(query) },
+      ),
+    );
+  }
+
+  getReturnsWithoutRefundList(
+    query: Record<string, unknown> = {},
+  ): Observable<PaginatedResponse<ReturnWithoutRefundRow>> {
+    return this.withCache(`returns-without-refund-${JSON.stringify(query)}`, () =>
+      this.http.get<PaginatedResponse<ReturnWithoutRefundRow>>(
+        this.getApiUrl('financial/refunds/without-refund'),
         { params: this.buildParams(query) },
       ),
     );
