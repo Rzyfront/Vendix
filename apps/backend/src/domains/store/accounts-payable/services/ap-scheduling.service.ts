@@ -5,6 +5,9 @@ import {
 } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ScheduleApPaymentDto } from '../dto/schedule-ap-payment.dto';
+import { AP_OWED_STATUSES, apDueWindow } from '../utils/ap-due-window.util';
+import { pendingInstallments } from '../utils/ap-pending-installments.util';
+import { withPurchaseOrderNumber } from '../utils/ap-source-number.util';
 
 @Injectable()
 export class ApSchedulingService {
@@ -113,18 +116,23 @@ export class ApSchedulingService {
 
   // ─── UPCOMING SCHEDULES ────────────────────────────────────
   async getUpcomingSchedules(days: number = 7) {
-    const now = new Date();
-    const future = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
-
-    return this.prisma.ap_payment_schedules.findMany({
+    // Una cuota que ya no se debe (`pendingInstallments`) no es un vencimiento.
+    const pending = new Map(
+      (await pendingInstallments(this.prisma)).map((s) => [s.id, s.pending_amount]),
+    );
+    const found = await this.prisma.ap_payment_schedules.findMany({
       where: {
         status: 'scheduled',
-        scheduled_date: { gte: now, lte: future },
+        scheduled_date: await apDueWindow(this.prisma, days),
+        accounts_payable: { status: { in: AP_OWED_STATUSES } },
       },
       include: {
         accounts_payable: {
           select: {
             id: true,
+            organization_id: true,
+            source_type: true,
+            source_id: true,
             document_number: true,
             balance: true,
             priority: true,
@@ -137,5 +145,18 @@ export class ApSchedulingService {
       },
       orderBy: { scheduled_date: 'asc' },
     });
+    const schedules = found.filter((s) => pending.has(s.id));
+
+    const accounts = await withPurchaseOrderNumber<
+      (typeof schedules)[number]['accounts_payable']
+    >(
+      this.prisma,
+      schedules.map((s) => s.accounts_payable),
+    );
+    return schedules.map((s, i) => ({
+      ...s,
+      pending_amount: pending.get(s.id) as number,
+      accounts_payable: accounts[i],
+    }));
   }
 }

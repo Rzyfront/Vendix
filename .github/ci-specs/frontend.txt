@@ -660,6 +660,7 @@
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
 **/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
+**/store/accounting/utils/cartera-response.spec.ts
 **/store/apps/**/*.spec.ts
 **/store/apps/page-builder/vex-design-chat-panel.component.spec.ts
 **/store/attendance/**/*.spec.ts

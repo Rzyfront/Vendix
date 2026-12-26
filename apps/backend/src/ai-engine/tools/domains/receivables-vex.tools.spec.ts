@@ -3,6 +3,7 @@ import { Workbook } from 'exceljs';
 import { AuditService } from '../../../common/audit/audit.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { ArAgingService } from '../../../domains/store/accounts-receivable/services/ar-aging.service';
+import { buildAgingBreakdown } from '../../../domains/store/accounts-receivable/utils/aging-breakdown.util';
 import {
   buildPaymentAgreementSchedule,
   PaymentAgreementService,
@@ -551,6 +552,7 @@ describe('export_receivables_report · exportación sin tarjeta', () => {
         total: 1,
         record_count: 1,
         top_customers: [],
+        ...buildAgingBreakdown([]),
       });
       const answer = await read(registry, 'export_receivables_report');
       expect(answer.error).toMatch(/no cuadra con el reporte de la pantalla/);
