@@ -164,6 +164,12 @@ function build() {
     reduceRow(id, sale_amount, tax_amount, tip_amount, order_item_ids);
     return service.onCreditSaleReduced(order);
   };
+  /** El último producto: la orden quedó en cero. */
+  const close = (id: number, sale_amount: number, tax_amount: number, tip_amount = 0, order_item_ids: number[] = []) => {
+    reduceRow(id, sale_amount, tax_amount, tip_amount, order_item_ids);
+    t.order_events.at(-1)!.payload.closes_sale = true;
+    return service.onCreditSaleReduced(order);
+  };
   /** Factura aceptada de la venta a crédito: la venta ya la contabilizó el crédito. */
   const invoice = (id = 10, base = 100000, tax = 19000, invoice_items: Row[] = []) => t.invoices.push({
     id, organization_id: ORG, order_id: ORDER, invoice_type: 'sales_invoice', status: 'accepted',
@@ -199,7 +205,7 @@ function build() {
     for (const code of ['130505', '240802', '238005', '135515', '110505']) expect([code, balance(code)]).toEqual([code, 0]);
   };
   return {
-    t, db, failures, service, create, sale, reduce, reduceRow, order, abono, refundRow, bookRefund, note, post, balance, expectNoSale, invoice,
+    t, db, failures, service, create, sale, reduce, reduceRow, close, order, abono, refundRow, bookRefund, note, post, balance, expectNoSale, invoice,
     cancel: () => service.onCreditSaleVoided(order) as Promise<any>,
     reactivate: () => {
       t.order_events.push({ order_id: ORDER, from_state: 'cancelled', created_at: now() });
@@ -262,6 +268,56 @@ describe('Cancelar un producto de una venta a crédito', () => {
     await h.reduce(501, 62000, 9500, 2500);
     h.expectNoSale();
     expect(await h.cancel()).toBeNull();
+  });
+
+  describe('el último producto, cuando antes salió otro sin bajar la deuda («Modificar»)', () => {
+    it('saca de los libros todo lo que queda de la venta, una sola vez', async () => {
+      const h = build();
+      await h.sale();
+      await h.close(500, 83300, 13300);
+      await h.service.onCreditSaleReduced(h.order);
+      expect(h.entries('credit_sale.reduced')).toHaveLength(1);
+      h.expectNoSale();
+      expect(await h.cancel()).toBeNull();
+    });
+
+    it('con propina, flete y retención también queda en cero', async () => {
+      const h = build();
+      await h.sale({
+        tip_amount: 5000, shipping_amount: 8000, total_amount: 132000,
+        withholding_breakdown: [{ type: 'retefuente', withholding_type: 'retefuente', amount: 2500 }],
+      });
+      await h.reduce(500, 35700, 5700);
+      await h.close(501, 47600, 7600, 2000);
+      h.expectNoSale();
+    });
+
+    it('sin nada pendiente, el asiento es el del producto y nada más', async () => {
+      const h = build();
+      await h.sale();
+      await h.reduce(500, 35700, 5700);
+      await h.close(501, 83300, 13300);
+      expect(h.entries('credit_sale.reduced')[1].accounting_entry_lines).toHaveLength(3);
+      h.expectNoSale();
+    });
+
+    it.each([true, false])('con la nota crédito del producto (antes: %s) no se resta dos veces', async (note_first) => {
+      const h = build();
+      const B = {
+        product_id: 2, product_variant_id: null, description: 'P2', quantity: 1,
+        total_amount: 83300, tax_amount: 13300, invoice_taxes: [{ tax_type: 'iva', tax_amount: 13300 }],
+      };
+      h.t.order_items.push({
+        id: 202, order_id: ORDER, product_id: 2, product_variant_id: null, product_name: 'P2', quantity: 1,
+        total_price: 70000, tax_amount_item: 13300, cancelled_at: new Date(), order_item_taxes: [{ tax_type: 'iva', tax_amount: 13300 }],
+      });
+      await h.sale();
+      h.invoice(10, 70000, 13300, [B]);
+      if (note_first) await h.note(20, 70000, 13300, null, [B]);
+      await h.close(500, 83300, 13300, 0, [202]);
+      if (!note_first) await h.note(20, 70000, 13300, null, [B]);
+      h.expectNoSale();
+    });
   });
 
   it('sin asiento de la venta no crea nada; cuando se contabiliza, entra también el producto cancelado', async () => {

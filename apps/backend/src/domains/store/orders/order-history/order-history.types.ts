@@ -46,7 +46,8 @@ export type OrderEventType =
   /** Venta a crédito: se canceló un producto y su valor dejó de deberse. `amount` =
    * lo que bajó la deuda. Payload: `order_item_ids`, `from_remaining_balance`,
    * `to_remaining_balance` y lo que sale de la contabilidad (`sale_amount`,
-   * `tip_amount`, `tax_amount`, `tax_breakdown`). No es una condonación: el
+   * `tip_amount`, `tax_amount`, `tax_breakdown`; `closes_sale`: la orden quedó en
+   * cero y sale todo lo que quede de la venta). No es una condonación: el
    * total de la orden ya bajó, así que no se resta de él. */
   | 'credit_debt_reduced'
   | 'customer_changed'

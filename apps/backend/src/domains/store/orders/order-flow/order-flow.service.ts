@@ -686,19 +686,28 @@ function creditDebtMark(order: { payment_form?: string | null }): { debt_lowered
   return order?.payment_form === '2' ? { debt_lowered: true } : {};
 }
 
-/** Lo que sale de una cuota sale de su valor: primero del capital, luego del interés. */
+/**
+ * Lo que sale de una cuota sale de su valor y de su capital. Si su capital no
+ * alcanza, `carried` pasa a la cuota anterior: esa cambia capital por el interés
+ * que se quedó sin cuota. Así el capital del plan baja justo lo cancelado y el
+ * interés pactado se conserva.
+ */
 function loweredInstallment(
   row: { amount: unknown; capital_amount: unknown; interest_amount: unknown },
   off: number,
+  carried: number,
 ) {
   const capital = Math.max(toCents(row.capital_amount), 0);
-  const fromCapital = Math.min(off, capital);
+  const fromCapital = Math.min(off + carried, capital);
   return {
-    amount: fromCents(Math.max(toCents(row.amount) - off, 0)),
-    capital_amount: fromCents(capital - fromCapital),
-    interest_amount: fromCents(
-      Math.max(toCents(row.interest_amount) - (off - fromCapital), 0),
-    ),
+    data: {
+      amount: fromCents(Math.max(toCents(row.amount) - off, 0)),
+      capital_amount: fromCents(capital - fromCapital),
+      interest_amount: fromCents(
+        Math.max(toCents(row.interest_amount) - (off - fromCapital), 0),
+      ),
+    },
+    carried: off + carried - fromCapital,
   };
 }
 
@@ -8932,6 +8941,8 @@ export class OrderFlowService {
         from_remaining_balance: fromCents(balanceCents),
         to_remaining_balance: fromCents(balanceCents - cents),
         sale_amount: fromCents(bookedCents),
+        // La orden quedó en cero: de los libros sale todo lo que quede de la venta.
+        ...(!writtenOff && toCents(after.grandTotal) <= 0 ? { closes_sale: true } : {}),
         tip_amount: fromCents(tipCents),
         tax_amount: fromCents(taxCents),
         tax_breakdown: scaleBreakdownToTotal(
@@ -15319,18 +15330,21 @@ export class OrderFlowService {
       orderBy: { installment_number: 'desc' },
     });
     let left = cents;
+    let carried = 0;
     for (const row of rows) {
-      if (left <= 0) break;
+      if (left <= 0 && carried <= 0) break;
       const rowCents = toCents(row.remaining_balance);
-      const off = Math.min(rowCents, left);
-      if (off <= 0) continue;
+      const off = Math.max(Math.min(rowCents, left), 0);
+      if (off <= 0 && carried <= 0) continue;
       left -= off;
-      const settled = off === rowCents;
+      const settled = off > 0 && off === rowCents;
+      const lowered = opts?.lowerPlan ? loweredInstallment(row, off, carried) : null;
+      carried = lowered?.carried ?? 0;
       await tx.order_installments.update({
         where: { id: row.id },
         data: {
           remaining_balance: fromCents(rowCents - off),
-          ...(opts?.lowerPlan ? loweredInstallment(row, off) : {}),
+          ...(lowered?.data ?? {}),
           ...(settled ? { state: toCents(row.amount_paid) > 0 ? 'paid' : 'cancelled' } : {}),
           updated_at: new Date(),
         },

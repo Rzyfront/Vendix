@@ -271,6 +271,45 @@ describe('Venta a crédito: cancelar un producto baja la deuda en todas partes',
     expect(h.reduced()[1].payload.sale_amount).toBe(54000);
   });
 
+  it('solo el último producto le dice a contabilidad que saque lo que quede de la venta', async () => {
+    // «Modificar» ya había quitado A: total 54.000, deuda 89.700.
+    const h = build({ order: { grand_total: 54000 } });
+    h.db.order_items[0].cancelled_at = new Date();
+    await h.cancel(B);
+    expect(h.debt()).toEqual(h.all(0));
+    expect(h.reduced()[0]).toMatchObject({ amount: 89700, payload: { sale_amount: 54000, closes_sale: true } });
+    const first = build();
+    await first.cancel(A);
+    expect(first.reduced()[0].payload.closes_sale).toBeUndefined();
+  });
+
+  it('lo cancelado pasa del capital de la última cuota: el interés pactado queda entero en la anterior', async () => {
+    const h = build({ installments: [{ capital: 44850, interest: 5000 }, { capital: 44850, interest: 5000 }] });
+    await h.cancel(B);
+    expect(h.debt()).toMatchObject({ total: 35700, order: 45700, receivable: 45700, installments: 45700 });
+    expect(h.db.order_installments.map((row) => [row.amount, row.capital_amount, row.interest_amount, row.state])).toEqual([
+      [45700, 35700, 10000, 'pending'],
+      [0, 0, 0, 'cancelled'],
+    ]);
+    // «Modificar» agrega 30.000 y se cancela ese agregado: la deuda no cambia.
+    const C = 203;
+    h.db.order_items.push({
+      ...h.db.order_items[0], id: C, product_id: C, total_price: 30000, unit_price: 30000, tax_amount_item: 0, order_item_taxes: [],
+    });
+    h.db.orders[0].grand_total = 65700;
+    await h.cancel(C);
+    expect(h.debt()).toMatchObject({ total: 35700, order: 45700, receivable: 45700, installments: 45700 });
+  });
+
+  it('el interés de la última cuota pasa a la anterior aunque el valor cancelado se agote en ella', async () => {
+    const h = build({ installments: [{ capital: 54700, interest: 1000 }, { capital: 35000, interest: 1000 }] });
+    await h.cancel(A);
+    expect(h.db.order_installments.map((row) => [row.amount, row.capital_amount, row.interest_amount])).toEqual([
+      [55700, 54000, 1700],
+      [300, 0, 300],
+    ]);
+  });
+
   it('guarda lo que sale de la contabilidad por impuesto, y no lo llama condonación', async () => {
     const h = build();
     await h.cancel(B);

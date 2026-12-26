@@ -509,6 +509,7 @@ function readCreditReduction(raw: unknown) {
     tax_amount?: number;
     tip_amount?: number;
     tax_breakdown?: TaxBreakdownItem[];
+    closes_sale?: boolean;
   };
   const total = toCents(payload.sale_amount);
   const tax = toCents(payload.tax_amount);
@@ -522,6 +523,8 @@ function readCreditReduction(raw: unknown) {
     tip,
     base,
     tax_breakdown: payload.tax_breakdown,
+    /** The order was left at zero: nothing of the sale stays in the books. */
+    closes_sale: payload.closes_sale === true,
   };
 }
 
@@ -8916,7 +8919,7 @@ export class AutoEntryService {
    */
   private async postCreditSaleReductions(
     data: CreditSaleLifecycleEvent,
-    standing: CreditSaleLive,
+    standing: CreditSaleLive & { past: CreditSaleCycle[] },
   ): Promise<void> {
     const { order_id, organization_id } = data;
     const db: ReturnReader = this.prisma.withoutScope();
@@ -8974,7 +8977,18 @@ export class AutoEntryService {
             })
           : null;
       const total = (lane?.own_cents ?? base + tax) + tip;
-      if (total <= 0n) {
+      const own_lines =
+        total > 0n
+          ? [
+              ...(lane ? AutoEntryService.keepOwnPart(present, lane) : sale_lines),
+              ...(tip > 0n ? [await debit('payment.received.tip_payable', REFUND_TIP_LINE, tip)] : []),
+              ...AutoEntryService.reducedCreditLines(live, total),
+            ]
+          : [];
+      const rest = reduction.closes_sale
+        ? await this.restOfClosedSale(data, standing, own_lines)
+        : [];
+      if (total <= 0n && !rest.length) {
         this.logger.log(
           `credit_sale.reduced #${event.id}: una nota crédito ya reversó el producto cancelado; ` +
             `sin segundo reverso [${lane?.covering_entry_ids.join(', ')}].`,
@@ -8989,14 +9003,57 @@ export class AutoEntryService {
         store_id,
         accounting_entity_id: live.accounting_entity_id ?? undefined,
         description: `Producto cancelado de venta a crédito${data.order_number ? ` - Orden ${data.order_number}` : ` #${order_id}`}`,
-        lines: [
-          ...(lane ? AutoEntryService.keepOwnPart(present, lane) : sale_lines),
-          ...(tip > 0n ? [await debit('payment.received.tip_payable', REFUND_TIP_LINE, tip)] : []),
-          ...AutoEntryService.reducedCreditLines(live, total),
-        ],
+        lines: [...own_lines, ...rest],
         user_id: data.user_id,
       });
     }
+  }
+
+  /**
+   * The last product was cancelled: what the sale still holds after `own_lines`
+   * and its returns. It is there when a product left the order without lowering
+   * the debt («Modificar»), and nobody owes it any more. Named like any other
+   * reversal, so that a later credit note does not take it back again.
+   */
+  private async restOfClosedSale(
+    { order_id, organization_id }: CreditSaleLifecycleEvent,
+    standing: CreditSaleLive & { past: CreditSaleCycle[] },
+    own_lines: (AutoEntryLine | null)[],
+  ): Promise<AutoEntryLine[]> {
+    const own = own_lines.filter((line): line is AutoEntryLine => !!line);
+    // Without one of its accounts the entry has to fail as it is.
+    if (own.length !== own_lines.length) return [];
+    const returned = await this.creditSaleReturned(
+      order_id,
+      organization_id,
+      standing.since,
+      standing.since_entry_id,
+    );
+    for (const line of own) {
+      const debited = toCents(line.debit_amount);
+      returned.cents += debited;
+      addComponents(returned.debits, new Map([[line.account_code, debited]]));
+      addComponents(
+        returned.credits,
+        new Map([[line.account_code, toCents(line.credit_amount)]]),
+      );
+    }
+    const rest = AutoEntryService.remainingCreditSaleLines(
+      await this.creditSaleMirror(order_id, organization_id, standing),
+      returned,
+    );
+    return rest.map((line) => {
+      if (!(line.debit_amount > 0)) return line;
+      const text = line.description ?? '';
+      const description = text.startsWith(CREDIT_SALE_LINE.shipping)
+        ? REFUND_SHIPPING_LINE
+        : text.startsWith(CREDIT_SALE_LINE.revenue)
+          ? REFUND_REVENUE_LINE
+          : text.startsWith(SALE_LINE_ROLE.tip)
+            ? REFUND_TIP_LINE
+            : `${REFUND_TAX_LINE}${/ \(\w+\)$/.exec(text)?.[0] ?? ''}`;
+      return { ...line, description };
+    });
   }
 
   /**
