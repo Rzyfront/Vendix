@@ -16,6 +16,7 @@ import { createCustomerTools } from './domains/customers.tools';
 import { createDiscoveryTools } from './domains/discovery.tools';
 import { createExpenseTools } from './domains/expenses.tools';
 import { createFiscalTools } from './domains/fiscal.tools';
+import { createImportTools } from './domains/import.tools';
 import { createInventoryTools } from './domains/inventory.tools';
 import { createFollowupTools } from './domains/followup.tools';
 import { createInvoicingTools } from './domains/invoicing.tools';
@@ -40,6 +41,7 @@ import {
   createOrderWriteTools,
   createProductWriteTools,
 } from './domains/writes.tools';
+import { useImportScope } from '../../domains/store/imports/contracts/testing/import-scope.testing';
 
 /**
  * Paso 6 / P0-6, P0-7 — núcleo fijo de routing con el REGISTRY REAL.
@@ -75,6 +77,7 @@ function realRegistry(): AIToolRegistry {
     createCustomerTools,
     createExpenseTools,
     createFiscalTools,
+    createImportTools,
     createInventoryTools,
     createInvoicingTools,
     createOrdersTools,
@@ -154,9 +157,11 @@ describe('ToolRouterService: núcleo fijo por agente + conjunto dinámico (regis
     // by exact identifier; everything else arrives through discovery.
     // +1 read_attachment (F6/T43, the Vex prompt names it) and +1 finish_turn
     // (turn-close contract: TURN_CLOSE_RULE names it in every chat turn).
+    // +1 import_start (u5-14, IMPORT_ROUTING_RULE names it): out of the turn
+    // until the importer opens to Vex, so it costs nothing before O5.
     expect(
       CORE_DISCOVERY.length + AGENT_TOOL_CORE.vex.length,
-    ).toBeLessThanOrEqual(18);
+    ).toBeLessThanOrEqual(19);
     // F5/T34: the batch circuit is reached through discovery and playbooks,
     // never by widening the fixed core.
     expect(AGENT_TOOL_CORE.vex).not.toContain('propose_write_batch');
@@ -208,6 +213,31 @@ describe('ToolRouterService: núcleo fijo por agente + conjunto dinámico (regis
     expect(agentToolCore('agente_desconocido')).toEqual([]);
   });
 
+  describe('u5-14: con el Importador abierto a Vex', () => {
+    useImportScope();
+
+    it('un conteo de 300 filas pegado trae import_start en el turno, y Vexi no lo carga en su núcleo', async () => {
+      const count = [
+        'Cuadra el inventario con este conteo de la bodega:',
+        ...Array.from({ length: 300 }, (_, i) => `Producto ${i + 1}, ${i % 40}`),
+      ].join('\n');
+      // The authority of the turn is computed with the importer already open.
+      const every = [
+        ...new Set(registry.getAll().flatMap((t) => t.requiredPermissions ?? [])),
+      ];
+      const selection = await router.select(
+        router.createSession(count, 's', [], 'vex'),
+        registry.getAgentDefinitions(every, {}),
+        false,
+        false,
+      );
+      expect(names(selection)).toContain('import_start');
+      expect(names(selection)).not.toContain('propose_write_batch');
+      expect(selection.definitions.length).toBeLessThanOrEqual(MAX_TOOLS);
+      expect(agentToolCore('vexi')).not.toContain('import_start');
+    });
+  });
+
   it('Vex: "Hazme una gráfica de ventas" trae vex_render_chart y ventas, nunca un ui_*', async () => {
     const selection = await router.select(
       router.createSession('Hazme una gráfica de ventas', 's', [], 'vex'),
@@ -216,8 +246,13 @@ describe('ToolRouterService: núcleo fijo por agente + conjunto dinámico (regis
       false,
     );
     expect(names(selection)).toEqual(
-      expect.arrayContaining([...AGENT_TOOL_CORE.vex, 'call_endpoint']),
+      expect.arrayContaining([
+        ...AGENT_TOOL_CORE.vex.filter((n) => n !== 'import_start'),
+        'call_endpoint',
+      ]),
     );
+    // Core is loading, never a grant: with the importer closed it stays out.
+    expect(names(selection)).not.toContain('import_start');
     expect(names(selection).filter((n) => n.startsWith('ui_'))).toEqual([]);
     expect(names(selection).some((n) => /sales/.test(n))).toBe(true);
     expect(selection.definitions.length).toBeLessThanOrEqual(MAX_TOOLS);

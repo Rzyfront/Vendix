@@ -23,6 +23,7 @@ import {
   nextPageMark,
   reconcileInterrupted,
   remainingMark,
+  type ImportOriginals,
   type ImportPageMark,
 } from '../match/import-interrupted';
 import { hasExistingHooks, importKeepsExisting, type ImportExistingVerdict, type ImportExistingVerdicts, type ImportMatchRow } from '../match/import-existing.types';
@@ -31,6 +32,18 @@ import type {
   ImportJobSnapshot,
   RowGroup,
 } from '../contracts/import-target-handler.types';
+import {
+  IMPORT_CHOICE_TARGETS,
+  IMPORT_CHOSEN_MOVEMENT,
+  IMPORT_CHOSEN_STOCK_MOVEMENT,
+  hasChoiceHooks,
+  isChangingChoice,
+  isChosenRow,
+  mappedFields,
+  shownChanges,
+  shownCountRow,
+  type ImportChosenRow,
+} from '../match/import-existing-choice';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
@@ -71,6 +84,7 @@ import {
   isApplyCapableHandler,
   isImportApprovalRequiredError,
   rowsWithoutStockOwner,
+  type ImportDerivedRow,
   stockColumnMovement,
   type ImportApplyCursor,
   type ImportApplyHandler,
@@ -236,15 +250,32 @@ const STOCK_MOVEMENTS: ReadonlySet<MovementKind> = new Set([
 /** Target of the rows a page derives (`stockRows`, §5.4). */
 const STOCK_TARGET: ImportTargetKey = 'inventory_adjustments';
 
-/** Savepoints of the derived stock, inside the page transaction. */
+/** Savepoint of each part of the derived stock, inside the page transaction. */
 const STOCK_SAVEPOINT = 'import_apply_stock';
-const STOCK_ROW_SAVEPOINT = 'import_apply_stock_row';
+
+/**
+ * Rows of a page that also writes the stock of its «Cantidad» (u6-33).
+ * Measured with 100 (u6-qa1, D5): on a loaded machine saving the products
+ * took up to 8.2 s and their stock up to 4.8 s in the pages that did fit;
+ * together, the 13 s of `STOCK_BUDGET_MS`. Half the rows leave half of the
+ * page for a server twice as slow.
+ */
+const STOCK_PAGE_ROWS = 50;
+
+/** Products of the first part of a page, before knowing how fast the server writes. */
+const STOCK_FIRST_PART = 8;
 
 /** Retries, for the whole page, of rows whose stock met a deadlock (Postgres takes 1 s to see each one). */
 const STOCK_DEADLOCK_RETRIES = 2;
 
 /** Longest wait for a product another operation holds; above the 1 s Postgres takes to see a deadlock. */
 const STOCK_LOCK_WAIT_MS = 2_000;
+
+/** The same while looking for which product is busy: that one waits the whole time later, alone. */
+const STOCK_LOCK_PROBE_MS = 250;
+
+/** The same for the repeated records the person chose to change: what is left goes to their stock. */
+const CHOSEN_ROWS_BUDGET_MS = IMPORT_LIMITS.tx.applyPage.timeout - 5_000;
 
 /**
  * Time from the start of the page after which no more stock is tried: the
@@ -265,8 +296,14 @@ const STOCK_BUSY: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
   message: 'otra operación estaba usando el producto en ese momento',
 };
 
-/** Same reason, for the rows the page had no time left to try. */
-const STOCK_NO_TIME = 'no alcanzó el tiempo para cargar su cantidad';
+/** And when the page had no time left for it, tried or not. */
+const STOCK_NO_TIME: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
+  reason: 'stock_no_time',
+  message: 'no alcanzó el tiempo para cargar su cantidad',
+};
+
+/** How the try of a part of the stock ended; `rejected` = the target threw over its data. */
+type StockAttempt = 'written' | 'busy' | 'deadlock' | 'no_time' | 'rejected';
 
 /** A quantity column of the table writes stock. */
 const writesColumnStock = (table: ImportApplyTableRow): boolean =>
@@ -315,7 +352,21 @@ interface OpenedPage {
   adopted: Map<number, ImportApplyRowResult>;
   /** Mark an earlier attempt of the page left. */
   pending: ImportPageMark | null;
+  /** What the records the page changes said before its first attempt. */
+  originals?: ImportOriginals;
 }
+
+/** The records `rows` change, as they are now. */
+const originalsOf = async (handler: ImportApplyHandler, rows: ImportMatchRow[], ctx: ImportApplyPageCtx): Promise<ImportOriginals> =>
+  handler.originalsOf
+    ? handler.originalsOf(rows, ctx)
+    : {
+        [handler.key]: (await handler.snapshotBefore(
+          [...new Set(rows.map((row) => Number(row.existing_id)))],
+          handler.fields.map((field) => field.key),
+          ctx,
+        )) as Record<number, Record<string, unknown>>,
+      };
 
 const newPage = (): OpenedPage => ({ rejected: new Map(), adopted: new Map(), pending: null });
 
@@ -356,8 +407,9 @@ interface LoadState {
  * - **Order** (§5.4): `registry.loadOrder` over the targets of the run
  *   (`dependsOn` + catalogue order), then tables by id; `apply_order` and
  *   `atomicity` are fixed on the first start.
- * - **Atomicity** (D9, §5.3.4): pages of up to 100 rows (fewer when the
- *   target declares `maxRowsPerPage`), always whole groups (`group_key`), in
+ * - **Atomicity** (D9, §5.3.4): pages of up to 100 rows (50 when the table
+ *   also writes the stock of its «Cantidad»; fewer when the target declares
+ *   `maxRowsPerPage`), always whole groups (`group_key`), in
  *   one transaction each, with
  *   the business write, `import_run_items`, `import_run_effects`, the cursor
  *   and the counters inside; accounting targets (`IMPORT_ALL_OR_NOTHING_TARGETS`)
@@ -365,7 +417,7 @@ interface LoadState {
  * - **Catalogue and stock of a Products table** (§5.4, u6-25): the
  *   categories and brands of a page are created and committed before it
  *   (`prepareReferences`); its «Cantidad» is loaded inside the page
- *   transaction by the stock target (`stockRows`), in a savepoint: a stock
+ *   transaction by the stock target (`stockRows`), in savepoints: a stock
  *   that cannot be loaded leaves the product and a notice on its row.
  * - **Locks** (C5): every key of every store the run writes, at start, all
  *   or nothing; renewed each page; released by compare-and-delete when the
@@ -662,16 +714,22 @@ export class ImportApplyRunner {
     granted: readonly string[] | 'all',
   ): Promise<boolean> {
     if (granted === 'all') return true;
+    // Rows of a table that only creates whose record the person chose to change (§18.4.3).
+    const chosen =
+      table.movement === 'create' &&
+      IMPORT_CHOICE_TARGETS.includes(table.target_key) &&
+      (await this.repo.rowActions(db, run.store_id, run.id, table.id, table.cursor.last_row_id)).includes('update');
     const movements: MovementKind[] = table.movement
-      ? [table.movement]
-      : (await this.repo.rowActions(db, run.store_id, run.id, table.id))
+      ? [table.movement, ...(chosen ? [IMPORT_CHOSEN_MOVEMENT] : [])]
+      : (await this.repo.rowActions(db, run.store_id, run.id, table.id, table.cursor.last_row_id))
           .map(rowMovement)
           .filter((m): m is MovementKind => m !== null);
     for (const movement of movements) {
       // Fail closed: a movement the handler does not declare is denied.
       if (!importPermissionsSatisfied(granted, handler.requiredPermission[movement])) return false;
     }
-    for (const movement of table.column_movements) {
+    const counts = chosen && table.column_movements.some((movement) => STOCK_MOVEMENTS.has(movement));
+    for (const movement of [...table.column_movements, ...(counts ? [IMPORT_CHOSEN_STOCK_MOVEMENT] : [])]) {
       if (STOCK_MOVEMENTS.has(movement) && !importCanLoad(STOCK_TARGET, movement, granted)) {
         return false;
       }
@@ -933,7 +991,7 @@ export class ImportApplyRunner {
       if (unprepared) return unprepared;
       const ungrouped = await this.fixGroups(plan, state);
       if (ungrouped) return ungrouped;
-      const approval = await this.requestApprovals(plan, decisions, state);
+      const approval = (await this.requestApprovals(plan, decisions, state)) ?? (await this.requestCountApprovals(plan, decisions, state));
       if (approval) return approval;
       if (plan.table.status !== 'applying') {
         await this.repo.saveTable(db, run.store_id, run.id, plan.table.id, { status: 'applying' });
@@ -986,6 +1044,39 @@ export class ImportApplyRunner {
   ): Promise<LoopStop | null> {
     const handler = plan.handler;
     if (!handler?.requestApprovals) return null;
+    const scope = { movement: plan.table.movement ?? undefined, decisions };
+    return this.waitForApprovals(plan, state, (rows) => handler.requestApprovals!(rows, scope));
+  }
+
+  /**
+   * The same for the counts of a Products table (§18.4.3): the quantity of
+   * the products the store already had, as the preview showed them. Their
+   * page writes them with the approved requests.
+   */
+  private async requestCountApprovals(
+    plan: ImportApplyTablePlan,
+    decisions: Partial<Record<string, string>>,
+    state: LoadState,
+  ): Promise<LoopStop | null> {
+    if (!hasChoiceHooks(plan.handler) || !writesColumnStock(plan.table) || decisions.approval === 'exclude') return null;
+    const stock = this.stockHandler();
+    if (!stock?.requestApprovals) return null;
+    const scope = { movement: IMPORT_CHOSEN_STOCK_MOVEMENT, decisions };
+    return this.waitForApprovals(plan, state, async (rows) => {
+      const counts = rows.flatMap((row) => {
+        const shown = isChosenRow(row) && row.status !== 'error' ? shownChanges(row.raw)?.stock : undefined;
+        return shown ? [shownCountRow(row, shown)] : [];
+      });
+      if (counts.length > 0) await stock.requestApprovals!(counts, scope);
+    });
+  }
+
+  /** Asks for the approvals of the rows still ahead, in pages of 500; `null` when none is left to wait for. */
+  private async waitForApprovals(
+    plan: ImportApplyTablePlan,
+    state: LoadState,
+    request: (rows: ImportMatchRow[]) => Promise<unknown>,
+  ): Promise<LoopStop | null> {
     const db = this.tx.base();
     const { run } = state;
     let after = plan.table.cursor.last_row_id;
@@ -997,7 +1088,7 @@ export class ImportApplyRunner {
       const rows = await this.repo.pageRows(db, run.store_id, run.id, plan.table.id, after, IMPORT_LIMITS.validatePageSize);
       if (rows.length === 0) break;
       try {
-        await handler.requestApprovals(rows, { movement: plan.table.movement ?? undefined, decisions });
+        await request(rows);
       } catch (error) {
         if (!isImportApprovalRequiredError(error)) throw error;
         if (error.status === 'pending') {
@@ -1049,7 +1140,7 @@ export class ImportApplyRunner {
         if (!row) continue;
         if (row.group_key !== group.group_key) keys.push({ row_id: id, group_key: group.group_key });
         // A repeated row is not loaded anyway: it keeps saying what it repeats.
-        if (headless && row.status !== 'error' && row.action !== 'skip') orphans.push(row);
+        if (headless && row.status !== 'error' && row.action !== 'skip' && !isChosenRow(row)) orphans.push(row);
       }
     }
     if (keys.length === 0 && orphans.length === 0) return null;
@@ -1091,7 +1182,8 @@ export class ImportApplyRunner {
     state: LoadState,
   ): Promise<ImportApplyGroupPage | null> {
     const own = plan.handler?.maxRowsPerPage ?? IMPORT_LIMITS.applyPageSize;
-    const size = Math.max(1, Math.min(own, IMPORT_LIMITS.applyPageSize));
+    const most = plan.handler?.stockRows && writesColumnStock(plan.table) ? STOCK_PAGE_ROWS : IMPORT_LIMITS.applyPageSize;
+    const size = Math.max(1, Math.min(own, most));
     return this.repo.pageGroups(db, state.run.store_id, state.run.id, plan.table.id, cursor.last_row_id, size);
   }
 
@@ -1209,7 +1301,8 @@ export class ImportApplyRunner {
     const handler = plan.handler as ImportApplyHandler;
     const keeps = hasExistingHooks(handler) && importKeepsExisting(plan.table.movement);
     const marks = handler.undo !== 'exact';
-    const loadable = rows.filter((row) => row.action !== 'skip');
+    // What the person chose to change is written inside the page: nothing to mark nor to decide here.
+    const loadable = rows.filter((row) => row.action !== 'skip' && !(keeps && isChosenRow(row)));
     const pending = plan.table.page_mark;
     if (loadable.length === 0 || (!keeps && !marks)) return { ...newPage(), pending };
     const { run } = state;
@@ -1237,13 +1330,17 @@ export class ImportApplyRunner {
           return kind !== 'skip' && kind !== 'error' && (keeps || row.action === 'create');
         };
         const writes = loadable.length > (left?.rejected.size ?? 0) && (!keeps || isMarkedAny(pending, loadable) || unmarked.some(isNew));
-        const mark = marks && writes ? nextPageMark(pending, unmarked.filter(isNew), handler, cursor.last_row_id, new Date(this.clock.now())) : pending;
+        const updates = keeps || !marks ? [] : loadable.filter((row) => row.action === 'update' && row.existing_id);
+        // What an earlier attempt marked is not read again: a variant it added is not one of the originals.
+        const unread = updates.filter((row) => !pending?.updates?.includes(row.id));
+        const changed = { updates: updates.map((row) => row.id), originals: unread.length > 0 ? await originalsOf(handler, unread, ctx) : {} };
+        const mark = marks && writes ? nextPageMark(pending, unmarked.filter(isNew), handler, cursor.last_row_id, new Date(this.clock.now()), changed) : pending;
         if (mark !== pending) await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { page_mark: mark });
         return { left, verdicts, mark };
       }, IMPORT_LIMITS.tx.applyPage),
     );
     plan.table.page_mark = opened.mark;
-    const page: OpenedPage = { ...newPage(), pending };
+    const page: OpenedPage = { ...newPage(), pending, originals: opened.mark?.originals };
     for (const [id, result] of opened.left?.adopted ?? []) page.adopted.set(id, result as ImportApplyRowResult);
     for (const id of opened.left?.rejected ?? []) page.rejected.set(id, IMPORT_APPLY_INTERRUPTED);
     if (!keeps) return page;
@@ -1278,7 +1375,7 @@ export class ImportApplyRunner {
   ): Promise<{ rows: ImportMatchRow[]; rejected: Map<number, ImportApplyRowError> }> {
     const handler = plan.handler;
     const rejected = new Map<number, ImportApplyRowError>();
-    const open = rows.filter((row) => row.action !== 'skip');
+    const open = rows.filter((row) => row.action !== 'skip' && !(importKeepsExisting(plan.table.movement) && isChosenRow(row)));
     if (
       !TARGETS_WITHOUT_UNIQUE_KEY.has(plan.target) ||
       !hasExistingHooks(handler) ||
@@ -1568,6 +1665,7 @@ export class ImportApplyRunner {
     // run (reconciler + «Continuar») rolls its page back.
     await this.assertOwner(tx, state);
     const ctx = this.pageCtx(tx, plan, decisions, state);
+    if (opened.originals) ctx.options.originals = opened.originals;
     const fields = handler.fields.map((f) => f.key);
     const { rows: toWrite, rejected: late } = await this.recheckBeforeWriter(
       plan,
@@ -1578,10 +1676,20 @@ export class ImportApplyRunner {
     );
     const rejected = new Map([...opened.rejected, ...late]);
     const rows = page.rows.filter((row) => !rejected.has(row.id));
-    const updateIds = [...new Set(toWrite.filter((r) => r.action === 'update' && r.existing_id).map((r) => Number(r.existing_id)))];
-    const before = updateIds.length > 0 ? await handlerCall(() => handler.snapshotBefore(updateIds, fields, ctx)) : {};
-    const answers = toWrite.length > 0 ? ((await handlerCall(() => handler.applyPage(toWrite, ctx))) as ImportApplyRowResult[]) : [];
-    const results = [...answers, ...opened.adopted.values()];
+    // Records the person chose to change go after the new ones and in THIS
+    // transaction, with their items: the writer of the target commits on its
+    // own and could wait for a record this page holds.
+    const isChosen = (row: ImportMatchRow) => importKeepsExisting(plan.table.movement) && isChosenRow(row);
+    const chosen = toWrite.filter(isChosen);
+    const fresh = toWrite.filter((row) => !isChosen(row));
+    const updateIds = [...new Set(fresh.filter((r) => r.action === 'update' && r.existing_id).map((r) => Number(r.existing_id)))];
+    const before = {
+      ...(updateIds.length > 0 ? await handlerCall(() => handler.snapshotBefore(updateIds, fields, ctx)) : {}),
+      ...opened.originals?.[plan.target],
+    };
+    const answers = fresh.length > 0 ? ((await handlerCall(() => handler.applyPage(fresh, ctx))) as ImportApplyRowResult[]) : [];
+    const changed = chosen.length > 0 ? await this.applyChosen(plan, chosen, ctx, started) : [];
+    const results = [...answers, ...changed, ...opened.adopted.values()];
     // `after` of every written entity, read by the handler of ITS target: a
     // price change that a table of another target makes on a product merges
     // into the product's item with the product's columns (§4.2 rule 4).
@@ -1611,6 +1719,13 @@ export class ImportApplyRunner {
 
     const byId = new Map(rows.map((r) => [String(r.id), r]));
     const delta = emptyDelta();
+    // Rows that only bring a count: nothing of their record changed unless it goes in.
+    const countOnly = new Set(
+      changed.flatMap((r) => {
+        const row = r.status === 'updated' && r.items?.length === 0 ? byId.get(String(r.row_id)) : undefined;
+        return row && !shownChanges(row.raw)?.changes?.length ? [row.id] : [];
+      }),
+    );
     const errors = [...rejected].map(([row_id, error]) => ({ row_id: BigInt(row_id), error }));
     delta.errors += errors.length;
     const answered = new Set<string>();
@@ -1648,7 +1763,7 @@ export class ImportApplyRunner {
         if (row.action !== 'skip' && !outcomes.has(row.id)) {
           outcomes.set(row.id, {
             row_id: row.id,
-            outcome: decisions.approval === 'exclude' ? 'excluded' : keeps ? 'existing' : 'unchanged',
+            outcome: isChosen(row) ? 'unchanged' : decisions.approval === 'exclude' ? 'excluded' : keeps ? 'existing' : 'unchanged',
           });
         }
         continue;
@@ -1715,7 +1830,14 @@ export class ImportApplyRunner {
       unanswered.push({ row_id: BigInt(row.id), error: IMPORT_APPLY_NOT_WRITTEN });
     }
     errors.push(...unanswered);
-    const stock = await this.writeStock(tx, plan, rows, results, ctx, state, started + STOCK_BUDGET_MS);
+    const stock = await this.writeStock(tx, plan, rows, results, ctx, state, started + STOCK_BUDGET_MS, countOnly);
+    for (const id of countOnly) {
+      if (stock.rows.has(id) || !outcomes.has(id)) continue;
+      outcomes.set(id, { row_id: id, outcome: 'unchanged' });
+      delta.updated -= 1;
+      delta.skipped += 1;
+      written -= 1;
+    }
     for (const id of stock.not_loaded) {
       const outcome = outcomes.get(id);
       if (outcome) outcome.failure_code = IMPORT_STOCK_NOT_LOADED;
@@ -1734,7 +1856,18 @@ export class ImportApplyRunner {
       await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { cursor: next, page_mark: remainingMark(plan.table.page_mark, page.rows) });
       await this.repo.addCounters(tx, run.store_id, run.id, delta);
     }
-    return { cursor: next, delta, errors, stock: stock.written };
+    return { cursor: next, delta, errors, stock: stock.rows.size > 0 };
+  }
+
+  /** Rows whose record the person chose to change; a target that cannot do it leaves them with an error. */
+  private async applyChosen(plan: ImportApplyTablePlan, rows: ImportMatchRow[], ctx: ImportApplyPageCtx, started: number): Promise<ImportApplyRowResult[]> {
+    const handler = plan.handler;
+    if (!hasChoiceHooks(handler)) return rows.map((row) => ({ row_id: BigInt(row.id), status: 'error', error: IMPORT_APPLY_NOT_WRITTEN }));
+    const chosen = rows.flatMap((row): ImportChosenRow[] =>
+      isChangingChoice(row.existing_choice) ? [{ ...row, choice: row.existing_choice }] : [],
+    );
+    ctx.options.deadline = Date.now() + CHOSEN_ROWS_BUDGET_MS - (this.clock.now() - started);
+    return handlerCall(() => handler.applyExisting(chosen, { mapped: mappedFields(plan.table.column_map) }, ctx));
   }
 
   /**
@@ -1742,8 +1875,8 @@ export class ImportApplyRunner {
    * rows go through the stock target inside this same transaction, with the
    * movement of the column, and each one leaves its item on the row of the
    * file. A row whose stock was not loaded keeps its product and gets the
-   * notice `stock_not_loaded`; it is never an error of the row. Returns
-   * whether any stock was written, and the rows left without theirs.
+   * notice `stock_not_loaded`; it is never an error of the row. Returns the
+   * rows whose stock was written, and the ones left without theirs.
    */
   private async writeStock(
     tx: ImportApplyDb,
@@ -1754,22 +1887,30 @@ export class ImportApplyRunner {
     state: LoadState,
     /** Instant (`clock.now()`) after which no more stock is tried. */
     deadline: number,
-  ): Promise<{ written: boolean; not_loaded: number[] }> {
+    /** Rows that bring nothing else: without their stock, nothing was saved. */
+    countOnly: ReadonlySet<number>,
+  ): Promise<{ rows: Set<number>; not_loaded: number[] }> {
     const source = plan.handler as ImportApplyHandler;
-    if (!source.stockRows) return { written: false, not_loaded: [] };
+    const written = new Set<number>();
+    if (!source.stockRows) return { rows: written, not_loaded: [] };
     const { run } = state;
-    const derived = source.stockRows(rows, results);
+    const derived: ImportDerivedRow[] = source.stockRows(rows, results);
     const notices: ImportStockNotLoaded[] = rowsWithoutStockOwner(rows, results, derived);
-    let written = false;
     if (derived.length > 0) {
       const handler = this.stockHandler();
-      const ctx: ImportApplyPageCtx = {
-        ...pageCtx,
-        options: { ...pageCtx.options, approval: false, movement: stockColumnMovement(plan.table.column_map) },
-      };
-      const outcome = handler
-        ? await this.applyStock(tx, handler, this.stockStagingRows(plan, rows, derived), ctx, deadline)
-        : new Map<number, ImportApplyRowResult>();
+      // The initial stock of what is new, then the count of what the store already had.
+      const column = stockColumnMovement(plan.table.column_map);
+      const movementOf = (row: ImportDerivedRow): MovementKind | null => row.movement ?? column;
+      const outcome = new Map<number, ImportApplyRowResult>();
+      for (const movement of new Set(derived.map(movementOf))) {
+        if (!handler) break;
+        const part = derived.filter((row) => movementOf(row) === movement);
+        const ctx: ImportApplyPageCtx = {
+          ...pageCtx,
+          options: { ...pageCtx.options, approval: movement !== column && pageCtx.options.approval, movement },
+        };
+        for (const [id, result] of await this.applyStock(tx, handler, this.stockStagingRows(plan, rows, part), ctx, deadline)) outcome.set(id, result);
+      }
       for (const row of derived) {
         const result = outcome.get(row.row_id);
         if (result?.status === 'skipped') {
@@ -1790,14 +1931,14 @@ export class ImportApplyRunner {
         }
         const action = importItemActionOf(STOCK_TARGET, result);
         if (!action) continue;
-        written = true;
+        written.add(row.row_id);
         const itemId = await this.repo.upsertItem(tx, run, {
           table_id: plan.table.id,
           row_ref: row.row_ref,
           entity: result.entity ?? STOCK_TARGET,
           entity_id: typeof result.entity_id === 'number' ? result.entity_id : null,
           action,
-          movement: result.movement ?? ctx.options.movement,
+          movement: result.movement ?? movementOf(row),
           group_key: row.group_key,
           undo_mode: handler.undo,
           // The quantity and the cost are already columns of the product's own
@@ -1812,8 +1953,11 @@ export class ImportApplyRunner {
         if (result.effects?.length) await this.repo.insertEffects(tx, run, itemId, result.effects);
       }
     }
-    if (notices.length > 0) await this.repo.addStockNotices(tx, run.store_id, run.id, notices);
-    return { written, not_loaded: notices.map((notice) => Number(notice.row_id)) };
+    if (notices.length > 0) {
+      const told = notices.map((notice) => (countOnly.has(notice.row_id) ? { ...notice, nothing_saved: true } : notice));
+      await this.repo.addStockNotices(tx, run.store_id, run.id, told);
+    }
+    return { rows: written, not_loaded: notices.map((notice) => Number(notice.row_id)) };
   }
 
   /** The derived rows as the stock target reads them: its fields, the row of the file. */
@@ -1838,16 +1982,26 @@ export class ImportApplyRunner {
   }
 
   /**
-   * Writes the derived rows in a savepoint. When the target throws over its
-   * data, or a deadlock with a sale undoes them, they are written again one by
-   * one so only the row that fails loses its stock. A deadlock never stops the
-   * page: its products are already committed by their writer and would be left
-   * without items. Retrying does not always win (the sale may be waiting for
-   * this whole transaction, not for the savepoint), so a row that stays busy
-   * keeps its product and gets the notice. No lock is waited for more than
-   * `STOCK_LOCK_WAIT_MS`, and no query starts when its wait could go past
-   * `deadline`, however many short waits came before: the rows left get the
-   * notice too. Any other database failure stops the page.
+   * Writes the derived rows in parts, each one in its savepoint, so what is
+   * already written stays whatever happens to the rest (u6-33):
+   *
+   * - A part that does not go in is halved, down to one product: only the one
+   *   that fails loses its stock. Rows of the same SKU go together, because
+   *   the target tells a repeated one inside a call.
+   * - The first part is small and says how fast the server is. From there on
+   *   a part is written only when it should take up to half of the time left;
+   *   a bigger one is halved before trying it.
+   * - A busy product is looked for with short waits and tried again at the
+   *   end, so it does not take the time of the others. A deadlock with a sale
+   *   never stops the page: its products are already committed by their writer
+   *   and would be left without items. Retrying does not always win (the sale
+   *   may be waiting for this whole transaction, not for the savepoint).
+   *
+   * No lock is waited for more than `STOCK_LOCK_WAIT_MS`, and no query starts
+   * when its wait could go past `deadline`. What stays out keeps its product
+   * and gets the notice: `stock_busy` when another operation held it,
+   * `stock_no_time` when the page ran out of time. Any other database failure
+   * stops the page.
    */
   private async applyStock(
     tx: ImportApplyDb,
@@ -1856,54 +2010,99 @@ export class ImportApplyRunner {
     ctx: ImportApplyPageCtx,
     deadline: number,
   ): Promise<Map<number, ImportApplyRowResult>> {
-    let retries = 0;
-    const notLoaded = (part: ImportStagingRow[], message: string): ImportApplyRowResult[] =>
-      part.map((row) => ({ row_id: BigInt(row.id), status: 'error', error: { code: STOCK_BUSY.reason, message } }));
-    const attempt = async (part: ImportStagingRow[], savepoint: string): Promise<ImportApplyRowResult[] | null> => {
+    const out = new Map<number, ImportApplyRowResult>();
+    const left = (): number => deadline - this.clock.now();
+    const leaveOut = (part: ImportStagingRow[][], { reason, message }: typeof STOCK_BUSY): void => {
+      for (const row of part.flat()) out.set(row.id, { row_id: BigInt(row.id), status: 'error', error: { code: reason, message } });
+    };
+    /** Time and rows of the parts already written: the pace of the server. */
+    let spent = 0;
+    let loaded = 0;
+    const attempt = async (part: ImportStagingRow[][], longestWait: number, share: number): Promise<StockAttempt> => {
+      const started = this.clock.now();
       // Half of what is left to wait, half to start queries.
-      const wait = Math.min(STOCK_LOCK_WAIT_MS, Math.floor((deadline - this.clock.now()) / 2));
-      if (wait <= 0) return notLoaded(part, STOCK_NO_TIME);
-      const timed = { ...ctx, tx: this.untilInstant(tx, deadline - wait) };
-      await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
+      const wait = Math.min(longestWait, Math.floor(left() / 2));
+      if (wait <= 0) return 'no_time';
+      const time = { until: Math.min(deadline - wait, started + share), over: false };
+      const batch = part.flat();
+      await tx.$executeRawUnsafe(`SAVEPOINT ${STOCK_SAVEPOINT}`);
       try {
         // Undone with the savepoint; put back before keeping it.
         await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = ${wait}`);
-        const results = (await handlerCall(() => handler.applyPage(part, timed))) as ImportApplyRowResult[];
+        const results = (await handlerCall(() => handler.applyPage(batch, { ...ctx, tx: this.untilInstant(tx, time) }))) as ImportApplyRowResult[];
         await tx.$executeRawUnsafe('SET LOCAL lock_timeout TO DEFAULT');
-        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
-        return results;
+        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${STOCK_SAVEPOINT}`);
+        for (const result of results) out.set(Number(result.row_id), result);
+        spent += this.clock.now() - started;
+        loaded += batch.length;
+        return 'written';
       } catch (error) {
         const deadlock = isDeadlock(error);
         const busy = deadlock || isLockTimeout(error);
-        if (!busy && !(error instanceof ImportHandlerPageError) && !isImportApprovalRequiredError(error)) throw error;
-        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        this.logger.warn(`[ImportApply] run=${ctx.run_public_id} stock of ${part.length} row(s): ${(error as Error)?.message}`);
-        if (!busy || part.length > 1) return null;
-        if (deadlock && retries < STOCK_DEADLOCK_RETRIES) {
-          retries += 1;
-          return attempt(part, savepoint);
-        }
-        return notLoaded(part, STOCK_BUSY.message);
+        if (!time.over && !busy && !(error instanceof ImportHandlerPageError) && !isImportApprovalRequiredError(error)) throw error;
+        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${STOCK_SAVEPOINT}`);
+        this.logger.warn(`[ImportApply] run=${ctx.run_public_id} stock of ${batch.length} row(s): ${(error as Error)?.message}`);
+        if (time.over) return 'no_time';
+        return deadlock ? 'deadlock' : busy ? 'busy' : 'rejected';
       }
     };
-    const out = new Map<number, ImportApplyRowResult>();
-    const collect = (results: ImportApplyRowResult[] | null) => {
-      for (const result of results ?? []) out.set(Number(result.row_id), result);
-    };
-    const all = await attempt(rows, STOCK_SAVEPOINT);
-    if (all || rows.length === 1) {
-      collect(all);
-      return out;
+
+    const bySku = new Map<unknown, ImportStagingRow[]>();
+    for (const row of rows) bySku.set(row.data.sku, [...(bySku.get(row.data.sku) ?? []), row]);
+    const queue: ImportStagingRow[][][] = [[...bySku.values()]];
+    const held: ImportStagingRow[][][] = [];
+    let longestWait = STOCK_LOCK_WAIT_MS;
+    for (let part = queue.shift(); part; part = queue.shift()) {
+      const pace = loaded > 0 ? spent / loaded : null;
+      const needs = (pace ?? 0) * part.flat().length;
+      const alone = part.length === 1;
+      const tooBig = pace === null ? part.length > STOCK_FIRST_PART : needs > left() / 2;
+      let ended: StockAttempt | 'halve' = 'halve';
+      if (alone ? needs > left() : left() <= 0) ended = 'no_time';
+      else if (alone) ended = await attempt(part, longestWait, left());
+      else if (!tooBig) ended = await attempt(part, longestWait, left() / (pace === null ? 4 : 2));
+      if (ended === 'written') continue;
+      if (ended === 'busy' || ended === 'deadlock') longestWait = STOCK_LOCK_PROBE_MS;
+      if (!alone) {
+        const half = Math.ceil(part.length / 2);
+        if (left() > 0) queue.unshift(part.slice(0, half), part.slice(half));
+        else leaveOut(part, STOCK_NO_TIME);
+      } else if (ended === 'busy' || ended === 'deadlock') {
+        held.push(part);
+      } else if (ended !== 'rejected') {
+        leaveOut(part, STOCK_NO_TIME);
+      }
     }
-    for (const row of rows) collect(await attempt([row], STOCK_ROW_SAVEPOINT));
+    let retries = 0;
+    for (const part of held) {
+      let ended = await attempt(part, STOCK_LOCK_WAIT_MS, left());
+      for (; ended === 'deadlock' && retries < STOCK_DEADLOCK_RETRIES; retries += 1) ended = await attempt(part, STOCK_LOCK_WAIT_MS, left());
+      // Another operation did hold it, also when there was no time to insist.
+      if (ended !== 'written' && ended !== 'rejected') leaveOut(part, STOCK_BUSY);
+    }
     return out;
   }
 
-  /** `tx` that starts no query after `instant`: it fails as a wait for a lock does. */
-  private untilInstant(tx: ImportApplyDb, instant: number): ImportApplyDb {
+  /**
+   * `tx` that starts no query after `time.until`: it throws and says so in
+   * `time.over`. The target can still undo its own savepoint, so a wait for a
+   * lock that ends past that instant keeps its own error.
+   */
+  private untilInstant(tx: ImportApplyDb, time: { until: number; over: boolean }): ImportApplyDb {
+    const check = (): void => {
+      if (this.clock.now() <= time.until) return;
+      time.over = true;
+      throw new Error('no time left in the page for this stock');
+    };
     return new Proxy(tx, {
       get: (target, key) => {
-        if (this.clock.now() > instant) throw new Error('lock timeout: no time left in the page for more stock');
+        if (key === '$executeRawUnsafe') {
+          return (query: string, ...values: unknown[]) => {
+            if (!query.startsWith('ROLLBACK TO SAVEPOINT')) check();
+            return target.$executeRawUnsafe(query, ...values);
+          };
+        }
+        check();
         const value: unknown = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
       },

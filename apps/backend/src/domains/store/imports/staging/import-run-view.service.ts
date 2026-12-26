@@ -21,7 +21,6 @@ import {
   IMPORT_SOURCE_ERROR_CODES,
   IMPORT_TARGET_MOVEMENTS,
   importCanLoad,
-  importRunRequestId,
   isImportMovementKind,
   isImportTargetKey,
   isImportDeferredKind,
@@ -32,11 +31,13 @@ import {
   type ImportDecisionView,
   type ImportDocumentCheckView,
   type ImportDocumentHeaderField,
+  type ImportExistingFieldChange,
   type ImportExistingMatch,
   type ImportExtractedBy,
   type ImportFormatClass,
   type ImportRelationView,
   type ImportRowAction,
+  type ImportRowChoice,
   type ImportRowIssue,
   type ImportRowStatus,
   type ImportRunActionId,
@@ -55,22 +56,34 @@ import {
   type RelationSpec,
 } from '../contracts/imports-contract';
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
-import { importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
+import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
+import { failedAiPages, handwrittenPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
   IMPORT_EXISTING_CODES,
   IMPORT_MATCHED_OTHER_STORE,
   hasExistingHooks,
   importKeepsExisting,
-  type ImportExistingChange,
+  importMatchedByFilter,
   type ImportExistingDetail,
   type ImportExistingHooks,
   type ImportMatchFilter,
   type ImportMatchIssue,
 } from '../match/import-existing.types';
+import {
+  IMPORT_CHOICE_TARGETS,
+  IMPORT_CHOSEN_MOVEMENT,
+  IMPORT_CHOSEN_STOCK_MOVEMENT,
+  choicesFor,
+  importReadCtx,
+  isChosenRow,
+  isImportExistingChoice,
+  shownChanges,
+  shownFieldChanges,
+} from '../match/import-existing-choice';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
@@ -164,6 +177,7 @@ export interface StagingSourceRecord {
   storage_status: string;
   pages_total: number | null;
   pages_done: number | null;
+  page_modes?: unknown;
   pages_pending: number[];
   pages_failed_ai: unknown;
   ai_batches: unknown;
@@ -212,8 +226,11 @@ export interface StagingRowView {
   before?: Record<string, unknown>;
   /** Record an `update` row changes, or (`by`) what a repeated row matched. */
   match?: { id: number; label?: string; code?: string } | StagingExistingMatch;
-  /** What the file says different of the record a repeated row matched; it is not written. */
-  changes?: ImportExistingChange[];
+  /** What the person does with the record it repeats, and the answers it accepts. */
+  existing_choice?: ImportRowChoice;
+  existing_choices?: ImportRowChoice[];
+  /** What the file says different of the record it repeats; written only with «Actualizar» or «Reemplazar». */
+  changes?: ImportExistingFieldChange[];
 }
 
 /** `ImportExistingMatch` without its changes, which go next to it in the row. */
@@ -282,6 +299,17 @@ export function failedPagesOf(value: unknown): { page: number; code: ImportAiBat
     .map((p) => ({ page: (p as { page: number }).page, code: (p as { code: ImportAiBatchReason }).code }));
 }
 
+/** The failed pages still to solve: not the ones written by hand in a table that loads (§7.6). */
+function openFailedPages(
+  source: Pick<StagingSourceRecord, 'id' | 'pages_failed_ai'>,
+  tables: readonly StagingTableRecord[],
+): { page: number; code: ImportAiBatchReason }[] {
+  const failed = failedPagesOf(source.pages_failed_ai);
+  if (!failed.length) return failed;
+  const handwritten = handwrittenPages(source.id, tables);
+  return failed.filter((p) => !handwritten.has(p.page));
+}
+
 /** A saved AI batch whose single page or strip was still cut (u4-02). */
 export function hasTruncatedAiPage(batches: unknown): boolean {
   return (
@@ -343,7 +371,7 @@ export class ImportRunViewService {
   async view(
     run: StagingRunRecord,
   ): Promise<
-    ImportRunView & {
+    Omit<ImportRunView, 'tables'> & {
       tables: StagingTableView[];
       decisions: ImportDecisionView[];
       missing_permissions: StagingMissingPermission[];
@@ -422,7 +450,7 @@ export class ImportRunViewService {
       needs_input_reason: status === 'needs_input' ? reason : null,
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
       available_actions: isAuthor
-        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources))
+        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources), tables)
         : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
@@ -472,7 +500,7 @@ export class ImportRunViewService {
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
       decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisionView(d, tables)),
-      sources: this.sourceViews(run, sources, this.loadRowLimit(tables, countsByTable), duplicates),
+      sources: this.sourceViews(run, sources, tables, this.loadRowLimit(tables, countsByTable), duplicates),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
@@ -521,14 +549,7 @@ export class ImportRunViewService {
       where.excluded = false;
     }
     if (query.match) {
-      where.matched_by =
-        query.match === 'possible'
-          ? 'name'
-          : query.match === 'other_store'
-            ? IMPORT_MATCHED_OTHER_STORE
-            : query.match === 'none'
-              ? null
-              : { not: null, notIn: ['name', IMPORT_MATCHED_OTHER_STORE] };
+      where.matched_by = importMatchedByFilter(query.match);
       where.excluded = false;
     }
     if (query.doubtful) Object.assign(where, { extraction_confidence: { not: null, lt: 1 }, excluded: false });
@@ -705,6 +726,24 @@ export class ImportRunViewService {
     return new Set(handler?.headerCoveredFields?.(table) ?? []);
   }
 
+  /**
+   * «Continuar» of a document whose header was already erased (§4.4): the
+   * first table with rows left to load that its handler can no longer read.
+   */
+  async erasedDocument(run: StagingRunRecord): Promise<{ table_id: string; message: string } | null> {
+    const found = (await this.tables(run.id)).flatMap((table) => {
+      if (!this.isIncluded(table) || table.status === 'applied' || table.status === 'failed') return [];
+      if (!isImportTargetKey(table.target_key)) return [];
+      // Optional hook of the v2 handler; F0 handlers never declare it.
+      const handler = this.registry.get(table.target_key) as Partial<ImportTargetHandler> | undefined;
+      const message = handler?.documentHeaderErased?.(table);
+      return message ? [{ table_id: table.id.toString(), message }] : [];
+    });
+    if (found.length === 0) return null;
+    const counts = this.countsByTable(await this.repo.tableCounts(this.access.tenantOf(run), run.id));
+    return found.find(({ table_id }) => (counts.get(table_id)?.create ?? 0) + (counts.get(table_id)?.update ?? 0) > 0) ?? null;
+  }
+
   fieldsOf(table: Pick<StagingTableRecord, 'target_key'>): readonly FieldSpec[] {
     if (!table.target_key || !isImportTargetKey(table.target_key)) return [];
     return (this.registry.get(table.target_key)?.fields ?? []) as readonly FieldSpec[];
@@ -737,7 +776,7 @@ export class ImportRunViewService {
     // has to be fixed or excluded (or its table left out) first.
     const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
     if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
-    const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
+    const failedSources = new Set(sources.filter((s) => openFailedPages(s, tables).length > 0).map((s) => s.id));
     if (this.confirmMode(run, tables, open, counts) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
       return failedSources.size === 0 && !tables.some((t) => STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(t.status));
@@ -845,16 +884,30 @@ export class ImportRunViewService {
     for (const table of tables) {
       if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
       const target = table.target_key;
-      for (const movement of this.tableMovements(table, target, counts.get(table.id.toString()))) {
+      const movements = this.tableMovements(table, target, counts.get(table.id.toString()));
+      for (const movement of movements) {
         if (!importCanLoad(target, movement, granted)) deny(table, target, movement);
       }
+      // The quantity of the products the store already had goes in as a count (§18.4.3).
+      const counted: MovementKind[] = table.movement === 'create' && movements.includes(IMPORT_CHOSEN_MOVEMENT) ? [IMPORT_CHOSEN_STOCK_MOVEMENT] : [];
       for (const column of this.tableColumnsSummary(table)) {
-        if (column.movement && !importCanLoad('inventory_adjustments', column.movement, granted)) {
-          deny(table, 'inventory_adjustments', column.movement, column.column);
-        }
+        if (!column.movement) continue;
+        const denied = [column.movement, ...counted].find((movement) => !importCanLoad('inventory_adjustments', movement, granted));
+        if (denied) deny(table, 'inventory_adjustments', denied, column.column);
       }
     }
     return out;
+  }
+
+  /** Same check on «Continuar», only for the rows the load still has to write. */
+  async missingPermissionsOnContinue(run: StagingRunRecord): Promise<StagingMissingPermission[]> {
+    if (record(record(run.context).confirm).mode === 'save_only') return [];
+    const [tables, counts] = await Promise.all([
+      this.tables(run.id),
+      this.repo.tableCounts(this.access.tenantOf(run), run.id, { ahead: true }),
+    ]);
+    const pending = tables.filter((t) => t.status !== 'applied' && t.status !== 'failed');
+    return this.missingLoadPermissions(pending, this.countsByTable(counts), this.access.context().permissions ?? []);
   }
 
   /** The movement of a table, or (none chosen) the ones its row actions imply. */
@@ -863,7 +916,11 @@ export class ImportRunViewService {
     target: ImportTargetKey,
     counts: ImportTableCounts | undefined,
   ): MovementKind[] {
-    if (isImportMovementKind(table.movement)) return [table.movement];
+    if (isImportMovementKind(table.movement)) {
+      // Rows of a table that only creates whose record the person chose to change (§18.4.3).
+      const chosen = table.movement === 'create' && IMPORT_CHOICE_TARGETS.includes(target) && (counts?.update ?? 0) > 0;
+      return chosen ? [table.movement, IMPORT_CHOSEN_MOVEMENT] : [table.movement];
+    }
     const allowed = IMPORT_TARGET_MOVEMENTS[target] ?? [];
     const implied: MovementKind[] = [];
     if (allowed.includes('create') && (counts?.create ?? 0) > 0) implied.push('create');
@@ -1082,6 +1139,7 @@ export class ImportRunViewService {
   private sourceViews(
     run: StagingRunRecord,
     sources: StagingSourceRecord[],
+    tables: StagingTableRecord[],
     load?: ImportRowLimit,
     duplicates?: ReadonlyMap<number, ImportDuplicateOf>,
   ): ImportSourceView[] {
@@ -1091,7 +1149,7 @@ export class ImportRunViewService {
     const unread = run.status === 'uploaded' || (run.status === 'analyzing' && !stored) ? importFilesRowLimit(run, sources) : null;
     const limitOf = (s: StagingSourceRecord): ImportRowLimit | undefined =>
       unread ? (s.id === unread.source_id ? unread.limit : undefined) : this.readLimitOf(s, stored);
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id)));
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id), tables));
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
     const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
@@ -1121,10 +1179,12 @@ export class ImportRunViewService {
     pending: boolean,
     limit: ImportRowLimit | undefined,
     duplicate_of?: ImportDuplicateOf,
+    tables: readonly StagingTableRecord[] = [],
   ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
+    const rereadFailed = rereadFailedPages(s);
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -1133,7 +1193,8 @@ export class ImportRunViewService {
       pages_total: s.pages_total,
       pages_done: s.pages_done,
       pages_unread: [...(s.pages_pending ?? [])],
-      pages_failed_ai: failedPagesOf(s.pages_failed_ai),
+      pages_failed_ai: openFailedPages(s, tables),
+      ...(rereadFailed.length ? { pages_reread_failed: rereadFailed } : {}),
       // A source the AI reader failed as a whole shows why (§7.2); the
       // run offers «Escribir a mano» (`actionsOf`).
       ...(failures.has(s.id)
@@ -1170,6 +1231,8 @@ export class ImportRunViewService {
     consentActions: ImportRunActionId[] | null = null,
     /** §8.5 actions of `ai_quota` / `subscription_state` with the live pool (u4-05). */
     pauseActions: ImportRunActionId[] | null = null,
+    /** Tables of the run: a page written by hand is not offered to be read again (u4-06). */
+    tables: StagingTableRecord[] = [],
   ): ImportRunActionId[] {
     const out = new Set<ImportRunActionId>();
     const reason = run.needs_input_reason;
@@ -1197,10 +1260,18 @@ export class ImportRunViewService {
         out.add('skip_ai');
       }
     }
-    if (this.access.isEditable(run) && sources.some((s) => failedPagesOf(s.pages_failed_ai).length > 0)) {
-      if (aiPlanEnabled) out.add('retry_pages');
+    if (this.access.isEditable(run) && sources.some((s) => openFailedPages(s, tables).length > 0)) {
       out.add('exclude_pages');
       out.add('manual_entry');
+    }
+    // `POST …/pages/reread` (u4-06, §7.6): only where it is accepted, with
+    // the original still stored, the AI read switched on and a plan with AI.
+    if (importAiReadOn() && aiPlanEnabled && (run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions'))) {
+      const stored = sources
+        .filter((s) => s.storage_status === 'stored')
+        .map((s) => ({ ...s, handwritten: handwrittenPages(s.id, tables) }));
+      if (stored.some((s) => failedAiPages(s).length > 0)) out.add('retry_pages');
+      if (stored.some((s) => improvablePages(s).length > 0)) out.add('improve_pages');
     }
     // A page read by AI that was still cut (§7.2 «Respuesta cortada»): its
     // rows are doubtful and the person may write the rest by hand.
@@ -1339,7 +1410,8 @@ export class ImportRunViewService {
     const labels = new Map<number, { label: string; code: string }>();
     const before = new Map<number, Record<string, unknown>>();
     const existing = await this.existingOf(run, table, rows);
-    const updates = rows.filter((r) => r.action === 'update' && r.existing_id !== null);
+    // A chosen row shows its own «antes y después» (`raw.shown`).
+    const updates = rows.filter((r) => r.action === 'update' && r.existing_id !== null && !r.matched_by);
     if (updates.length === 0 || !table.target_key) return { labels, before, existing };
     const lookup = IMPORT_LOOKUPS[table.target_key];
     if (lookup) {
@@ -1399,21 +1471,7 @@ export class ImportRunViewService {
    * read `ctx.tx` and `ctx.snapshot.organization_id`).
    */
   private readCtx(run: StagingRunRecord): ApplyCtx {
-    const ctx = this.access.context();
-    return {
-      tx: this.prisma as unknown as ApplyCtx['tx'],
-      snapshot: {
-        run_id: run.id,
-        public_id: run.public_id,
-        store_id: run.store_id,
-        organization_id: run.organization_id,
-        user_id: ctx.user_id,
-        roles: ctx.roles ?? [],
-        permissions: ctx.permissions ?? [],
-        request_id: importRunRequestId(run.public_id),
-      },
-      run_public_id: run.public_id,
-    };
+    return importReadCtx(this.prisma, run, this.access.context());
   }
 
   private rowView(
@@ -1458,6 +1516,8 @@ export class ImportRunViewService {
       };
     });
     const detail = matches.existing.get(Number(row.id));
+    // What the load compares with, not what the record says while it is read.
+    const shown = isChosenRow({ action: row.action as ImportRowAction, matched_by: row.matched_by }) ? shownChanges(raw) : null;
     const match = row.matched_by
       ? {
           ...(stored.find((i) => i.match)?.match ?? { by: row.matched_by as StagingExistingMatch['by'] }),
@@ -1482,8 +1542,14 @@ export class ImportRunViewService {
       issues,
       ...(Object.keys(reactivated).length ? { before: reactivated } : {}),
       ...(match ? { match } : {}),
+      ...(row.matched_by
+        ? {
+            existing_choice: isImportExistingChoice(row.existing_choice) ? row.existing_choice : 'keep',
+            existing_choices: choicesFor(row),
+          }
+        : {}),
       // A key taken from another cell is not something the file says.
-      ...(detail ? { changes: detail.changes.filter((change) => !derivedFields.has(change.field)) } : {}),
+      ...(shown ? { changes: shownFieldChanges(shown) } : detail ? { changes: detail.changes.filter((change) => !derivedFields.has(change.field)) } : {}),
     };
   }
 }

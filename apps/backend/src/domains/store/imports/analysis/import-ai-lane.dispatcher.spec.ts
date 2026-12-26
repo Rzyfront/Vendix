@@ -200,9 +200,9 @@ describe('ImportAiLaneDispatcher', () => {
       getJob: async (id: string) =>
         jobs[id] && { data: { revision: jobs[id][1] }, getState: async () => jobs[id][0] },
       getJobs: async (states: string[]) =>
-        Object.values(jobs)
-          .filter(([state]) => states.includes(state))
-          .map(([, revision]) => ({ data: { run_id: 1, revision } })),
+        Object.entries(jobs)
+          .filter(([, [state]]) => states.includes(state))
+          .map(([id, [, revision]]) => ({ id, data: { run_id: 1, revision } })),
     });
     const ask = (ai: Parameters<typeof queueOf>[0], fast: Parameters<typeof queueOf>[0] = {}) =>
       new ImportAiLaneDispatcher(fakePrisma(runs) as any, queueOf(ai) as any, queueOf(fast) as any).jobsOf(target);
@@ -229,6 +229,60 @@ describe('ImportAiLaneDispatcher', () => {
       expect(await ask({ [deferred]: ['delayed', 2] })).toBe('alive');
       expect(await ask({ 'otro-id': ['waiting', 2] })).toBe('alive');
       expect(await ask({}, { 'otro-id': ['delayed', 1] })).toBe('none');
+    });
+
+    it('u5-29: con «Reanudar ahora» solo cuenta el job que movió la importación, no la programada que sigue en la cola', async () => {
+      const deferred = `import-ai-resume-${PUBLIC_A}-p1`;
+      const resumed = (by: string, ai: Parameters<typeof queueOf>[0]) =>
+        new ImportAiLaneDispatcher(fakePrisma(runs) as any, queueOf(ai) as any, queueOf({}) as any).jobsOf({ ...target, resumed_by: by });
+      expect(await resumed(now, { [deferred]: ['delayed', 2] })).toBe('none');
+      expect(await resumed(now, { [deferred]: ['completed', 2] })).toBe('none');
+      expect(await resumed(now, { [deferred]: ['delayed', 2], [now]: ['active', 2] })).toBe('alive');
+      expect(await resumed(now, { [deferred]: ['delayed', 2], [now]: ['failed', 2] })).toBe('finished');
+      // Its data may still say the earlier revision: it is the owner anyway.
+      expect(await resumed(deferred, { [deferred]: ['delayed', 1] })).toBe('alive');
+      expect(await resumed(deferred, { [now]: ['waiting', 2] })).toBe('alive');
+      expect(await resumed(deferred, { [now]: ['waiting', 1] })).toBe('none');
+    });
+
+    it('u5-29: si la lectura terminó y su entrega ya no existe, falta la entrega, no otra lectura', async () => {
+      const done = { data: { revision: 2 }, returnvalue: { outcome: 'read' }, getState: async () => 'completed' };
+      const lane = (job: Row) =>
+        new ImportAiLaneDispatcher(
+          fakePrisma(runs) as any,
+          { getJob: async (id: string) => (id === reading ? job : undefined), getJobs: async () => [] } as any,
+          queueOf({}) as any,
+        ).jobsOf(target);
+      expect(await lane(done)).toBe('after_ai');
+      expect(await lane({ ...done, returnvalue: { outcome: 'paused' } })).toBe('finished');
+      expect(await lane({ ...done, getState: async () => 'failed' })).toBe('finished');
+      expect(await lane({ ...done, data: { revision: 1 } })).toBe('none');
+    });
+  });
+
+  describe('hasLiveReread: la relectura tiene quien la termine (u4-06)', () => {
+    const accepted_at = '2026-12-20T09:00:00.000Z';
+    const target = { public_id: PUBLIC_A, revision: 2, ai_pause_seq: 1, accepted_at };
+    const at = Date.parse(accepted_at);
+    const reading = `analyze-ai-${PUBLIC_A}-r2-p1-a${at}`;
+    const last = `analyze-${PUBLIC_A}-r2-ai1-a${at}`;
+    const ask = (ai: Record<string, string>, fast: Record<string, string> = {}) => {
+      const queueOf = (jobs: Record<string, string>) => ({
+        getJob: async (id: string) => jobs[id] && { data: {}, getState: async () => jobs[id] },
+      });
+      return new ImportAiLaneDispatcher(fakePrisma(runs) as any, queueOf(ai) as any, queueOf(fast) as any).hasLiveReread(target);
+    };
+
+    it('su lectura o la pasada final cuentan; terminadas, o una reanudación vieja aplazada, no', async () => {
+      expect(await ask({ [reading]: 'delayed' })).toBe(true);
+      expect(await ask({ [reading]: 'completed' }, { [last]: 'waiting' })).toBe(true);
+      expect(await ask({ [reading]: 'failed' }, { [last]: 'failed' })).toBe(false);
+      expect(await ask({ [`import-ai-resume-${PUBLIC_A}-p1`]: 'delayed' })).toBe(false);
+    });
+
+    it('si BullMQ no responde lanza: quien pregunta no decide', async () => {
+      const queue = { getJob: async () => Promise.reject(new Error('redis down')) };
+      await expect(new ImportAiLaneDispatcher(fakePrisma(runs) as any, queue as any).hasLiveReread(target)).rejects.toThrow('redis down');
     });
   });
 });

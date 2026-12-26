@@ -15,7 +15,7 @@ import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSq
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { importSourceModule, type ImportStagingRow } from '../contracts/imports-contract';
 import type { ImportJobSnapshot } from '../contracts/import-target-handler.types';
-import { reconcileInterrupted, remainingMark, type ImportPageMark } from '../match/import-interrupted';
+import { reconcileInterrupted, reconcileUpdated, remainingMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportMatchRow } from '../match/import-existing.types';
 import { saveLoadedRows, settleRowOutcomes } from '../outcomes/import-row-outcomes.store';
 import type { ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
@@ -65,7 +65,10 @@ export abstract class ImportRevertInterruptedPages {
   ): Promise<ImportRevertAdoption>;
 }
 
-const markedIds = (mark: ImportPageMark): number[] => [...new Set([...mark.missing, ...mark.keyless])];
+/** Rows whose record the page may have created. */
+const createdIds = (mark: ImportPageMark): number[] => [...new Set([...mark.missing, ...mark.keyless])];
+/** Those, and the ones that change a record the store had. */
+const markedIds = (mark: ImportPageMark): number[] => [...new Set([...createdIds(mark), ...(mark.updates ?? [])])];
 
 /** A `failed` table already left its marked rows as errors to check (`IMPORT_APPLY_INTERRUPTED`). */
 const isCut = (table: ImportApplyTableRow): table is ImportApplyTableRow & { page_mark: ImportPageMark } =>
@@ -87,7 +90,7 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
   async toCheck(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
     return (await this.repo.loadTables(db, storeId, runId))
       .filter((table) => table.status === 'failed' && table.page_mark !== null)
-      .reduce((sum, table) => sum + markedIds(table.page_mark as ImportPageMark).length, 0);
+      .reduce((sum, table) => sum + createdIds(table.page_mark as ImportPageMark).length, 0);
   }
 
   async adopt(
@@ -135,7 +138,10 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
         decisions: await this.repo.tableDecisions(tx, store_id, run_id, table.id),
       },
     };
-    const { adopted, rejected } = await reconcileInterrupted(handler, rows, table.page_mark, ctx);
+    const created = await reconcileInterrupted(handler, rows, table.page_mark, ctx);
+    const updated = await reconcileUpdated(handler, rows, table.page_mark, ctx);
+    const adopted = new Map([...created.adopted, ...updated.adopted]);
+    const rejected = new Set([...created.rejected, ...updated.rejected]);
     const results = [...adopted.values()] as ImportApplyRowResult[];
     if (handler && results.length > 0) await this.saveItems(tx, run, table, handler, rows, results, ctx, now);
     if (settle) await this.settleRows(tx, run, table, handler, rows, results, [...rejected], gone);
@@ -206,7 +212,6 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
       const origin = {
         table_id: table.id,
         row_ref: row.row_ref,
-        // An adopted row was created by definition.
         movement: result.movement ?? table.movement ?? ('create' as const),
         group_key: result.group_key ?? row.group_key ?? null,
         undo_mode: handler.undo,
@@ -238,8 +243,9 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
   }
 
   /**
-   * What each row says from now on. An adopted one is `created` (without its
-   * stock, which the cut page never loaded) and is not loaded again; one that
+   * What each row says from now on. An adopted one is `created` or `updated`
+   * (without its stock, which the cut page never loaded) and is not loaded
+   * again; one that
    * cannot be recognised stays as an error to check by hand.
    */
   private async settleRows(
@@ -257,7 +263,7 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     );
     const loaded: ImportLoadedRow[] = results.map((result) => ({
       row_id: Number(result.row_id),
-      outcome: 'created',
+      outcome: result.status === 'created' ? 'created' : result.status === 'updated' ? 'updated' : 'unchanged',
       entity: result.entity ?? table.target_key,
       entity_id: result.entity_id ?? result.items?.[0]?.entity_id ?? null,
       ...(withoutStock.has(Number(result.row_id)) ? { failure_code: IMPORT_STOCK_NOT_LOADED } : {}),
@@ -289,9 +295,9 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
       rejected.map((id) => ({ row_id: BigInt(id), error: IMPORT_APPLY_INTERRUPTED })),
     );
     await this.repo.addCounters(tx, run.store_id, run.id, {
-      created: loaded.length,
-      updated: 0,
-      skipped: 0,
+      created: loaded.filter((row) => row.outcome === 'created').length,
+      updated: loaded.filter((row) => row.outcome === 'updated').length,
+      skipped: loaded.filter((row) => row.outcome === 'unchanged').length,
       errors: rejected.length,
     });
     await this.forget(tx, run, table, [...loaded.map((row) => row.row_id), ...rejected, ...gone]);

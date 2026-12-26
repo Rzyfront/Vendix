@@ -374,6 +374,11 @@ function build() {
   const capabilities = new ImportPlanCapabilitiesService(poolFake as any);
   const hooks = { afterMove: jest.fn(async () => undefined) };
   const progress = { publish: jest.fn(async () => true), publishPersisted: jest.fn(async () => true) };
+  /** u4-06: the reread rescue has its own spec; here, who the sweep hands the run to. */
+  const rereads = {
+    acceptanceOf: jest.fn(async (): Promise<string | null> => null),
+    rescue: jest.fn(async () => true),
+  };
   const pause = new AiPauseService(
     prisma,
     dispatcher,
@@ -383,6 +388,7 @@ function build() {
     hooks as any,
     subscription as any,
     progress as any,
+    rereads as any,
   );
   const runWriter = new ImportAnalysisRunWriter(prisma);
   const staging = new ImportStagingWriterService(
@@ -459,10 +465,13 @@ function build() {
     pause,
     hooks,
     reader,
+    staging,
     processor,
     progress,
+    rereads,
     fastLane,
     fastJobs,
+    fastProbe,
     subscription,
     runs,
     redis,
@@ -2211,7 +2220,7 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
       expect(await sweep(w)).toEqual({ ...NOTHING, failed: 1 });
     });
 
-    it('si BullMQ no responde, o hay un job vivo o una relectura de páginas de esa importación, no cambia nada', async () => {
+    it('si BullMQ no responde, o hay un job vivo de esa importación, no cambia nada', async () => {
       const w = build();
       const { run } = await analysing(w);
       w.fastJobs.clear();
@@ -2220,12 +2229,226 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
       getJobs.mockRestore();
       w.fastJobs.set('otro-id', { state: 'delayed', data: { run_id: run.id, revision: runRow(w, run).revision } });
       expect(await sweep(w)).toEqual(NOTHING);
+      expect(runRow(w, run).status).toBe('analyzing');
+      expect(w.fastJobs.size).toBe(1);
+    });
+
+    it('una relectura de páginas sin job va a su rescate, nunca a la tarjeta de permiso ni a un análisis nuevo; con su job vivo no se toca', async () => {
+      const w = build();
+      const { run } = await analysing(w);
       w.fastJobs.clear();
       const [source] = w.db.rows('import_sources', { run_id: run.id });
-      source.ai_batches = [{ pages: [1], mode: 'reread', status: 'in_flight', dedup_id: 'x', estimate: 1 }];
+      const at = '2026-12-20T09:00:00.000Z';
+      source.ai_batches = [{ pages: [1], mode: 'reread', status: 'in_flight', dedup_id: 'x', estimate: 1, accepted_at: at }];
+      w.rereads.acceptanceOf.mockResolvedValue(at);
+
+      const alive = jest.spyOn(w.dispatcher, 'hasLiveReread').mockResolvedValue(true);
+      expect(await sweep(w)).toEqual(NOTHING);
+      expect(w.rereads.rescue).not.toHaveBeenCalled();
+
+      alive.mockResolvedValue(false);
+      w.progress.publishPersisted.mockClear();
+      expect(await sweep(w)).toEqual(NOTHING);
+      expect(w.rereads.rescue).toHaveBeenCalledTimes(1);
+      expect(w.rereads.rescue).toHaveBeenCalledWith(expect.objectContaining({ id: run.id }), { accepted_at: at, cutoff: expect.any(Date) });
+      // The author's open screen leaves «Leyendo».
+      expect(w.progress.publishPersisted).toHaveBeenCalledTimes(1);
+      expect(w.fastJobs.size).toBe(0);
+      expect(runRow(w, run).status).toBe('analyzing');
+    });
+  });
+
+  // ─── u5-29 ────────────────────────────────────────────────────────────────
+
+  /**
+   * Como dueño de una tienda que lee un PDF con IA, quiero que si el servidor
+   * se cae a mitad de una página, «Seguir sin IA» no me cargue media página, y
+   * que ninguna importación quede en «Analizando» sin que nadie la lea.
+   *
+   * Pasos: «Leer todo» → el servidor se cae guardando la página 3 → vuelve la
+   * tarjeta de permiso → «Seguir sin IA» → Revisar muestra solo las páginas 1 y 2.
+   */
+  describe('u5-29 · una página quedó escrita a medias', () => {
+    const table = (w: World, run: { id: number }, key: string) => w.db.rows('import_tables', { run_id: run.id, table_key: key })[0];
+    const cellsOf = (w: World, run: { id: number }) => stagedRows(w, run).map((r) => r.raw.edits?.['0'] ?? r.raw.cells[0]);
+    const read = (w: World, run: { public_id: string; id: number }, body: Record<string, unknown>) =>
+      asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { revision: runRow(w, run).revision, ...body } as any));
+
+    /** 8 pages: 1–2 saved; the process dies with page 3 written and page 4 not. */
+    async function halfWritten(w: World) {
+      const seeded = seedReading(w, AUTHOR_A, 8);
+      const job = await startReading(w, AUTHOR_A, seeded.run);
+      const real = w.staging.writeRows.bind(w.staging);
+      let dead!: () => void;
+      const died = new Promise<void>((resolve) => (dead = resolve));
+      const write = jest.spyOn(w.staging, 'writeRows').mockImplementation(async (...args) => {
+        if (args[1].table_key !== 'ai-p4') return real(...args);
+        dead();
+        return new Promise(() => undefined);
+      });
+      void runJob(w, job);
+      await died;
+      write.mockRestore();
+      job.state = 'failed';
+      expect(cellsOf(w, seeded.run)).toEqual(['Producto pág 1', 'Producto pág 2', 'Producto pág 3']);
+      silence(w, seeded.run);
+      return { ...seeded, job };
+    }
+
+    it('«Seguir sin IA»: cero filas de esa página; las otras y lo que la persona corrigió, intactos', async () => {
+      const w = build();
+      const { run, source } = await halfWritten(w);
+      stagedRows(w, run)[0].raw.edits = { '0': 'Corregido' };
+      expect(await sweep(w)).toEqual({ ...NOTHING, asked: 1 });
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(cellsOf(w, run)).toEqual(['Corregido', 'Producto pág 2']);
+      // Its spend stays counted, once.
+      expect(runRow(w, run).ai_usage.entries).toHaveLength(2);
+
+      await read(w, run, { mode: 'skip' });
+      expect(cellsOf(w, run)).toEqual(['Corregido', 'Producto pág 2']);
+      // No empty table asks to which module it goes.
+      expect(w.db.rows('import_tables', { run_id: run.id }).map((t) => t.table_key)).toEqual(['ai-p1', 'ai-p2']);
+      expect(sourceRow(w, source).pages_pending).toEqual([]);
+      expect(w.calls).toHaveLength(2);
+    });
+
+    it('un rango que deja fuera esa página tampoco la carga; lo que la persona agregó mientras tanto se conserva', async () => {
+      const w = build();
+      const { run, source } = await halfWritten(w);
+      await sweep(w);
+      // Written by hand while the card waits: nothing of a batch.
+      const own = table(w, run, 'ai-p1');
+      w.db.insert('import_staging_rows', {
+        run_id: run.id, store_id: STORE_A, organization_id: ORG, table_id: own.id, row_number: 2, row_ref: 'mano', raw: { cells: ['A mano', '1'] },
+      });
+      await read(w, run, { mode: 'range', ranges: [{ source_id: source.id, from: 5, to: 6 }] });
+      await drain(w);
+      expect(cellsOf(w, run).sort()).toEqual(['A mano', 'Producto pág 1', 'Producto pág 2', 'Producto pág 5', 'Producto pág 6']);
+    });
+
+    it('«Leer todo» otra vez: cada página queda una sola vez', async () => {
+      const w = build();
+      const { run } = await halfWritten(w);
+      await sweep(w);
+      await read(w, run, { mode: 'all' });
+      await drain(w);
+      expect(cellsOf(w, run)).toEqual(range(1, 8).map((n) => `Producto pág ${n}`));
+    });
+
+    it('una foto con varias partes: solo salen las filas de la parte a medias, y las tablas de otra tienda no se tocan', async () => {
+      const w = build();
+      const { run, source } = seedReading(w, AUTHOR_A, 4);
+      const job = await startReading(w, AUTHOR_A, run);
+      job.state = 'failed';
+      const staged = (store: number, runId: number, rows: number) => {
+        const t = w.db.insert('import_tables', {
+          run_id: runId, store_id: store, organization_id: ORG, source_id: source.id, table_key: 'ai-p1', status: 'pending', column_map: [{ header: 'Producto' }],
+        });
+        for (let n = 1; n <= rows; n++) {
+          w.db.insert('import_staging_rows', {
+            run_id: runId, store_id: store, organization_id: ORG, table_id: t.id, row_number: n, row_ref: `${store}:${n}`, raw: { cells: [`${store}-${n}`] },
+          });
+        }
+        return t;
+      };
+      const mine = staged(STORE_A, run.id, 5);
+      const other = seedReading(w, AUTHOR_B, 4, { status: 'ready' });
+      staged(STORE_B, other.run.id, 5);
+      sourceRow(w, source).ai_batches = [
+        { pages: [1], mode: 'strip', estimate: 10, tokens_in: 5, tokens_out: 5, calls: 1, dedup_id: 's1', status: 'saved' },
+        { pages: [1], mode: 'strip', estimate: 10, tokens_in: 0, tokens_out: 0, calls: 0, dedup_id: 's2', status: 'in_flight', staged_from: [{ table_key: 'ai-p1', after: 3 }] },
+      ];
+      silence(w, run);
+      expect(await sweep(w)).toEqual({ ...NOTHING, asked: 1 });
+      expect(cellsOf(w, run)).toEqual(['1-1', '1-2', '1-3']);
+      expect(mine.column_map).toEqual([{ header: 'Producto' }]);
+      expect(cellsOf(w, other.run)).toHaveLength(5);
+    });
+
+    it('si la base cae al descartarla no se pide el permiso con media página: el siguiente barrido lo hace entero', async () => {
+      const w = build();
+      const { run } = await halfWritten(w);
+      const real = w.prisma.import_staging_rows.deleteMany;
+      w.prisma.withoutScope().import_staging_rows.deleteMany = async () => Promise.reject(new Error('db down'));
       expect(await sweep(w)).toEqual(NOTHING);
       expect(runRow(w, run).status).toBe('analyzing');
-      expect(w.fastJobs.size).toBe(0);
+      expect(cellsOf(w, run)).toHaveLength(3);
+      w.prisma.withoutScope().import_staging_rows.deleteMany = real;
+      silence(w, run);
+      expect(await sweep(w)).toEqual({ ...NOTHING, asked: 1 });
+      expect(cellsOf(w, run)).toHaveLength(2);
+    });
+  });
+
+  describe('u5-29 · barrido: a quién espera y qué entrega', () => {
+    it('«Reanudar ahora» perdió su job y la programada sigue en la cola: se recupera una sola vez', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).topup = 100_000;
+      const now = importAiResumeNowJobId(run.public_id, 1);
+      await asUser(AUTHOR_A, () => w.pause.beginResume({ run_id: run.id, pause_seq: 1, job_id: now }));
+      silence(w, run);
+      expect(deferred.state).toBe('delayed');
+
+      const sweeps = await Promise.all([sweep(w), sweep(w)]);
+      expect(sweeps.every((r) => r.queued === 1)).toBe(true);
+      expect(w.queue.due().map((j) => j.id)).toEqual([now]);
+      expect(await sweep(w)).toEqual(NOTHING);
+      await drain(w);
+      // The scheduled one arrives late: its barrier reads nothing.
+      await runJob(w, deferred);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 8));
+      expect(paid(w)).toBe(4 * BATCH);
+    });
+
+    it('la reanudación que ganó fue la programada: mientras viva es de ella, y la que encola el barrido también cuenta', async () => {
+      const w = build();
+      const { run, deferred } = await scheduledPause(w);
+      w.poolOf(STORE_A).topup = 100_000;
+      await asUser(AUTHOR_A, () => w.pause.beginResume({ run_id: run.id, pause_seq: 1, job_id: deferred.id }));
+      silence(w, run);
+      expect(await sweep(w)).toEqual(NOTHING);
+      w.queue.jobs.delete(deferred.id);
+      expect(await sweep(w)).toEqual({ ...NOTHING, queued: 1 });
+      silence(w, run);
+      expect(await sweep(w)).toEqual(NOTHING);
+    });
+
+    it('la entrega a Revisar desapareció de Redis y un archivo no se pudo leer: se entrega lo leído, sin pedir permiso ni llamar a la IA', async () => {
+      const w = build();
+      const { run, source } = seedReading(w, AUTHOR_A, 4);
+      await startReading(w, AUTHOR_A, run);
+      // The app is misconfigured at the second batch: pages 3 and 4 stay pending.
+      w.hooksOfCall.before = (n) => {
+        if (n === 2) throw new VendixHttpException(ErrorCodes.AI_APP_001);
+      };
+      await drain(w);
+      expect(sourceRow(w, source).pages_pending).toEqual([3, 4]);
+      const [id] = [...w.fastJobs.keys()];
+      w.fastJobs.clear();
+      silence(w, run);
+      const [first, second] = await Promise.all([sweep(w), sweep(w)]);
+      expect([first, second].some((r) => r.queued === 1)).toBe(true);
+      expect(runRow(w, run).status).toBe('analyzing');
+      expect([...w.fastJobs.keys()]).toEqual([id]);
+      expect(w.fastJobs.get(id)?.data).toMatchObject({ phase: 'after_ai', run_id: run.id, store_id: STORE_A });
+      expect(w.calls).toHaveLength(2);
+      expect(w.queue.due()).toHaveLength(0);
+    });
+
+    it('dos importaciones sin quien las lea: las colas se leen una sola vez por barrido', async () => {
+      const w = build();
+      const runs = [AUTHOR_A, AUTHOR_B].map((who) => seedReading(w, who, 4, { ai_consent: null }).run);
+      runs.forEach((run) => silence(w, run));
+      const ai = jest.spyOn(w.queue, 'getJobs');
+      const fast = jest.spyOn(w.fastProbe, 'getJobs');
+      expect(await sweep(w)).toEqual({ ...NOTHING, queued: 2 });
+      expect([ai.mock.calls.length, fast.mock.calls.length]).toEqual([1, 1]);
+      // With nothing to ask, they are not read at all.
+      runs.forEach((run) => silence(w, run));
+      expect(await sweep(w)).toEqual(NOTHING);
+      expect(ai).toHaveBeenCalledTimes(1);
     });
   });
 

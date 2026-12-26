@@ -15,7 +15,9 @@ import type {
   MovementKind,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { isChosenRow, shownChanges } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
+import type { ImportOriginals } from '../match/import-interrupted';
 
 /**
  * Load job of the universal importer (odd/tasks/importador-universal.md §3.1
@@ -150,15 +152,20 @@ export interface ImportApplyRowResult extends ApplyRowResult {
    * its item in this run.
    */
   items?: ImportApplyRowItem[];
+  /** The import brought back the record an undo archived: its stock is loaded as the one of a new record. */
+  reactivated?: true;
   /** Group of its items when it is not the one of the row (`row.group_key`). */
   group_key?: string;
 }
+
+/** A row for the stock target; `movement` when it is not the one of the «Cantidad» column. */
+export type ImportDerivedRow = DerivedTargetRow & { movement?: MovementKind };
 
 /** One `import_run_items` row the handler already captured. */
 export interface ImportApplyRowItem {
   entity: string;
   entity_id: number;
-  action: 'created' | 'updated';
+  action: 'created' | 'updated' | 'linked';
   before: Record<string, unknown> | null;
   after: Record<string, unknown> | null;
   after_hash: string | null;
@@ -185,6 +192,12 @@ export interface ImportApplyHandlerHooks {
     rows: ImportStagingRow[],
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
   ): Promise<unknown>;
+  /**
+   * The records `rows` change, as they are before the writer runs, by entity
+   * and id. Only for a writer that commits on its own; by default,
+   * `snapshotBefore` of the target.
+   */
+  originalsOf?(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportOriginals>;
   afterCommit?(
     runPublicId: string,
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id'>,
@@ -238,6 +251,10 @@ export interface ImportApplyPageCtx extends ApplyCtx {
     movement: MovementKind | null;
     /** Resolved decision cards of the table, by kind. */
     decisions: Partial<Record<string, string>>;
+    /** What the records of the page said before its first attempt (`originalsOf`). */
+    originals?: ImportOriginals;
+    /** `Date.now()` after which no other repeated record is changed: the page has to close. */
+    deadline?: number;
     /**
      * Stores whose locks and permissions the run holds for this table: its
      * own and, in an organization run, the ones of `affectedStoreIds`.
@@ -379,6 +396,8 @@ export interface ImportStockNotLoaded {
   /** `multi_variant_cell`, `variants_without_quantity` or the code of the stock target. */
   reason: string;
   message: string;
+  /** The row only brought its quantity: its product stays as it was. */
+  nothing_saved?: boolean;
 }
 
 /** Entity of the variant items of a product row. */
@@ -408,7 +427,14 @@ export function rowsWithoutStockOwner(
   const out: ImportStockNotLoaded[] = [];
   for (const row of rows) {
     const result = byRow.get(row.id);
-    if (result?.status !== 'created' || emitted.has(row.id) || !((quantityOf(row) ?? 0) > 0)) continue;
+    // A repeated row says in the preview why its quantity moves no stock (§18.4.3).
+    if (result && isChosenRow(row)) {
+      const note = shownChanges(row.raw)?.stock_note;
+      if (note && result.status !== 'error' && !emitted.has(row.id)) out.push({ row_id: row.id, reason: note.code, message: note.message });
+      if (!result.reactivated || note) continue;
+    }
+    const loads = result?.status === 'created' || (result?.status === 'updated' && result.reactivated);
+    if (!loads || emitted.has(row.id) || !((quantityOf(row) ?? 0) > 0)) continue;
     const variants = (result.items ?? []).filter((item) => item.entity === IMPORT_VARIANT_ENTITY).length;
     if (variants > 1) {
       out.push({

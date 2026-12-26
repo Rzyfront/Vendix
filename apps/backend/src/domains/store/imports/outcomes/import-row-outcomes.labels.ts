@@ -1,6 +1,7 @@
-import { IMPORT_APPLY_INTERRUPTED } from '../apply/import-apply.types';
+import { IMPORT_APPLY_INTERRUPTED, IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { IMPORT_DEFERRED_LABELS, IMPORT_UNSUPPORTED_LABELS } from '../classify/cascade/target-labels';
 import type { ImportRowOutcome } from '../contracts/imports-contract';
+import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
 import { IMPORT_OUTCOME_CODES } from './import-row-outcomes.types';
 
@@ -8,7 +9,12 @@ import { IMPORT_OUTCOME_CODES } from './import-row-outcomes.types';
 const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   variants_without_quantity: 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.',
   multi_variant_cell: 'La fila trae varias variantes en una celda y no se sabe de cuál es la cantidad.',
+  stock_not_tracked: 'El producto no controla inventario.',
+  count_excluded: 'Elegiste no cargar los conteos: su inventario no cambió.',
+  IMPORT_APPROVAL_REJECTED: 'El conteo no fue aprobado: su inventario no cambió.',
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
+  stock_no_time: 'No alcanzó el tiempo para cargar su cantidad. Cárgala en Inventario → Ajustes → Carga con plantilla.',
+  [IMPORT_APPLY_INTERRUPTED.code]: 'La carga se interrumpió antes de registrar su cantidad.',
   [IMPORT_OUTCOME_CODES.stockOfExisting]:
     'El producto ya estaba en la tienda: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla.',
 };
@@ -35,10 +41,31 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   not_found_for_update: 'No existe un registro con ese código para actualizar.',
   orphan_variant: 'La fila es una variante y no se encontró su producto.',
   match_conflict: 'La fila coincide con más de un registro de la tienda.',
-  reference_missing: 'No existe la marca o la categoría que dice la fila.',
+  reference_missing: 'La marca o la categoría que dice la fila no existe o está archivada.',
   tax_not_found: 'El impuesto que dice la fila no existe en la tienda.',
   not_found: 'Un dato de la fila no existe en la tienda.',
+  sku_repeated_in_file: 'Otra hoja del archivo trae el mismo SKU.',
+  key_in_use: 'Un código o documento de la fila ya lo usa otro registro.',
+  // Repetidos que se actualizan, se reemplazan o se crean aparte
+  [IMPORT_CHOICE_CODES.keyInUse]: 'Para crearlo aparte, la fila necesita un código o documento que no esté en uso.',
+  [IMPORT_CHOICE_CODES.keyRequired]: 'Para crearlo aparte, la fila necesita su propio código o documento.',
+  invalid_sale_price: 'El precio de oferta debe ser mayor que 0 y menor que el precio de venta.',
+  tax_not_allowed: 'Los impuestos de la fila no se pueden usar juntos en un producto.',
+  lodging_product: 'Es la noche de un tipo de habitación: su nombre y su estado se cambian desde Hotelería.',
+  sale_not_allowed: 'Un insumo o un producto de uso interno no lleva precio de venta ni oferta.',
+  variant_not_allowed: 'A ese producto no se le pueden agregar variantes ahora.',
+  variant_repeated: 'El producto ya tiene esa variante con otro SKU.',
+  incomplete_address: 'A la dirección le falta la ciudad.',
+  record_busy: 'Otra operación estaba usando ese registro.',
+  page_time_exhausted: 'La fila no se alcanzó a cargar: vuelve a intentarlo.',
+  writer_rejected: 'Un dato de la fila no se puede guardar en ese registro.',
   // Clientes
+  document_repeated_in_file: 'Otra fila del archivo trae el mismo documento.',
+  other_store_conflict: 'No se pudo agregar a esta tienda un cliente de otra tienda.',
+  legal_person_needs_nit: 'Una persona jurídica se identifica con NIT.',
+  missing_legal_name: 'A la persona jurídica le falta la razón social.',
+  missing_city: 'A la dirección le falta la ciudad.',
+  invalid_municipality: 'El código DANE del municipio no existe.',
   customer_exists: 'Ya hay un cliente con ese documento.',
   email_in_use: 'El correo ya lo usa otra persona.',
   name_or_document_required: 'Falta el nombre o el documento.',
@@ -68,6 +95,9 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   [IMPORT_OUTCOME_CODES.duplicateInFile]: 'Se repite en el archivo y se dejó otra fila en su lugar.',
   [IMPORT_OUTCOME_CODES.tableSkipped]: 'Elegiste no importar esta hoja.',
   [IMPORT_OUTCOME_CODES.notWritten]: 'La fila no se cargó.',
+  [IMPORT_CHOICE_CODES.changed]: 'Cambió en tu tienda después de la vista previa y se dejó como está.',
+  [IMPORT_CHOICE_CODES.repeated]: 'Otra fila de la importación ya cambió este registro.',
+  [IMPORT_CHOICE_CODES.nothing]: 'El archivo dice lo mismo que ya tienes.',
   stock_not_loaded: 'Se guardó el producto, pero no su inventario.',
   blank: 'Fila vacía.',
   total: 'Fila de totales.',
@@ -88,6 +118,7 @@ export function importOutcomeReasonText(outcome: ImportRowOutcome, code: string 
       (IMPORT_DEFERRED_LABELS as Readonly<Record<string, string>>)[code ?? ''];
     return kind ? `${kind}: todavía no se carga aquí.` : 'Todavía no se carga aquí.';
   }
+  if (outcome === 'unchanged' && code === IMPORT_STOCK_NOT_LOADED) return 'El producto quedó como estaba: su inventario no se pudo cambiar.';
   if (code && REASON_TEXTS[code]) return REASON_TEXTS[code];
   return outcome === 'error' ? 'La fila tenía un error y no se cargó.' : null;
 }

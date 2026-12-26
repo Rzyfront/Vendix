@@ -40,8 +40,18 @@ export const IMPORT_EXISTING_CODES = {
 export const IMPORT_MATCH_FILTERS = ['existing', 'possible', 'other_store', 'none'] as const;
 export type ImportMatchFilter = (typeof IMPORT_MATCH_FILTERS)[number];
 
+/** `matched_by` of the rows a filter asks for; without one, of every repeated row. */
+export const importMatchedByFilter = (match?: ImportMatchFilter): string | null | { not: null; notIn?: string[] } =>
+  match === 'possible'
+    ? 'name'
+    : match === 'other_store'
+      ? IMPORT_MATCHED_OTHER_STORE
+      : match === 'none'
+        ? null
+        : { not: null, ...(match === 'existing' ? { notIn: ['name', IMPORT_MATCHED_OTHER_STORE] } : {}) };
+
 /** Row with its stored `matched_by`: a `skip` that is still part of its table. */
-export type ImportMatchRow = ImportStagingRow & { matched_by?: string | null };
+export type ImportMatchRow = ImportStagingRow & { matched_by?: string | null; existing_choice?: string | null };
 
 /** `true` for a row left out of the table: a `skip` that is not a repeated record. */
 export const isLeftOutRow = (row: ImportMatchRow): boolean => row.action === 'skip' && !row.matched_by;
@@ -55,7 +65,18 @@ export type ImportMatchIssue = ImportRowIssue & { match?: ImportStoredMatch };
 /** What the rule says of one row; no entry = new, nothing to say. */
 export type ImportExistingVerdict =
   /** Not loaded: `matched_by` and the reason go to the row. */
-  | { kind: 'skip'; matched_by: ImportMatchedBy; existing_id: number | null; issue: ImportMatchIssue }
+  | {
+      kind: 'skip';
+      matched_by: ImportMatchedBy;
+      existing_id: number | null;
+      issue: ImportMatchIssue;
+      /** The record is archived: by the undo of an import, or by a person. */
+      archived?: 'import' | 'person';
+      /** The key is of another row of its product. */
+      through?: 'product_row' | 'variant_row';
+      /** «Crear aparte» of a row without a key of its own: what to write, and where. */
+      separate?: { field: string; ask: string };
+    }
   /** Row error (two keys, two records). */
   | { kind: 'error'; issue: ImportRowIssue }
   /** The row is created, with a warning. */

@@ -142,12 +142,11 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
         }),
       );
       // Without cost it looks up the catalog product, like the Excel load; a
-      // product the catalog does not return leaves it at 0.
-      expect(products.searchProducts).toHaveBeenCalledOnceWith(
-        jasmine.objectContaining({ search: 'SKU-28' }),
-        1,
-        8,
-      );
+      // product the catalog does not return leaves it at 0. The lines with cost
+      // are asked after, for their serial mark and image.
+      const searched = products.searchProducts.calls.allArgs();
+      expect(searched[0]).toEqual([jasmine.objectContaining({ search: 'SKU-28' }), 1, 8]);
+      expect(searched.length).toBe(28);
       expect(items[27]).toEqual(jasmine.objectContaining<WizardItem>({ product_id: 127, unit_price: 0 }));
       expect(toast.success).toHaveBeenCalledWith('28 líneas de la importación cargadas');
     });
@@ -203,6 +202,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
           title: '2 líneas sin costo',
           hint: DOCUMENT_LINES_COPY.unpricedReceiptHint,
           labels: ['Variante (B-M)', 'Sin costo'],
+          keys: ['2:20', '3:'],
         },
       ]);
     });
@@ -233,6 +233,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       api.lines.and.returnValue(pending);
       const step = create();
       step.addProduct({ id: '7', name: 'Tornillo', price: 900, product_variants: [] } as unknown as Product);
+      products.searchProducts.and.returnValue(of({ products: [{ id: 8, final_price: 700, cost: 500 }] }));
       pending.next({
         lines: [
           { product_id: 7, sku: 'T-7', name: 'Tornillo', quantity: 1, unit_cost: 0 },
@@ -242,7 +243,6 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       });
       pending.complete();
 
-      expect(products.searchProducts).not.toHaveBeenCalled();
       expect(wizard.items().map((i) => i.unit_price)).toEqual([900, 0]);
       expect(step.importLinesNotices()[0].labels).toEqual(['Obsequio']);
     });
@@ -269,7 +269,46 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       create();
 
       expect(wizard.items().length).toBe(28);
-      expect(toast.warning).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.lookupError(1));
+      expect(toast.warning.calls.allArgs().flat().sort()).toEqual(
+        [DOCUMENT_LINES_COPY.lookupError(1), DOCUMENT_LINES_COPY.serialLookupError].sort(),
+      );
+      // The value, then one try for the marks: a throttled catalog is not insisted on.
+      expect(products.searchProducts).toHaveBeenCalledTimes(2);
+    });
+
+    it('las marcas llegan sin frenar las líneas, y también si la persona ya pasó de paso (u5-28)', () => {
+      const search = new Subject<{ products: unknown[] }>();
+      products.searchProducts.and.returnValue(search);
+      api.lines.and.returnValue(
+        of({ lines: [{ product_id: 1, sku: 'CEL', name: 'Celular', quantity: 1, unit_cost: 700 }], unmatched: [] }),
+      );
+      const fixture = TestBed.createComponent(ItemPickerStepComponent);
+      expect(wizard.items().length).toBe(1);
+      expect(fixture.componentInstance.importLinesLoading()).toBeFalse();
+
+      fixture.destroy();
+      search.next({ products: [{ id: 1, requires_serial_numbers: true }] });
+      expect(wizard.items()[0].requires_serial_numbers).toBeTrue();
+    });
+
+    it('una importación enorme no agota las consultas del panel: pregunta por 150 productos y lo dice (u5-28)', () => {
+      api.lines.and.returnValue(
+        of({
+          lines: Array.from({ length: 200 }, (_, i) => ({
+            product_id: i + 1,
+            sku: `S-${i}`,
+            name: null,
+            quantity: 1,
+            unit_cost: 10,
+          })),
+          unmatched: [],
+        }),
+      );
+      create();
+
+      expect(wizard.items().length).toBe(200);
+      expect(products.searchProducts).toHaveBeenCalledTimes(150);
+      expect(toast.warning).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.serialLookupError);
     });
 
     it('una línea sin costo ni SKU en un traslado queda en 0 y lo dice', () => {
@@ -287,6 +326,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
           title: '1 línea sin costo',
           hint: DOCUMENT_LINES_COPY.unpricedDispatchHint,
           labels: ['Sin código'],
+          keys: ['3:'],
         },
       ]);
       step.removeItem(0);
@@ -363,6 +403,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
           title: '1 línea con cantidad decimal',
           hint: DOCUMENT_LINES_COPY.fractionHint,
           labels: ['Cable: 2,5'],
+          keys: ['5:'],
         },
       ]);
 
@@ -390,6 +431,114 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       ]);
       expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(3, 1));
       expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
+    });
+
+    const shown = (step: ItemPickerStepComponent): [string, string[]][] =>
+      step.importLinesNotices().map((n) => [n.title, n.labels]);
+
+    describe('repetidas con y sin costo (u5-28)', () => {
+      const MIXED: ImportDocumentLine[] = [
+        { product_id: 7, sku: 'T-7', name: 'Tornillo', quantity: 1, unit_cost: 1000 },
+        { product_id: 7, sku: 'T-7', name: 'Tornillo', quantity: 99 },
+      ];
+      const NOTICE: [string, string[]] = [
+        '1 producto con unidades sin costo',
+        ['Tornillo: 99 unidades venían sin costo'],
+      ];
+
+      it('1 a $1.000 y 99 sin costo: dice el producto y las 99, también al volver al paso', () => {
+        api.lines.and.returnValue(of({ lines: MIXED, unmatched: [] }));
+        const step = create();
+
+        expect(wizard.items().map((i) => [i.dispatched_quantity, i.unit_price])).toEqual([[100, 1000]]);
+        expect(shown(step)).toEqual([NOTICE]);
+        const again = create();
+        expect(shown(again)).toEqual([NOTICE]);
+        again.dismissImportLinesNotice(again.importLinesNotices()[0]);
+        expect(shown(create())).toEqual([]);
+      });
+
+      it('todas sin costo: como antes, con el costo del catálogo y sin aviso', () => {
+        api.lines.and.returnValue(
+          of({ lines: MIXED.map(({ unit_cost, ...line }) => line), unmatched: [] }),
+        );
+        products.searchProducts.and.returnValue(of({ products: [{ id: 7, cost: 800 }] }));
+        const step = create();
+
+        expect(wizard.items().map((i) => [i.dispatched_quantity, i.unit_price])).toEqual([[100, 800]]);
+        expect(shown(step)).toEqual([]);
+      });
+
+      it('una línea sin costo que se suma a un ítem agregado a mano con valor también lo dice', () => {
+        const pending = new Subject<ImportDocumentLines>();
+        api.lines.and.returnValue(pending);
+        const step = create();
+        step.addProduct({ id: '8', name: 'Tuerca', price: 50, product_variants: [] } as unknown as Product);
+        pending.next({ lines: [{ product_id: 8, sku: null, name: 'Tuerca', quantity: 4 }], unmatched: [] });
+        pending.complete();
+
+        expect(shown(step)).toEqual([
+          ['1 producto con unidades sin costo', ['Tuerca: 4 unidades venían sin costo']],
+        ]);
+      });
+    });
+
+    it('una línea con costo conserva la marca de seriales y la imagen del producto, y su costo (u5-28)', () => {
+      api.lines.and.returnValue(
+        of({
+          lines: [
+            { product_id: 1, sku: 'CEL', name: 'Celular', quantity: 1, unit_cost: 700 },
+            { product_id: 2, product_variant_id: 20, sku: 'TAB-M', name: 'Tableta', quantity: 1, unit_cost: 0 },
+            { product_id: 3, sku: null, name: 'Cable', quantity: 1, unit_cost: 5 },
+          ],
+          unmatched: [],
+        }),
+      );
+      products.searchProducts.and.callFake(({ search }: { search: string }) => {
+        const catalog: Record<string, unknown> = {
+          CEL: { id: 1, cost: 9, final_price: 9, requires_serial_numbers: true, image_url: 'cel.webp' },
+          'TAB-M': { id: 2, cost: 9, final_price: 9, requires_serial_numbers: true, image: 'tab.webp' },
+          Cable: { id: 3, cost: 9, final_price: 9, requires_serial_numbers: false },
+        };
+        return of({ products: [catalog[search]] });
+      });
+      create();
+
+      expect(
+        wizard.items().map((i) => [i.unit_price, i.requires_serial_numbers, i.product_image_url || null]),
+      ).toEqual([
+        [700, true, 'cel.webp'],
+        [0, true, 'tab.webp'],
+        [5, false, null],
+      ]);
+    });
+
+    it('cerrar un aviso no oculta el de una línea que llega después (u5-28)', () => {
+      api.lines.and.returnValue(
+        of({
+          lines: [
+            { product_id: 5, sku: 'CAB', name: 'Cable', quantity: 2.5, unit_cost: 900 },
+            { product_id: 6, sku: 'TUB', name: 'Tubo', quantity: 1, unit_cost: 900 },
+          ],
+          unmatched: [],
+        }),
+      );
+      const step = create();
+      step.dismissImportLinesNotice(step.importLinesNotices()[0]);
+      expect(shown(step)).toEqual([]);
+
+      step.onQtyChange(1, 1.5);
+      expect(shown(step)).toEqual([['1 línea con cantidad decimal', ['Tubo: 1,5']]]);
+    });
+
+    it('otra importación en la misma remisión vuelve a avisar, aunque se haya cerrado el aviso (u5-28)', () => {
+      const step = create();
+      for (const notice of step.importLinesNotices()) step.dismissImportLinesNotice(notice);
+      expect(shown(step)).toEqual([]);
+
+      queryParams = { import_run: PUBLIC_ID, table: '43' };
+      api.lines.and.returnValue(of({ lines: [], unmatched: [{ row_ref: 'S1!A30', label: 'REF-1' }] }));
+      expect(shown(create())).toEqual([['1 línea sin producto', ['REF-1']]]);
     });
 
     it('muestra «2 líneas sin producto» con su etiqueta', () => {

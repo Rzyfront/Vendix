@@ -81,6 +81,17 @@ export function notOfRun(scope: ExistingReadScope, entity: string, id: string): 
       AND own."entity" = ${entity} AND own."entity_id" = ${Prisma.raw(id)} AND own."action" = 'created')`;
 }
 
+/** Archived by the undo of an import of this store: «Actualizar» may bring it back. */
+const undoneSql = (scope: ExistingReadScope, entity: string, id: string): Prisma.Sql =>
+  Prisma.sql`EXISTS (SELECT 1 FROM "import_run_items" gone
+    WHERE gone."entity" = ${entity} AND gone."entity_id" = ${Prisma.raw(id)} AND ${tenantSql({ store_id: scope.store_id }, 'gone')}
+      AND gone."action" = 'created' AND gone."revert_status" = 'reverted') AS undone`;
+
+const stateOf = (row: { active: boolean; undone?: boolean }): Pick<ExistingCandidate, 'active' | 'undone'> => ({
+  active: !!row.active,
+  ...(!row.active && row.undone ? { undone: true } : {}),
+});
+
 // ─── Products (store) ───────────────────────────────────────────────────────
 
 export interface ExistingProducts {
@@ -102,24 +113,25 @@ export async function readExistingProducts(
   const skus = unique(wanted.skus);
   const barcodes = unique(wanted.barcodes);
   const names = unique(wanted.names);
-  const candidate = (row: { id: number; name: string; active: boolean }): ExistingCandidate => ({
+  const undone = undoneSql(scope, 'products', 'p."id"');
+  const candidate = (row: { id: number; name: string; active: boolean; undone?: boolean }): ExistingCandidate => ({
     id: Number(row.id),
     label: row.name,
     here: true,
-    active: !!row.active,
+    ...stateOf(row),
   });
   if (skus.length > 0 || barcodes.length > 0) {
     const found = await importScopedQueryRaw<
-      { id: number; name: string; active: boolean; sku: string | null; barcode: string | null }[]
+      { id: number; name: string; active: boolean; undone: boolean; sku: string | null; barcode: string | null }[]
     >(
       db,
       importScopedSql`
-        SELECT p."id", p."name", (p."state"::text <> 'archived') AS active, p."sku", p."barcode"
+        SELECT p."id", p."name", (p."state"::text <> 'archived') AS active, ${undone}, p."sku", p."barcode"
         FROM "products" p
         WHERE ${tenantSql(store, 'p')} ${notOfRun(scope, 'products', 'p."id"')}
           AND (${clean('p."sku"')} = ANY(${skus}::text[]) OR ${clean('p."barcode"')} = ANY(${barcodes}::text[]))
         UNION ALL
-        SELECT p."id", p."name", (p."state"::text <> 'archived') AS active, v."sku", v."barcode"
+        SELECT p."id", p."name", (p."state"::text <> 'archived') AS active, ${undone}, v."sku", v."barcode"
         FROM "product_variants" v
         JOIN "products" p ON p."id" = v."product_id"
         WHERE ${tenantSql(store, 'p')} ${notOfRun(scope, 'products', 'p."id"')}
@@ -131,10 +143,10 @@ export async function readExistingProducts(
     }
   }
   if (names.length > 0) {
-    const found = await importScopedQueryRaw<{ id: number; name: string; active: boolean }[]>(
+    const found = await importScopedQueryRaw<{ id: number; name: string; active: boolean; undone: boolean }[]>(
       db,
       importScopedSql`
-        SELECT p."id", p."name", (p."state"::text <> 'archived') AS active FROM "products" p
+        SELECT p."id", p."name", (p."state"::text <> 'archived') AS active, ${undone} FROM "products" p
         WHERE ${tenantSql(store, 'p')} ${notOfRun(scope, 'products', 'p."id"')}
           AND ${sameLetters(['p."name"'], names)}`,
     );
@@ -204,15 +216,17 @@ export async function readExistingCustomers(
     document_number: string | null;
     email: string | null;
     active: boolean;
+    undone: boolean;
     here: boolean;
   };
   const columns = Prisma.sql`u."id", u."first_name", u."last_name", u."legal_name", u."document_type"::text AS document_type,
-    u."document_number", u."email", (u."state"::text <> 'archived') AS active, ${inStore} AS here`;
+    u."document_number", u."email", (u."state"::text <> 'archived') AS active,
+    ${undoneSql(scope, 'customers', 'u."id"')}, ${inStore} AS here`;
   const candidate = (row: Found): ExistingParty => ({
     id: Number(row.id),
     label: customerLabel(row),
     here: !!row.here,
-    active: !!row.active,
+    ...stateOf(row),
     document: { number: row.document_number, type: row.document_type },
   });
   if (documents.length > 0 || emails.length > 0) {
@@ -277,12 +291,12 @@ export async function readExistingSuppliers(
   const out: ExistingSuppliers = { code: new Map(), tax_id: new Map(), name: new Map() };
   if (codes.length + taxIds.length + names.length === 0) return out;
   const found = await importScopedQueryRaw<
-    { id: number; name: string; code: string | null; tax_id: string | null; document_type: string | null; active: boolean }[]
+    { id: number; name: string; code: string | null; tax_id: string | null; document_type: string | null; active: boolean; undone: boolean }[]
   >(
     db,
     importScopedSql`
       SELECT s."id", s."name", s."code", s."tax_id", s."document_type"::text AS document_type,
-        (s."state"::text <> 'archived') AS active
+        (s."state"::text <> 'archived') AS active, ${undoneSql(scope, 'suppliers', 's."id"')}
       FROM "suppliers" s
       WHERE ${tenantSql({ organization_id: scope.organization_id }, 's')} AND ${visibleSupplierSql(scope)}
         ${notOfRun(scope, 'suppliers', 's."id"')}
@@ -295,7 +309,7 @@ export async function readExistingSuppliers(
       id: Number(row.id),
       label: row.name,
       here: true,
-      active: !!row.active,
+      ...stateOf(row),
       document: { number: row.tax_id, type: row.document_type },
     };
     add(out.code, textKey(row.code), supplier);

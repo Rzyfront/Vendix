@@ -105,7 +105,7 @@ describe('B1 · retención', () => {
     // Lo que lee la persona: cuántos quedaron sin existencias, y cuáles.
     expect(imp.vista.tally.total.created_without_stock).toBe(sin + 50);
     const motivos = imp.vista.tally.tables.flatMap((x: any) => x.stock_reasons.map((m: any) => [m.code, m.count]));
-    expect(Object.fromEntries(motivos)).toEqual({ IMPORT_ROW_INTERRUPTED: 50, ...(sin ? { stock_busy: sin } : {}) });
+    expect(Object.fromEntries(motivos)).toEqual({ IMPORT_ROW_INTERRUPTED: 50, ...(sin ? { stock_no_time: sin } : {}) });
     const cortadas = await base.numero(
       `SELECT count(*) FROM import_row_outcomes o JOIN import_runs r ON r.id = o.run_id
        WHERE r.public_id = $1 AND o.outcome = 'created' AND o.failure_code = 'stock_not_loaded' AND o.row_number > 101`,

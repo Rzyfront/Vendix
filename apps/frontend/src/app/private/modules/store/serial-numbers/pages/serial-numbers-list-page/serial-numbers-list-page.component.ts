@@ -23,6 +23,9 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 import {
   SerialNumber,
@@ -80,6 +83,8 @@ const statusBadgeTransform = (value: SerialNumberStatus | string): string =>
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './serial-numbers-list-page.component.html',
 })
@@ -87,6 +92,8 @@ export class SerialNumbersListPageComponent implements OnInit {
   private readonly serialNumbersService = inject(SerialNumbersService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  /** «Importar» (importador), a la izquierda de «Refrescar», que sigue directo. */
+  protected readonly importEntry = injectImportEntry('serial_numbers');
 
   readonly serials = signal<SerialRowFlat[]>([]);
   readonly stats = signal<SerialNumbersStats>({

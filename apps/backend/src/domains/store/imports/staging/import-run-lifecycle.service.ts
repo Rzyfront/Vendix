@@ -34,7 +34,7 @@ import { ImportDuplicateFileCheck } from '../ingest/duplicate-file.check';
 import { ImportIngestService, type ImportIngestTarget, type ImportStoredObject } from '../ingest/import-ingest.service';
 import { ImportApplyLauncher } from './import-apply-launcher';
 import { ImportRunAccessService } from './import-run-access.service';
-import { ImportRunViewService } from './import-run-view.service';
+import { ImportRunViewService, type StagingMissingPermission } from './import-run-view.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
@@ -137,11 +137,7 @@ export class ImportRunLifecycleService {
       }
       if (block) throw this.stockEntryRefusal(block);
     }
-    if (view.missing_permissions.length > 0) {
-      throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, view.missing_permissions[0].message, {
-        missing_permissions: view.missing_permissions,
-      });
-    }
+    this.assertCanLoad(view.missing_permissions);
     if (!view.can_confirm) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'La importación todavía no está lista para cargar.');
     }
@@ -215,6 +211,15 @@ export class ImportRunLifecycleService {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
     assertImportTablesInScope(await this.view.scopedTablesOf(run));
+    // Said when it is pressed, not when the load ends: nothing moves.
+    this.assertCanLoad(await this.view.missingPermissionsOnContinue(run));
+    const erased = await this.view.erasedDocument(run);
+    if (erased) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, erased.message, {
+        reason: 'document_header_erased',
+        table_id: erased.table_id,
+      });
+    }
     const { block, snapshot } = await this.view.stockEntryOnContinue(run);
     if (block) throw this.stockEntryRefusal(block);
     const context = record(run.context);
@@ -230,6 +235,11 @@ export class ImportRunLifecycleService {
     if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.confirmed_revision }, 'continue');
     return { status: 'queued' };
+  }
+
+  private assertCanLoad(missing_permissions: StagingMissingPermission[]): void {
+    if (missing_permissions.length === 0) return;
+    throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, missing_permissions[0].message, { missing_permissions });
   }
 
   private stockEntryRefusal({ message, mapping_keys, path }: ImportStockEntryBlock): VendixHttpException {

@@ -5,6 +5,9 @@ import { IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { isRereadablePage } from '../extract/document/reread-pages';
+import { EXPENSE_DOCUMENT_ERASED_MESSAGE, ExpensesImportTarget } from '../adapters/expenses/expenses.import-target';
+import { anonymousImportColumnMap } from '../cleanup/import-retention.service';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY, stagingEditLease } from './import-run-access.service';
@@ -750,6 +753,28 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.launcher.launch).toHaveBeenCalledWith(expect.objectContaining({ public_id: partial.public_id }), 'continue');
   });
 
+  it('continuar sin el permiso de cargar responde 403 al pulsar y no cambia nada; lo ya cargado no lo pide', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { movement: 'create' });
+    Object.assign(fresh(w, run), { status: 'partial', undo_until: new Date(Date.now() + 48 * 3_600_000) });
+    const before = JSON.stringify([fresh(w, run), w.db.rows('import_tables', { id: tableId }), rowsOf(w, tableId)], (_, v) =>
+      typeof v === 'bigint' ? String(v) : v,
+    );
+    const without = { ...AUTHOR, permissions: ['store:imports:use'] };
+    const error: any = await expectHttp(asUser(without, () => w.lifecycle.continuePartial(run.public_id)), 403, 'SYS_FORBIDDEN_001');
+    expect(error.details ?? error.getResponse().details).toMatchObject({ missing_permissions: [{ target: 'products', movement: 'create' }] });
+    expect(
+      JSON.stringify([fresh(w, run), w.db.rows('import_tables', { id: tableId }), rowsOf(w, tableId)], (_, v) =>
+        typeof v === 'bigint' ? String(v) : v,
+      ),
+    ).toBe(before);
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+
+    w.db.rows('import_tables', { id: tableId })[0].status = 'applied';
+    await asUser(without, () => w.lifecycle.continuePartial(run.public_id));
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
   // ─── Reactivation (§9.4) ────────────────────────────────────────────────
 
   describe('reactivación de registros inactivos', () => {
@@ -1353,6 +1378,67 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       422,
       'IMPORT_AI_RANGE_INVALID',
     );
+  });
+
+  it('u4-06: una página excluida queda marcada como excluida aunque se hubiera leído, y su compañera de lote sigue fallida', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+      source: {
+        format_class: 'pdf',
+        pages_total: 4,
+        pages_failed_ai: [{ page: 4, code: 'timeout' }],
+        ai_batches: [
+          { pages: [3, 4], status: 'failed' },
+          { pages: [3], mode: 'reread', status: 'saved' },
+        ],
+      },
+    });
+    await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [1, 3] }));
+    const s = w.db.rows('import_sources', { id: source.id })[0];
+    expect(s.ai_batches.map((b: any) => [b.pages, b.status])).toEqual([
+      [[3], 'excluded'],
+      [[4], 'failed'],
+      [[3], 'saved'],
+      [[1, 3], 'excluded'],
+    ]);
+    expect(s.pages_failed_ai).toEqual([{ page: 4, code: 'timeout' }]);
+  });
+
+  it('u4-06: páginas 3–4 failed_ai escritas a mano → se puede cargar; si una tabla queda fuera, la página vuelve a frenar', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+      source: { format_class: 'pdf', pages_total: 4, pages_failed_ai: [{ page: 3, code: 'timeout' }, { page: 4, code: 'timeout' }], ai_batches: [{ pages: [3, 4], status: 'failed' }] },
+    });
+    const canConfirm = async () => (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).can_confirm;
+    const write = async (page: number) => {
+      const { table_id } = await asUser(AUTHOR, () =>
+        w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id, page }),
+      );
+      return w.db.rows('import_tables', { id: BigInt(table_id) })[0];
+    };
+    expect(await canConfirm()).toBe(false);
+    await write(3);
+    expect(await canConfirm()).toBe(false);
+    const manual = await write(4);
+    expect(await canConfirm()).toBe(true);
+    manual.status = 'skipped';
+    expect(await canConfirm()).toBe(false);
+  });
+
+  it('u4-06: excluir un texto que la IA ya leyó deja la marca; uno que nunca leyó no la necesita', async () => {
+    for (const [batches, expected] of [
+      [[{ pages: [1], mode: 'free_text', status: 'saved' }], ['saved', 'excluded']],
+      [[], []],
+    ] as [unknown[], string[]][]) {
+      const w = build();
+      const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+        source: { format_class: 'text', pages_total: 1, ai_batches: batches },
+      });
+      await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [1] }));
+      const s = w.db.rows('import_sources', { id: source.id })[0];
+      expect(s.ai_batches.map((b: any) => b.status)).toEqual(expected);
+      expect(isRereadablePage(s as any, 1)).toBe(false);
+    }
   });
 
   it('extender dos veces → la segunda responde 409', async () => {
@@ -2799,5 +2885,78 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     const { run } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
     Object.assign(fresh(w, run), { status: 'completed', completed_at: new Date(), undo_until: new Date(Date.now() + 86_400_000) });
     expect((await at(w, run)).available_actions.filter((a) => /revert|undo/.test(a))).toEqual([]);
+  });
+});
+
+/**
+ * Como dueño de una tienda, al tocar «Continuar» en una factura de gastos a
+ * medio cargar cuya fecha y total ya se borraron, quiero que me digan por qué
+ * no se puede, para no terminar con gastos incompletos (u5-19, §4.4).
+ */
+describe('«Continuar» una factura sin su encabezado (u5-19)', () => {
+  useImportScope();
+  const HEADER = [
+    { key: 'Establecimiento', value: 'Papelería El Cid' },
+    { key: 'Fecha', value: '05/12/2026' },
+    { key: 'Total', value: '$ 45.000' },
+  ];
+  const LINES = [
+    { column_index: 0, header: 'Descripción', field: 'description', decided_by: 'rule' },
+    { column_index: 1, header: 'Valor', field: 'amount', decided_by: 'rule' },
+  ];
+  /** Whoever continues may still load Gastos: here only the erased header is on trial. */
+  const SPENDER = { ...AUTHOR, permissions: [...AUTHOR.permissions, ...IMPORT_TARGET_PERMISSIONS.expenses.load.create!] };
+  /** The real adapter of Gastos: it is the one that says when a receipt lost its header. */
+  const expenses = new ExpensesImportTarget({} as never, {} as never, {} as never);
+
+  async function partial(table: { document_header: unknown; column_map: unknown }, data: Record<string, unknown> = {}) {
+    const w = build({ handlers: [products, expenses as any] });
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], { movement: 'create' });
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'expenses', movement: 'create', status: 'ready', ...table, ...data });
+    Object.assign(fresh(w, run), {
+      status: 'partial',
+      created_at: new Date(Date.now() - 8 * 86_400_000),
+      undo_until: new Date(Date.now() + 2 * 86_400_000),
+    });
+    return { w, run, go: () => asUser(SPENDER, () => w.lifecycle.continuePartial(run.public_id)) };
+  }
+  /** What retention leaves at `min(undo_until, created_at + 7 d)`. */
+  const erased = { document_header: null, column_map: anonymousImportColumnMap(LINES, 'headers') };
+
+  it('responde 409 con su texto, no manda nada a cargar y la importación sigue como estaba', async () => {
+    const { w, run, go } = await partial(erased);
+    const error = await expectHttp(go(), 409, 'IMPORT_RUN_STATE_CONFLICT');
+    expect(JSON.stringify(error.getResponse())).toContain(EXPENSE_DOCUMENT_ERASED_MESSAGE);
+    expect((error.getResponse() as any).details.reason).toBe('document_header_erased');
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+    expect(fresh(w, run).status).toBe('partial');
+  });
+
+  it('con su encabezado todavía guardado, continúa', async () => {
+    const { w, run, go } = await partial({ document_header: HEADER, column_map: LINES });
+    await go();
+    expect(w.launcher.launch).toHaveBeenCalledTimes(1);
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
+  it('una lista de gastos con su columna de fecha continúa aunque se borren los encabezados', async () => {
+    const { run, w, go } = await partial({
+      document_header: null,
+      column_map: anonymousImportColumnMap([...LINES, { column_index: 2, header: 'Fecha', field: 'expense_date' }], 'headers'),
+    });
+    await go();
+    expect(fresh(w, run).status).toBe('queued');
+  });
+
+  it('una factura ya cargada, o que nadie va a cargar, no frena el resto', async () => {
+    for (const status of ['applied', 'failed', 'skipped']) {
+      const { run, w, go } = await partial(erased, { status });
+      await go();
+      expect([status, fresh(w, run).status]).toEqual([status, 'queued']);
+    }
+    const { run, w, go } = await partial(erased);
+    w.db.rows('import_staging_rows', { run_id: run.id }).forEach((row) => (row.action = 'error'));
+    await go();
+    expect(fresh(w, run).status).toBe('queued');
   });
 });

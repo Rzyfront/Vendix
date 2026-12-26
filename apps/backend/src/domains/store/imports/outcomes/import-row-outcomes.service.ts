@@ -32,6 +32,9 @@ export interface ImportRowOutcomeView {
  */
 const DROPPED_RETRY_STATUSES = ['cancelled', 'expired', 'failed', 'reverted'];
 
+const stockReasonsView = (reasons: Record<string, number> | undefined) =>
+  Object.entries(reasons ?? {}).map(([code, count]) => ({ code, count, text: importStockReasonText(code) }));
+
 const rowsText = (rows: number): string => `${rows} ${rows === 1 ? 'reintentada' : 'reintentadas'}`;
 
 interface TableNames {
@@ -78,16 +81,14 @@ export class ImportRowOutcomesService {
         ...tally,
         tables: tally.tables.map((table) => {
           const named = byId.get(table.table_id);
+          const { updated_stock_reasons, ...rest } = table;
           return {
-            ...table,
+            ...rest,
             file_name: names.files.get(table.source_id) ?? '',
             locator: named?.locator ?? '',
             label: tableLabel(named),
-            stock_reasons: Object.entries(table.stock_reasons ?? {}).map(([code, count]) => ({
-              code,
-              count,
-              text: importStockReasonText(code),
-            })),
+            stock_reasons: stockReasonsView(table.stock_reasons),
+            ...(updated_stock_reasons ? { updated_stock_reasons: stockReasonsView(updated_stock_reasons) } : {}),
             ...(table.received === null ? { notice: IMPORT_TALLY_NEEDS_ANALYSIS } : {}),
           };
         }),

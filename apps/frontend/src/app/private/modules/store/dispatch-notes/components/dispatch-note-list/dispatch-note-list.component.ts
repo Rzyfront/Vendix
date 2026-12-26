@@ -44,6 +44,8 @@ import {
   REASON_LABELS,
 } from '../../constants/dispatch-note.constants';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { AssignRouteModalComponent } from '../assign-route-modal/assign-route-modal.component';
 import { InvoiceModalComponent } from '../invoice-modal/invoice-modal.component';
 import {
@@ -54,6 +56,7 @@ import {
   DispatchNoteReason,
 } from '../../interfaces/dispatch-note.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import {
@@ -85,6 +88,8 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
     CardComponent,
     AssignRouteModalComponent,
     InvoiceModalComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './dispatch-note-list.component.html',
   styleUrls: ['./dispatch-note-list.component.scss'],
@@ -98,6 +103,8 @@ export class DispatchNoteListComponent {
   private destroyRef = inject(DestroyRef);
   private router = inject(Router);
   private authFacade = inject(AuthFacade);
+  /** «Importar»: las líneas de un archivo para una remisión nueva (importador). */
+  protected readonly importEntry = injectImportEntry('document_lines', 'store:dispatch_notes:create');
 
   readonly viewDetail = output<DispatchNote>();
   readonly create = output<void>();
@@ -196,13 +203,20 @@ export class DispatchNoteListComponent {
   // 'Operaciones masivas' solo se ofrece a quien puede imprimir, confirmar,
   // entregar o anular. Es `computed` para reaccionar al snapshot de permisos;
   // el backend sigue siendo el límite real de autorización.
-  readonly dropdown_actions = computed<DropdownAction[]>(() => {
-    const canBulk = this.authFacade.hasAnyPermission([
+  private readonly canBulk = computed(() =>
+    this.authFacade.hasAnyPermission([
       'store:dispatch_notes:print',
       'store:dispatch_notes:confirm',
       'store:dispatch_notes:deliver',
       'store:dispatch_notes:void',
-    ]);
+    ]),
+  );
+
+  /** Con una sola acción, «Nueva Remisión» sigue directa e «Importar» va a su izquierda. */
+  protected readonly importBeside = computed(() => this.importEntry.visible() && !this.canBulk());
+
+  readonly dropdown_actions = computed<DropdownAction[]>(() => {
+    const canBulk = this.canBulk();
     const all: DropdownAction[] = [
       {
         label: 'Nueva Remisión',
@@ -210,6 +224,7 @@ export class DispatchNoteListComponent {
         action: 'create',
         variant: 'primary',
       },
+      ...(canBulk && this.importEntry.visible() ? [IMPORT_MENU_ACTION] : []),
       {
         label: 'Operaciones masivas',
         icon: 'list-checks',
@@ -551,6 +566,9 @@ export class DispatchNoteListComponent {
         break;
       case 'bulk-operations':
         this.navigateToBulkPage();
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
     }
   }

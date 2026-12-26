@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, HttpStatus, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
@@ -23,6 +23,7 @@ import {
   type AiReadMode,
 } from '../contracts/imports-contract';
 import { AiPauseService } from '../analysis/ai-pause.service';
+import { PageRereadService } from '../extract/document/page-reread.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { AiConsentService } from './ai-consent.service';
 
@@ -91,6 +92,48 @@ export class AiResumeDto {
   at_reset?: boolean;
 }
 
+export class RereadPageDto {
+  @ApiProperty({ minimum: 1 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  source_id: number;
+
+  @ApiProperty({ minimum: 1 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  n: number;
+}
+
+/** `POST store/imports/:public_id/pages/reread` (§7.6): `pages` or `selector`, never both. */
+export class RereadPagesDto {
+  @ApiProperty({ minimum: 0 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  revision: number;
+
+  /** `false` or absent: what it would cost and replace, without spending. */
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  confirm_replace?: boolean;
+
+  @ApiPropertyOptional({ type: [RereadPageDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(IMPORT_LIMITS.maxPagesTotal)
+  @ValidateNested({ each: true })
+  @Type(() => RereadPageDto)
+  pages?: RereadPageDto[];
+
+  @ApiPropertyOptional({ enum: ['failed_ai', 'improvable'] })
+  @IsOptional()
+  @IsIn(['failed_ai', 'improvable'])
+  selector?: 'failed_ai' | 'improvable';
+}
+
 /**
  * AI endpoints of the universal importer (§7.2, §8.4). u4-04 owns `ai-read`;
  * u4-05 adds `ai-resume` and u4-06 the reread here, in that order.
@@ -108,6 +151,7 @@ export class ImportAiController {
     private readonly responseService: ResponseService,
     private readonly access: ImportRunAccessService,
     private readonly pauses: AiPauseService,
+    private readonly pages: PageRereadService,
   ) {}
 
   @Post(':public_id/ai-read')
@@ -157,5 +201,40 @@ export class ImportAiController {
       result,
       dto.at_reset ? 'Reanudaremos la lectura cuando vuelva tu saldo de IA' : 'Lectura con IA reanudada',
     );
+  }
+
+  /**
+   * u4-06 (§7.6): «Volver a intentar» and «Mejorar con IA», one page or many.
+   * Without `confirm_replace` it answers the cost and what would be replaced;
+   * with it, the pages are read again.
+   */
+  @Post(':public_id/pages/reread')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  @ApiOperation({ summary: 'Volver a leer páginas con IA (en seco o confirmado)' })
+  async reread(@Param('public_id') publicId: string, @Body() dto: RereadPagesDto) {
+    assertImportAiReadOn();
+    const result = await this.pages.reread(publicId, {
+      revision: dto.revision,
+      confirm_replace: dto.confirm_replace === true,
+      ...(dto.pages ? { pages: dto.pages.map((p) => ({ source_id: p.source_id, n: p.n })) } : {}),
+      ...(dto.selector ? { selector: dto.selector } : {}),
+    });
+    return this.responseService.success(
+      result,
+      dto.confirm_replace ? 'Estamos volviendo a leer las páginas' : 'Esto costaría volver a leer',
+    );
+  }
+
+  /** u4-06 (§7.6, §11.2): one page of the original, for its author or `store:imports:read`. */
+  @Get(':public_id/sources/:source_id/pages/:n')
+  @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
+  @ApiOperation({ summary: 'Ver una página del archivo original' })
+  async page(
+    @Param('public_id') publicId: string,
+    @Param('source_id', ParseIntPipe) sourceId: number,
+    @Param('n', ParseIntPipe) n: number,
+  ) {
+    return this.responseService.success(await this.pages.page(publicId, sourceId, n), 'Página del archivo');
   }
 }

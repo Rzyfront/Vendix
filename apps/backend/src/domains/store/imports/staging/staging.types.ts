@@ -8,6 +8,8 @@ import type {
   MovementKind,
   NeedsInputReason,
 } from '../contracts/imports-contract';
+import type { ImportExistingChoice } from '../contracts/import-decisions';
+import type { ImportShownChanges } from '../match/import-existing-choice';
 
 /**
  * Internal shapes of the staging unit (odd/tasks/importador-universal.md §4.6,
@@ -74,6 +76,10 @@ export interface StagingRaw {
   added_from?: string;
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
+  /** What the preview showed that a chosen row changes; the load compares it. */
+  shown?: ImportShownChanges;
+  /** Record the person chose to change (`choiceRecordOf`): the choice is not for another one. */
+  chosen_for?: string;
   layout_dropped?: boolean;
   /** Set by the extractor; survives revalidation (only `errors` is rebuilt). */
   doubt?: StagingRowDoubt;
@@ -165,6 +171,8 @@ export interface StagingRowRecord {
   existing_id: number | null;
   /** What it matched of the store (`match/import-existing.types.ts`); the row is then `skip`. */
   matched_by?: string | null;
+  /** What the person does with it (`IMPORT_EXISTING_CHOICES`). */
+  existing_choice?: string | null;
   errors: unknown;
   edited: boolean;
   excluded: boolean;
@@ -279,6 +287,7 @@ export interface StagingRowUpdate {
   status?: ImportRowStatus;
   existing_id?: number | null;
   matched_by?: string | null;
+  existing_choice?: ImportExistingChoice;
   errors?: ImportRowIssue[];
   excluded?: boolean;
   /** `null` clears it: the row has no doubts. */

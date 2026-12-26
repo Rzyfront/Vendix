@@ -6,21 +6,30 @@ import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
-import { IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
   IMPORT_MOVEMENT_CATALOG,
   IMPORT_TARGET_MOVEMENTS,
+  importCanLoad,
+  importAiBatchDedupId,
   isImportMovementKind,
   isImportTargetKey,
   type FieldSpec,
   type ImportDecisionView,
   type ImportRelationTarget,
-  type ImportRunView,
   type ImportTargetKey,
   type MovementKind,
+  type ImportRowChoice,
+  type ImportSetExistingChoiceRequest,
+  type ImportSetExistingChoiceResult,
+  type ImportSetExistingChoicesRequest,
   type RelationSpec,
 } from '../contracts/imports-contract';
+import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
+import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
+import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, isChangingChoice } from '../match/import-existing-choice';
+import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
@@ -141,7 +150,7 @@ export class ImportStagingService {
   }
 
   /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
-  private async locationsChanged(run: StagingRunRecord, seen: Pick<ImportRunView, 'stock_entry'> & { decisions: ImportDecisionView[] }): Promise<boolean> {
+  private async locationsChanged(run: StagingRunRecord, seen: Pick<Awaited<ReturnType<ImportRunViewService['view']>>, 'stock_entry'> & { decisions: ImportDecisionView[] }): Promise<boolean> {
     const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
     if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
     const active = await this.prisma.inventory_locations.findMany({
@@ -151,6 +160,39 @@ export class ImportStagingService {
     if (cards.length === 0) return active.length > 0;
     const ids = new Set(active.map((l) => String(l.id)));
     return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
+  }
+
+  /**
+   * «Reintentar filas con error»: the rows that were fine and only missed
+   * their turn (another operation had the record, the time ran out) are read
+   * again, so they are ready to load, with the choice they had and what they
+   * change TODAY. The other ones keep their error until the person corrects
+   * them. A failure here leaves the retry as it was; asking again repeats it.
+   */
+  async reviewRetried(publicId: string): Promise<void> {
+    try {
+      const run = await this.access.authored(publicId);
+      if (!this.access.isEditable(run) || stagingEditLease(run)) return;
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: {
+          run_id: run.id,
+          status: 'error',
+          excluded: false,
+          OR: IMPORT_MISSED_TURN_CODES.map((code) => ({ errors: { array_contains: [{ code }] } })),
+        },
+        select: { id: true, table_id: true },
+        orderBy: { id: 'asc' },
+      })) as Pick<StagingRowRecord, 'id' | 'table_id'>[];
+      if (rows.length === 0) return;
+      await this.access.edit(run, run.revision, async (bumped) => {
+        for (const tableId of new Set(rows.map((row) => row.table_id))) {
+          await this.validation.revalidateRows(bumped, tableId, rows.filter((row) => row.table_id === tableId).map((row) => row.id));
+        }
+        await this.decisions.settle(bumped);
+      });
+    } catch (error) {
+      this.logger.warn(`Import run ${publicId}: retried rows not read again: ${(error as Error)?.message}`);
+    }
   }
 
   // ─── Rows ───────────────────────────────────────────────────────────────
@@ -322,6 +364,93 @@ export class ImportStagingService {
       await this.decisions.settle(bumped);
       return { updated, revision: bumped.revision };
     });
+  }
+
+  /**
+   * What to do with a repeated row (§18.4.3); in Products, with its whole
+   * product. The rows are validated again: what each one changes is worked
+   * out, and stored, with the choice.
+   */
+  async setExistingChoice(
+    publicId: string,
+    tableId: bigint,
+    rowRef: string,
+    body: ImportSetExistingChoiceRequest,
+  ): Promise<ImportSetExistingChoiceResult & { row: StagingRowView | null }> {
+    const { run, table } = await this.start(publicId, tableId, body.revision);
+    this.assertChoice(table, body.choice);
+    const row = await this.row(run.id, tableId, rowRef);
+    if (row.excluded || !row.matched_by) throw invalid('Esta fila no repite nada de tu tienda: no hay qué elegir.', { reason: 'not_repeated' });
+    if (!choicesFor(row).includes(body.choice)) throw this.choiceRefusal(row);
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const ids = await this.validation.choiceGroup(bumped, tableId, [row]);
+      const updated = await this.storeChoice(run.id, tableId, body.choice, { id: { in: ids } });
+      await this.validation.revalidateRows(bumped, tableId, ids);
+      await this.decisions.settle(bumped);
+      const [view] = await this.rowViews(bumped, tableId, [rowRef]);
+      return { revision: bumped.revision, updated, left: 0, row: view ?? null };
+    });
+  }
+
+  /** The same for every repeated row of the table, or only the ones of a `match`. */
+  async setExistingChoices(publicId: string, tableId: bigint, body: ImportSetExistingChoicesRequest): Promise<ImportSetExistingChoiceResult> {
+    const { run, table } = await this.start(publicId, tableId, body.revision);
+    this.assertChoice(table, body.choice);
+    if (body.match === 'other_store' && !choicesFor({ matched_by: IMPORT_MATCHED_OTHER_STORE }).includes(body.choice)) {
+      throw this.choiceRefusal({ matched_by: IMPORT_MATCHED_OTHER_STORE });
+    }
+    const where: Prisma.import_staging_rowsWhereInput = { matched_by: importMatchedByFilter(body.match) };
+    const repeated = await this.prisma.import_staging_rows.count({ where: { ...where, run_id: run.id, table_id: tableId, excluded: false } });
+    if (repeated === 0) throw invalid('Ninguna fila de esta tabla repite algo de tu tienda.', { reason: 'not_repeated' });
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const updated = await this.storeChoice(run.id, tableId, body.choice, where);
+      if (updated > 0) await this.validation.revalidateTable(bumped, tableId);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision, updated, left: repeated - updated };
+    });
+  }
+
+  /** Stores the choice in the repeated rows of `where` that accept it. */
+  private async storeChoice(
+    runId: number,
+    tableId: bigint,
+    choice: ImportRowChoice,
+    where: Prisma.import_staging_rowsWhereInput,
+  ): Promise<number> {
+    const accepts: Prisma.import_staging_rowsWhereInput =
+      choice === 'replace'
+        ? { existing_id: { not: null } }
+        : choice === 'update'
+          ? { OR: [{ existing_id: { not: null } }, { matched_by: IMPORT_MATCHED_OTHER_STORE }] }
+          : {};
+    const done = await this.prisma.import_staging_rows.updateMany({
+      where: { AND: [where, accepts], run_id: runId, table_id: tableId, excluded: false, matched_by: { not: null } },
+      data: { existing_choice: choice, row_version: { increment: 1 } },
+    });
+    return done?.count ?? 0;
+  }
+
+  /** 422 while the phase does not offer the answer; 403 without the permission to update the module. */
+  private assertChoice(table: StagingTableRecord, choice: ImportRowChoice): void {
+    const target = table.target_key ?? '';
+    if (!IMPORT_CHOICE_TARGETS.includes(target) || !isImportTargetKey(target) || !importKeepsExisting(table.movement)) {
+      throw invalid('En esta tabla no se elige qué hacer con los repetidos.', { reason: 'choice_not_offered' });
+    }
+    if (!IMPORT_ENABLED_SCOPE.existing_choices.includes(choice)) {
+      throw invalid('Por ahora los registros que ya existen se dejan como están; cambiarlos llega en una próxima versión.', { reason: 'choice_off', choice });
+    }
+    if (isChangingChoice(choice) && !importCanLoad(target, IMPORT_CHOSEN_MOVEMENT, this.access.context().permissions ?? [])) {
+      throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, `No tienes permiso para actualizar ${IMPORT_TARGET_LABELS[target] ?? target}.`, {
+        target,
+        movement: IMPORT_CHOSEN_MOVEMENT,
+      });
+    }
+  }
+
+  private choiceRefusal(row: Pick<StagingRowRecord, 'matched_by'>): VendixHttpException {
+    return row.matched_by === IMPORT_MATCHED_OTHER_STORE
+      ? invalid('Es un cliente de otra tienda de tu organización: solo puedes agregarlo a esta tienda, crear otro o dejarlo como está.', { reason: 'other_store' })
+      : invalid('Esta fila repite otra del mismo archivo: no hay un registro que cambiar.', { reason: 'same_file' });
   }
 
   /** «Agregar fila» (any table): `count` empty rows at the end. */
@@ -757,7 +886,7 @@ export class ImportStagingService {
         await this.forEachRow(run.id, table.id, async (rows) => {
           for (const row of rows) {
             const page = rowPage(row.row_ref);
-            const tablePage = /^(?:ai-)?p(\d+)$/.exec(table.table_key);
+            const tablePage = /^(?:ai-)?p(\d+)(?:-?t\d+)?$/.exec(table.table_key);
             if ((page !== null && set.has(page)) || (page === null && tablePage && set.has(Number(tablePage[1])))) doomed.push(row.id);
           }
         });
@@ -781,18 +910,56 @@ export class ImportStagingService {
         data: {
           pages_failed_ai: json(failed.filter((p) => !set.has(p.page))),
           pages_pending: (source.pages_pending ?? []).filter((p) => !set.has(p)),
-          ai_batches: json(
-            batches.map((b) =>
-              b.status === 'failed' && Array.isArray(b.pages) && (b.pages as number[]).some((p) => set.has(p))
-                ? { ...b, status: 'excluded' }
-                : b,
-            ),
-          ),
+          ai_batches: json(this.excludedBatches(run.public_id, source, batches, set)),
         },
       });
       await this.decisions.settle(bumped, { leaveAiWait: await this.noAiPagesLeft(run.id) });
       return { revision: bumped.revision, rows_removed };
     });
+  }
+
+  /**
+   * `ai_batches` without those pages: the failed batches become `excluded`
+   * (a batch of two pages with one left out is cut, the other stays failed),
+   * and the pages whose last batch is not one of those get their own `excluded` mark, so
+   * «Mejorar con IA» never brings back a page the person left out (§7.6).
+   */
+  private excludedBatches(
+    publicId: string,
+    source: StagingSourceRecord,
+    batches: Record<string, unknown>[],
+    set: ReadonlySet<number>,
+  ): Record<string, unknown>[] {
+    const out = batches.flatMap((b) => {
+      const pages = Array.isArray(b.pages) ? (b.pages as number[]) : [];
+      const gone = pages.filter((p) => set.has(p));
+      if (b.status !== 'failed' || !gone.length) return [b];
+      const kept = pages.filter((p) => !set.has(p));
+      return [
+        { ...b, pages: gone, status: 'excluded' },
+        ...(kept.length ? [{ ...b, pages: kept, estimate: 0, tokens_in: 0, tokens_out: 0, calls: 0 }] : []),
+      ];
+    });
+    // The LAST batch of a page says how it ended (a page read after failing
+    // has a `saved` one behind its failed batch).
+    const last = (p: number) => out.filter((b) => Array.isArray(b.pages) && (b.pages as number[]).includes(p) && b.split !== true).pop();
+    const rest = [...set].filter((p) => last(p)?.status !== 'excluded').sort((a, b) => a - b);
+    // A text the AI never read cannot be read again: it needs no mark.
+    const isText = (source.format_class === 'text' || source.format_class === 'json') && batches.length > 0;
+    if (rest.length && (isText || source.format_class === 'pdf' || source.format_class === 'image')) {
+      out.push({
+        pages: rest,
+        mode: isText ? 'free_text' : 'image',
+        estimate: 0,
+        tokens_in: 0,
+        tokens_out: 0,
+        calls: 0,
+        dedup_id: importAiBatchDedupId(publicId, source.id, rest[0], 0),
+        status: 'excluded',
+        reason: 'skipped',
+      });
+    }
+    return out;
   }
 
   /**
@@ -918,7 +1085,7 @@ export class ImportStagingService {
             columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
           );
         } else if (
-          ['duplicate', 'location', 'segment', 'reactivate_inactive', 'price_change'].includes(card.kind) ||
+          ['duplicate', 'location', 'segment', 'reactivate_inactive', 'price_change', 'approval'].includes(card.kind) ||
           this.validation.isTargetCard(table, card.kind)
         ) {
           await this.validation.revalidateTable(bumped, table.id);
@@ -1116,6 +1283,7 @@ export class ImportStagingService {
       // The other sheets of its file were compared with its rows.
       await this.validation.revalidateHomonyms(run, table);
       await this.validation.revalidateDocuments(run, regrouped);
+      await this.validation.syncFileRepeats(run, table);
       // …and the stock sheets of the run with what it was going to create.
       await this.validation.revalidateStockSheets(run, table);
       // …and its lines no longer count in the total of their document.

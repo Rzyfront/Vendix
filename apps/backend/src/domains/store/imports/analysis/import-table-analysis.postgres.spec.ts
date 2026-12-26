@@ -57,6 +57,7 @@ import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { TableNormalizerSession } from '../normalize/table-normalizer';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
+import { AiPauseService, IMPORT_AI_ORPHAN_SILENCE_MS } from './ai-pause.service';
 import { ImportAnalyzeProcessor } from './import-analyze.processor';
 import { ImportTableAnalysisService } from './import-table-analysis.service';
 
@@ -178,6 +179,7 @@ const queue = {
     return { id: String(jobs.length) };
   },
   getJob: async () => null,
+  getJobs: async () => [],
 };
 const redis = { eval: async () => 1, zrem: async () => 1, get: async () => null, set: async () => 'OK', del: async () => 1 };
 
@@ -651,6 +653,43 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     const rows = await rowsOf(run);
     expect(rows.map((r) => r.data.sku)).toEqual(products(2_500).map((p) => p[1]));
     expect(new Set(rows.map((r) => r.row_ref)).size).toBe(2_500);
+  });
+
+  it('u5-29: el análisis se quedó sin nadie a mitad de escribir: el barrido lo retoma, termina en Revisar y no hay filas dobles', async () => {
+    const run = await upload(a, {
+      'clientes.csv': csv(customers(3)),
+      'grande.csv': csv([PRODUCT_HEADERS, ...products(1_500)]),
+    });
+    const repo = app.get(ImportStagingRepository);
+    const insert = repo.insertChunk.bind(repo);
+    let chunks = 0;
+    const killed = jest.spyOn(repo, 'insertChunk').mockImplementation(async (...args) => {
+      if (++chunks === 3) throw new Error('SIGKILL');
+      return insert(...args);
+    });
+    const silent = jest.spyOn(app.get(ImportAnalysisRunWriter), 'fail').mockResolvedValue(false);
+    await work(jobOf(a, run, 0));
+    killed.mockRestore();
+    silent.mockRestore();
+    expect(await runOf(run)).toMatchObject({ status: 'analyzing' });
+    expect(await rowsOf(run)).toHaveLength(3 + IMPORT_LIMITS.stagingWriteChunkRows);
+
+    await db().import_runs.update({
+      where: { id: run.id },
+      data: { updated_at: new Date(Date.now() - IMPORT_AI_ORPHAN_SILENCE_MS - 60_000) },
+    });
+    const before = jobs.length;
+    expect(await app.get(AiPauseService).sweepOrphans()).toMatchObject({ queued: 1, failed: 0 });
+    const recovered = jobs.slice(before);
+    expect(recovered).toEqual([expect.objectContaining({ run_id: run.id, store_id: a.store_id, recovered: true })]);
+    expect(await work(recovered[0])).toEqual({ outcome: 'analyzed' });
+
+    expect(['ready', 'needs_input']).toContain((await runOf(run)).status);
+    expect((await runOf(run)).failure_code).toBeNull();
+    const tables = await tablesOf(run);
+    expect(await Promise.all(tables.map(async (t) => (await rowsOf(run, t)).length))).toEqual([3, 1_500]);
+    const rows = await rowsOf(run);
+    expect(new Set(rows.map((r) => r.row_ref)).size).toBe(1_503);
   });
 
   it('fechas cortas, pesos con 3 decimales y celdas combinadas de Excel se leen como se ven', async () => {

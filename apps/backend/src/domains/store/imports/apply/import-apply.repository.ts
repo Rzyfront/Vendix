@@ -21,7 +21,7 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
-import { clearRowOutcomes, settleRowOutcomes } from '../outcomes/import-row-outcomes.store';
+import { clearRowOutcomes, settleRowOutcomes, writeOutcomesOutsideTheLoad } from '../outcomes/import-row-outcomes.store';
 import { derivedIssues } from '../match/import-existing.core';
 import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
@@ -162,6 +162,7 @@ const toStagingRow = (r: StagingRecord): ImportMatchRow => ({
   status: r.status as ImportStagingRow['status'],
   existing_id: r.existing_id,
   matched_by: r.matched_by,
+  existing_choice: r.existing_choice as ImportStagingRow['existing_choice'],
   issues: Array.isArray(r.errors) ? (r.errors as unknown as ImportStagingRow['issues']) : [],
   group_key: r.group_key,
   match_key: r.match_key,
@@ -216,10 +217,10 @@ const LOAD_ENDS: readonly ImportRunStatus[] = ['completed', 'partial', 'failed']
 const LOAD_DROPS: readonly ImportRunStatus[] = ['ready', 'cancelled', 'expired'];
 
 /**
- * Budget of the move with its count: a hidden sheet has no row cap and gets a
- * result per row (about 10 to 14 s per million, also right after the
- * migration, when the table has no statistics). Under `heartbeatStaleMs`.
- * Every caller of `casMove` that ends a load uses it.
+ * Budget of the move with its count. The sheets that do not load have no row
+ * cap: their results are written before, in stretches (`prepareLoadEnd`), so
+ * the move only completes the tables that do. Under `heartbeatStaleMs`. Every
+ * caller of `casMove` that ends a load uses it.
  */
 export const LOAD_END_TX = { timeout: 100_000, maxWait: 5_000 } as const;
 
@@ -341,7 +342,7 @@ export class ImportApplyRepository {
     tableId: bigint,
     afterRowId: string | null,
     limit: number,
-  ): Promise<ImportStagingRow[]> {
+  ): Promise<ImportMatchRow[]> {
     const rows = await db.import_staging_rows.findMany({
       where: tenantWhere(store(storeId), {
         run_id: runId,
@@ -586,23 +587,24 @@ export class ImportApplyRepository {
     return new Set(rows.map((r) => r.id));
   }
 
-  /** Row actions present in a table (its movements when none was chosen). */
+  /**
+   * Row actions a table still has to load (its movements when none was
+   * chosen): the pages before `last_row_id` are done.
+   */
   async rowActions(
     db: ImportApplyDb,
     storeId: number,
     runId: number,
     tableId: bigint,
+    last_row_id: string | null,
   ): Promise<string[]> {
-    const rows = await db.import_staging_rows.findMany({
-      where: tenantWhere(store(storeId), {
-        run_id: runId,
-        table_id: tableId,
-        excluded: false,
-        status: { in: LOADABLE_ROW_STATUSES },
-      }),
-      distinct: ['action'],
-      select: { action: true },
-    });
+    const rows = await importScopedQueryRaw<{ action: string }[]>(
+      db,
+      importScopedSql`SELECT DISTINCT r."action" FROM "import_staging_rows" r
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${tableId} AND r."excluded" = false
+          AND r."status" = ANY(${LOADABLE_ROW_STATUSES}::text[]) AND ${tenantSql(store(storeId), 'r')}
+          ${last_row_id ? Prisma.sql`AND NOT ${this.passedRows(storeId, runId, tableId, BigInt(last_row_id))}` : Prisma.empty}`,
+    );
     return rows.map((r) => r.action);
   }
 
@@ -786,12 +788,12 @@ export class ImportApplyRepository {
     notices: readonly ImportStockNotLoaded[],
   ): Promise<void> {
     if (notices.length === 0) return;
-    const issues = notices.map(({ reason, message }) =>
+    const issues = notices.map(({ reason, message, nothing_saved }) =>
       JSON.stringify([
         {
           code: IMPORT_STOCK_NOT_LOADED,
           reason,
-          message: `Se guardó el producto, pero no su inventario: ${message}`,
+          message: `${nothing_saved ? 'El producto quedó como estaba, sin cambiar su inventario' : 'Se guardó el producto, pero no su inventario'}: ${message}`,
           severity: 'warning',
           stage: 'apply',
           field: STOCK_QUANTITY_FIELD,
@@ -1006,10 +1008,22 @@ export class ImportApplyRepository {
       '$transaction' in db && typeof db.$transaction === 'function'
         ? (db as unknown as TransactionStarter).$transaction(fn, LOAD_END_TX)
         : fn(db);
+    if ('$transaction' in db && typeof db.$transaction === 'function' && LOAD_ENDS.includes(to.status)) {
+      await this.prepareLoadEnd(db, run);
+    }
     const move = await inTx((tx) => this.casMove(tx, run, from, to, now));
     if (!move) return false;
     await this.afterMove(move);
     return true;
+  }
+
+  /**
+   * Results of the sheets that do not load, committed by stretches before the
+   * move that ends the load. Harmless if the move then loses its
+   * compare-and-set: they say the same whoever ends it.
+   */
+  async prepareLoadEnd(db: ImportApplyDb, run: Pick<ImportApplyRunRow, 'id' | 'store_id'>): Promise<void> {
+    await writeOutcomesOutsideTheLoad(db, run);
   }
 
   /**

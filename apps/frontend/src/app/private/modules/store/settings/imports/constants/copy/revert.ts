@@ -152,6 +152,7 @@ export const IMPORT_REVERT_REASONS: Readonly<Record<RevertBlockReason, string>> 
   user_logged_in_after_import: 'La persona ya entró a Vendix con ese acceso',
   approval_required: 'Necesita aprobación antes de deshacerse',
   window_expired: 'Pasaron los 7 días para deshacer',
+  key_taken: 'Su código o documento ya lo tiene otro registro',
   not_found: 'Ya no existe',
   already_reverted: 'Ya se había deshecho',
 };

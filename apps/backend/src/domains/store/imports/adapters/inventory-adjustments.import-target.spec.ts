@@ -730,6 +730,17 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     });
   });
 
+  it('stock_count of a product that never had stock at the warehouse goes in from 0', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `SKU-${uid()}`;
+      const productId = await w.product({ sku });
+      const { results } = await w.load('stock_count', [{ sku, quantity: 6 }]);
+      expect(results).toEqual([expect.objectContaining({ status: 'created', movement: 'stock_count' })]);
+      expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(6);
+    });
+  });
+
   it('rows a Products table derives use the movement the runner hands over, never the one of that table', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);

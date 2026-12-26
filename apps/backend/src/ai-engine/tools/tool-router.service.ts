@@ -79,6 +79,9 @@ export const AGENT_TOOL_CORE: Readonly<Record<string, readonly string[]>> = {
     'compute',
     // F6/T43: spreadsheets and documents the owner uploads to /admin/vex.
     'read_attachment',
+    // u5-14: every file or pasted list goes there (IMPORT_ROUTING_RULE). A long
+    // pasted count is ranked by its product words, never by the importer's.
+    'import_start',
     // Turn-close contract: the loop demands it on a chat turn that ran no tool.
     'finish_turn',
   ],

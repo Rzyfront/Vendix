@@ -32,7 +32,27 @@ describe('motivos de una fila (u5-04a)', () => {
     expect(importRowIssueText(undefined)).toBeNull();
   });
 
+  it.each(['separate_key_in_use', 'separate_key_required', 'variant_not_allowed', 'lodging_product', 'record_busy', 'page_time_exhausted', 'legal_person_needs_nit', 'missing_legal_name', 'missing_city', 'invalid_municipality', 'document_repeated_in_file', 'sku_repeated_in_file'])(
+    'un repetido que no se pudo cambiar (%s) dice por qué',
+    (code) => {
+      expect(importOutcomeReasonText('error', code)).not.toBe(GENERIC);
+      expect(importRowIssueText(code)).toEqual(expect.any(String));
+    },
+  );
+
+  it('lo que cambió después de la vista previa, y lo que ya estaba igual, tienen su motivo', () => {
+    expect(importOutcomeReasonText('existing', 'changed_since_preview')).toContain('después de la vista previa');
+    expect(importOutcomeReasonText('existing', 'nothing_to_change')).toContain('lo mismo');
+  });
+
   it('existencia de un producto que ya estaba: dice dónde se carga su cantidad', () => {
     expect(importStockReasonText('stock_of_existing')).toContain('Inventario → Ajustes');
+  });
+
+  it('sin inventario: la falta de tiempo, el corte y el producto ocupado dicen cada uno lo suyo (u6-33)', () => {
+    expect(importStockReasonText('stock_no_time')).toMatch(/^No alcanzó el tiempo para cargar su cantidad\..*Inventario → Ajustes/);
+    expect(importStockReasonText('IMPORT_ROW_INTERRUPTED')).toBe('La carga se interrumpió antes de registrar su cantidad.');
+    // Lo guardado antes de u6-33 se lee igual.
+    expect(importStockReasonText('stock_busy')).toBe('Otra operación estaba usando el producto en ese momento.');
   });
 });

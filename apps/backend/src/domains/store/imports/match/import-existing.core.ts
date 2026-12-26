@@ -1,4 +1,5 @@
 import { computeNitDv } from '@common/utils/nit.util';
+import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import type { ImportExistingMatchBy, ImportRowIssue } from '../contracts/imports-contract';
 import {
   IMPORT_EXISTING_CODES,
@@ -126,6 +127,8 @@ export interface ExistingCandidate {
   here: boolean;
   /** Not archived. */
   active: boolean;
+  /** Archived by the undo of an import: choosing to update it brings it back. */
+  undone?: boolean;
 }
 
 /** One key of the row and the records that carry it. */
@@ -151,11 +154,25 @@ const BY_LABELS: Readonly<Record<ImportExistingMatchBy, string>> = {
   name: 'nombre',
 };
 
+/** Where that key is written. */
+const OWN_KEY_FIELD: Readonly<Record<ExistingNoun, string>> = { producto: 'sku', cliente: 'document_number', proveedor: 'code' };
+
 const KEYS_TO_WRITE: Readonly<Record<ExistingNoun, string>> = {
   producto: 'su SKU o su código de barras',
   cliente: 'su documento o su correo',
   proveedor: 'su código o su NIT',
 };
+
+const archivedOf = (record: Pick<ExistingCandidate, 'active' | 'undone'>): { archived?: 'import' | 'person' } =>
+  record.active ? {} : { archived: record.undone ? 'import' : 'person' };
+
+/** What a customer of another store can do here depends on what the scope lets choose. */
+const otherStoreMessage = (): string =>
+  `Ya existe en otra tienda de tu organización. ${
+    IMPORT_ENABLED_SCOPE.existing_choices.includes('update')
+      ? 'Elige «Actualizar» para agregarlo a esta tienda, sin cambiar sus datos.'
+      : 'Podrás agregarlo a esta tienda en la próxima versión.'
+  }`;
 
 /** The store's own record first, then the active one, then the oldest. */
 export function bestCandidate(candidates: readonly ExistingCandidate[]): ExistingCandidate | undefined {
@@ -166,7 +183,7 @@ export function bestCandidate(candidates: readonly ExistingCandidate[]): Existin
 
 export function existingVerdict(
   key: Pick<ExistingKey, 'by' | 'field' | 'value'>,
-  record: Pick<ExistingCandidate, 'id' | 'here' | 'active'>,
+  record: Pick<ExistingCandidate, 'id' | 'here' | 'active' | 'undone'>,
   /** The row itself matches nothing: it goes with the row of its product that does. */
   through?: 'product_row' | 'variant_row' | 'parent',
 ): ImportExistingVerdict {
@@ -179,7 +196,7 @@ export function existingVerdict(
       issue: {
         field: key.field,
         code: IMPORT_EXISTING_CODES.otherStore,
-        message: 'Ya existe en otra tienda de tu organización. Podrás agregarlo a esta tienda en la próxima versión.',
+        message: otherStoreMessage(),
         severity: 'warning',
         match: { by: key.by, other_store: true },
       },
@@ -196,6 +213,8 @@ export function existingVerdict(
     kind: 'skip',
     matched_by: key.by,
     existing_id: record.id,
+    ...archivedOf(record),
+    ...(through && through !== 'parent' ? { through } : {}),
     issue: {
       field: key.field,
       code: IMPORT_EXISTING_CODES.existing,
@@ -214,12 +233,14 @@ export function possibleVerdict(
   noun: ExistingNoun,
   field: string,
   name: string,
-  record: Pick<ExistingCandidate, 'id'>,
+  record: Pick<ExistingCandidate, 'id'> & Partial<Pick<ExistingCandidate, 'active' | 'undone'>>,
 ): ImportExistingVerdict {
   return {
     kind: 'skip',
     matched_by: 'name',
     existing_id: record.id,
+    ...archivedOf({ active: record.active ?? true, undone: record.undone }),
+    separate: { field: OWN_KEY_FIELD[noun], ask: KEYS_TO_WRITE[noun] },
     issue: {
       field,
       code: IMPORT_EXISTING_CODES.possible,
@@ -380,6 +401,7 @@ export function decideHomonyms(rows: readonly HomonymRow[]): ImportExistingVerdi
           kind: 'skip',
           matched_by: 'name',
           existing_id: null,
+          separate: { field: 'document_number', ask: 'su documento o su correo' },
           issue: {
             field: 'first_name',
             code: IMPORT_EXISTING_CODES.possible,
@@ -432,9 +454,12 @@ const comparable = (value: unknown, kind: ChangeKind): string => {
   return text;
 };
 
-/** A cell the file fills and that says something else; an empty cell changes nothing. */
-export function changeOf(field: string, before: unknown, after: unknown, kind: ChangeKind = 'text'): ImportExistingChange[] {
-  if (shown(after) === null || comparable(before, kind) === comparable(after, kind)) return [];
+/**
+ * A cell the file fills and that says something else. An empty cell changes
+ * nothing, unless it `clears` the field («Reemplazar»).
+ */
+export function changeOf(field: string, before: unknown, after: unknown, kind: ChangeKind = 'text', clears = false): ImportExistingChange[] {
+  if ((shown(after) === null && !clears) || comparable(before, kind) === comparable(after, kind)) return [];
   const show = (value: unknown) => (kind === 'number' && shown(value) !== null ? comparable(value, kind) : shown(value));
   return [{ field, before: show(before), after: show(after) }];
 }

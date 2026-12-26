@@ -24,7 +24,7 @@ import {
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportReportsService } from '../reports/import-reports.service';
 import { ImportRowOutcomesService } from './import-row-outcomes.service';
-import { settleRowOutcomes } from './import-row-outcomes.store';
+import { settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
 
 /**
  * u6-21 · resultado por fila y recuento (odd/tasks/importador-universal.md
@@ -302,9 +302,39 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       const lines: string[][] = [];
       book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && lines.push([line.getCell(3).text, line.getCell(7).text, line.getCell(10).text]));
       expect(lines.map(([ref, detail, state]) => [ref.split(':').pop(), detail, state])).toEqual([
-        ['3', 'variants_without_quantity', 'Creado sin inventario'],
-        ['7', 'variants_without_quantity', 'Creado sin inventario'],
+        ['3', 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.', 'Creado sin inventario'],
+        ['7', 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.', 'Creado sin inventario'],
       ]);
+
+      // One of them changed a product the store had: its reason goes apart (u6-34).
+      const setOutcome = async (outcome: string) => {
+        await h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = '${outcome}' WHERE run_id = $1 AND row_number = 7`, run.id);
+        await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      };
+      const [seven] = await h.tx.import_staging_rows.findMany({ where: { run_id: run.id, store_id: h.a.store_id, row_number: 7 } });
+      // The preview had already left its own notice, without the reason.
+      const preview = { code: 'stock_not_loaded', field: 'stock_quantity', message: 'Su inventario no cambia', severity: 'warning' };
+      await h.tx.import_staging_rows.updateMany({ where: { id: seven.id, store_id: h.a.store_id }, data: { errors: [preview, ...(seven.errors as any[])] } });
+      await setOutcome('updated');
+      const reason = { code: 'variants_without_quantity', count: 1, text: 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.' };
+      const shown = (await viewOf(h, h.a, run.id)).count.tally!.tables[0];
+      expect(shown).toMatchObject({ created_without_stock: 1, updated_without_stock: 1, stock_reasons: [reason], updated_stock_reasons: [reason] });
+      await setOutcome('created');
+
+      // Closed again once the staging was purged: the reasons it knew stay.
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE run_id = $1`, run.id);
+      await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      const again = await expectCount(h, run.id, 12, { created: 12 });
+      expect(again.total.created_without_stock).toBe(2);
+      expect(again.tables[0].stock_reasons).toEqual({ variants_without_quantity: 2 });
+      expect(again.total.updated_without_stock).toBeUndefined();
+
+      // A row that changed a product the store had counts apart: it was not created.
+      await h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = 'updated' WHERE run_id = $1 AND row_number = 7`, run.id);
+      await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      const mixed = await expectCount(h, run.id, 12, { created: 11, updated: 1 });
+      expect(mixed.total).toMatchObject({ created_without_stock: 1, updated_without_stock: 1 });
+      expect(mixed.tables[0]).toMatchObject({ created_without_stock: 1, updated_without_stock: 1 });
     });
   });
 
@@ -503,6 +533,37 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       expect(await env.reconciler.reconcileLoad(run as any, new Date())).toBe('partial');
       expect(tx.mock.calls.map((call) => (call[1] as any).timeout)).toEqual([100_000]);
       await expectCount(h, spec.run.id, 200_150, { created: 100, pending: 50, out_of_scope: 200_000 });
+    });
+  });
+
+  it('hojas ocultas en varios tramos y una caída entre dos: al reanudar da el mismo recuento y ninguna fila sale dos veces', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const spec = await loadOf(h, h.a, 3);
+      await addTable(h, h.a, spec, 's2', { status: 'unsupported', unsupported_kind: 'hidden_sheet', locator: 'Costos', row_ledger: ledger(2, 251, [[10, 12, 'blank']]) });
+      await addTable(h, h.a, spec, 's3', { status: 'unsupported', unsupported_kind: 'historical_sales', locator: 'Ventas', row_ledger: ledger(1, 120) });
+      const run = { id: spec.run.id, store_id: h.a.store_id };
+      let writes = 0;
+      const dying = new Proxy(h.tx as any, {
+        get: (target, key) =>
+          key === '$executeRaw'
+            ? (...args: any[]) => {
+                if (++writes === 3) throw new Error('worker muerto');
+                return target.$executeRaw(...args);
+              }
+            : typeof target[key] === 'function'
+              ? target[key].bind(target)
+              : target[key],
+      });
+      await expect(writeOutcomesOutsideTheLoad(dying, run, 100)).rejects.toThrow('worker muerto');
+      expect(await outcomesOf(h, run.id)).toHaveLength(200);
+
+      expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 373, { created: 3, out_of_scope: 370 });
+      // Closing again writes nothing twice.
+      await writeOutcomesOutsideTheLoad(h.tx as any, run, 100);
+      await settleRowOutcomes(h.tx as any, run);
+      await expectCount(h, run.id, 373, { created: 3, out_of_scope: 370 });
     });
   });
 

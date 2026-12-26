@@ -542,6 +542,12 @@ type SupplierState =
   | { kind: 'create'; name: string; nit: string }
   | { kind: 'missing'; issue: ImportRowIssue };
 
+/** The writer stores the invoice of the header as is; its public DTO does not name it. */
+type InvoicedPurchaseOrder = CreatePurchaseOrderDto & {
+  supplier_invoice_number?: string;
+  supplier_invoice_date?: string;
+};
+
 interface Assessment {
   /** Row that carries the order: the first line that loads. */
   head_row_id: number | null;
@@ -551,7 +557,7 @@ interface Assessment {
   cards: Map<string, ImportTargetCard[]>;
   supplier: SupplierState | null;
   /** `null` while something keeps the order out of the load. */
-  dto: CreatePurchaseOrderDto | null;
+  dto: InvoicedPurchaseOrder | null;
 }
 
 const hasError = (issues: readonly ImportRowIssue[]): boolean => issues.some((i) => i.severity === 'error');
@@ -856,7 +862,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         unit_price: line.unit_cost,
         ...(line.tax_rate !== null ? { tax_rate: line.tax_rate } : {}),
       })),
-    } as CreatePurchaseOrderDto;
+    } as InvoicedPurchaseOrder;
     return out;
   }
 

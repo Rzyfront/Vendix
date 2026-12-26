@@ -12,7 +12,7 @@ import { ImportRunStore } from '../../state/import-run.store';
 import { importRunViewFixture, importSourceFixture } from '../../state/import-run.testing';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE } from '../../../../../../../shared/constants/import-decisions';
-import type { ImportRunView } from '../../../../../../../shared/constants/imports-contract';
+import { IMPORT_DEFERRED_KINDS, type ImportRunView } from '../../../../../../../shared/constants/imports-contract';
 import { importReviewProviders } from '../run/review/review.testing';
 import { environment } from '../../../../../../../../environments/environment';
 
@@ -139,6 +139,28 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(store().view()?.status).toBe('analyzing');
     expect(root().querySelector('app-import-analyze-step')).not.toBeNull();
     expect(router.url).toBe(`/admin/settings/imports/${created.public_id}?return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft`);
+  });
+
+  it('desde Ajustes de la organización, la importación nace con ese alcance (u5-19, SP33)', async () => {
+    // Its handler is not integrated yet: this only checks what the screen asks for.
+    const deferred = IMPORT_DEFERRED_KINDS as Record<string, unknown>;
+    const before = deferred['org_inventory_adjustments'];
+    delete deferred['org_inventory_adjustments'];
+    try {
+      await harness.navigateByUrl('/admin/settings/imports/new?context=org_inventory_adjustments');
+      await render();
+      drop([xlsx('ajustes.xlsx')]);
+      const create = await next({ method: 'POST', url: BASE });
+      expect(create.request.body).toEqual({ context: { module: 'org_inventory_adjustments', scope: 'organization' } });
+      const created = importRunViewFixture({ context_hint: 'org_inventory_adjustments' });
+      create.flush(ok(created));
+      (await next({ method: 'POST', url: `${BASE}/${created.public_id}/sources` })).flush(ok({ source_id: 1 }));
+      const source = importSourceFixture({ source_id: 1, file_name: 'ajustes.xlsx' });
+      (await next({ method: 'GET', url: `${BASE}/${created.public_id}` })).flush(ok({ ...created, sources: [source] }));
+      await next({ method: 'POST', url: `${BASE}/${created.public_id}/analyze` });
+    } finally {
+      if (before !== undefined) deferred['org_inventory_adjustments'] = before;
+    }
   });
 
   it('una tanda que termina mientras otra sigue subiendo no arranca sola; arranca al terminar la última', async () => {
@@ -423,6 +445,37 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     await render();
     expect(step().textContent).toContain('Pega una tabla con columnas, por ejemplo copiada de Excel');
     expect(http.match(`${BASE}/imp_test_1/analyze`).length).toBe(0);
+  });
+
+  /** Sube un archivo que ya está en otra importación abierta y el servidor lo rechaza. */
+  const refuseDuplicate = async (message: string, details: object): Promise<void> => {
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    await render();
+    drop([xlsx('a.xlsx')]);
+    (await next({ method: 'POST', url: BASE })).flush(ok(importRunViewFixture()));
+    (await next({ method: 'POST', url: `${BASE}/imp_test_1/sources` })).flush(
+      { error_code: 'IMPORT_RUN_STATE_CONFLICT', message, details: { reason: 'duplicate_active', ...details } },
+      { status: 409, statusText: 'Conflict' },
+    );
+    (await next({ method: 'GET', url: `${BASE}/imp_test_1` })).flush(ok(importRunViewFixture()));
+    await render();
+  };
+
+  it('un archivo que ya está en otra importación abierta: el motivo y el enlace a esa importación', async () => {
+    const message = 'Este archivo ya está en la importación #41, que sigue abierta. Continúa en ella.';
+    await refuseDuplicate(message, { run_public_id: 'imp_41', run_number: 41 });
+    expect(step().textContent).toContain(message);
+    expect(step().textContent).not.toContain('No pudimos subir este archivo');
+    const link = step().querySelector<HTMLAnchorElement>('li a')!;
+    expect(link.textContent!.trim()).toBe('Abrir la importación #41');
+    expect(link.getAttribute('href')).toBe('/admin/settings/imports/imp_41');
+  });
+
+  it('si no puede abrir esa importación, el motivo sin enlace', async () => {
+    const message = 'Otra persona de la tienda tiene este archivo en una importación que sigue abierta.';
+    await refuseDuplicate(message, {});
+    expect(step().textContent).toContain(message);
+    expect(step().querySelector('li a')).toBeNull();
   });
 
   it('otro fallo al subir conserva el texto general, sin el detalle técnico', async () => {

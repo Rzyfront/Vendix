@@ -5,6 +5,7 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, the CJS runtime exports the function
 import * as AdmZip from 'adm-zip';
+import { rawColumnHeaders } from './pdf-text-table.extractor';
 import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
@@ -13,9 +14,13 @@ import {
   IMPORT_DOCUMENT_EXTRACT_F0_PROMPT,
   linkImportDocumentExtractVisionConfig,
 } from '../../../../../../prisma/seeds/import-ai.application';
-import { isSplitAiBatch, type ImportAiConsent, type ImportAiBatch, type StageProgress } from '../../contracts/imports-contract';
+import { isSplitAiBatch, type FieldSpec, type ImportAiConsent, type ImportAiBatch, type StageProgress } from '../../contracts/imports-contract';
+import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
+import { fieldsFromBulkProfile } from '../../classify/cascade/target-catalog';
+import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import type { ImportAiLaneReadContext } from '../../analysis/import-ai-lane-reader';
+import { ImportStagingDecisionsService } from '../../staging/import-staging-decisions.service';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
 import { ImportRunViewService, sourceFailuresOf } from '../../staging/import-run-view.service';
 import {
@@ -33,10 +38,13 @@ import {
   IMPORT_AI_UNRECOVERED_VALUE_REASON,
   StateImportAiReadPause,
   chunkFreeText,
+  lostLayoutOps,
+  matchRereadTables,
   salvageTruncatedJson,
   type GenericExtractResult,
 } from './generic-document.extractor';
 import { contiguousPageRanges } from './page-range.preparer';
+import { rereadFailedPages } from './reread-pages';
 
 // ─── Harness ────────────────────────────────────────────────────────────────
 
@@ -131,10 +139,13 @@ function consentFor(sources: SourceSeed[], over: Partial<ImportAiConsent> = {}):
   };
 }
 
+/** The names the product columns are really recognized by. */
+const PRODUCT_FIELDS = fieldsFromBulkProfile(BULK_ENTITY_PROFILES.products);
+
 function setup(
   sources: SourceSeed[],
   script: Extract | Extract[],
-  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown; validateDocuments?: jest.Mock } = {},
+  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown; validateDocuments?: jest.Mock; productFields?: readonly FieldSpec[] } = {},
 ) {
   const db = new MemoryDb();
   const prisma = memoryPrisma(db);
@@ -234,12 +245,14 @@ function setup(
     ),
   };
   const repo = new MemoryStagingRepository(db);
+  const revalidateTable = jest.fn(async () => undefined);
+  const documentTables = jest.fn(async (_run: unknown, _table: { id: bigint; status: string }): Promise<bigint[]> => []);
   const staging = new ImportStagingWriterService(
     prisma,
     repo as never,
     { tenantOf: (r: { store_id: number; organization_id: number }) => ({ store_id: r.store_id, organization_id: r.organization_id }) } as never,
-    { validateDocuments: opts.validateDocuments ?? jest.fn(async () => undefined) } as never,
-    { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined) } as never,
+    { revalidateTable, documentTables, validateDocuments: opts.validateDocuments ?? jest.fn(async () => undefined) } as never,
+    new ImportStagingDecisionsService(prisma),
   );
   const runWriter = new ImportAnalysisRunWriter(prisma);
   const pauser = new StateImportAiReadPause(prisma);
@@ -256,7 +269,10 @@ function setup(
     runWriter,
     pauser,
     alerts as never,
-    undefined,
+    {
+      list: () => [{ key: 'products', fields: opts.productFields ?? [] }],
+      get: () => (opts.productFields ? { key: 'products', fields: opts.productFields } : undefined),
+    } as never,
     { sleep },
   );
   const consent = opts.consent ?? consentFor(sources);
@@ -277,6 +293,9 @@ function setup(
   const tables = () => db.rows('import_tables');
   return {
     db,
+    prisma,
+    revalidateTable,
+    documentTables,
     reader,
     ctx,
     run,
@@ -729,6 +748,8 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
   });
 
   describe('fallos de un lote (§7.2)', () => {
+    useImportScope({ formats: ['csv', 'xlsx', 'pdf'] });
+
     it('timeout en el lote 2 de 3: lotes 1 y 3 guardados, páginas 3–4 failed_ai, can_confirm = false con retry_pages y exclude_pages; cobra solo 1 y 3', async () => {
       const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 6) }], [ok(), async () => { throw timeout(); }, ok()]);
       const result = await h.reader.read(h.ctx());
@@ -1584,6 +1605,604 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       } finally {
         log.mockRestore();
       }
+    });
+  });
+
+  // ─── u4-06 ────────────────────────────────────────────────────────────────
+
+  /** `import_tables.updateMany` with the `run: { is }` predicate Postgres applies. */
+  function honourRunState(h: ReturnType<typeof setup>): void {
+    const delegate = h.prisma.import_tables as unknown as { updateMany: (a: any) => Promise<{ count: number }> };
+    const real = delegate.updateMany.bind(delegate);
+    delegate.updateMany = async (args) => {
+      const is = args.where?.run?.is;
+      if (is && Object.entries(is).some(([k, v]) => h.run()[k] !== v)) return { count: 0 };
+      return real(args);
+    };
+  }
+
+  it('u2-11: importación cancelada y purgada con una lectura en vuelo → document_header y column_map siguen sin datos', async () => {
+    const h = setup([{ id: 11, format: 'pdf', pending: [1] }], ok());
+    honourRunState(h);
+    const delegate = h.prisma.import_tables as unknown as { findFirst: (a: any) => Promise<unknown> };
+    const real = delegate.findFirst.bind(delegate);
+    delegate.findFirst = async (args) => {
+      const row = await real(args);
+      if (args.select?.document_header && h.run().status === 'analyzing') {
+        // The person cancels and the cleanup purges right before the write.
+        h.run().status = 'cancelled';
+        for (const t of h.tables()) Object.assign(t, { document_header: null, column_map: [] });
+      }
+      return row;
+    };
+    await h.reader.read(h.ctx());
+
+    expect(h.run().status).toBe('cancelled');
+    expect(h.tables()).toHaveLength(1);
+    expect(h.tables()[0]).toMatchObject({ document_header: null, column_map: [] });
+    expect(h.rows(11)).toEqual([]);
+  });
+
+  describe('volver a leer páginas (u4-06, §7.6)', () => {
+    const AT = '2026-12-20T09:00:00.000Z';
+    const batch = (pagesOf: number[], over: Partial<ImportAiBatch> = {}): ImportAiBatch => ({
+      pages: pagesOf,
+      mode: 'reread',
+      estimate: 4_500 * pagesOf.length,
+      tokens_in: 0,
+      tokens_out: 0,
+      calls: 0,
+      dedup_id: `import:${PUBLIC_ID}:11:${pagesOf[0]}:2`,
+      status: 'in_flight',
+      accepted_by: 5,
+      accepted_at: AT,
+      ...over,
+    });
+    const saved = (pagesOf: number[]) => batch(pagesOf, { mode: 'image', status: 'saved', tokens_in: 90, tokens_out: 60, calls: 1, accepted_at: '2026-12-14T10:00:00.000Z' });
+
+    function rereading(batches: ImportAiBatch[], script: Extract | Extract[], opts: Parameters<typeof setup>[2] = {}) {
+      const h = setup([{ id: 11, format: 'pdf', pending: [], ai_batches: batches }], script, opts);
+      Object.assign(h.source(11), { pages_total: 6 });
+      honourRunState(h);
+      const table = (key: string, page: number, cells: string[][], over: Record<string, unknown> = {}) => {
+        const t = h.db.insert('import_tables', {
+          run_id: RUN_ID,
+          store_id: STORE,
+          organization_id: ORG,
+          source_id: 11,
+          table_key: key,
+          layout: 'raw',
+          status: 'rereading',
+          target_key: 'products',
+          movement: 'create',
+          row_count: cells.length,
+          column_map: [
+            { column_index: 0, header: 'Producto', field: 'name', decided_by: 'user' },
+            { column_index: 1, header: 'Precio', field: 'base_price', decided_by: 'rules' },
+          ],
+          ...over,
+        });
+        cells.forEach((c, i) =>
+          h.db.insert('import_staging_rows', {
+            run_id: RUN_ID,
+            store_id: STORE,
+            organization_id: ORG,
+            table_id: t.id,
+            row_number: i + 1,
+            row_ref: `11:p${page}:f${i + 1}`,
+            raw: { cells: c },
+          }),
+        );
+        return t;
+      };
+      const read = () => h.reader.read({ ...h.ctx(), consent: null, reread: { accepted_at: AT } });
+      return { h, table, read };
+    }
+    const live = (h: ReturnType<typeof setup>) => h.tables().filter((t) => t.status !== 'skipped');
+
+    it('retry de la página 3 de la tabla con 3–4 failed_ai: la lee, sale de las fallidas y suma al gasto, no a since_consent', async () => {
+      const { h, read } = rereading([saved([1, 2]), batch([3, 4], { mode: 'image', status: 'failed', reason: 'provider_error', accepted_at: 'x' }), batch([3])], ok(200));
+      h.source(11).pages_failed_ai = [{ page: 3, code: 'provider_error' }, { page: 4, code: 'provider_error' }];
+      h.run().ai_usage = { total: 150, llm_tokens: 150, since_consent: 150, entries: [] };
+
+      expect(await read()).toEqual({ outcome: 'read' });
+      expect(h.calls.map((c) => c.variables?.page_range)).toEqual(['3']);
+      expect(h.source(11).pages_failed_ai).toEqual([{ page: 4, code: 'provider_error' }]);
+      expect(tableRows(h, 'ai-p3').map((r) => r.raw.cells[0])).toEqual(['Producto pág 3']);
+      expect(h.run().ai_usage).toMatchObject({ total: 350, llm_tokens: 350, since_consent: 150 });
+      expect(h.run().ai_consent).toBeNull();
+      expect(h.batches(11).at(-1)).toMatchObject({ mode: 'reread', status: 'saved', pages: [3], calls: 1 });
+      expect(h.revalidateTable).toHaveBeenCalledTimes(1);
+    });
+
+    /** As the native reader leaves a table without a header row, with the columns the person assigned. */
+    const unnamed = (...fields: (string | null)[]) =>
+      rawColumnHeaders(fields.length).map((header, i) => ({ column_index: i, header, field: fields[i], decided_by: fields[i] ? 'user' : 'rule' }));
+    const byPerson = (key: string) => ({ target: { key, decided_by: 'user' }, movement: { kind: 'create', decided_by: 'user' } });
+
+    it('«Mejorar con IA» sobre una página raw: reemplaza solo sus filas, conserva el destino y la tabla pasa a origen L', async () => {
+      const { h, table, read } = rereading([batch([2])], ok(), { productFields: PRODUCT_FIELDS });
+      const other = table('p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+      const old = table('p2', 2, [['Azu car', '2.0'], ['00', '']], { column_map: unnamed(null, null), decided_by: byPerson('products') });
+      const [column, target] = ['column', 'target'].map((kind) =>
+        h.db.insert('import_decisions', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: old.id, kind }),
+      );
+      await read();
+
+      const now = h.tables().find((t) => t.table_key === 'ai-p2')!;
+      expect(now).toMatchObject({ status: 'pending', target_key: 'products', movement: 'create', layout: 'grid' });
+      expect(now.column_map.map((c: { field: string }) => c.field)).toEqual(['name', 'base_price']);
+      expect(tableRows(h, 'ai-p2').map((r) => r.raw.cells)).toEqual([['Producto pág 2', '12.500']]);
+      expect(old).toMatchObject({ status: 'skipped', row_count: 0, decided_by: { replaced_by: String(now.id) } });
+      expect(tableRows(h, 'p2')).toEqual([]);
+      expect(h.db.rows('import_staging_rows', { table_id: other.id }).map((r) => r.raw.cells[0])).toEqual(['Arroz']);
+      expect(column.status).toBe('obsolete');
+      expect(target).toMatchObject({ status: 'open', table_id: now.id });
+    });
+
+    it.each(['raw', 'grid'])('tabla %s sin encabezado: conserva el módulo, pero no asigna las columnas por su posición', async (layout) => {
+      // The AI brings the columns in another order, and one more.
+      const { h, table, read } = rereading([batch([2])], ok(150, () => ({
+        document_kind: 'list',
+        tables: [{ page: 2, headers: ['Ref. interna', 'Precio', 'Producto'], rows: [['A-1', '2.000', 'Azúcar']] }],
+      })), { productFields: PRODUCT_FIELDS });
+      const old = table('p2', 2, [['Azúcar', '2.000']], {
+        layout,
+        movement: 'update',
+        column_map: unnamed('name', 'base_price'),
+        decided_by: byPerson('products'),
+      });
+      const column = h.db.insert('import_decisions', {
+        run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: old.id, kind: 'column', suggested: { value: null, column: '0' },
+      });
+      await read();
+
+      const now = h.tables().find((t) => t.table_key === 'ai-p2')!;
+      expect(now).toMatchObject({ status: 'pending', target_key: 'products', movement: 'update', decided_by: { target: { decided_by: 'user' } } });
+      expect(now.column_map.map((c: { field: string | null }) => c.field)).toEqual([null, 'base_price', 'name']);
+      expect(now.column_map.map((c: { decided_by: string }) => c.decided_by)).not.toContain('user');
+      expect(column.status).toBe('obsolete');
+      expect(h.db.rows('import_decisions', { table_id: now.id, kind: 'target', status: 'open' })).toEqual([]);
+    });
+
+    it('la tabla vieja aún no tenía módulo y su tarjeta sigue abierta → una sola «¿A qué módulo va?»', async () => {
+      const { h, table, read } = rereading([batch([2])], ok());
+      const old = table('p2', 2, [['Arroz', '1.000']], { target_key: null, movement: null, column_map: unnamed(null, null) });
+      const card = h.db.insert('import_decisions', {
+        run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: old.id, kind: 'target', status: 'open', suggested: { value: 'products' },
+      });
+      await read();
+
+      const now = h.tables().find((t) => t.table_key === 'ai-p2')!;
+      expect(now.target_key ?? null).toBeNull();
+      const open = h.db.rows('import_decisions', { kind: 'target', status: 'open' });
+      // The one that was there, with its suggestion.
+      expect(open.map((d) => [d.id, d.table_id, d.suggested])).toEqual([[card.id, now.id, { value: 'products' }]]);
+    });
+
+    it('un archivo que había fallado entero deja de verse fallido al releerlo bien, y sigue fallido si no se pudo', async () => {
+      for (const [script, left] of [[ok(), 0], [async () => { throw timeout(); }, 1]] as [Extract, number][]) {
+        const { h, read } = rereading([batch([1])], script);
+        h.source(11).pages_pending = [1];
+        h.run().error_detail = { sources: [{ source_id: 11, code: 'ai_config_error', message: 'x' }, { source_id: 99, code: 'ai_config_error', message: 'y' }] };
+        await read();
+        const sources = h.run().error_detail.sources as { source_id: number }[];
+        expect(sources.filter((s) => s.source_id === 11)).toHaveLength(left);
+        expect(sources.filter((s) => s.source_id === 99)).toHaveLength(1);
+        expect(previewOf(h).source(11).status === 'failed').toBe(left === 1);
+      }
+    });
+
+    it('dos tablas viejas sin encabezado en la página → no hereda y pregunta a dónde va', async () => {
+      const { h, table, read } = rereading([batch([2])], ok());
+      for (const key of ['p2t1', 'p2t2']) table(key, 2, [['Arroz', '1.000']], { layout: 'grid', column_map: unnamed('name', null) });
+      await read();
+      const now = h.tables().find((t) => t.table_key === 'ai-p2')!;
+      expect(now.target_key ?? null).toBeNull();
+      expect(h.db.rows('import_decisions', { table_id: now.id, kind: 'target', status: 'open' })).toHaveLength(1);
+    });
+
+    it('la tabla que no se releyó vuelve al estado que tenía, no siempre a «pendiente»', async () => {
+      const { h, table, read } = rereading([batch([1]), batch([2])], async () => { throw timeout(); });
+      const [waiting, plain] = [table('p1', 1, [['Arroz', '1.000']]), table('p2', 2, [['Sal', '2.000']])];
+      h.run().ai_usage = {
+        reread: { accepted_at: AT, revision: h.run().revision, pause_seq: h.run().ai_pause_seq ?? 0, tables: { [String(waiting.id)]: 'pending_ai', [String(plain.id)]: 'pending' } },
+      };
+      await read();
+      expect([waiting.status, plain.status]).toEqual(['pending_ai', 'pending']);
+    });
+
+    it('tabla de varias páginas: solo pierde las filas de la página releída y se valida otra vez', async () => {
+      const { h, table, read } = rereading([batch([2])], ok());
+      const shared = table('p1', 1, [['Arroz', '1.000']]);
+      h.db.insert('import_staging_rows', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: shared.id, row_number: 2, row_ref: '11:p2:f1', raw: { cells: ['x', 'y'] } });
+      await read();
+
+      expect(h.db.rows('import_staging_rows', { table_id: shared.id }).map((r) => r.row_ref)).toEqual(['11:p1:f1']);
+      expect(shared.status).toBe('pending');
+      expect(h.revalidateTable.mock.calls.map((c: unknown[]) => String(c[1]))).toEqual(
+        expect.arrayContaining([String(shared.id), String(h.tables().find((t) => t.table_key === 'ai-p2')!.id)]),
+      );
+    });
+
+    it.each([
+      ['el proveedor falla', async () => { throw timeout(); }],
+      ['la respuesta viene sin filas', ok(150, () => ({ document_kind: 'list', tables: [] }))],
+    ] as [string, Extract][])('si %s la página conserva sus filas y el run vuelve a revisión', async (_name, script) => {
+      const { h, table, read } = rereading([batch([2])], script);
+      const old = table('ai-p2', 2, [['Arroz', '1.000']]);
+
+      expect(await read()).toEqual({ outcome: 'read' });
+      expect(old.status).toBe('pending');
+      expect(tableRows(h, 'ai-p2')).toHaveLength(1);
+      expect(h.source(11).pages_failed_ai).toEqual([]);
+      expect(h.batches(11).at(-1)).toMatchObject({ status: 'failed' });
+      expect(rereadFailedPages(h.source(11))).toMatchObject([{ page: 2 }]);
+      expect(h.run().error_detail).toBeNull();
+    });
+
+    it('sin saldo a mitad de camino: no pausa ni falla el run, y el lote sin pedir queda como no leído, sin gasto', async () => {
+      const { h, table, read } = rereading([batch([1, 2]), batch([3])], ok());
+      const third = table('p3', 3, [['Arroz', '1.000']]);
+      h.pool.check.mockResolvedValueOnce({ allowed: true } as never).mockResolvedValue({ allowed: false } as never);
+
+      expect(await read()).toEqual({ outcome: 'read' });
+      expect(h.calls).toHaveLength(1);
+      expect(h.batches(11).map((b) => [b.pages, b.status])).toEqual([[[1, 2], 'saved'], [[3], 'failed']]);
+      expect(h.batches(11)[1]).toMatchObject({ calls: 0, tokens_in: 0, reason: 'skipped' });
+      expect(rereadFailedPages(h.source(11))).toEqual([{ page: 3, code: 'skipped' }]);
+      expect(third.status).toBe('pending');
+      expect(h.run().status).toBe('analyzing');
+    });
+
+    it('tope = mini-estimado × 1,2: el lote que lo pasa no se pide', async () => {
+      const { h, read } = rereading([batch([1, 2], { estimate: 100 }), batch([3], { estimate: 100 })], ok(230));
+      await read();
+      expect(h.calls).toHaveLength(1);
+    });
+
+    it('al releer una página ya leída con IA queda una sola tabla viva de esa página', async () => {
+      const { h, table, read } = rereading([saved([1, 2]), batch([2])], ok());
+      table('ai-p2', 2, [['Viejo', '1']]);
+      await read();
+      expect(live(h).map((t) => t.table_key)).toEqual(['ai-p2-t2']);
+      expect(h.rows(11).map((r) => r.raw.cells[0])).toEqual(['Producto pág 2']);
+    });
+
+    it('cancelada durante la llamada: no toca las filas que había', async () => {
+      const { h, table, read } = rereading([batch([2])], async (o) => {
+        h2.run().status = 'cancelled';
+        return ok()(o);
+      });
+      const h2 = h;
+      table('p2', 2, [['Arroz', '1.000']]);
+      expect(await read()).toEqual({ outcome: 'read' });
+      expect(h.tables().map((t) => t.table_key)).toEqual(['p2']);
+      expect(tableRows(h, 'p2')).toHaveLength(1);
+    });
+
+    describe('una página con varias tablas: se emparejan por sus columnas, no por su posición', () => {
+      const PRODUCTS = ['Producto', 'Precio'];
+      const STOCK = ['Bodega', 'Existencias'];
+      const mapOf = (headers: string[]) => headers.map((header, i) => ({ column_index: i, header, field: null, decided_by: 'rules' }));
+      const answer = (...headers: string[][]) =>
+        ok(150, () => ({ document_kind: 'list', tables: headers.map((h, i) => ({ page: 1, headers: h, rows: [[`fila ${i}`, '1']] })) }));
+      const card = (h: ReturnType<typeof setup>, table: { id: unknown }, kind: string, over: Record<string, unknown> = {}) =>
+        h.db.insert('import_decisions', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: table.id, kind, ...over });
+      const byHeader = (h: ReturnType<typeof setup>, header: string) =>
+        h.tables().find((t) => t.table_key.startsWith('ai-') && t.column_map[0]?.header === header)!;
+      const targetCards = (h: ReturnType<typeof setup>, table: { id: unknown }) =>
+        h.db.rows('import_decisions', { table_id: table.id, kind: 'target' }).filter((d) => d.status !== 'obsolete');
+
+      it('[«No importar», Productos] → una sola tabla nueva de productos queda viva y con su destino', async () => {
+        const { h, table, read } = rereading([batch([1])], answer(PRODUCTS));
+        const out = table('p1t1', 1, [['Norte', '3']], { status: 'skipped', target_key: 'inventory_adjustments', column_map: mapOf(STOCK) });
+        const products = table('p1t2', 1, [['Arroz', '1.000']]);
+        const outCard = card(h, out, 'movement');
+        const productsCard = card(h, products, 'movement');
+        await read();
+
+        const now = byHeader(h, 'Producto');
+        expect(live(h)).toEqual([now]);
+        expect(now).toMatchObject({ status: 'pending', target_key: 'products', movement: 'create' });
+        expect(products.decided_by).toMatchObject({ replaced_by: String(now.id) });
+        expect(out.decided_by).toMatchObject({ replaced_by: 'none' });
+        expect(productsCard).toMatchObject({ status: 'open', table_id: now.id });
+        expect(outCard.status).toBe('obsolete');
+        expect(targetCards(h, now)).toEqual([]);
+      });
+
+      it('las dos tablas en otro orden → cada una conserva su destino y sus tarjetas', async () => {
+        const { h, table, read } = rereading([batch([1])], answer(STOCK, PRODUCTS));
+        const products = table('p1t1', 1, [['Arroz', '1.000']]);
+        const stock = table('p1t2', 1, [['Norte', '3']], { target_key: 'inventory_adjustments', movement: 'initial_stock', column_map: mapOf(STOCK) });
+        const cards = [card(h, products, 'movement'), card(h, stock, 'movement')];
+        await read();
+
+        const [newProducts, newStock] = [byHeader(h, 'Producto'), byHeader(h, 'Bodega')];
+        expect(newProducts).toMatchObject({ target_key: 'products', movement: 'create' });
+        expect(newStock).toMatchObject({ target_key: 'inventory_adjustments', movement: 'initial_stock' });
+        expect(cards.map((c) => c.table_id)).toEqual([newProducts.id, newStock.id]);
+      });
+
+      it('una sola tabla marcada «No importar» sigue fuera si sus columnas coinciden', async () => {
+        const { h, table, read } = rereading([batch([1])], answer(['PRECIO', 'producto']));
+        table('p1', 1, [['Arroz', '1.000']], { status: 'skipped' });
+        await read();
+        expect(live(h)).toEqual([]);
+        expect(byHeader(h, 'PRECIO').status).toBe('skipped');
+      });
+
+      it('sin coincidencia clara no hereda nada: la tabla queda viva y se pregunta a dónde va', async () => {
+        const { h, table, read } = rereading([batch([1])], answer(['Cliente', 'Teléfono']));
+        table('p1', 1, [['Arroz', '1.000']], { status: 'skipped', is_payroll: true });
+        await read();
+
+        const now = byHeader(h, 'Cliente');
+        expect(now).toMatchObject({ status: 'pending', is_payroll: true });
+        expect(now.target_key ?? null).toBeNull();
+        const [asked, ...more] = targetCards(h, now);
+        expect(more).toEqual([]);
+        expect(asked).toMatchObject({ status: 'open', impact: 'high' });
+        expect(asked.options.map((o: { value: string }) => o.value)).toEqual(['products', 'skip']);
+      });
+
+      it('la tarjeta abierta de una columna la sigue a su nueva posición; la respondida ya está en el mapeo', async () => {
+        const { h, table, read } = rereading([batch([1])], answer(['Precio', 'Producto']));
+        const old = table('p1', 1, [['Arroz', '1.000']]);
+        const open = card(h, old, 'column_movement', { suggested: { value: null, column: '1' }, impact: 'high' });
+        const byIndex = card(h, old, 'column', { suggested: { value: null, column_index: 0 } });
+        const answered = card(h, old, 'column', { suggested: { value: 'base_price', column: '1' }, status: 'resolved' });
+        await read();
+
+        const now = byHeader(h, 'Precio');
+        expect(open).toMatchObject({ status: 'open', table_id: now.id, suggested: { column: '0' } });
+        expect(byIndex).toMatchObject({ status: 'open', table_id: now.id, suggested: { column_index: 1 } });
+        expect(answered.status).toBe('obsolete');
+        expect(now.column_map.map((c: { field: string }) => c.field)).toEqual(['base_price', 'name']);
+      });
+
+      it.each([
+        ['iguales con destinos distintos', [['a', 'b'], ['a', 'b']], ['x', 'y'], [['b', 'a']], [null]],
+        ['iguales con el mismo destino', [['a', 'b'], ['a', 'b']], ['x', 'x'], [['a', 'b'], ['a', 'b']], [0, 1]],
+        ['una columna más', [['a', 'b']], ['x'], [['a', 'b', 'c']], [0]],
+        ['comparten solo una columna', [['a', 'b', 'c']], ['x'], [['a', 'd', 'e']], [null]],
+        ['dos nuevas para una vieja', [['a', 'b']], ['x'], [['a', 'b'], ['b', 'a']], [null, null]],
+        ['sin encabezados', [['', '']], ['x'], [['', '']], [null]],
+        ['una sin nombres y una nueva', [['Columna 1', 'Columna 2']], ['x'], [['a', 'b', 'c']], [0]],
+        ['una sin nombres y dos nuevas', [['Columna 1', 'Columna 2']], ['x'], [['a', 'b'], ['c', 'd']], [null, null]],
+        ['dos sin nombres con el mismo destino', [['Columna 1'], ['Columna 1', 'Columna 2']], ['x', 'x'], [['a', 'b']], [null]],
+        ['solo una columna con nombre', [['Columna 1', 'Precio']], ['x'], [['a', 'b']], [null]],
+      ] as [string, string[][], string[], string[][], (number | null)[]][])('%s', (_name, old, choices, fresh, expected) => {
+        const before = old.map((headers, i) => ({ headers, ignored: false, choice: choices[i] }));
+        expect(matchRereadTables(before, fresh)).toEqual(expected);
+      });
+
+      it('una tabla que no carga solo se hereda con sus mismas columnas', () => {
+        const old = [{ headers: ['a', 'b'], ignored: true, choice: 'skipped' }];
+        expect(matchRereadTables(old, [['a', 'b', 'c']])).toEqual([null]);
+        expect(matchRereadTables(old, [['B', 'Á']])).toEqual([0]);
+        expect(matchRereadTables([{ headers: ['Columna 1'], ignored: true, choice: 'skipped' }], [['a']])).toEqual([null]);
+      });
+    });
+
+    it('conserva lo que la persona escribió en los datos del documento', async () => {
+      const { h, table, read } = rereading([batch([2])], ok());
+      table('p2', 2, [['Arroz', '1.000']], {
+        document_header: { detected: [], assigned: { date: { value: '2026-12-01' }, total: { header_key: 'Ya no está' } } },
+      });
+      await read();
+      expect(h.tables().find((t) => t.table_key === 'ai-p2')!.document_header).toMatchObject({
+        detected: [{ key: 'NIT', value: '900123456-1' }],
+        assigned: { date: { value: '2026-12-01' } },
+      });
+    });
+
+    describe('un fallo al cerrar nunca termina el run en failed', () => {
+      it('la tabla que no se pudo validar vuelve a preguntar su destino; las demás se validan', async () => {
+        const { h, table, read } = rereading([batch([1, 2])], ok());
+        table('p1', 1, [['Arroz', '1.000']]);
+        table('p2', 2, [['Sal', '2.000']]);
+        h.revalidateTable.mockImplementation((async (_run: unknown, id: bigint) => {
+          if (String(id) === String(h.tables().find((t) => t.table_key === 'ai-p1')!.id)) throw new Error('validator down');
+        }) as never);
+
+        expect(await read()).toEqual({ outcome: 'read' });
+        const [one, two] = ['ai-p1', 'ai-p2'].map((key) => h.tables().find((t) => t.table_key === key)!);
+        expect([one.status, two.status]).toEqual(['pending', 'pending']);
+        expect(h.db.rows('import_decisions', { kind: 'target' })).toMatchObject([
+          { table_id: one.id, status: 'open', impact: 'high', suggested: { value: 'products' } },
+        ]);
+        expect(h.batches(11)).toMatchObject([{ status: 'saved', pages: [1, 2] }]);
+        expect(h.run()).toMatchObject({ status: 'analyzing', error_detail: null });
+      });
+
+      it('u5-29: sin poder validar ni preguntar, no se da por cerrada: la tabla sigue sin confirmar y pasa al rescate', async () => {
+        const { h, table, read } = rereading([batch([1])], ok());
+        table('p1', 1, [['Arroz', '1.000']]);
+        h.revalidateTable.mockRejectedValue(new Error('validator down') as never);
+        jest.spyOn(ImportStagingWriterService.prototype, 'askTarget').mockRejectedValue(new Error('db down'));
+        try {
+          await expect(read()).rejects.toThrow('IMPORT_REREAD_NOT_CLOSED');
+        } finally {
+          jest.restoreAllMocks();
+        }
+        expect(h.tables().find((t) => t.table_key === 'ai-p1')!.status).toBe('rereading');
+        // The paid answer is not lost.
+        expect(h.batches(11)).toMatchObject([{ status: 'saved' }]);
+      });
+
+      it('si solo falla el recuento de filas, la relectura termina igual', async () => {
+        const { h, table, read } = rereading([batch([1])], ok());
+        table('p1', 1, [['Arroz', '1.000']]);
+        jest.spyOn(ImportStagingWriterService.prototype, 'closeAiRead').mockRejectedValue(new Error('db down'));
+        try {
+          expect(await read()).toEqual({ outcome: 'read' });
+        } finally {
+          jest.restoreAllMocks();
+        }
+        expect(h.tables().find((t) => t.table_key === 'ai-p1')!.status).toBe('pending');
+      });
+    });
+
+    describe('una página que falló y ahora se lee (§7.6)', () => {
+      const failedPage = (h: ReturnType<typeof setup>) => {
+        h.source(11).pages_failed_ai = [{ page: 3, code: 'provider_error' }];
+      };
+      const now = (h: ReturnType<typeof setup>) => h.tables().find((t) => t.table_key === 'ai-p3')!;
+      const targets = (h: ReturnType<typeof setup>) => h.db.rows('import_decisions', { table_id: now(h).id, kind: 'target', status: 'open' });
+
+      it('toma el módulo y el mapeo de las otras tablas del archivo con sus mismas columnas', async () => {
+        const { h, table, read } = rereading([batch([3])], ok());
+        failedPage(h);
+        table('ai-p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+        table('ai-p2', 2, [['Norte', '3']], { status: 'pending', target_key: 'customers', column_map: [{ column_index: 0, header: 'Nombre' }] });
+        await read();
+        expect(now(h)).toMatchObject({ status: 'pending', target_key: 'products', movement: 'create' });
+        expect(now(h).column_map.map((c: { field: string }) => c.field)).toEqual(['name', 'base_price']);
+        expect(targets(h)).toEqual([]);
+      });
+
+      it.each([
+        ['van a módulos distintos', { target_key: 'customers' }, false],
+        ['una está en «No importar»', { status: 'skipped' }, false],
+        ['de una todavía se pregunta el módulo', {}, true],
+        ['ninguna tiene sus columnas', { column_map: [{ column_index: 0, header: 'Bodega' }] }, null],
+      ] as [string, Record<string, unknown>, boolean | null][])('si %s, pregunta', async (_name, over, asked) => {
+        const { h, table, read } = rereading([batch([3])], ok());
+        failedPage(h);
+        if (asked !== null) table('ai-p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+        const other = table('ai-p2', 2, [['Sal', '2.000']], { status: 'pending', ...over });
+        if (asked) h.db.insert('import_decisions', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: other.id, kind: 'target' });
+        await read();
+        expect(now(h).target_key).toBeNull();
+        expect(targets(h)).toHaveLength(1);
+      });
+    });
+
+    it('la forma sugerida de leer una columna la sigue por su nombre; los demás ajustes se pierden (y se avisan)', async () => {
+      const { h, table, read } = rereading([batch([2])], ok(150, () => ({
+        document_kind: 'list',
+        tables: [{ page: 2, headers: ['Precio', 'Producto'], rows: [['1,5', 'Arroz']] }],
+      })));
+      const layout_ops = [
+        { op: 'parse', col: 1, decimal: ',', suggested_by: 'rules' },
+        { op: 'parse', col: 0, unit: 'kg' },
+        { op: 'split', col: 0, separator: '-', suggested_by: 'rules' },
+      ];
+      table('p2', 2, [['Arroz', '1,5']], { layout_ops });
+      await read();
+      expect(h.tables().find((t) => t.table_key === 'ai-p2')!.layout_ops).toEqual([
+        { op: 'parse', col: 0, decimal: ',', suggested_by: 'rules' },
+      ]);
+      expect(lostLayoutOps({ layout_ops })).toBe(2);
+    });
+
+    it('una página releída que solo trae los totales los deja con las líneas de la página anterior', async () => {
+      const { h, table, read } = rereading([batch([2])], ok(150, () => ({
+        document_kind: 'list',
+        document_header: [{ key: 'Total', value: '5.000', page: 2 }],
+        tables: [],
+      })));
+      const lines = table('ai-p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+      await read();
+      expect(lines.document_header).toMatchObject([{ key: 'Total', value: '5.000' }]);
+      expect(h.batches(11)).toMatchObject([{ status: 'saved' }]);
+    });
+
+    it('una página de una factura: las otras páginas se leen antes del cambio y se validan una vez después (u4-07)', async () => {
+      const { h, table, read } = rereading([batch([1, 2])], ok());
+      const old = [table('p1', 1, [['Arroz', '1.000']]), table('p2', 2, [['Sal', '2.000']])];
+      const other = table('p3', 3, [['Azúcar', '3.000']], { status: 'pending' });
+      const seen: [bigint, string][] = [];
+      h.documentTables.mockImplementation(async (_run, t) => {
+        seen.push([t.id, t.status]);
+        return [other.id];
+      });
+      await read();
+      expect(seen).toEqual(old.map((t) => [t.id, 'rereading']));
+      const [first, second] = ['ai-p1', 'ai-p2'].map((key) => h.tables().find((t) => t.table_key === key)!.id);
+      expect((h.revalidateTable.mock.calls as unknown[][]).map(([, id, , o]) => [id, o])).toEqual([
+        [first, { documents: false }],
+        [second, { documents: false, regrouped: [other.id] }],
+      ]);
+    });
+
+    describe('el cambio de filas es de todo el lote o de nada', () => {
+      const rowsShown = (h: ReturnType<typeof setup>) =>
+        live(h).flatMap((t) => tableRows(h, t.table_key).map((r) => r.raw.cells[0]));
+
+      it('deja anotado que se va a pedir antes de llamar a la IA', async () => {
+        const seen: unknown[] = [];
+        const { h, read } = rereading([batch([1])], async (o) => {
+          seen.push(ref.h!.batches(11)[0].staged_from);
+          return ok()(o);
+        });
+        const ref: { h?: typeof h } = { h };
+        await read();
+        expect(seen).toEqual([[]]);
+        expect(h.batches(11)[0]).not.toHaveProperty('staged_from');
+      });
+
+      it('una tabla que solo tenía filas de las dos páginas del lote sale de la vista previa', async () => {
+        const { h, table, read } = rereading([batch([1, 2])], ok());
+        const both = table('p1', 1, [['Arroz', '1.000']]);
+        h.db.insert('import_staging_rows', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: both.id, row_number: 2, row_ref: '11:p2:f1', raw: { cells: ['Sal', '2.000'] } });
+        await read();
+        expect(both).toMatchObject({ status: 'skipped', decided_by: { replaced_by: expect.any(String) } });
+        expect(rowsShown(h)).toEqual(['Producto pág 1', 'Producto pág 2']);
+        expect(live(h).map((t) => [t.status, t.target_key])).toEqual([['pending', 'products'], ['pending', 'products']]);
+      });
+
+      it('la base falla al cambiar las filas: las dos páginas conservan las suyas y dicen que no se releyeron', async () => {
+        const { h, table, read } = rereading([batch([1, 2])], ok());
+        const old = [table('p1', 1, [['Arroz', '1.000']]), table('p2', 2, [['Sal', '2.000']])];
+        const real = h.prisma.import_decisions.updateMany;
+        h.prisma.import_decisions.updateMany = jest.fn(async () => Promise.reject(new Error('db down')));
+        try {
+          expect(await read()).toEqual({ outcome: 'read' });
+        } finally {
+          h.prisma.import_decisions.updateMany = real;
+        }
+        expect(h.tables()).toEqual(old);
+        expect(old.map((t) => t.status)).toEqual(['pending', 'pending']);
+        expect(rowsShown(h)).toEqual(['Arroz', 'Sal']);
+        expect(h.batches(11)).toMatchObject([{ pages: [1, 2], status: 'failed', calls: 1 }]);
+        expect(h.run().ai_usage.total).toBe(150);
+      });
+
+      it('se guardó pero la respuesta se perdió: quedan las nuevas, no se descartan', async () => {
+        const { h, table, read } = rereading([batch([1])], ok());
+        table('p1', 1, [['Arroz', '1.000']]);
+        const real = h.prisma.$transaction;
+        let n = 0;
+        h.prisma.$transaction = async (fn: unknown) => {
+          n += 1;
+          if (n === 1) await real(fn);
+          throw new Error('connection lost');
+        };
+        await read();
+        expect(rowsShown(h)).toEqual(['Producto pág 1']);
+        expect(h.batches(11)).toMatchObject([{ status: 'saved', pages: [1] }]);
+      });
+
+      it('las nuevas no se pudieron descartar: no lo da por leído, lo entrega al rescate', async () => {
+        const { h, table, read } = rereading([batch([1])], ok());
+        table('p1', 1, [['Arroz', '1.000']]);
+        h.prisma.$transaction = async () => Promise.reject(new Error('db down'));
+        h.prisma.import_tables.deleteMany = async () => Promise.reject(new Error('db down'));
+        await expect(read()).rejects.toThrow('IMPORT_REREAD_NOT_CLOSED');
+        expect(h.batches(11)).toMatchObject([{ status: 'in_flight', staged_from: [{ table_key: 'ai-p1', after: 0 }] }]);
+      });
+    });
+
+    it('foto: reemplaza solo su tabla y suma al gasto', async () => {
+      const photo = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+      const h = setup([{ id: 12, format: 'image', pending: [], body: photo, ai_batches: [batch([1])] }], ok());
+      honourRunState(h);
+      expect(await h.reader.read({ ...h.ctx(), consent: null, reread: { accepted_at: AT } })).toEqual({ outcome: 'read' });
+      expect(h.batches(12)).toMatchObject([{ status: 'saved', calls: 1 }]);
+      expect(tableRows(h, 'ai-p1')).toHaveLength(1);
     });
   });
 });

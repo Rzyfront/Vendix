@@ -31,9 +31,11 @@ import { IMPORT_SOURCE_PROFILE_PROVIDERS } from './classify/catalog/source-profi
 import { ImportStagingDecisionsService } from './staging/import-staging-decisions.service';
 import { ImportStagingWriterService } from './staging/import-staging-writer.service';
 import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
+import { ImportRereadRescueService } from './analysis/import-reread-rescue.service';
 import { AiEstimatePort } from './analysis/ai-estimate.port';
 import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
 import { AiConsentService } from './ai/ai-consent.service';
+import { PageRereadService } from './extract/document/page-reread.service';
 import { ImportAiController } from './ai/import-ai.controller';
 import { ImportAiCostEstimator } from './ai/import-ai-cost-estimator';
 import {
@@ -106,6 +108,7 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  *   fill) with the source-system profiles (`IMPORT_SOURCE_PROFILE_PROVIDERS`)
  *   and the staging, through the ports of `analysis/import-analysis.ports.ts`.
  *   With the cascade mounted, the load also remembers the confirmed mapping.
+ * - u4-06: `POST …/pages/reread` and the page viewer (`PageRereadService`).
  * - u4-04: `POST …/ai-read` (`ImportAiController`, `AiConsentService`) and
  *   the live `ai_consent` of the run view.
  * - u2-04: staging, decisions and the editable preview API
@@ -188,6 +191,7 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ImportAnalyzeAiProcessor,
     ImportProgressPublisher,
     ImportAnalysisRunWriter,
+    ImportRereadRescueService,
     ImportAiLaneSlotsService,
     ImportAiLaneDispatcher,
     { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
@@ -201,6 +205,7 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     { provide: ImportAnalysisAlertPort, useExisting: PlatformAlertService },
     { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
     AiConsentService,
+    PageRereadService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
     AiPauseService,
     { provide: ImportAiReadPause, useExisting: AiPauseService },

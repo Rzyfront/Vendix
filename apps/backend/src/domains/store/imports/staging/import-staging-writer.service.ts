@@ -11,8 +11,10 @@ import {
   importDocumentRowRef,
   importSheetRowRef,
   type ImportRunStatus,
+  type ImportTargetKey,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
+import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   importLoadRowLimit,
   importSplitAsked,
@@ -33,6 +35,7 @@ import {
   type CompiledLayout,
 } from './staging-layout';
 import {
+  STAGING_IGNORED_TABLE_STATUSES,
   STAGING_REPLACED_BY_KEY,
   type StagingRaw,
   type StagingRowDoubt,
@@ -210,15 +213,67 @@ export class ImportStagingWriterService {
    * `suggested_by`, applied here like the manual ones —, resolves relations by batches,
    * finds in-file duplicates in SQL and validates in pages of 500. A table read
    * from a document is not checked here but once per file, with
-   * {@link checkDocuments}, when all of them are ready.
+   * {@link checkDocuments}, when all of them are ready. `regrouped`: the
+   * {@link documentTables} read before a page was read again.
    */
-  async prepareTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<void> {
-    await this.validation.revalidateTable(run, tableId, checkpoint, { documents: false });
+  async prepareTable(
+    run: StagingRunRecord,
+    tableId: bigint,
+    checkpoint?: () => Promise<void>,
+    regrouped?: readonly bigint[],
+  ): Promise<void> {
+    await this.validation.revalidateTable(run, tableId, checkpoint, { documents: false, ...(regrouped ? { regrouped } : {}) });
+  }
+
+  /** The other pages of the documents of `tableIds`, while these still say which ones (u4-07). */
+  async documentTables(run: StagingRunRecord, tableIds: readonly bigint[]): Promise<bigint[]> {
+    if (tableIds.length === 0) return [];
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, id: { in: [...tableIds] } },
+      omit: { row_ledger: true },
+    })) as StagingTableRecord[];
+    const found = new Set<bigint>();
+    for (const table of tables) (await this.validation.documentTables(run, table)).forEach((id) => found.add(id));
+    return [...found];
   }
 
   /** Checks what the AI read so far (E4, u4-03): also when the read stops half way. */
   async checkDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void> {
     await this.validation.validateDocuments(run, sourceId, checkpoint);
+  }
+
+  /**
+   * «¿A qué módulo va esta tabla?»: a table without a clear module (a page
+   * read again, §7.6) never loads nor is lost in silence, because its open
+   * card keeps the run in `needs_input(decisions)`. `again` replaces the
+   * answer it had: answering validates the table. Without `options` (who asks
+   * cannot reach the catalog) it offers the module it has or leaving it out.
+   */
+  async askTarget(
+    run: StagingRunRecord,
+    tableId: bigint,
+    options?: { value: string; label: string }[],
+    again = false,
+  ): Promise<void> {
+    const table = (await this.prisma.import_tables.findFirst({
+      where: { id: tableId, run_id: run.id },
+      select: { target_key: true, status: true },
+    })) as { target_key: string | null; status: string } | null;
+    if (!table || STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) return;
+    if (again) await this.decisions.obsolete(run.id, tableId, 'target');
+    else if (await this.decisions.find(run.id, tableId, 'target')) return;
+    await this.decisions.ensure(run, {
+      kind: 'target',
+      table_id: tableId,
+      impact: 'high',
+      options: options ?? [
+        ...(table.target_key
+          ? [{ value: table.target_key, label: IMPORT_TARGET_LABELS[table.target_key as ImportTargetKey] ?? table.target_key }]
+          : []),
+        { value: 'skip', label: 'No importar' },
+      ],
+      ...(table.target_key ? { suggested: table.target_key } : {}),
+    });
   }
 
   /**

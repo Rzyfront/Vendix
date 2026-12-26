@@ -20,7 +20,7 @@ import { hasExistingHooks, type ImportExistingChange, type ImportExistingHooks, 
  * matches one of them was created by that page.
  */
 
-/** `import_tables.page_mark`: ids and times only, never values of the file. */
+/** `import_tables.page_mark`: ids, times and the originals; never values of the file. */
 export interface ImportPageMark {
   /** Cursor of the page (`apply_cursor.last_row_id` before it). */
   last_row_id: string | null;
@@ -30,7 +30,17 @@ export interface ImportPageMark {
   missing: number[];
   /** Rows without a strong key. */
   keyless: number[];
+  /** Rows that change a record, and what those records said before the first attempt. */
+  updates?: number[];
+  originals?: ImportOriginals;
 }
+
+/**
+ * Records as they were before the page, by entity and id. A writer that
+ * commits on its own may have changed them when the page is tried again: the
+ * undo gives back these values, never what the interrupted attempt left.
+ */
+export type ImportOriginals = Record<string, Record<number, Record<string, unknown>>>;
 
 /**
  * How long after its mark an attempt may still create records: the catalogue
@@ -51,7 +61,15 @@ export function readPageMark(value: unknown): ImportPageMark | null {
     at: Array.isArray(mark.at) ? mark.at.filter((at): at is string => typeof at === 'string' && Number.isFinite(Date.parse(at))) : [],
     missing: ids(mark.missing),
     keyless: ids(mark.keyless),
+    ...(ids(mark.updates).length > 0 ? { updates: ids(mark.updates), originals: (mark.originals ?? {}) as ImportOriginals } : {}),
   };
+}
+
+/** `now` under what an earlier attempt already kept: the first one is the original. */
+export function mergeOriginals(kept: ImportOriginals | undefined, now: ImportOriginals): ImportOriginals {
+  const out: ImportOriginals = {};
+  for (const entity of new Set([...Object.keys(kept ?? {}), ...Object.keys(now)])) out[entity] = { ...now[entity], ...kept?.[entity] };
+  return out;
 }
 
 /** `true` when an earlier attempt of the page may have created the record of `rowId`. */
@@ -65,6 +83,8 @@ export function nextPageMark(
   handler: unknown,
   lastRowId: string | null,
   now: Date,
+  /** Rows of the page that change a record, with those records as they are now. */
+  changed: { updates: readonly number[]; originals: ImportOriginals } = { updates: [], originals: {} },
 ): ImportPageMark {
   const homonymOf = hasExistingHooks(handler) ? handler.homonymOf?.bind(handler) : undefined;
   const keyless = rows.filter((row) => homonymOf && !homonymOf(row.data).strong).map((row) => row.id);
@@ -74,6 +94,9 @@ export function nextPageMark(
     at: [...(previous?.at ?? []), now.toISOString()],
     missing: union(previous?.missing, rows.filter((row) => !keyless.includes(row.id)).map((row) => row.id)),
     keyless: union(previous?.keyless, keyless),
+    ...(changed.updates.length > 0 || previous?.updates
+      ? { updates: union(previous?.updates, changed.updates), originals: mergeOriginals(previous?.originals, changed.originals) }
+      : {}),
   };
 }
 
@@ -83,7 +106,16 @@ export function remainingMark(mark: ImportPageMark | null, rows: readonly { id: 
   const done = new Set(rows.map((row) => row.id));
   const missing = mark.missing.filter((id) => !done.has(id));
   const keyless = mark.keyless.filter((id) => !done.has(id));
-  return missing.length + keyless.length > 0 ? { ...mark, missing, keyless } : null;
+  const updates = (mark.updates ?? []).filter((id) => !done.has(id));
+  if (missing.length + keyless.length + updates.length === 0) return null;
+  const { updates: _updates, originals, ...rest } = mark;
+  return { ...rest, missing, keyless, ...(updates.length > 0 ? { updates, originals } : {}) };
+}
+
+/** The stored mark without the values of the records: the ids and the times stay, they say what is left to recognise. */
+export function withoutOriginals(value: unknown): Record<string, unknown> {
+  const { originals: _originals, ...rest } = (value ?? {}) as Record<string, unknown>;
+  return rest;
 }
 
 // ─── Adoption ───────────────────────────────────────────────────────────────
@@ -111,6 +143,21 @@ export type AdoptedRows = Map<number, ApplyRowResult | null>;
 export interface ImportAdoptionHook {
   adoptCreated(rows: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows>;
 }
+
+/** Rows of an interrupted page that change a record the store had. */
+export type InterruptedUpdates = readonly { row: ImportMatchRow; record_id: number }[];
+
+/**
+ * Hook of the targets that can say whether a cut page changed a record
+ * (u6-34): the answer `applyPage` would have given, `null` = it changed but
+ * is not what the row says, no answer = it is as the page found it.
+ */
+export interface ImportUpdateAdoptionHook {
+  adoptUpdated(rows: InterruptedUpdates, originals: ImportOriginals, ctx: ApplyCtx): Promise<AdoptedRows>;
+}
+
+const hasUpdateAdoptionHook = (handler: unknown): handler is ImportUpdateAdoptionHook =>
+  typeof (handler as Partial<ImportUpdateAdoptionHook> | null)?.adoptUpdated === 'function';
 
 export type ImportAdoptingHandler = ImportExistingHooks & ImportAdoptionHook & { key: ImportTargetKey };
 
@@ -234,6 +281,33 @@ export async function reconcileInterrupted(
     const answer = answers.get(row.id);
     if (answer) out.adopted.set(row.id, answer);
     else if (answer === null) reject([row]);
+  }
+  return out;
+}
+
+/**
+ * What the interrupted attempts of a page left in the records its `rows`
+ * change, for who closes or undoes the run. «Continuar» does not ask: it
+ * writes them again and the originals of the mark give their `before`. A row
+ * in neither set was not written; without the originals nobody can tell.
+ */
+export async function reconcileUpdated(
+  handler: unknown,
+  rows: readonly ImportMatchRow[],
+  mark: ImportPageMark,
+  ctx: ApplyCtx,
+): Promise<ReconciledRows> {
+  const out: ReconciledRows = { adopted: new Map(), rejected: new Set() };
+  const updates = rows.filter((row) => mark.updates?.includes(row.id) && !isMarked(mark, row.id));
+  if (updates.length === 0) return out;
+  const known = updates.flatMap((row) => (row.existing_id ? [{ row, record_id: Number(row.existing_id) }] : []));
+  const answers: AdoptedRows = hasUpdateAdoptionHook(handler)
+    ? await handler.adoptUpdated(known, mark.originals ?? {}, ctx)
+    : new Map(updates.map((row) => [row.id, null]));
+  for (const row of updates) {
+    const answer = answers.get(row.id);
+    if (answer) out.adopted.set(row.id, answer);
+    else if (answer === null) out.rejected.add(row.id);
   }
   return out;
 }
