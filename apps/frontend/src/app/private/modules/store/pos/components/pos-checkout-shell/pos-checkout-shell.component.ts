@@ -43,7 +43,7 @@ import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pi
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
 import { PosCustomerQuickEditComponent } from '../pos-customer-quick-edit/pos-customer-quick-edit.component';
 import { isSharedFinalConsumerCustomer } from '../../utils/customer-quick-edit.util';
-import { partlyReturnedPaymentBlocker } from '../../utils/partly-returned-payment.util';
+import { returnedMoneyBlocker } from '../../utils/returned-money.util';
 import {
   PosEntregaStepComponent,
   EntregaChoice,
@@ -3139,7 +3139,7 @@ export class PosCheckoutShellComponent {
             this.toastService.warning(shippingWarning, 'Envío conservado');
           }
           // Antes de pasar a Cobro: aquí se pediría el total, no lo que falta.
-          const blocker = partlyReturnedPaymentBlocker(order);
+          const blocker = returnedMoneyBlocker(order);
           if (blocker) {
             this.toastService.error(blocker);
             return;

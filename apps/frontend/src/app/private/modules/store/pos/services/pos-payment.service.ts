@@ -29,7 +29,7 @@ import {
   scannedBarcodeOf,
   resolveStockUnitsConsumed,
 } from '../utils/line-units.util';
-import { partlyReturnedPaymentBlocker } from '../utils/partly-returned-payment.util';
+import { returnedMoneyBlocker } from '../utils/returned-money.util';
 import {
   PaymentMethod,
   PaymentRequest,
@@ -1536,7 +1536,7 @@ export class PosPaymentService {
     if (previousTipOnOrder === undefined) {
       const hasNewTip = paymentRequest.tip_amount != null && paymentRequest.tip_amount > 0;
       return this.ordersService.getOrderById(String(orderId)).pipe(switchMap((order) => {
-        const blocker = partlyReturnedPaymentBlocker(order);
+        const blocker = returnedMoneyBlocker(order);
         if (blocker) return throwError(() => new Error(blocker));
         const pendingDigital = !hasNewTip && order.payments?.find((payment) =>
           payment.state === 'pending' &&
