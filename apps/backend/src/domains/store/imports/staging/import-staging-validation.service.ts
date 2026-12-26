@@ -939,7 +939,7 @@ export class ImportStagingValidationService {
   private async forEachPage(
     ctx: TableValidationContext,
     fn: (rows: StagingRowRecord[]) => Promise<void>,
-    size = PAGE,
+    size: number = PAGE,
   ): Promise<void> {
     let cursor: bigint | null = null;
     for (;;) {
