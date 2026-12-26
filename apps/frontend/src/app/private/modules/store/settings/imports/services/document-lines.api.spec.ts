@@ -16,8 +16,12 @@ import {
   documentLinesNotice,
   documentLinesRefused,
   documentLinesUnpricedNotice,
+  documentLineDismissal,
   documentLineLabel,
+  documentLinesNotices,
   mergeDocumentLines,
+  mixedCostUnits,
+  pendingMixedUnits,
   roundMoney,
   readDocumentLinesHandoff,
 } from './document-lines.api';
@@ -60,6 +64,7 @@ describe('document-lines.api (u5-20)', () => {
         title: '2 líneas sin producto',
         hint: DOCUMENT_LINES_COPY.unmatchedHint,
         labels: ['Tornillo 3/8', 'REF-999'],
+        keys: ['S1!A29', 'S1!A30'],
       });
     });
 
@@ -76,19 +81,20 @@ describe('document-lines.api (u5-20)', () => {
     it('names the lines with a decimal quantity', () => {
       expect(
         documentLinesFractionNotice([
-          { name: 'Cable', quantity: 2.5 },
-          { name: 'Tornillo', quantity: 3 },
+          { key: 'a', name: 'Cable', quantity: 2.5 },
+          { key: 'b', name: 'Tornillo', quantity: 3 },
         ]),
       ).toEqual({
         kind: 'fraction',
         title: '1 línea con cantidad decimal',
         hint: DOCUMENT_LINES_COPY.fractionHint,
         labels: ['Cable: 2,5'],
+        keys: ['a'],
       });
     });
 
     it('is null when every quantity is whole', () => {
-      expect(documentLinesFractionNotice([{ name: 'Tornillo', quantity: 3 }])).toBeNull();
+      expect(documentLinesFractionNotice([{ key: 'b', name: 'Tornillo', quantity: 3 }])).toBeNull();
     });
   });
 
@@ -97,16 +103,65 @@ describe('document-lines.api (u5-20)', () => {
       expect(
         documentLinesUnpricedNotice(
           [
-            { name: 'Cable', unit_cost: 0 },
-            { name: 'Tornillo', unit_cost: 500 },
+            { key: 'a', name: 'Cable', unit_cost: 0 },
+            { key: 'b', name: 'Tornillo', unit_cost: 500 },
           ],
           'pista',
         ),
-      ).toEqual({ kind: 'unpriced', title: '1 línea sin costo', hint: 'pista', labels: ['Cable'] });
+      ).toEqual({ kind: 'unpriced', title: '1 línea sin costo', hint: 'pista', labels: ['Cable'], keys: ['a'] });
     });
 
     it('is null when every line has a cost', () => {
-      expect(documentLinesUnpricedNotice([{ name: 'Tornillo', unit_cost: 500 }], 'pista')).toBeNull();
+      expect(documentLinesUnpricedNotice([{ key: 'b', name: 'Tornillo', unit_cost: 500 }], 'pista')).toBeNull();
+    });
+  });
+
+  describe('units without cost joined to others with cost (u5-28)', () => {
+    const line = (quantity: number, unit_cost?: number): ImportDocumentLine => ({
+      product_id: 1,
+      sku: 'A',
+      name: 'Tornillo',
+      quantity,
+      ...(unit_cost == null ? {} : { unit_cost }),
+    });
+
+    it('mixedCostUnits: 0 when every unit has cost, or none does', () => {
+      expect(mixedCostUnits(line(5, 10), 0)).toBe(0);
+      expect(mixedCostUnits(line(5), 5)).toBe(0);
+      expect(mixedCostUnits(line(5), 5, { quantity: 2, unit_cost: 0, uncosted: 0 })).toBe(0);
+    });
+
+    it('mixedCostUnits: those of the import and those already in the assistant', () => {
+      expect(mixedCostUnits(line(100, 1000), 99)).toBe(99);
+      expect(mixedCostUnits(line(5), 5, { quantity: 2, unit_cost: 10, uncosted: 0 })).toBe(5);
+      expect(mixedCostUnits(line(5, 10), 0, { quantity: 2, unit_cost: 0, uncosted: 0 })).toBe(2);
+      expect(mixedCostUnits(line(5, 10), 1, { quantity: 9, unit_cost: 8, uncosted: 3 })).toBe(4);
+    });
+
+    it('pendingMixedUnits: until the cost changes, and never more than the line has', () => {
+      expect(pendingMixedUnits({ units: 99, unit_cost: 10 }, 10, 100)).toBe(99);
+      expect(pendingMixedUnits({ units: 99, unit_cost: 10 }, 10, 50)).toBe(50);
+      expect(pendingMixedUnits({ units: 99, unit_cost: 10 }, 11, 100)).toBe(0);
+      expect(pendingMixedUnits(undefined, 10, 100)).toBe(0);
+    });
+
+    it('documentLinesNotices leaves out what was closed for that same line', () => {
+      const lines = [
+        { key: 'a', name: 'Cable', quantity: 1.5, unit_cost: 0 },
+        { key: 'b', name: 'Tubo', quantity: 1, unit_cost: 0 },
+        { key: 'c', name: 'Codo', quantity: 3, unit_cost: 5, uncosted: 1.5 },
+      ];
+      const shown = (closed: string[]) =>
+        documentLinesNotices(lines, 'pista', new Set(closed)).map((n) => [n.kind, n.labels]);
+      expect(shown([])).toEqual([
+        ['unpriced', ['Cable', 'Tubo']],
+        ['mixed', ['Codo: 1,5 unidades venían sin costo']],
+        ['fraction', ['Cable: 1,5']],
+      ]);
+      expect(shown([documentLineDismissal('unpriced', 'a'), documentLineDismissal('mixed', 'c')])).toEqual([
+        ['unpriced', ['Tubo']],
+        ['fraction', ['Cable: 1,5']],
+      ]);
     });
   });
 
@@ -143,7 +198,23 @@ describe('document-lines.api (u5-20)', () => {
         line({ product_id: 1, product_variant_id: 9, quantity: 3 }),
         line({ product_id: 2, quantity: 4, unit_cost: 50 }),
       ];
-      expect(mergeDocumentLines(lines)).toEqual({ lines, merged: 0 });
+      expect(mergeDocumentLines(lines)).toEqual({ lines, merged: 0, uncosted: new Map([['1:9', 3]]) });
+    });
+
+    it('counts the units without cost (or at 0) of each product (u5-28)', () => {
+      const { lines, uncosted } = mergeDocumentLines([
+        line({ quantity: 1, unit_cost: 1000 }),
+        line({ quantity: 99 }),
+        line({ product_id: 2, quantity: 1, unit_cost: 1000 }),
+        line({ product_id: 2, quantity: 1, unit_cost: 0 }),
+        line({ product_id: 3, quantity: 1, unit_cost: 5 }),
+      ]);
+      expect([...uncosted]).toEqual([['1:', 99], ['2:', 1]]);
+      expect(lines.map((l) => [l.quantity, l.unit_cost])).toEqual([[100, 1000], [2, 500], [1, 5]]);
+    });
+
+    it('a single line also comes out in cents (u5-28)', () => {
+      expect(mergeDocumentLines([line({ unit_cost: 3361.34453781513 })]).lines[0].unit_cost).toBe(3361.34);
     });
 
     it('the same product twice adds its quantities, at the cost weighted by quantity', () => {

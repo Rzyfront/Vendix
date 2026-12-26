@@ -73,6 +73,8 @@ export function clearDocumentLinesHandoff(router: Router, route: ActivatedRoute)
   });
 }
 
+const decimal = (value: number): string => String(value).replace('.', ',');
+
 const lineCount = (count: number): string => (count === 1 ? '1 línea' : `${count} líneas`);
 
 /** Texts of the receivers (POP and Remisiones). */
@@ -88,6 +90,14 @@ export const DOCUMENT_LINES_COPY = {
     'La remisión queda sin el valor de estas líneas. El inventario conserva el costo que ya tiene.',
   unpricedDispatchHint:
     'El archivo no trae su costo, o lo trae en 0: la remisión queda sin el valor de estas líneas.',
+  mixedTitle: (count: number): string =>
+    `${count === 1 ? '1 producto' : `${count} productos`} con unidades sin costo`,
+  mixedHint:
+    'Se juntaron en una sola línea con otras del mismo producto. El costo que ves quedó en todas las unidades: revísalo antes de continuar.',
+  mixedLabel: (name: string, units: number): string =>
+    `${name}: ${units === 1 ? '1 unidad venía' : `${decimal(units)} unidades venían`} sin costo`,
+  serialLookupError:
+    'No pudimos consultar en el catálogo qué productos de la importación llevan serial: revísalos antes de confirmar la remisión.',
   lookupError: (count: number): string =>
     `No pudimos consultar en el catálogo el valor de ${lineCount(count)}: revisa los ítems en 0 antes de crear la remisión.`,
   loaded: (count: number, merged = 0, draft = false): string => {
@@ -99,7 +109,7 @@ export const DOCUMENT_LINES_COPY = {
   },
   loading: 'Cargando las líneas de la importación…',
   alreadyLoaded:
-    'Las líneas de esta importación ya están en la orden, no se sumaron otra vez. Para traerlas de nuevo, vacía la orden.',
+    'La orden ya tiene líneas de esta importación, no se sumaron otra vez. Para traerlas de nuevo, quita esas líneas de la orden.',
   empty: 'La importación no trae líneas para cargar.',
   readError: 'No pudimos traer las líneas de la importación.',
   readRetryOrder: 'No pudimos traer las líneas de la importación. Recarga la página para volver a intentarlo.',
@@ -113,7 +123,18 @@ export const DOCUMENT_LINES_COPY = {
   dismiss: 'Cerrar aviso',
 } as const;
 
-export type DocumentLinesNoticeKind = 'unmatched' | 'unpriced' | 'fraction';
+export type DocumentLinesNoticeKind = 'unmatched' | 'unpriced' | 'mixed' | 'fraction';
+
+/** A line of an import as it stands in the assistant. */
+export interface DocumentLineInAssistant {
+  /** Its identity there: what «Cerrar aviso» remembers. */
+  key: string;
+  name: string;
+  quantity: number;
+  unit_cost: number;
+  /** Units that came without cost and joined others that have one. */
+  uncosted?: number;
+}
 
 /** A notice about lines the person still has to look at. */
 export interface DocumentLinesNotice {
@@ -121,6 +142,31 @@ export interface DocumentLinesNotice {
   title: string;
   hint: string;
   labels: string[];
+  /** The lines it names, so closing it does not hide a later one. */
+  keys: string[];
+}
+
+/** What «Cerrar aviso» leaves: this notice, for this line. */
+export function documentLineDismissal(kind: DocumentLinesNoticeKind, key: string): string {
+  return `${kind}|${key}`;
+}
+
+/**
+ * The notices of the lines of an import that are in the assistant, without
+ * those the person already closed for that same line.
+ */
+export function documentLinesNotices(
+  lines: readonly DocumentLineInAssistant[],
+  unpricedHint: string,
+  dismissed: ReadonlySet<string>,
+): DocumentLinesNotice[] {
+  const open = (kind: DocumentLinesNoticeKind): DocumentLineInAssistant[] =>
+    lines.filter((line) => !dismissed.has(documentLineDismissal(kind, line.key)));
+  return [
+    documentLinesUnpricedNotice(open('unpriced'), unpricedHint),
+    documentLinesMixedNotice(open('mixed')),
+    documentLinesFractionNotice(open('fraction')),
+  ].filter((notice): notice is DocumentLinesNotice => notice !== null);
 }
 
 /** «2 líneas sin producto» with each label; `null` when every line entered. */
@@ -133,6 +179,7 @@ export function documentLinesNotice(
     title: DOCUMENT_LINES_COPY.unmatchedTitle(unmatched.length),
     hint: DOCUMENT_LINES_COPY.unmatchedHint,
     labels: unmatched.map((row) => row.label),
+    keys: unmatched.map((row) => row.row_ref),
   };
 }
 
@@ -141,7 +188,7 @@ export function documentLinesNotice(
  * only save whole quantities, so the person is told before saving fails.
  */
 export function documentLinesFractionNotice(
-  lines: readonly { name: string; quantity: number }[],
+  lines: readonly Pick<DocumentLineInAssistant, 'key' | 'name' | 'quantity'>[],
 ): DocumentLinesNotice | null {
   const fractions = lines.filter((line) => !Number.isInteger(line.quantity));
   if (fractions.length === 0) return null;
@@ -149,13 +196,14 @@ export function documentLinesFractionNotice(
     kind: 'fraction',
     title: DOCUMENT_LINES_COPY.fractionTitle(fractions.length),
     hint: DOCUMENT_LINES_COPY.fractionHint,
-    labels: fractions.map((line) => `${line.name}: ${String(line.quantity).replace('.', ',')}`),
+    labels: fractions.map((line) => `${line.name}: ${decimal(line.quantity)}`),
+    keys: fractions.map((line) => line.key),
   };
 }
 
 /** «3 líneas sin costo»: they entered at 0, which the person must know. */
 export function documentLinesUnpricedNotice(
-  lines: readonly { name: string; unit_cost: number }[],
+  lines: readonly Pick<DocumentLineInAssistant, 'key' | 'name' | 'unit_cost'>[],
   hint: string,
 ): DocumentLinesNotice | null {
   const unpriced = lines.filter((line) => !(line.unit_cost > 0));
@@ -165,6 +213,25 @@ export function documentLinesUnpricedNotice(
     title: DOCUMENT_LINES_COPY.unpricedTitle(unpriced.length),
     hint,
     labels: unpriced.map((line) => line.name),
+    keys: unpriced.map((line) => line.key),
+  };
+}
+
+/**
+ * «1 producto con unidades sin costo»: one line per product means its cost
+ * now covers units the document brought without one, which changes the total.
+ */
+export function documentLinesMixedNotice(
+  lines: readonly Pick<DocumentLineInAssistant, 'key' | 'name' | 'uncosted'>[],
+): DocumentLinesNotice | null {
+  const mixed = lines.filter((line) => !!line.uncosted);
+  if (mixed.length === 0) return null;
+  return {
+    kind: 'mixed',
+    title: DOCUMENT_LINES_COPY.mixedTitle(mixed.length),
+    hint: DOCUMENT_LINES_COPY.mixedHint,
+    labels: mixed.map((line) => DOCUMENT_LINES_COPY.mixedLabel(line.name, line.uncosted as number)),
+    keys: mixed.map((line) => line.key),
   };
 }
 
@@ -193,12 +260,15 @@ export const sumQuantities = (a: number, b: number): number => Math.round((a + b
  * repeated lines (same SKU in two rows of the document) add their
  * quantities, so no quantity is lost in an assistant that keeps one line per
  * product. The cost is the average weighted by quantity of the lines that
- * bring one (the document keeps its total), and none when no line has it.
- * `merged` counts the lines folded into another.
+ * bring one, and none when no line has it. Every cost comes out in cents.
+ * `merged` counts the lines folded into another; `uncosted`, by
+ * `documentLineKey`, the units that came without cost (or at 0): once joined
+ * to units with cost they take it, and the person must be told.
  */
 export function mergeDocumentLines(lines: readonly ImportDocumentLine[]): {
   lines: ImportDocumentLine[];
   merged: number;
+  uncosted: Map<string, number>;
 } {
   const groups = new Map<string, ImportDocumentLine[]>();
   for (const line of lines) {
@@ -208,10 +278,15 @@ export function mergeDocumentLines(lines: readonly ImportDocumentLine[]): {
     else groups.set(key, [line]);
   }
   const merged: ImportDocumentLine[] = [];
-  for (const group of groups.values()) {
+  const uncosted = new Map<string, number>();
+  for (const [key, group] of groups) {
     const [first] = group;
+    const units = group
+      .filter((line) => !(line.unit_cost && line.unit_cost > 0))
+      .reduce((sum, line) => sumQuantities(sum, line.quantity), 0);
+    if (units > 0) uncosted.set(key, units);
     if (group.length === 1) {
-      merged.push(first);
+      merged.push(first.unit_cost == null ? first : { ...first, unit_cost: roundMoney(first.unit_cost) });
       continue;
     }
     const quantity = group.reduce((sum, line) => sumQuantities(sum, line.quantity), 0);
@@ -232,7 +307,35 @@ export function mergeDocumentLines(lines: readonly ImportDocumentLine[]): {
         : {}),
     });
   }
-  return { lines: merged, merged: lines.length - merged.length };
+  return { lines: merged, merged: lines.length - merged.length, uncosted };
+}
+
+/** Units of a line that came without cost and now carry the cost of others. */
+export interface MixedCost {
+  units: number;
+  /** The cost they took: once the person changes it, there is nothing to warn. */
+  unit_cost: number;
+}
+
+/** The units still to warn about: none once the cost of the line changed. */
+export function pendingMixedUnits(mixed: MixedCost | undefined, unitCost: number, quantity: number): number {
+  return mixed && mixed.unit_cost === unitCost ? Math.min(mixed.units, quantity) : 0;
+}
+
+/**
+ * How many units without cost ended in the same line as units with cost, when
+ * `line` enters the assistant (`units` of it without cost) and joins `prior`,
+ * the line of that product already there. 0 when all have cost, or none does.
+ */
+export function mixedCostUnits(
+  line: ImportDocumentLine,
+  units: number,
+  prior?: { quantity: number; unit_cost: number; uncosted: number },
+): number {
+  const priced = !!line.unit_cost || (prior?.unit_cost ?? 0) > 0;
+  if (!priced) return 0;
+  const before = !prior ? 0 : prior.unit_cost > 0 ? prior.uncosted : prior.quantity;
+  return sumQuantities(units, before);
 }
 
 /** Business message of the server, else `fallback` (never the browser's jargon). */
