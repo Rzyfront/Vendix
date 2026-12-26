@@ -52,7 +52,7 @@ describe('Mapa de relaciones (u5-03, §14.4 «Lo que encontramos»)', () => {
 
   it('cada módulo con cuántos trae y sus errores; lo que se creará solo, con sus nombres', () => {
     const el = show();
-    expect(el.querySelector('[data-node="table:10"]')!.textContent!.replace(/\s+/g, ' ')).toContain('Productos 412 registros');
+    expect(el.querySelector('[data-node="table:10"]')!.textContent).toMatch(/Productos\s*412 registros/);
     expect(el.querySelector('[data-node="table:10"]')!.textContent).toContain('3 con error');
     expect(el.querySelector('[data-node="target:categories"]')!.textContent).toContain('Se crearán: Camisas, Gorras, Faldas y 2 más');
     expect(el.querySelector('[data-node="target:categories"] button')).toBeNull();
@@ -116,7 +116,7 @@ describe('Mapa de relaciones (u5-03, §14.4 «Lo que encontramos»)', () => {
       expect(changes).toEqual([]);
       expect(el.textContent).toContain('Elige la columna y con qué se relaciona');
       press(el, 'Cambiar');
-      expect(el.querySelector('h2, h3')!.textContent).toContain('Órdenes de compra');
+      expect(el.querySelector('h2, h3')!.textContent).toContain('¿Cómo se relacionan Compras y Productos?');
       press(el, 'Guardar relación');
       expect(changes).toEqual([{ table_id: '11', column: '1', to_target: 'products', to_field: 'sku' }]);
     });

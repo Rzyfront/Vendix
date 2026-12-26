@@ -41,7 +41,7 @@ const SHOWN_ROWS = 10;
       </ul>
       @if (marked().size > 0) {
         <div>
-          <app-button variant="outline" size="sm" [loading]="busy()" (clicked)="drop.emit([...marked()])">{{
+          <app-button variant="outline" size="sm" [loading]="busy()" (clicked)="dropMarked()">{{
             copy.drop(marked().size)
           }}</app-button>
         </div>
@@ -70,6 +70,10 @@ export class ImportLayoutRowsComponent {
         text: row.cells.map((cell) => cell.value).filter(Boolean).join(' · ') || IMPORT_REVIEW_COPY.emptyCell,
       })),
   );
+
+  dropMarked(): void {
+    this.drop.emit([...this.marked()]);
+  }
 
   toggle(ref: string): void {
     this.marked.update((marked) => {
