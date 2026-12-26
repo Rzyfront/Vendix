@@ -43,6 +43,14 @@ const RATE_ACTIONS = [
 ];
 const RATE_TYPES = Object.values(shipping_rate_type_enum);
 
+/** Los mismos permisos que Configuración › Envíos: basta uno, como en sus rutas. */
+const SHIPPING_WRITE_PERMISSIONS = [
+  'store:settings:write',
+  'store:settings:update',
+];
+const canConfigureShipping = (held: readonly string[]) =>
+  SHIPPING_WRITE_PERMISSIONS.some((permission) => held.includes(permission));
+
 // Mensajes exactos de `CheckoutService.resolveConfirmShippingCost`: D-11 los
 // replica para que la spec fije el contrato ECOM_CHECKOUT_003 byte a byte.
 const BUYER_GEOCODE_FAILED_MESSAGE =
@@ -577,10 +585,8 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
         },
         required: ['action', 'method_id'],
       },
-      // No existe `store:shipping:*` en el seed (igual que D-8): la
-      // configuración de envíos vive en el flujo de órdenes y se gatea con
-      // su escritura.
-      requiredPermissions: ['store:orders:update'],
+      requiredPermissions: SHIPPING_WRITE_PERMISSIONS,
+      permissionCheck: canConfigureShipping,
       requiresConfirmation: true,
       preview: async (args, context) => {
         if (!context.store_id) {
@@ -944,9 +950,8 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
         },
         required: ['action'],
       },
-      // Igual que D-9: sin `store:shipping:*` en el seed, se gatea con la
-      // escritura del flujo de órdenes.
-      requiredPermissions: ['store:orders:update'],
+      requiredPermissions: SHIPPING_WRITE_PERMISSIONS,
+      permissionCheck: canConfigureShipping,
       requiresConfirmation: true,
       preview: async (args, context) => {
         if (!context.store_id) {
