@@ -442,7 +442,10 @@ export function createFiscalImportVexTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        `Revisa sin guardar nada un archivo de asientos contables o saldos iniciales, adjunto (Excel/CSV) o escrito en el chat. Úsala para «revisa este archivo de asientos» o «carga estos saldos iniciales». No la uses para pedir la plantilla (download_fiscal_import_template) ni para escribir los asientos (apply_fiscal_import). Requiere las filas o el adjunto, máximo ${BULK_IMPORT_MAX_RECORDS}; para quedar lista, las fechas deben caer en un período contable abierto y las cuentas deben admitir movimientos. Devuelve filas válidas y con error con su motivo (hasta ${MAX_ERRORS_SHOWN}), el cuadre por asiento (hasta ${MAX_ENTRIES_SHOWN}) y total, y si está lista para importar.${
+        `Revisa sin guardar nada un archivo de asientos contables o saldos iniciales, adjunto (Excel/CSV) o escrito en el chat. Úsala para «revisa este archivo de asientos» o «carga estos saldos iniciales». No la uses para pedir la plantilla (download_fiscal_import_template)${
+          // u5-14: with the Importer open to Vex nothing is written from the chat.
+          importVexEnabled() ? '' : ' ni para escribir los asientos (apply_fiscal_import)'
+        }. Requiere las filas o el adjunto, máximo ${BULK_IMPORT_MAX_RECORDS}; para quedar lista, las fechas deben caer en un período contable abierto y las cuentas deben admitir movimientos. Devuelve filas válidas y con error con su motivo (hasta ${MAX_ERRORS_SHOWN}), el cuadre por asiento (hasta ${MAX_ENTRIES_SHOWN}) y total, y si está lista para importar.${
           importVexEnabled()
             ? ' Solo revisa: la carga se hace en el Importador, con import_start o con el enlace que devuelve (handoff.url).'
             : ''
