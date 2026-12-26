@@ -2756,13 +2756,23 @@ export class FinancialAnalyticsService {
       Math.max(1, Math.floor(Number(query.page)) || 1),
       REFUNDS_LIST_MAX_PAGE,
     );
-    const where = this.returnsWithoutRefundIn(startDate, endDate);
-    const [rows, total] = await Promise.all([
+    // The day a row counts in the period, which is the one it shows and sorts by.
+    const countedAt = (row: {
+      created_at: Date;
+      replacement_status: string | null;
+      replacement_at: Date | null;
+    }) => (row.replacement_status === 'delivered' && row.replacement_at) || row.created_at;
+    const all = await this.prisma.order_return_decisions.findMany({
+      where: this.returnsWithoutRefundIn(startDate, endDate),
+      select: { id: true, created_at: true, replacement_status: true, replacement_at: true },
+    });
+    const ids = all
+      .sort((a, b) => countedAt(b).getTime() - countedAt(a).getTime() || b.id - a.id)
+      .slice((page - 1) * limit, page * limit)
+      .map((row) => row.id);
+    const [found, already_back] = await Promise.all([
       this.prisma.order_return_decisions.findMany({
-        where,
-        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
-        skip: (page - 1) * limit,
-        take: limit,
+        where: { id: { in: ids } },
         select: {
           id: true, created_at: true, order_id: true, decision: true, quantity: true,
           reason: true, replacement_status: true, replacement_at: true, replacement_cost: true,
@@ -2772,16 +2782,13 @@ export class FinancialAnalyticsService {
           decided_by: { select: { first_name: true, last_name: true } },
         },
       }),
-      this.prisma.order_return_decisions.count({ where }),
+      this.costAlreadyBack({ id: { in: ids } }),
     ]);
-    const already_back = await this.costAlreadyBack({ id: { in: rows.map((row) => row.id) } });
+    const rows = found.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
     return {
       data: rows.map((row) => ({
         id: row.id,
-        // The day it counts in the period.
-        created_at: (
-          (row.replacement_status === 'delivered' && row.replacement_at) || row.created_at
-        ).toISOString(),
+        created_at: countedAt(row).toISOString(),
         order_id: row.order_id,
         order_number: row.orders.order_number,
         product_name: row.order_items.product_name,
@@ -2800,7 +2807,7 @@ export class FinancialAnalyticsService {
         decided_by:
           [row.decided_by?.first_name, row.decided_by?.last_name].filter(Boolean).join(' ') || null,
       })),
-      total,
+      total: all.length,
       page,
       limit,
     };
