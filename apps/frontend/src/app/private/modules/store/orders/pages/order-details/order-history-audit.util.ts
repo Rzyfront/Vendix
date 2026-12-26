@@ -46,6 +46,7 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   refund_resolved: 'payments',
   refund_discounted: 'payments',
   balance_adjusted: 'payments',
+  credit_debt_reduced: 'payments',
   invoice_issued: 'payments',
   lodging_deposit_received: 'payments',
   lodging_deposit_applied: 'payments',

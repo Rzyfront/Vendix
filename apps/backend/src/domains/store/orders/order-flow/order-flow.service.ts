@@ -8802,6 +8802,7 @@ export class OrderFlowService {
               tip_amount: true,
               remaining_balance: true,
               total_with_interest: true,
+              interest_rate: true,
             },
           })
         : null;
@@ -8822,6 +8823,8 @@ export class OrderFlowService {
    * Cartera, con las mismas reglas que la nota crédito de una entrega parcial.
    * No toca cuotas pagadas ni abonos: con un abono la cancelación ya se rechazó.
    * El financiamiento no se recalcula, salvo que la orden quede en cero.
+   * Lo que «Modificar» sumó al total sin sumarlo a la deuda sale primero: esa
+   * parte nunca se debió, y restarla cobraría de menos por lo que queda.
    *
    * `credit_debt_reduced` deja constancia y es el documento del asiento: con
    * `true` el llamador avisa a contabilidad después del commit. Si la cuenta ya
@@ -8836,6 +8839,7 @@ export class OrderFlowService {
       tip_amount: Prisma.Decimal | null;
       remaining_balance: Prisma.Decimal | null;
       total_with_interest: Prisma.Decimal | null;
+      interest_rate: Prisma.Decimal | null;
     },
     after: { grandTotal: number; tip: number },
     cancelled: { orderItemIds: number[]; partialTax?: number },
@@ -8843,8 +8847,22 @@ export class OrderFlowService {
     const balanceCents = Math.max(toCents(before.remaining_balance), 0);
     const saleCents = toCents(before.grand_total) - toCents(after.grandTotal);
     if (balanceCents <= 0 || saleCents <= 0) return false;
+    const receivable = await tx.accounts_receivable.findFirst({
+      where: {
+        source_id: orderId,
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+      },
+      select: { id: true, status: true, original_amount: true },
+    });
     const cents =
-      toCents(after.grandTotal) <= 0 ? balanceCents : Math.min(saleCents, balanceCents);
+      toCents(after.grandTotal) <= 0
+        ? balanceCents
+        : Math.min(
+            saleCents - (await this.neverOwedCentsInTx(tx, orderId, before, receivable)),
+            balanceCents,
+          );
+    if (cents <= 0) return false;
 
     await this.reduceInstallmentsInTx(tx, orderId, cents, { lowerPlan: true });
     await tx.orders.update({
@@ -8860,14 +8878,6 @@ export class OrderFlowService {
           : {}),
         updated_at: new Date(),
       },
-    });
-    const receivable = await tx.accounts_receivable.findFirst({
-      where: {
-        source_id: orderId,
-        store_id: order.store_id,
-        source_type: { in: ['credit_sale', 'order'] },
-      },
-      select: { id: true, status: true },
     });
     // Sin cuenta por cobrar la venta a crédito todavía no se hizo.
     if (!receivable) return false;
@@ -8928,6 +8938,45 @@ export class OrderFlowService {
       },
     });
     return !writtenOff;
+  }
+
+  /**
+   * Parte del total que nunca entró en la deuda: «Modificar» sube el total y no
+   * toca el crédito. Se compara el total con el capital financiado, y no con el
+   * saldo, porque una nota crédito o una cuota condonada bajan el saldo sin que
+   * el total cambie. Sin cuotas (crédito libre) el capital es lo que se financió
+   * al vender, sin su interés, menos lo ya cancelado. Solo se usa sin abonos.
+   */
+  private async neverOwedCentsInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    before: {
+      grand_total: Prisma.Decimal;
+      remaining_balance: Prisma.Decimal | null;
+      total_with_interest: Prisma.Decimal | null;
+      interest_rate: Prisma.Decimal | null;
+    },
+    receivable: { original_amount: Prisma.Decimal } | null,
+  ): Promise<number> {
+    const totalCents = toCents(before.grand_total);
+    const plan = await tx.order_installments.findMany({
+      where: { order_id: orderId },
+      select: { capital_amount: true },
+    });
+    if (plan.length > 0) {
+      const capital = plan.reduce((sum, row) => sum + toCents(row.capital_amount), 0);
+      return Math.max(totalCents - capital, 0);
+    }
+    const reductions = await tx.order_events.findMany({
+      where: { order_id: orderId, event_type: 'credit_debt_reduced' },
+      select: { amount: true },
+    });
+    const lowered = reductions.reduce((sum, row) => sum + toCents(row.amount), 0);
+    const financed = receivable
+      ? toCents(receivable.original_amount)
+      : toCents(before.remaining_balance) + lowered;
+    const rate = before.total_with_interest != null ? Number(before.interest_rate ?? 0) : 0;
+    return Math.max(totalCents - (Math.round(financed / (1 + rate)) - lowered), 0);
   }
 
   /** Después del commit: la contabilidad saca de la venta lo que se canceló. */

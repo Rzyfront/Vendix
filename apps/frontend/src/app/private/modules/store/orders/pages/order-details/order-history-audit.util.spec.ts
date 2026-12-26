@@ -261,6 +261,7 @@ describe('order-history-audit.util', () => {
       expect(orderEventCategory(evt({ event_type: 'state_forced' }))).toBe('state');
       expect(orderEventCategory(evt({ event_type: 'item_added' }))).toBe('items');
       expect(orderEventCategory(evt({ event_type: 'refund_created' }))).toBe('payments');
+      expect(orderEventCategory(evt({ event_type: 'credit_debt_reduced' }))).toBe('payments');
       expect(orderEventCategory(evt({ event_type: 'order_updated' }))).toBe('edits');
     });
 

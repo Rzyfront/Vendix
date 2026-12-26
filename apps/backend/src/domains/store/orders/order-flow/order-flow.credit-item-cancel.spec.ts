@@ -36,6 +36,8 @@ interface Opts {
   receivable?: boolean;
   receivableStatus?: string;
   quantityA?: number;
+  /** Crédito libre: lo que se financió, sin cuotas. */
+  free?: number;
 }
 
 /** A: 30.000 + IVA 5.700. B: 50.000 + INC 4.000. Total sin envío: 89.700. */
@@ -65,8 +67,9 @@ function build(o: Opts = {}) {
     order_item_options: [],
     kitchen_ticket_items: [],
   });
-  const plan = o.installments ?? [{ capital: 44850 }, { capital: 44850 }];
-  const owed = plan.reduce((sum, c) => sum + c.capital + (c.interest ?? 0) - (c.paid ?? 0), 0);
+  const plan = o.free != null ? [] : o.installments ?? [{ capital: 44850 }, { capital: 44850 }];
+  const owed =
+    o.free ?? plan.reduce((sum, c) => sum + c.capital + (c.interest ?? 0) - (c.paid ?? 0), 0);
   const db: Record<string, any[]> = {
     orders: [
       {
@@ -83,7 +86,8 @@ function build(o: Opts = {}) {
         grand_total: 89700,
         total_paid: 0,
         remaining_balance: owed,
-        total_with_interest: owed,
+        total_with_interest: o.free != null ? null : owed,
+        interest_rate: null,
         active_financial_split_id: null,
         order_promotions: [],
         payments: [],
@@ -127,6 +131,7 @@ function build(o: Opts = {}) {
     kitchen_ticket_items: [],
     payments: [],
     invoices: [],
+    order_events: [],
   };
   const table = (name: string) => ({
     findFirst: jest.fn(async ({ where, orderBy }: any = {}) => {
@@ -171,7 +176,7 @@ function build(o: Opts = {}) {
     stock as any, {} as any, {} as any, { logCustom: jest.fn() } as any,
     { emitTicketCancelledEvent: jest.fn(), emitTicketUpdatedEvent: jest.fn() } as any,
     undefined, undefined, undefined, undefined, undefined,
-    { record: jest.fn(async (_tx: any, evt: any) => { events.push(evt); return { id: events.length }; }) } as any,
+    { record: jest.fn(async (_tx: any, evt: any) => { events.push(evt); db.order_events.push({ order_id: evt.orderId, event_type: evt.type, amount: evt.amount }); return { id: events.length }; }) } as any,
   );
   (service as any).eventEmitter = emitter;
   jest.spyOn(service as any, 'getOrder').mockImplementation(async () => ({
@@ -317,6 +322,71 @@ describe('Venta a crédito: cancelar un producto baja la deuda en todas partes',
       amount: 35700, payload: { sale_amount: 0, tax_amount: 0, tip_amount: 0 },
     });
     expect(h.announced()).toHaveLength(0);
+  });
+
+  describe('«Modificar» agregó un producto que nunca entró en la deuda', () => {
+    // Total 89.700. La deuda es solo la del producto que ya estaba.
+    const owes = (value: number) => ({ total: value, order: value, receivable: value, installments: value });
+
+    it('cancelar el agregado deja la deuda igual y no avisa a contabilidad', async () => {
+      const h = build({ installments: [{ capital: 27000 }, { capital: 27000 }] });
+      await h.cancel(A);
+      expect(h.debt()).toEqual(owes(54000));
+      expect(h.reduced()).toHaveLength(0);
+      expect(h.announced()).toHaveLength(0);
+    });
+
+    it('cancelar el que ya estaba deja la deuda en lo que queda; después el agregado la deja en cero', async () => {
+      const h = build({ installments: [{ capital: 27000 }, { capital: 27000 }] });
+      await h.cancel(B);
+      expect(h.debt()).toEqual(owes(35700));
+      await h.cancel(A);
+      expect(h.debt()).toEqual(owes(0));
+      // De los libros sale lo que entró: 54.000.
+      expect(h.reduced().map((evt) => evt.payload.sale_amount)).toEqual([18300, 35700]);
+    });
+
+    it('con intereses pactados se conservan', async () => {
+      const h = build({ installments: [{ capital: 27000, interest: 500 }, { capital: 27000, interest: 500 }] });
+      await h.cancel(A);
+      expect(h.debt()).toMatchObject({ total: 54000, order: 55000, receivable: 55000, installments: 55000 });
+    });
+
+    it('crédito libre, sin cuotas: igual', async () => {
+      const added = build({ free: 54000 });
+      await added.cancel(A);
+      expect(added.debt()).toMatchObject({ total: 54000, order: 54000, receivable: 54000 });
+      const original = build({ free: 54000 });
+      await original.cancel(B);
+      expect(original.debt()).toMatchObject({ total: 35700, order: 35700, receivable: 35700 });
+    });
+
+    it('crédito libre con interés: igual', async () => {
+      const h = build({ free: 59400, order: { total_with_interest: 59400, interest_rate: 0.1 } });
+      await h.cancel(A);
+      expect(h.debt()).toMatchObject({ total: 54000, order: 59400, receivable: 59400 });
+    });
+  });
+
+  it('crédito libre: dos productos seguidos bajan cada uno su valor', async () => {
+    const h = build({ free: 97700, order: { shipping_cost: 8000, grand_total: 97700 } });
+    await h.cancel(A);
+    expect(h.debt()).toMatchObject({ total: 62000, order: 62000, receivable: 62000 });
+    await h.cancel(B);
+    expect(h.debt()).toMatchObject({ total: 8000, order: 8000, receivable: 8000 });
+  });
+
+  it.each([
+    ['en cuotas', {}],
+    ['libre', { free: 89700 }],
+  ])('crédito %s: lo que ya bajó una nota crédito no se vuelve a cobrar al cancelar', async (_name, opts) => {
+    const h = build(opts);
+    // Nota de 10.000: baja el saldo, no el total ni el capital.
+    h.db.orders[0].remaining_balance -= 10000;
+    Object.assign(h.db.accounts_receivable[0], { balance: 79700, cancelled_amount: 10000 });
+    if (h.db.order_installments[1]) h.db.order_installments[1].remaining_balance -= 10000;
+    await h.cancel(A);
+    expect(h.debt()).toMatchObject({ total: 54000, order: 44000, receivable: 44000 });
   });
 
   it('una venta de contado no toca cuotas ni Cartera', async () => {
