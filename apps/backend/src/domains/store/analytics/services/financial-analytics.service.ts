@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { Prisma } from '@prisma/client';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient, order_return_decisions } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { AnalyticsQueryDto, Granularity } from '../dto/analytics-query.dto';
@@ -2700,7 +2700,7 @@ export class FinancialAnalyticsService {
     ]);
     const refunded = refunds.flatMap((refund) => refund.refund_items);
     for (const id of line_ids) {
-      const slices = replacedFromStore(
+      const slices = replacedFromStore<order_return_decisions>(
         refunded.filter((row) => row.order_item_id === id),
         decided.filter((row) => row.order_item_id === id),
       );
