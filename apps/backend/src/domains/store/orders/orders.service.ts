@@ -105,6 +105,7 @@ import {
 } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
 import { ShippingCalculatorService } from '../shipping/shipping-calculator.service';
+import { shippingQuoteItemsOf } from '../shipping/shipping-quote-items.util';
 import {
   resolveTierSnapshotsForItems,
   type TierSnapshot,
@@ -8388,23 +8389,7 @@ export class OrdersService {
       orderForCalc?.addresses_orders_shipping_address_idToaddresses;
     if (!address || !address.country_code) return null;
 
-    const items = (orderForCalc?.order_items ?? []).map((it: any) => {
-      const lineTax = (it.order_item_taxes ?? []).reduce(
-        (sum: number, t: any) => sum + Number(t.tax_amount || 0),
-        0,
-      );
-      return {
-        product_id: it.product_id,
-        quantity: Number(it.quantity),
-        price: roundMoney(Number(it.total_price) + lineTax),
-        weight: it.weight
-          ? Number(it.weight)
-          : it.products?.weight
-            ? Number(it.products.weight) * Number(it.quantity)
-            : undefined,
-        product_type: it.products?.product_type || undefined,
-      };
-    });
+    const items = shippingQuoteItemsOf(orderForCalc?.order_items);
 
     try {
       return await this.shippingCalculatorService.calculateRates(

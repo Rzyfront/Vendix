@@ -7,6 +7,10 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
+import { apDueWindow } from './utils/ap-due-window.util';
+import { pendingInstallments, sumInstallments } from './utils/ap-pending-installments.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -66,6 +70,26 @@ export class AccountsPayableService {
           },
         },
       ];
+      // La lista muestra el número de la orden cuando la cuenta no guarda uno:
+      // también se debe poder buscar por él.
+      const organization_id = RequestContextService.getOrganizationId();
+      if (organization_id) {
+        const orders = await this.prisma.withoutScope().purchase_orders.findMany({
+          where: {
+            organization_id,
+            order_number: { contains: search, mode: 'insensitive' },
+          },
+          select: { id: true },
+          orderBy: { id: 'desc' },
+          take: 1000,
+        });
+        if (orders.length > 0) {
+          where.OR.push({
+            source_type: 'purchase_order',
+            source_id: { in: orders.map((o) => o.id) },
+          });
+        }
+      }
     }
 
     if (date_from || date_to) {
@@ -74,7 +98,7 @@ export class AccountsPayableService {
       if (date_to) where.due_date.lte = new Date(date_to);
     }
 
-    const [data, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.accounts_payable.findMany({
         where,
         include: {
@@ -97,7 +121,7 @@ export class AccountsPayableService {
     ]);
 
     return {
-      data,
+      data: await withPurchaseOrderNumber<(typeof rows)[number]>(this.prisma, rows),
       meta: {
         total,
         page,
@@ -117,6 +141,7 @@ export class AccountsPayableService {
             id: true,
             name: true,
             tax_id: true,
+            email: true,
             phone: true,
             bank_name: true,
             bank_account_number: true,
@@ -136,7 +161,17 @@ export class AccountsPayableService {
       throw new NotFoundException(`Cuenta por pagar #${id} no encontrada`);
     }
 
-    return ap;
+    const [with_number] = await withPurchaseOrderNumber<typeof ap>(this.prisma, [ap]);
+    const pending = new Map(
+      (await pendingInstallments(this.prisma, { id })).map((s) => [s.id, s.pending_amount]),
+    );
+    return {
+      ...with_number,
+      ap_payment_schedules: with_number.ap_payment_schedules.map((s) => ({
+        ...s,
+        pending_amount: pending.get(s.id) ?? 0,
+      })),
+    };
   }
 
   // ─── DASHBOARD ─────────────────────────────────────────────
@@ -144,28 +179,48 @@ export class AccountsPayableService {
     const now = new Date();
     const start_of_month = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const [total_pending, total_overdue, total_scheduled, paid_month] =
-      await Promise.all([
-        this.prisma.accounts_payable.aggregate({
-          where: { status: { in: ['open', 'partial'] } },
-          _sum: { balance: true },
-          _count: true,
-        }),
-        this.prisma.accounts_payable.aggregate({
-          where: { status: 'overdue' },
-          _sum: { balance: true },
-          _count: true,
-        }),
-        this.prisma.ap_payment_schedules.aggregate({
-          where: { status: 'scheduled' },
-          _sum: { amount: true, paid_amount: true },
-          _count: true,
-        }),
-        this.prisma.ap_payments.aggregate({
-          where: { payment_date: { gte: start_of_month } },
-          _sum: { amount: true },
-        }),
-      ]);
+    // Mismo plazo que «Próximos vencimientos» (`getUpcomingSchedules`).
+    const next_seven_days = await apDueWindow(this.prisma, 7);
+
+    const [
+      total_pending,
+      total_overdue,
+      scheduled,
+      paid_month,
+      due_accounts,
+    ] = await Promise.all([
+      this.prisma.accounts_payable.aggregate({
+        where: { status: { in: ['open', 'partial'] } },
+        _sum: { balance: true },
+        _count: true,
+      }),
+      this.prisma.accounts_payable.aggregate({
+        where: { status: 'overdue' },
+        _sum: { balance: true },
+        _count: true,
+      }),
+      pendingInstallments(this.prisma),
+      this.prisma.ap_payments.aggregate({
+        where: { payment_date: { gte: start_of_month } },
+        _sum: { amount: true },
+      }),
+      // Una cuenta con cuotas programadas vence por sus cuotas; las demás,
+      // por su propia fecha. Así ningún saldo se cuenta dos veces.
+      this.prisma.accounts_payable.aggregate({
+        where: {
+          status: { in: ['open', 'partial'] },
+          due_date: next_seven_days,
+          ap_payment_schedules: { none: { status: 'scheduled' } },
+        },
+        _sum: { balance: true },
+        _count: true,
+      }),
+    ]);
+    const due_schedules = scheduled.filter(
+      (s) =>
+        s.scheduled_date >= next_seven_days.gte &&
+        s.scheduled_date <= next_seven_days.lte,
+    );
 
     return {
       total_pending: {
@@ -178,10 +233,13 @@ export class AccountsPayableService {
       },
       total_scheduled: {
         // QUI-714 — lo programado es lo que falta: se descuentan los abonos.
+        amount: sumInstallments(scheduled),
+        count: scheduled.length,
+      },
+      due_soon: {
         amount:
-          Number(total_scheduled._sum.amount || 0) -
-          Number(total_scheduled._sum.paid_amount || 0),
-        count: total_scheduled._count,
+          Number(due_accounts._sum.balance || 0) + sumInstallments(due_schedules),
+        count: due_accounts._count + due_schedules.length,
       },
       paid_this_month: Number(paid_month._sum.amount || 0),
     };

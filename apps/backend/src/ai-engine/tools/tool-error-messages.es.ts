@@ -291,6 +291,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'La cuenta está dividida. Devuelve los productos en vez de solo dinero.',
   REF_ORDER_EFFECT_DISCOUNT_001:
     'El descuento no puede pasar del valor de los productos. Baja el valor o deja que el cliente lo siga debiendo.',
+  REF_ORDER_EFFECT_PRODUCTS_001:
+    'Lo devuelto pasa del valor de los productos, y el descuento no cubre el envío ni la propina. El cliente lo sigue debiendo.',
   REF_ORDER_EFFECT_NO_DEBT_001:
     'Esta devolución no dejó nada por cobrar.',
   REF_ORDER_EFFECT_PAID_001:
@@ -301,6 +303,20 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'La mesa sigue abierta y al cobrarla se perdería el descuento. Ciérrala primero o deja que el cliente lo siga debiendo.',
   REF_ORDER_EFFECT_CHANGED_001:
     'El pedido cambió mientras lo revisabas. Mira cómo queda e intenta otra vez.',
+  RET_DECISION_STOCK_001:
+    'No hay existencias para reponer. Elige otra opción o repónlo cuando llegue.',
+  RET_DECISION_CHANGED_001:
+    'El pedido cambió mientras lo revisabas. Mira cómo quedó e intenta otra vez.',
+  RET_DECISION_QUANTITY_001:
+    'No quedan tantas unidades por decidir de este producto.',
+  RET_DECISION_ALREADY_BACK_001:
+    'Estas unidades ya volvieron a la tienda. Elige «No volvió» para no sumarlas dos veces.',
+  RET_DECISION_NOT_DELIVERED_001:
+    'Este producto todavía no se ha entregado: solo se puede devolver su dinero.',
+  RET_DECISION_PENDING_001:
+    'Esta reposición ya no está pendiente.',
+  RET_DECISION_SERIAL_001:
+    'Elige los seriales.',
   REF_PAYOUT_REQUIRED_001:
     'Para completar se exigen referencia y canal del desembolso.',
   REF_RESOLUTION_CONFLICT_001:

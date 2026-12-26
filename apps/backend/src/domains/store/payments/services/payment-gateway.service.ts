@@ -36,7 +36,12 @@ import {
 } from '../utils/gateway-refund-claim.util';
 import { knownWompiTransactionId, saveWompiTransactionId } from '../utils/wompi-transaction-id.util';
 import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
-import { addReturnedChargeToBalance, creditAbonoRefund } from '../utils/order-balance-sync.util';
+import {
+  addReturnedChargeToBalance,
+  creditAbonoRefund,
+  isPaymentReturned,
+  moneyLeftInPaymentsCents,
+} from '../utils/order-balance-sync.util';
 import {
   type OrderEffect,
   applyOrderEffect,
@@ -1701,6 +1706,9 @@ export class PaymentGatewayService {
 
     if (!order) return;
 
+    // QUI-1397 — lo que la persona eligió para el pedido. `null`: nadie eligió.
+    const order_effect = order.refunds.find((row) => row.id === refund?.id)?.order_effect ?? null;
+
     // `refund_created` SIEMPRE que el carril de pasarela crea la fila de
     // `refunds`, en cualquier estado inicial (incluido `processing` cuando la
     // pasarela responde `pending`). Shape espejo de
@@ -1720,6 +1728,7 @@ export class PaymentGatewayService {
           refund_method: 'original_payment',
           initial_state: refund.state,
           payout_channel: 'gateway',
+          ...(order_effect ? { order_effect } : {}),
         },
       });
     }
@@ -1751,38 +1760,21 @@ export class PaymentGatewayService {
       });
     }
 
-    const totalPaid = order.payments
-      .filter((p: any) => p.state === 'succeeded' || p.state === 'captured')
-      .reduce((sum: number, p: any) => sum + Number(p.amount), 0);
-
-    // `refunds` no tiene columna `status`: el estado vive en `state`
-    // (`refunds_state_enum`) y el éxito terminal es `completed`. Filtrar por
-    // `r.status === 'succeeded'` dejaba `totalRefunded` siempre en 0 y la orden
-    // nunca pasaba a `refunded` por el carril de pasarela.
-    const totalRefunded = order.refunds
-      .filter((r) => r.state === refunds_state_enum.completed)
-      .reduce((sum: number, r) => sum + Number(r.amount), 0);
-
-    // En centavos: la suma decimal deja residuos y la orden devuelta completa no se cerraba.
-    const netAmount = toCents(totalPaid) - toCents(totalRefunded);
-
-    // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
-    // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto
-    // sí se cierra, para que cancelar la venta después no lo devuelva otra vez.
-    // QUI-1397 — lo que la persona eligió para el pedido. Sin elegir, lo de siempre.
-    const chosen =
-      refund?.state === refunds_state_enum.completed
-        ? order.refunds.find((row) => row.id === refund.id)?.order_effect
-        : null;
+    // Sin elegir, lo de siempre.
+    const chosen = refund?.state === refunds_state_enum.completed ? order_effect : null;
     if (refund?.state === refunds_state_enum.completed) {
+      // El pago devuelto entero se cierra, de contado o a crédito, como al cerrar a mano:
+      // cancelar la venta después no lo devuelve otra vez y la factura no lo cuenta.
+      if (isPaymentReturned(order, refund.payment_id)) {
+        await db.payments.update({
+          where: { id: refund.payment_id! },
+          data: { state: 'refunded', updated_at: new Date() },
+        });
+      }
+      // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
+      // recibe abonos y su saldo quedaría sin forma de cobrarse.
       const abono = await creditAbonoRefund(db, order, refund);
       if (abono) {
-        if (abono.paymentReturned) {
-          await db.payments.update({
-            where: { id: refund.payment_id! },
-            data: { state: 'refunded', updated_at: new Date() },
-          });
-        }
         if (chosen) await addReturnedChargeToBalance(db, order, refund.id);
         return;
       }
@@ -1791,7 +1783,8 @@ export class PaymentGatewayService {
     // QUI-1361 — devolver lo abonado no saca de «Cancelada» a un crédito.
     const returnedAll = chosen
       ? chosen === 'discount' && (await leavesNothing(db, orderId, refund!.id))
-      : netAmount <= 0 && totalRefunded > 0;
+      : moneyLeftInPaymentsCents(order) <= 0 &&
+        order.refunds.some((r) => r.state === refunds_state_enum.completed && Number(r.amount) > 0);
     if (returnedAll && order.state !== 'refunded' &&
         !isCancelledCreditSale(order)) {
       const previousState = order.state;

@@ -123,6 +123,19 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
     },
   });
 
+  it.each(['owed', 'discount'])('QUI-1397: refund_created dice la opción elegida (%s), como en efectivo', async (order_effect) => {
+    const { prisma, orderHistory, service } = build(refunds_state_enum.processing);
+    const order = await prisma.orders.findUnique();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order, refunds: [{ ...order.refunds[0], order_effect }],
+    });
+    await service.refundPayment('tx-1', 15000, 'cliente');
+    const expected = refundCreated(refunds_state_enum.processing);
+    expect(orderHistory.record.mock.calls[0][1]).toEqual({
+      ...expected, payload: { ...expected.payload, order_effect },
+    });
+  });
+
   it('reembolso processing (pasarela pending): registra refund_created, sin refund_resolved ni transición', async () => {
     const { prisma, orderHistory, service } = build(refunds_state_enum.processing, {
       refundAmount: 30000,

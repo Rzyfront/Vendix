@@ -36,6 +36,10 @@ import {
   ReactivateOrderResult,
   RefundOrderDto,
   CreateRefundRequest,
+  CreateReturnDecisionRequest,
+  ReturnDecisionRecord,
+  ReturnDecisionResult,
+  ReturnOptions,
   RefundCalculationResult,
   RefundRecord,
   MoneyRefundOptions,
@@ -926,11 +930,21 @@ export class StoreOrdersService {
     );
   }
 
-  /** `pending`: la pasarela todavía no confirma. `left_owed`: el descuento ya no cabía. */
+  /**
+   * `pending`: la pasarela todavía no confirma. `left_owed`: el descuento ya no cabía.
+   * `wallet_credited: false`: el saldo no entró a la billetera. `cash_movement` en
+   * `pending`: la salida todavía no está en la caja.
+   */
   refundMoney(
     orderId: string,
     dto: CreateMoneyRefundRequest,
-  ): Observable<{ pending?: boolean; left_owed?: boolean; message?: string | null }> {
+  ): Observable<{
+    pending?: boolean;
+    left_owed?: boolean;
+    message?: string | null;
+    wallet_credited?: boolean;
+    cash_movement?: { status: string };
+  }> {
     return this.unwrap(
       this.http.post<any>(`${this.apiUrl}/store/orders/${orderId}/flow/refund/money`, dto),
     );
@@ -945,6 +959,49 @@ export class StoreOrdersService {
       this.http.patch<any>(
         `${this.apiUrl}/store/orders/${orderId}/flow/refunds/${refundId}/discount`,
         { reason },
+      ),
+    );
+  }
+
+  // ── QUI-1402 — qué se hace con cada producto devuelto ──
+
+  getReturnOptions(orderId: string): Observable<ReturnOptions> {
+    return this.unwrap(this.http.get<any>(`${this.apiUrl}/store/orders/${orderId}/flow/returns`));
+  }
+
+  getReturnDecisions(orderId: string): Observable<ReturnDecisionRecord[]> {
+    return this.unwrap(
+      this.http.get<any>(`${this.apiUrl}/store/orders/${orderId}/flow/returns/decisions`),
+    );
+  }
+
+  decideReturn(
+    orderId: string,
+    dto: CreateReturnDecisionRequest,
+  ): Observable<ReturnDecisionResult> {
+    return this.unwrap(
+      this.http.post<any>(`${this.apiUrl}/store/orders/${orderId}/flow/returns`, dto),
+    );
+  }
+
+  deliverReplacement(
+    orderId: string,
+    decisionId: number,
+    replacement_serial_ids: number[] = [],
+  ): Observable<ReturnDecisionRecord[]> {
+    return this.unwrap(
+      this.http.post<any>(
+        `${this.apiUrl}/store/orders/${orderId}/flow/returns/${decisionId}/deliver`,
+        { replacement_serial_ids },
+      ),
+    );
+  }
+
+  cancelReplacement(orderId: string, decisionId: number): Observable<ReturnDecisionRecord[]> {
+    return this.unwrap(
+      this.http.post<any>(
+        `${this.apiUrl}/store/orders/${orderId}/flow/returns/${decisionId}/cancel`,
+        {},
       ),
     );
   }

@@ -5,6 +5,10 @@ import {
   type CreditSurplusResolvedEvent,
 } from '../../payments/utils/credit-payment-legs.util';
 import { REFUND_DISCOUNTED_EVENT, type RefundDiscountedEvent } from '../../orders/shared/refund-discounted.event';
+import {
+  RETURN_DECISION_COST_EVENT,
+  type ReturnDecisionCostEvent,
+} from '../../orders/shared/return-decision-cost.event';
 import { FinancialAnalyticsService } from '../services/financial-analytics.service';
 
 /**
@@ -69,6 +73,13 @@ export class FinancialAnalyticsCacheInvalidationListener {
   /** QUI-1397 — el pedido bajó de valor: ventas e impuestos cambian. */
   @OnEvent(REFUND_DISCOUNTED_EVENT)
   async handleRefundDiscounted(payload: RefundDiscountedEvent): Promise<void> {
+    const storeId = this.resolveStoreId(payload);
+    if (storeId) await this.financialAnalytics.invalidateCache(storeId);
+  }
+
+  /** QUI-1402 — reponer, o que vuelva el producto sin devolver su dinero, cambia el costo. */
+  @OnEvent(RETURN_DECISION_COST_EVENT)
+  async handleReturnDecisionCost(payload: ReturnDecisionCostEvent): Promise<void> {
     const storeId = this.resolveStoreId(payload);
     if (storeId) await this.financialAnalytics.invalidateCache(storeId);
   }

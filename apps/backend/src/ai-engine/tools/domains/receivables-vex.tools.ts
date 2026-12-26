@@ -803,6 +803,9 @@ export function createReceivablesVexTools(
               (p) => ({
                 date: isoDay(p.payment_date),
                 amount: num(p.amount),
+                ...(num(p.given_back_amount) > 0
+                  ? { returned_amount: num(p.given_back_amount) }
+                  : {}),
                 ...(cleanString(p.payment_method)
                   ? { method: p.payment_method }
                   : {}),

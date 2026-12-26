@@ -4,10 +4,15 @@
    archivo), en vez de `@import` deprecado o `@use` que los emitiría antes del
    preflight de Tailwind. */
 @use 'sass:meta';
+@use '@angular/cdk';
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* `LiveAnnouncer` deja su aviso al final de <body>: sin esta clase del CDK se ve
+   en todas las pantallas y corre la página. El lector de pantalla lo sigue leyendo. */
+@include cdk.a11y-visually-hidden;
 
 /* ── Data Collection Field Widths (responsive) ── */
 .field-width-100 { width: 100%; }

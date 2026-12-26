@@ -14,7 +14,7 @@ import { OrdersService } from '../../orders/orders.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { NotificationsService } from '../../notifications/notifications.service';
-import { getSettledOrderAmount } from '../../payments/services/payment-validator.service';
+import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from '../booking-order-paid.util';
 import { buildPaymentReceivedEvents } from '../../payments/utils/payment-received-event.util';
 import { buildOrderSaleTaxPayload } from '../../payments/utils/order-sale-tax-payload.util';
 import { resolvePaymentReceivedSaleFields } from '../../payments/utils/payment-sale-share.util';
@@ -289,14 +289,21 @@ export class RentalPrepayService {
       // M-3: a booking that already has an order may have paid part (or all) of it: a link never
       // collects more than what the order still owes, so settlement can never overpay it.
       let orderSettled = false;
+      // QUI-1397: after a refund, what counts is what the order still holds, never the original payments.
+      let heldCents: number | null = null;
       if (booking.order_id != null) {
         const order = await tx.orders.findUnique({
           where: { id: booking.order_id },
-          include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
+          include: BOOKING_ORDER_MONEY,
         });
         if (order) {
-          const remainingCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
+          const { owedCents: remainingCents, minimumCents } = bookingOrderPaid(order);
           orderSettled = remainingCents <= 0;
+          if (order.refunds?.length) {
+            heldCents = minimumCents;
+            cents -= heldCents;
+            if (cents <= 0 && !orderSettled) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_003);
+          }
           cents = Math.min(cents, remainingCents);
         }
       }
@@ -308,7 +315,7 @@ export class RentalPrepayService {
         select: { amount: true },
       });
       const inPersonCents = inPerson.reduce((sum, payment) => sum + toCents(payment.amount), 0);
-      if (inPersonCents > 0) {
+      if (inPersonCents > 0 && heldCents === null) {
         cents -= inPersonCents;
         if (cents <= 0) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_003);
       }
@@ -317,7 +324,7 @@ export class RentalPrepayService {
         where: { store_id: storeId, purpose, status: 'paid' },
         select: { id: true },
       });
-      if (paid) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_003);
+      if (paid && heldCents === null) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_003);
 
       const open = await tx.payment_requests.findFirst({
         where: { store_id: storeId, purpose, status: { in: ['pending', 'awaiting_confirmation'] } },
@@ -432,7 +439,7 @@ export class RentalPrepayService {
       booking.order_id != null
         ? this.prisma.orders.findFirst({
             where: { id: booking.order_id, store_id: storeId },
-            select: { grand_total: true, state: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+            select: { state: true, ...BOOKING_ORDER_PAID_SELECT },
           })
         : Promise.resolve(null),
       this.prisma.payment_requests.findFirst({
@@ -444,14 +451,16 @@ export class RentalPrepayService {
     const station = allocation?.station ?? null;
     const charge = stationBookingCharge(station, booking.quoted_amount as Prisma.Decimal | null);
     const charges = charge.mode === 'rental';
-    const paidCents = order && order.state !== 'cancelled' ? toCents(getSettledOrderAmount(order)) : 0;
+    const money = order && order.state !== 'cancelled' ? bookingOrderPaid(order) : null;
+    const paidCents = money?.paidCents ?? 0;
     if (!charges && paidCents === 0 && !open) return null;
     const targetCents = charges ? charge.min_cents : 0;
     const totalCents = order ? toCents(order.grand_total) : toCents(booking.quoted_amount);
+    const owedCents = money?.owedCents ?? totalCents;
     const payable = PAYABLE_STATUSES.includes(booking.status) && order?.state !== 'cancelled';
-    const remainingCents = payable ? Math.max(0, Math.min(targetCents - paidCents, totalCents - paidCents)) : 0;
+    const remainingCents = payable ? Math.max(0, Math.min(targetCents - (money?.minimumCents ?? 0), owedCents)) : 0;
     // QUI-1166: the minimum is required; the customer may pay up to the whole rental (what the order still owes).
-    const payableMaxCents = payable && charges ? Math.max(0, totalCents - paidCents) : 0;
+    const payableMaxCents = payable && charges ? Math.max(0, owedCents) : 0;
     return {
       paid_amount: paidCents / 100,
       order_total: totalCents / 100,
@@ -693,6 +702,11 @@ export class RentalPrepayService {
             store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
           },
         },
+        // QUI-1397: money already given back from a payment (`order_effect` leaves out the refunds of the cancel itself).
+        refunds: {
+          where: { state: 'completed', payment_id: { not: null }, order_effect: { not: null } },
+          select: { payment_id: true, amount: true },
+        },
       },
     });
     if (!order) return null;
@@ -705,7 +719,9 @@ export class RentalPrepayService {
     const legs: ReceivedChargeLeg[] = rows
       .map((payment) => ({
         paymentId: payment.id,
-        cents: toCents(payment.amount),
+        cents: (order.refunds ?? [])
+          .filter((refund) => refund.payment_id === payment.id)
+          .reduce((left, refund) => left - toCents(refund.amount), toCents(payment.amount)),
         methodType: payment.store_payment_method?.system_payment_method?.type ?? null,
         storePaymentMethodId: payment.store_payment_method_id ?? null,
         bankAccountId: payment.bank_account_id ?? null,
@@ -954,13 +970,12 @@ export class RentalPrepayService {
       if (duplicate) return { duplicate: true as const };
       const order = await tx.orders.findUnique({
         where: { id: orderId },
-        include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
+        include: BOOKING_ORDER_MONEY,
       });
       if (!order) return null;
       // A cancelled rental order takes no payment and is never invoiced (the session was cancelled under it).
       if (order.state === 'cancelled') return { cancelledOrder: true as const };
-      const settledCents = toCents(getSettledOrderAmount(order));
-      const remainingCents = toCents(order.grand_total) - settledCents;
+      const { paidCents: settledCents, owedCents: remainingCents } = bookingOrderPaid(order);
       // An in-person charge never pays more than the order still owes (a double submit finds nothing left).
       if (args.rejectIfExceedsRemaining && toCents(amount) > remainingCents) {
         throw new VendixHttpException(ErrorCodes.STATION_BOOKING_015);

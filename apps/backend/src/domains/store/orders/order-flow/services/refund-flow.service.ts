@@ -64,6 +64,7 @@ import { SerialNumberEnforcementService } from '../../../inventory/serial-number
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import {
   restockStockLineAddons,
+  restockedDecisionUnits,
   restockedRefundUnitsBefore,
 } from '../../../kitchen-fire/addon-return';
 import {
@@ -101,7 +102,12 @@ import {
   returnsChargeOnly,
   settleReturnedCharge,
 } from '../../../payments/utils/returned-charge-sale.util';
-import { addReturnedChargeToBalance, creditAbonoRefund } from '../../../payments/utils/order-balance-sync.util';
+import {
+  addReturnedChargeToBalance,
+  creditAbonoRefund,
+  isPaymentReturned,
+  moneyLeftInPaymentsCents,
+} from '../../../payments/utils/order-balance-sync.util';
 import {
   applyOrderEffect,
   closesWholeSale,
@@ -143,6 +149,7 @@ import {
   refundedOnCancelledLines,
 } from '../../shared/refund-cancelled-lines.util';
 import { refundTipCents } from '../utils/refund-tip.util';
+import { decidedNotRefunded } from '../utils/return-decision.util';
 import { totalsAfterRefund } from '../../shared/cancellation-refund-split.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
@@ -1785,7 +1792,17 @@ export class RefundFlowService {
       : calculation;
   }
 
-  async createRefund(orderId: number, dto: CreateRefundDto) {
+  /**
+   * `onRecorded` corre una sola vez, en la misma transacción que registra el reembolso y
+   * antes de llamar a la pasarela (QUI-1402: las decisiones que no devuelven dinero).
+   * `shippingSubtotal`: ver `CalculateRefundParams.shipping_subtotal`.
+   */
+  async createRefund(
+    orderId: number,
+    dto: CreateRefundDto,
+    onRecorded?: (tx: Prisma.TransactionClient, refund: { id: number }) => Promise<void>,
+    shippingSubtotal?: number,
+  ) {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
       include: {
@@ -1866,6 +1883,7 @@ export class RefundFlowService {
         )
       ).items,
       include_shipping: dto.include_shipping,
+      ...(shippingSubtotal !== undefined ? { shipping_subtotal: shippingSubtotal } : {}),
       include_pending_states: true,
       include_tip: dto.include_tip === true,
       ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
@@ -2350,6 +2368,8 @@ export class RefundFlowService {
         // (también item-less): re-escribir valores idénticos es barato y
         // mantiene el caché auto-reparable en cada creación.
         await this.coverageService?.recomputeLineCache(tx, orderId);
+
+        if (!gatewayClaim) await onRecorded?.(tx, refund);
 
         // QUI-1359 — end of the claim: nothing moves until the gateway answers.
         if (awaitsReversal && !gatewayClaim) return refund;
@@ -3056,7 +3076,10 @@ export class RefundFlowService {
       storeId: number;
       refundId?: number;
       items: ReadonlyArray<
-        Pick<RefundStockItem, 'order_item_id' | 'quantity' | 'route_returned_quantity'>
+        Pick<
+          RefundStockItem,
+          'order_item_id' | 'quantity' | 'route_returned_quantity' | 'inventory_action'
+        >
       >;
       orderItems: ReadonlyArray<
         Pick<RefundStockOrderItem, 'id' | 'quantity' | 'product_id' | 'product_variant_id'>
@@ -3081,6 +3104,7 @@ export class RefundFlowService {
               refund_id: true,
               order_item_id: true,
               quantity: true,
+              inventory_action: true,
               route_returned_quantity: true,
               created_at: true,
             },
@@ -3088,6 +3112,17 @@ export class RefundFlowService {
         },
       })
     ).flatMap((refund) => refund.refund_items);
+    // QUI-1402 — lo que ya volvió por una decisión no lo puede traer el cliente otra vez.
+    const decided = await db.order_return_decisions.findMany({
+      where: {
+        order_id: input.orderId,
+        order_item_id: { in: [...returned.keys()] },
+        decision: { notIn: ['refund', 'store_credit'] },
+        inventory_action: { not: 'no_return' },
+        OR: [{ replacement_status: null }, { replacement_status: { not: 'delivered' } }],
+      },
+      select: { order_item_id: true, quantity: true },
+    });
     for (const item of input.items) {
       const line = input.orderItems.find((oi) => oi.id === item.order_item_id);
       const back = returned.get(item.order_item_id);
@@ -3095,12 +3130,19 @@ export class RefundFlowService {
       const rows = refunded.filter((row) => row.order_item_id === item.order_item_id);
       const is_own = (row: { refund_id: number }) =>
         input.refundId != null && row.refund_id === input.refundId;
+      const decided_units = decided
+        .filter((row) => row.order_item_id === item.order_item_id)
+        .reduce((sum, row) => sum + row.quantity, 0);
       result.set(
         item.order_item_id,
         unitsBackByRoute(back, {
           sold: Number(line.quantity),
           before: rows.filter((row) => !is_own(row)),
           quantity: Number(item.quantity),
+          decided_back:
+            item.inventory_action === 'no_return'
+              ? 0
+              : decidedNotRefunded(decided_units, rows.filter((row) => !is_own(row))),
           asked:
             item.route_returned_quantity ??
             rows.find(is_own)?.route_returned_quantity,
@@ -3989,18 +4031,25 @@ export class RefundFlowService {
     // filtro, un refund `failed` previo inflaba `cumAfter` y el prorrateo
     // reponía insumos de más (o encolaba un reclass indebido).
     let cumAfter = refundQty;
+    let decidedUnits = 0;
     if (soldQuantity > 0 && refundQty > 0) {
       const ledger = await tx.refund_items.findMany({
         where: {
           order_item_id: orderItemId,
           refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
         },
-        select: { quantity: true },
+        select: { quantity: true, inventory_action: true },
       });
       cumAfter = ledger.reduce(
         (sum, row) => sum + Number(row.quantity ?? 0),
         0,
       );
+      // QUI-1402 — los insumos de estas unidades ya volvieron por una decisión, a su costo.
+      decidedUnits = Math.min(
+        Math.max(0, soldQuantity - cumAfter),
+        decidedNotRefunded(await restockedDecisionUnits(tx, orderItemId), ledger),
+      );
+      cumAfter += decidedUnits;
     }
     const cumBefore = Math.max(0, cumAfter - refundQty);
     const fullCovered = soldQuantity > 0 && cumAfter >= soldQuantity;
@@ -4116,7 +4165,8 @@ export class RefundFlowService {
         order_item_id: orderItemId,
         organization_id: organizationId,
         disposition,
-        total_cost: Math.round(fullConsumedCost * 100) / 100,
+        total_cost:
+          Math.round(((fullConsumedCost * (soldQuantity - decidedUnits)) / soldQuantity) * 100) / 100,
       });
     }
   }
@@ -5236,10 +5286,9 @@ export class RefundFlowService {
           return null;
         };
         // QUI-1397 — devolución de un cobro sin productos: se lee antes de completarla.
-        const owed =
-          targetState === 'completed' && !returnsEarlierCharge && returnsChargeOnly(refund)
-            ? await readOwedSale(tx, orderId).catch(notSplit)
-            : null;
+        const chargeOnly =
+          targetState === 'completed' && !returnsEarlierCharge && returnsChargeOnly(refund);
+        const owed = chargeOnly ? await readOwedSale(tx, orderId).catch(notSplit) : null;
         const claim = await tx.refunds.updateMany({
           where: {
             id: refundId, order_id: orderId,
@@ -5297,7 +5346,19 @@ export class RefundFlowService {
           if (abono) {
             isFullRefund = false;
             willPromoteOrder = false;
+          } else if (chargeOnly && itemlessOrder && !chosen) {
+            // QUI-1397 — nadie eligió: otro pago puede seguir cubriendo la venta. Se cierra
+            // solo si ya no queda dinero, como cuando la pasarela confirma. Los abonos que un crédito
+            // recibió en Cartera no están en sus pagos: ahí además debe cubrir el total.
+            isFullRefund =
+              moneyLeftInPaymentsCents(itemlessOrder) <= 0 &&
+              (order.payment_form !== '2' || isFullRefund);
+            willPromoteOrder = isFullRefund && REFUNDABLE_STATES.includes(order.state);
           }
+          const returnedPaymentId =
+            chargeOnly && itemlessOrder && isPaymentReturned(itemlessOrder, refund.payment_id)
+              ? refund.payment_id
+              : null;
 
           // Paso 5 — side-effects ordinarios de pago/orden, atómicos con el
           // claim. Idempotentes para refunds atascados (la creación ya los
@@ -5307,6 +5368,7 @@ export class RefundFlowService {
           // marcar un pago ajeno.
           if (isFullRefund) {
             for (const leg of settledLegs) {
+              if (leg.id === returnedPaymentId) continue;
               await tx.payments.update({
                 where: { id: leg.id },
                 data: { state: fullyRefundedLegState(leg), updated_at: new Date() },
@@ -5316,6 +5378,7 @@ export class RefundFlowService {
             const linkedPaymentId = refund.payment_id;
             if (
               linkedPaymentId != null &&
+              linkedPaymentId !== returnedPaymentId &&
               settledLegs.some((leg) => leg.id === linkedPaymentId)
             ) {
               await tx.payments.update({
@@ -5326,6 +5389,13 @@ export class RefundFlowService {
                 },
               });
             }
+          }
+          // Sale entero de la tienda, también el que había quedado por conciliar.
+          if (returnedPaymentId != null) {
+            await tx.payments.update({
+              where: { id: returnedPaymentId },
+              data: { state: 'refunded', updated_at: new Date() },
+            });
           }
           if (willPromoteOrder) {
             await tx.orders.update({
@@ -5449,6 +5519,7 @@ export class RefundFlowService {
         ? resolveEffectiveRefundChannel(payoutChannel!, null)
         : null;
     let cash_movement: RefundCashMovementNotice | undefined;
+    let wallet_credited: boolean | undefined;
     if (deliveryId !== null) {
       // The row survives a process crash here; the retry worker also sweeps
       // stranded rows. A journal failure cannot undo a real-world payout.
@@ -5523,6 +5594,7 @@ export class RefundFlowService {
             `Wallet credited: customer=${order.customer_id} amount=${payoutAmount} refund=#${refundId} (manual resolve)`,
           );
         } catch (e) {
+          wallet_credited = false;
           this.logger.error(
             `Failed to credit wallet for manually resolved refund #${refundId} (customer=${order.customer_id}): ${e?.message ?? e}`,
           );
@@ -5579,9 +5651,12 @@ export class RefundFlowService {
     this.logger.log(
       `Refund #${refundId} (order #${orderId}) manually resolved to '${newState}' by user #${userId}: "${trimmedNotes.slice(0, 80)}${trimmedNotes.length > 80 ? '…' : ''}"`,
     );
-    return cash_movement === undefined
-      ? updatedRefund
-      : { ...updatedRefund, cash_movement };
+    return {
+      ...updatedRefund,
+      ...(cash_movement === undefined ? {} : { cash_movement }),
+      // Solo viaja si el saldo no entró a la billetera, para que la pantalla lo diga.
+      ...(wallet_credited === undefined ? {} : { wallet_credited }),
+    };
   }
 
   /**

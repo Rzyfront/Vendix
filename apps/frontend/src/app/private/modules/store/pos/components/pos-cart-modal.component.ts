@@ -3073,8 +3073,7 @@ export class PosCartModalComponent {
     if (!code) return;
 
     const currentState = this.cartService.getCurrentState();
-    const subtotal =
-      currentState.summary.subtotal + currentState.summary.taxAmount;
+    const subtotal = this.cartService.couponBase();
     const customerId = currentState.customer?.id;
     const productIds = currentState.items
       .filter((item) => item.itemType !== 'custom')

@@ -63,7 +63,7 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
 
     expect(ordersService.updateOrderFromEditor).toHaveBeenCalledOnceWith('777', { items: [7000] });
     expect(cartService.saveOrder).toHaveBeenCalledTimes(1);
-    expect(cartService.markSaved).toHaveBeenCalledTimes(1);
+    expect(cartService.markSaved).toHaveBeenCalledOnceWith(savedOrder);
     expect(component.editingOrder()).toBe(savedOrder);
     expect(component.toastService.success).toHaveBeenCalledOnceWith('Orden #ORD-777 guardada');
   });
@@ -83,7 +83,7 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
 
     component.onEditorUpdated(savedOrder);
 
-    expect(cartService.markSaved).toHaveBeenCalledTimes(1);
+    expect(cartService.markSaved).toHaveBeenCalledOnceWith(savedOrder);
     expect(component.currentOrderId()).toBe('777');
     expect(component.currentOrderNumber()).toBe('ORD-777');
   });

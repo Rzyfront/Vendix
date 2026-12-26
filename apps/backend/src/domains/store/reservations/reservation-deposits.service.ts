@@ -28,7 +28,7 @@ import {
 } from '../service-sessions/utils/session-order-lines.util';
 import type { BookingDepositDto, DepositDecisionDto } from './dto';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
-import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from './booking-order-paid.util';
 import {
   formatMoneyEs,
   STATION_CHARGE_SELECT,
@@ -299,10 +299,10 @@ export class ReservationDepositsService {
       const order = booking?.order_id != null
         ? await this.prisma.orders.findFirst({
             where: { id: booking.order_id, store_id: storeId },
-            select: { state: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+            select: { state: true, ...BOOKING_ORDER_PAID_SELECT },
           })
         : null;
-      if (order && order.state !== 'cancelled') paidCents += toCents(getSettledOrderAmount(order));
+      if (order && order.state !== 'cancelled') paidCents += bookingOrderPaid(order).minimumCents;
     }
     return { ...charge, paid_cents: paidCents, met: paidCents >= charge.min_cents };
   }

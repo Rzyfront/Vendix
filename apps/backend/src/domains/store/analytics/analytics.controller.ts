@@ -125,6 +125,16 @@ const REFUND_STATE_LABELS: Record<string, string> = {
   cancelled: 'Cancelado',
 };
 
+/** Same names the order screen shows for a return settled without giving money back. */
+const returnDecisionLabel = (row: {
+  decision: string;
+  replacement_status: string | null;
+}): string => {
+  if (row.decision === 'customer_assumes') return 'Lo asumió el cliente';
+  if (row.replacement_status === 'delivered') return 'Repuesto';
+  return row.replacement_status === 'pending' ? 'Por reponer' : 'Ya no se repone';
+};
+
 @Controller('store/analytics')
 @UseGuards(PermissionsGuard)
 export class AnalyticsController {
@@ -1992,6 +2002,19 @@ export class AnalyticsController {
     );
   }
 
+  @Get('financial/refunds/without-refund')
+  @Permissions('store:analytics:read')
+  async getReturnsWithoutRefundList(@Query() query: AnalyticsQueryDto) {
+    const result =
+      await this.financial_analytics_service.getReturnsWithoutRefundList(query);
+    return this.response_service.paginated(
+      result.data,
+      result.total,
+      result.page,
+      result.limit,
+    );
+  }
+
   @Get('financial/refunds')
   @Permissions('store:analytics:read')
   async getRefundsSummary(@Query() query: AnalyticsQueryDto) {
@@ -2873,11 +2896,37 @@ export class AnalyticsController {
     }));
     const summary =
       await this.financial_analytics_service.getRefundsSummary(query);
+    const settled: Awaited<
+      ReturnType<FinancialAnalyticsService['getReturnsWithoutRefundList']>
+    >['data'] = [];
+    let settled_total = 0;
+    for (let page = 1; settled.length < SCREEN_EXPORT_ROWS_CAP; page++) {
+      const batch = await this.financial_analytics_service.getReturnsWithoutRefundList({
+        ...query, page, limit: 100,
+      });
+      settled_total = batch.total;
+      settled.push(...batch.data);
+      if (!batch.data.length || settled.length >= batch.total) break;
+    }
+    const settled_rows = settled.map((row) => ({
+      order_id: row.order_number,
+      product: row.product_name,
+      quantity: row.quantity,
+      decision: returnDecisionLabel(row),
+      reason: row.reason,
+      decided_by: row.decided_by,
+      store_cost: row.store_cost,
+      created_at: row.created_at,
+    }));
+    const truncated = [
+      total > rows.length ? rows.length : 0,
+      settled_total > settled.length ? settled.length : 0,
+    ].find((count) => count > 0);
     await this.emitReport(
       res,
       'reembolsos',
       await this.context('Reembolsos', tz, query, {
-        truncated: total > rows.length ? rows.length : undefined,
+        truncated,
       }),
       [
         this.toSheet(
@@ -2894,11 +2943,32 @@ export class AnalyticsController {
           tz,
           sumTotals('order_id', rows, ['amount']),
         ),
+        ...(settled_rows.length
+          ? [
+              this.toSheet(
+                'Sin devolver dinero',
+                [
+                  { key: 'order_id', header: 'Orden', type: 'text' },
+                  { key: 'product', header: 'Producto', type: 'text' },
+                  { key: 'quantity', header: 'Unidades', type: 'number' },
+                  { key: 'decision', header: 'Decisión', type: 'text' },
+                  { key: 'reason', header: 'Motivo', type: 'text' },
+                  { key: 'decided_by', header: 'Quién decidió', type: 'text' },
+                  { key: 'store_cost', header: 'Costo asumido por la tienda', type: 'currency' },
+                  { key: 'created_at', header: 'Fecha', type: 'date' },
+                ],
+                settled_rows,
+                tz,
+                sumTotals('order_id', settled_rows, ['quantity', 'store_cost']),
+              ),
+            ]
+          : []),
         kpiSheet('Resumen', [
           ['Total Reembolsos', summary.total_refunds],
           ['Subtotal', summary.subtotal_refunds],
           ['Impuestos', summary.tax_refunds],
           ['Envíos', summary.shipping_refunds],
+          ['Costo de reposiciones asumido por la tienda', summary.without_refund.store_cost],
         ], tz, { informative: true }),
       ],
     );

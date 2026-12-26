@@ -9,6 +9,7 @@
 **/analytics/config/analytics-registry.spec.ts
 **/analytics/pages/customers/state/customer-acquisition.effects.spec.ts
 **/analytics/pages/financial/profit-loss.component.spec.ts
+**/analytics/pages/financial/returns-without-refund.component.spec.ts
 **/analytics/pages/financial/sale-reversals.component.spec.ts
 **/analytics/pages/sales/sales-by-category.component.spec.ts
 **/analytics/pages/sales/sales-by-product.component.spec.ts
@@ -135,7 +136,9 @@
 **/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
+**/dispatch-notes/services/dispatch-note-wizard.service.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
+**/dispatch-notes/utils/receipt-in-progress.util.spec.ts
 **/dispatch-ticket/services/dispatch-ticket-print.service.spec.ts
 **/documents/pages/templates-editor/templates-editor-page.component.spec.ts
 **/ecommerce/components/cart-bar/cart-bar.component.spec.ts
@@ -255,7 +258,9 @@
 **/orders/components/order-money-refund-modal/order-money-refund-modal.component.spec.ts
 **/orders/components/order-payment-modal/order-payment-modal.component.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.component.spec.ts
+**/orders/components/order-refund-modal/order-refund-modal.decision.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts
+**/orders/components/order-return-decisions/order-return-decisions.component.spec.ts
 **/orders/components/orders-list/order-kitchen-summary.util.spec.ts
 **/orders/components/orders-list/orders-list.component.spec.ts
 **/orders/components/orders-list/orders-list.embedded.spec.ts
@@ -277,6 +282,7 @@
 **/orders/pages/order-details/order-details-page.payment-receipt.spec.ts
 **/orders/pages/order-details/order-details-page.print-ticket.spec.ts
 **/orders/pages/order-details/order-details-page.resolve-refund.spec.ts
+**/orders/pages/order-details/order-details-page.shipping-quote.spec.ts
 **/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
@@ -288,6 +294,7 @@
 **/orders/services/order-ticket.service.spec.ts
 **/orders/services/orders-list-sse.service.spec.ts
 **/orders/utils/cancel-credit-note.util.spec.ts
+**/orders/utils/dispatch-line-value.util.spec.ts
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
@@ -322,8 +329,8 @@
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
 **/planillas-rutas/components/planilla-quick-close/planilla-quick-close.component.spec.ts
 **/planillas-rutas/components/planilla-wizard/planilla-wizard.component.spec.ts
-**/planillas-rutas/components/route-serials/route-serials.component.spec.ts
 **/planillas-rutas/components/planillas-list/planillas-list.pending-close.spec.ts
+**/planillas-rutas/components/route-serials/route-serials.component.spec.ts
 **/planillas-rutas/components/route-sheet-scanner-modal/route-sheet-scanner-modal.component.spec.ts
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
@@ -352,6 +359,7 @@
 **/pos/components/pos-document/pos-document.component.spec.ts
 **/pos/components/pos-holder-warning.component.spec.ts
 **/pos/components/pos-manual-weight-modal.component.spec.ts
+**/pos/components/pos-open-table-modal.component.spec.ts
 **/pos/components/pos-option-selector/pos-option-selector.component.spec.ts
 **/pos/components/pos-order-confirmation.component.spec.ts
 **/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts
@@ -361,6 +369,7 @@
 **/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts
 **/pos/components/pos-session-detail-modal.component.spec.ts
 **/pos/components/pos-session-open-modal.component.spec.ts
+**/pos/components/pos-table-picker.util.spec.ts
 **/pos/components/pos-variant-selector/pos-variant-selector.component.spec.ts
 **/pos/models/pos-line-option-ids.spec.ts
 **/pos/pos-checkout-shortcut.spec.ts
@@ -393,6 +402,7 @@
 **/pos/utils/manual-weigh.util.spec.ts
 **/pos/utils/phone-format-hint.util.spec.ts
 **/pos/utils/pos-date-time.util.spec.ts
+**/pos/utils/pos-discount-tax.util.spec.ts
 **/pos/utils/register-stock-gate.util.spec.ts
 **/price-tier-form-page/price-tier-form-page.component.spec.ts
 **/price-tiers/services/price-tier-cache.service.spec.ts
@@ -661,6 +671,7 @@
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
 **/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
+**/store/accounting/utils/cartera-response.spec.ts
 **/store/apps/**/*.spec.ts
 **/store/apps/page-builder/vex-design-chat-panel.component.spec.ts
 **/store/attendance/**/*.spec.ts

@@ -189,7 +189,7 @@ import { AppImageDirective } from '../../../../../../shared/directives/app-image
                     customClasses="w-20 text-center"
                   ></app-input>
                   <span class="text-xs font-semibold text-[var(--color-text-secondary)]">
-                    {{ item.dispatched_quantity * item.unit_price | currency }}
+                    {{ wizardService.lineValue(item) | currency }}
                   </span>
                 </div>
               </div>

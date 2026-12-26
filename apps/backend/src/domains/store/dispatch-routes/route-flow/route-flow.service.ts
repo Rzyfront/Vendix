@@ -53,6 +53,7 @@ import {
 import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
 import { buildCustomerReturnNoteData } from '../../dispatch-notes/utils/customer-return-note.builder';
+import { scaledNoteLineBase } from '../../taxes/utils/final-price.util';
 import {
   MIXED_PAYMENT_METHOD,
   breakdownLines,
@@ -91,6 +92,11 @@ import {
   toCents as moneyToCents,
   undeliveredLineCents,
 } from '../utils/quick-close.util';
+import { OPEN_RETURN_NOTE_WHERE } from '../../invoicing/credit-notes/undelivered-return.util';
+import {
+  REFUND_OF_ORDER_SELECT,
+  isMoneyApartFromReturns,
+} from '../undelivered-returns/undelivered-return-money.util';
 import { activeStopWhere, isActiveStop } from '../utils/active-stop';
 import { loadLineSerials } from '../utils/line-serials.util';
 import {
@@ -225,6 +231,8 @@ interface PartialReturnLine {
   /** Original discount/tax prorated to the undelivered units (cents-rounded). */
   discount_amount: number;
   tax_amount: number;
+  /** Value before discount and tax when it is not `unit_price × units`. */
+  line_base?: number;
   reason: string;
   reason_note?: string;
   disposition: 'restock' | 'discard';
@@ -1575,12 +1583,18 @@ export class RouteFlowService {
       undeliveredCents += backCents;
       const discountBack = Math.round(discount * ratio * 100) / 100;
       let taxBack = Math.round(tax * ratio * 100) / 100;
+      // Sold by weight, volume or dozen: the price is not the one of a dispatched
+      // unit, so the line is worth its part of the remisión.
+      const line_base =
+        scaledNoteLineBase({ ...line, quantity: dispatched }) != null
+          ? Math.round(backCents + (discountBack - taxBack) * 100) / 100
+          : undefined;
       // The rounding cent goes to the tax, so the return note is worth exactly
       // what stops being collected.
       const drift =
         backCents -
         Math.round((unit_price * qty - discountBack + taxBack) * 100);
-      if (tax > 0 && Math.abs(drift) <= 2) {
+      if (line_base === undefined && tax > 0 && Math.abs(drift) <= 2) {
         taxBack = Math.max(Math.round(taxBack * 100) + drift, 0) / 100;
       }
       lines.push({
@@ -1595,6 +1609,7 @@ export class RouteFlowService {
         unit_price,
         discount_amount: discountBack,
         tax_amount: taxBack,
+        ...(line_base !== undefined ? { line_base } : {}),
         reason: item.reason,
         reason_note: item.reason_note?.trim() || undefined,
         disposition: item.disposition,
@@ -2010,6 +2025,7 @@ export class RouteFlowService {
             unit_price: l.unit_price,
             discount_amount: l.discount_amount,
             tax_amount: l.tax_amount,
+            line_base: l.line_base,
             return_reason: l.reason,
             return_reason_note: l.reason_note,
             return_disposition: l.disposition,
@@ -3298,7 +3314,7 @@ export class RouteFlowService {
           : row.action === 'deliver'
             ? row.undelivered_amount
             : 0
-        : this.registeredReturnedValue(stop, row, facts.replaced);
+        : this.registeredReturnedValue(stop, row, facts);
       if (!(returned > 0)) return;
       group.lines.push({
         row,
@@ -3355,7 +3371,10 @@ export class RouteFlowService {
   private registeredReturnedValue(
     stop: SettleStopRecord,
     row: QuickCloseRow,
-    replaced: ReadonlySet<number>,
+    { replaced, owed_again }: {
+      replaced: ReadonlySet<number>;
+      owed_again: ReadonlyMap<number, number>;
+    },
   ): number {
     if (row.action === 'reject') {
       // A rejected remisión may have been delivered later by another way.
@@ -3367,23 +3386,37 @@ export class RouteFlowService {
       return 0;
     }
     // «Recaudar el total»: the operator charged it on purpose, to send the
-    // missing goods later. Prepaid and credit stops never had that choice.
+    // missing goods later. Prepaid and credit stops never had that choice, and
+    // money given back later as «lo sigue debiendo» does not make one up.
+    const order_id = stop.dispatch_note.order_id;
+    const again = owed_again.get(order_id) ?? 0;
+    const was_prepaid =
+      row.is_prepaid ||
+      (again > 0 &&
+        deriveStopIsPrepaid(
+          this.withOrderBalance(
+            stop,
+            new Map([[order_id, Number(stop.dispatch_note.order?.remaining_balance ?? 0) - again]]),
+          ),
+        ));
     const chose_full =
       stop.partial_collection_mode === 'full' &&
-      !row.is_prepaid &&
+      !was_prepaid &&
       stop.dispatch_note.order?.payment_form !== '2';
     return chose_full ? 0 : row.undelivered_amount;
   }
 
   /**
    * What happened to the returns of the stops settled before: balance written
-   * off by stop, money already refunded by order, and returns the store answered
-   * with a replacement (those goods are owed, not their money).
+   * off by stop, money already refunded by order, returns the store answered
+   * with a replacement (those goods are owed, not their money), and money given
+   * back without products that the order owes again (QUI-1397).
    */
   private async readRegisteredReturns(stops: ReadonlyArray<SettleStopRecord>) {
     const written_off = new Map<number, number>();
     const refunded = new Map<string, number>();
     const replaced = new Set<number>();
+    const owed_again = new Map<number, number>();
     const settled = stops.filter((s) => ['partial', 'rejected'].includes(s.status));
     const settledAt = new Map<number, Date>();
     for (const stop of settled) {
@@ -3408,9 +3441,10 @@ export class RouteFlowService {
             order_id: { in: order_ids },
             state: { notIn: ['failed', 'cancelled'] },
           },
-          select: { order_id: true, amount: true, requested_at: true },
+          select: { ...REFUND_OF_ORDER_SELECT, order_id: true, requested_at: true },
         }),
       ]);
+      const return_note_ids = await this.readReturnNoteIds(refunds, return_ids);
       for (const event of adjustments) {
         const stop_id = (event.payload as { stop_id?: number } | null)?.stop_id;
         if (stop_id != null) written_off.set(stop_id, Number(event.amount ?? 0));
@@ -3418,6 +3452,15 @@ export class RouteFlowService {
       for (const refund of refunds) {
         const since = settledAt.get(refund.order_id);
         if (!since || !refund.requested_at || refund.requested_at < since) continue;
+        if (isMoneyApartFromReturns(refund, return_note_ids)) {
+          if (refund.order_effect === 'owed' && refund.state === 'completed') {
+            owed_again.set(
+              refund.order_id,
+              (owed_again.get(refund.order_id) ?? 0) + Number(refund.amount),
+            );
+          }
+          continue;
+        }
         const key = `order:${refund.order_id}`;
         refunded.set(key, (refunded.get(key) ?? 0) + Number(refund.amount));
       }
@@ -3433,7 +3476,25 @@ export class RouteFlowService {
       });
       for (const note of replacements) replaced.add(note.related_dispatch_id);
     }
-    return { written_off, refunded, replaced };
+    return { written_off, refunded, replaced, owed_again };
+  }
+
+  /** Live credit notes of these returns; only a refund left as a discount needs them. */
+  private async readReturnNoteIds(
+    refunds: ReadonlyArray<{ order_effect: string | null }>,
+    return_ids: number[],
+  ): Promise<Set<number>> {
+    if (return_ids.length === 0 || !refunds.some((r) => r.order_effect === 'discount')) {
+      return new Set();
+    }
+    const returns = await this.prisma.dispatch_notes.findMany({
+      where: {
+        id: { in: return_ids },
+        return_resolution: { is: { credit_note: { is: OPEN_RETURN_NOTE_WHERE } } },
+      },
+      select: { return_resolution: { select: { credit_note_id: true } } },
+    });
+    return new Set(returns.flatMap((note) => note.return_resolution?.credit_note_id ?? []));
   }
 
   /** The stop as the detailed path would read it now, with this order balance. */

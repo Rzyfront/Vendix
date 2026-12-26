@@ -69,6 +69,7 @@ import {
   pendingDeliveryItems,
 } from './order-delivery-summary.util';
 import { forcedTransitionTooltip } from './order-forced-transition.util';
+import { shippingQuoteAddress, shippingQuoteItems } from '../../utils/order-shipping-quote.util';
 import {
   auditEventLabel,
   matchesOrderHistoryFilter,
@@ -374,6 +375,7 @@ import {
   type MoneyRefundOutcome,
   OrderMoneyRefundModalComponent,
 } from '../../components/order-money-refund-modal/order-money-refund-modal.component';
+import { OrderReturnDecisionsComponent } from '../../components/order-return-decisions/order-return-decisions.component';
 import { OrderRefundModalComponent } from '../../components/order-refund-modal/order-refund-modal.component';
 import {
   OrderCompleteModalComponent,
@@ -1467,6 +1469,9 @@ export function orderEventLabel(
     refund_created: 'Reembolso creado',
     refund_resolved: 'Reembolso resuelto',
     refund_discounted: 'Devolución dejada como descuento',
+    return_decided: 'Devolución registrada',
+    replacement_delivered: 'Reposición entregada',
+    replacement_cancelled: 'Ya no se repone',
     customer_changed: 'Cliente cambiado',
     item_delivered: 'Ítem entregado',
     item_cancelled: 'Ítem cancelado',
@@ -1600,6 +1605,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     OrderItemsEditModalComponent,
     PosCustomerTierModalComponent,
     OrderRefundModalComponent,
+    OrderReturnDecisionsComponent,
     OrderMoneyRefundModalComponent,
     OrderCompleteModalComponent,
     PosCustomerModalComponent,
@@ -1977,6 +1983,27 @@ export class OrderDetailsPageComponent {
       ) || this.refundTipPending() > 0
     );
   });
+
+  /**
+   * QUI-1402 — entregado sin nada pagado (a crédito): no hay dinero por devolver, pero se
+   * puede reponer o el cliente lo puede asumir.
+   */
+  readonly returnMoneyBlockedReason = computed<string | null>(() => {
+    const order = this.order();
+    const has_money = (order?.payments ?? []).some((payment) =>
+      ['succeeded', 'captured', 'partially_refunded'].includes(payment.state),
+    );
+    return has_money || Number(order?.total_paid ?? 0) > 0
+      ? null
+      : 'El pedido no tiene dinero por devolver.';
+  });
+  readonly canDecideReturns = computed(
+    () =>
+      !['cancelled', 'refunded'].includes(String(this.order()?.state)) &&
+      this.hasNamedPermission('store:orders:order_flow:create'),
+  );
+  /** Para releer las decisiones cuando la orden cambia. */
+  readonly returnDecisionsTick = signal(0);
 
   /** Aviso obligatorio FE→NC del paso 7 (`null` = sin FE aceptada descubierta). */
   readonly feNotice = computed(() => this.refundCoverage()?.fe_notice ?? null);
@@ -4343,6 +4370,7 @@ export class OrderDetailsPageComponent {
     // QUI-1396 — estas tres solo necesitan el número de la orden: salen junto
     // con ella en vez de esperar a que llegue.
     this.loadRefunds();
+    this.returnDecisionsTick.update((tick) => tick + 1);
     // Paso 8 — cobertura refund↔NC por línea (badges, guardas, banner FE→NC)
     this.loadRefundCoverage();
     // Bug 4 — load dispatch notes (remisiones) for traceability.
@@ -6494,6 +6522,14 @@ export class OrderDetailsPageComponent {
       this.toastService.warning(
         'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.',
       );
+    } else if (outcome === 'wallet_failed') {
+      this.toastService.warning(
+        'La devolución quedó registrada, pero el saldo no entró a la billetera del cliente. Revisa su billetera antes de confirmárselo.',
+      );
+    } else if (outcome === 'cash_pending') {
+      this.toastService.warning(
+        'El dinero se devolvió, pero la salida todavía no aparece en la caja. Revisa los movimientos antes de cerrarla.',
+      );
     } else if (outcome === 'accounting_review') {
       this.toastService.warning(
         'La devolución quedó como descuento, pero es antigua y no tiene su asiento contable. Pide a contabilidad que la registre.',
@@ -6506,6 +6542,23 @@ export class OrderDetailsPageComponent {
     this.loadData();
   }
 
+  /** QUI-1402 — la devolución quedó registrada, pero el dinero no salió o falta confirmarlo. */
+  onReturnMoneyFailed(message: string): void {
+    this.showRefundModal.set(false);
+    this.toastService.warning(
+      `La devolución quedó registrada. Revisa el dinero en el historial de reembolsos: ${message}`,
+    );
+    this.loadData();
+  }
+
+  onReturnAlreadyRecorded(recorded: string): void {
+    this.showRefundModal.set(false);
+    this.toastService.warning(
+      `Esta devolución ya había quedado registrada y no se hizo otra. Quedó así: ${recorded}`,
+    );
+    this.loadData();
+  }
+
   onRefundSubmitted(state?: string): void {
     this.showRefundModal.set(false);
     if (state === 'processing') {
@@ -6515,7 +6568,9 @@ export class OrderDetailsPageComponent {
     } else if (state === 'stock_pending') {
       this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
     } else {
-      this.toastService.success('Reembolso procesado exitosamente');
+      this.toastService.success(
+        state === 'settled' ? 'Devolución registrada' : 'Reembolso procesado exitosamente',
+      );
     }
     this.loadData();
   }
@@ -7078,19 +7133,8 @@ export class OrderDetailsPageComponent {
     }
 
     this.isCalculatingRate.set(true);
-    const payloadItems = items.map((i) => ({
-      product_id: Number(i.product_id),
-      quantity: Number(i.quantity),
-      price: Number(i.unit_price),
-    }));
-
     this.posShippingService
-      .calculateShipping(payloadItems, {
-        country_code: address.country_code || '',
-        state_province: address.state_province,
-        city: address.city,
-        address_line1: address.address_line1,
-      })
+      .calculateShipping(shippingQuoteItems(items), shippingQuoteAddress(address))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (options: PosShippingOption[]) => {

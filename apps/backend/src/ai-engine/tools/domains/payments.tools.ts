@@ -807,25 +807,31 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               resultado: withoutGatewayData(refund),
             });
           }
+          // QUI-1397 — se dice lo que quedó guardado, no lo que se pidió.
+          let kept = null as OrderEffect | null;
+          const quedo = await readBack(
+            async () => {
+              const saved = await paymentsService.getSavedRefund(
+                payment_row_id,
+                buildUser(context),
+              );
+              // La pasarela ya confirmó: otro estado guardado no prueba que falló.
+              if (saved?.state !== 'completed') return null;
+              kept = readOrderEffect(saved.order_effect);
+              return saved;
+            },
+            (saved) => ({ devolucion: 'completada', monto_devuelto: saved.amount }),
+            'el historial de reembolsos de la orden (no con get_payment_status: ahí un pago devuelto puede salir como fallido o cancelado)',
+          );
           return JSON.stringify({
             resumen: `Pago ${paymentId} reembolsado${args.amount !== undefined ? ` parcialmente ($${args.amount})` : ''}`,
             payment_id: paymentId,
-            ...(effects && checked.dto.order_effect
-              ? { pedido: EFFECT_LABEL[checked.dto.order_effect] }
+            ...(kept ? { pedido: EFFECT_LABEL[kept] } : {}),
+            ...(kept === 'owed' && checked.dto.order_effect === 'discount'
+              ? { aviso: 'El pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.' }
               : {}),
             resultado: withoutGatewayData(refund ?? result),
-            ...(await readBack(
-              async () => {
-                const saved = await paymentsService.getSavedRefund(
-                  payment_row_id,
-                  buildUser(context),
-                );
-                // La pasarela ya confirmó: otro estado guardado no prueba que falló.
-                return saved?.state === 'completed' ? saved : null;
-              },
-              (saved) => ({ devolucion: 'completada', monto_devuelto: saved.amount }),
-              'el historial de reembolsos de la orden (no con get_payment_status: ahí un pago devuelto puede salir como fallido o cancelado)',
-            )),
+            ...quedo,
           });
         } catch (error) {
           const info = describeToolError(error);

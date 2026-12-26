@@ -23,6 +23,7 @@ type MockStorePrismaService = {
     findMany?: jest.Mock;
   };
   expenses: { aggregate: jest.Mock; findMany: jest.Mock };
+  order_return_decisions: { groupBy?: jest.Mock; aggregate: jest.Mock };
   cash_register_sessions: {
     findMany: jest.Mock;
     count: jest.Mock;
@@ -63,6 +64,7 @@ describe('FinancialAnalyticsService', () => {
       order_items: { findMany: jest.fn() },
       refunds: { aggregate: jest.fn() },
       expenses: { aggregate: jest.fn(), findMany: jest.fn() },
+      order_return_decisions: { aggregate: jest.fn().mockResolvedValue({ _sum: {} }) },
       cash_register_sessions: {
         findMany: jest.fn(),
         count: jest.fn(),
@@ -651,6 +653,8 @@ describe('FinancialAnalyticsService', () => {
       ['el envío devuelto se sigue restando', { subtotal: 56, tax: 14, shipping: 10 }, { subtotal: 24, tax: 6, shipping: 3 }, { amount: 30, tax: 6 }, 77, 63, 14],
       // QUI-1311: la orden cancelada ya no suma venta ni envío; su reembolso completo no se resta.
       ['orden devuelta con envío y luego cancelada: queda 0', { subtotal: 0, tax: 0 }, { subtotal: 80, tax: 20, shipping: 10 }, { amount: 110, tax: 20, shipping: 10 }, 0, 0, 0],
+      // QUI-1397: venta de 100 pagada con 105 y devuelta completa; los 5 de más nunca fueron venta.
+      ['devuelta con dinero de más: queda 0, no −5', { subtotal: 80, tax: 20 }, { subtotal: 85, tax: 20 }, { amount: 5, tax: 0 }, 0, 0, 0],
     ])('%s', async (_name, order, refund, cancelled, balance, revenue, netTax) => {
       arrange(order, refund, cancelled);
 
@@ -676,9 +680,12 @@ describe('FinancialAnalyticsService', () => {
         .find((s: string) => /AS cancelled_amount/.test(s));
       expect(sql).toContain('oi.cancelled_at IS NOT NULL');
       // QUI-1397: lo que quedó como descuento ya bajó el total de la orden.
-      expect(sql).toContain('COALESCE(line.amount, 0) + COALESCE(r.order_discount_amount, 0)');
+      expect(sql).toContain('COALESCE(line.amount, 0) + unsold.amount + COALESCE(r.order_discount_amount, 0)');
       expect(sql).toContain('o.store_id =');
       expect(sql).toContain('r.created_at >=');
+      // QUI-1397: lo que nunca fue venta tampoco se resta, sin pasar del subtotal devuelto.
+      expect(sql).toContain('COALESCE(line.amount, 0) + unsold.amount');
+      expect(sql).toContain('LEAST(unsold.amount, COALESCE(r.subtotal_refund, 0))');
     });
 
     it('panel: la venta cobrada conserva el impuesto y el total de la línea reembolsada', async () => {
@@ -767,6 +774,29 @@ describe('FinancialAnalyticsService', () => {
       expect(result.costs.cost_of_goods_sold).toBe(0);
       expect(result.costs.gross_profit).toBe(0);
       expect(result.bottom_line.net_profit).toBe(0);
+    });
+
+    it('QUI-1402: lo repuesto suma al costo y lo que volvió lo baja; en caja, según lo pagado', async () => {
+      mockSql(60000);
+      const sql = prisma.$queryRaw.getMockImplementation()!;
+      // Volvieron 300 y el pedido está pagado a la mitad.
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) =>
+        /AS returned_cogs/.test(sqlOf(args))
+          ? Promise.resolve([{ income: 100000, cogs: 60000, returned_cogs: 150 }])
+          : sql(...args),
+      );
+      prisma.order_return_decisions.aggregate.mockImplementation(({ where }) =>
+        Promise.resolve({
+          _sum: where.replacement_at ? { replacement_cost: 900 } : { returned_cost: 300 },
+        }),
+      );
+
+      const result = await service.getProfitLossSummary(QUERY as any);
+
+      expect(result.costs.return_decision_cogs).toBe(600);
+      expect(result.costs.cost_of_goods_sold).toBe(600);
+      expect(result.bottom_line.net_profit).toBe(-600);
+      expect(result.cash.net_profit).toBe(-750);
     });
 
     it('merma o sin devolución: el costo se queda (no hay reversa)', async () => {
@@ -2117,6 +2147,8 @@ describe('FinancialAnalyticsService', () => {
       /** Money returned that was never a sale (QUI-1311): [current, previous]. */
       unbooked?: [number, number];
       series?: Array<{ period: string; amount: number; count: number }>;
+      /** Returns settled without a refund (QUI-1402), already grouped. */
+      withoutRefund?: unknown[];
     }) => {
       prisma.refunds.aggregate
         .mockResolvedValueOnce({
@@ -2136,6 +2168,7 @@ describe('FinancialAnalyticsService', () => {
           _count: { id: opts.previous.count },
         });
       prisma.refunds.groupBy = jest.fn().mockResolvedValue([]);
+      prisma.order_return_decisions.groupBy = jest.fn().mockResolvedValue(opts.withoutRefund ?? []);
       const revenueAgg = (subtotal: number) => ({
         _sum: {
           subtotal_amount: subtotal,
@@ -2217,6 +2250,27 @@ describe('FinancialAnalyticsService', () => {
       // avg 150 vs 100 → +50 %
       expect(result.average_refund_growth).toBe(50);
       expect(result.refunds_count_growth).toBe(100);
+    });
+
+    it('QUI-1402: lo repuesto muestra lo que asumió la tienda y no entra en lo reembolsado', async () => {
+      setupSummary({
+        current: { amount: 300, subtotal: 300, tax: 0, shipping: 0, count: 2 },
+        previous: { amount: 100, count: 1 },
+        revenue: [3000, 2000],
+        withoutRefund: [
+          { decision: 'replace', replacement_status: 'delivered', _sum: { quantity: 3, replacement_cost: 90, returned_cost: 30 } },
+          { decision: 'replace', replacement_status: 'pending', _sum: { quantity: 2, replacement_cost: 0, returned_cost: 10 } },
+          { decision: 'customer_assumes', replacement_status: null, _sum: { quantity: 1, replacement_cost: 0, returned_cost: 5 } },
+        ],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.without_refund).toEqual({
+        replaced_units: 3, pending_units: 2, customer_units: 1, store_cost: 60,
+      });
+      expect(result.total_refunds).toBe(300);
+      expect(result.return_rate).toBe(10);
     });
 
     it('QUI-1311: cancelar una venta ya reembolsada no mueve la tasa ni infla los ingresos', async () => {

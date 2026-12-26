@@ -13,6 +13,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 @Injectable()
 export class StorePrismaService extends BasePrismaService {
   private readonly store_scoped_models = [
+    'order_return_decisions',
     // Operational store ownership is independent of fiscal entity scope.
     'document_reception_email_inboxes',
     'document_reception_email_messages',
@@ -1411,6 +1412,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get refunds() {
     return this.scoped_client.refunds;
+  }
+
+  get order_return_decisions() {
+    return this.scoped_client.order_return_decisions;
   }
 
   get stock_transfers() {

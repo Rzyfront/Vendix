@@ -338,6 +338,10 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
       'create_promotion.product_ids',
       'create_promotion.category_ids',
       'approve_stock_adjustment.adjustment_ids',
+      // Cada serial sale con su número en la fila de su producto.
+      'resolve_return.items[].returned_serial_ids',
+      'resolve_return.items[].replacement_serial_ids',
+      'resolve_return.replacement_serial_ids',
     ]);
   });
 

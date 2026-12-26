@@ -27,7 +27,7 @@ import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-sea
 import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
 import { toCents, DEPOSIT_NOT_IN_PERSON_METHODS, NOT_IN_PERSON_DEPOSIT_MESSAGE } from '../service-deposits/utils/service-deposit-math';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
-import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from './booking-order-paid.util';
 import {
   formatMoneyEs,
   STATION_CHARGE_SELECT,
@@ -704,14 +704,12 @@ export class OrderLineBookingsService {
     if (args.paidNow === 'full') return { quotedCents: rentalCents, consumableDeposit: null };
     const paidCents =
       args.paidNow ??
-      toCents(
-        getSettledOrderAmount(
-          (await tx.orders.findFirst({
-            where: { id: args.orderId, store_id: args.storeId },
-            select: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
-          })) ?? { payments: [] },
-        ),
-      );
+      bookingOrderPaid(
+        (await tx.orders.findFirst({
+          where: { id: args.orderId, store_id: args.storeId },
+          select: BOOKING_ORDER_PAID_SELECT,
+        })) ?? { payments: [] },
+      ).minimumCents;
     if (paidCents < args.charges.requiredCents) {
       throw new VendixHttpException(
         ErrorCodes.STATION_BOOKING_021,

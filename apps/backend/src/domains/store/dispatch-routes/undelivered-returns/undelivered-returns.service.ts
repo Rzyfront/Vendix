@@ -14,11 +14,10 @@ import {
 import { VOID_REFUND_STATES } from '../../invoicing/utils/order-kept-lines.util';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { getSettledOrderAmount } from '../../payments/services/payment-validator.service';
-import { replacedUnits } from '../utils/route-returned-units.util';
+import { chosenMoneyBack, replacedUnits } from '../utils/route-returned-units.util';
 import { creditPaidAmount } from '../../payments/utils/order-balance-sync.util';
 import {
   REFUND_OF_ORDER_SELECT,
-  chosenMoneyBack,
   manualPartId,
   planReturnMoney,
   refundsByReturn,

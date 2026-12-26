@@ -2879,6 +2879,14 @@
             />
           }
 
+          <!-- QUI-1402 — qué se decidió con cada producto devuelto -->
+          <app-order-return-decisions
+            [orderId]="orderData.id"
+            [tick]="returnDecisionsTick()"
+            [canAct]="canDecideReturns()"
+            (changed)="loadData()"
+          />
+
           <!-- Refund History (for partial refunds or detailed view) -->
           @if (orderRefunds() && orderRefunds().length > 0) {
             <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true" data-testid="refund-history-card">
@@ -5270,9 +5278,12 @@
       <app-order-refund-modal
         [isOpen]="showRefundModal()"
         [order]="orderData"
+        [moneyBlockedReason]="returnMoneyBlockedReason()"
         (isOpenChange)="showRefundModal.set($event)"
         (closed)="showRefundModal.set(false)"
         (refundSubmitted)="onRefundSubmitted($event)"
+        (moneyFailed)="onReturnMoneyFailed($event)"
+        (alreadyRecorded)="onReturnAlreadyRecorded($event)"
         (orderStale)="loadData()"
       />
     }

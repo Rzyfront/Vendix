@@ -5,21 +5,23 @@ import { OrderRefundModalComponent } from './order-refund-modal.component';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
-import type { Order, RefundRecord } from '../../interfaces/order.interface';
+import type { Order, RefundRecord, ReturnOptions } from '../../interfaces/order.interface';
 
 /**
- * QUI-1317 — «Razón del reembolso» ofrece motivos rápidos propios del
+ * QUI-1317 — «Motivo de la devolución» ofrece motivos rápidos propios del
  * reembolso con el mismo componente de pastillas de la cancelación: tocar
  * uno llena el campo, que sigue siendo editable y obligatorio.
  */
 describe('OrderRefundModalComponent — QUI-1317 motivos rápidos', () => {
   let fixture: ComponentFixture<OrderRefundModalComponent>;
   let refunds: Subject<RefundRecord[]>;
+  let options: Subject<ReturnOptions>;
   let locations: Subject<{ data: { id: number; name: string; code: string; is_default: boolean }[] }>;
   let methods: Subject<{ methods: []; bank_accounts: [] }>;
 
   beforeEach(async () => {
     refunds = new Subject();
+    options = new Subject();
     locations = new Subject();
     methods = new Subject();
     await TestBed.configureTestingModule({
@@ -29,6 +31,7 @@ describe('OrderRefundModalComponent — QUI-1317 motivos rápidos', () => {
         {
           provide: StoreOrdersService,
           useValue: {
+            getReturnOptions: () => options,
             getOrderRefunds: jasmine.createSpy().and.returnValue(refunds),
             getAvailableRefundMethods: jasmine.createSpy().and.returnValue(methods),
             previewRefund: jasmine.createSpy().and.returnValue(new Subject()),
@@ -74,6 +77,14 @@ describe('OrderRefundModalComponent — QUI-1317 motivos rápidos', () => {
     await fixture.whenStable();
     locations.next({ data: [{ id: 7, name: 'Principal', code: 'MAIN', is_default: true }] });
     refunds.next([]);
+    options.next({
+      version: '0:0', is_open: true,
+      lines: [{
+        order_item_id: 1, available: 2, returnable: 2, decidable: 2, held: 2, pending_replacement: 0,
+        is_delivered: true, replaceable: 5, is_serialized: false, serials_per_unit: 0,
+        sold_serials: [], available_serials: [],
+      }],
+    });
     methods.next({ methods: [], bank_accounts: [] });
     await fixture.whenStable();
     return fixture.componentInstance;
@@ -102,9 +113,9 @@ describe('OrderRefundModalComponent — QUI-1317 motivos rápidos', () => {
 
     const chipsGroup = host().querySelector('app-reason-chips')!;
     const field = host().querySelector('app-textarea')!;
-    // Las pastillas van antes (encima) del campo «Razón del reembolso».
+    // Las pastillas van antes (encima) del campo «Motivo de la devolución».
     expect(chipsGroup.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(field.textContent).toContain('Razón del reembolso');
+    expect(field.textContent).toContain('Motivo de la devolución');
   });
 
   it('tocar un motivo llena el campo, sigue editable y viaja como motivo del reembolso', async () => {

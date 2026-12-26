@@ -140,6 +140,29 @@ export interface RefundableReturn {
 /** Las partes de una devolución con nota a mano comparten lista con las devoluciones. */
 export const manualPartId = (manual_note_row_id: number): number => -manual_note_row_id;
 
+/** Notas crédito que documentan un reembolso: la suya o una hecha a mano que lo incluye. */
+const documentedNotes = (
+  refund: Pick<RefundOfOrder, 'invoices' | 'credit_note_answers'>,
+): number[] => [
+  ...(refund.invoices ?? []).map((note) => note.id),
+  ...(refund.credit_note_answers ?? [])
+    .filter((answer) => answer.is_included)
+    .map((answer) => answer.credit_note_id),
+];
+
+/**
+ * Dinero sin producto por el que se eligió (QUI-1397): no es de lo que volvió por la
+ * ruta. Debiendo, ya volvió a subir la deuda; como descuento, ya bajó la venta, salvo
+ * que lo documente la nota de esa devolución (`note_ids`).
+ */
+export function isMoneyApartFromReturns(
+  refund: Pick<RefundOfOrder, 'order_effect' | 'refund_items' | 'invoices' | 'credit_note_answers'>,
+  note_ids: ReadonlySet<number>,
+): boolean {
+  if (!refund.order_effect || refund.refund_items.length > 0) return false;
+  return refund.order_effect === 'owed' || !documentedNotes(refund).some((id) => note_ids.has(id));
+}
+
 interface OpenReturn {
   row: RefundableReturn;
   /** Dinero que todavía se puede devolver por ella, en centavos. */
@@ -154,8 +177,7 @@ interface OpenReturn {
  * dato, primero esas (la misma convención del inventario), y primero las de una
  * nota que ya bajó la deuda. Si tiene su propia nota
  * crédito, cubre unidades pero su dinero no es de estas devoluciones. Tampoco lo es
- * el dinero sin producto por el que se eligió (QUI-1397): debiendo, ya volvió a subir la
- * deuda; como descuento, ya bajó la venta, salvo que esta misma nota lo documente.
+ * el de `isMoneyApartFromReturns`.
  */
 function openReturns(
   refunds: readonly RefundOfOrder[],
@@ -178,10 +200,7 @@ function openReturns(
 
   for (const refund of refunds) {
     const answers = refund.credit_note_answers ?? [];
-    const documented = [
-      ...(refund.invoices ?? []).map((note) => note.id),
-      ...answers.filter((answer) => answer.is_included).map((answer) => answer.credit_note_id),
-    ];
+    const documented = documentedNotes(refund);
     const own = documented.filter((id) => note_ids.has(id));
     const denied = answers
       .filter((answer) => !answer.is_included)
@@ -204,8 +223,7 @@ function openReturns(
     };
 
     if (refund.refund_items.length === 0) {
-      if (has_other_note) continue;
-      if (refund.order_effect === 'owed' || (refund.order_effect && !own.length)) continue;
+      if (has_other_note || isMoneyApartFromReturns(refund, note_ids)) continue;
       let money =
         refund.subtotal_refund == null
           ? cents(refund.amount)
@@ -233,15 +251,6 @@ function openReturns(
     }
   }
   return open;
-}
-
-/** Dinero devuelto sin producto por el que alguien eligió (QUI-1397): ya no paga la venta. */
-export function chosenMoneyBack(refunds: readonly RefundOfOrder[]): number {
-  return (
-    refunds
-      .filter((refund) => refund.order_effect && refund.refund_items.length === 0)
-      .reduce((sum, refund) => sum + cents(refund.amount), 0) / 100
-  );
 }
 
 /** Cuánto se reembolsó de cada devolución y si ya se reembolsaron todas sus unidades. */

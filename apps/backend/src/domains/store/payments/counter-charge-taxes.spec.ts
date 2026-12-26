@@ -97,4 +97,39 @@ describe('cobro de mostrador con impuesto por línea', () => {
   it('un pago sin confirmar no se avisa', async () => {
     expect(await announce('pending')).not.toHaveBeenCalled();
   });
+
+  it('QUI-1397: un pago igual al total no repite la propina de un abono devuelto como descuento', async () => {
+    const emit = jest.fn();
+    // Valía 139.600 con 10.000 de propina. Abonó 21.600 y todo volvió como descuento.
+    const order = {
+      id: 60, store_id: 1, order_number: 'P-1', customer_id: 10,
+      subtotal_amount: 100000, discount_amount: 0, tax_amount: 8000, tip_amount: 10000, grand_total: 118000,
+      shipping_cost: 0, shipping_tax_amount: 0,
+      stores: { organization_id: 2 },
+      order_items: [{ total_price: 100000, quantity: 1, tax_amount_item: 8000, order_item_taxes: [tax] }],
+      refunds: [{
+        id: 1, state: 'completed', payment_id: 40, amount: 21600, refund_items: [],
+        subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+        order_effect: 'discount', order_discount_amount: 21600,
+        gateway_response: { returned_charge: {
+          payment_id: 40, left_debt: false, amount: 21600, subtotal: 20000, tax_amount: 1600,
+          tax_breakdown: [{ tax_type: 'inc', tax_amount: 1600 }], shipping: 0, tip_amount: 0,
+        } },
+      }],
+    };
+    const payment = { id: 50, state: 'succeeded', amount: 118000, withheld_amount: 0, currency: 'COP', orders: order };
+    const prior = { id: 40, state: 'refunded', amount: 21600, withheld_amount: 0, gateway_response: {} };
+    const service = Object.assign(Object.create(PaymentsService.prototype), {
+      prisma: { withoutScope: () => ({
+        payments: { findUnique: async () => payment, findMany: async () => [prior] },
+        orders: { findUnique: async () => order },
+      }) },
+      eventEmitter: { emit },
+      logger: { error: jest.fn() },
+    });
+    await service.announceCounterPayment(50, 2);
+    const payload = emit.mock.calls[0][1];
+    expect(payload.tip_amount).toBe(8452.72);
+    expect(payload.subtotal_amount - payload.discount_amount + payload.tax_amount + payload.tip_amount).toBeCloseTo(118000, 2);
+  });
 });

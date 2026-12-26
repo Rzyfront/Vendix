@@ -228,6 +228,25 @@ describe('Unidades que volvieron por la ruta', () => {
       expect(billed(advance(357, [refundOf(1)]))).toEqual([2, 200, 38]);
     });
 
+    /** Vuelven 2 (238) sin cobrar; se le devuelven 119 al cliente sin producto. */
+    it.each([
+      // Descuento: la venta vale 476 y lo entregado 238. Quedan 238 pagados: no sobra nada.
+      ['descuento, sin excedente', 'discount', 476, 357, [2, 200, 38]],
+      // Debiendo: la venta sigue en 595. Quedan 357 pagados: no sobra nada.
+      ['lo sigue debiendo, sin excedente', 'owed', 595, 476, [2, 200, 38]],
+      // Pagó todo: aun con el descuento sobran 238 de lo que volvió.
+      ['descuento, con excedente', 'discount', 476, 595, [3, 300, 57]],
+      // Sin elección sigue como antes: 476 recibidos dejan 119 de sobra.
+      ['sin elección', null, 595, 476, [3, 300, 57]],
+    ])('QUI-1397: dinero devuelto sin producto, %s', (_name, order_effect, total, paid, expected) => {
+      const source = advance(paid as number, [refundOf(1)]);
+      Object.assign(source.dispatch_notes[0].order, {
+        grand_total: total,
+        refunds: [{ amount: 119, order_effect, refund_items: [] }],
+      });
+      expect(billed(source)).toEqual(expected);
+    });
+
     it('la factura no lista los seriales que volvieron, aunque se reembolsen', () => {
       const source = advance(500, [refundOf(2)]);
       source.order_items[0].serial_numbers_snapshot = 'A, B, C, D, E';
@@ -310,6 +329,18 @@ describe('Unidades que volvieron por la ruta', () => {
       expect(
         unitsBackByRoute(await loaded(advance(paid)), { sold: 5, before: [], quantity: 2 }),
       ).toMatchObject({ restocked, discarded: 0 });
+    });
+
+    it('lo que ya volvió por una decisión obliga a que el resto sea de la ruta (QUI-1402)', () => {
+      const back = {
+        paid: [{ settled_at: null, restocked: 2, discarded: 0 }],
+        unpaid: { restocked: 0, discarded: 0 },
+      };
+      const ask = { sold: 5, before: [], quantity: 2, asked: 0 };
+      expect(unitsBackByRoute(back, ask)).toMatchObject({ min: 0, paid: 0 });
+      expect(unitsBackByRoute(back, { ...ask, decided_back: 3 })).toMatchObject({
+        min: 2, max: 2, paid: 2, restocked: 2,
+      });
     });
 
     it('con dos entregas parciales, el excedente es de la última', async () => {

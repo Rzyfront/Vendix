@@ -26,6 +26,12 @@ import {
   refundableAfterNotes,
 } from '../../../dispatch-routes/undelivered-returns/undelivered-return-money.util';
 import type { RefundTipMode } from '../dto/create-refund.dto';
+import { returnLimits } from '../utils/return-decision.util';
+
+const DECIDED_ROW_SELECT = {
+  id: true, order_item_id: true, decision: true, quantity: true, inventory_action: true,
+  replacement_status: true,
+} satisfies Prisma.order_return_decisionsSelect;
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
  * caller opts into a pending-aware ceiling. `failed` never reserves;
@@ -120,11 +126,14 @@ export function buildRefundCoverageLedger(
  * exacto (`b + trunc(0,19·b)` salta de a 2 ¢), la devolución queda un centavo
  * debajo, también la que CIERRA la línea: nunca se pone ese centavo en el
  * impuesto, porque la NC lo recalcula y exige igualdad exacta.
+ *
+ * `rates` en `null`: la línea no tiene tarifas legibles, y neto e impuesto bajan en
+ * la misma proporción (sin impuesto, baja solo el neto).
  */
 export function capSliceToCharged(input: {
   net_amount: number;
   tax_amount: number;
-  rates: number[];
+  rates: number[] | null;
   charged: Prisma.Decimal;
   charged_share: number | null;
   prior_refunded: Prisma.Decimal;
@@ -139,8 +148,14 @@ export function capSliceToCharged(input: {
   if (net + cents(input.tax_amount) <= limit) {
     return { net_amount: input.net_amount, tax_amount: input.tax_amount };
   }
+  const { rates } = input;
+  if (!rates) {
+    const tax = cents(input.tax_amount);
+    const kept = Math.round((tax * limit) / (net + tax));
+    return { net_amount: (limit - kept) / 100, tax_amount: kept / 100 };
+  }
   const taxOf = (net_cents: number) =>
-    input.rates.reduce(
+    rates.reduce(
       (sum, rate) =>
         sum +
         new Prisma.Decimal(net_cents)
@@ -151,7 +166,7 @@ export function capSliceToCharged(input: {
           .toNumber(),
       0,
     );
-  const total_rate = input.rates.reduce((sum, rate) => sum + rate, 0);
+  const total_rate = rates.reduce((sum, rate) => sum + rate, 0);
   let n = Math.min(net, Math.floor(limit / (1 + total_rate)) + 2);
   while (n > 0 && n + taxOf(n) > limit) n -= 1;
   return { net_amount: n / 100, tax_amount: taxOf(n) / 100 };
@@ -284,6 +299,12 @@ export interface CalculateRefundParams {
   order_id: number;
   items: RefundItemRequest[];
   include_shipping: boolean;
+  /**
+   * QUI-1402 — subtotal del pedido sobre el que se reparte el envío, cuando una misma
+   * devolución sale en dos reembolsos: el primero pudo sacar sus líneas del pedido y
+   * bajar `subtotal_amount`. Ausente = el subtotal de hoy.
+   */
+  shipping_subtotal?: number;
   /**
    * Step 1 (CP-REFUND-FLOW-REDESIGN): count `pending_approval`/`processing`
    * refunds against the ceiling, not just `completed`. Opt-in so
@@ -451,6 +472,7 @@ export class RefundCalculationService {
             : { state: 'completed' },
           include: { refund_items: true },
         },
+        return_decisions: { select: DECIDED_ROW_SELECT },
       },
     });
 
@@ -555,6 +577,29 @@ export class RefundCalculationService {
         );
       }
 
+      // QUI-1402 — lo pendiente por reponer se entrega, no se paga; y lo que ya volvió
+      // a la tienda no entra al inventario otra vez.
+      const decided = order.return_decisions ?? [];
+      if (decided.length > 0) {
+        const { available, returnable } = returnLimits(
+          orderItem,
+          order.refunds.flatMap((refund) => refund.refund_items),
+          decided,
+        );
+        if (reqItem.quantity > available) {
+          throw new VendixHttpException(ErrorCodes.RET_DECISION_QUANTITY_001, undefined, {
+            order_item_id: orderItem.id,
+            available,
+          });
+        }
+        if (reqItem.inventory_action !== 'no_return' && reqItem.quantity > returnable) {
+          throw new VendixHttpException(ErrorCodes.RET_DECISION_ALREADY_BACK_001, undefined, {
+            order_item_id: orderItem.id,
+            returnable,
+          });
+        }
+      }
+
       if (reqItem.inventory_action === 'restock' && !reqItem.location_id) {
         // REFUND OVERHAUL — `location_id` is now optional. The caller
         // (RefundFlowService) resolves the store's default warehouse AFTER
@@ -626,22 +671,35 @@ export class RefundCalculationService {
         // unidad × cantidad, que puede quedar debajo de `trunc(base × tarifa)`
         // (orden 31171: 2.083,59 cobrado contra 2.083,61 recalculado), y la
         // devolución total pasaba lo cobrado. Sólo baja, nunca sube.
-        if (ratesUsable) {
+        // QUI-1397 — un descuento por dinero devuelto sale solo de las unidades que
+        // quedaban: con impuesto o sin él, lo que falta por devolver de la línea se
+        // reparte entre ellas, sin volver a contar las que ya volvieron.
+        if (ratesUsable || discounted > 0) {
+          const charged = projected.base.plus(projected.tax_total);
+          const prior_refunded =
+            coverageLedger.get(orderItem.id)?.refunded_amount ??
+            new Prisma.Decimal(0);
+          let charged_share: number | null = null;
+          if (after < orderItem.quantity) {
+            charged_share = share(charged.toNumber(), after);
+            if (discounted > 0) {
+              const left = charged
+                .minus(prior_refunded)
+                .times(after - before)
+                .dividedBy(orderItem.quantity - before);
+              charged_share = Math.max(
+                charged_share,
+                prior_refunded.plus(left).toDecimalPlaces(2).toNumber(),
+              );
+            }
+          }
           const capped = capSliceToCharged({
             net_amount,
             tax_amount,
-            rates,
-            charged: projected.base.plus(projected.tax_total),
-            prior_refunded:
-              coverageLedger.get(orderItem.id)?.refunded_amount ??
-              new Prisma.Decimal(0),
-            charged_share:
-              after >= orderItem.quantity
-                ? null
-                : share(
-                    projected.base.plus(projected.tax_total).toNumber(),
-                    after,
-                  ),
+            rates: ratesUsable ? rates : null,
+            charged,
+            prior_refunded,
+            charged_share,
           });
           net_amount = capped.net_amount;
           tax_amount = capped.tax_amount;
@@ -721,14 +779,15 @@ export class RefundCalculationService {
     // devolver todos los productos de una venta con promoción devuelve el
     // envío completo. Sin descuento coincide con la proporción de siempre.
     let shipping_refund = 0;
-    if (include_shipping && subtotal_amount > 0) {
+    const shipping_subtotal = params.shipping_subtotal ?? subtotal_amount;
+    if (include_shipping && shipping_subtotal > 0) {
       const shipping_cost = Number(order.shipping_cost) || 0;
       const shipping_base_refund = calculatedItems.reduce(
         (sum, i) => sum + i.gross_amount,
         0,
       );
       shipping_refund =
-        shipping_cost * Math.min(1, shipping_base_refund / subtotal_amount);
+        shipping_cost * Math.min(1, shipping_base_refund / shipping_subtotal);
     }
 
     const products_refund = subtotal_refund + tax_refund + shipping_refund;

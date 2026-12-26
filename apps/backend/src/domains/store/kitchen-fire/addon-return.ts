@@ -3,34 +3,16 @@ import { StockLevelManager } from '../inventory/shared/services/stock-level-mana
 import { createAddonStockConverter, expandProduction } from './addon-consumption';
 
 /**
- * QUI-1277 — devuelve al inventario las adiciones de una línea que se
- * descontaron junto con la venta (destino `stock`, `consumeStockLineAddons`).
- * Es el espejo exacto de ese descuento: usa la misma expansión
- * (`expandProduction`), así que lo devuelto en varias partes suma lo que salió
- * y una adición POR LÍNEA vuelve solo con la última unidad.
- *
- * No hace nada si las adiciones nunca se descontaron. Los platos de cocina no
- * pasan por aquí: su consumo queda escrito por línea y lo revierte la
- * disposición del plato. Una línea de producción tampoco: el producto ya se
- * fabricó con sus adiciones dentro.
+ * Adiciones que salieron con una línea de mostrador, por cantidad de unidades. `null`
+ * si nunca se descontaron. La usan la devolución y la reposición (QUI-1402).
  */
-export async function restockStockLineAddons(
+export async function stockLineAddonConsumption(
   tx: Prisma.TransactionClient,
-  stockLevelManager: Pick<StockLevelManager, 'updateStock' | 'getDefaultLocationForProduct'>,
-  args: {
-    order_item_id: number;
-    /** Unidades vendidas que vuelven ahora. */
-    units: number;
-    /** Unidades de la línea ya devueltas antes. */
-    units_before?: number;
-    reason: string;
-    source_module: string;
-    user_id?: number | null;
-  },
-): Promise<void> {
+  order_item_id: number,
+) {
   const line = await tx.order_items.findFirst({
     where: {
-      id: args.order_item_id,
+      id: order_item_id,
       fulfillment_destination: 'stock',
       addons_consumed_at: { not: null },
     },
@@ -42,10 +24,10 @@ export async function restockStockLineAddons(
       order_item_options: true,
     },
   });
-  if (!line?.order_item_options?.length) return;
+  if (!line?.order_item_options?.length) return null;
 
   const addonToStock = createAddonStockConverter(tx);
-  const consumedBy = async (quantity: number) => {
+  const of = async (quantity: number) => {
     const { consumption } = await expandProduction(
       [
         {
@@ -64,11 +46,48 @@ export async function restockStockLineAddons(
     );
     return consumption;
   };
+  return { line, of };
+}
+
+/**
+ * QUI-1277 — devuelve al inventario las adiciones de una línea que se
+ * descontaron junto con la venta (destino `stock`, `consumeStockLineAddons`).
+ * Es el espejo exacto de ese descuento: usa la misma expansión
+ * (`expandProduction`), así que lo devuelto en varias partes suma lo que salió
+ * y una adición POR LÍNEA vuelve solo con la última unidad.
+ *
+ * No hace nada si las adiciones nunca se descontaron. Los platos de cocina no
+ * pasan por aquí: su consumo queda escrito por línea y lo revierte la
+ * disposición del plato. Una línea de producción tampoco: el producto ya se
+ * fabricó con sus adiciones dentro.
+ *
+ * Devuelve el costo de lo que volvió.
+ */
+export async function restockStockLineAddons(
+  tx: Prisma.TransactionClient,
+  stockLevelManager: Pick<StockLevelManager, 'updateStock' | 'getDefaultLocationForProduct'>,
+  args: {
+    order_item_id: number;
+    /** Unidades vendidas que vuelven ahora. */
+    units: number;
+    /** Unidades de la línea ya devueltas antes. */
+    units_before?: number;
+    reason: string;
+    source_module: string;
+    user_id?: number | null;
+    /** Avisos de existencias que esperan a que la transacción quede. */
+    afterCommit?: Array<() => void>;
+  },
+): Promise<number> {
+  const consumedBy = await stockLineAddonConsumption(tx, args.order_item_id);
+  if (!consumedBy) return 0;
+  const { line } = consumedBy;
 
   const before = Math.max(0, Number(line.quantity) - (args.units_before ?? 0));
   const after = Math.max(0, before - args.units);
-  const kept = await consumedBy(after);
-  for (const component of await consumedBy(before)) {
+  const kept = await consumedBy.of(after);
+  let total_cost = 0;
+  for (const component of await consumedBy.of(before)) {
     const stays =
       kept.find(
         (k) => k.product_id === component.product_id && k.variant_id === component.variant_id,
@@ -80,7 +99,7 @@ export async function restockStockLineAddons(
       component.variant_id ?? undefined,
       tx,
     );
-    await stockLevelManager.updateStock(
+    const moved = await stockLevelManager.updateStock(
       {
         product_id: component.product_id,
         ...(component.variant_id ? { variant_id: component.variant_id } : {}),
@@ -94,10 +113,13 @@ export async function restockStockLineAddons(
         validate_availability: false,
         // Vendido en negativo: se repone sobre el saldo real, sin inventar stock.
         allow_negative: true,
+        ...(args.afterCommit ? { afterCommit: args.afterCommit } : {}),
       },
       tx,
     );
+    total_cost += Math.abs(Number(moved?.cost_snapshot?.total_cost ?? 0));
   }
+  return total_cost;
 }
 
 /**
@@ -135,5 +157,28 @@ export async function restockedRefundUnitsBefore(
     },
     select: { quantity: true },
   });
-  return rows.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0);
+  return (
+    rows.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0) +
+    (await restockedDecisionUnits(tx, args.order_item_id))
+  );
+}
+
+/** QUI-1402 — unidades que volvieron a la venta sin devolver su dinero. */
+export async function restockedDecisionUnits(
+  tx: Prisma.TransactionClient,
+  order_item_id: number,
+): Promise<number> {
+  const rows = await tx.order_return_decisions?.findMany({
+    where: {
+      order_item_id,
+      inventory_action: 'restock',
+      // Una reposición entregada volvió a sacar lo que había entrado.
+      OR: [
+        { decision: { in: ['partial_refund', 'customer_assumes'] } },
+        { decision: 'replace', replacement_status: { not: 'delivered' } },
+      ],
+    },
+    select: { quantity: true },
+  });
+  return (rows ?? []).reduce((sum, row) => sum + row.quantity, 0);
 }

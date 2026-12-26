@@ -35,6 +35,7 @@ import { createSalesTools } from '../../../ai-engine/tools/domains/sales.tools';
 import { createOrderWriteTools } from '../../../ai-engine/tools/domains/writes.tools';
 import { OrderFlowService } from './order-flow/order-flow.service';
 import { RefundFlowService } from './order-flow/services/refund-flow.service';
+import { ReturnDecisionService } from './order-flow/services/return-decision.service';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { CashRegistersModule } from '../cash-registers/cash-registers.module';
 import { SalesAnalyticsService } from '../analytics/services/sales-analytics.service';
@@ -130,6 +131,7 @@ export class OrdersModule implements OnModuleInit {
     // este módulo (ver `providers`): cero imports nuevos.
     private readonly ordersBulkService: OrdersBulkService,
     private readonly adjustmentsService: InventoryAdjustmentsService,
+    private readonly returnDecisionService: ReturnDecisionService,
   ) {}
 
   onModuleInit(): void {
@@ -150,6 +152,7 @@ export class OrdersModule implements OnModuleInit {
         stockValidatorService: this.stockValidatorService,
         ordersBulkService: this.ordersBulkService,
         adjustmentsService: this.adjustmentsService,
+        returnDecisionService: this.returnDecisionService,
       }),
     );
 

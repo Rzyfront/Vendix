@@ -100,6 +100,8 @@ export interface ArPayment {
   accounts_receivable_id: number;
   payment_id?: number;
   amount: number;
+  /** Parte del abono que se le devolvió al cliente. */
+  given_back_amount?: number;
   payment_date: string;
   payment_method?: string;
   reference?: string;
@@ -142,6 +144,8 @@ export interface AccountPayable {
   source_type: string;
   source_id: number;
   document_number?: string;
+  /** Número de la orden de compra, cuando la cuenta no guarda uno propio. */
+  source_number?: string | null;
   original_amount: number;
   paid_amount: number;
   balance: number;
@@ -158,6 +162,12 @@ export interface AccountPayable {
   created_at: string;
   updated_at: string;
 }
+
+/** Un pago por vencer en los próximos días. */
+export type UpcomingPayable = Pick<
+  AccountPayable,
+  'id' | 'supplier' | 'document_number' | 'due_date' | 'balance'
+>;
 
 export interface ApPayment {
   id: number;
@@ -178,6 +188,8 @@ export interface ApPaymentSchedule {
   amount: number;
   /** QUI-714 — lo ya abonado (una cuota con abono sigue `scheduled`). */
   paid_amount?: number | string | null;
+  /** Lo que falta de la cuota, sin pasar del saldo de su cuenta. Solo en el detalle. */
+  pending_amount?: number;
   status: 'scheduled' | 'processed' | 'cancelled';
   processed_at?: string;
 }
@@ -239,9 +251,12 @@ export interface CreatePaymentAgreementDto {
 // ===== DASHBOARD & AGING =====
 
 export interface CarteraDashboard {
+  /** Saldo abierto que todavía no se marca como vencido. */
   total_pending: number;
   total_overdue: number;
   due_soon: number;
+  /** Solo cuentas por pagar: pagos programados sin hacer. */
+  total_scheduled?: number;
   collected_this_month?: number;
   paid_this_month?: number;
 }
