@@ -99,9 +99,9 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
-src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
@@ -332,6 +332,7 @@ src/domains/store/payments/services/webhook-handler.service.spec.ts
 src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
 src/domains/store/payments/utils/order-balance-sync.util.spec.ts
 src/domains/store/payments/utils/payment-charged-tip.util.spec.ts
+src/domains/store/payments/utils/payment-legs.util.spec.ts
 src/domains/store/payments/utils/payment-sale-share.util.spec.ts
 src/domains/store/payments/utils/pos-order-lines.util.spec.ts
 src/domains/store/payments/webhook-handler.service.spec.ts
