@@ -143,7 +143,7 @@ M1, M2 y M3 se midieron en Node sin Jest, con el heap del worker de producción 
 
 **D4, causa y arreglo.** Los productos de una página se guardan antes que la transacción que registra sus ítems, sus existencias y sus asientos. «Continuar» reconocía lo que quedó de la página cortada (`page_mark`), pero el cierre automático solo cambiaba el estado. Ahora `ImportRunControlService.closePartial` los reconoce en la misma transacción, con la función que ya usaban «Continuar» y «Deshacer». Si eso falla, la importación no se cierra ni pierde sus filas, y la pasada siguiente lo intenta otra vez.
 
-**D4, lo que sigue igual.** El cierre no carga existencias: a esos productos se les pone el inventario a mano, porque al volver a subir el archivo B1 los toma como «ya existen». Un registro que la persona cambió, o que no se distingue de otro, queda como error por revisar y no cuenta como creado.
+**D4, lo que sigue igual.** El cierre no carga existencias: a esos productos se les pone el inventario a mano, porque al volver a subir el archivo B1 los toma como «ya existen». Un registro al que la persona le cambió otros datos (el nombre, el precio), o que no se distingue de otro, queda como error por revisar y no cuenta como creado. **Si le cambió el SKU o lo archivó, no hay ese aviso:** el cierre ya no lo encuentra, y la fila queda como sin cargar.
 
 **D5, qué pasó.** Las dos veces, con otros procesos pesados en la máquina:
 
