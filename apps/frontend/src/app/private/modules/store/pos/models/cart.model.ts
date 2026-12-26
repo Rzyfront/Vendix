@@ -426,6 +426,12 @@ export interface CartState {
   linkedOrderId: number | null;
   linkedOrderNumber: string | null;
   /**
+   * Subtotal + impuesto guardados en la orden enlazada: base con la que el
+   * servidor calcula la propina al cobrarla (`flow/pay`). Se refresca al cargar
+   * y al guardar la orden, no con los cambios locales.
+   */
+  savedTipBase?: number;
+  /**
    * QUI-1341 — venta a crédito sin productos que este carrito reemplaza. Va con
    * el carrito para que salir del POS y volver no la suelte en silencio.
    */

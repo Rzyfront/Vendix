@@ -86,6 +86,7 @@ import {
   cartGrossTotal,
   discountedCartTotals,
   grossBeforeDiscount,
+  savedOrderTipBase,
   lineTaxBeforeDiscount,
   promotionLineScope,
   PromotionRules,
@@ -299,7 +300,9 @@ export class PosCartService {
       ) {
         return false;
       }
-      this.cartState.set(this.reviveState(stash.state));
+      // La propina se cobra sobre lo que el servidor tiene guardado hoy.
+      const { savedTipBase } = this.cartState();
+      this.cartState.set({ ...this.reviveState(stash.state), savedTipBase });
       return true;
     } catch {
       return false;
@@ -1195,11 +1198,12 @@ export class PosCartService {
    * carrito espejo vuelve a coincidir con ella y «Imprimir ticket» imprime de
    * nuevo la orden guardada.
    */
-  markSaved(): void {
+  markSaved(order?: { subtotal_amount?: unknown; tax_amount?: unknown }): void {
     this.discardEditStash();
     const current = this.cartState();
-    if (!current.hasUnsavedChanges) return;
-    this.cartState.set({ ...current, hasUnsavedChanges: false });
+    const savedTipBase = savedOrderTipBase(order) ?? current.savedTipBase;
+    if (!current.hasUnsavedChanges && savedTipBase === current.savedTipBase) return;
+    this.cartState.set({ ...current, hasUnsavedChanges: false, savedTipBase });
   }
 
   /**
@@ -1569,6 +1573,7 @@ export class PosCartService {
       // explicitly clears it; the editor uses this for re-load + save.
       linkedOrderId: order?.id ?? null,
       linkedOrderNumber: order?.order_number ?? null,
+      savedTipBase: savedOrderTipBase(order),
       // F-FLETE — snapshot de fulfillment. Sin él el carril vivo de edición
       // no tiene contra qué comparar y rearma el envío desde cero.
       shippingContext: this.buildShippingContextFromOrder(order),

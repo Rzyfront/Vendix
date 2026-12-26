@@ -432,6 +432,26 @@ export function promotionLineScope(promotion: {
   return undefined;
 }
 
+/**
+ * Subtotal + impuesto tal como quedaron guardados en la orden. Es la base de la
+ * propina en `flow/pay`: el impuesto guardado ya viene rebajado por el descuento.
+ */
+export function savedOrderTipBase(
+  order: { subtotal_amount?: unknown; tax_amount?: unknown } | null | undefined,
+): number | undefined {
+  if (order?.subtotal_amount == null || order.tax_amount == null) return undefined;
+  const base = round2(Number(order.subtotal_amount) + Number(order.tax_amount));
+  return Number.isFinite(base) ? base : undefined;
+}
+
+/**
+ * La misma base para los cambios de una orden que aún no se guardan: como el
+ * total es subtotal − descuento + impuesto, es el total más el descuento.
+ */
+export function unsavedOrderTipBase(summary: Partial<CartSummary> | null | undefined): number {
+  return round2(Number(summary?.total ?? 0) + Number(summary?.discountAmount ?? 0));
+}
+
 /** Base de la propina y del cupón: el bruto que calculó el carrito (`cartGrossTotal`). */
 export function grossBeforeDiscount(summary: Partial<CartSummary> | null | undefined): number {
   return (

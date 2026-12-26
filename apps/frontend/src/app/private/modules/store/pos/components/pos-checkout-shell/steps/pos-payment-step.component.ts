@@ -87,7 +87,7 @@ import { PosSellerCodeFieldComponent } from '../../pos-seller-code-field/pos-sel
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
 import { resolveStockUnitsConsumed } from '../../../utils/line-units.util';
-import { grossBeforeDiscount } from '../../../utils/pos-discount-tax.util';
+import { grossBeforeDiscount, unsavedOrderTipBase } from '../../../utils/pos-discount-tax.util';
 import {
   COD_FREE_CREDIT_NOTICE,
   shouldSwitchCodToFreeCredit,
@@ -872,8 +872,26 @@ export class PosPaymentStepComponent implements OnInit {
   });
   /** True while the collector is on the «Sin costo» step (nothing to charge). */
   readonly noCharge = computed<boolean>(() => this.collector()?.noChargeActive() ?? false);
-  /** Backend `resolveTip` uses gross products, never discounted total or shipping. */
-  readonly tipBase = computed<number>(() => grossBeforeDiscount(this.cartState()?.summary));
+  /**
+   * Base de la propina, la misma del servidor según a dónde va el cobro. La
+   * venta nueva usa los productos con impuesto antes del descuento; una orden ya
+   * guardada (`flow/pay`), su subtotal + impuesto guardados.
+   */
+  readonly tipBase = computed<number>(() => {
+    const cart = this.cartState();
+    const collector = this.collector();
+    const legs = collector?.multiEnabled() ? collector.legs() : [];
+    const { route } = this.resolveChargeRoute({
+      mode: collector?.mode() ?? null,
+      multiLegs: legs.length >= 2 ? legs : null,
+      // La propina no decide entre venta nueva y orden guardada.
+      tip: 0,
+      methodType: legs.length === 1 ? legs[0].methodType : collector?.selectedMethod()?.type,
+    });
+    return route === 'pos_payments'
+      ? grossBeforeDiscount(cart?.summary)
+      : (cart?.savedTipBase ?? unsavedOrderTipBase(cart?.summary));
+  });
 
   // ── Footer-facing collector projections (read by the shell) ──────────────
   readonly tipAmount = computed<number>(() => {

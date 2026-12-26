@@ -195,6 +195,27 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
       expect(service.restoreEditAfterUpdate(500)).toBeFalse();
     });
 
+    it('la base de la propina es la guardada en la orden, no la de los cambios locales', async () => {
+      const open = (tax: string) =>
+        firstValueFrom(service.loadFromOrder({
+          ...buildOrder([buildItem(11, embeddedProduct(11))]), subtotal_amount: '30000.00', tax_amount: tax,
+        }));
+      await open('5130.00');
+      expect(service.getCurrentState().savedTipBase).toBe(35130);
+
+      service.cartState.set({ ...service.getCurrentState(), notes: 'sin guardar', hasUnsavedChanges: true });
+      expect(work().preserve()).toEqual([]);
+      // Al volver, el servidor ya tiene otro monto: manda ese.
+      await open('5700.00');
+      expect(service.restoreEditAfterUpdate(500)).toBeTrue();
+      expect(service.getCurrentState().notes).toBe('sin guardar');
+      expect(service.getCurrentState().savedTipBase).toBe(35700);
+
+      service.markSaved({ subtotal_amount: '20000.00', tax_amount: '3420.00' });
+      expect(service.getCurrentState().savedTipBase).toBe(23420);
+      expect(service.getCurrentState().hasUnsavedChanges).toBeFalse();
+    });
+
     it('no mezcla los cambios con otra orden', async () => {
       await edited();
       work().preserve();
