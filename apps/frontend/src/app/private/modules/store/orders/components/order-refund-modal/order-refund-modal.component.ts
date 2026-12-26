@@ -55,6 +55,7 @@ import {
   asksReturnedSerials,
   blockedAction,
   isDecided,
+  isMixedBack,
   MoneyBlocks,
   namesOf,
   productActionLabel,
@@ -406,6 +407,7 @@ interface ReturnSummaryRow {
             [isPart]="isPart()"
             [money]="moneyBlocks()"
             [locations]="locationOptions()"
+            [isCardRefund]="isCardRefund()"
             (change)="changeItems($event)"
             (perProductChange)="setPerProduct($event)"
             (isPartChange)="setPart($event)"
@@ -1340,6 +1342,17 @@ export class OrderRefundModalComponent {
     };
   });
 
+  /** Un solo pago con tarjeta y sin devoluciones previas: Wompi solo lo devuelve completo. */
+  readonly isCardRefund = computed(() => {
+    const paid = (this.order()?.payments ?? []).filter((payment) => payment.state === 'succeeded');
+    return (
+      this.refundedUnits().size === 0 &&
+      paid.length === 1 &&
+      paid[0].store_payment_method?.system_payment_method?.type === 'wompi' &&
+      this.availableMethods().some((m) => m.value === 'original_payment' && m.available)
+    );
+  });
+
   readonly isPartialMoney = computed(() => this.selectedItems().some((item) => item.isPart));
   private readonly refundLines = computed(() =>
     this.isPartialMoney() ? [] : this.selectedItems().filter((i) => i.decision === 'refund'),
@@ -1363,6 +1376,7 @@ export class OrderRefundModalComponent {
   private readonly areItemsDecided = computed(
     () =>
       this.selectedItems().every((item) => isDecided(item, this.moneyBlocks())) &&
+      (this.isPerProduct() || !isMixedBack(this.selectedItems())) &&
       (this.isPerProduct() || this.isPart() !== null ||
         !this.selectedItems().some((item) => item.decision === 'refund')),
   );

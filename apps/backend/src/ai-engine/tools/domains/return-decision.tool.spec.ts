@@ -83,6 +83,17 @@ describe('resolve_return (QUI-1402)', () => {
     expect(JSON.stringify(shown.changes)).toContain('SN-40');
   });
 
+  it('reponer lo que ya está en la tienda no pregunta por los seriales del cliente', async () => {
+    const { preview } = build({
+      available: 3, decidable: 3, returnable: 2, held: 2,
+      is_serialized: true, serials_per_unit: 1, available_serials: [{ id: 40, serial_number: 'SN-40' }],
+      sold_serials: [{ id: 10, serial_number: 'SN-10' }, { id: 11, serial_number: 'SN-11' }],
+    });
+    const args = { decision: 'replace', inventory_action: 'no_return', replacement_serial_ids: [40] };
+    expect(await preview(decide(args))).toMatchObject({ status: 'ok' });
+    expect((await preview(decide({ ...args, returned_serial_ids: [11] }))).message).toContain('ya está en la tienda');
+  });
+
   it('si el cliente tiene varios seriales, pregunta cuál es de esta devolución', async () => {
     const { preview } = build({
       is_serialized: true, serials_per_unit: 1, available_serials: [{ id: 40, serial_number: 'SN-40' }],

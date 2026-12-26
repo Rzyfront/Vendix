@@ -689,6 +689,78 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(await onHand(shop, product)).toBe(8);
     });
 
+    for (const first of ['no_return', 'restock'] as const) {
+      it(`reponer con serial cuando una ya volvió, primero ${first}: cada serial queda donde está`, async () => {
+        const shop = await openShop();
+        const phone = await addProduct(shop, 5, { requires_serial_numbers: true });
+        for (const n of [1, 2, 3, 4, 5]) {
+          await db.inventory_serial_numbers.create({
+            data: { product_id: phone, serial_number: `RS-${sequence}-${run}-${n}`, location_id: shop.locationId },
+          });
+        }
+        const sale = await sell(shop, [{ product_id: phone, quantity: 2 }], { order: { delivery_type: 'pickup' } });
+        const options = async () => (await as(shop, () => returns.getOptions(sale.id))).lines[0];
+        const start = await options();
+        const [a, b] = start.sold_serials.map((serial) => serial.id);
+        const [c, d] = start.available_serials.map((serial) => serial.id);
+        const swap = (action: 'restock' | 'no_return', extra: object) =>
+          decide(sale, [line(sale.items[0], 'replace', action, extra)]);
+        await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock', { returned_serial_ids: [a] })]);
+
+        if (first === 'no_return') {
+          // Se repone A, que está en la tienda: el cliente conserva B.
+          await swap('no_return', { replacement_serial_ids: [c] });
+          expect((await options()).sold_serials.map((serial) => serial.id).sort()).toEqual([b, c].sort());
+          expect((await rowsOf(sale))[1].returned_serials).toBeNull();
+          expect(await codeOf(swap('restock', { replacement_serial_ids: [d] }))).toBe('RET_DECISION_SERIAL_001');
+          await swap('restock', { returned_serial_ids: [b], replacement_serial_ids: [d] });
+        } else {
+          await swap('restock', { returned_serial_ids: [b], replacement_serial_ids: [c] });
+          await swap('no_return', { replacement_serial_ids: [d] });
+        }
+
+        expect((await options()).sold_serials.map((serial) => serial.id).sort()).toEqual([c, d].sort());
+        const rows = await db.inventory_serial_numbers.findMany({ where: { id: { in: [a, b, c, d] } } });
+        const status = new Map(rows.map((row) => [row.id, String(row.status)]));
+        expect([a, b, c, d].map((id) => status.get(id))).toEqual(['in_stock', 'in_stock', 'sold', 'sold']);
+        expect(await onHand(shop, phone)).toBe(3);
+      });
+    }
+
+    it('reponer tres con serial cuando una ya volvió: solo dejan la venta los dos del cliente', async () => {
+      const shop = await openShop();
+      const phone = await addProduct(shop, 9, { requires_serial_numbers: true });
+      for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+        await db.inventory_serial_numbers.create({
+          data: { product_id: phone, serial_number: `RT-${sequence}-${run}-${n}`, location_id: shop.locationId },
+        });
+      }
+      const sale = await sell(shop, [{ product_id: phone, quantity: 4 }], { order: { delivery_type: 'pickup' } });
+      const options = async () => (await as(shop, () => returns.getOptions(sale.id))).lines[0];
+      const start = await options();
+      const [a, b, c, d] = start.sold_serials.map((serial) => serial.id);
+      const next = start.available_serials.slice(0, 3).map((serial) => serial.id);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock', { returned_serial_ids: [a] })]);
+      await decide(sale, [
+        line(sale.items[0], 'replace', 'no_return', {
+          quantity: 3, returned_serial_ids: [b, c], replacement_serial_ids: next,
+        }),
+      ]);
+      expect((await options()).sold_serials.map((serial) => serial.id).sort()).toEqual([d, ...next].sort());
+    });
+
+    it('para devolver todo en un solo reembolso, primero se registra que la otra volvió', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      await decide(sale, [line(sale.items[0], 'refund', 'no_return', { quantity: 2 })], { money: cash });
+      expect(await onHand(shop, product)).toBe(10);
+      const refunds = await db.refunds.findMany({ where: { order_id: sale.id } });
+      expect(refunds.map((row) => Number(row.amount))).toEqual([2000]);
+    });
+
     it('una remisión de un pedido sin decisiones se recibe como siempre', async () => {
       const shop = await openShop();
       const product = await addProduct(shop);

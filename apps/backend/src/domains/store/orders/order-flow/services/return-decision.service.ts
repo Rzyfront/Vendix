@@ -553,7 +553,9 @@ export class ReturnDecisionService {
         order_item_id: line.id, returnable: limits.held,
       });
     }
-    const back = await this.takeBack(tx, order, line, input, reason, user_id, after);
+    // Lo que se repone sin que vuelva es primero lo que ya estaba en la tienda.
+    const from_customer = Math.max(0, input.quantity - (limits.decidable - limits.held));
+    const back = await this.takeBack(tx, order, line, input, from_customer, reason, user_id, after);
     const replaced =
       input.decision === 'replace' && input.replace_later !== true
         ? await this.replace(tx, order, line, input.quantity, {
@@ -575,6 +577,8 @@ export class ReturnDecisionService {
     order: Order,
     line: Line,
     input: ReturnDecisionLineDto,
+    /** De las que se reponen sin que vuelvan, las que todavía tiene el cliente. */
+    from_customer: number,
     reason: string,
     user_id: number,
     after: AfterCommit,
@@ -589,7 +593,7 @@ export class ReturnDecisionService {
     if (line.product_id == null) return { ...nothing, untracked_cost: sold_cost };
     if (input.inventory_action === 'no_return') {
       return input.decision === 'replace'
-        ? { ...nothing, returned_serials: await this.dropReplacedSerials(tx, line, input) }
+        ? { ...nothing, returned_serials: await this.dropReplacedSerials(tx, line, input, from_customer) }
         : nothing;
     }
     const is_restock = input.inventory_action === 'restock';
@@ -738,14 +742,17 @@ export class ReturnDecisionService {
 
   /**
    * El serial que se repone sin que vuelva deja de ser de la venta: una devolución posterior
-   * es del que se entregó en su lugar.
+   * es del que se entregó en su lugar. El de una unidad que ya estaba en la tienda salió de la
+   * venta cuando volvió: el cliente conserva los demás.
    */
   private async dropReplacedSerials(
     tx: Tx,
     line: Line,
     input: ReturnDecisionLineDto,
+    from_customer: number,
   ): Promise<string | null> {
-    const picked = await this.pickSerials(tx, line, this.stockUnits(line, input.quantity), input);
+    if (from_customer === 0) return null;
+    const picked = await this.pickSerials(tx, line, this.stockUnits(line, from_customer), input);
     await this.unlinkSerials(tx, line.id, picked);
     return csv(picked);
   }

@@ -69,8 +69,10 @@ const inStoreOf = (item: ReturnItemState): number =>
 export interface ReturnSplit {
   in_store: number;
   missing: number;
-  /** Las que van en esta devolución; las demás, en la siguiente. */
+  /** Las que van en esta devolución. */
   now: number;
+  /** Las que necesitan otra devolución. Si no sale su dinero ni se reponen, ninguna. */
+  later: number;
   /** Al reponer van primero las que ya están: el cliente queda con todas y no se vuelve a partir. */
   is_store_first: boolean;
 }
@@ -82,8 +84,15 @@ export function splitOf(item: ReturnItemState): ReturnSplit | null {
   if (item.quantity <= returnableOf(item) || item.quantity <= in_store) return null;
   const missing = item.quantity - in_store;
   const is_store_first = item.decision === 'replace';
-  return { in_store, missing, now: is_store_first ? in_store : missing, is_store_first };
+  const now = is_store_first ? in_store : missing;
+  const later = item.isPart || item.decision === 'customer_assumes' ? 0 : item.quantity - now;
+  return { in_store, missing, now, later, is_store_first };
 }
+
+/** Unos productos ya están en la tienda y otros pueden volver: una sola respuesta no sirve para todos. */
+export const isMixedBack = (items: readonly ReturnItemState[]): boolean =>
+  items.some((item) => !!item.decision && !splitOf(item) && item.quantity > returnableOf(item)) &&
+  items.some((item) => !blockedAction(item, 'restock'));
 
 export function productActionLabel(item: ReturnItemState, action: InventoryAction): string {
   if (action === 'restock') return 'Vuelve a la venta';
@@ -129,12 +138,19 @@ export function isShort(item: ReturnItemState): boolean {
 export const serialsNeeded = (item: ReturnItemState): number =>
   item.quantity * item.limits.serials_per_unit;
 
+/** Los del cliente: reponer lo que ya está en la tienda no le quita ninguno. */
+export const returnedSerialsNeeded = (item: ReturnItemState): number =>
+  item.decision === 'replace' && item.inventoryAction === 'no_return'
+    ? Math.max(0, item.quantity - inStoreOf(item)) * item.limits.serials_per_unit
+    : serialsNeeded(item);
+
 /** Hay que decir cuáles son: el cliente tiene más de los que devuelve o le reponen. */
 export const asksReturnedSerials = (item: ReturnItemState): boolean =>
   (item.isPart || item.decision === 'replace' || item.decision === 'customer_assumes') &&
   item.inventoryAction !== null &&
   (item.decision === 'replace' || item.inventoryAction !== 'no_return') &&
-  item.limits.sold_serials.length > serialsNeeded(item);
+  returnedSerialsNeeded(item) > 0 &&
+  item.limits.sold_serials.length > returnedSerialsNeeded(item);
 
 export const asksReplacementSerials = (item: ReturnItemState): boolean =>
   item.decision === 'replace' && item.limits.is_serialized && !isShort(item);
@@ -144,9 +160,10 @@ export function isDecided(item: ReturnItemState, money: MoneyBlocks): boolean {
   if (!item.inventoryAction || blockedAction(item, item.inventoryAction)) return false;
   if (item.inventoryAction !== 'no_return' && item.locationId === null) return false;
   if (isShort(item) && !item.replaceLater) return false;
-  const needed = serialsNeeded(item);
-  if (asksReturnedSerials(item) && item.returnedSerialIds.length !== needed) return false;
-  return !asksReplacementSerials(item) || item.replacementSerialIds.length === needed;
+  if (asksReturnedSerials(item) && item.returnedSerialIds.length !== returnedSerialsNeeded(item)) {
+    return false;
+  }
+  return !asksReplacementSerials(item) || item.replacementSerialIds.length === serialsNeeded(item);
 }
 
 /** «2 × Camiseta, 1 × Gorra». */

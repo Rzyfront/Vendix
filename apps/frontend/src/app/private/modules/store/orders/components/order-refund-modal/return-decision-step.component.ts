@@ -15,6 +15,7 @@ import {
   asksReturnedSerials,
   blockedAction,
   blockedChoice,
+  isMixedBack,
   isShort,
   MoneyBlocks,
   namesOf,
@@ -23,6 +24,7 @@ import {
   RETURN_CHOICES,
   ReturnChoice,
   ReturnItemState,
+  returnedSerialsNeeded,
   ReturnSplit,
   serialsNeeded,
   splitOf,
@@ -37,6 +39,15 @@ export interface ReturnItemChange {
 interface DecisionGroup {
   id: number | null;
   items: ReturnItemState[];
+}
+
+interface SerialPick {
+  key: 'returnedSerialIds' | 'replacementSerialIds';
+  label: string;
+  serials: ReturnSerial[];
+  chosen: number[];
+  /** Cuántos hay que elegir. */
+  needed: number;
 }
 
 const OPTION =
@@ -150,9 +161,19 @@ const OPTION =
                   De {{ item.quantity }} × «{{ item.orderItem.product_name }}»,
                   {{ parts.in_store }} ya {{ parts.in_store === 1 ? 'está' : 'están' }} en la tienda y
                   {{ parts.missing }} {{ parts.missing === 1 ? 'falta' : 'faltan' }} por volver.
-                  Hazlo en dos devoluciones: ahora
-                  {{ parts.is_store_first ? 'lo que ya está en la tienda' : 'lo que falta por volver' }}
-                  y después el resto.
+                  @if (parts.later > 0) {
+                    Hazlo en dos devoluciones: ahora
+                    {{ parts.is_store_first ? 'lo que ya está en la tienda' : 'lo que falta por volver' }}
+                    y después otra solo por {{ parts.later }}.
+                    @if (isCardRefund() && item.decision === 'refund') {
+                      <span class="block mt-1" data-testid="return-split-card">
+                        Para devolver todo a la tarjeta: sigue con {{ parts.now }}, elige «El cliente lo asume»
+                        y di qué pasa con lo que vuelve. Después devuelve el dinero de todo junto.
+                      </span>
+                    }
+                  } @else {
+                    Sigue solo con lo que falta por volver.
+                  }
                 </p>
                 <app-button
                   variant="outline"
@@ -162,6 +183,30 @@ const OPTION =
                 >Seguir con {{ parts.now }}</app-button>
               </div>
             }
+          }
+          @if (mixed(group.items)) {
+            <div
+              class="p-3 rounded-xl border border-warning/25 bg-warning/10 flex flex-wrap items-center justify-between gap-2"
+              role="status"
+              data-testid="return-mixed"
+            >
+              <p class="text-sm text-text-primary min-w-0">
+                Unos productos ya están en la tienda y otros faltan por volver.
+                @if (first.isPart) {
+                  Vuelve al paso anterior y deja solo los que faltan por volver.
+                } @else {
+                  Decide cada uno por aparte.
+                }
+              </p>
+              @if (!first.isPart) {
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  data-testid="return-mixed-split"
+                  (clicked)="perProductChange.emit(true)"
+                >Decidir por producto</app-button>
+              }
+            </div>
           }
           <div>
             <p class="text-xs font-semibold text-text-secondary mb-2">¿Qué pasa con el producto?</p>
@@ -239,7 +284,7 @@ const OPTION =
           @for (pick of serialPicks(item); track pick.key) {
             <div [attr.data-testid]="'return-serials-' + pick.key">
               <p class="text-xs font-semibold text-text-secondary mb-2">
-                {{ pick.label }} «{{ item.orderItem.product_name }}» ({{ pick.chosen.length }}/{{ needed(item) }})
+                {{ pick.label }} «{{ item.orderItem.product_name }}» ({{ pick.chosen.length }}/{{ pick.needed }})
               </p>
               <div class="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
                 @for (serial of pick.serials; track serial.id) {
@@ -248,8 +293,8 @@ const OPTION =
                     type="button"
                     role="checkbox"
                     [attr.aria-checked]="on"
-                    [disabled]="!on && needed(item) > 1 && pick.chosen.length >= needed(item)"
-                    (click)="toggleSerial(item, pick.key, pick.chosen, serial.id)"
+                    [disabled]="!on && pick.needed > 1 && pick.chosen.length >= pick.needed"
+                    (click)="toggleSerial(item, pick, serial.id)"
                     class="min-h-11 px-3 rounded-xl border text-sm font-mono break-all transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                     [ngClass]="on
                       ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
@@ -272,6 +317,8 @@ export class ReturnDecisionStepComponent {
   readonly isPart = input<boolean | null>(null);
   readonly money = input.required<MoneyBlocks>();
   readonly locations = input<SelectorOption[]>([]);
+  /** El pago todavía puede volver completo a la tarjeta; por partes no. */
+  readonly isCardRefund = input(false);
 
   readonly change = output<ReturnItemChange>();
   readonly perProductChange = output<boolean>();
@@ -287,7 +334,7 @@ export class ReturnDecisionStepComponent {
   readonly names = namesOf;
   readonly short = isShort;
   readonly split = splitOf;
-  readonly needed = serialsNeeded;
+  readonly mixed = isMixedBack;
   readonly actionLabel = productActionLabel;
 
   readonly groups = computed<DecisionGroup[]>(() =>
@@ -307,7 +354,7 @@ export class ReturnDecisionStepComponent {
   }
 
   isActionBlocked(group: DecisionGroup, action: InventoryAction): boolean {
-    return group.items.some((item) => blockedAction(item, action));
+    return isMixedBack(group.items) || group.items.some((item) => blockedAction(item, action));
   }
 
   /** Si algo del grupo ya se entregó, «Sigue en el pedido» no vale para todos. */
@@ -353,12 +400,7 @@ export class ReturnDecisionStepComponent {
     this.change.emit({ id: item.orderItem.id, patch });
   }
 
-  serialPicks(item: ReturnItemState): {
-    key: 'returnedSerialIds' | 'replacementSerialIds';
-    label: string;
-    serials: ReturnSerial[];
-    chosen: number[];
-  }[] {
+  serialPicks(item: ReturnItemState): SerialPick[] {
     return [
       ...(asksReturnedSerials(item)
         ? [{
@@ -366,6 +408,7 @@ export class ReturnDecisionStepComponent {
             label: item.inventoryAction === 'no_return' ? 'Seriales que se reponen de' : 'Seriales que volvieron de',
             serials: item.limits.sold_serials,
             chosen: item.returnedSerialIds,
+            needed: returnedSerialsNeeded(item),
           }]
         : []),
       ...(asksReplacementSerials(item)
@@ -374,20 +417,16 @@ export class ReturnDecisionStepComponent {
             label: 'Seriales que entregas de',
             serials: item.limits.available_serials,
             chosen: item.replacementSerialIds,
+            needed: serialsNeeded(item),
           }]
         : []),
     ];
   }
 
-  toggleSerial(
-    item: ReturnItemState,
-    key: 'returnedSerialIds' | 'replacementSerialIds',
-    chosen: number[],
-    id: number,
-  ): void {
+  toggleSerial(item: ReturnItemState, { key, chosen, needed }: SerialPick, id: number): void {
     const next = chosen.includes(id)
       ? chosen.filter((row) => row !== id)
-      : [...(this.needed(item) === 1 ? [] : chosen), id];
+      : [...(needed === 1 ? [] : chosen), id];
     this.patch(item, { [key]: next });
   }
 }

@@ -143,9 +143,18 @@ export function createReturnDecisionTool(deps: {
         const has = line.sold_serials.map((serial) => `${serial.id}: ${serial.serial_number}`).join(', ');
         return { error: `Esos seriales de «${name}» no los tiene el cliente. Tiene: ${has}.` };
       }
-      const own = line.serials_per_unit * item.quantity;
+      // Reponer lo que ya está en la tienda no le quita ningún serial al cliente.
+      const in_store =
+        item.decision === 'replace' && item.inventory_action === 'no_return'
+          ? line.decidable - line.held
+          : 0;
+      const own = line.serials_per_unit * Math.max(0, item.quantity - in_store);
+      if (line.is_serialized && own === 0 && item.returned_serial_ids?.length) {
+        return { error: `Lo que se repone de «${name}» ya está en la tienda: no lleva returned_serial_ids.` };
+      }
       if (
         (item.decision === 'replace' || item.inventory_action !== 'no_return') &&
+        own > 0 &&
         line.sold_serials.length > own &&
         (item.returned_serial_ids ?? []).length !== own
       ) {
