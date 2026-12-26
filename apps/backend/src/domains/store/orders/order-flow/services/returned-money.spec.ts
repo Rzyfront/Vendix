@@ -652,6 +652,51 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
     booksMatchOrder(h);
   });
 
+  it.each(['cash', 'stripe'])('un pago devuelto entero (%s) no impide devolver el otro, y su deuda se puede perdonar', async (method) => {
+    const h = build();
+    await h.pay({ amount: 40000, method });
+    await h.pay({ amount: 60000, method });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await h.refund(40000, 'owed', { payment_id: 100 });
+    expect(h.order().state).toBe('finished');
+    const { payments, debts } = await h.service.getOptions(ORDER);
+    expect(payments.map((row) => [row.id, row.available])).toEqual([[101, 60000]]);
+    expect(debts).toEqual([{ refund_id: 900, amount: 40000, blocked_reason: null }]);
+    await h.refund(10000, 'discount', { payment_id: 101 });
+    expect(h.seen()).toEqual({ total: 90000, paid: 50000, owed: 40000 });
+    await h.mark();
+    expect(h.seen()).toEqual({ total: 50000, paid: 50000, owed: 0 });
+    h.adds();
+    booksMatchOrder(h, 1);
+  });
+
+  it('todos los pagos devueltos a mano y «lo sigue debiendo»: el pedido sigue abierto y se cobra otra vez', async () => {
+    const h = build();
+    await h.pay({ amount: 40000 });
+    await h.pay({ amount: 60000 });
+    await h.refund(40000, 'owed', { payment_id: 100 });
+    await h.refund(60000, 'owed', { payment_id: 101 });
+    expect(h.order().state).toBe('finished');
+    expect(h.seen()).toEqual({ total: 100000, paid: 0, owed: 100000 });
+    await h.pay({ amount: 100000 });
+    booksMatchOrder(h, 1);
+  });
+
+  it('con factura pagada en parte: lo perdonado no se saca otra vez de la cartera al cerrar la venta', async () => {
+    const h = build();
+    h.invoice();
+    await h.pay({ amount: 60000, method: 'stripe' });
+    await h.refund(20000, 'owed');
+    await h.mark();
+    expect(h.balance().cartera).toBe(40000);
+    await h.gateway.refundPayment('tx-100', 40000, 'Integración');
+    await h.settled();
+    expect(h.order().state).toBe('refunded');
+    // Los 40.000 que nunca entraron siguen en cartera, como sin el descuento.
+    expect(h.balance().dinero).toBeUndefined();
+    expect(h.balance().cartera).toBe(40000);
+  });
+
   describe('otro pago después de un descuento, con propina o envío', () => {
     const TIP: Sale = { ...SALE, tip: 10000 };
     const SHIPPING: Sale = { ...SALE, shipping: 11900, shipping_tax: 1900 };
@@ -991,7 +1036,8 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
 
     it('la cuenta vence con la primera cuota que vuelve a deberse', async () => {
       const h = await credit();
-      const past = new Date(Date.now() - 86_400_000);
+      // Dos días: de noche en Colombia, «hace 24 horas» en UTC todavía es hoy.
+      const past = new Date(Date.now() - 2 * 86_400_000);
       h.rows('order_installments')[0].due_date = past;
       await h.refund(20000, 'owed');
       expect(receivable(h)).toMatchObject({ due_date: past, status: 'overdue' });
@@ -1029,7 +1075,7 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       });
 
       it('si lo que falta sí está vencido, sigue vencida', async () => {
-        const late = new Date(Date.now() - day);
+        const late = new Date(Date.now() - 2 * day);
         const h = await paidFirst(late);
         await h.refund(20000, 'discount');
         expect(receivable(h)).toMatchObject({ balance: 50000, status: 'overdue', due_date: late });

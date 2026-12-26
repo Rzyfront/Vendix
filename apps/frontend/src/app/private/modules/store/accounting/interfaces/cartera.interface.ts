@@ -100,6 +100,8 @@ export interface ArPayment {
   accounts_receivable_id: number;
   payment_id?: number;
   amount: number;
+  /** Parte del abono que se le devolvió al cliente. */
+  given_back_amount?: number;
   payment_date: string;
   payment_method?: string;
   reference?: string;

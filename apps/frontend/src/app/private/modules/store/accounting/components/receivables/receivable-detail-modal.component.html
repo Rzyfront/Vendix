@@ -143,6 +143,11 @@
                         · Ref: {{ payment.reference }}
                       }
                     </p>
+                    @if (payment.given_back_amount) {
+                      <p class="text-xs text-text-secondary">
+                        Devuelto: {{ formatCurrency(payment.given_back_amount) }}
+                      </p>
+                    }
                   </div>
                 </div>
               </div>

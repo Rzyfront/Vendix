@@ -385,6 +385,8 @@ export class OrderMoneyRefundModalComponent {
   readonly canClose = (): boolean => !this.isProcessing();
 
   private failed = false;
+  /** Lo pagado que se envió en un intento del que no se supo el resultado. */
+  private unconfirmedPaid: number | null = null;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
   private previewRequest: Subscription | null = null;
 
@@ -412,6 +414,7 @@ export class OrderMoneyRefundModalComponent {
       .subscribe({
         next: (options) => {
           this.options.set(options);
+          this.warnIfMaybeDone(options.now.paid);
           const kept = options.payments.some((row) => row.id === this.paymentId());
           if (!kept) this.selectPayment(options.payments[0]?.id ?? null);
           else this.schedulePreview(0);
@@ -477,6 +480,7 @@ export class OrderMoneyRefundModalComponent {
         expected_paid: this.preview()!.now.paid,
       }),
       (result) => (result?.pending ? 'pending' : result?.left_owed ? 'left_owed' : 'done'),
+      this.preview()!.now.paid,
     );
   }
 
@@ -492,7 +496,11 @@ export class OrderMoneyRefundModalComponent {
     this.failed = false;
   }
 
-  private run<T>(request: Observable<T>, outcome: (result: T) => MoneyRefundOutcome): void {
+  private run<T>(
+    request: Observable<T>,
+    outcome: (result: T) => MoneyRefundOutcome,
+    sentPaid: number | null = null,
+  ): void {
     this.isProcessing.set(true);
     this.submitError.set(null);
     // Sin `takeUntilDestroyed`: el dinero ya va en camino y no se cancela.
@@ -506,6 +514,10 @@ export class OrderMoneyRefundModalComponent {
       error: (error) => {
         this.isProcessing.set(false);
         this.failed = true;
+        const status = error?.cause?.status ?? error?.status;
+        const rejected = status >= 400 && status < 500 && status !== 408;
+        // Sin una respuesta clara, el dinero pudo haber salido.
+        if (!rejected) this.unconfirmedPaid = sentPaid;
         this.submitError.set(extractApiErrorMessage(error));
         // El saldo pudo cambiar: se muestran los valores de ahora.
         if (!this.debt()) this.loadOptions();
@@ -513,9 +525,21 @@ export class OrderMoneyRefundModalComponent {
     });
   }
 
+  /** El intento sin respuesta sí se hizo: avisa y obliga a elegir otra vez. */
+  private warnIfMaybeDone(paid: number): void {
+    const before = this.unconfirmedPaid;
+    if (before === null || paid === before) return;
+    this.unconfirmedPaid = null;
+    this.orderEffect.set(null);
+    this.submitError.set(
+      `Esta devolución pudo haberse hecho: lo pagado cambió de ${this.format(before)} a ${this.format(paid)}. Revisa el historial de reembolsos antes de devolver otra vez.`,
+    );
+  }
+
   private start(): void {
     this.cancelPreview();
     this.failed = false;
+    this.unconfirmedPaid = null;
     this.options.set(null);
     this.loadError.set(null);
     this.paymentId.set(null);
@@ -553,6 +577,7 @@ export class OrderMoneyRefundModalComponent {
           next: (preview) => {
             this.preview.set(preview);
             this.isPreviewing.set(false);
+            this.warnIfMaybeDone(preview.now.paid);
             const chosen = this.orderEffect();
             if (chosen && this.blockedEffect(chosen)) this.orderEffect.set(null);
           },

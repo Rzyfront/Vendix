@@ -250,6 +250,9 @@ import { initialPageSize } from '../../../../../../shared/utils/panel-reading.ut
                             @if (payment.payment_method) { · {{ getPaymentMethodLabel(payment.payment_method) }} }
                             @if (payment.reference) { · Ref: {{ payment.reference }} }
                           </p>
+                          @if (payment.given_back_amount) {
+                            <p class="text-xs text-text-secondary">Devuelto: {{ format(payment.given_back_amount) }}</p>
+                          }
                         </div>
                       </div>
                     </div>
