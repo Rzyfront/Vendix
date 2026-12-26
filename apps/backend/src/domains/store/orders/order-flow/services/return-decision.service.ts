@@ -950,19 +950,22 @@ export class ReturnDecisionService {
     const problems = [
       money_error,
       !money_error && refunds.some((row) => row.state === 'failed') ? 'El dinero no salió.' : null,
-      missing.length ? await this.missingText(missing) : null,
+      missing.length ? await this.missingText(missing, is_repeated) : null,
     ].filter(Boolean);
     return { is_repeated, money_error: problems.join(' ') || null, decisions, refunds };
   }
 
   /** El saldo a favor sale después del dinero: si falla, sus productos siguen por decidir. */
-  private async missingText(order_item_ids: number[]): Promise<string> {
+  private async missingText(order_item_ids: number[], is_repeated: boolean): Promise<string> {
     const items = await this.prisma.order_items.findMany({
       where: { id: { in: order_item_ids } },
       select: { product_name: true },
     });
     const names = items.map((item) => `«${item.product_name}»`).join(', ');
-    return `Quedó sin registrar ${names}: haz esa devolución otra vez.`;
+    // En un reenvío, el primer envío puede estar guardándolo todavía.
+    return is_repeated
+      ? `Todavía no aparece registrado ${names}: revisa el pedido antes de repetir esa devolución.`
+      : `Quedó sin registrar ${names}: haz esa devolución otra vez.`;
   }
 
   private async lastRefundId(order_id: number): Promise<number> {

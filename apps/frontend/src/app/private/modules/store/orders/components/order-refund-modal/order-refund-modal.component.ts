@@ -1219,6 +1219,8 @@ export class OrderRefundModalComponent {
       this.originalPaymentWarning() === null &&
       !!this.preview() &&
       !this.isLoadingPreview() &&
+      // La cotización anterior sigue guardada, pero no es la de lo elegido ahora.
+      this.previewError() === null &&
       !this.isTipInputInvalid() &&
       [...(this.preview()?.items ?? []), ...this.creditRouteItems()].every(
         (item) => !item.route_return || this.routeReturnOf(item) !== null,
@@ -1379,7 +1381,11 @@ export class OrderRefundModalComponent {
     const items = this.selectedItems();
     const is_waiting = this.isPartialMoney()
       ? !this.partial.isReady()
-      : this.movesMoney() && (!this.preview() || this.isLoadingPreview());
+      : this.movesMoney() &&
+        (!this.preview() ||
+          this.isLoadingPreview() ||
+          this.previewError() !== null ||
+          (this.hasBothMoney() && !this.creditPreview()));
     if (items.length === 0 || is_waiting) return [];
     const by = (decision: ReturnItemState['decision']) =>
       items.filter((item) => item.decision === decision);

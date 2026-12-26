@@ -1093,6 +1093,9 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       spy.mockRestore();
       expect(first.money_error).toContain(`«Línea ${ids[1]}»`);
       expect(again).toMatchObject({ is_repeated: true, money_error: expect.stringContaining(`«Línea ${ids[1]}»`) });
+      // El primer envío podría seguir en curso: no manda a repetir sin mirar el pedido.
+      expect(first.money_error).toContain('haz esa devolución otra vez');
+      expect(again.money_error).toContain('revisa el pedido antes de repetir');
       expect((await rowsOf(sale)).map((row) => row.decision)).toEqual(['refund']);
       expect(await Promise.all(ids.map((id) => onHand(shop, id)))).toEqual([10, 9]);
     });
