@@ -84,6 +84,7 @@ import {
   shownChanges,
   shownFieldChanges,
 } from '../match/import-existing-choice';
+import { onlyReceivedXmlLeft } from '../extract/xml-ubl-derive/received-xml-close';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
@@ -427,12 +428,14 @@ export class ImportRunViewService {
       permissions: viewerCtx.permissions ?? [],
       is_super_admin: !!viewerCtx.is_super_admin,
     };
+    const openDecisions = decisions.filter((d) => d.status === 'open');
+    // Every document registered and the import still open: its original could not be kept (u3-18).
+    const xmlUnclosed = status === 'ready' && onlyReceivedXmlLeft(tables, sources, openDecisions);
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
       const received_rows = received.get(t.id.toString());
-      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer) };
+      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, xmlUnclosed) };
     });
-    const openDecisions = decisions.filter((d) => d.status === 'open');
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
     const stockEntry = await this.stockEntryOf(run, tables);
     // §18.3, the accounts of the stock (§18.4.2) and its warehouse (§5.3.2):
@@ -910,6 +913,8 @@ export class ImportRunViewService {
     for (const table of tables) {
       if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
       const target = table.target_key;
+      // «Cargar» never writes it: «Registrar en Documentos recibidos» asks for its own permission (u3-18).
+      if (target === 'received_documents_xml') continue;
       const movements = this.tableMovements(table, target, counts.get(table.id.toString()));
       for (const movement of movements) {
         if (!importCanLoad(target, movement, granted)) deny(table, target, movement);

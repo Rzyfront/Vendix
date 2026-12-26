@@ -49,6 +49,16 @@ describe('motivos de una fila (u5-04a)', () => {
     expect(importStockReasonText('stock_of_existing')).toContain('Inventario → Ajustes');
   });
 
+  it('un insumo o un producto de uso interno, y una dirección a medias, dicen qué pasa de verdad (u6-23)', () => {
+    expect(importOutcomeReasonText('error', 'sale_not_allowed')).toBe('Un insumo no lleva precio de venta ni oferta, y un producto de uso interno no lleva oferta.');
+    expect(importOutcomeReasonText('error', 'incomplete_address')).toBe('Falta la dirección o la ciudad.');
+  });
+
+  it('una página dejada por fuera y un XML ya registrado no se confunden con una fila excluida (u6-23)', () => {
+    expect(importOutcomeReasonText('excluded', 'page_excluded')).toBe('Dejaste esta página por fuera.');
+    expect(importOutcomeReasonText('excluded', 'received_document_registered')).toBe('Quedó registrado en Documentos recibidos.');
+  });
+
   it('sin inventario: la falta de tiempo, el corte y el producto ocupado dicen cada uno lo suyo (u6-33)', () => {
     expect(importStockReasonText('stock_no_time')).toMatch(/^No alcanzó el tiempo para cargar su cantidad\..*Inventario → Ajustes/);
     expect(importStockReasonText('IMPORT_ROW_INTERRUPTED')).toBe('La carga se interrumpió antes de registrar su cantidad.');

@@ -7,10 +7,11 @@ import {
   IMPORT_UNSUPPORTED_LABELS,
 } from '../classify/cascade/target-labels';
 import type { ImportReplacedBy, ImportRetryLink, ImportRowOutcome, ImportRunCountView } from '../contracts/imports-contract';
+import { isReceivedXmlRegistered } from '../extract/xml-ubl-derive/received-xml-delivery';
 import type { StagingRunRecord } from '../staging/staging.types';
 import type { QueryImportOutcomesDto } from './dto/query-import-outcomes.dto';
 import { IMPORT_TALLY_NEEDS_ANALYSIS, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
-import type { ImportRunTally } from './import-row-outcomes.types';
+import { IMPORT_OUTCOME_CODES, type ImportRunTally } from './import-row-outcomes.types';
 
 export interface ImportRowOutcomeView {
   table_id: string | null;
@@ -45,6 +46,7 @@ interface TableNames {
   target_key: string | null;
   deferred_kind: string | null;
   unsupported_kind: string | null;
+  decided_by: unknown;
 }
 
 function tableLabel(table: TableNames | undefined): string {
@@ -89,7 +91,11 @@ export class ImportRowOutcomesService {
             label: tableLabel(named),
             stock_reasons: stockReasonsView(table.stock_reasons),
             ...(updated_stock_reasons ? { updated_stock_reasons: stockReasonsView(updated_stock_reasons) } : {}),
-            ...(table.received === null ? { notice: IMPORT_TALLY_NEEDS_ANALYSIS } : {}),
+            ...(table.received === null
+              ? { notice: IMPORT_TALLY_NEEDS_ANALYSIS }
+              : named?.target_key === 'received_documents_xml' && isReceivedXmlRegistered(named)
+                ? { notice: importOutcomeReasonText('excluded', IMPORT_OUTCOME_CODES.registered) as string }
+                : {}),
           };
         }),
       },
@@ -164,6 +170,7 @@ export class ImportRowOutcomesService {
           target_key: true,
           deferred_kind: true,
           unsupported_kind: true,
+          decided_by: true,
         },
       }) as Promise<TableNames[]>,
       this.prisma.import_sources.findMany({ where: { run_id: runId }, select: { id: true, file_name: true } }),

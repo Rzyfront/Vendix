@@ -663,6 +663,22 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
     });
   });
 
+  it('una página que la persona dejó por fuera: sus filas se recibieron y dicen por qué no están (u6-23)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, table, job } = await loadOf(h, h.a, 5);
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET table_key = 'ai-p1' WHERE id = $1`, table);
+      // «Dejar por fuera la página» takes the rows out of the preview; the ledger still has them.
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE table_id = $1 AND row_number IN (4, 5)`, table);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 5, { created: 3, excluded: 2 });
+      expect((await outcomesOf(h, run.id)).filter((r) => r.outcome === 'excluded').map((r) => [r.row_number, r.failure_code])).toEqual([
+        [4, 'page_excluded'],
+        [5, 'page_excluded'],
+      ]);
+    });
+  });
+
   it('en la tabla y en el recuento no queda ningún valor del archivo (D15)', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [productsHandler({ failSku: 'Ana Ruiz 1020304050' })]);

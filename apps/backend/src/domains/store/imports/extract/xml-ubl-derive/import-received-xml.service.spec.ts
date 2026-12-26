@@ -18,10 +18,12 @@ import { ImportSourceDisposalService } from '../../cleanup/import-source-disposa
 import { IMPORT_PERMISSIONS, importSourceS3Key } from '../../contracts/imports-contract';
 import { IMPORT_RUN_FINISHED_EVENT } from '../../runs/import-run-events';
 import { ImportRunOutcomesService } from '../../runs/import-run-outcomes.service';
+import { ImportRowOutcomesService } from '../../outcomes/import-row-outcomes.service';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { ImportReceivedXmlController } from './import-received-xml.controller';
 import { ImportReceivedXmlService, RECEIVED_XML_AUDIT_ACTION } from './import-received-xml.service';
-import { RECEIVED_XML_CLAIM_MS, receivedXmlDeliveryOf } from './received-xml-delivery';
+import { onlyReceivedXmlLeft } from './received-xml-close';
+import { RECEIVED_XML_CLAIM_MS, receivedXmlDeliveryOf, receivedXmlView } from './received-xml-delivery';
 
 /**
  * u3-18 · «Registrar en Documentos recibidos» (S7, S12, S19 · R7, D11, D21).
@@ -88,7 +90,10 @@ function build(opts: { body?: Buffer; file_name?: string; table_key?: string; ru
   const client = w.prisma.withoutScope();
   client.$executeRaw = jest.fn(async (sql: Prisma.Sql) => {
     const texts = sql.values.filter((v): v is string => typeof v === 'string');
-    const next = JSON.parse(texts.find((v) => v.startsWith('{"status"'))!);
+    const state = texts.find((v) => v.startsWith('{"status"'));
+    // The results of the rows have their Postgres block below.
+    if (!state) return 0;
+    const next = JSON.parse(state);
     const id = sql.values.find((v) => typeof v === 'bigint');
     const row = w.mem.tables.import_tables.find((t) => t.id === id && t.store_id === run.store_id)!;
     const now = receivedXmlDeliveryOf(row as never);
@@ -267,6 +272,50 @@ describe('ImportReceivedXmlService · registrar', () => {
     expect(w.archiveKeys()).toHaveLength(1);
   });
 
+  it('registrarlo después de cargar no es una descarga: no se audita ni pide nómina por otra hoja del mismo ZIP (u6-23)', async () => {
+    const w = build();
+    w.table({ id: 4, target_key: 'employees', table_key: 'z1-s1' });
+    await w.as([USE], () => w.archive.secure(w.run));
+    Object.assign(w.stored(), { status: 'completed', completed_at: new Date() });
+    await w.disposal.disposeRun(w.run.id, w.run.store_id);
+    w.audit.log.mockClear();
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90 });
+    const actions = (w.audit.log.mock.calls as any[]).map(([entry]) => entry.action);
+    expect(actions).toEqual([RECEIVED_XML_AUDIT_ACTION]);
+    // The person still needs it to take the file.
+    expect(await failure(w.as([USE, IMPORT_PERMISSIONS.read], () => w.archive.download(w.run.public_id, String(w.source.id))))).toMatchObject({ status: 403 });
+  });
+
+  it.each([
+    ['una página que la IA no pudo leer', { pages_failed_ai: [{ page: 2, code: 'provider_error' }] }, null],
+    ['una página sin leer', { pages_pending: [3] }, null],
+    ['una tarjeta abierta', {}, { kind: 'target', status: 'open', table_id: BigInt(3) }],
+  ])('XML y foto con %s: registrar no cierra la importación (u6-23)', async (_what, pages, card) => {
+    const w = build();
+    w.mem.insert('import_sources', { run_id: w.run.id, store_id: w.run.store_id, storage_status: 'stored', format_class: 'image', ...pages });
+    if (card) w.mem.insert('import_decisions', { run_id: w.run.id, store_id: w.run.store_id, ...card });
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'ready' } });
+    expect(w.state()).toMatchObject({ status: 'registered' });
+    expect(w.workingCopy()).toBe(true);
+    expect(w.hooks.afterMove).not.toHaveBeenCalled();
+  });
+
+  it('la vista ofrece terminar la importación mientras el documento está registrado y ella sigue abierta (u6-23)', async () => {
+    const w = build();
+    jest.spyOn(w.archive, 'secure').mockRejectedValueOnce(new Error('S3 down'));
+    await w.register();
+    const action = () => {
+      const run = w.stored();
+      const table = w.rowOf('import_tables', w.xmlTable.id);
+      const unclosed = onlyReceivedXmlLeft([table], [{ id: w.source.id, pages_failed_ai: null, pages_pending: [] }], []);
+      return receivedXmlView(table, run, { is_author: true, permissions: [RECEIVE] }, unclosed).received_document;
+    };
+    expect(action()).toMatchObject({ status: 'registered', action: 'retry' });
+    await w.register();
+    expect(action()).toMatchObject({ status: 'registered', action: null });
+    expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+  });
+
   it('si no se pudo guardar el original, el documento queda registrado y el run sigue abierto con su archivo', async () => {
     const w = build();
     jest.spyOn(w.archive, 'secure').mockRejectedValueOnce(new Error('S3 down'));
@@ -365,6 +414,26 @@ describeTwoStores('ImportReceivedXmlService · Postgres (dos tiendas)', () => {
 
       await expect(register()).resolves.toMatchObject({ document_id: 90 });
       expect(w.documents.importXml).toHaveBeenCalledTimes(2);
+    }));
+
+  it('el recuento dice que la fila del XML quedó registrada en Documentos recibidos, no solo por fuera (u6-23)', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const mine = { run_id: w.run.id, store_id: h.a.store_id };
+      await h.tx.import_tables.updateMany({
+        where: { id: BigInt(w.run.table_id), store_id: h.a.store_id },
+        data: { row_ledger: { received: 1, first_row: 1, last_row: 1, discarded: [] } },
+      });
+      // As its target leaves it (`ReceivedDocumentsXmlImportTarget.validateRows`).
+      await h.tx.import_staging_rows.create({
+        data: { ...mine, organization_id: h.a.organization_id, table_id: BigInt(w.run.table_id), row_ref: 'x:ubl1:1', row_number: 1, raw: { cells: ['FV-1'] }, action: 'skip', status: 'valid' },
+      });
+      await w.as(() => w.service.register(w.run.public_id, String(w.run.table_id)));
+      const rows = await h.tx.import_row_outcomes.findMany({ where: mine });
+      expect(rows.map((r) => [r.outcome, r.failure_code])).toEqual([['excluded', 'received_document_registered']]);
+      const run = await h.tx.import_runs.findFirstOrThrow({ where: { id: w.run.id, store_id: h.a.store_id } });
+      const count = await w.as(() => new ImportRowOutcomesService(h.tx as any).count(run as any));
+      expect(count.tally!.tables[0]).toMatchObject({ received: 1, notice: 'Quedó registrado en Documentos recibidos.' });
     }));
 
   it('dos tiendas: B y C (misma organización) no ven el run de A, y no tocan su estado', () =>

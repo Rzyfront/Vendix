@@ -47,7 +47,20 @@ const isTotalsOnly = Prisma.sql`(t."status" = 'skipped' AND COALESCE(t."decided_
 /** The person left it out. What does not load anyway stays out of scope. */
 const isSkipped = Prisma.sql`(t."status" = 'skipped' AND t."unsupported_kind" IS NULL AND t."deferred_kind" IS NULL)`;
 const isLoadTable = Prisma.sql`(NOT ${isIgnored} AND t."target_key" IS NOT NULL)`;
+/** A received XML with its record in Documentos recibidos (§18.10): «Cargar» never writes it. */
+const isRegistered = Prisma.sql`(t."target_key" = 'received_documents_xml' AND t."decided_by" #>> '{received_document,status}' = 'registered')`;
 const isRetry = Prisma.sql`COALESCE((t."row_ledger" ->> 'retry')::boolean, false)`;
+
+/**
+ * A row read from a PDF, a photo or a text that is not in the staging any more:
+ * the person left its page out («Excluir página»). Only until the staging is
+ * purged: after that nothing tells it from the ones nobody loaded.
+ */
+const isPageLeftOut = (run: Run): Prisma.Sql => Prisma.sql`(NOT t."is_manual" AND t."table_key" ~ '^(ai-)?p[0-9]'
+    AND COALESCE(t."decided_by" ->> 'retention', '') <> 'purged' AND NOT EXISTS (
+      SELECT 1 FROM "import_staging_rows" x
+      WHERE x."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'x')} AND x."table_id" = t."id"
+        AND x."row_number" = r.row_number))`;
 
 const COLUMNS = Prisma.sql`("run_id", "store_id", "organization_id", "source_id", "table_key", "row_number",
   "outcome", "failure_code", "matched_by", "entity", "entity_id", "created_at", "updated_at")`;
@@ -102,7 +115,9 @@ export async function saveStagedRows(
     tx,
     importScopedSql`INSERT INTO "import_row_outcomes" AS o ${COLUMNS}
       SELECT ${TABLE_COLUMNS}, r."row_number", r.outcome,
-        CASE WHEN r.outcome = 'error' THEN COALESCE(${safeCode(Prisma.sql`r.code`)}, 'other') ELSE ${safeCode(Prisma.sql`r.code`)} END,
+        CASE WHEN r.outcome = 'error' THEN COALESCE(${safeCode(Prisma.sql`r.code`)}, 'other')
+          WHEN r.outcome = 'excluded' AND ${isRegistered} THEN ${IMPORT_OUTCOME_CODES.registered}
+          ELSE ${safeCode(Prisma.sql`r.code`)} END,
         CASE WHEN r.outcome = 'existing' THEN r."matched_by" END,
         CASE WHEN r.outcome = 'existing' AND r."existing_id" IS NOT NULL THEN t."target_key" END,
         CASE WHEN r.outcome = 'existing' THEN r."existing_id" END, now(), now()
@@ -136,6 +151,24 @@ export async function saveStagedRows(
         AND t."row_ledger" IS NOT NULL AND ${isLoadTable} AND NOT ${isReplaced}
       ${onConflict(Prisma.sql`o."outcome" IN ('created', 'updated')`)}`,
   );
+}
+
+/**
+ * A received XML registered after its import loaded: its rows, left out by
+ * «Cargar», say that the document is in Documentos recibidos. The counts of
+ * the tally do not change.
+ */
+export async function recordRegisteredRows(
+  db: Pick<Db, 'import_row_outcomes'>,
+  table: { run_id: number; store_id: number; source_id: number; table_key: string },
+): Promise<void> {
+  await db.import_row_outcomes.updateMany({
+    where: tenantWhere(
+      { store_id: table.store_id },
+      { run_id: table.run_id, source_id: table.source_id, table_key: table.table_key, outcome: { in: ['excluded', 'pending'] } },
+    ),
+    data: { failure_code: IMPORT_OUTCOME_CODES.registered },
+  });
 }
 
 /** A load that ends without loading anything leaves no result (§18.2). */
@@ -228,18 +261,19 @@ async function insertReceivedRows(db: Db, run: Run, only?: { table_id: bigint; f
         CASE
           WHEN t.out_of_scope THEN 'out_of_scope'
           WHEN d.row_number IS NOT NULL THEN 'discarded'
-          WHEN t."status" = 'skipped' THEN 'excluded'
+          WHEN t."status" = 'skipped' OR ${isPageLeftOut(run)} THEN 'excluded'
           ELSE 'pending'
         END,
         CASE
           WHEN t.out_of_scope THEN COALESCE(t."unsupported_kind", t."deferred_kind")
           WHEN d.row_number IS NOT NULL THEN d.reason
           WHEN t."status" = 'skipped' THEN ${IMPORT_OUTCOME_CODES.tableSkipped}
+          WHEN ${isPageLeftOut(run)} THEN ${IMPORT_OUTCOME_CODES.pageExcluded}
         END, NULL, NULL, NULL, now(), now()
       FROM tables t
       JOIN received r ON r.table_id = t."id"
       LEFT JOIN discarded d ON d.table_id = r.table_id AND d.row_number = r.row_number
-      ${onConflict(Prisma.sql`EXCLUDED."outcome" = 'pending'`)}`,
+      ${onConflict(Prisma.sql`EXCLUDED."outcome" = 'pending' OR (EXCLUDED."failure_code" = ${IMPORT_OUTCOME_CODES.pageExcluded} AND o."outcome" <> 'pending')`)}`,
   );
 }
 
