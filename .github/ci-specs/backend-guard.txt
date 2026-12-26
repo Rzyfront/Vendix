@@ -7,6 +7,7 @@ src/ai-engine/tools/bridge/capability.tools.spec.ts
 src/ai-engine/tools/bridge/discovery-pagination.spec.ts
 src/ai-engine/tools/bridge/h-artifact-transport.spec.ts
 src/ai-engine/tools/domains/shipping.tools.spec.ts
+src/app.controller.spec.ts
 src/common/access/panel-order.parity.spec.ts
 src/common/audit/audit.interceptor.spec.ts
 src/common/constants/document-types.spec.ts
