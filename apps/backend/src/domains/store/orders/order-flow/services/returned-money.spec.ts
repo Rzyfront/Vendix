@@ -991,7 +991,8 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
 
     it('la cuenta vence con la primera cuota que vuelve a deberse', async () => {
       const h = await credit();
-      const past = new Date(Date.now() - 86_400_000);
+      // Dos días: de noche en Colombia, «hace 24 horas» en UTC todavía es hoy.
+      const past = new Date(Date.now() - 2 * 86_400_000);
       h.rows('order_installments')[0].due_date = past;
       await h.refund(20000, 'owed');
       expect(receivable(h)).toMatchObject({ due_date: past, status: 'overdue' });
@@ -1029,7 +1030,7 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       });
 
       it('si lo que falta sí está vencido, sigue vencida', async () => {
-        const late = new Date(Date.now() - day);
+        const late = new Date(Date.now() - 2 * day);
         const h = await paidFirst(late);
         await h.refund(20000, 'discount');
         expect(receivable(h)).toMatchObject({ balance: 50000, status: 'overdue', due_date: late });
