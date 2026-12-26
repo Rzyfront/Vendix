@@ -5,11 +5,13 @@ import {
   Post,
   Body,
   Param,
+  UseGuards,
   UseInterceptors,
   UploadedFile,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { ResponseService } from '../../../common/responses/response.service';
 import { EcommerceService } from './ecommerce.service';
 import {
@@ -78,6 +80,7 @@ export class EcommerceController {
   }
 
   @Post('upload-slider-image')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:ecommerce:update')
   @UseInterceptors(FileInterceptor('file'))
   async uploadSliderImage(@UploadedFile() file: Express.Multer.File) {
@@ -112,6 +115,7 @@ export class EcommerceController {
   }
 
   @Patch('settings')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:ecommerce:update')
   async updateSettings(@Body() settingsDto: UpdateEcommerceSettingsDto) {
     try {
@@ -132,6 +136,7 @@ export class EcommerceController {
   }
 
   @Patch('availability')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:ecommerce:update')
   async updateAvailability(@Body() dto: UpdateStoreAvailabilityDto) {
     try {
@@ -151,6 +156,7 @@ export class EcommerceController {
 
   /** QUI-1228: the shared rules, key by key. Errors go to the global filter. */
   @Patch('rules')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:ecommerce:update')
   async updateRules(@Body() dto: UpdateEcommerceRulesDto) {
     const settings = await this.ecommerceService.updateRules(dto);
@@ -161,6 +167,7 @@ export class EcommerceController {
   }
 
   @Post('qr')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:ecommerce:update')
   async generateQrCode() {
     try {
