@@ -591,6 +591,22 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(notices[1]).toContain('Se leyeron las primeras 200 columnas. Las demás quedan en tu archivo guardado');
   });
 
+  it('balance de apertura: los totales, la diferencia y la línea que agrega Vendix, antes de cargar', async () => {
+    await open({
+      tables: [
+        importTableFixture({
+          notices: [
+            { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '5.000', difference: '0' } },
+            { key: 'imports.notice.opening_plug', params: { line: 'Cuadre de apertura', account: '370505 Utilidades acumuladas', side: 'crédito', amount: '1.000' } },
+          ],
+        }),
+      ],
+    });
+    const notices = Array.from(el().querySelectorAll('[data-testid="notice"]')).map((line) => line.textContent?.trim());
+    expect(notices[0]).toContain('Débitos $5.000 · Créditos $5.000 · Diferencia $0');
+    expect(notices[1]).toContain('Vendix agrega la línea «Cuadre de apertura» en 370505 Utilidades acumuladas: $1.000 al crédito');
+  });
+
   it('sin permiso para un módulo: lo dice, no cuenta sus filas y «Dejar por fuera» lo saca', async () => {
     await open({
       can_confirm: false,

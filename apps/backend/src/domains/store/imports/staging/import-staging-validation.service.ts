@@ -9,6 +9,7 @@ import {
   type FieldSpec,
   type ImportDecisionKind,
   type ImportRowIssue,
+  type ImportTableNotice,
   type ImportRowValidation,
   type ImportStagingRow,
   type MovementKind,
@@ -88,6 +89,7 @@ import {
   type FieldReading,
 } from './staging-layout';
 import {
+  isTargetNotice,
   STAGING_IGNORED_TABLE_STATUSES,
   isStagingTableReplaced,
   type StagingRaw,
@@ -129,6 +131,8 @@ interface ValidatingHandler {
     movement?: MovementKind;
     decisions?: Partial<Record<ImportDecisionKind, string>>;
   } & ImportValidationPass): Promise<readonly ImportTargetCard[]>;
+  /** What the target says of its table as a whole, with the same answers ({@link IMPORT_TARGET_NOTICES}). */
+  tableNotices?(scope: { table_id: string } & ImportValidationPass): Promise<readonly ImportTableNotice[]>;
   /**
    * Other tables of the run that make ONE record with this one (the pages of
    * an invoice, u4-07) or repeat it: they are validated again when this one
@@ -175,6 +179,7 @@ type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
 /** The stock target says what counting a product the store already has does to its stock. */
 type CountsExisting = Pick<InventoryAdjustmentsImportTarget, 'existingCounts' | 'approvalCard'>;
 
+const OPENING_TARGET = 'opening_balances';
 const SEGMENT_TARGET = 'crm_segment_members';
 const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 
@@ -366,6 +371,7 @@ export class ImportStagingValidationService {
     // 4. Cards of the target, then validateRows + reactivation, page by page:
     //    the rows are told with the answers that still hold.
     await this.syncTargetCards(ctx);
+    await this.syncTargetNotices(ctx);
     let personInactive = 0;
     await this.forEachPage(ctx, async (rows) => {
       personInactive += await this.validatePage(ctx, rows);
@@ -514,6 +520,31 @@ export class ImportStagingValidationService {
     })) as StagingTableRecord[];
     for (const sheet of sheets) {
       if (table && (sheet.id === table.id || (isInitialStockSheet(table) && sheet.id < table.id))) continue;
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
+    await this.revalidateOpeningBalances(run, table, checkpoint);
+  }
+
+  /**
+   * Opening balances of the run after its chart of accounts, or another
+   * opening balance, changed or left the load (§6.3): their accounts may be
+   * the ones that chart creates, and only the first balance loads.
+   */
+  private async revalidateOpeningBalances(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    const own = table?.target_key === OPENING_TARGET;
+    if (table && !own && table.target_key !== 'chart_of_accounts') return;
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: OPENING_TARGET },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (own && sheet.id <= table.id) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
     }
@@ -1512,6 +1543,27 @@ export class ImportStagingValidationService {
     ctx.decisions = Object.fromEntries(Object.entries(ctx.decisions).filter(([kind]) => !reopened.has(kind)));
     ctx.pass = new Map();
     await this.syncTargetCards(ctx);
+  }
+
+  /** The notices of the target replace the ones it gave before; the rest of the table's stay. */
+  private async syncTargetNotices(ctx: TableValidationContext): Promise<void> {
+    const { handler, run, table } = ctx;
+    if (!handler?.tableNotices) return;
+    const own = await handler.tableNotices(this.scopeOf(ctx));
+    const [fresh] = (await this.prisma.import_tables.findMany({
+      where: { id: table.id, run_id: run.id },
+      select: { decided_by: true },
+    })) as Pick<StagingTableRecord, 'decided_by'>[];
+    const stored = (fresh ?? table).decided_by;
+    const decided = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, unknown>) : {};
+    const before = Array.isArray(decided.notices) ? (decided.notices as unknown[]) : [];
+    const notices = [...before.filter((n) => !isTargetNotice(n)), ...own];
+    if (isDeepStrictEqual(notices, before)) return;
+    table.decided_by = { ...decided, notices } as unknown as StagingTableRecord['decided_by'];
+    await this.prisma.import_tables.updateMany({
+      where: { id: table.id, run_id: run.id },
+      data: { decided_by: table.decided_by as unknown as Prisma.InputJsonValue },
+    });
   }
 
   /**

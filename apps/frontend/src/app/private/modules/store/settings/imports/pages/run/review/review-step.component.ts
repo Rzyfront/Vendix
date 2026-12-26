@@ -924,6 +924,22 @@ export class ReviewStepComponent {
         case 'imports.notice.remembered':
           if (params?.['date']) lines.push({ icon: 'history', text: this.copy.remembered(this.shortDate(params['date'])) });
           break;
+        case 'imports.notice.opening_totals':
+          if (params) {
+            lines.push({
+              icon: params['difference'] === '0' ? 'check-circle' : 'alert-triangle',
+              text: this.copy.openingTotals(params['debits'], params['credits'], params['difference']),
+            });
+          }
+          break;
+        case 'imports.notice.opening_plug':
+          if (params) {
+            lines.push({
+              icon: 'info',
+              text: this.copy.openingPlug(params['line'], params['account'], params['side'], params['amount']),
+            });
+          }
+          break;
         case 'imports.notice.doubtful_format':
           lines.push({ icon: 'alert-triangle', text: this.copy.doubtfulFormat });
           break;

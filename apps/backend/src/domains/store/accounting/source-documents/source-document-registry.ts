@@ -272,6 +272,11 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   vat_declaration_correction: doc('Corrección de IVA', null),
   vat_declaration_reversal: doc('Reversión de IVA', null),
   manual_journal_entry: doc('Manual', null),
+  // Importador universal (§6.1). `import_opening` es solo el balance.
+  import_opening: doc('Saldos iniciales (importación)', null),
+  import_opening_receivable: doc('Cartera de apertura', null),
+  import_opening_payable: doc('Cartera de apertura', null),
+  import_journal: doc('Asiento importado', null),
 };
 
 /** `source_type` de las reversiones genéricas: `source_id` = asiento original. */

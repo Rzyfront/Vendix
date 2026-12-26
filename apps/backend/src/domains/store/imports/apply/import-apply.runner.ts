@@ -70,6 +70,7 @@ import {
   IMPORT_APPLY_APPROVAL_REJECTED,
   IMPORT_APPLY_TABLE_FAILED,
   IMPORT_TABLE_CODE_CONFLICT,
+  ImportTableError,
   IMPORT_APPLY_TABLE_ROLLED_BACK,
   IMPORT_APPLY_FORBIDDEN,
   IMPORT_APPLY_HEAD_REJECTED,
@@ -165,6 +166,11 @@ function isPending(p: ImportApplyTablePlan): boolean {
 /** The writer met a code someone else created at the same time (`IMPORT_TABLE_CODE_CONFLICT`). */
 function isCodeConflict(error: unknown): error is ImportHandlerPageError {
   return error instanceof ImportHandlerPageError && (error.original as { code?: unknown } | null)?.code === IMPORT_TABLE_CODE_CONFLICT;
+}
+
+/** What an all-or-nothing handler says about its whole table. */
+function tableErrorOf(error: unknown): ImportTableError | null {
+  return error instanceof ImportHandlerPageError && error.original instanceof ImportTableError ? error.original : null;
 }
 
 /** Runs a handler call, tagging what it throws as the handler's (see above). */
@@ -372,6 +378,8 @@ const isSaveOnly = (run: ImportApplyRunRow): boolean =>
 interface LoadState {
   run: ImportApplyRunRow;
   data: ImportApplyJobData;
+  /** Permissions of the person, read again when this job started. */
+  granted: readonly string[] | 'all';
   jobId: string;
   keys: string[];
   started: number;
@@ -582,6 +590,7 @@ export class ImportApplyRunner {
       const state: LoadState = {
         run: current,
         data,
+        granted,
         jobId,
         keys,
         started,
@@ -1015,7 +1024,7 @@ export class ImportApplyRunner {
     const { run, jobId } = state;
     if (!(await this.repo.isOwner(this.tx.base(), run.store_id, run.id, jobId))) return { kind: 'lost' };
     try {
-      await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => handler.prepareTable!(state.data, decisions));
+      await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => handler.prepareTable!(state.data, decisions, state.granted));
       return null;
     } catch (error) {
       this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} prepare: ${(error as Error)?.message}`, (error as Error)?.stack);
@@ -1196,6 +1205,7 @@ export class ImportApplyRunner {
         movement: plan.table.movement,
         decisions,
         store_ids: [state.run.store_id, ...plan.affected_store_ids],
+        granted: state.granted,
       },
     };
   }
@@ -1536,11 +1546,25 @@ export class ImportApplyRunner {
           await this.assertOwner(tx, state);
           await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { status: 'applied', cursor });
           await this.repo.addCounters(tx, run.store_id, run.id, delta);
+          if (handler.finishTable) {
+            await handlerCall(() => handler.finishTable!(this.pageCtx(tx, plan, decisions, state)));
+          }
           return { cursor, delta, processed, stock };
         }, IMPORT_LIMITS.tx.accountingTable),
       );
+      const retried = async () => {
+        for (let retries = 0; ; retries += 1) {
+          try {
+            return await attempt();
+          } catch (error) {
+            const cause = tableErrorOf(error);
+            if (!cause || retries >= (cause.options.retries ?? 0)) throw error;
+            this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id} ${cause.code}, retry ${retries + 1}`);
+          }
+        }
+      };
       // Once more, in a new transaction that reads what the other one created.
-      const done = await attempt().catch((error: unknown) => {
+      const done = await retried().catch((error: unknown) => {
         if (!isCodeConflict(error)) throw error;
         this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id} code conflict, retrying once: ${error.message}`);
         return attempt();
@@ -1565,13 +1589,16 @@ export class ImportApplyRunner {
         if (thrown) {
           this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id} (all or nothing) writer failed: ${(error as Error)?.message}`);
         }
+        const said = tableErrorOf(error);
         const rest: ImportApplyRowError = approvalRejected
           ? IMPORT_APPLY_APPROVAL_REJECTED
-          : isCodeConflict(error)
-            ? { code: IMPORT_TABLE_CODE_CONFLICT, message: error.message }
-            : thrown
-              ? IMPORT_APPLY_TABLE_FAILED
-              : IMPORT_APPLY_TABLE_ROLLED_BACK;
+          : said
+            ? { code: said.code, message: said.message, ...(said.options.http_status ? { http_status: said.options.http_status } : {}) }
+            : isCodeConflict(error)
+              ? { code: IMPORT_TABLE_CODE_CONFLICT, message: error.message }
+              : thrown
+                ? IMPORT_APPLY_TABLE_FAILED
+                : IMPORT_APPLY_TABLE_ROLLED_BACK;
         const specific = error instanceof ImportTableRejectedError ? error.errors : [];
         let marked: number;
         try {

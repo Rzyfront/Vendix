@@ -106,6 +106,7 @@ export const IMPORT_APPLY_COPY = {
   reverting: 'Deshaciendo la importación',
   partiallyReverted: 'Deshiciste una parte',
   reverted: 'Deshiciste esta importación',
+  replacedBy: (n: number): string => `Saldos iniciales reemplazados por la importación #${n}`,
   continue: 'Continuar',
   continueError: 'No pudimos continuar la carga; intenta de nuevo',
   back: 'Volver',
