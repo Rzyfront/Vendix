@@ -115,8 +115,8 @@ src/domains/store/accounting/bank-reconciliation/statement-matching.util.spec.ts
 src/domains/store/accounting/bank-reconciliation/statement-reconciliation.service.spec.ts
 src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
 src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
-src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-payable/accounts-payable.cartera-screen.spec.ts
+src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
@@ -362,8 +362,13 @@ src/domains/store/promotions/open-order-promotion.service.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
+src/domains/store/reservations/booking-order-paid.util.spec.ts
 src/domains/store/reservations/order-line-bookings.service.spec.ts
+src/domains/store/reservations/rental-prepay/rental-prepay.service.spec.ts
+src/domains/store/reservations/reservation-deposits.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
+src/domains/store/service-deposits/service-deposits.service.spec.ts
+src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
 src/domains/store/stores/stores.dashboard-stats.spec.ts
@@ -375,6 +380,7 @@ src/domains/store/tables/tables.service.spec.ts
 src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
 src/domains/store/tables/utils/table-order.util.spec.ts
 src/domains/store/taxes/utils/final-price.util.spec.ts
+src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
