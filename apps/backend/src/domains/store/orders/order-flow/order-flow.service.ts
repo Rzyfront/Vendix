@@ -3434,6 +3434,19 @@ export class OrderFlowService {
         );
       }
     }
+    // El Punto de Venta pide el total del carrito: con parte de un abono devuelta la
+    // tienda conserva dinero y el cliente pagaría de más. El detalle no manda `amount`.
+    if (
+      !isChargeAmountLane &&
+      dto.amount != null &&
+      toChargeCents(dto.amount) > toChargeCents(amountToCharge) &&
+      (order.payments ?? []).some((payment) => payment.state === 'partially_refunded')
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001,
+        `La orden ${order.order_number ?? `#${orderId}`} tiene un abono devuelto en parte. Cobra lo que falta desde el detalle de la orden.`,
+      );
+    }
     // Parcial = monto explícito menor al saldo. Vive en `pending_payment` (la
     // orden "permanece" ahí) y en una orden ya enviada que se paga con datáfono
     // al entregar: una remisión rechazada no se cobra, y su valor queda de saldo

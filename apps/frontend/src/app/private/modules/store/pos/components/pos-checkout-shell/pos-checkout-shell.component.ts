@@ -43,6 +43,7 @@ import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pi
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
 import { PosCustomerQuickEditComponent } from '../pos-customer-quick-edit/pos-customer-quick-edit.component';
 import { isSharedFinalConsumerCustomer } from '../../utils/customer-quick-edit.util';
+import { returnedMoneyBlocker } from '../../utils/returned-money.util';
 import {
   PosEntregaStepComponent,
   EntregaChoice,
@@ -3136,6 +3137,12 @@ export class PosCheckoutShellComponent {
           // el cajero se entera por un aviso explícito, no por el silencio.
           if (shippingWarning) {
             this.toastService.warning(shippingWarning, 'Envío conservado');
+          }
+          // Antes de pasar a Cobro: aquí se pediría el total, no lo que falta.
+          const blocker = returnedMoneyBlocker(order);
+          if (blocker) {
+            this.toastService.error(blocker);
+            return;
           }
           // CP-POS-MODAL-SCOPE-001 / Phase F.10 — after a successful PUT /editor
           // the cashier must be able to Cobrar without leaving the shell. Flip

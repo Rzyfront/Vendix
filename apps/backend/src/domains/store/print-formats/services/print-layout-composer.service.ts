@@ -64,6 +64,8 @@ interface ComposerRefundsSection {
     refunded_amount_formatted?: string;
     /** Parte de líneas canceladas antes de entregar: ya no está en el total. */
     refunded_on_cancelled_amount?: number;
+    /** El total ya bajó por dinero devuelto como descuento (solo el tiquete de venta). */
+    discounted_from_total?: boolean;
     nc_covered_amount: number;
     nc_covered_amount_formatted?: string;
     /** QUI-1300 — desglose acumulado (opcional: ausente en fixtures de paridad). */
@@ -1845,6 +1847,15 @@ export class PrintLayoutComposerService {
     const netTotal =
       grandTotal - (refundedAmount - Number(totals.refunded_on_cancelled_amount || 0));
     const netFormatted = `$${netTotal.toLocaleString('es-CO')}`;
+    // El total impreso ya trae el descuento: se parte del valor anterior para que
+    // «Reembolsado» y «Neto» sumen.
+    const beforeRow = totals.discounted_from_total
+      ? `<tr data-element-id="rf_before" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+            <td class="total-label">Total antes de devoluciones:</td>
+            <td class="total-val">${esc(money(undefined, netTotal + refundedAmount))}</td>
+          </tr>
+          `
+      : '';
 
     const headerLines = headers
       .map((h) => {
@@ -1939,7 +1950,7 @@ export class PrintLayoutComposerService {
         <div class="section-label">REEMBOLSOS</div>
         ${productsTable}${headerLines}
         <table class="totals-table">
-          ${breakdownRows.length > 0 ? `${breakdownRows.join('')}\n          ` : ''}<tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+          ${breakdownRows.length > 0 ? `${breakdownRows.join('')}\n          ` : ''}${beforeRow}<tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
             <td class="total-label">Reembolsado:</td>
             <td class="total-val discount">-${esc(money(totals.refunded_amount_formatted, refundedAmount))}</td>
           </tr>

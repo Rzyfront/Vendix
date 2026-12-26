@@ -714,6 +714,53 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
   });
 
+  for (const [label, request] of [
+    ['efectivo', { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 1000 }],
+    ['efectivo con propina', { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 1100, tip_amount: 100 }],
+    ['datáfono con propina', { paymentMethod: { id: '2', type: 'card' }, tip_amount: 100 }],
+    ['billetera con propina', { paymentMethod: { id: '4', type: 'wallet' }, metadata: { walletId: 88 }, tip_amount: 100 }],
+    ['dos medios', { paymentMethod: { id: '1', type: 'cash' }, payments: [
+      { store_payment_method_id: 1, amount: 600 }, { store_payment_method_id: 2, amount: 400 },
+    ] }],
+  ] as const) {
+    it(`un carrito atado a una orden con un abono devuelto en parte no se cobra (${label})`, async () => {
+      getOrderById.and.returnValue(of({
+        order_number: 'ORD-41', tip_amount: 0, payments: [{ id: 1, state: 'partially_refunded' }],
+      }));
+      await expectAsync(firstValueFrom(service.processSaleWithPayment(cart, request as any, 'current_user')))
+        .toBeRejectedWithError(/ORD-41 tiene un abono devuelto en parte. Cobra lo que falta desde el detalle/);
+      expect(flowPayOrder).not.toHaveBeenCalled();
+      expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+    });
+
+    it(`con el abono devuelto completo como descuento tampoco se cobra (${label})`, async () => {
+      getOrderById.and.returnValue(of({
+        order_number: 'ORD-41', tip_amount: 0, payments: [{ id: 1, state: 'refunded' }],
+        refunds: [{ state: 'completed', order_effect: 'discount' }],
+      }));
+      await expectAsync(firstValueFrom(service.processSaleWithPayment(cart, request as any, 'current_user')))
+        .toBeRejectedWithError(/ORD-41 tiene un descuento por una devolución. Cobra lo que falta desde el detalle/);
+      expect(flowPayOrder).not.toHaveBeenCalled();
+      expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const refund of [
+    { state: 'completed', order_effect: 'owed' },
+    { state: 'completed', order_effect: null },
+    { state: 'failed', order_effect: 'discount' },
+  ]) {
+    it(`una devolución ${refund.state} con efecto «${refund.order_effect ?? 'ninguno'}» se cobra igual que siempre`, async () => {
+      getOrderById.and.returnValue(of({
+        order_number: 'ORD-41', tip_amount: 0, payments: [{ id: 1, state: 'refunded' }], refunds: [refund],
+      }));
+      await firstValueFrom(service.processSaleWithPayment(cart, {
+        paymentMethod: { id: '2', type: 'card' }, tip_amount: 100,
+      } as any, 'current_user'));
+      expect(flowPayOrder).toHaveBeenCalledTimes(1);
+    });
+  }
+
   it('clears a persisted adopted-order tip through flow/pay, not the untipped legacy payment API', async () => {
     getOrderById.and.returnValue(of({ tip_amount: 100, payments: [] }));
     await firstValueFrom(service.processSaleWithPayment(cart, {

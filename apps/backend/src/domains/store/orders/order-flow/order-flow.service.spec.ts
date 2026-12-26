@@ -8771,6 +8771,78 @@ describe('OrderFlowService.payOrder — B4/B8 delivered/finished sin pago liquid
     expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(due);
   });
 
+  describe('pedido de 100.000 con abono de 40.000 y 20.000 devueltos: el valor pedido frente a lo que debe', () => {
+    const buildReturned = (effect: 'discount' | 'owed', method = 'cash') => {
+      const due = effect === 'discount' ? 60000 : 80000;
+      const h = buildHarness({
+        preClaimState: 'created',
+        sale: { grand_total: effect === 'discount' ? 80000 : 100000, remaining_balance: due },
+        payments: [{ id: 1, state: 'partially_refunded', amount: 40000, withheld_amount: 0 }],
+        refunds: [{
+          state: 'completed', amount: 20000, payment_id: 1, refund_items: [], order_effect: effect,
+          order_discount_amount: effect === 'discount' ? 20000 : 0,
+        }],
+      });
+      h.prismaMock.store_payment_methods.findFirst.mockResolvedValue({
+        id: 1, system_payment_method: { type: method, processing_mode: 'DIRECT' },
+      });
+      jest.spyOn(h.service as any, 'hasPendingKitchenItems').mockResolvedValue(false);
+      return { ...h, due };
+    };
+
+    it.each(
+      (['discount', 'owed'] as const).flatMap((effect) =>
+        (['cash', 'card', 'bank_transfer'] as const).map((method) => [effect, method] as const),
+      ),
+    )('%s con %s: pedir los 100.000 del carrito se rechaza y no guarda nada', async (effect, method) => {
+      const h = buildReturned(effect, method);
+
+      const error: any = await h.service
+        .payOrder(ORDER_ID, { ...DTO, amount: 100000, amount_received: 100000 })
+        .catch((failure: any) => failure);
+
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('POS_DRAFT_DUPLICATE_ORDER_001');
+      expect(JSON.stringify(error.getResponse())).toContain('Cobra lo que falta desde el detalle de la orden');
+      expect(h.prismaMock.payments.create).not.toHaveBeenCalled();
+      expect(h.cashMovement).not.toHaveBeenCalled();
+      // La orden vuelve a «Creada»: se puede cobrar desde el detalle.
+      expect(h.prismaMock.orders.updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ state: 'created' }) }),
+      );
+    });
+
+    it.each(['discount', 'owed'] as const)('%s: desde el detalle cobra el saldo y el efectivo de más sale como vuelto', async (effect) => {
+      const h = buildReturned(effect);
+
+      const result: any = await h.service.payOrder(ORDER_ID, { ...DTO, amount_received: 100000 });
+
+      expect(h.prismaMock.payments.create).toHaveBeenCalledTimes(1);
+      expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(h.due);
+      expect(Number(result.payment.change)).toBe(100000 - h.due);
+    });
+
+    it('pedir exactamente el saldo se cobra', async () => {
+      const h = buildReturned('owed');
+
+      await h.service.payOrder(ORDER_ID, { ...DTO, amount: 80000, amount_received: 80000 });
+
+      expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(80000);
+    });
+
+    it('sin dinero devuelto, un valor mayor se sigue ignorando y se cobra el saldo', async () => {
+      const h = buildHarness({
+        preClaimState: 'created', sale: { grand_total: 100000, remaining_balance: 60000 },
+        payments: [{ id: 1, state: 'succeeded', amount: 40000, withheld_amount: 0 }],
+      });
+      jest.spyOn(h.service as any, 'hasPendingKitchenItems').mockResolvedValue(false);
+
+      await h.service.payOrder(ORDER_ID, { ...DTO, amount: 100000, amount_received: 100000 });
+
+      expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(60000);
+    });
+  });
+
   // Pedido de 100.000 con abono de 40.000 devuelto completo.
   it.each([
     ['descuento', 'discount', 60000, 40000],

@@ -29,6 +29,7 @@ import {
   scannedBarcodeOf,
   resolveStockUnitsConsumed,
 } from '../utils/line-units.util';
+import { returnedMoneyBlocker } from '../utils/returned-money.util';
 import {
   PaymentMethod,
   PaymentRequest,
@@ -1532,10 +1533,12 @@ export class PosPaymentService {
     // start another tender against a pending provider charge, and clear an old
     // tip through flow/pay rather than the legacy endpoint (which has no tip
     // contract and could collect an invisible residual balance).
-    if (!(paymentRequest.tip_amount != null && paymentRequest.tip_amount > 0) &&
-        previousTipOnOrder === undefined) {
+    if (previousTipOnOrder === undefined) {
+      const hasNewTip = paymentRequest.tip_amount != null && paymentRequest.tip_amount > 0;
       return this.ordersService.getOrderById(String(orderId)).pipe(switchMap((order) => {
-        const pendingDigital = order.payments?.find((payment) =>
+        const blocker = returnedMoneyBlocker(order);
+        if (blocker) return throwError(() => new Error(blocker));
+        const pendingDigital = !hasNewTip && order.payments?.find((payment) =>
           payment.state === 'pending' &&
           ['wallet', 'wompi'].includes(
             payment.store_payment_method?.system_payment_method?.type ?? '',
