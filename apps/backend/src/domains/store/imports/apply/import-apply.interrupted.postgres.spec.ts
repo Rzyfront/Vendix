@@ -1172,5 +1172,116 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       expect(await markOf(job)).toEqual(mark);
       expect(await itemsOf(job)).toEqual([]);
     });
+
+    /**
+     * Como dueño, quiero que si una actualización de proveedores se cortó y
+     * nunca la continué, el resumen diga cuáles alcanzaron a cambiar y no
+     * quede guardado ningún dato personal de ellos.
+     */
+    describe('a page that only updates (u6-34)', () => {
+      const before = (tag: string, i: number) => ({
+        name: `Proveedor ${tag} ${i}`, code: `P${i}-${tag}`, tax_id: `90${digits().slice(-7)}`, document_type: 'NIT',
+        email: `viejo-${i}-${tag}@harness.test`.toLowerCase(), phone: `601${digits().slice(-7)}`, bank_name: 'Banco Uno', bank_account_number: `11-${digits()}`,
+      });
+      /** `n` suppliers of the store and a file that changes them, cut with `written` of them changed. */
+      async function cutUpdate(store: SpecStore, n: number, written?: number) {
+        const tag = uid();
+        const old: any[] = [];
+        for (let i = 1; i <= n; i += 1) old.push(await db().suppliers.create({ data: { organization_id: store.organization_id, store_id: store.store_id, ...before(tag, i) } }));
+        const rows: Data[] = old.map((s, i) => ({ code: s.code, name: s.name, email: `nuevo-${i}-${tag}@harness.test`.toLowerCase(), phone: `300${digits().slice(-7)}`, bank_account_number: `22-${digits()}` }));
+        const job = await createRun(store, [{ target: 'suppliers', rows }]);
+        await db().import_tables.updateMany({
+          where: { run_id: job.run_id },
+          data: { movement: 'upsert', row_ledger: { received: n, first_row: 1, last_row: n, discarded: [] } },
+        });
+        for (const [i, row] of (await rowsOf(job)).entries()) await db().import_staging_rows.update({ where: { id: row.id }, data: { action: 'update', existing_id: old[i].id } });
+        await kill(store, job, 'suppliers', 'writer', 1, written);
+        expect(await reconcile(store, job)).toBe('partial');
+        const secrets = old.flatMap((s) => [s.tax_id, s.email, s.phone, s.bank_account_number]);
+        return { job, old, rows, secrets };
+      }
+      const suppliersOf = (old: any[]): Promise<any[]> => db().suppliers.findMany({ where: { id: { in: old.map((s) => s.id) } }, orderBy: { id: 'asc' } });
+      const leaked = async (job: ImportApplyJobData, secrets: string[]) => {
+        const text = JSON.stringify(await markOf(job));
+        return secrets.filter((value) => text.includes(value));
+      };
+
+      it('at the deadline the page is recognised and nothing personal stays in its mark', async () => {
+        const { job, old, rows, secrets } = await cutUpdate(a, 4, 2);
+        const other = await cutUpdate(b, 2);
+        await db().import_runs.update({ where: { id: other.job.run_id }, data: { undo_until: at(20) } });
+        expect(await leaked(job, secrets)).toEqual(secrets);
+        const [stored, untouched] = [await suppliersOf(old), await kept(other.job)];
+
+        expect(failuresOf(await sweep(), job)).toEqual([]);
+
+        expect(await runOf(job)).toMatchObject({ ...CLOSED, counters: { created: 0, updated: 2, errors: 0 } });
+        expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated', 'updated', 'pending', 'pending']);
+        expect((await itemsOf(job)).map((i) => [i.entity, i.entity_id, i.action, i.before])).toEqual(old.slice(0, 2).map((s) => ['suppliers', s.id, 'updated', null]));
+        expect(await leaked(job, [...secrets, ...rows.flatMap((r) => [r.email, r.phone, r.bank_account_number] as string[])])).toEqual([]);
+        expect(JSON.stringify(await markOf(job))).not.toContain('originals');
+        expect(await rowsOf(job)).toEqual([]);
+        // The close writes nothing in the store, nor in the import of the other one.
+        expect(await suppliersOf(old)).toEqual(stored);
+        const now = JSON.parse(await kept(other.job));
+        expect(now[3]).toEqual(JSON.parse(untouched)[3]);
+        expect((await runOf(other.job)).status).toBe('partial');
+      });
+
+      it('closed before its deadline, the items say what each supplier was, so the undo gives it back', async () => {
+        const { job, old, rows } = await cutUpdate(a, 3, 2);
+        // Somebody changed the second one after the cut.
+        await db().suppliers.update({ where: { id: old[1].id }, data: { phone: '6019999999' } });
+        expect(await inStore(a, () => control().closePartial({ id: job.run_id, store_id: a.store_id }, 'auto_closed', at(8)))).toBe(true);
+        const items = await itemsOf(job);
+        expect(items).toHaveLength(1);
+        expect(items[0]).toMatchObject({
+          entity: 'suppliers', entity_id: old[0].id, action: 'updated', undo_mode: 'best_effort', after_hash: expect.any(String),
+          before: { email: old[0].email, phone: old[0].phone, bank_account_number: old[0].bank_account_number, tax_id: old[0].tax_id },
+          after: { email: rows[0].email, phone: rows[0].phone, bank_account_number: rows[0].bank_account_number, tax_id: old[0].tax_id },
+        });
+        expect((await outcomesOf(job)).map(([, ...rest]) => rest)).toEqual([['updated', null], ['error', 'IMPORT_ROW_INTERRUPTED'], ['pending', null]]);
+      });
+
+      it('within its deadline «Continuar» goes on as always: every supplier changes and `before` is the one of the first attempt', async () => {
+        const { job, old, rows, secrets } = await cutUpdate(a, 3, 2);
+        // Eight days after it was created it loses its headers; it can still be continued.
+        await db().import_runs.update({ where: { id: job.run_id }, data: { created_at: at(-8), undo_until: at(2) } });
+        expect(failuresOf(await sweep(0), job)).toEqual([]);
+        expect(await leaked(job, secrets)).toEqual(secrets);
+        expect(await goOn(a, job)).toBe('completed');
+        expect((await suppliersOf(old)).map((s) => s.email)).toEqual(rows.map((r) => r.email));
+        expect((await itemsOf(job)).map((i) => [i.entity_id, i.action, i.before.phone])).toEqual(old.map((s) => [s.id, 'updated', s.phone]));
+        expect((await runOf(job)).counters).toMatchObject({ created: 0, updated: 3, errors: 0 });
+        expect(await markOf(job)).toEqual([null]);
+      });
+
+      it('products: the ones the page changed come out as updated, and the variant it added as created', async () => {
+        const tag = uid();
+        const product = await db().products.create({
+          data: { store_id: a.store_id, name: `Vieja ${tag}`, slug: `vieja-${tag}`.toLowerCase(), sku: `V-${tag}`, base_price: 1_000, cost_price: 400, state: 'active' },
+        });
+        const still = await db().products.create({
+          data: { store_id: a.store_id, name: `Quieta ${tag}`, slug: `quieta-${tag}`.toLowerCase(), sku: `Q-${tag}`, base_price: 1_000, state: 'active' },
+        });
+        const rows: Data[] = [
+          { name: `Nueva ${tag}`, sku: `V-${tag}`, base_price: 2_000 },
+          { parent_sku: `V-${tag}`, sku: `V-${tag}-M`, variant_size: 'M', base_price: 2_200 },
+          { name: `Movida ${tag}`, sku: `Q-${tag}`, base_price: 3_000 },
+        ];
+        const job = await createRun(a, [{ target: 'products', rows }]);
+        await db().import_tables.updateMany({ where: { run_id: job.run_id }, data: { movement: 'upsert', row_ledger: { received: 3, first_row: 1, last_row: 3, discarded: [] } } });
+        const [first, second, third] = await rowsOf(job);
+        await db().import_staging_rows.updateMany({ where: { id: { in: [first.id, second.id] } }, data: { action: 'update', existing_id: product.id, group_key: first.group_key } });
+        await db().import_staging_rows.updateMany({ where: { id: third.id }, data: { action: 'update', existing_id: still.id } });
+        await kill(a, job, 'products', 'writer', 1, 2);
+        expect(await reconcile(a, job)).toBe('partial');
+        expect(await inStore(a, () => control().closePartial({ id: job.run_id, store_id: a.store_id }, 'auto_closed', at(8)))).toBe(true);
+        expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated', 'created', 'pending']);
+        const [item] = await itemsOf(job, 'products');
+        expect(item).toMatchObject({ action: 'updated', entity_id: product.id, before: { name: `Vieja ${tag}` }, after: { name: `Nueva ${tag}` } });
+        expect((await itemsOf(job, 'product_variants')).map((i) => i.action)).toEqual(['created']);
+      });
+    });
   });
 });
