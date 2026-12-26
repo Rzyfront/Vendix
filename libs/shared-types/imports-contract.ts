@@ -2511,7 +2511,7 @@ export interface ImportRevertPreview {
     pending: number;
     /** Adjustments nobody has asked for yet; absent when it cannot be told. */
     unrequested?: number;
-    /** Who rejected the ones of `rejected`, and why: those no longer wait. */
+    /** Who rejected the ones that no longer wait, and why; also the ones somebody else asked for, which `rejected` leaves out. */
     rejections?: ImportRevertRejection[];
   };
   /** Of `to_revert`, what the last undo left blocked or failed and can be tried again now. */

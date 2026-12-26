@@ -84,6 +84,7 @@ import { importCanReadTarget } from '../reports/import-report-permissions';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   PROBE_VARIANT_ENTITY,
+  PosteriorProbeShared,
   revertBlockRule,
   type PosteriorProbeCtx,
   type RevertBlockRule,
@@ -342,8 +343,9 @@ export type ImportRevertPlanEffect = Pick<
  *   transaction (the PUC of u3-09 asks for it; default one item or group);
  * - `revertReferences`: records each item points to (§9.5 «Cada adaptador
  *   dependiente declara qué registros referencia»), read-only;
- * - `requestRevertApprovals` / `revertApprovalState`: «Solicitar aprobación de
- *   la reversión» (u3-05) and how those requests are going.
+ * - `requestRevertApprovals` / `revertApprovalState` / `revertRejections`:
+ *   «Solicitar aprobación de la reversión» (u3-05), how those requests are
+ *   going and, for the result, who rejected which.
  * A handler that must undo what it wrote throws an error with a typed
  * `reason` (`RevertBlockReason`); the item rolls back and stays `blocked`.
  */
@@ -363,6 +365,8 @@ export interface ImportRevertHandler {
   requestRevertApprovals?(items: ImportRunItem[]): Promise<ImportRevertApprovalCounts>;
   /** State of those requests, read-only; `required` counts what needs one, asked for or not. */
   revertApprovalState?(items: ImportRunItem[], db: ImportApplyDb): Promise<ImportRevertApprovalCounts>;
+  /** Only who said no to each item; `closed` = out of time, what was answered stands. */
+  revertRejections?(items: ImportRunItem[], db: ImportApplyDb, closed: boolean): Promise<{ item_id: number; gate_id: number }[]>;
 }
 
 export interface ImportRevertApprovalCounts {
@@ -370,7 +374,7 @@ export interface ImportRevertApprovalCounts {
   approved: number;
   rejected: number;
   pending: number;
-  /** `revertApprovalState`: the rejected items, with the request that says who and why. */
+  /** `revertApprovalState`: the rejected items, also for somebody else, with the request that says who and why. */
   rejections?: { item_id: number; gate_id: number }[];
 }
 
@@ -385,7 +389,7 @@ export function isRevertCapableHandler(handler: unknown): handler is ImportRever
 export type ImportRevertTxCtx = RevertCtx & { attempt?: EntryReversalAttempt };
 
 /** Context of the probes in read mode: a preview says which blocked records are NOT tried again. */
-export type ImportRevertProbeCtx = RevertCtx & Pick<PosteriorProbeCtx, 'kept_item_ids'>;
+export type ImportRevertProbeCtx = RevertCtx & Pick<PosteriorProbeCtx, 'kept_item_ids' | 'shared'>;
 
 // ─── Planner (pure) ─────────────────────────────────────────────────────────
 
@@ -1315,8 +1319,11 @@ export abstract class ImportRevertStore {
     run: ImportRevertRunRow,
     options?: { ids?: readonly number[]; full?: boolean },
   ): Promise<ImportRunItem[]>;
-  /** Every item of the run, whatever an undo decided, without the heavy JSON columns. */
-  abstract allItems(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRunItem[]>;
+  /**
+   * Every item of the run, whatever an undo decided, without the heavy JSON
+   * columns. `settled` leaves the live ones out (whoever asks already has them).
+   */
+  abstract allItems(db: ImportApplyDb, run: ImportRevertRunRow, options?: { settled?: boolean }): Promise<ImportRunItem[]>;
   /**
    * What an EARLIER undo left `blocked` or `failed` goes back to `pending`
    * before trying it again: the probes count a blocked item of the run as
@@ -1582,29 +1589,35 @@ export class ImportRevertEngine {
   /**
    * How the undos so far left the run, in the records of the preview. Read
    * from the items, so it also tells an undo started by somebody else.
+   * `known` = what a preview just read of the live ones.
    */
-  async soFar(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRevertRecords[]> {
-    return importRevertRecordRows((await this.outcome(db, run)).records);
+  async soFar(db: ImportApplyDb, run: ImportRevertRunRow, known?: ImportRevertPlanData): Promise<ImportRevertRecords[]> {
+    return importRevertRecordRows((await this.outcome(db, run, known)).records);
   }
 
   /** The records of {@link soFar}. */
-  async outcome(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRevertDecided> {
-    const tables = await this.store.tables(db, run);
-    const items = (await this.store.allItems(db, run)).flatMap((item) => {
-      const target = this.targetOf(item, tables);
-      return target ? [{ ...item, target, node: importRevertNodeOf(item.entity, target) }] : [];
-    });
-    const effects = await this.store.effects(db, run, items.map((i) => i.id));
+  async outcome(db: ImportApplyDb, run: ImportRevertRunRow, known?: ImportRevertPlanData): Promise<ImportRevertDecided> {
+    const tables = known?.tables ?? (await this.store.tables(db, run));
+    const alive: ImportRunItem[] = known ? [...known.live, ...known.unavailable] : [];
+    const aliveIds = new Set(alive.map((i) => i.id));
+    const read = (await this.store.allItems(db, run, { settled: known !== undefined })).filter((i) => !aliveIds.has(i.id));
+    const items = [...alive, ...read]
+      .sort((a, b) => a.id - b.id)
+      .flatMap((item) => {
+        const target = this.targetOf(item, tables);
+        return target ? [{ ...item, target, node: importRevertNodeOf(item.entity, target) }] : [];
+      });
+    const effects = [...(known?.effects ?? []), ...(await this.store.effects(db, run, read.map((i) => i.id)))].sort(
+      (a, b) => a.id - b.id,
+    );
     const references = await this.store.references(db, run, items.filter(isVariant));
     const links = importRevertLinks(effects, references);
     const expired = !importUndoWindowOpen(run.undo_until, new Date(this.clock.now()));
     const waits = items.some((i) => i.revert_status === 'blocked' && i.revert_reason === 'approval_required');
     let rejected: ReadonlyMap<number, ImportRevertRejected> = new Map();
-    if (waits && !expired) {
-      // A request belongs to who asked for it: the one who undid it, not who looks at the result.
-      const by = (await this.store.latestRevert(db, run))?.user_id;
+    if (waits) {
       const live = items.filter((i) => IMPORT_REVERT_LIVE_STATUSES.includes(i.revert_status));
-      rejected = (await this.approvals(db, run, live, by)).rejected;
+      rejected = await this.rejections(db, run, live, expired);
     }
     const records = importRevertRecords(items, links, (item) => {
       const outcome = importRevertItemOutcome(item);
@@ -1616,6 +1629,45 @@ export class ImportRevertEngine {
   }
 
   /**
+   * Who rejected the undo of each of `items`, read as the person who undid
+   * last: the result is the same for whoever looks at it.
+   */
+  private async rejections(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    items: readonly ImportRevertItem[],
+    closed: boolean,
+  ): Promise<Map<number, ImportRevertRejected>> {
+    const byTarget = new Map<ImportTargetKey, ImportRevertItem[]>();
+    for (const item of items) {
+      if (this.handler(item.target)?.revertRejections) pushTo(byTarget, item.target, item);
+    }
+    if (byTarget.size === 0) return new Map();
+    const gates = new Map<number, number>();
+    const read = async () => {
+      for (const [target, list] of byTarget) {
+        for (const { item_id, gate_id } of (await this.handler(target)?.revertRejections?.(list, db, closed)) ?? []) gates.set(item_id, gate_id);
+      }
+    };
+    const ctx = RequestContextService.getContext();
+    const by = (await this.store.latestRevert(db, run))?.user_id;
+    if (ctx && by !== undefined && by !== ctx.user_id) await RequestContextService.runIsolated({ ...ctx, user_id: by }, read);
+    else await read();
+    return this.rejectedBy(db, run, gates);
+  }
+
+  /** Name and reason of the request (`gates`) that rejected each item. */
+  private async rejectedBy(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    gates: ReadonlyMap<number, number>,
+  ): Promise<Map<number, ImportRevertRejected>> {
+    if (gates.size === 0) return new Map();
+    const who = await this.store.rejections(db, run, [...new Set(gates.values())]);
+    return new Map([...gates].map(([itemId, gateId]) => [itemId, who.get(gateId) ?? { by: null, reason: null }]));
+  }
+
+  /**
    * Requests of `items` as they are NOW: somebody may have approved or
    * rejected one since they were asked for. `null` counts when no module of
    * them can say it.
@@ -1624,8 +1676,6 @@ export class ImportRevertEngine {
     db: ImportApplyDb,
     run: ImportRevertRunRow,
     items: readonly Pick<ImportRevertItem, 'id' | 'target'>[],
-    /** Who asked for them; by default, who asks now. */
-    userId?: number,
   ): Promise<{ counts: ImportRevertApprovalTotals | null; rejected: Map<number, ImportRevertRejected> }> {
     const byTarget = new Map<ImportTargetKey, number[]>();
     for (const item of items) {
@@ -1633,32 +1683,20 @@ export class ImportRevertEngine {
     }
     const counts: ImportRevertApprovalTotals = { requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 0 };
     const gates = new Map<number, number>();
-    const read = async () => {
-      for (const [target, ids] of byTarget) {
-        const full = await this.store.liveItems(db, run, { ids, full: true });
-        const found = await this.handler(target)?.revertApprovalState?.(full, db);
-        if (!found) continue;
-        const requested = found.approved + found.rejected + found.pending;
-        counts.requested += requested;
-        // `required` also has the approved ones: what is left was never asked for.
-        counts.unrequested += Math.max(0, found.required - requested);
-        counts.approved += found.approved;
-        counts.rejected += found.rejected;
-        counts.pending += found.pending;
-        for (const { item_id, gate_id } of found.rejections ?? []) gates.set(item_id, gate_id);
-      }
-    };
-    const ctx = RequestContextService.getContext();
-    if (ctx && userId !== undefined && userId !== ctx.user_id) {
-      await RequestContextService.runIsolated({ ...ctx, user_id: userId }, read);
-    } else {
-      await read();
+    for (const [target, ids] of byTarget) {
+      const full = await this.store.liveItems(db, run, { ids, full: true });
+      const found = await this.handler(target)?.revertApprovalState?.(full, db);
+      if (!found) continue;
+      const requested = found.approved + found.rejected + found.pending;
+      counts.requested += requested;
+      // `required` also has the approved ones: what is left was never asked for.
+      counts.unrequested += Math.max(0, found.required - requested);
+      counts.approved += found.approved;
+      counts.rejected += found.rejected;
+      counts.pending += found.pending;
+      for (const { item_id, gate_id } of found.rejections ?? []) gates.set(item_id, gate_id);
     }
-    const who = gates.size > 0 ? await this.store.rejections(db, run, [...new Set(gates.values())]) : new Map<number, ImportRevertRejected>();
-    return {
-      counts: byTarget.size > 0 ? counts : null,
-      rejected: new Map([...gates].map(([itemId, gateId]) => [itemId, who.get(gateId) ?? { by: null, reason: null }])),
-    };
+    return { counts: byTarget.size > 0 ? counts : null, rejected: await this.rejectedBy(db, run, gates) };
   }
 
   /**
@@ -2197,7 +2235,7 @@ export class ImportRevertService {
     const kept_item_ids = [...data.live, ...data.unavailable]
       .filter((i) => i.revert_status !== 'pending' && !inScope.has(i.id))
       .map((i) => i.id);
-    const signals = await this.engine.probe(run, plan.scope, { revert_public_id: randomUUID(), now, kept_item_ids }, true, tx);
+    const signals = await this.engine.probe(run, plan.scope, { revert_public_id: randomUUID(), now, kept_item_ids, shared: new PosteriorProbeShared() }, true, tx);
     const { held } = this.engine.blocks(data, plan.scope, signals);
     const blocks = [...held.values()].filter((b) => inScope.has(b.item_id)).sort((a, b) => a.item_id - b.item_id);
     // What is already gone (undone, or deleted by hand) does not hold anything.
@@ -2269,7 +2307,7 @@ export class ImportRevertService {
         ? { retryable: { blocked: this.engine.retryable(data, signals, 'blocked'), failed: this.engine.retryable(data, signals, 'failed') } }
         : {}),
       nodes: [...new Set([...plan.nodes, ...this.byModule(data, unavailable).map(({ target }) => target)])],
-      ...(touched ? { so_far: await this.engine.soFar(db, run) } : {}),
+      ...(touched ? { so_far: await this.engine.soFar(db, run, data) } : {}),
       unavailable: unavailable.length,
       unavailable_by_module: this.byModule(data, unavailable),
       unrecognised: adoption.unrecognised + adoption.gone + (await this.interrupted.toCheck(db, run.store_id, run.id)),
@@ -3419,18 +3457,18 @@ export class PrismaImportRevertStore extends ImportRevertStore {
     run: ImportRevertRunRow,
     options: { ids?: readonly number[]; full?: boolean } = {},
   ): Promise<ImportRunItem[]> {
-    return this.items(db, run, options, true);
+    return this.items(db, run, options, 'live');
   }
 
-  async allItems(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRunItem[]> {
-    return this.items(db, run, { full: false }, false);
+  async allItems(db: ImportApplyDb, run: ImportRevertRunRow, options: { settled?: boolean } = {}): Promise<ImportRunItem[]> {
+    return this.items(db, run, { full: false }, options.settled ? 'settled' : 'all');
   }
 
   private async items(
     db: ImportApplyDb,
     run: ImportRevertRunRow,
     options: { ids?: readonly number[]; full?: boolean },
-    live: boolean,
+    which: 'live' | 'settled' | 'all',
   ): Promise<ImportRunItem[]> {
     if (options.ids && options.ids.length === 0) return [];
     const heavy = options.full === false
@@ -3445,7 +3483,8 @@ export class PrismaImportRevertStore extends ImportRevertStore {
           i."revert_id", i."reverted_at"
         FROM "import_run_items" i
         WHERE i."run_id" = ${run.id} AND ${tenantSql(storeScope(run.store_id), 'i')}
-          ${live ? Prisma.sql`AND i."revert_status" IN ('pending', 'blocked', 'failed')` : Prisma.empty}
+          ${which === 'live' ? Prisma.sql`AND i."revert_status" IN ('pending', 'blocked', 'failed')` : Prisma.empty}
+          ${which === 'settled' ? Prisma.sql`AND i."revert_status" NOT IN ('pending', 'blocked', 'failed')` : Prisma.empty}
           ${options.ids ? Prisma.sql`AND i."id" = ANY(${[...options.ids]}::bigint[])` : Prisma.empty}
         ORDER BY i."id"`,
     );

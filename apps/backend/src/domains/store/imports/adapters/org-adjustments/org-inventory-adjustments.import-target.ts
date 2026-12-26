@@ -725,6 +725,16 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return this.askEachStore(await this.itemsByStore(db, own), (group) => this.readRevertApprovals(group, db));
   }
 
+  override async revertRejections(items: ImportRunItem[], db: Db, closed: boolean): Promise<{ item_id: number; gate_id: number }[]> {
+    const runStore = Number(RequestContextService.getStoreId());
+    const own = items.filter((item) => item.store_id === runStore);
+    const out: { item_id: number; gate_id: number }[] = [];
+    for (const [store, group] of await this.itemsByStore(db, own)) {
+      out.push(...(await this.inStoreTenant(store, () => this.readRevertRejections(group, db, closed))));
+    }
+    return out;
+  }
+
   /** Every store opens its requests before the run waits for any of them. */
   private async askEachStore<T>(
     groups: StoreGroups<T>,

@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { TestingModule } from '@nestjs/testing';
 import type { Prisma } from '@prisma/client';
+import { Workbook } from 'exceljs';
 import { RequestContextService } from '@common/context/request-context.service';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -304,6 +305,14 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     });
     await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
   }
+  /** Name and reason of each row of the file of what stays. */
+  const reasonsInFile = async (who: SpecStore, job: ImportApplyJobData): Promise<[string, string][]> => {
+    const book = new Workbook();
+    await book.xlsx.load((await inStore(who, () => service.latestBlockedFile(job.public_id))).buffer as never);
+    const out: [string, string][] = [];
+    book.worksheets[0].eachRow((row, n) => void (n > 1 && out.push([row.getCell(5).text, row.getCell(6).text])));
+    return out;
+  };
   const failure = async (promise: Promise<unknown>): Promise<any> =>
     promise.then(
       () => {
@@ -800,10 +809,101 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       expect.objectContaining({ label: `Gorra ${tag}`, message: 'Rechazada por Marta Ruiz: El conteo ya se cerró' }),
     ]);
     expect(seen.records).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
-    // Another person of the store did not ask for it, and sees the same.
-    expect((await latest({ ...who, user_id: boss.id }))?.so_far).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
-    expect((await inStore(who, () => service.latestBlockedFile(job.public_id))).buffer.length).toBeGreaterThan(0);
+    // Another person of the store did not ask for it, sees the same, and could still ask on their own.
+    const colleague = { ...who, user_id: boss.id };
+    expect((await latest(colleague))?.so_far).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
+    const theirs = (await preview(colleague, job)).preview;
+    expect(theirs.blocked_records).toEqual(seen.blocked_records);
+    expect(theirs.records).toEqual(seen.records);
+    expect(theirs.approval).toEqual({
+      required: 1, requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 1, rejections: seen.approval?.rejections,
+    });
+    // Eight days later, and with sales in between, the file still says who and why.
+    await db().import_runs.update({ where: { id: job.run_id }, data: { undo_until: new Date(Date.now() - HOUR) } });
+    await db().stock_levels.updateMany({ where: { product_id: product.id }, data: { quantity_on_hand: 4 } });
+    expect(await reasonsInFile(who, job)).toEqual([[`Gorra ${tag}`, 'Rechazada por Marta Ruiz: El conteo ya se cerró']]);
+    expect((await latest())?.so_far).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
     expect((await failure(latest(b))).getStatus()).toBe(404);
+  });
+
+  it('one person undoes and another asks for the approval: the rejection is found, and a new request reopens the wait', async () => {
+    const who = await createStore('L');
+    const tag = uid();
+    const rows = products(tag);
+    const job = await createRun(who, 'products', rows);
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    await govern(who, tag);
+    await undo(who, job);
+    const other = await db().users.create({
+      data: { organization_id: who.organization_id, username: `luis-${tag}`, email: `luis-${tag}@harness.test`.toLowerCase(), first_name: 'Luis', last_name: 'Mora', password: 'not-a-real-hash' },
+    });
+    const colleague = { ...who, user_id: other.id };
+    await inStore(colleague, () => service.requestApproval(job.public_id));
+    const gates = await db().workflow_approval_gates.findMany({ where: { store_id: who.store_id }, orderBy: { id: 'asc' } });
+    // Two products and a size; one of the three is rejected.
+    expect(gates).toHaveLength(3);
+    const states = async () => (await inStore(who, () => service.latest(job.public_id)))?.so_far?.find((r) => r.target === 'products');
+    expect(await states()).toMatchObject({ approval: 3, blocked: 0 });
+    await db().workflow_approval_gates.update({ where: { id: gates[0].id }, data: { status: 'rejected', reason: 'No se toca' } });
+    expect(await states()).toMatchObject({ approval: 2, blocked: 1 });
+    expect((await reasonsInFile(who, job)).filter(([, reason]) => reason === 'La aprobación fue rechazada: No se toca')).toHaveLength(1);
+    expect((await preview(who, job)).preview.records).toEqual(expect.arrayContaining([expect.objectContaining({ target: 'products', approval: 2, blocked: 1 })]));
+
+    // The one who undid asks too: theirs is open, so it waits again.
+    await inStore(who, () => service.requestApproval(job.public_id));
+    expect(await states()).toMatchObject({ approval: 3, blocked: 0 });
+  });
+
+  it('the approvals of a large import are read together: as many reads for 30 products as for 3 (u5-22)', async () => {
+    const who = await createStore('N');
+    realCosting();
+    const many = (n: number): Data[] => {
+      const tag = uid();
+      return Array.from({ length: n }, (_, k) => ({ name: `Taza ${tag} ${k}`, sku: `T-${tag}-${k}`, base_price: 100, cost_price: 40, stock_quantity: 5 }));
+    };
+    const jobs: ImportApplyJobData[] = [];
+    for (const n of [3, 30]) {
+      jobs.push(await createRun(who, 'products', many(n)));
+      expect(await load(who, jobs[jobs.length - 1])).toBe('completed');
+    }
+    await govern(who, uid());
+    /** Reads of `fn` over the unscoped client. */
+    const readsOf = async (fn: (client: any) => Promise<unknown>): Promise<number> => {
+      let reads = 0;
+      const counted = (target: any): any =>
+        new Proxy(target, {
+          get: (from, key) => {
+            const value = from[key];
+            if (typeof value === 'function') {
+              return (...args: unknown[]) => {
+                reads += 1;
+                return value.apply(from, args);
+              };
+            }
+            return value && typeof value === 'object' && typeof key === 'string' && !/^[$_]/.test(key) ? counted(value) : value;
+          },
+        });
+      await fn(counted(db()));
+      return reads;
+    };
+    const listo: number[] = [];
+    const asked: number[] = [];
+    for (const job of jobs) {
+      await undo(who, job);
+      await inStore(who, () => service.requestApproval(job.public_id));
+      const ids = (await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'inventory_adjustments' }, select: { id: true } })).map((i: any) => Number(i.id));
+      const gate = await db().workflow_approval_gates.findFirstOrThrow({ where: { store_id: who.store_id, status: 'pending' }, orderBy: { id: 'desc' } });
+      await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { status: 'rejected', reason: 'No' } });
+      const run = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+      const items = ids.map((id: number) => ({ id, target: 'inventory_adjustments' as const }));
+      listo.push(await inStore(who, () => readsOf((client) => engine.outcome(client, run))));
+      asked.push(await inStore(who, () => readsOf(async (client) => {
+        expect((await engine.approvals(client, run, items)).counts).toMatchObject({ requested: ids.length, rejected: 1 });
+      })));
+    }
+    expect(listo[1]).toBe(listo[0]);
+    expect(asked[1]).toBe(asked[0]);
   });
 
   it('two adjustments of one product and warehouse: one round of approvals is enough to undo both', async () => {

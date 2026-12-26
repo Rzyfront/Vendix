@@ -720,7 +720,35 @@ export type PosteriorProbeCtx = Pick<RevertCtx, 'tx' | 'now'> & {
    * so without writing them back to `pending`. Absent = what the rows say.
    */
   kept_item_ids?: readonly number[];
+  /**
+   * Only a preview, which reads the same run page after page: what is equal
+   * for all of them is read once. An undo never passes it: each of its
+   * transactions reads everything again.
+   */
+  shared?: PosteriorProbeShared;
 };
+
+/** See {@link PosteriorProbeCtx.shared}. */
+export class PosteriorProbeShared {
+  readonly runs = new Map<string, Promise<PosteriorProbeRun | null>>();
+  readonly columns = new Map<string, Promise<ReadonlySet<string>>>();
+}
+
+/** `map.get(key)`, read the first time. */
+function once<K, V>(map: Map<K, V>, key: K, read: () => V): V {
+  const known = map.get(key);
+  if (known !== undefined) return known;
+  const value = read();
+  map.set(key, value);
+  return value;
+}
+
+/** Effects by item: a page has hundreds of items and thousands of effects. */
+function byItem(effects: readonly ImportRunEffect[]): Map<number, ImportRunEffect[]> {
+  const out = new Map<number, ImportRunEffect[]>();
+  for (const effect of effects) pushTo(out, effect.item_id, effect);
+  return out;
+}
 
 /**
  * Probe bound to one run and one transaction. Every method returns the
@@ -733,10 +761,9 @@ export class PosteriorActivityProbe {
     readonly now: Date,
     /** See {@link PosteriorProbeCtx.kept_item_ids}. */
     private readonly keptItemIds: readonly number[] | null = null,
+    /** Catalog reads: of this probe, or of the whole preview. */
+    private readonly shared: PosteriorProbeShared = new PosteriorProbeShared(),
   ) {}
-
-  /** Columns of each probed table (catalog read, cached for this probe). */
-  private readonly tableColumns = new Map<string, ReadonlySet<string>>();
 
   /**
    * Probe for the items of `laterActivity(items, ctx)`: loads the run of the
@@ -749,11 +776,10 @@ export class PosteriorActivityProbe {
   ): Promise<PosteriorActivityProbe | null> {
     const first = items[0];
     if (!first) return null;
-    const run = await loadPosteriorProbeRun(ctx.tx, {
-      run_id: first.run_id,
-      store_id: first.store_id,
-    });
-    return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now, ctx.kept_item_ids ?? null) : null;
+    const shared = ctx.shared ?? new PosteriorProbeShared();
+    const { run_id, store_id } = first;
+    const run = await once(shared.runs, `${store_id}:${run_id}`, () => loadPosteriorProbeRun(ctx.tx, { run_id, store_id }));
+    return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now, ctx.kept_item_ids ?? null, shared) : null;
   }
 
   /**
@@ -1000,25 +1026,49 @@ export class PosteriorActivityProbe {
   // ── Dependents (created) and variants ──────────────────────────────────────
 
   /**
-   * First foreign row per record in `dependent`. Ownership of the probed
-   * records carries the tenant predicate; the dependent row also has to be of
-   * the run's organization when it has a tenant column.
+   * First foreign row per record, in the first of `dependents` that has one,
+   * with its index in the list. One query for all of them: a page of a preview
+   * would wait for a dozen round trips. Ownership of the probed records
+   * carries the tenant predicate; the dependent row also has to be of the
+   * run's organization when it has a tenant column.
    */
   private async foreignRows(
     owner: ProbeEntityTable,
     ids: readonly number[],
-    dependent: ProbeDependent,
-  ): Promise<Map<number, number | null>> {
-    const column = ident(dependent.column, 'd');
-    const refColumn = ident(dependent.ref_column ?? 'id', 'd');
-    const ownerScope = owner.via
-      ? this.scopeFor(owner.via.tenant)
-      : this.scopeFor(owner.tenant ?? 'store_id');
+    dependents: readonly ProbeDependent[],
+  ): Promise<Map<number, { at: number; ref_id: number | null }>> {
+    if (ids.length === 0 || dependents.length === 0) return new Map();
+    const branches = dependents.map((dependent, at) => {
+      const column = ident(dependent.column, 'd');
+      const refColumn = ident(dependent.ref_column ?? 'id', 'd');
+      return Prisma.sql`(
+        SELECT DISTINCT ON (${column}) ${at}::int AS at, ${column}::int AS entity_id, ${refColumn}::int AS ref_id
+        FROM ${ident(dependent.table)} d
+        WHERE ${column} IN (SELECT o."id" FROM owned o) ${this.foreignFilter(dependent)}
+        ORDER BY ${column}, ${refColumn})`;
+    });
+    const ownerScope = this.scopeFor(owner.via ? owner.via.tenant : (owner.tenant ?? 'store_id'));
     const ownerJoin = owner.via
       ? Prisma.sql`JOIN ${ident(owner.via.table)} p ON p."id" = ${ident(owner.via.fk, 'e')}`
       : Prisma.empty;
-    const ownerAlias = owner.via ? 'p' : 'e';
+    const rows = await raw<{ at: number; entity_id: number; ref_id: number | null }>(
+      this.tx,
+      importScopedSql`
+        WITH owned AS MATERIALIZED (
+          SELECT e."id" FROM ${ident(owner.table)} e ${ownerJoin}
+          WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(ownerScope, owner.via ? 'p' : 'e')}
+        )
+        SELECT DISTINCT ON (f.entity_id) f.at, f.entity_id, f.ref_id
+        FROM (${Prisma.join(branches, ' UNION ALL ')}) f
+        ORDER BY f.entity_id, f.at`,
+    );
+    return new Map(
+      rows.map((r) => [toId(r.entity_id), { at: toId(r.at), ref_id: r.ref_id === null ? null : toId(r.ref_id) }]),
+    );
+  }
 
+  /** What makes a row of `dependent` (alias `d`) foreign: `AND …`, or nothing. */
+  private foreignFilter(dependent: ProbeDependent): Prisma.Sql {
     const filters: Prisma.Sql[] = [];
     if (dependent.tenant === 'store_id') {
       filters.push(
@@ -1069,28 +1119,9 @@ export class PosteriorActivityProbe {
                       AND f."kind" = ANY(${STOCK_EFFECT_KINDS}::text[])
                       AND f."compensated_by_ref_id" IS NULL))))))`);
     }
-    const extra =
-      filters.length > 0
-        ? Prisma.sql`AND ${Prisma.join(filters, ' AND ')}`
-        : Prisma.empty;
-
-    const rows = await raw<{ entity_id: number; ref_id: number | null }>(
-      this.tx,
-      importScopedSql`
-        SELECT DISTINCT ON (${column}) ${column}::int AS entity_id, ${refColumn}::int AS ref_id
-        FROM ${ident(dependent.table)} d
-        WHERE ${column} IN (
-          SELECT e."id" FROM ${ident(owner.table)} e ${ownerJoin}
-          WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(ownerScope, ownerAlias)}
-        ) ${extra}
-        ORDER BY ${column}, ${refColumn}`,
-    );
-    return new Map(
-      rows.map((r) => [
-        toId(r.entity_id),
-        r.ref_id === null ? null : toId(r.ref_id),
-      ]),
-    );
+    return filters.length > 0
+      ? Prisma.sql`AND ${Prisma.join(filters, ' AND ')}`
+      : Prisma.empty;
   }
 
   /** §9.3 row `created`: a foreign row in a dependent table → `used_downstream`. */
@@ -1104,24 +1135,10 @@ export class PosteriorActivityProbe {
     if (targets.length === 0) return [];
     const ids = [...new Set(targets.map((item) => item.entity_id as number))];
     const firstUse = new Map<number, Found['ref']>();
-    for (const dependent of spec.dependents) {
-      const pending = ids.filter((id) => !firstUse.has(id));
-      if (pending.length === 0) break;
-      const rows = await this.foreignRows(
-        spec.entity_table,
-        pending,
-        dependent,
-      );
-      for (const [entityId, refId] of rows) {
-        // A null reference column (no row id to point at) omits `ref`
-        // instead of reporting id 0; the block itself stays.
-        firstUse.set(
-          entityId,
-          refId === null
-            ? undefined
-            : { ref_table: dependent.table, ref_id: refId },
-        );
-      }
+    for (const [entityId, { at, ref_id }] of await this.foreignRows(spec.entity_table, ids, spec.dependents)) {
+      // A null reference column (no row id to point at) omits `ref`
+      // instead of reporting id 0; the block itself stays.
+      firstUse.set(entityId, ref_id === null ? undefined : { ref_table: spec.dependents[at].table, ref_id });
     }
     return targets
       .filter((item) => firstUse.has(item.entity_id as number))
@@ -1143,32 +1160,21 @@ export class PosteriorActivityProbe {
     if (targets.length === 0) return [];
     const ids = [...new Set(targets.map((t) => t.variant_id))];
     const firstUse = new Map<number, Found['ref']>();
-    for (const reference of references) {
-      const pending = ids.filter((id) => !firstUse.has(id));
-      if (pending.length === 0) break;
-      const rows = await this.foreignRows(
-        PRODUCT_VARIANT_ENTITY_TABLE,
-        pending,
-        {
-          table: reference.table,
-          column: reference.column,
-          ref_column: reference.ref_column,
-          tenant: 'none',
-          own_items: reference.own_items,
-          where: reference.blocks_when,
-        },
-      );
-      for (const [variantId, refId] of rows) {
-        firstUse.set(
-          variantId,
-          refId === null
-            ? undefined
-            : {
-                ref_table: reference.ref_table ?? reference.table,
-                ref_id: refId,
-              },
-        );
-      }
+    const rows = await this.foreignRows(
+      PRODUCT_VARIANT_ENTITY_TABLE,
+      ids,
+      references.map((reference) => ({
+        table: reference.table,
+        column: reference.column,
+        ref_column: reference.ref_column,
+        tenant: 'none' as const,
+        own_items: reference.own_items,
+        where: reference.blocks_when,
+      })),
+    );
+    for (const [variantId, { at, ref_id }] of rows) {
+      const { ref_table, table } = references[at];
+      firstUse.set(variantId, ref_id === null ? undefined : { ref_table: ref_table ?? table, ref_id });
     }
     return targets
       .filter((t) => firstUse.has(t.variant_id))
@@ -1220,6 +1226,10 @@ export class PosteriorActivityProbe {
       allColumns,
     );
     const costColumn = COST_RULE_COLUMNS[table.table];
+    const costOf = new Map<number, ImportRunEffect[]>();
+    for (const effect of costEffects) {
+      if (effect.ref_table === table.table && effect.ref_id !== null) pushTo(costOf, effect.ref_id, effect);
+    }
 
     for (const item of targets) {
       const columns = columnsOf(item);
@@ -1242,11 +1252,7 @@ export class PosteriorActivityProbe {
       }
       const values: Record<string, unknown> = { ...row };
       if (costColumn && columns.includes(costColumn)) {
-        const verdict = costRuleVerdict(
-          costEffects.filter(
-            (e) => e.ref_table === table.table && e.ref_id === item.entity_id,
-          ),
-        );
+        const verdict = costRuleVerdict(costOf.get(item.entity_id as number) ?? []);
         if (verdict) {
           if (!sameDecimal(row[costColumn], verdict.expected)) {
             const blamed =
@@ -1274,13 +1280,15 @@ export class PosteriorActivityProbe {
     return found;
   }
 
+  private columnsOfTable(table: string): Promise<ReadonlySet<string>> {
+    return once(this.shared.columns, table, () => this.readColumns(table));
+  }
+
   /**
-   * Column names of `table` in the current schema, read once per probe from
+   * Column names of `table` in the current schema, from
    * `information_schema.columns` (a catalog read: no tenant data).
    */
-  private async columnsOfTable(table: string): Promise<ReadonlySet<string>> {
-    const cached = this.tableColumns.get(table);
-    if (cached) return cached;
+  private async readColumns(table: string): Promise<ReadonlySet<string>> {
     // Schema catalog, not tenant rows: there is no store or organization to
     // scope, so this is the one query that does not go through
     // `importScopedSql` (it requires a tenant predicate, which a catalog
@@ -1291,9 +1299,7 @@ export class PosteriorActivityProbe {
       SELECT c."column_name"::text AS column_name
       FROM information_schema.columns c
       WHERE c."table_schema" = current_schema() AND c."table_name" = ${table}`);
-    const columns = new Set(rows.map((r) => r.column_name));
-    this.tableColumns.set(table, columns);
-    return columns;
+    return new Set(rows.map((r) => r.column_name));
   }
 
   /** Current values of `columns` of the owned records of `table`. */
@@ -1350,7 +1356,7 @@ export class PosteriorActivityProbe {
       if (effect.ref_id === null || !COST_RULE_COLUMNS[effect.ref_table])
         continue;
       const key = costKey(effect.ref_table, effect.ref_id);
-      groups.set(key, [...(groups.get(key) ?? []), effect]);
+      pushTo(groups, key, effect);
     }
     const found: Found[] = [];
     for (const refTable of Object.keys(COST_RULE_COLUMNS)) {
@@ -1488,9 +1494,11 @@ export class PosteriorActivityProbe {
           AND (i."revert_status" = 'pending'
             OR (i."revert_status" = ANY(${ALIVE_OWN_ITEM_STATUSES}::text[]) AND ${this.ownItemFalls}))`,
     );
+    const consumedOf = new Map<number, typeof ownConsumed>();
+    for (const row of ownConsumed) pushTo(consumedOf, toId(row.ref_id), row);
     const ownBackOf = (layerId: number, itemId: number): number =>
-      ownConsumed
-        .filter((c) => toId(c.ref_id) === layerId && toId(c.item_id) !== itemId)
+      (consumedOf.get(layerId) ?? [])
+        .filter((c) => toId(c.item_id) !== itemId)
         .reduce((sum, c) => sum + Math.abs(Number(c.qty ?? 0)), 0);
     const found: Found[] = [];
     for (const effect of layered) {
@@ -1565,10 +1573,10 @@ export class PosteriorActivityProbe {
     effects: readonly ImportRunEffect[],
   ): StockTarget[] {
     const result: StockTarget[] = [];
+    const effectsOf = byItem(effects);
     for (const item of this.probed(items)) {
-      const own = effects.filter(
+      const own = (effectsOf.get(item.id) ?? []).filter(
         (e) =>
-          e.item_id === item.id &&
           e.product_id !== null &&
           e.location_id !== null &&
           e.compensated_by_ref_id === null,
@@ -1607,8 +1615,9 @@ export class PosteriorActivityProbe {
       adjustment_id: number;
       ref_status: string | null;
     }[] = [];
+    const effectsOf = byItem(effects);
     for (const item of this.probed(items)) {
-      const own = effects.filter((e) => e.item_id === item.id);
+      const own = effectsOf.get(item.id) ?? [];
       const adjustment = own.find(
         (e) => e.kind === 'inventory_adjustment' && e.ref_id !== null,
       );

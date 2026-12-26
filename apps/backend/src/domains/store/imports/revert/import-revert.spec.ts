@@ -163,9 +163,9 @@ class MemoryRevertStore extends ImportRevertStore {
       .map((i) => structuredClone(i));
   }
 
-  async allItems(_db: ImportApplyDb, run: ImportRevertRunRow) {
+  async allItems(_db: ImportApplyDb, run: ImportRevertRunRow, options: { settled?: boolean } = {}) {
     return [...this.state.items.values()]
-      .filter((i) => i.run_id === run.id && i.store_id === run.store_id)
+      .filter((i) => i.run_id === run.id && i.store_id === run.store_id && !(options.settled && LIVE.has(i.revert_status)))
       .sort((a, b) => a.id - b.id)
       .map((i) => structuredClone(i));
   }
@@ -481,6 +481,7 @@ class FakeHandler implements ImportRevertHandler {
   /** Own items of the run that use the key item: like `own_items`, one left blocked or failed keeps it. */
   readonly usedBy = new Map<number, number[]>();
   revertApprovalState?: ImportRevertHandler['revertApprovalState'];
+  revertRejections?: ImportRevertHandler['revertRejections'];
   requestRevertApprovals?: (items: ImportRunItem[]) => Promise<{ required: number; approved: number; rejected: number; pending: number }>;
 
   constructor(
@@ -1125,14 +1126,15 @@ describe('what stays, and who said no (u5-22)', () => {
     const handler = h.handler('inventory_adjustments');
     handler.blocked.set(1, { reason: 'approval_required' });
     handler.blocked.set(2, { reason: 'approval_required' });
-    handler.revertApprovalState = async (items) => {
-      askedBy.push(RequestContextService.getUserId());
-      return {
-        required: items.length, approved: 0, rejected: 1, pending: items.length - 1,
-        rejections: items.some((i) => i.id === 1) ? [{ item_id: 1, gate_id: 9 }] : [],
-      };
-    };
     const askedBy: unknown[] = [];
+    const rejections = (items: ImportRunItem[]) => (items.some((i) => i.id === 1) ? [{ item_id: 1, gate_id: 9 }] : []);
+    handler.revertApprovalState = async (items) => ({
+      required: items.length, approved: 0, rejected: 1, pending: items.length - 1, rejections: rejections(items),
+    });
+    handler.revertRejections = async (items, _db, closed) => {
+      askedBy.push([RequestContextService.getUserId(), closed]);
+      return rejections(items);
+    };
     return { handler, askedBy };
   }
 
@@ -1156,10 +1158,16 @@ describe('what stays, and who said no (u5-22)', () => {
     askedBy.length = 0;
     const view = await h.as({ id: OTHER, permissions: [IMPORT_PERMISSIONS.read] }, () => h.service.latest(RUN_UUID));
     expect(view?.so_far).toEqual(seen.records);
-    expect(askedBy).toEqual([AUTHOR]);
-    // Out of time nobody can approve it any more: both simply stay.
+    expect(askedBy).toEqual([[AUTHOR, false]]);
+    // Out of time nobody can approve it any more: both simply stay, and it is still said who said no.
     h.clock.advance(10 * DAY);
+    askedBy.length = 0;
     expect((await latest(h))?.so_far).toEqual([{ ...none, target: 'inventory_adjustments', blocked: 2 }]);
+    expect(askedBy).toEqual([[AUTHOR, true]]);
+    expect((await sheetOf(await h.admin(() => h.service.latestBlockedFile(RUN_UUID)))).slice(1).map((r) => [r[4], r[5]])).toEqual([
+      [line.label, line.message],
+      ['Gorra', 'Necesita aprobación antes de deshacerse'],
+    ]);
   });
 
   it('a product stays blocked, not waiting, when the approval of its stock was rejected', async () => {
@@ -1259,6 +1267,33 @@ describe('what stays, and who said no (u5-22)', () => {
     read.mockClear();
     await h.undo({ scope: 'all' });
     expect(Math.max(...sizes())).toBe(100);
+  });
+
+  it('the pages of one preview share what is the same for all of them; another preview and the undo read it again (u5-22)', async () => {
+    const h = loaded(1_200, 2);
+    const read = jest.spyOn(h.handler('products'), 'laterActivity');
+    const shared = () => read.mock.calls.map(([, ctx]) => (ctx as ImportRevertProbeCtx).shared);
+    await see(h);
+    const [first, ...others] = shared();
+    expect(first).toBeDefined();
+    expect(others.map((s) => s === first)).toEqual([true, true]);
+    read.mockClear();
+    await see(h);
+    expect(shared().every((s) => s !== undefined && s !== first)).toBe(true);
+    read.mockClear();
+    await h.undo({ scope: 'all' });
+    expect(new Set(shared())).toEqual(new Set([undefined]));
+  });
+
+  it('a preview after an undo reads the records of the import once, not once more to tell how it was left (u5-22)', async () => {
+    const h = loaded(30, 4);
+    await h.undo({ scope: 'items', item_ids: [1, 2, 10, 11] });
+    const all = jest.spyOn(h.store, 'allItems');
+    const effects = jest.spyOn(h.store, 'effects');
+    const seen = await see(h);
+    expect(seen.so_far).toEqual((await latest(h))?.so_far);
+    expect(all.mock.calls[0][2]).toEqual({ settled: true });
+    expect(effects.mock.calls.slice(0, 2).map(([, , ids]) => ids.length)).toEqual([28, 2]);
   });
 
   it('one preview says what can be tried again: no need to ask three times', async () => {
