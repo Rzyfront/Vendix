@@ -4471,6 +4471,13 @@ export class ProductsService {
       // cualquier edición borraba la marca y la categoría fiscal.
       iva_excluded: product.iva_excluded,
       fiscal_category_code: product.fiscal_category_code,
+      // Mismo caso: sin ellos, guardar borraba la cuenta de ingreso y el sitio
+      // de producción, volvía a encender «vender suelto» y apagaba «A domicilio».
+      account_code: product.account_code,
+      offer_loose_unit: product.offer_loose_unit,
+      production_site: product.production_site,
+      production_plant_id: product.production_plant_id,
+      is_eligible_for_home_service: product.is_eligible_for_home_service,
       // Service-specific fields
       service_duration_minutes: product.service_duration_minutes,
       service_duration_unit: product.service_duration_unit,
