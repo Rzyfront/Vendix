@@ -13,6 +13,7 @@ import type {
   PayrollCalculationService,
   PayrollPeriodPreview,
 } from '../../../domains/store/payroll/calculation/payroll-calculation.service';
+import { describeLegalValuesGap } from '../../../domains/store/payroll/calculation/payroll-legal-values';
 import type { PayrollRulesService } from '../../../domains/store/payroll/calculation/payroll-rules.service';
 import type { PaystubService } from '../../../domains/store/payroll/paystubs/paystub.service';
 import type { PayrollReportsExportService } from '../../../domains/store/reports/payroll/payroll-reports-export.service';
@@ -528,6 +529,8 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
         dto: CreatePayrollRunDto;
         projection: PayrollPeriodPreview;
         overlapping: string[];
+        /** The year has no legal figures loaded, or they are below the decree. */
+        legal_values_notice: string | null;
         label: string;
       };
 
@@ -572,7 +575,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
     });
     // Mismas reglas del año que usa «Calcular» (`PayrollFlowService.calculate`).
     const rules = await deps.payrollRulesService.getRulesForYear(
-      start.getFullYear(),
+      start.getUTCFullYear(),
       context.store_id,
     );
     let projection: PayrollPeriodPreview;
@@ -621,6 +624,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       dto: validated.dto,
       projection,
       overlapping,
+      legal_values_notice: describeLegalValuesGap(start.getUTCFullYear(), rules),
       label: `Nómina ${frequency.toLowerCase()} del ${period_start} al ${period_end}`,
     };
   }
@@ -1012,8 +1016,10 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
             `Ojo: ya hay nóminas de esta tienda que cubren parte del periodo: ${plan.overlapping.join('; ')}. Un empleado no puede quedar aprobado en dos nóminas del mismo periodo.`,
           );
         }
+        if (plan.legal_values_notice) notes.unshift(plan.legal_values_notice);
         return {
-          status: plan.overlapping.length ? 'warning' : 'ok',
+          status:
+            plan.overlapping.length || plan.legal_values_notice ? 'warning' : 'ok',
           target: plan.label,
           label: `Crear la ${plan.label.charAt(0).toLowerCase()}${plan.label.slice(1)}`,
           changes: runPreviewChanges(plan),

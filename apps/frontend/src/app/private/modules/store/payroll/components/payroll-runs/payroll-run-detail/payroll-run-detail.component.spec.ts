@@ -4,17 +4,19 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideMockStore, MockStore } from '@ngrx/store/testing';
 import { provideMockActions } from '@ngrx/effects/testing';
-import { NEVER, of } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 import {
   PayrollRunDetailComponent,
   PAYROLL_PLAN_NOTICE,
 } from './payroll-run-detail.component';
 import { PayrollService } from '../../../services/payroll.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
 import { PayrollRun } from '../../../interfaces/payroll.interface';
 import * as selectors from '../../../state/selectors/payroll.selectors';
 import {
+  calculatePayrollRun,
   payPayrollRun,
   regularizePayrollRunWithholdings,
   revertPayrollRunApproval,
@@ -46,6 +48,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
   let fixture: ComponentFixture<PayrollRunDetailComponent>;
   let store: MockStore;
   const emission = signal<boolean | null>(null);
+  const getLegalValuesNotice = jasmine.createSpy('getLegalValuesNotice');
+  const confirm = jasmine.createSpy('confirm');
 
   const setup = async (
     status: PayrollRun['status'],
@@ -87,7 +91,11 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
         provideMockActions(() => NEVER),
         {
           provide: PayrollService,
-          useValue: { getNovelties: () => of({ data: [] }) },
+          useValue: { getNovelties: () => of({ data: [] }), getLegalValuesNotice },
+        },
+        {
+          provide: DialogService,
+          useValue: { confirm },
         },
         {
           provide: CurrencyFormatService,
@@ -102,8 +110,52 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
         },
       ],
     });
+    getLegalValuesNotice.calls.reset();
+    getLegalValuesNotice.and.returnValue(of(null));
+    confirm.calls.reset();
     store = TestBed.inject(MockStore);
     spyOn(store, 'dispatch');
+  });
+
+  // QUI-1416: figures of the year, checked before calculating.
+  const settle = () => new Promise((resolve) => setTimeout(resolve));
+  const calculated = () =>
+    (store.dispatch as jasmine.Spy).calls
+      .allArgs()
+      .filter(([action]) => (action as { type: string }).type === calculatePayrollRun.type).length;
+
+  for (const step of ['onNextStep', 'onFastTrack'] as const) {
+    it(`QUI-1416 ${step}: sin aviso calcula de una vez`, async () => {
+      await setup('draft', false);
+      void fixture.componentInstance[step]();
+      await settle();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(calculated()).toBe(1);
+    });
+
+    it(`QUI-1416 ${step}: con aviso, «Volver» no calcula y «Calcular así» sí`, async () => {
+      await setup('draft', false);
+      getLegalValuesNotice.and.returnValue(of('Falta cargar el salario mínimo de 2027.'));
+      confirm.and.resolveTo(false);
+      await fixture.componentInstance[step]();
+      expect(confirm.calls.mostRecent().args[0].message).toContain('2027');
+      expect(calculated()).toBe(0);
+      expect(fixture.componentInstance.loading()).toBeFalse();
+      expect(fixture.componentInstance.fastTracking()).toBeFalse();
+
+      confirm.and.resolveTo(true);
+      void fixture.componentInstance[step]();
+      await settle();
+      expect(calculated()).toBe(1);
+    });
+  }
+
+  it('QUI-1416: si la consulta del aviso falla, calcula como antes', async () => {
+    await setup('draft', false);
+    getLegalValuesNotice.and.returnValue(throwError(() => new Error('red')));
+    void fixture.componentInstance.onNextStep();
+    await settle();
+    expect(calculated()).toBe(1);
   });
 
   it('exports the literal R10 line', () => {

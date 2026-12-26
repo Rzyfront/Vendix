@@ -337,11 +337,13 @@ src/domains/store/payments/utils/payment-sale-share.util.spec.ts
 src/domains/store/payments/utils/pos-order-lines.util.spec.ts
 src/domains/store/payments/webhook-handler.service.spec.ts
 src/domains/store/payroll/calculation/payroll-calculation.service.spec.ts
+src/domains/store/payroll/calculation/payroll-legal-year.spec.ts
 src/domains/store/payroll/calculation/payroll-rules.service.spec.ts
 src/domains/store/payroll/employees/employees.service.email.spec.ts
 src/domains/store/payroll/employees/employees.service.spec.ts
 src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
 src/domains/store/payroll/paystubs/paystub.service.spec.ts
+src/domains/store/payroll/pila/pila-report.service.spec.ts
 src/domains/store/payroll/settlements/settlement-calculation.service.spec.ts
 src/domains/store/payroll/settlements/settlement-cases.spec.ts
 src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
