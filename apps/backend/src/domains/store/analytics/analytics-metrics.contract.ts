@@ -264,6 +264,20 @@ export function lineCogsSql(alias = 'oi'): Prisma.Sql {
 }
 
 /**
+ * QUI-1311 — line (`oi`) refunded AFTER delivery whose order was cancelled
+ * later. Cancelling stamps `cancelled_at` on it (`closeRefundedLinesInTx`, event
+ * `item_cancelled` with `refunded: true`), but its goods had already left: the
+ * cost not returned to stock is still a loss of the period.
+ */
+export const REFUNDED_LINE_CLOSED_BY_CANCEL_SQL = Prisma.raw(`EXISTS (
+  SELECT 1 FROM order_events oe
+  WHERE oe.order_id = oi.order_id
+    AND oe.order_item_id = oi.id
+    AND oe.event_type = 'item_cancelled'
+    AND oe.payload->>'refunded' = 'true'
+)`);
+
+/**
  * How much of the sold volume has a KNOWN unit cost.
  *
  * COGS sums `quantity * COALESCE(cost_price, 0)`, so a line whose cost snapshot
@@ -853,6 +867,27 @@ export const CASH_INCOME_PAYMENT_STATES = [
 export const REFUND_CASH_OUT_STATES = ['completed', 'approved'] as const;
 
 /**
+ * QUI-1360 — sobrante de un pago en línea que se le devolvió al cliente
+ * («Devolver»): dinero que salió sin fila en `refunds`, una fila por salida
+ * (`surplus.amount`, `surplus.returned_at`). Va en un `CROSS JOIN LATERAL` sobre
+ * `payments p`. Lo abonado a otra venta (`applied`) no sale: sigue en la tienda.
+ *
+ * Solo cuenta si el pago está en {@link CASH_INCOME_PAYMENT_STATES}: el de un
+ * cobro anulado no suma como ingreso, así que su salida tampoco se resta.
+ */
+export const SURPLUS_RETURNED_ROWS_SQL = Prisma.sql`(
+  SELECT
+    (sr.item ->> 'amount')::numeric AS amount,
+    (sr.item ->> 'at')::timestamptz AT TIME ZONE 'UTC' AS returned_at
+  FROM jsonb_array_elements(
+    CASE WHEN jsonb_typeof(p.gateway_response -> 'surplus_resolutions') = 'array'
+      THEN p.gateway_response -> 'surplus_resolutions' ELSE '[]'::jsonb END
+  ) AS sr(item)
+  WHERE sr.item ->> 'kind' = 'returned'
+    AND p.state IN (${sqlStateList([...CASH_INCOME_PAYMENT_STATES])})
+)`;
+
+/**
  * Estados de `refunds` que representan una devolución declarada pero AÚN NO
  * ejecutada. Se reportan como advertencia, nunca se restan de la caja.
  */
@@ -1042,6 +1077,8 @@ export interface DispatchCashStopInput {
   payment_method?: string | null;
   collected_amount?: number | string | null;
   anticipo_amount?: number | string | null;
+  /** QUI-1376 — recaudo combinado: solo su parte en efectivo es caja. */
+  payment_breakdown?: unknown;
 }
 
 /**
@@ -1066,12 +1103,14 @@ export function computeCashCollected(
 ): number {
   return stops
     .filter((s) => !s.is_prepaid)
-    .filter((s) => !s.payment_method || s.payment_method === 'cash')
-    .reduce(
-      (sum, s) =>
-        sum + Number(s.collected_amount || 0) + Number(s.anticipo_amount || 0),
-      0,
-    );
+    .reduce((sum, s) => {
+      const breakdown = s.payment_breakdown as { cash?: unknown } | null;
+      if (breakdown) return sum + Number(breakdown.cash || 0);
+      if (s.payment_method && s.payment_method !== 'cash') return sum;
+      return (
+        sum + Number(s.collected_amount || 0) + Number(s.anticipo_amount || 0)
+      );
+    }, 0);
 }
 
 /** Entrada mínima de parada para {@link computeDeliveredValue}. */

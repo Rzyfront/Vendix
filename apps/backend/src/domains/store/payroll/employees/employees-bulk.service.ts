@@ -1,8 +1,10 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
+import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import * as XLSX from 'xlsx';
 import * as bcrypt from 'bcryptjs';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { AuthService } from '../../../auth/auth.service';
 import { EmployeesService } from './employees.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
@@ -111,6 +113,7 @@ export class EmployeesBulkService {
     private readonly defaultPanelUIService: DefaultPanelUIService,
     private readonly s3Service: S3Service,
     private readonly staffProvisioning: StaffProvisioningService,
+    private readonly authService: AuthService,
   ) {}
 
   async generateExcelTemplate(): Promise<Buffer> {
@@ -814,6 +817,8 @@ export class EmployeesBulkService {
     let users_linked = 0;
 
     for (const empData of employees) {
+      // Outcome of the access link of an account created by this row.
+      let accessLinkNote = '';
       try {
         // Normalize contract type
         const rawContract = (empData.contract_type || '')
@@ -899,6 +904,11 @@ export class EmployeesBulkService {
         let userId: number | undefined;
         let userCreated = false;
         let userLinked = false;
+        let newAccount: {
+          id: number;
+          email: string;
+          first_name: string;
+        } | null = null;
 
         if (isNewEmployee && empData.is_user) {
           if (!empData.email) {
@@ -947,7 +957,10 @@ export class EmployeesBulkService {
             userLinked = true;
           } else {
             // Create new user
-            const hashedPassword = await bcrypt.hash('Vendix2024!', 10);
+            const hashedPassword = await bcrypt.hash(
+              randomBytes(32).toString('hex'),
+              10,
+            );
             let username = `${empData.first_name.toLowerCase().replace(/\s+/g, '')}.${empData.last_name.toLowerCase().replace(/\s+/g, '')}`;
 
             // Check if username already exists in the organization
@@ -995,6 +1008,11 @@ export class EmployeesBulkService {
 
             userId = newUser.id;
             userCreated = true;
+            newAccount = {
+              id: newUser.id,
+              email: normalizeEmail(empData.email),
+              first_name: empData.first_name.trim(),
+            };
           }
 
           // Unified staff-membership provisioning (store_users + role +
@@ -1039,6 +1057,19 @@ export class EmployeesBulkService {
                 });
               }
             });
+          }
+
+          // Before the employee is written: if that step fails, a retry links
+          // the account as an existing one and would never send the link.
+          if (newAccount) {
+            const sent = await this.authService.sendAccessLink({
+              ...newAccount,
+              organization_id: organizationId,
+              store_id: storeId,
+            });
+            accessLinkNote = sent
+              ? `. Se envió a ${newAccount.email} el enlace para crear su contraseña`
+              : `. No se pudo enviar a ${newAccount.email} el enlace para crear su contraseña: puede pedirlo en «¿Olvidaste tu contraseña?» al iniciar sesión`;
           }
         }
 
@@ -1090,7 +1121,7 @@ export class EmployeesBulkService {
           message:
             action === 'created'
               ? userCreated
-                ? 'Empleado creado y usuario del sistema generado'
+                ? `Empleado creado y usuario del sistema generado${accessLinkNote}`
                 : userLinked
                   ? 'Empleado creado y vinculado a usuario existente'
                   : 'Empleado creado exitosamente'
@@ -1125,7 +1156,9 @@ export class EmployeesBulkService {
         results.push({
           employee: null,
           status: 'error',
-          message: safeMessage,
+          message: accessLinkNote
+            ? `${safeMessage.replace(/\.$/, '')}${accessLinkNote}`
+            : safeMessage,
           error: error.constructor.name,
         });
       }

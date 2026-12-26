@@ -1,8 +1,8 @@
 import { Controller, Get, Query, Res, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
 import { ResponseService } from '@common/responses/response.service';
-import { buildReportBuffer } from '@common/reports/report-builder';
-import { buildReportFilename, sendXlsxReport } from '@common/reports/report-response.util';
+import { emitReportExport } from '@common/reports/report-export';
+import { ReportFilterLabelsService } from '../../analytics/services/report-filter-labels.service';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -42,7 +42,13 @@ export class ManufacturingReportsController {
   constructor(
     private readonly reports: ManufacturingReportsService,
     private readonly responseService: ResponseService,
+    private readonly filterLabels: ReportFilterLabelsService,
   ) {}
+
+  private async context(title: string, tz: string, query: ManufacturingReportQueryDto) {
+    const filters = await this.filterLabels.describe(query, ['plant_id'], tz);
+    return { title, tz, range: query, filters };
+  }
 
   @Get('production-by-plant')
   @Permissions('store:analytics:read')
@@ -59,8 +65,10 @@ export class ManufacturingReportsController {
   ): Promise<void> {
     const tz = await this.reports.resolveTimezone();
     const result = await this.reports.getProductionByPlant(query);
-    const buffer = await buildReportBuffer({
-      sheets: [
+    await emitReportExport(
+      res,
+      'produccion_por_planta',
+      [
         {
           name: 'Producción por planta',
           columns: PRODUCTION_COLUMNS,
@@ -69,8 +77,8 @@ export class ManufacturingReportsController {
           totals: { plant_name: 'Total', ...result.meta.totals },
         },
       ],
-    });
-    sendXlsxReport(res, buffer, buildReportFilename('produccion_por_planta', { tz }));
+      await this.context('Producción por planta', tz, query),
+    );
   }
 
   @Get('consumption-by-plant')
@@ -88,8 +96,10 @@ export class ManufacturingReportsController {
   ): Promise<void> {
     const tz = await this.reports.resolveTimezone();
     const result = await this.reports.getConsumptionByPlant(query);
-    const buffer = await buildReportBuffer({
-      sheets: [
+    await emitReportExport(
+      res,
+      'consumo_insumos_por_planta',
+      [
         {
           name: 'Consumo por planta',
           columns: CONSUMPTION_COLUMNS,
@@ -98,7 +108,7 @@ export class ManufacturingReportsController {
           totals: { plant_name: 'Total', total_cost: result.meta.totals.total_cost },
         },
       ],
-    });
-    sendXlsxReport(res, buffer, buildReportFilename('consumo_insumos_por_planta', { tz }));
+      await this.context('Consumo de insumos por planta', tz, query),
+    );
   }
 }

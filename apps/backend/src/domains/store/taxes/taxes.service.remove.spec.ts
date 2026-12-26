@@ -51,6 +51,23 @@ describe('TaxesService.remove / restore — archivar sin borrar', () => {
     expect(prisma.tax_categories.update).not.toHaveBeenCalled();
   });
 
+  it('QUI-1396: la lista completa no se cuenta aparte; una página llena o parcial sí', async () => {
+    const rows = (total: number) => Array.from({ length: total }, (_, id) => ({ id }));
+    prisma.tax_categories.count = jest.fn().mockResolvedValue(250);
+    prisma.tax_categories.findMany = jest.fn().mockResolvedValue(rows(7));
+    const whole = await service.findAll({ page: 1, limit: 100 } as any);
+    expect(whole.meta).toEqual({ total: 7, page: 1, limit: 100, totalPages: 1 });
+    expect(prisma.tax_categories.count).not.toHaveBeenCalled();
+
+    prisma.tax_categories.findMany.mockResolvedValue(rows(100));
+    const full = await service.findAll({ page: 1, limit: 100 } as any);
+    expect(full.meta).toMatchObject({ total: 250, totalPages: 3 });
+
+    prisma.tax_categories.findMany.mockResolvedValue([]);
+    const past = await service.findAll({ page: 9, limit: 100 } as any);
+    expect(past.meta.total).toBe(250);
+  });
+
   it('la lista por defecto solo trae activas; status=inactive trae las archivadas', async () => {
     prisma.tax_categories.findMany = jest.fn().mockResolvedValue([]);
     prisma.tax_categories.count = jest.fn().mockResolvedValue(0);

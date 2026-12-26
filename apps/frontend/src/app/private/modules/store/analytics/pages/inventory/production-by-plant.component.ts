@@ -25,7 +25,6 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
@@ -42,6 +41,9 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
 import { getDefaultStartDate, getDefaultEndDate } from '../../../../../../shared/utils/date.util';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 const EMPTY_TOTALS: ProductionByPlantTotals = {
   orders_count: 0,
@@ -60,6 +62,7 @@ const EMPTY_TOTALS: ProductionByPlantTotals = {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     RouterModule,
     CardComponent,
@@ -138,18 +141,16 @@ const EMPTY_TOTALS: ProductionByPlantTotals = {
           </div>
 
           <div class="flex items-end gap-2 flex-wrap shrink-0">
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
             <app-options-dropdown
+              [adaptive]="true"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"
-              [actions]="dropdownActions()"
-              [showActions]="true"
-              triggerLabel="Acciones"
-              triggerIcon="plus"
+              triggerLabel="Filtros"
+              triggerIcon="filter"
               [debounceMs]="350"
-              [isLoading]="exporting()"
               (filterChange)="onFiltersDropdownChange($event)"
               (clearAllFilters)="onClearAllFilters()"
-              (actionClick)="onActionsDropdownClick($event)"
             ></app-options-dropdown>
           </div>
         </div>
@@ -217,6 +218,7 @@ const EMPTY_TOTALS: ProductionByPlantTotals = {
   `,
 })
 export class ProductionByPlantComponent implements OnInit, Refreshable {
+  private readonly downloads = inject(ReportDownloadService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly analyticsRefresh = inject(AnalyticsRefreshService);
@@ -239,11 +241,8 @@ export class ProductionByPlantComponent implements OnInit, Refreshable {
   readonly consumption = signal<ConsumptionByPlantRow[]>([]);
   readonly totals = signal<ProductionByPlantTotals>(EMPTY_TOTALS);
 
-  readonly dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth',
-  });
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
 
   readonly actualCostFormatted = computed(() =>
     this.currencyService.format(this.totals().actual_cost),
@@ -259,12 +258,8 @@ export class ProductionByPlantComponent implements OnInit, Refreshable {
     (v) => v.key !== 'inventory_production_by_plant',
   );
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    { action: 'export-xlsx', label: 'Exportar XLSX', icon: 'download' },
-  ]);
-
   readonly filterConfigs = computed<FilterConfig[]>(() => [
-    { key: 'date_range', type: 'date-range', label: 'Período' },
+    { key: 'date_range', type: 'date-range', calendar: true, withTime: true, label: 'Período' },
   ]);
 
   readonly dropdownFilterValues = computed<FilterValues>(() => {
@@ -309,12 +304,6 @@ export class ProductionByPlantComponent implements OnInit, Refreshable {
       preset: 'thisMonth',
     });
     this.loadData();
-  }
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
   }
 
   loadData(): void {
@@ -436,25 +425,10 @@ export class ProductionByPlantComponent implements OnInit, Refreshable {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    this.analyticsService
-      .exportProductionByPlant({ date_range: this.dateRange() })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `produccion_por_planta_${this.dateRange().end_date}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-          this.toastService.success('Reporte exportado correctamente');
-        },
-        error: () => {
-          this.toastService.error('Error al exportar el reporte');
-          this.exporting.set(false);
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportProductionByPlant({ date_range: this.dateRange() }),
+      { base: 'produccion_por_planta', range: this.dateRange() },
+      this.exporting,
+    );
   }
 }

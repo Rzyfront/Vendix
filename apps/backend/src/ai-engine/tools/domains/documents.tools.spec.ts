@@ -311,8 +311,8 @@ describe('documents.tools · guardar y asociar', () => {
       entity_id: 123,
     });
     expect(out).toEqual({
-      error: 'boom',
-      next_step: 'No se guardó nada. Vuelve a intentarlo o avisa a soporte.',
+      error: 'No se pudo completar por un fallo interno.',
+      next_step: expect.stringContaining('No se guardó nada.'),
     });
   });
 

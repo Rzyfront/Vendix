@@ -124,6 +124,8 @@ export { MarkdownEditorComponent } from './markdown-editor/markdown-editor.compo
 export { ScrollableTabsComponent } from './scrollable-tabs/scrollable-tabs.component';
 export { StepsLineComponent } from './steps-line/steps-line.component';
 export { ExpandableCardComponent } from './expandable-card/expandable-card.component';
+export { ModuleCardComponent } from './module-card/module-card.component';
+export type { ModuleCardMove, ModuleCardVariant } from './module-card/module-card.component';
 export { EmptyStateComponent } from './empty-state/empty-state.component';
 export { PricingCardComponent } from './pricing-card/pricing-card.component';
 export type { PricingCardPlan, PricingCardFeature } from './pricing-card/pricing-card.component';

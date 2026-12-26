@@ -19,6 +19,10 @@ import {
   OverviewStatFormat,
 } from '../../../components/overview-stat-card/overview-stat-card.component';
 import { ReportsCatalogComponent } from '../../../components/reports-catalog/reports-catalog.component';
+import { reportPeriodNote } from '../../../utils/report-period.util';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../../../analytics/components/export-button/export-button.component';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
 import { ReportsDataService } from '../../../services/reports-data.service';
 
 import { REPORT_DEFINITIONS } from '../../../config/report-registry';
@@ -96,6 +100,7 @@ const PLACEHOLDER_VALUE = '—';
     ReportsCatalogComponent,
     DateRangeFilterComponent,
     IconComponent,
+    ExportButtonComponent,
   ],
   styleUrls: ['./overview-summary-report.component.scss'],
   template: `
@@ -119,11 +124,16 @@ const PLACEHOLDER_VALUE = '—';
         }
 
         <app-reports-catalog>
-          <vendix-date-range-filter
-            slot="filters"
-            [value]="dateRange() ?? undefined"
-            (valueChange)="onDateRangeChange($event)"
-          />
+          <div slot="filters" class="flex items-end gap-2 flex-wrap">
+            <vendix-date-range-filter
+              [value]="dateRange()"
+              [calendar]="true"
+              [withTime]="true"
+              [calendarNote]="periodNote"
+              (valueChange)="onDateRangeChange($event)"
+            />
+            <vendix-export-button [loading]="exporting()" (export)="exportReport()" />
+          </div>
         </app-reports-catalog>
 
         @if (error(); as err) {
@@ -139,6 +149,7 @@ const PLACEHOLDER_VALUE = '—';
 export class OverviewSummaryReportComponent {
   private readonly reportsData = inject(ReportsDataService);
   private readonly currencyService = inject(CurrencyFormatService);
+  private readonly downloads = inject(ReportDownloadService);
 
   // ---------------------------------------------------------------------------
   // State signals
@@ -147,7 +158,10 @@ export class OverviewSummaryReportComponent {
   readonly summary = signal<OverviewSummary | null>(null);
   readonly loading = signal<boolean>(false);
   readonly error = signal<string | null>(null);
-  readonly dateRange = signal<DateRangeFilter | null>(null);
+  readonly exporting = signal<boolean>(false);
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
+  readonly periodNote = reportPeriodNote(OVERVIEW_REPORT);
 
   // ---------------------------------------------------------------------------
   // Derived state
@@ -190,20 +204,24 @@ export class OverviewSummaryReportComponent {
     this.dateRange.set(range);
   }
 
+  exportReport(): void {
+    this.downloads.download(
+      this.reportsData.exportFromBackend(OVERVIEW_REPORT.exportEndpoint!, this.dateRange()),
+      { base: OVERVIEW_REPORT.exportFilename, range: this.dateRange() },
+      this.exporting,
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // Data loading
   // ---------------------------------------------------------------------------
 
-  private loadOverview(dateRange: DateRangeFilter | null): void {
+  private loadOverview(dateRange: DateRangeFilter): void {
     this.loading.set(true);
     this.error.set(null);
 
-    const options = dateRange
-      ? { dateRange }
-      : { dateRange: undefined };
-
     this.reportsData
-      .fetchReportData(OVERVIEW_REPORT.dataEndpoint, OVERVIEW_REPORT, options)
+      .fetchReportData(OVERVIEW_REPORT.dataEndpoint, OVERVIEW_REPORT, { dateRange })
       .subscribe({
         next: (result) => {
           // `result.data[0]` is the raw `OverviewSummary` object (the

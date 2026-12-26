@@ -3,7 +3,9 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { CommonModule, DOCUMENT } from '@angular/common';
 import { PublicPlansService, PublicPlan } from './services/public-plans.service';
-import { PricingCardComponent } from '../../shared/components';
+import { PricingCardComponent } from '../../shared/components/pricing-card/pricing-card.component';
+import { IconComponent } from '../../shared/components/icon/icon.component';
+import { vendixDemoUrl } from '../vendix-whatsapp';
 import {
   PricingCardPlan,
   PricingCardSelectEvent,
@@ -100,6 +102,8 @@ export function buildPricingJsonLd(
     url: `${origin}/pricing`,
     name: 'Vendix',
     description: 'Software de punto de venta, inventario, tienda en línea y facturación electrónica para negocios en Colombia.',
+    // Google exige `image` en las fichas de comerciantes; es la misma imagen del og:image.
+    image: `${origin}/og-image.png`,
     brand: { '@type': 'Brand', name: 'Vendix' },
     offers,
   };
@@ -108,7 +112,7 @@ export function buildPricingJsonLd(
 @Component({
   selector: 'app-pricing',
   standalone: true,
-  imports: [CommonModule, RouterLink, PricingCardComponent, PlanComparisonTableComponent],
+  imports: [CommonModule, RouterLink, IconComponent, PricingCardComponent, PlanComparisonTableComponent],
   templateUrl: './pricing.component.html',
   styleUrls: ['./pricing.component.scss'],
 })
@@ -126,6 +130,7 @@ export class PricingComponent {
 
   private readonly document = inject(DOCUMENT);
   readonly validFromLabel = PRICING_VALID_FROM_LABEL;
+  readonly demoUrl = vendixDemoUrl();
   private readonly removeJsonLd = inject(DestroyRef).onDestroy(() =>
     this.document.getElementById(PRICING_JSON_LD_ID)?.remove(),
   );

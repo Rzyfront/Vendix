@@ -48,8 +48,7 @@
 
   @defer (when showPermissionsModal() && currentRole()) {
     <app-permission-tree-selector
-      [roleId]="currentRole()!.id"
-      [roleName]="currentRole()!.name"
+      [role]="currentRole()"
       [(isOpen)]="showPermissionsModal"
       [isSubmitting]="isSubmitting()"
       (permissionsChange)="onPermissionsUpdated($event)"

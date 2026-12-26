@@ -41,6 +41,9 @@ export interface OrderCancellationPolicy {
     | 'ORD_CANCEL_STOCK_COMMITTED_001'
     | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
     | 'ORD_CANCEL_OPEN_TABLE_001'
+    | 'ORD_EMPTIED_REFUND_PENDING_001'
+    | 'ORD_EMPTIED_DISPATCH_PENDING_001'
+    | 'ORD_RESERVATION_LOCKED_001'
     | null;
 }
 
@@ -169,6 +172,10 @@ export interface Order {
   order_number: string;
   state: OrderState;
   cancellation_policy?: OrderCancellationPolicy;
+  /** QUI-1311 — solo en el listado y sin productos activos: lo que devolverá la cancelación. */
+  retained_money?: number;
+  /** Solo en el listado: lo que cancelar le pedirá devolver a Wompi. */
+  wompi_money?: number;
   /** QUI-578 — detail only; null when the order was never forced. */
   forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */
@@ -238,6 +245,8 @@ export interface Order {
    * el backend con la misma regla del filtro «Sin pagar».
    */
   pending_balance?: number;
+  /** Detalle: lo que una ruta condonó por no entregado (`grand_total` no baja). */
+  written_off_amount?: number;
   /** Presentation-only badge derived from state + completed refund coverage. */
   list_state?: OrderState | 'partially_refunded';
   /**
@@ -260,6 +269,8 @@ export interface Order {
   remaining_balance?: number;
   total_with_interest?: number;
   order_installments?: OrderInstallment[];
+  /** Cuándo nacieron las cuotas; solo lo trae la impresión masiva, que no envía el plan. */
+  credit_since?: string | null;
   billing_address_id?: number;
   shipping_address_id?: number;
   internal_notes?: string;
@@ -287,14 +298,32 @@ export interface Order {
   refunds?: {
     state: string;
     amount: number | string;
+    /** Pago que devolvió (null si se repartió entre varios). */
+    payment_id?: number | null;
+    refund_method?: string | null;
+    withholding_reversed?: number | string | null;
+    notes?: string | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
-    refund_items?: { refund_amount: number | string | null }[];
+    order_effect?: string | null;
+    /** QUI-1397 — parte de la devolución que quedó como descuento: ya salió del total. */
+    order_discount_amount?: number | string | null;
+    /** Cuándo quedó como descuento. */
+    order_effect_at?: string | null;
+    refund_items?: {
+      refund_amount: number | string | null;
+      order_items?: { cancelled_at?: string | null } | null;
+    }[];
   }[];
   payments?: Payment[];
+  /** QUI-1311 — orden vaciada con dinero: la que siguió y la anterior. */
+  continues_in?: { id: number; order_number: string } | null;
+  continues_from?: { id: number; order_number: string } | null;
   /** QUI-1284 — quién vendió la orden (null si no se registró). */
   seller?: OrderPerson | null;
+  /** QUI-1341 — crédito sin productos: ese vendedor ya no está activo y no pasa a la venta nueva. */
+  seller_inactive?: boolean;
   /** QUI-1284 — quién registró la orden. */
   registered_by?: OrderPerson | null;
   /**
@@ -376,7 +405,7 @@ export interface Order {
   /**
    * Release-854 follow-up: `sales_invoice` vigente de la orden, calculada
    * por el backend con el mismo filtro que la guarda de `update()`
-   * (`orders.service.ts`, helper `findActiveSalesInvoice`). `null` = sin
+   * (`orders.service.ts`, lectura única de facturas de `findOne`). `null` = sin
    * factura de venta vigente. Aditivo: `invoices[0]` sigue mostrando la
    * última factura de cualquier tipo para la tarjeta.
    */
@@ -387,6 +416,14 @@ export interface Order {
     status: string;
     fully_reversed?: boolean;
   } | null;
+  /** QUI-1311 — solo en el detalle de una orden sin ítems activos: facturas
+   * y el valor que les falta por acreditar. `in_progress`: la DIAN aún no responde. */
+  uncredited_invoices?: {
+    id: number;
+    invoice_number: string | null;
+    amount: number;
+    in_progress: boolean;
+  }[];
   /** Table session if order was placed at a restaurant table */
   table_sessions?: OrderTableSession[];
   /** QUI-1169 r2: station session the order belongs to (scalar of the order row). */
@@ -666,6 +703,8 @@ export interface OrderItem {
   sale_quantity_snapshot?: number | string | null;
   /** QUI-1096 — unidad del precio al vender ("kg" en "$25.000/kg"). */
   price_unit_code_snapshot?: string | null;
+  /** A cuántas unidades de `quantity` corresponde `unit_price` (1000 g = 1 kg). */
+  price_unit_quantity?: number | null;
   item_type?: string;
   created_at: string;
   updated_at: string;
@@ -776,6 +815,9 @@ export interface Address {
    */
   municipality_code?: string | null;
   phone_number?: string;
+  /** Coordenadas (Decimal llega como string). */
+  latitude?: number | string | null;
+  longitude?: number | string | null;
 }
 
 export interface Product {
@@ -785,6 +827,10 @@ export interface Product {
   sku: string;
   price: number;
   product_type?: 'physical' | 'prepared' | 'service' | string;
+  /** Peso por unidad (Decimal llega como string). */
+  weight?: number | string | null;
+  /** Escala vigente del precio, para líneas que no la guardaron. */
+  price_unit_quantity?: number | null;
   final_price: number;
   image_url?: string;
   /**
@@ -835,6 +881,8 @@ export interface ReceivableCollection {
   payment_date: string;
   payment_method: string | null;
   collector: PaymentCollector;
+  /** QUI-1360 — se abonó con saldo a favor del cliente: nadie recibió dinero. */
+  from_customer_credit?: boolean;
 }
 
 export interface Payment {
@@ -863,6 +911,8 @@ export interface Payment {
     payment_reference?: string;
     /** QUI-1287 — tramo en línea de un abono a crédito. */
     credit_payment_leg?: boolean;
+    /** QUI-1359 — cuándo avisó Wompi que anuló este pago. */
+    void_noticed_at?: string;
     metadata?: {
       register_id?: string;
       is_pos_payment?: boolean;
@@ -1051,6 +1101,8 @@ export interface OrderStats {
   cancelled_orders: number;
   refunded_orders: number;
   average_order_value: number;
+  /** % de órdenes creadas este mes vs el mismo tramo del anterior; `null` sin base. */
+  orders_growth_rate?: number | null;
 }
 
 // DTOs
@@ -1201,17 +1253,6 @@ export interface CreateStockTransferRequest {
   notes?: string;
 }
 
-// Extended OrderStats with growth rates
-// Note: These properties are calculated on the frontend
-// and not part of the backend response
-
-export interface ExtendedOrderStats extends OrderStats {
-  ordersGrowthRate?: number;
-  pendingGrowthRate?: number;
-  completedGrowthRate?: number;
-  revenueGrowthRate?: number;
-}
-
 // ── Order Flow DTOs ──────────────────────────────────────────────
 
 export type PaymentType = 'direct' | 'online';
@@ -1319,6 +1360,11 @@ export interface ReactivateOrderDto {
   reason?: string;
 }
 
+/** Orden reactivada; trae los faltantes si la tienda permite sobreventa. */
+export type ReactivateOrderResult = Order & {
+  stock_warnings?: InsufficientStockItem[];
+};
+
 export interface RefundOrderDto {
   amount?: number;
   reason: string;
@@ -1333,7 +1379,7 @@ export interface PayOrderResponse {
   };
   /** QUI-1287 — tramo en línea del abono: no baja el saldo hasta confirmarse. */
   online_payment?: OnlineAbonoPayment;
-  /** `false` cuando el abono es solo en línea y aún no entra dinero. */
+  /** `false` si aún no entra dinero: abono solo en línea o contra entrega. */
   payment_recorded?: boolean;
 }
 
@@ -1360,6 +1406,36 @@ export interface OnlineAbonoStatus {
   next_action?: OnlineAbonoNextAction | null;
   /** Dinero que Wompi recibió y no cupo en el saldo. */
   unapplied_amount?: number;
+}
+
+/** QUI-1360 — sobrante «Por conciliar» de un pago en línea y las ventas que el cliente debe. */
+export interface CreditSurplusOptions {
+  payment_id: number;
+  pending_amount: number;
+  receivables: Array<{
+    accounts_receivable_id: number;
+    order_id: number;
+    order_number: string | null;
+    balance: number;
+    same_order: boolean;
+  }>;
+}
+
+/** Lo que ya se hizo con una parte del sobrante (`gateway_response.surplus_resolutions`). */
+export interface CreditSurplusResolution {
+  kind: 'returned' | 'applied';
+  amount: number;
+  at: string;
+  method?: 'cash' | 'bank_transfer';
+  reference?: string;
+  order_id?: number;
+  order_number?: string | null;
+}
+
+export interface CreditSurplusResult {
+  payment_id: number;
+  pending_amount: number;
+  resolution: CreditSurplusResolution;
 }
 
 /**
@@ -1437,8 +1513,16 @@ export type OrderEventType =
   | 'payment_receipt_replaced'
   | 'refund_created'
   | 'refund_resolved'
+  // QUI-1397 — una devolución que dejó deuda pasó a ser descuento.
+  | 'refund_discounted'
+  // QUI-1402 — qué se decidió con lo devuelto y qué pasó con lo que quedó por reponer.
+  | 'return_decided'
+  | 'replacement_delivered'
+  | 'replacement_cancelled'
   // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
   | 'balance_adjusted'
+  // Venta a crédito: el producto cancelado dejó de deberse.
+  | 'credit_debt_reduced'
   | 'customer_changed'
   // QUI-1284 — vendedor corregido: payload {from_user_id, from_label, to_user_id, to_label}.
   | 'seller_changed'
@@ -1446,6 +1530,8 @@ export type OrderEventType =
   | 'item_ready'
   | 'item_delivered'
   | 'item_cancelled'
+  // QUI-1378 — qué pasó con un producto entregado y cancelado: payload {product_name, quantity, outcome, note}.
+  | 'item_outcome_explained'
   | 'item_delivery_reverted'
   | 'shipping_assigned'
   // pos-envio-flujo — precio de envío puesto a mano (POS o editor): payload
@@ -1468,6 +1554,11 @@ export type OrderEventType =
   // payload {product_name, previous_price, charged_price, reason, origin}.
   | 'item_price_overridden'
   | 'order_scheduled'
+  // QUI-1311 — la orden siguió en otra: payload {to_order_*} o {from_order_*}.
+  | 'order_continued'
+  // QUI-1312 — armada desde un chat: payload {conversation_id, message_ids,
+  // agreed_payments} (lo acordado NO es un pago).
+  | 'order_created_from_chat'
   // Orden anterior al historial inmutable: fila previa de `audit_logs`
   // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
   | 'legacy_audit'
@@ -1561,6 +1652,8 @@ export interface RefundItemRequest {
   order_item_id: number;
   quantity: number;
   inventory_action: InventoryAction;
+  /** QUI-1376 — de `quantity`, cuántas ya habían vuelto con la ruta. */
+  route_returned_quantity?: number;
   location_id?: number;
   reason?: string;
   /**
@@ -1586,6 +1679,8 @@ export interface CreateRefundRequest {
   tip_amount?: number;
   refund_method: RefundMethod;
   reason: string;
+  /** QUI-1359 — confirma devolver por otro medio aunque Wompi ya anuló un pago. */
+  confirm_voided_payment?: boolean;
   notes?: string;
   bank_account_id?: number;
 }
@@ -1606,6 +1701,8 @@ export interface RefundItemCalculation {
   inventory_action: string;
   location_id?: number;
   reason?: string;
+  /** QUI-1376 — hay que decir cuántas ya habían vuelto con la ruta. */
+  route_return?: { min: number; max: number };
 }
 
 export interface RefundCalculationResult {
@@ -1637,6 +1734,14 @@ export interface RefundCalculationResult {
   cash_refund?: number;
   /** QUI-576 — `withholding_reversal` por concepto (`[]` sin retención). */
   withholding_reversal_lines?: WithholdingLine[];
+  /** QUI-1359 — pago por Wompi: la selección devuelve el pago completo. */
+  returns_whole_payment?: boolean;
+  /** QUI-1359 — por qué «Pago original» no puede devolver esta selección. */
+  original_payment_block?: { code: string; message: string };
+  /** QUI-1359 — Wompi ya anuló un pago de la venta: por otro medio hay que confirmarlo. */
+  voided_payment?: { amount: number; code: string; message: string };
+  /** QUI-1383 — lo que la nota de una entrega parcial ya bajó de la deuda. */
+  debt_covered?: number;
 }
 
 export interface RefundTicketResponse {
@@ -1656,8 +1761,31 @@ export interface RefundRecord {
   notes?: string;
   state: string;
   refund_method?: string;
-  /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
-  gateway_response?: { manual_payout_required?: boolean } | null;
+  /** QUI-1397 — lo que eligió la persona; `null` = nadie eligió. */
+  order_effect?: 'owed' | 'discount' | null;
+  /** Parte que bajó el valor del pedido. */
+  order_discount_amount?: number | string | null;
+  /** Cuándo quedó como descuento. */
+  order_effect_at?: string | null;
+  order_effect_reason?: string | null;
+  gateway_response?: {
+    /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
+    manual_payout_required?: boolean;
+    /** Solo se devuelve una parte del pago: la pasarela nunca podrá hacerlo. */
+    gateway_cannot_return?: boolean;
+    /** QUI-1360: se había abonado con saldo a favor y falta devolvérselo al cliente. */
+    customer_credit?: boolean;
+    /** Por qué la pasarela no devolvió, si lo dijo. */
+    message?: string | null;
+    /** QUI-1359: se pidió la devolución y la pasarela aún no la confirma. */
+    awaiting_gateway?: boolean;
+    /** QUI-1359: hasta entonces no se puede cerrar como «Fallido» ni por otro canal. */
+    late_void_until?: string;
+    /** QUI-1359: la pasarela devolvió el dinero, falta cerrarlo en Vendix. */
+    gateway_reversed?: boolean;
+    /** QUI-1359: sus productos no han vuelto al inventario. */
+    stock_pending?: boolean;
+  } | null;
   processed_at?: string;
   created_at: string;
   refund_items: RefundItemRecord[];
@@ -1734,6 +1862,165 @@ export interface RefundCoverageResult {
    * usan el banner FE→NC y la sugerencia por reembolso.
    */
   pending_nc_refund_ids: number[];
+}
+
+/** QUI-1402 — qué se hace con cada producto devuelto. Siempre lo elige la persona. */
+export type ReturnDecision =
+  | 'refund'
+  | 'partial_refund'
+  | 'store_credit'
+  | 'replace'
+  | 'customer_assumes';
+
+export interface ReturnSerial {
+  id: number;
+  serial_number: string;
+}
+
+export interface ReturnLineOptions {
+  order_item_id: number;
+  /** Unidades que todavía se pueden devolver o decidir. */
+  available: number;
+  /** De esas, las que pueden volver a la tienda. */
+  returnable: number;
+  /** De esas, las que se pueden reponer o las puede asumir el cliente. */
+  decidable: number;
+  /** De esas, las que todavía pueden volver a la tienda. */
+  held: number;
+  pending_replacement: number;
+  is_delivered: boolean;
+  /** Existencias para reponer; `null` si no limitan o no se saben antes. */
+  replaceable: number | null;
+  is_serialized: boolean;
+  serials_per_unit: number;
+  sold_serials: ReturnSerial[];
+  available_serials: ReturnSerial[];
+}
+
+/** `GET /store/orders/:orderId/flow/returns` */
+export interface ReturnOptions {
+  version: string;
+  is_open: boolean;
+  lines: ReturnLineOptions[];
+}
+
+export interface ReturnDecisionLineRequest {
+  order_item_id: number;
+  quantity: number;
+  decision: ReturnDecision;
+  inventory_action: InventoryAction;
+  location_id?: number;
+  route_returned_quantity?: number;
+  returned_serial_ids?: number[];
+  replacement_serial_ids?: number[];
+  reason?: string;
+  replace_later?: boolean;
+}
+
+export interface CreateReturnDecisionRequest {
+  request_key: string;
+  expected_version?: string;
+  reason: string;
+  notes?: string;
+  lines: ReturnDecisionLineRequest[];
+  money?: {
+    refund_method?: Exclude<RefundMethod, 'store_credit'>;
+    include_shipping: boolean;
+    tip_mode?: RefundTipMode;
+    tip_amount?: number;
+    confirm_voided_payment?: boolean;
+    bank_account_id?: number;
+  };
+  partial?: Omit<CreateMoneyRefundRequest, 'reason'>;
+}
+
+type ReturnPerson = { id: number; first_name: string | null; last_name: string | null };
+
+export interface ReturnDecisionRecord {
+  id: number;
+  order_item_id: number;
+  refund_id: number | null;
+  decision: ReturnDecision;
+  quantity: number;
+  reason: string;
+  inventory_action: InventoryAction;
+  returned_serials: string | null;
+  replacement_status: 'pending' | 'delivered' | 'cancelled' | null;
+  replacement_serials: string | null;
+  created_at: string;
+  replacement_at: string | null;
+  decided_by: ReturnPerson | null;
+  replaced_by: ReturnPerson | null;
+  /** Cómo va el dinero; `null` si no salió o no hay dinero en la decisión. */
+  refunds: { state: string } | null;
+  order_items: { product_name: string | null; variant_sku: string | null };
+}
+
+/** `money_error`: la devolución quedó registrada, pero el dinero no salió o no se confirma. */
+export interface ReturnDecisionResult {
+  is_repeated: boolean;
+  money_error: string | null;
+  decisions: ReturnDecisionRecord[];
+  refunds: {
+    id: number;
+    amount: number | string;
+    state: string;
+    gateway_response?: { stock_pending?: boolean } | null;
+  }[];
+}
+
+/** QUI-1397 — qué pasa con el pedido al devolver dinero sin que vuelva el producto. */
+export type RefundOrderEffect = 'owed' | 'discount';
+
+export interface OrderMoney {
+  total: number;
+  paid: number;
+  balance: number;
+}
+
+export interface MoneyRefundMethod {
+  value: RefundMethod;
+  label: string;
+  icon: string;
+  available: boolean;
+  reason_unavailable?: string;
+}
+
+export interface MoneyRefundPayment {
+  id: number;
+  label: string;
+  available: number;
+  /** «Pago original» solo devuelve el pago completo. */
+  original_whole_only: boolean;
+  methods: MoneyRefundMethod[];
+}
+
+/** `GET /store/orders/:orderId/flow/refund/money` */
+export interface MoneyRefundOptions {
+  now: OrderMoney;
+  payments: MoneyRefundPayment[];
+  blocked_reason: string | null;
+  /** Devoluciones que dejaron deuda y se pueden dejar como descuento. */
+  debts: { refund_id: number; amount: number; blocked_reason: string | null }[];
+}
+
+/** `POST /store/orders/:orderId/flow/refund/money/preview` */
+export interface MoneyRefundPreview {
+  now: OrderMoney;
+  owed: OrderMoney;
+  discount: OrderMoney;
+  cash: number;
+  discount_blocked_reason: string | null;
+  discount_closes_order: boolean;
+}
+
+export interface CreateMoneyRefundRequest {
+  amount: number;
+  payment_id: number;
+  refund_method: RefundMethod;
+  order_effect: RefundOrderEffect;
+  reason: string;
+  expected_paid: number;
 }
 
 /**
@@ -1874,7 +2161,11 @@ export interface ItemChangesApplyResult {
   /** `null` cuando el guardado hizo commit pero falló la relectura (`reload_required`). */
   order: Order | null;
   reload_required?: boolean;
-  summary: ItemChangesPreview;
+  summary?: ItemChangesPreview;
+  /** QUI-1311 — la orden ya tuvo dinero: los productos quedaron en esta. */
+  new_order?: { id: number; order_number: string };
+  /** QUI-1311 — ya continuaba en `order`: este guardado no agregó nada. */
+  already_continued?: boolean;
   /** Efectos de cocina del apply (misma forma que `POST /store/kitchen-fire`). */
   kitchen?: {
     kitchen_ticket_ids?: number[];

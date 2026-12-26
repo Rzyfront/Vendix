@@ -194,6 +194,10 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
       'index-recipe': { action: 'indexar un proceso aprendido del agente' },
     },
   },
+  'public-image-sizes': {
+    module: 'Imágenes',
+    action: 'crear los tamaños livianos de una imagen de la tienda',
+  },
   'ai-scan': {
     module: 'Escaneo con IA',
     action: 'procesar un archivo con IA',

@@ -140,7 +140,6 @@ type PanelUiMap = Record<string, Record<string, boolean>>;
                 [hiddenByIndustry]="noGating"
                 [hiddenByStore]="noGating"
                 [searchable]="true"
-                [parentSync]="true"
                 [readOnly]="!canWrite()"
                 (valueChange)="onModulesChange($event)"
               ></app-panel-ui-modules-editor>

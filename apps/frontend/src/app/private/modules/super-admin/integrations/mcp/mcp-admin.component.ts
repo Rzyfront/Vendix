@@ -1,0 +1,211 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Observable } from 'rxjs';
+
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import {
+  ButtonComponent,
+  DialogService,
+  InputsearchComponent,
+  PaginationComponent,
+  ToastService,
+  ToggleComponent,
+} from '../../../../../shared/components';
+import { McpAdminService, type McpStore } from './mcp-admin.service';
+
+const PAGE_SIZE = 20;
+
+/** QUI-1385 · Súper administrador → Integraciones → Inteligencia artificial (MCP). */
+@Component({
+  selector: 'app-mcp-admin',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [ButtonComponent, InputsearchComponent, PaginationComponent, ToggleComponent],
+  template: `
+    <div class="max-w-4xl space-y-4 p-4 md:space-y-6 md:p-6">
+      <h1 class="text-lg font-bold text-text-primary">Inteligencia artificial (MCP)</h1>
+      <section
+        class="flex items-center gap-4 rounded-2xl border border-border bg-surface p-4 md:p-6"
+        aria-label="Interruptor general"
+      >
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-semibold text-text-primary">Permitir conexiones en Vendix</p>
+          <p class="text-xs text-text-secondary">
+            Cada tienda decide si la enciende. Al apagarlo se cortan todas.
+          </p>
+        </div>
+        @if (enabled() !== null) {
+          <app-toggle
+            ariaLabel="Permitir conexiones en Vendix"
+            [checked]="enabled() === true"
+            [disabled]="busy()"
+            (toggled)="turn($event)"
+          />
+        }
+      </section>
+
+      <section class="rounded-2xl border border-border bg-surface" aria-labelledby="mcp-stores">
+        <div class="flex flex-col gap-3 border-b border-border p-4 md:flex-row md:items-center">
+          <h2 id="mcp-stores" class="min-w-0 flex-1 text-sm font-bold text-text-primary">Tiendas</h2>
+          <app-inputsearch
+            class="w-full md:w-72"
+            size="sm"
+            placeholder="Buscar tienda"
+            ariaLabel="Buscar tienda"
+            (searchChange)="find($event)"
+          />
+        </div>
+        @if (error()) {
+          <div class="flex flex-wrap items-center gap-3 p-4" role="alert">
+            <p class="min-w-0 flex-1 text-sm text-text-primary">{{ error() }}</p>
+            <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+          </div>
+        } @else if (stores(); as list) {
+          <ul class="divide-y divide-border">
+            @for (store of list; track store.store_id) {
+              <li class="flex items-center gap-4 p-4" data-testid="mcp-store">
+                <div class="min-w-0 flex-1">
+                  <p class="truncate text-sm font-semibold text-text-primary">{{ store.name }}</p>
+                  <p class="truncate text-xs text-text-secondary">{{ store.organization_name }}</p>
+                  @if (!store.enabled) {
+                    <p class="text-xs text-text-secondary">La tienda no la ha encendido</p>
+                  }
+                </div>
+                <app-toggle
+                  [ariaLabel]="'Permitir en ' + store.name + ', ' + store.organization_name"
+                  [checked]="!store.blocked"
+                  [disabled]="busy()"
+                  (toggled)="allow(store, $event)"
+                />
+              </li>
+            } @empty {
+              <li class="p-4 text-sm text-text-secondary">
+                {{ search() ? 'Sin resultados' : 'Ninguna tienda la ha encendido.' }}
+              </li>
+            }
+          </ul>
+          @if (pages() > 1) {
+            <div class="border-t border-border p-4">
+              <app-pagination
+                [currentPage]="page()"
+                [totalPages]="pages()"
+                [total]="total()"
+                [limit]="pageSize"
+                (pageChange)="go($event)"
+              />
+            </div>
+          }
+        } @else {
+          <p class="p-4 text-sm text-text-secondary" role="status">Cargando…</p>
+        }
+      </section>
+    </div>
+  `,
+})
+export class McpAdminComponent {
+  private readonly api = inject(McpAdminService);
+  private readonly dialog = inject(DialogService);
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  protected readonly pageSize = PAGE_SIZE;
+  /** `null`: not known yet. */
+  readonly enabled = signal<boolean | null>(null);
+  readonly stores = signal<McpStore[] | null>(null);
+  protected readonly total = signal(0);
+  protected readonly page = signal(1);
+  protected readonly search = signal('');
+  protected readonly error = signal('');
+  protected readonly busy = signal(false);
+  protected readonly pages = computed(() => Math.ceil(this.total() / PAGE_SIZE));
+  private run = 0;
+
+  constructor() {
+    this.load();
+  }
+
+  load(): void {
+    const run = ++this.run;
+    const failed = (error: unknown) => {
+      if (run === this.run) this.error.set(parseApiError(error).userMessage);
+    };
+    this.error.set('');
+    if (this.enabled() === null) {
+      this.api
+        .enabled()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({ next: (enabled) => this.enabled.set(enabled), error: failed });
+    }
+    this.api
+      .stores(this.page(), PAGE_SIZE, this.search())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ stores, total }) => {
+          if (run !== this.run) return;
+          this.stores.set(stores);
+          this.total.set(total);
+        },
+        error: failed,
+      });
+  }
+
+  find(text: string): void {
+    if (text.trim() === this.search()) return;
+    this.search.set(text.trim());
+    this.go(1);
+  }
+
+  go(page: number): void {
+    this.page.set(page);
+    this.load();
+  }
+
+  /** It reaches every store, so it asks first; canceling puts the switch back. */
+  async turn(enabled: boolean): Promise<void> {
+    this.enabled.set(enabled);
+    const accepted = await this.dialog.confirm({
+      title: enabled ? 'Permitir conexiones' : 'Cortar todas las conexiones',
+      message: enabled
+        ? 'Las tiendas podrán encender la conexión con inteligencias artificiales.'
+        : 'Ninguna inteligencia artificial podrá consultar ninguna tienda.',
+      confirmText: enabled ? 'Permitir' : 'Cortar todas',
+      cancelText: 'Cancelar',
+      confirmVariant: enabled ? 'primary' : 'danger',
+    });
+    if (!accepted) {
+      this.enabled.set(!enabled);
+      return;
+    }
+    this.save(this.api.setEnabled(enabled), () => this.enabled.set(!enabled));
+  }
+
+  allow(store: McpStore, allowed: boolean): void {
+    const paint = (blocked: boolean) =>
+      this.stores.update(
+        (stores) =>
+          stores &&
+          stores.map((row) => (row.store_id === store.store_id ? { ...row, blocked } : row)),
+      );
+    paint(!allowed);
+    this.save(this.api.setBlocked(store.store_id, !allowed), () => paint(store.blocked));
+  }
+
+  private save(request: Observable<unknown>, undo: () => void): void {
+    this.busy.set(true);
+    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: () => this.busy.set(false),
+      error: (error: unknown) => {
+        this.busy.set(false);
+        undo();
+        this.toast.error(parseApiError(error).userMessage);
+      },
+    });
+  }
+}

@@ -11,7 +11,8 @@ import { CommonModule } from '@angular/common';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
-import { IconComponent, SpinnerComponent } from '../../../../../../shared/components';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { SpinnerComponent } from '../../../../../../shared/components/spinner/spinner.component';
 
 export interface DayInfo {
   date: string;          // YYYY-MM-DD

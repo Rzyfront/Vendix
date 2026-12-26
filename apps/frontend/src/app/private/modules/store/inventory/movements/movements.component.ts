@@ -25,6 +25,7 @@ import {
 
 // Interfaces
 import { InventoryMovement, MovementType } from '../interfaces';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 interface MovementsStats {
   total: number;
@@ -117,6 +118,8 @@ interface MovementsStats {
       <app-movement-detail-modal
         [isOpen]="is_detail_modal_open()"
         [movement]="selected_movement()"
+        [isLoadingOrigin]="is_loading_detail()"
+        [originFailed]="detail_failed()"
         (isOpenChange)="is_detail_modal_open.set($event)"
         (close)="closeDetailModal()"
       ></app-movement-detail-modal>
@@ -138,7 +141,7 @@ export class MovementsComponent implements OnInit, OnDestroy {
   });
 
   // Pagination + filters
-  readonly filters = signal({ page: 1, limit: 25 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(25) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),
@@ -147,11 +150,15 @@ export class MovementsComponent implements OnInit, OnDestroy {
   // Filters
   current_type: MovementType | 'all' = 'all';
   search_term = signal('');
+  private date_range: { start_date: string; end_date: string } | null = null;
 
   // UI State
   readonly is_loading = signal(false);
   readonly is_detail_modal_open = signal(false);
   readonly selected_movement = signal<InventoryMovement | null>(null);
+  readonly is_loading_detail = signal(false);
+  readonly detail_failed = signal(false);
+  private detailRequest?: Subscription;
 
   private subscriptions: Subscription[] = [];
 
@@ -305,6 +312,8 @@ export class MovementsComponent implements OnInit, OnDestroy {
     if (this.search_term()) {
       query['search'] = this.search_term();
     }
+    if (this.date_range?.start_date) query['start_date'] = this.date_range.start_date;
+    if (this.date_range?.end_date) query['end_date'] = this.date_range.end_date;
 
     const sub = this.inventoryService.getMovements(query).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (response) => {
@@ -373,12 +382,19 @@ export class MovementsComponent implements OnInit, OnDestroy {
   onFilterChange(values: FilterValues): void {
     const typeValue = values['movement_type'] as string;
     this.current_type = typeValue ? (typeValue as MovementType) : 'all';
+    // Vexi sólo manda `movement_type`: sin las claves de fecha, el rango sigue.
+    if ('start_date' in values || 'end_date' in values) {
+      const start_date = (values['start_date'] as string) || '';
+      const end_date = (values['end_date'] as string) || '';
+      this.date_range = start_date || end_date ? { start_date, end_date } : null;
+    }
     this.filters.update((f) => ({ ...f, page: 1 }));
     this.loadMovements();
   }
 
   onClearFilters(): void {
     this.current_type = 'all';
+    this.date_range = null;
     this.search_term.set('');
     this.filters.update((f) => ({ ...f, page: 1 }));
     this.loadMovements();
@@ -398,11 +414,30 @@ export class MovementsComponent implements OnInit, OnDestroy {
   }
 
   viewDetail(movement: InventoryMovement): void {
+    // La fila se ve de inmediato; la orden y el saldo llegan con el detalle.
+    this.detailRequest?.unsubscribe();
     this.selected_movement.set(movement);
+    this.is_loading_detail.set(true);
+    this.detail_failed.set(false);
     this.is_detail_modal_open.set(true);
+    this.detailRequest = this.inventoryService
+      .getMovementById(movement.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => {
+          if (response.data) this.selected_movement.set(response.data);
+          else this.detail_failed.set(true);
+          this.is_loading_detail.set(false);
+        },
+        error: () => {
+          this.detail_failed.set(true);
+          this.is_loading_detail.set(false);
+        },
+      });
   }
 
   closeDetailModal(): void {
+    this.detailRequest?.unsubscribe();
     this.is_detail_modal_open.set(false);
     this.selected_movement.set(null);
   }

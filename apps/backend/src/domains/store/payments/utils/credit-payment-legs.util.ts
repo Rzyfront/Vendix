@@ -91,6 +91,8 @@ export function readCreditOnlineLeg(
 
 /** `gateway_event.source` del pago en línea que el personal descartó a mano. */
 export const CREDIT_DISCARD_SOURCE = 'manual_discard';
+/** `reconciliation_reason` del pago aprobado con el cobro o la venta ya anulados. */
+export const LATE_APPROVAL_REASON = 'approved_after_local_cancellation';
 /** `gateway_event.source` del pago en línea que venció sin confirmarse. */
 export const CREDIT_EXPIRED_SOURCE = 'credit_online_expired';
 
@@ -151,6 +153,138 @@ export function creditUnappliedAmount(
   );
 }
 
+/** Clave de `payments.gateway_response` con lo que ya se hizo con el sobrante. */
+export const SURPLUS_RESOLUTIONS_KEY = 'surplus_resolutions';
+
+/** Referencia del abono hecho con un sobrante: ahí nadie recibió dinero. */
+export const SURPLUS_ABONO_REFERENCE = 'Saldo a favor · pago en línea #';
+
+/** QUI-1360 — salida de una parte del sobrante «Por conciliar» de un pago. */
+export interface SurplusResolution {
+  /** `returned`: se le devolvió al cliente. `applied`: abonó una venta a crédito. */
+  kind: 'returned' | 'applied';
+  amount: number;
+  at: string;
+  user_id: number;
+  /** `returned`: medio por el que salió el dinero. */
+  method?: 'cash' | 'bank_transfer';
+  reference?: string;
+  /** `applied`: abono creado en Cuentas por cobrar y la venta que lo recibió. */
+  ar_payment_id?: number;
+  order_id?: number;
+  order_number?: string | null;
+}
+
+export const CREDIT_SURPLUS_RESOLVED_EVENT = 'credit.surplus_resolved';
+
+export interface CreditSurplusResolvedEvent {
+  store_id: number;
+  organization_id: number | null;
+  order_id: number;
+  order_number: string | null;
+  payment_id: number;
+  store_payment_method_id: number | null;
+  customer_id: number | null;
+  /** `null`: la cancelación la hizo el sistema. */
+  user_id: number | null;
+  /** Todo lo que el pago dejó sin aplicar al entrar: su asiento de entrada. */
+  surplus_amount: number;
+  /** `original_payment`: la pasarela devolvió el pago completo, con su sobrante. */
+  resolution: Omit<SurplusResolution, 'method' | 'user_id'> & {
+    user_id: number | null;
+    method?: SurplusResolution['method'] | 'original_payment';
+  };
+}
+
+export function readSurplusResolutions(
+  payment: { gateway_response?: unknown } | null | undefined,
+): SurplusResolution[] {
+  const rows = asRecord(payment?.gateway_response)[SURPLUS_RESOLUTIONS_KEY];
+  return Array.isArray(rows) ? (rows as SurplusResolution[]) : [];
+}
+
+/**
+ * Sobrante que todavía nadie devolvió ni aplicó. `creditUnappliedAmount` sigue
+ * diciendo cuánto del pago no es de la venta, se haya resuelto o no.
+ */
+export function creditPendingSurplus(
+  payment: Parameters<typeof creditUnappliedAmount>[0],
+): number {
+  const resolved = readSurplusResolutions(payment).reduce(
+    (sum, row) => sum + toCents(row.amount),
+    0,
+  );
+  return fromCents(Math.max(toCents(creditUnappliedAmount(payment)) - resolved, 0));
+}
+
+/**
+ * QUI-1360 — el cliente recibió de vuelta el pago COMPLETO, con lo que pagó de más:
+ * ese sobrante también sale de su saldo a favor (2805) en los libros. `null` si el
+ * pago no tiene sobrante en libros o ya se devolvió o abonó.
+ */
+export function surplusReturnedWithPayment(
+  order: {
+    id: number;
+    store_id: number;
+    order_number?: string | null;
+    customer_id?: number | null;
+    payment_form?: string | null;
+    organization_id?: number | null;
+  },
+  payment: {
+    id: number;
+    amount?: unknown;
+    gateway_response?: unknown;
+    store_payment_method_id?: number | null;
+  },
+  method: 'cash' | 'bank_transfer' | 'original_payment',
+  user_id: number | null,
+): CreditSurplusResolvedEvent | null {
+  if (order.payment_form !== '2') return null;
+  if (!isCreditOnlineMoney(payment) && !isLateUnappliedPayment(payment)) return null;
+  const amount = creditPendingSurplus(payment);
+  if (amount <= 0) return null;
+  return {
+    store_id: order.store_id,
+    organization_id: order.organization_id ?? null,
+    order_id: order.id,
+    order_number: order.order_number ?? null,
+    payment_id: payment.id,
+    store_payment_method_id: payment.store_payment_method_id ?? null,
+    customer_id: order.customer_id ?? null,
+    user_id,
+    surplus_amount: creditUnappliedAmount(payment),
+    resolution: { kind: 'returned', amount, method, at: new Date().toISOString(), user_id },
+  };
+}
+
+/**
+ * REGLA ÚNICA del dinero en línea que no es de la venta (QUI-1311). Todo el que
+ * cancele, avise o devuelva sale de aquí o de `unbookedPaymentAmount`:
+ *   · Sobrante de un ABONO A CRÉDITO: al entrar quedó en libros como saldo a
+ *     favor del cliente (2805, `installment_payment.unapplied`). Es del cliente,
+ *     no de la venta: cancelar no lo devuelve ni lo cuenta como retenido. Igual
+ *     el de una MESA A CRÉDITO (QUI-1360), que se reconoce por `applied_amount`.
+ *   · Cualquier otro dinero «por conciliar» (contado, mesa de contado u orden vacía) no
+ *     tiene asiento: cancelar lo devuelve y tampoco asienta la salida.
+ * Un pago está en un grupo o en el otro, nunca en los dos.
+ */
+export function customerCreditAmount(
+  payment: { amount?: unknown; gateway_response?: unknown } | null | undefined,
+): number {
+  return isCreditOnlineMoney(payment) ? creditUnappliedAmount(payment) : 0;
+}
+
+/** Pago en línea a crédito cuyo sobrante, si lo hay, ya está en libros. */
+export function isCreditOnlineMoney(
+  payment: { gateway_response?: unknown } | null | undefined,
+): boolean {
+  return (
+    readCreditOnlineLeg(payment) !== null ||
+    asRecord(payment?.gateway_response).applied_amount != null
+  );
+}
+
 /** El pago en línea ya se aprobó alguna vez, aunque después se haya devuelto. */
 export function wasCreditOnlineApproved(
   payment: { paid_at?: unknown; gateway_response?: unknown } | null | undefined,
@@ -171,9 +305,34 @@ export function saleMoneyCents(payment: {
   paid_at?: unknown;
   gateway_response?: unknown;
 }): number {
-  if (!readCreditOnlineLeg(payment)) return toCents(payment.amount);
+  if (!readCreditOnlineLeg(payment)) {
+    // Pago en línea de una mesa a crédito que pasó del saldo (QUI-1360).
+    return asRecord(payment.gateway_response).applied_amount == null
+      ? toCents(payment.amount)
+      : toCents(payment.amount) - toCents(creditUnappliedAmount(payment));
+  }
   if (!wasCreditOnlineApproved(payment)) return 0;
   return toCents(payment.amount) - toCents(creditUnappliedAmount(payment));
+}
+
+/**
+ * QUI-1360 — pago en línea aprobado cuando su cobro ya estaba anulado: se recibe
+ * sin tocar la orden ni Cartera. A crédito no es un abono hasta que se aplique
+ * (`applied_amount`) o se resuelva su conciliación.
+ */
+export function isLateUnappliedPayment(payment: { gateway_response?: unknown }): boolean {
+  const response = asRecord(payment.gateway_response);
+  return (
+    response.reconciliation_required === true &&
+    response.reconciliation_reason === LATE_APPROVAL_REASON &&
+    // Los guardados antes no traen `applied_amount`; los de ahora, 0.
+    toCents(response.applied_amount) === 0
+  );
+}
+
+/** Dinero (en centavos) que un pago le abonó a una venta A CRÉDITO. */
+export function creditMoneyCents(payment: Parameters<typeof saleMoneyCents>[0]): number {
+  return isLateUnappliedPayment(payment) ? 0 : saleMoneyCents(payment);
 }
 
 /** El pago no es un tramo en línea sin aprobar ni uno que quedó entero por conciliar. */

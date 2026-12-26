@@ -26,7 +26,10 @@ describe('WebhookHandlerService reserved POS Wompi settlement', () => {
       table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
-      withoutScope: () => ({ orders: { findUnique: jest.fn(async () => order) } }),
+      withoutScope: () => ({
+        orders: { findUnique: jest.fn(async () => order) },
+        payments: { findFirst: jest.fn(async () => null) },
+      }),
       $transaction: jest.fn((fn) => fn(tx)),
     };
     const storeRunner: any = { runInStoreContext: jest.fn((_storeId, fn) => fn()) };

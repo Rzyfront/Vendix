@@ -8,13 +8,17 @@ import { NotificationsPushService } from './notifications-push.service';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const webpush = require('web-push');
 
-function build(subscriptions: Array<Record<string, unknown>>) {
+function build(subscriptions: Array<Record<string, unknown>>, silent: number[] = []) {
   const findMany = jest.fn().mockResolvedValue(subscriptions);
-  const prisma = { push_subscriptions: { findMany, delete: jest.fn() } } as any;
-  const service = new NotificationsPushService(prisma);
+  const prisma = {
+    push_subscriptions: { findMany, delete: jest.fn() },
+    notification_subscriptions: { findMany: jest.fn().mockResolvedValue([{ user_id: 5 }, { user_id: 6 }]) },
+  } as any;
+  const silentPeople = jest.fn().mockResolvedValue(new Map(silent.map((id) => [id, new Date()])));
+  const service = new NotificationsPushService(prisma, { silentPeople } as any);
   // VAPID listo sin depender de variables de entorno.
   (service as unknown as { vapid_configured: boolean }).vapid_configured = true;
-  return { service, findMany };
+  return { service, findMany, silentPeople };
 }
 
 describe('NotificationsPushService.sendToUser', () => {
@@ -39,5 +43,22 @@ describe('NotificationsPushService.sendToUser', () => {
     const { service } = build([]);
     await service.sendToUser(10, 5, 'crm_task_due', 'T', 'B');
     expect(webpush.sendNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe('NotificationsPushService.sendToStore (QUI-1395)', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('deja fuera solo a quien está en su horario sin molestar', async () => {
+    const { service, findMany, silentPeople } = build([], [5]);
+    await service.sendToStore(10, 'new_order', 'Orden', 'Cuerpo');
+    expect(silentPeople).toHaveBeenCalledWith(10, [5, 6], 'new_order', 'device');
+    expect(findMany).toHaveBeenCalledWith({ where: { store_id: 10, user_id: { in: [6] } } });
+  });
+
+  it('con todos en silencio no busca dispositivos', async () => {
+    const { service, findMany } = build([], [5, 6]);
+    await service.sendToStore(10, 'new_order', 'Orden', 'Cuerpo');
+    expect(findMany).not.toHaveBeenCalled();
   });
 });

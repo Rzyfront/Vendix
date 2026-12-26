@@ -86,6 +86,7 @@ function createService(overrides: Record<string, unknown> = {}) {
     refunds: { findFirst: jest.fn().mockResolvedValue(refundRow()) },
     invoices: { findFirst: jest.fn().mockResolvedValue(null) },
     order_items: { findMany: jest.fn().mockResolvedValue([orderLine()]) },
+    dispatch_route_stops: { findMany: jest.fn().mockResolvedValue([]) },
     ...(overrides.prisma as object | undefined),
   };
   const service = new CreditNotesService(
@@ -397,6 +398,20 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
     await expect(resolve(service, guidedDto(), 'credit_note', invoiceOf(2))).rejects.toMatchObject({ errorCode: 'INVOICING_CALC_001' });
   });
 
+  it('QUI-1359: no crea la nota de un reembolso que la pasarela no ha confirmado; confirmado, sí', async () => {
+    const link = (over: Record<string, unknown>) => {
+      const { service } = createService({
+        prisma: { refunds: { findFirst: jest.fn().mockResolvedValue(refundRow(over)) } },
+      });
+      return resolve(service, guidedDto(), 'credit_note', invoiceOf(1));
+    };
+    const gateway_response = { awaiting_gateway: true };
+    await expect(link({ state: 'processing', gateway_response }))
+      .rejects.toMatchObject({ errorCode: 'INVOICING_REFUND_UNCONFIRMED_001' });
+    await expect(link({ state: 'completed', gateway_response })).resolves.toMatchObject({ refund: { id: 55 } });
+    await expect(link({ state: 'processing' })).resolves.toMatchObject({ refund: { id: 55 } });
+  });
+
   it('refund failed/cancelled, live/reserved uncertain link, and P2002 race remain blocked', async () => {
     const failed = createService({ prisma: { refunds: { findFirst: jest.fn().mockResolvedValue(refundRow({ state: 'failed' })) } } });
     await expect(resolve(failed.service, guidedDto(), 'credit_note', invoiceOf(1))).rejects.toMatchObject({ errorCode: 'INVOICING_CALC_001' });
@@ -444,6 +459,22 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
 
     expect(duplicateWhere.OR).toEqual(resolveWhere.OR);
     expect(duplicateWhere.OR).toEqual(LIVE_REFUND_CREDIT_NOTE_WHERE.OR);
+  });
+
+  it('QUI-1370: un reembolso que ya incluye una nota manual no recibe otra nota guiada', async () => {
+    const { service, prisma } = createService();
+    prisma.invoices.findFirst.mockImplementation(async ({ where }: any) =>
+      where.refund_answers ? { id: 20, invoice_number: 'NC-20', status: 'draft' } : null,
+    );
+    await expect(resolve(service, guidedDto(), 'credit_note', invoiceOf(1))).rejects.toMatchObject({
+      errorCode: 'INVOICING_NOTE_REFUND_003',
+    });
+    expect(prisma.invoices.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        refund_answers: { some: { refund_id: 55, is_included: true } },
+        OR: LIVE_REFUND_CREDIT_NOTE_WHERE.OR,
+      }),
+    }));
   });
 
   describe('QUI-1261 — reembolso anterior a la factura', () => {

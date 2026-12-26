@@ -9,6 +9,11 @@ import {
   DISPATCH_SUBTYPE_BY_DIRECTION,
   DISPATCH_REASON_BY_SUBTYPE,
 } from '../interfaces/dispatch-note.interface';
+import {
+  dispatchLineValue,
+  dispatchPriceRatio,
+  weighedLineTax,
+} from '../../orders/utils/dispatch-line-value.util';
 import type { DispatchNoteExcelUpload } from '../utils/dispatch-note-bulk-upload.util';
 
 // ============================================================================
@@ -37,6 +42,11 @@ export interface WizardItem {
   variant_name?: string;
   requires_serial_numbers: boolean;
   unit_price: number;
+  /**
+   * Unidades de precio por unidad despachada, solo en ítems de una orden que se
+   * venden por peso, volumen o docena (`dispatchPriceRatio`). Ausente = 1.
+   */
+  price_ratio?: number;
   ordered_quantity: number;
   pending_quantity: number;
   dispatched_quantity: number;
@@ -52,6 +62,12 @@ export interface WizardItem {
    * para que no se lo confunda con el campo del DTO.
    */
   tax_amount_unit: number;
+  /**
+   * Impuesto de la línea COMPLETA de la orden, solo en productos pesados al
+   * vender (`weighedLineTax`): reemplaza a `tax_amount_unit` y se reparte por
+   * cantidad.
+   */
+  line_tax_total?: number;
   /** Descuento POR UNIDAD: `totals` lo multiplica por la cantidad despachada. */
   discount_amount: number;
   location_id?: number;
@@ -187,7 +203,7 @@ export class DispatchNoteWizardService {
     let discount = 0;
     let tax = 0;
     for (const item of this.items()) {
-      subtotal += item.unit_price * item.dispatched_quantity;
+      subtotal += this.lineValue(item);
       discount += item.discount_amount * item.dispatched_quantity;
       // `tax_amount_unit` es POR UNIDAD: el impuesto de la línea se compone acá
       // multiplicando por la cantidad despachada, igual que subtotal y
@@ -195,10 +211,25 @@ export class DispatchNoteWizardService {
       // (`updateItemQuantity`, `acceptAllPending` y `clearAll` sólo tocan
       // `dispatched_quantity`; si el impuesto se guardara ya compuesto quedaría
       // congelado en el valor de la semilla).
-      tax += item.tax_amount_unit * item.dispatched_quantity;
+      tax += this.lineTax(item);
     }
     return { subtotal, discount, tax, grandTotal: subtotal - discount + tax };
   });
+
+  /** Valor de la línea por lo que se despacha, sin impuesto. */
+  lineValue(item: WizardItem): number {
+    return dispatchLineValue(item.unit_price, item.dispatched_quantity, item.price_ratio);
+  }
+
+  /** Impuesto de la línea por lo que se despacha. */
+  private lineTax(item: WizardItem): number {
+    if (item.line_tax_total != null && item.ordered_quantity > 0) {
+      // Misma cuenta y redondeo del servidor al guardar (`shareOfOrderLine`).
+      const share = (item.line_tax_total * item.dispatched_quantity) / item.ordered_quantity;
+      return Math.round(share * 100) / 100;
+    }
+    return dispatchLineValue(item.tax_amount_unit, item.dispatched_quantity, item.price_ratio);
+  }
 
   // canProceed por índice (customer_delivery: 5 pasos; inbound: 4 pasos):
   // 0 Tipo · 1 Party · 2 Ítems y bodega · 3 Ruta|Revisión · 4 Revisión (solo customer_delivery)
@@ -451,6 +482,7 @@ export class DispatchNoteWizardService {
         variant_name: oi.variant_attributes,
         requires_serial_numbers: !!product?.requires_serial_numbers,
         unit_price: oi.unit_price,
+        price_ratio: dispatchPriceRatio(oi),
         ordered_quantity: oi.quantity,
         pending_quantity: pending,
         dispatched_quantity: dispatched,
@@ -459,6 +491,7 @@ export class DispatchNoteWizardService {
         // entre la cantidad una vez de más y el pie mostraba el impuesto de UNA
         // unidad para toda la línea.
         tax_amount_unit: oi.tax_amount_item ?? 0,
+        line_tax_total: weighedLineTax(oi),
         discount_amount: 0,
       };
     });

@@ -34,6 +34,8 @@ export { createSupplierTools } from './domains/suppliers.tools';
 export { createReservationsTools } from './domains/reservations.tools';
 export { createServiceTools } from './domains/services.tools';
 export { createPricingTools } from './domains/pricing.tools';
+export { createProductTaxTools } from './domains/product-taxes.tools';
+export type { ProductTaxToolDeps } from './domains/product-taxes.tools';
 export { createCapabilityRequestTools } from './domains/capability-request.tools';
 export { createReturnTools } from './domains/returns.tools';
 export { createEcommerceSupportTools } from './domains/ecommerce-support.tools';
@@ -61,14 +63,14 @@ export { ApiCatalogService } from './bridge/api-catalog.service';
 // Las SEIS escrituras curadas. Van repartidas en cuatro fábricas —una por
 // dominio dueño de los servicios— para que ningún módulo tenga que importar
 // otro solo para registrar una herramienta. Ver el docblock de writes.tools.ts.
+export { createInventoryWriteTools } from './domains/stock-adjust.tools';
+export type { InventoryWriteToolDeps } from './domains/stock-adjust.tools';
 export {
-  createInventoryWriteTools,
   createProductWriteTools,
   createCustomerWriteTools,
   createOrderWriteTools,
 } from './domains/writes.tools';
 export type {
-  InventoryWriteToolDeps,
   ProductWriteToolDeps,
   CustomerWriteToolDeps,
   OrderWriteToolDeps,

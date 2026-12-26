@@ -1,13 +1,17 @@
-import { Component, input, output, signal, computed, effect, untracked } from '@angular/core';
+import { Component, inject, input, output, signal, computed, effect, untracked } from '@angular/core';
 
 import { FormsModule } from '@angular/forms';
 import { SelectorComponent, SelectorOption } from '../selector/selector.component';
 import {
   INVERTED_DATE_RANGE_MESSAGE,
   isInvertedDateRange,
+  rangeDay,
   storeToday,
   toLocalDateString,
 } from '../../utils/date.util';
+import { DatePresetRange, resolvePresetRange } from '../../utils/date-range-presets.util';
+import { STORE_TIMEZONE } from '../../services/store-timezone.token';
+import { DateRangeCalendarComponent } from './date-range-calendar.component';
 import {
   DateRangeFilter,
   DatePreset,
@@ -15,8 +19,7 @@ import {
 
 export type { DateRangeFilter, DatePreset };
 
-/** Fin de los presets del periodo actual: hasta hoy o hasta el cierre del periodo. */
-export type DatePresetRange = 'toDate' | 'fullPeriod';
+export type { DatePresetRange };
 
 @Component({
   selector: 'vendix-date-range-filter',
@@ -24,8 +27,23 @@ export type DatePresetRange = 'toDate' | 'fullPeriod';
 imports: [
     FormsModule,
     SelectorComponent,
+    DateRangeCalendarComponent,
   ],
   template: `
+    @if (calendar()) {
+      <app-date-range-calendar
+        [value]="value()"
+        [timezone]="calendarTimezone()"
+        [withTime]="withTime()"
+        [presetRange]="presetRange()"
+        [optional]="emptyWhenUnset()"
+        [requireBothEnds]="requireBothEnds()"
+        [disabled]="disabled()"
+        [block]="stacked()"
+        [note]="calendarNote()"
+        (rangeChange)="valueChange.emit($event)"
+      ></app-date-range-calendar>
+    } @else {
     <div
       class="flex gap-2 flex-wrap"
       [class.flex-col]="stacked()"
@@ -100,6 +118,7 @@ imports: [
         </div>
       }
     </div>
+    }
   `,
 })
 export class DateRangeFilterComponent {
@@ -138,6 +157,30 @@ export class DateRangeFilterComponent {
    * vacío. Para filtros opcionales (p. ej. dentro de `<app-options-dropdown>`).
    */
   emptyWhenUnset = input<boolean>(false);
+
+  /**
+   * Muestra el calendario de rango (un botón con el resumen que abre dos meses
+   * en computador y uno en celular) en vez del selector de período con
+   * entradas de fecha. Opt-in: por defecto todo sigue igual.
+   */
+  calendar = input<boolean>(false);
+
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
+
+  /** El calendario usa siempre el día de la tienda, aunque no le pasen la zona. */
+  readonly calendarTimezone = computed(() => this.timezone() ?? this.storeTimezone());
+
+  /** Sólo con `calendar`: permite elegir hora inicial y final. */
+  withTime = input<boolean>(false);
+
+  /**
+   * Sólo con `calendar`. Un filtro opcional (`emptyWhenUnset`) acepta sólo
+   * «Desde» o sólo «Hasta»; esto lo impide donde la consulta exige ambos.
+   */
+  requireBothEnds = input<boolean>(false);
+
+  /** Sólo con `calendar`: aclaración visible dentro del calendario. */
+  calendarNote = input<string>('');
 
   valueChange = output<DateRangeFilter>();
 
@@ -225,11 +268,13 @@ export class DateRangeFilterComponent {
     if (incoming?.preset && incoming.preset !== this.selectedPreset()) {
       this.selectedPreset.set(incoming.preset);
     }
-    if (incoming?.start_date && incoming.start_date !== this.customStartDate()) {
-      this.customStartDate.set(incoming.start_date);
+    // Las entradas `type="date"` sólo entienden el día: un rango con hora
+    // (elegido en una pantalla con calendario) se muestra por su día.
+    if (incoming?.start_date) {
+      this.customStartDate.set(rangeDay(incoming.start_date));
     }
-    if (incoming?.end_date && incoming.end_date !== this.customEndDate()) {
-      this.customEndDate.set(incoming.end_date);
+    if (incoming?.end_date) {
+      this.customEndDate.set(rangeDay(incoming.end_date));
     }
 
     if (!this.customStartDate() || !this.customEndDate()) {
@@ -319,62 +364,6 @@ export class DateRangeFilterComponent {
   }
 
   private getDateRange(preset: DatePreset | null): DateRangeFilter | null {
-    // Fecha civil (sin hora) de hoy como `Date` local, para operar por días.
-    const [year, month, day] = this.todayString().split('-').map(Number);
-    const today = new Date(year, month - 1, day);
-    const fullPeriod = this.presetRange() === 'fullPeriod';
-    let start: Date;
-    let end: Date;
-
-    switch (preset) {
-      case 'today':
-        start = today;
-        end = today;
-        break;
-      case 'yesterday':
-        start = new Date(today);
-        start.setDate(start.getDate() - 1);
-        end = start;
-        break;
-      case 'day':
-        start = today;
-        end = today;
-        break;
-      case 'thisWeek':
-        start = new Date(today);
-        start.setDate(start.getDate() - start.getDay());
-        end = fullPeriod ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6) : today;
-        break;
-      case 'lastWeek':
-        start = new Date(today);
-        start.setDate(start.getDate() - start.getDay() - 7);
-        end = new Date(start);
-        end.setDate(end.getDate() + 6);
-        break;
-      case 'thisMonth':
-        start = new Date(today.getFullYear(), today.getMonth(), 1);
-        end = fullPeriod ? new Date(today.getFullYear(), today.getMonth() + 1, 0) : today;
-        break;
-      case 'lastMonth':
-        start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-        end = new Date(today.getFullYear(), today.getMonth(), 0);
-        break;
-      case 'thisYear':
-        start = new Date(today.getFullYear(), 0, 1);
-        end = fullPeriod ? new Date(today.getFullYear(), 11, 31) : today;
-        break;
-      case 'lastYear':
-        start = new Date(today.getFullYear() - 1, 0, 1);
-        end = new Date(today.getFullYear() - 1, 11, 31);
-        break;
-      default:
-        return null;
-    }
-
-    return {
-      start_date: toLocalDateString(start),
-      end_date: toLocalDateString(end),
-      preset,
-    };
+    return resolvePresetRange(preset, this.todayString(), this.presetRange());
   }
 }

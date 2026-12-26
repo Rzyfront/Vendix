@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { dateOnlyFilter } from '@common/utils/store-timezone.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
@@ -30,6 +31,11 @@ import {
   yearsOfRange,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import {
+  hidePayrollPeople,
+  hidesPayrollPeople,
+  nonPayrollEntryWhere,
+} from '../shared/payroll-privacy';
 import { searchThirdParties, thirdPartyExactLineWhere } from '../third-parties/third-party-search';
 import { lineStoreOf, storeLineWhere } from '../reports/accounting-reports.service';
 
@@ -137,14 +143,8 @@ export async function entryFilterConditions(
       },
     });
   }
-  if (query.date_from || query.date_to) {
-    conditions.push({
-      entry_date: {
-        ...(query.date_from && { gte: new Date(query.date_from) }),
-        ...(query.date_to && { lte: new Date(query.date_to) }),
-      },
-    });
-  }
+  const entry_date = dateOnlyFilter(query.date_from, query.date_to);
+  if (entry_date) conditions.push({ entry_date });
   if (query.amount_min != null || query.amount_max != null) {
     conditions.push({
       total_debit: {
@@ -251,7 +251,11 @@ export class JournalEntriesService {
       ...(search && {
         OR: [
           { entry_number: { contains: search, mode: 'insensitive' as const } },
-          { description: { contains: search, mode: 'insensitive' as const } },
+          {
+            description: { contains: search, mode: 'insensitive' as const },
+            // Buscar a una persona no debe encontrar su liquidación.
+            ...(hidesPayrollPeople() && { AND: [nonPayrollEntryWhere()] }),
+          },
         ],
       }),
       ...(fiscal_period_id && { fiscal_period_id }),
@@ -450,11 +454,12 @@ export class JournalEntriesService {
 
   private async decorate<T extends Record<string, any>>(entries: T[]) {
     const context = this.getContext();
-    return this.source_documents.decorateEntries(
+    const decorated = await this.source_documents.decorateEntries(
       this.raw(),
       context.organization_id!,
       entries as any[],
     );
+    return hidesPayrollPeople() ? decorated.map(hidePayrollPeople) : decorated;
   }
 
   private raw(): RawQueryClient {

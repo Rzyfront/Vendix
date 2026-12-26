@@ -1090,6 +1090,18 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       await expect(service.transition(21, { action: 'close' } as any)).resolves.toMatchObject({ status: 'closed' });
     });
 
+    it('QUI-1366 — al cerrar reenvía a la barra lo que quedó por entregar; pausar no', async () => {
+      const emitOpenDeliveryTicketsOfOrder = jest.fn().mockResolvedValue(undefined);
+      (service as any).kitchenFire = { emitOpenDeliveryTicketsOfOrder };
+      tx.orders.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(args?.select?.remaining_balance !== undefined ? { remaining_balance: 0 } : { grand_total: 100, tip_amount: 0, currency: 'COP' }),
+      );
+      await service.transition(21, { action: 'pause' } as any);
+      expect(emitOpenDeliveryTicketsOfOrder).not.toHaveBeenCalled();
+      await service.transition(21, { action: 'close' } as any);
+      expect(emitOpenDeliveryTicketsOfOrder).toHaveBeenCalledWith(149);
+    });
+
     it('cierra con cuenta en cero y libera la asignación', async () => {
       tx.orders.findFirst.mockImplementation((args: any) =>
         Promise.resolve(
@@ -1808,7 +1820,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: extra.state ?? 'draft' }]),
       orders: {
         findFirst: jest.fn(() => Promise.resolve({ ...order })),
-        findUnique: jest.fn(() => Promise.resolve({ total_paid: order.total_paid, discount_amount: 0 })),
+        findUnique: jest.fn(() => Promise.resolve({ total_paid: order.total_paid, discount_amount: 0, tip_amount: order.tip_amount })),
         update: jest.fn(({ data }: any) => { Object.assign(order, data); return Promise.resolve({ store_id: 1, service_session_id: 30 }); }),
       },
       order_items: {
@@ -2605,6 +2617,15 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(order.grand_total).toBe(520000);
     });
 
+    it('QUI-1362: la propina de un cobro anulado no cuenta para el consumo mínimo y queda por cobrar', async () => {
+      const { items, order } = buildOrderTx([{ name: 'Cerveza', gross: 250000 }]);
+      order.tip_amount = 10000;
+      wireLedger(order, 400000);
+      const result: any = await service.settle(30, dto);
+      expect(Number(items.find((i) => i.service_line_kind === 'reservation_fee').final_unit_price)).toBe(150000);
+      expect(result).toMatchObject({ fee: 150000, invoice_total: 410000, applied: 400000, remaining_to_collect: 10000 });
+    });
+
     it('sin líneas de alquiler (legacy) el consumo mínimo se calcula como siempre', async () => {
       const { items, order } = buildOrderTx([{ name: 'Alquiler Sala 1', gross: 100000 }, { name: 'Cerveza', gross: 150000 }]);
       wireLedger(order, 400000);
@@ -3249,6 +3270,29 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         expect(tx.invoices.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ order_id: 55 }) }));
       });
 
+      it.each([
+        ['owed', 400000, 380000, 20000],
+        ['discount', 380000, 380000, 0],
+      ])('QUI-1397: «Iniciar» conserva el saldo de lo devuelto (%s)', async (order_effect, grand_total, total_paid, remaining_balance) => {
+        stub({ ...STATION, rental_charge_timing: 'at_start' }, stationRateProduct);
+        prisma.bookings.findFirst.mockResolvedValue(bookingRow({ order_id: 55 }));
+        prisma.service_allocations.findFirst.mockResolvedValue(allocationRow(115));
+        prisma.service_sessions.findFirst.mockResolvedValue(null);
+        tx.orders.findFirst.mockResolvedValueOnce(bookingOrder({
+          grand_total, tip_amount: 0,
+          payments: [{ id: 1, amount: 400000, withheld_amount: 0, state: 'partially_refunded' }],
+          refunds: [{
+            state: 'completed', amount: 20000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+            order_effect, order_discount_amount: order_effect === 'discount' ? 20000 : null, refund_items: [],
+          }],
+        }));
+        orderLines([{ id: 1, order_id: 55, product_id: 10, service_line_kind: null, cancelled_at: null }]);
+        await service.open({ booking_id: 7 } as any);
+        expect(tx.orders.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ state: 'draft', total_paid, remaining_balance }),
+        }));
+      });
+
       it('QUI-1166: una orden de reserva created SIN alquiler (servicio común) también es la cuenta de la atención', async () => {
         stub(STATION, { ...RENTAL_PRODUCT, rental_pricing_mode: null });
         prisma.bookings.findFirst.mockResolvedValue(bookingRow({ order_id: 55 }));
@@ -3800,6 +3844,19 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       tx.orders.findFirst.mockImplementation((args: any) => base!(args).then((row: object) => (args.where.id === 150 ? { ...row, remaining_balance: 0 } : row)));
       await expect(service.transition(21, { action: 'close' } as any)).rejects.toMatchObject({ errorCode: 'STATION_006' });
       expect(tx.service_sessions.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1397: lo devuelto del alquiler que el cliente sigue debiendo bloquea «Finalizar»', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue(baseSession as any);
+      const tx = wire({ svc: 0, rental: 0 });
+      const base = tx.orders.findFirst.getMockImplementation();
+      const refund = { state: 'completed', amount: 20000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, order_effect: 'owed', order_discount_amount: null, refund_items: [] };
+      tx.orders.findFirst.mockImplementation((args: any) => base!(args).then((row: object) => (args.where.id === 150
+        ? { ...row, payments: [{ id: 1, amount: 100000, withheld_amount: 0, state: 'partially_refunded' }], refunds: [refund] }
+        : row)));
+      await expect(service.transition(21, { action: 'close' } as any)).rejects.toMatchObject({ errorCode: 'STATION_006' });
+      expect(tx.service_sessions.updateMany).not.toHaveBeenCalled();
+      await expect(service.closePending(21)).resolves.toMatchObject({ balance_pending: 20000 });
     });
 
     it('N1: at_end con el alquiler en la orden de la reserva no vuelve a cargar el alquiler en la cuenta de consumo', async () => {

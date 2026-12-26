@@ -19,6 +19,9 @@ import {
   StoreSubscription,
   SubscriptionOverviewStats,
 } from '../../interfaces/org-subscription.interface';
+import { ListUrlConfig, ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+
+const LIST_URL: ListUrlConfig = { path: '/admin/subscriptions', rules: {} };
 
 @Component({
   selector: 'app-org-subscriptions-overview',
@@ -73,6 +76,7 @@ import {
         [total]="subscriptions().length"
         itemsName="tiendas suscritas"
         placeholder="Buscar tienda..."
+        [searchValue]="searchTerm()"
         (searchChange)="onSearch($event)"
         [showOptions]="false"
       />
@@ -125,7 +129,8 @@ export class OrgSubscriptionsOverviewComponent implements OnInit {
   });
   readonly subscriptions = signal<StoreSubscription[]>([]);
   readonly loading = signal(false);
-  readonly searchTerm = signal('');
+  private readonly listUrl = inject(ListUrlStateService);
+  readonly searchTerm = signal(this.listUrl.read(LIST_URL).search);
   readonly isPartner = computed(() => !!this.tenantFacade.currentOrganization()?.is_partner);
   readonly filteredSubscriptions = computed(() => {
     const term = this.searchTerm().toLowerCase();
@@ -226,6 +231,7 @@ export class OrgSubscriptionsOverviewComponent implements OnInit {
 
   onSearch(term: string): void {
     this.searchTerm.set(term);
+    this.listUrl.write(LIST_URL, { search: term, page: 1, values: {} });
   }
 
   viewStoreDetail(sub: StoreSubscription): void {

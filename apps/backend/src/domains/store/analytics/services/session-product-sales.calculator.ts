@@ -20,7 +20,10 @@ import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
  *     la sesión de origen solo si la venta quedó cerrada (entregada,
  *     finalizada o reembolsada). Una cuenta abierta sin cobrar no es venta.
  *  4. Lo demás (ventas viejas sin sesión) no se atribuye: no se inventa.
- * Borradores y anuladas (`draft`, `cancelled`) nunca cuentan.
+ * Borradores y anuladas (`draft`, `cancelled`) nunca cuentan, salvo una venta
+ * que se canceló después de reembolsar productos (QUI-1311): conserva su venta
+ * y su devolución con el estado que tenía antes de cancelarla, para que las
+ * cajas ya cerradas no cambien. Solo cuentan sus líneas reembolsadas.
  *
  * Devoluciones: cuentan en la sesión donde se hicieron, con la regla del
  * cierre (`refunds.cash_session_id`, el movimiento `refund:<id>` de la sesión
@@ -142,7 +145,10 @@ const fromMilli = (m: number): number => Math.round(m) / 1000;
 
 interface AttributionRow {
   order_id: number;
+  /** Estado de la orden; si se canceló ya reembolsada, el que tenía antes. */
   state: string;
+  /** La orden está cancelada hoy: el cierre no la suma. */
+  is_cancelled?: boolean;
   payment_form: string | null;
   origin_cash_session_id: number | null;
   first_sale_session_id: number | null;
@@ -248,6 +254,27 @@ function lineTaxCents(l: LineRow): number {
     }),
   );
 }
+
+/**
+ * QUI-1311 — estado con el que cuenta la orden (`o`). Cancelar una venta que ya
+ * tenía productos reembolsados no la saca de sus cajas: vale el estado anterior,
+ * que guarda el historial. Sin reembolso de productos o sin ese historial,
+ * sigue siendo una anulada.
+ */
+const REPORT_STATE_SQL = Prisma.sql`
+  CASE WHEN o.state::text = 'cancelled' AND EXISTS (
+    SELECT 1 FROM refunds rr
+    JOIN refund_items rri ON rri.refund_id = rr.id
+    WHERE rr.order_id = o.id
+      AND rr.state::text IN (${Prisma.join(REFUND_STATES)})
+  ) THEN COALESCE((
+    SELECT oe.from_state::text FROM order_events oe
+    WHERE oe.order_id = o.id
+      AND oe.event_type = 'state_changed'
+      AND oe.to_state::text = 'cancelled'
+    ORDER BY oe.id DESC LIMIT 1
+  ), 'cancelled')
+  ELSE o.state::text END`;
 
 interface Bucket {
   row_key: string;
@@ -454,7 +481,8 @@ export async function computeSessionProductSales(
       ORDER BY m.order_id, m.created_at ASC, m.id ASC
     )
     SELECT o.id AS order_id,
-           o.state::text AS state,
+           ${REPORT_STATE_SQL} AS state,
+           (o.state::text = 'cancelled') AS is_cancelled,
            o.payment_form,
            o.origin_cash_session_id,
            fs.session_id AS first_sale_session_id,
@@ -510,9 +538,9 @@ export async function computeSessionProductSales(
     oi.tax_amount_item,
     oi.price_unit_quantity,
     (SELECT SUM(t.tax_amount) FROM order_item_taxes t WHERE t.order_item_id = oi.id) AS taxes,
-    (oi.cancelled_at IS NOT NULL) AS cancelled,
+    (oi.cancelled_at IS NOT NULL OR o.state::text = 'cancelled') AS cancelled,
     -- Solo las líneas canceladas lo usan: CASE evita la subconsulta en las demás.
-    CASE WHEN oi.cancelled_at IS NOT NULL THEN
+    CASE WHEN oi.cancelled_at IS NOT NULL OR o.state::text = 'cancelled' THEN
       (SELECT SUM(ri.quantity)::int FROM refund_items ri
          JOIN refunds r ON r.id = ri.refund_id
         WHERE ri.order_item_id = oi.id
@@ -531,6 +559,8 @@ export async function computeSessionProductSales(
       `
     : [];
 
+  /** Lo vendido por orden: una cancelada ya no lo tiene en su encabezado. */
+  const soldByOrder = new Map<number, number>();
   for (const l of lines) {
     const qty = Number(l.quantity ?? 0);
     if (qty <= 0) continue;
@@ -542,10 +572,14 @@ export async function computeSessionProductSales(
     const ratio = eff / qty;
     const { measure } = lineMeasure(l);
     const b = bucketFor(buckets, l);
+    const gross = Math.round(cents(l.total_price) * ratio);
+    const discount = Math.round(cents(l.discount_amount) * ratio);
+    const tax = Math.round(lineTaxCents(l) * ratio);
     b.sold_m += milli(measure * ratio);
-    b.sold_gross += Math.round(cents(l.total_price) * ratio);
-    b.sold_discount += Math.round(cents(l.discount_amount) * ratio);
-    b.sold_tax += Math.round(lineTaxCents(l) * ratio);
+    b.sold_gross += gross;
+    b.sold_discount += discount;
+    b.sold_tax += tax;
+    soldByOrder.set(l.order_id, (soldByOrder.get(l.order_id) ?? 0) + gross - discount + tax);
   }
 
   // --- 3. Devoluciones hechas en las sesiones ---
@@ -588,7 +622,7 @@ export async function computeSessionProductSales(
         FROM refunds r
         JOIN orders o ON o.id = r.order_id
         WHERE o.store_id = ${store_id}
-          AND o.state::text <> 'cancelled'
+          AND ${REPORT_STATE_SQL} <> 'cancelled'
           AND r.state::text IN (${Prisma.join(REFUND_STATES)})
           AND (
             r.cash_session_id = ${sessionsArr}
@@ -660,10 +694,13 @@ export async function computeSessionProductSales(
   // El cierre cuenta las órdenes cuyo PRIMER cobro es de la sesión, sin
   // canceladas ni reembolsadas, por su total de productos.
   const goods = (o: AttributionRow) =>
-    cents(o.subtotal_amount) - cents(o.discount_amount) + cents(o.tax_amount);
+    o.is_cancelled
+      ? (soldByOrder.get(o.order_id) ?? 0)
+      : cents(o.subtotal_amount) - cents(o.discount_amount) + cents(o.tax_amount);
   const inClose = (o: AttributionRow) =>
     o.close_session_id != null &&
     sessionSet.has(o.close_session_id) &&
+    !o.is_cancelled &&
     o.state !== 'cancelled' &&
     o.state !== 'refunded' &&
     sellerOk(o);
@@ -681,7 +718,7 @@ export async function computeSessionProductSales(
     if (closeHas) close_c += goods(o);
     if (here && !closeHas) {
       addCause(
-        o.state === 'refunded'
+        o.state === 'refunded' || o.is_cancelled
           ? 'fully_refunded_orders'
           : o.close_session_id == null && o.first_sale_session_id != null
             ? 'service_deposit_orders'

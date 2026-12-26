@@ -396,6 +396,7 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
     };
     const build = () => {
       const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([ap]),
         ap_payments: {
           create: jest
             .fn()

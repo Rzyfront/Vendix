@@ -1,5 +1,7 @@
 # SEO-TECH-12 — formulario de demo con un lead único (v2, 25-nov-2026)
 
+> **DESCARTADO (Rafael, 23-dic-2026).** No se hace el formulario ni nada de este plan: pedir una demo abre WhatsApp con el mensaje listo («Hola, quiero una demo de Vendix.»). El número y el mensaje viven en `apps/frontend/src/app/public/vendix-whatsapp.ts`. Lo que sigue queda solo como historia.
+
 > Propuesta para que Rafael la apruebe (flujo ODD). Las decisiones de negocio están cerradas; el diseño técnico del 27-oct va como anexo y vale salvo lo que cambia arriba.
 
 ## Specs
@@ -53,6 +55,7 @@
 - 20-nov: responsable y SLA (todo el equipo, < 24 h).
 - 25-nov: bandeja admin@vendix.online.
 - 15-dic: llevado a `odd/tasks` para la aprobación de Rafael. Alto riesgo (datos personales y migración): RDD.
+- 23-dic: descartado por Rafael: «Más que un formulario para pedir una demo en la web, lo que quiero es que cuando pidan una demo los manden de una vez a WhatsApp con el mensaje rellenado de que quiero una demo; con eso me basta».
 
 ## Anexo: diseño técnico (27-oct-2026)
 

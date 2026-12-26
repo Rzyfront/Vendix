@@ -186,6 +186,8 @@ export interface TableSessionOrder {
   has_settled_payment?: boolean;
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
   balance_due?: number;
+  /** Propina ya incluida en `grand_total`. Ausente para el rol cocina. */
+  tip_amount?: number | string | null;
   /**
    * Customer assigned to the order, or `null` when the table is
    * anonymous. Populated by the enriched `GET /store/table-sessions/:id`
@@ -375,6 +377,13 @@ export interface CreateTableDto {
 
 export type UpdateTableDto = Partial<CreateTableDto>;
 
+/** QUI-1387 — lugar de una mesa en el plano. */
+export interface TablePosition {
+  id: number;
+  pos_x: number;
+  pos_y: number;
+}
+
 /** Upper bound of tables created in one batch (mirrors backend TABLE_BULK_MAX). */
 export const TABLE_BULK_MAX = 50;
 
@@ -386,6 +395,24 @@ export interface BulkCreateTablesDto extends Omit<CreateTableDto, 'name'> {
   quantity: number;
   /** Base name ("Mesa" by default); a trailing number is ignored. */
   name_prefix?: string;
+  /** First name shown in the preview; if it changed, nothing is created. */
+  expected_first_name?: string;
+}
+
+/** QUI-1386 — names a batch would create (`GET /store/tables/bulk/preview`). */
+export interface BulkTablesPreview {
+  first_name: string;
+  last_name: string;
+  /** Last existing table with that base name; `null` when it starts at 1. */
+  continues_after: string | null;
+}
+
+/** QUI-1386 — one zone of «Reordenar mesas» (`GET /store/tables/order`). */
+export interface TableZoneOrder {
+  zone: string | null;
+  tables: Array<{ id: number; name: string }>;
+  /** The same tables by number; the server owns the criterion. */
+  by_number: number[];
 }
 
 export interface BulkCreateTablesResult {

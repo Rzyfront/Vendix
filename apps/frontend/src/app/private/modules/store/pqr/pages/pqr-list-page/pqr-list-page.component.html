@@ -85,6 +85,7 @@
       offset="none"
       label="Solicitudes"
       placeholder="Asunto o número de ticket…"
+      [searchValue]="searchInput()"
       (searchChange)="onSearch($event)"
       [filters]="filterConfigs"
       [filterValues]="filterValues"

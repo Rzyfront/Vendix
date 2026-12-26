@@ -31,7 +31,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   ASSISTANT_TEST_MAX_FAILURES,
   ASSISTANT_TEST_MAX_MS,
@@ -72,7 +72,7 @@ export type AssistantTestView =
 export function testResultText(result: AssistantTestResult, timezone: string): string {
   switch (result.state) {
     case 'notice': {
-      const when = formatStoreDateTime(result.received_at, timezone);
+      const when = formatPanelDateTime(result.received_at, timezone);
       if (!result.readable) {
         return 'Llegó un correo pero no lo pudimos leer; quedó guardado para revisión en la Bandeja de avisos.';
       }
@@ -81,7 +81,7 @@ export function testResultText(result: AssistantTestResult, timezone: string): s
       return `Recibimos tu aviso de ${bank} (${when}).${trust}`;
     }
     case 'gmail_code':
-      return 'Llegó el código de confirmación de Gmail. Cópialo de la guía de Gmail y escríbelo en Gmail para terminar el reenvío.';
+      return 'Llegó la confirmación de Gmail. Abre la pestaña Gmail de la guía: ahí está el código para copiar o el botón para confirmar el reenvío.';
     case 'discarded':
       return `Llegó un correo, pero se descartó porque ${discardReasonText(result.reason)}. No se guardó su contenido.`;
     case 'disabled':
@@ -104,7 +104,7 @@ export function connectionText(
     case 'waiting_first_notice':
       return 'Esperando el primer correo.';
     case 'receiving':
-      return `Recibiendo avisos. Último aviso de ${bankName(status.last_bank)}: ${formatStoreDateTime(status.last_notice_at, timezone)}.`;
+      return `Recibiendo avisos. Último aviso de ${bankName(status.last_bank)}: ${formatPanelDateTime(status.last_notice_at, timezone)}.`;
     case 'stale':
       return `No recibimos avisos en ${status.days_without_notices} días. Revisa el reenvío de tu correo.`;
   }
@@ -178,7 +178,7 @@ export class PaymentAssistantPageComponent {
   readonly aiNoBalance = computed(() => this.aiUsage()?.balance.allowed === false);
   readonly aiPausedUntil = computed(() => {
     const until = this.aiUsage()?.balance.paused_until;
-    return until ? formatStoreDateTime(until, this.timezone()) : '';
+    return until ? formatPanelDateTime(until, this.timezone()) : '';
   });
 
   readonly connection = computed(() =>

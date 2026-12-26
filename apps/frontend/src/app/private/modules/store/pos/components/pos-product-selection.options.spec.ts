@@ -97,12 +97,23 @@ describe('PosProductSelectionComponent — adiciones en mesa (QUI-1277)', () => 
       expect(request.scannedPriceTierId).toBe(5);
     });
 
-    it('en la cuenta abierta de una mesa manda la presentación y las adiciones', async () => {
+    it('en la cuenta abierta de una mesa avisa: allí la caja se guardaría como una unidad', async () => {
       const c = scanBuild({ id: 1, order_id: 100 });
+      c.toastService.warning = jasmine.createSpy('warning');
       await c.onAddToCart(scanned);
       c.onOptionsConfirmed(selection);
-      const [line] = c.restaurantIntegration.addItemsToTableSession.calls.mostRecent().args[1];
-      expect(line).toEqual(jasmine.objectContaining({ product_id: 70, price_tier_id: 5, option_ids: [11] }));
+      expect(c.restaurantIntegration.addItemsToTableSession).not.toHaveBeenCalled();
+      expect(c.toastService.warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('con variantes, elegir la variante agrega la caja leída y no una unidad', async () => {
+      const c = scanBuild();
+      c.openOptionSelectorIfNeeded = async () => false;
+      const variant = { id: 8, attributes: [] };
+      await c.onVariantSelected(variant, { ...scanned, has_variants: true, product_variants: [variant] });
+      expect(c.cartService.addToCart).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ variant, quantity: 1, scannedPriceTierId: 5 }),
+      );
     });
   });
 });

@@ -1,3 +1,4 @@
+import { PRINTERS_ROUTE } from '../../private/modules/store/settings/center/settings-center.constant';
 import { APP_MODULES, AppModule } from './app-modules.constant';
 
 /**
@@ -107,8 +108,8 @@ export const MODULE_ROUTES: Record<string, string> = {
   marketing_coupons: '/admin/marketing/coupons',
   marketing_anuncios: '/admin/marketing/anuncios',
   marketing_email_templates: '/admin/marketing/email-templates',
-  // Integraciones → Canales (key kept from the former Social Sales module)
-  marketing_social_sales: '/admin/integrations/channels',
+  // Configuración → Conectores (key kept from the former Social Sales module)
+  marketing_social_sales: '/admin/integrations/connectors',
 
   // Analíticas
   analytics: '/admin/analytics/overview',
@@ -353,9 +354,11 @@ export const MODULE_GATE_ROUTES: Record<string, string[]> = {
   reports_payments: ['/admin/reports/payments'],
   reports_accounting: ['/admin/reports/accounting'],
   reports_payroll: ['/admin/reports/payroll'],
+  reports_attendance: ['/admin/reports/attendance'],
   // The fiscal wizard routes answer to `settings` through
   // `MODULE_ROUTE_ALIASES` (QUI-680), which this index also reads.
-  settings: ['/admin/settings'],
+  // QUI-1228: `settingsCenterGuard` decides who opens `/admin/configuracion`.
+  settings: ['/admin/settings', '/admin/configuracion'],
   settings_ai_agents: ['/admin/settings/ai-agents'],
   help: ['/admin/help'],
   restaurant_ops: ['/admin/restaurant-ops'],
@@ -489,6 +492,14 @@ function flatten(
 export const STORE_MODULE_CATALOG: StoreModuleCatalogEntry[] = (() => {
   const entries: StoreModuleCatalogEntry[] = [];
   flatten(APP_MODULES.STORE_ADMIN, undefined, entries);
+  // Not a module that can be switched off: only its permission opens it.
+  entries.push({
+    key: 'settings_printers',
+    label: 'Impresoras',
+    route: PRINTERS_ROUTE,
+    description: 'Vendix Print: imprime directo en cada impresora, sin el cuadro del navegador',
+    parentKey: 'settings',
+  });
   return entries;
 })();
 
@@ -501,6 +512,13 @@ export const STORE_MODULE_BY_KEY: Record<string, StoreModuleCatalogEntry> =
     },
     {} as Record<string, StoreModuleCatalogEntry>,
   );
+
+/** Previous names (normalized) people still use for a renamed module. */
+const FORMER_MODULE_LABELS: Record<string, string> = {
+  canales: 'marketing_social_sales',
+  'caja registradora': 'settings_cash_registers',
+  'vendix print': 'settings_printers',
+};
 
 /**
  * Best-effort resolution of free text ("punto de compra", "compras", "pop")
@@ -529,6 +547,9 @@ export function resolveStoreModule(
 
   const byKey = STORE_MODULE_BY_KEY[query.trim()];
   if (byKey) return byKey;
+
+  const formerKey = FORMER_MODULE_LABELS[needle];
+  if (formerKey) return STORE_MODULE_BY_KEY[formerKey] ?? null;
 
   const exactLabel = STORE_MODULE_CATALOG.filter(
     (entry) => normalize(entry.label) === needle,

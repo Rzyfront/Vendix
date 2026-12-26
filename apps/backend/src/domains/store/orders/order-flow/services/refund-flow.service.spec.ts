@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RefundFlowService } from './refund-flow.service';
@@ -20,6 +21,7 @@ import {
   allocateRefundAcrossPayments,
   resolveNonCashMovementMethod,
   selectRefundChannelPayments,
+  selectRefundableLegs,
 } from './refund-flow.service';
 
 /**
@@ -41,7 +43,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     recordRefundMovement: jest.Mock;
     recordNonCashRefundMovement: jest.Mock;
   };
-  let paymentGatewayService: { reversePaymentWithProcessor: jest.Mock };
+  let paymentGatewayService: { reversePaymentWithProcessor: jest.Mock; ensureWompiTransactionId: jest.Mock };
 
   const mockPrisma = {
     orders: { findFirst: jest.fn(), update: jest.fn() },
@@ -95,6 +97,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     // gateway response it wants to exercise.
     paymentGatewayService = {
       reversePaymentWithProcessor: jest.fn(),
+      ensureWompiTransactionId: jest.fn(async (payment: any) => payment.transaction_id),
     };
     manualRefundDelivery.deliver.mockResolvedValue(undefined);
     manualRefundDelivery.enqueue.mockResolvedValue(undefined);
@@ -271,7 +274,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(mockPrisma.invoices.findFirst).not.toHaveBeenCalled();
     });
 
-    it('QUI-1231: la propina anulada viaja aparte solo si la factura registró su propio ingreso', async () => {
+    it('QUI-1311: la propina de una cancelación viaja aparte con o sin factura contabilizada', async () => {
       const breakdown = {
         amount: new Prisma.Decimal('110.00'),
         cash: new Prisma.Decimal('110.00'),
@@ -295,16 +298,10 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         );
         const payload = eventEmitter.emit.mock.calls[0][1];
         expect(payload.amount).toBe(110);
-        expect(payload.tip_amount).toBe(invoice ? 10 : undefined);
+        // El cobro la acreditó a su pasivo: la devolución sale de ahí, no de 4175.
+        expect(payload.tip_amount).toBe(10);
+        expect(payload.subtotal).toBe(100);
       }
-      // POS invoices (`not_applicable`) and other organizations do not count.
-      expect(mockPrisma.invoices.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            order_id: 9001, organization_id: 1, accounting_status: 'posted',
-          }),
-        }),
-      );
     });
   });
 
@@ -357,6 +354,46 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       await service.previewRefund(1, { items: [], include_shipping: false } as any);
       expect(mockCalculationService.calculate).toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['lo que respondió la persona', 0, 0],
+    ['sin respuesta, primero las que volvieron', undefined, 2],
+  ])('QUI-1383: a crédito, el dinero se calcula con %s', async (_name, answer, expected) => {
+    const item = { sales_order_item_id: 11, product_id: 3, dispatched_quantity: 2 };
+    const sold = {
+      id: 1, store_id: 10, state: 'delivered', payment_form: '2', payments: [], refunds: [],
+      stores: { id: 10, organization_id: 1 },
+      order_items: [{ id: 11, quantity: 5, product_id: 3 }],
+      dispatch_notes: [{ dispatch_route_stops: [{
+        partial_collection_mode: 'full', settled_at: new Date('2026-12-05T15:00:00Z'),
+        return_dispatch_note: { id: 50, status: 'received', dispatch_note_items: [item] },
+      }] }],
+    };
+    // Como la base: solo vuelven los campos que pide la consulta.
+    mockPrisma.orders.findFirst.mockImplementation(async ({ select }: any) =>
+      Object.fromEntries(Object.entries(sold).filter(([key]) => !select || key in select)),
+    );
+    mockPrisma.service_deposits.findMany.mockResolvedValue([]);
+    mockPrisma.refunds.findMany.mockResolvedValue([]);
+    const db = mockPrisma as Record<string, unknown>;
+    db.dispatch_notes = { findMany: jest.fn().mockResolvedValue([]) };
+    db.order_return_decisions = { findMany: jest.fn().mockResolvedValue([]) };
+    db.orders = { ...mockPrisma.orders, findMany: jest.fn().mockResolvedValue([]) };
+    const line = { order_item_id: 11, quantity: 2, inventory_action: 'no_return' };
+    mockCalculationService.calculate.mockResolvedValue({ items: [line], total_refund: 0 });
+
+    const preview = await service.previewRefund(1, {
+      items: [{ ...line, route_returned_quantity: answer }], include_shipping: false,
+    } as any);
+
+    expect(mockCalculationService.calculate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [expect.objectContaining({ route_returned_quantity: expected })],
+        is_route_answer_pending: true,
+      }),
+    );
+    expect(preview.items[0].route_return).toEqual({ min: 0, max: 2 });
   });
 
   describe('refund_method in event payload', () => {
@@ -1301,9 +1338,9 @@ describe('RefundFlowService — refund overhaul invariants', () => {
    * user reported: "Procesar Reembolso no ejecuta acción, muestra icono
    * de bloqueo".
    *
-   * Both fixes below ensure the user gets a normal 200 + refund row in
-   * `pending` (per the original_payment contract), even if a downstream
-   * step throws after the transaction commits.
+   * The user gets a normal 200 even if a downstream step throws after the
+   * refund was closed. A gateway rejection does reach the user (QUI-1359,
+   * `refund-original-wompi.spec.ts`).
    */
 
   /**
@@ -1321,6 +1358,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         {
           id: 100,
           state: 'succeeded',
+          amount: 3800,
           transaction_id: 'tx-123',
           store_payment_method: {
             state: 'enabled',
@@ -1338,6 +1376,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       shipping_refund: 0,
       total_refund: 3800,
       is_full_refund: true,
+      returns_whole_payment: true,
       already_refunded: 0,
       max_refundable: 5000,
     });
@@ -1345,11 +1384,15 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       default_location_id: null,
       organization_id: 1,
     });
-    mockPrisma.refunds.create.mockResolvedValue({ id: 999, state: 'pending' });
+    mockPrisma.refunds.create.mockResolvedValue({ id: 999, state: 'processing' });
+    mockPrisma.refunds.findFirst.mockResolvedValue({ id: 999 });
     mockPrisma.refunds.update.mockResolvedValue({
       id: 999,
-      state: 'pending_approval',
+      state: 'completed',
       refund_items: [],
+    });
+    paymentGatewayService.reversePaymentWithProcessor.mockResolvedValue({
+      success: true, status: 'succeeded', amount: 3800,
     });
     mockPrisma.order_items.findMany.mockResolvedValue([]);
     mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
@@ -1360,32 +1403,19 @@ describe('RefundFlowService — refund overhaul invariants', () => {
   }
 
   describe('createRefund resilience (regression for refund 500 bug)', () => {
-    it('does NOT throw when dispatchRefundProcessor fails for original_payment', async () => {
-      // Repro: the post-transaction processor step throws. The transaction
-      // is already committed, so the refund row exists; the user must
-      // get a normal 200 response and the operator must see the row in
-      // `pending` to close it manually.
+    it('does NOT throw when every event emit fails after the gateway returned the money', async () => {
       setupFinishedOrderWithSucceededPayment();
-
-      // Force the processor emit to throw synchronously by making the
-      // EventEmitter2 emit raise on the listener. The wrapping
-      // try/catch in `dispatchRefundProcessor` already covers its own
-      // emit; the outer catch on the caller covers anything else
-      // (e.g. upstream accessors before the emit).
       eventEmitter.emit.mockImplementation(() => {
-        throw new Error('processor offline');
+        throw new Error('listener offline');
       });
 
-      const dto = {
-        items: [],
-        include_shipping: false,
-        refund_method: 'original_payment',
-        reason: 'test',
-      };
-
-      // The promise must resolve, not reject.
       await expect(
-        service.createRefund(3830, dto as any),
+        service.createRefund(3830, {
+          items: [],
+          include_shipping: false,
+          refund_method: 'original_payment',
+          reason: 'test',
+        } as any),
       ).resolves.toBeDefined();
     });
 
@@ -1541,6 +1571,207 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(paymentGatewayService.reversePaymentWithProcessor).not.toHaveBeenCalled();
     });
 
+    describe('QUI-1397: «Pago original» de un pago con billetera devuelve el saldo al cliente', () => {
+      const refundOriginal = async (
+        payments: { id: number; amount: number; type: string }[], walletDown?: Error, total = 119000,
+      ) => {
+        mockPrisma.orders.findFirst.mockResolvedValue({
+          id: 5002, store_id: 10, state: 'finished', customer_id: 31,
+          payments: payments.map(({ id, amount, type }) => ({
+            id, amount, state: 'succeeded', store_payment_method: { system_payment_method: { type } },
+          })),
+          stores: { id: 10, organization_id: 1 },
+          order_items: [],
+        });
+        mockCalculationService.calculate.mockResolvedValue({
+          items: [], subtotal_refund: 100000, tax_refund: 19000, shipping_refund: 0,
+          total_refund: total, is_full_refund: total === 119000, already_refunded: 0, max_refundable: 119000,
+        });
+        mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
+        mockPrisma.refunds.create.mockResolvedValue({ id: 1501, state: 'processing' });
+        mockPrisma.refunds.update.mockResolvedValue({ id: 1501, state: 'completed', refund_items: [] });
+        mockPrisma.order_items.findMany.mockResolvedValue([]);
+        mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+        mockPrisma.payments.update.mockResolvedValue({});
+        const creditForRefund = jest.fn().mockResolvedValue({ wallet_id: 8 });
+        if (walletDown) creditForRefund.mockRejectedValue(walletDown);
+        (service as any).walletService.creditForRefund = creditForRefund;
+        eventEmitter.emit.mockClear();
+        await service.createRefund(5002, {
+          items: [], include_shipping: false, refund_method: 'original_payment', reason: 'test',
+        } as any);
+        const [event] = eventEmitter.emit.mock.calls
+          .filter(([name]: any) => name === 'refund.completed').map(([, payload]: any) => payload);
+        return { creditForRefund, event };
+      };
+
+      it('acredita lo mismo que asienta como saldo a favor', async () => {
+        const { creditForRefund, event } = await refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }]);
+        expect(event).toMatchObject({ amount: 119000, effective_channel: 'store_credit' });
+        expect(creditForRefund).toHaveBeenCalledTimes(1);
+        // Dentro de la transacción del reembolso: otra devolución simultánea ya lo ve.
+        expect(creditForRefund).toHaveBeenCalledWith(
+          31, 119000, expect.objectContaining({ refund_id: 1501, order_id: 5002 }), mockPrisma,
+        );
+      });
+
+      it('si la base falla al acreditar, la devolución no se da por hecha', async () => {
+        await expect(
+          refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }], new Error('conexión perdida')),
+        ).rejects.toThrow('conexión perdida');
+        expect(eventEmitter.emit.mock.calls.some(([name]: any) => name === 'refund.completed')).toBe(false);
+      });
+
+      it('si no se puede acreditar, la devolución sigue hecha y queda constancia', async () => {
+        const create = jest.fn().mockResolvedValue({});
+        (mockPrisma as any).audit_logs = { create };
+        const { event } = await refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }], new BadRequestException('sin billetera'));
+        expect(event).toMatchObject({ amount: 119000 });
+        expect(create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            resource_id: 5002,
+            metadata: expect.objectContaining({
+              cause: 'wallet_credit_failed', refund_id: 1501, payment_ids: [100], error: 'sin billetera',
+            }),
+          }),
+        });
+      });
+
+      it.each([
+        ['acredita solo lo pagado con ella', 0, 69500],
+        ['si una devolución anterior ya acreditó una parte, solo el resto', 50000, 19500],
+        ['si ya se acreditó todo, nada más', 69500, 0],
+      ])('pago mezclado, sin movimientos de caja: %s', async (_name, before, credited) => {
+        const mock = mockPrisma as any;
+        const findMany = mock.refunds.findMany;
+        mock.cash_register_movements = { groupBy: jest.fn().mockResolvedValue([]) };
+        mock.refunds.findMany = jest.fn(async (args: any) =>
+          args?.where?.payment_id?.in?.includes(100) ? [{ id: 1500 }, { id: 1501 }] : []);
+        mock.wallet_transactions = {
+          findMany: jest.fn(async () => (before ? [{ amount: before }] : [])),
+        };
+        try {
+          const { creditForRefund, event } = await refundOriginal([
+            { id: 100, amount: 69500, type: 'wallet' }, { id: 101, amount: 119000, type: 'card' },
+          ]);
+          expect(event).toMatchObject({ amount: 119000 });
+          expect(creditForRefund.mock.calls.map(([, amount]) => amount)).toEqual(credited ? [credited] : []);
+          expect(mock.wallet_transactions.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ reference_type: 'refund', reference_id: { in: [1500, 1501] } }),
+          }));
+        } finally {
+          mock.refunds.findMany = findMany;
+        }
+      });
+
+      /** Efectivo $49.500 (pago 100) y billetera $69.500 (pago 101): el efectivo sale primero. */
+      const cashThenWallet = async (
+        total: number,
+        prior: { id: number; amount: number; payment_id?: number; refund_method?: string; credited?: number }[] = [],
+        payments = [{ id: 100, amount: 49500, type: 'cash' }, { id: 101, amount: 69500, type: 'wallet' }],
+      ) => {
+        const mock = mockPrisma as any;
+        const findMany = mock.refunds.findMany;
+        mock.cash_register_movements = { groupBy: jest.fn().mockResolvedValue([]) };
+        mock.refunds.findMany = jest.fn(async (args: any) =>
+          args?.where?.payment_id?.in?.includes(101)
+            ? [
+                ...prior.map((row) => ({
+                  payment_id: 100, state: 'completed', refund_method: 'original_payment', withholding_reversed: 0, ...row,
+                })),
+                { id: 1501, payment_id: 100, state: 'completed', refund_method: 'original_payment', amount: total, withholding_reversed: 0 },
+              ]
+            : []);
+        mock.wallet_transactions = {
+          findMany: jest.fn(async (args: any) =>
+            prior
+              .filter((row) => row.credited && args.where.reference_id.in.includes(row.id))
+              .map((row) => ({ amount: row.credited }))),
+        };
+        try {
+          return await refundOriginal(payments, undefined, total);
+        } finally {
+          mock.refunds.findMany = findMany;
+        }
+      };
+      const credited = (creditForRefund: jest.Mock) => creditForRefund.mock.calls.map(([, amount]) => amount);
+
+      it('efectivo y billetera, todo: la billetera recibe solo su parte y el asiento la separa', async () => {
+        const { creditForRefund, event } = await cashThenWallet(119000);
+        expect(credited(creditForRefund)).toEqual([69500]);
+        expect(event).toMatchObject({
+          amount: 119000,
+          payouts: [
+            { effective_channel: 'cash', amount: 49500 },
+            { effective_channel: 'store_credit', amount: 69500 },
+          ],
+        });
+      });
+
+      it('efectivo y billetera, una parte que cabe en el efectivo: la billetera no recibe nada', async () => {
+        const { creditForRefund, event } = await cashThenWallet(40000);
+        expect(credited(creditForRefund)).toEqual([]);
+        expect(event.payouts).toBeUndefined();
+      });
+
+      it('dos seguidas sin caja: la segunda no vuelve a salir del efectivo ya devuelto', async () => {
+        const { creditForRefund, event } = await cashThenWallet(60000, [{ id: 1500, amount: 40000 }]);
+        expect(credited(creditForRefund)).toEqual([50500]);
+        expect(event.payouts).toEqual([
+          { effective_channel: 'cash', amount: 9500 },
+          { effective_channel: 'store_credit', amount: 50500 },
+        ]);
+      });
+
+      it('tres seguidas sin caja: la billetera nunca recibe más de lo que se pagó con ella', async () => {
+        const { creditForRefund, event } = await cashThenWallet(19000, [
+          { id: 1499, amount: 40000 }, { id: 1500, amount: 60000, credited: 50500 },
+        ]);
+        expect(credited(creditForRefund)).toEqual([19000]);
+        expect(event.payouts).toEqual([{ effective_channel: 'store_credit', amount: 19000 }]);
+      });
+
+      it('efectivo primero y ya devuelto: la segunda va entera a la billetera, también en el asiento', async () => {
+        const { creditForRefund, event } = await cashThenWallet(69500, [{ id: 1500, amount: 49500 }]);
+        expect(credited(creditForRefund)).toEqual([69500]);
+        expect(event).toMatchObject({
+          amount: 69500, payouts: [{ effective_channel: 'store_credit', amount: 69500 }],
+        });
+      });
+
+      it('billetera primero, una parte que cabe en el efectivo: el asiento la saca de la caja', async () => {
+        const { creditForRefund, event } = await cashThenWallet(40000, [], [
+          { id: 100, amount: 69500, type: 'wallet' }, { id: 101, amount: 49500, type: 'cash' },
+        ]);
+        expect(credited(creditForRefund)).toEqual([]);
+        expect(event).toMatchObject({
+          amount: 40000, effective_channel: 'store_credit',
+          payouts: [{ effective_channel: 'cash', amount: 40000 }],
+        });
+      });
+
+      // QUI-1397 y QUI-1402: antes salió dinero sin producto, o una parte quedó a favor.
+      it.each([
+        ['$20.000 de la billetera, sin producto', { payment_id: 101, refund_method: 'store_credit', credited: 20000 }, 49500, 49500],
+        ['$20.000 del efectivo, sin producto', { payment_id: 100, refund_method: 'cash' }, 29500, 69500],
+        ['un producto de $20.000 que se dejó a favor', { payment_id: 100, refund_method: 'store_credit', credited: 20000 }, 29500, 69500],
+      ])('después de devolver %s, el resto sale una sola vez', async (_name, prior, cash, wallet) => {
+        const { creditForRefund, event } = await cashThenWallet(99000, [{ id: 1500, amount: 20000, ...prior }]);
+        expect(credited(creditForRefund)).toEqual([wallet]);
+        expect(event.payouts).toEqual([
+          { effective_channel: 'cash', amount: cash },
+          { effective_channel: 'store_credit', amount: wallet },
+        ]);
+      });
+
+      it('no acredita un pago en efectivo ni un bono', async () => {
+        for (const type of ['cash', 'voucher']) {
+          const { creditForRefund } = await refundOriginal([{ id: 100, amount: 119000, type }]);
+          expect(creditForRefund).not.toHaveBeenCalled();
+        }
+      });
+    });
+
     it("original_payment sobre wompi → processor responded 'succeeded' → state='completed' y refund.completed con payload canónico", async () => {
       // refund-gateway-fix (W2-A): la rama llama al processor en proceso
       // y persiste el resultado. El round-trip async anterior dejaba
@@ -1581,10 +1812,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         paymentGatewayService.reversePaymentWithProcessor,
       ).toHaveBeenCalledWith('tx-123', 3800);
 
-      // 2. Refund row actualizado al estado terminal correcto (segundo
-      // update, fuera de la tx). El primer update (dentro de la tx) lo
-      // dejó en `pending_approval`; el segundo lo promovió a
-      // `completed` con `refund_transaction_id` y `processed_at`.
+      // 2. Refund row cerrado como `completed` con el id de la pasarela.
       const updates = mockPrisma.refunds.update.mock.calls.filter(
         ([args]) => args?.where?.id === 999,
       );
@@ -1626,8 +1854,8 @@ describe('RefundFlowService — refund overhaul invariants', () => {
    *
    *   A. processor responde `succeeded` → refund row `completed`,
    *      refund.completed emitido con payload canónico.
-   *   B. processor responde `failed`   → refund row `failed`,
-   *      refund.completed NO emitido (no hubo reversión exitosa).
+   *   B. processor responde `failed`   → refund row `failed`, error al
+   *      usuario, pago y orden intactos, refund.completed NO emitido.
    *   C. processor responde `pending`  → refund row `processing`,
    *      refund.completed NO emitido (la pasarela sigue trabajando).
    *   D. canal no-gateway (cash)       → processor NO se llama,
@@ -1696,8 +1924,10 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(refundCompletedEvents[0][1]).toHaveProperty('user_id');
     });
 
-    it('CAMINO B: processor responde failed → state=failed y NO emite refund.completed', async () => {
+    it('CAMINO B: processor responde failed → state=failed, avisa el rechazo y NO mueve pago ni orden', async () => {
       setupFinishedOrderWithSucceededPayment();
+      mockPrisma.refunds.updateMany.mockResolvedValueOnce({ count: 1 });
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: 3830, state: 'finished' }]);
       paymentGatewayService.reversePaymentWithProcessor.mockResolvedValue({
         success: false,
         status: 'failed',
@@ -1708,15 +1938,19 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
       eventEmitter.emit.mockClear();
 
-      await service.createRefund(3830, {
-        items: [],
-        include_shipping: false,
-        refund_method: 'original_payment',
-        reason: 'test',
-      } as any);
+      await expect(
+        service.createRefund(3830, {
+          items: [],
+          include_shipping: false,
+          refund_method: 'original_payment',
+          reason: 'test',
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REJECTED_001' });
+      expect(mockPrisma.payments.update).not.toHaveBeenCalled();
+      expect(mockPrisma.orders.update).not.toHaveBeenCalled();
 
       // 1. state actualizado a 'failed'.
-      const updates = mockPrisma.refunds.update.mock.calls.filter(
+      const updates = mockPrisma.refunds.updateMany.mock.calls.filter(
         ([args]) => args?.where?.id === 999,
       );
       const failedUpdate = updates.find(
@@ -1736,23 +1970,27 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
     it('processor lanza → persiste failed y NO emite refund.completed', async () => {
       setupFinishedOrderWithSucceededPayment();
+      mockPrisma.refunds.updateMany.mockResolvedValueOnce({ count: 1 });
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: 3830, state: 'finished' }]);
       paymentGatewayService.reversePaymentWithProcessor.mockRejectedValue(
         new Error('gateway unavailable'),
       );
 
-      await service.createRefund(3830, {
-        items: [],
-        include_shipping: false,
-        refund_method: 'original_payment',
-        reason: 'test',
-      });
+      await expect(
+        service.createRefund(3830, {
+          items: [],
+          include_shipping: false,
+          refund_method: 'original_payment',
+          reason: 'test',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REJECTED_001' });
 
       expect(
         paymentGatewayService.reversePaymentWithProcessor,
       ).toHaveBeenCalledTimes(1);
-      expect(mockPrisma.refunds.update).toHaveBeenCalledWith(
+      expect(mockPrisma.refunds.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 999 },
+          where: { id: 999, state: { in: ['processing', 'pending_approval'] } },
           data: expect.objectContaining({
             state: 'failed',
             processed_at: null,
@@ -1767,32 +2005,37 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       ).toHaveLength(0);
     });
 
-    it('dispatch no puede persistir resultado → NO emite refund.completed', async () => {
+    it('la pasarela devolvió pero no se puede cerrar → lo avisa y NO emite refund.completed', async () => {
       setupFinishedOrderWithSucceededPayment();
       paymentGatewayService.reversePaymentWithProcessor.mockResolvedValue({
         success: true,
         status: 'succeeded',
         amount: 3800,
       });
-      mockPrisma.refunds.update
-        .mockResolvedValueOnce({
-          id: 999,
-          state: 'pending_approval',
-          refund_items: [],
-        })
-        .mockRejectedValueOnce(new Error('refund update unavailable'));
+      mockPrisma.refunds.update.mockRejectedValueOnce(
+        new Error('refund update unavailable'),
+      );
 
-      await service.createRefund(3830, {
-        items: [],
-        include_shipping: false,
-        refund_method: 'original_payment',
-        reason: 'test',
-      });
+      await expect(
+        service.createRefund(3830, {
+          items: [],
+          include_shipping: false,
+          refund_method: 'original_payment',
+          reason: 'test',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
 
       expect(
         paymentGatewayService.reversePaymentWithProcessor,
       ).toHaveBeenCalledTimes(1);
-      expect(mockPrisma.refunds.update).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.refunds.update).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.refunds.updateMany).toHaveBeenCalledWith({
+        where: { id: 999, state: { in: ['processing', 'failed'] } },
+        data: expect.objectContaining({
+          state: 'processing',
+          gateway_response: expect.objectContaining({ gateway_reversed: true, stock_pending: true }),
+        }),
+      });
       expect(
         eventEmitter.emit.mock.calls.filter(
           ([name]) => name === 'refund.completed',
@@ -1808,6 +2051,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         amount: 3800,
       });
 
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: 3830 }]);
       eventEmitter.emit.mockClear();
 
       await service.createRefund(3830, {
@@ -1817,17 +2061,17 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         reason: 'test',
       } as any);
 
-      // 1. state actualizado a 'processing' (la pasarela sigue
-      // trabajando; el processor ya movió la plata pero todavía no
-      // confirma).
-      const updates = mockPrisma.refunds.update.mock.calls.filter(
-        ([args]) => args?.where?.id === 999,
-      );
-      const processingUpdate = updates.find(
-        ([args]) => args?.data?.state === 'processing',
-      );
-      expect(processingUpdate).toBeDefined();
-      expect(processingUpdate![0].data.processed_at).toBeNull();
+      // 1. Nace en 'processing' y ahí sigue: solo se guarda la respuesta, con
+      // el inventario pendiente. Ninguna escritura lo cierra.
+      expect(mockPrisma.refunds.create.mock.calls[0][0].data.state).toBe('processing');
+      const updates = mockPrisma.refunds.update.mock.calls.map(([args]) => args);
+      expect(updates).toHaveLength(1);
+      expect(updates[0].where).toEqual({ id: 999, state: 'processing' });
+      expect(updates[0].data).not.toHaveProperty('state');
+      expect(updates[0].data).not.toHaveProperty('processed_at');
+      expect(updates[0].data.gateway_response).toMatchObject({
+        awaiting_gateway: true, stock_pending: true,
+      });
 
       // 2. refund.completed NO se emite — emitir ahora generaría un
       // asiento contable para una reversión que todavía no terminó en
@@ -2334,6 +2578,18 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         { id: 6, state: 'pending' },
       ]);
       expect(out.map((p) => p.id)).toEqual([6]);
+    });
+
+    it('QUI-1311: un cobro en línea pendiente no se da por devuelto si la venta se pagó por otro medio', () => {
+      const of = (id: number, state: string, type: string) => ({
+        id, state, store_payment_method: { system_payment_method: { type } },
+      });
+      const ids = (payments: ReturnType<typeof of>[]) => selectRefundableLegs(payments).map((p) => p.id);
+      expect(ids([of(10, 'pending', 'wompi'), of(11, 'succeeded', 'cash')])).toEqual([11]);
+      expect(ids([of(10, 'pending', 'wompi'), of(11, 'partially_refunded', 'cash')])).toEqual([11]);
+      // Sin dinero recibido, o contra entrega: igual que antes.
+      expect(ids([of(10, 'pending', 'wompi')])).toEqual([10]);
+      expect(ids([of(10, 'pending', 'cash_on_delivery'), of(11, 'succeeded', 'cash')])).toEqual([10, 11]);
     });
 
     it('allocateRefundAcrossPayments: efectivo primero hasta su monto, luego el resto en orden', () => {

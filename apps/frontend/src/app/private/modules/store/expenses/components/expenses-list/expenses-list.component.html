@@ -45,7 +45,7 @@
     <!-- Expenses List -->
     @if (!loading() && expenses().length > 0) {
       <div class="px-2 pb-2 pt-3 md:p-4">
-        <app-responsive-data-view [data]="expenses()" [columns]="columns" [actions]="tableActions" [cardConfig]="cardConfig"
+        <app-responsive-data-view [data]="expenses()" [columns]="columns()" [actions]="tableActions" [mobileActions]="mobileActions" [cardConfig]="cardConfig"
           [loading]="loading()" emptyMessage="No hay gastos registrados" emptyIcon="coins"
         (rowClick)="onRowClick($event)"></app-responsive-data-view>
         <!-- Pagination -->
@@ -64,3 +64,23 @@
     }
   </app-card>
 </div>
+
+<!-- Señal del comprobante en la tabla: abre el visor sin entrar al gasto -->
+<ng-template #receiptCell let-row>
+  @if (row.receipt_url) {
+    <button
+      type="button"
+      class="min-h-8 px-3 inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 text-primary-on-tint text-xs font-semibold hover:bg-primary/15 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+      [attr.aria-label]="'Ver comprobante de ' + (row.description || 'gasto')"
+      data-testid="expense-receipt-pill"
+      (click)="$event.stopPropagation(); openReceipt(row)"
+    >
+      <app-icon name="paperclip" [size]="14" />
+      Ver
+    </button>
+  } @else {
+    <span class="text-xs text-text-secondary">Falta</span>
+  }
+</ng-template>
+
+<vendix-expense-receipt-modal [(isOpen)]="receiptOpen" [expenseId]="receiptExpenseId()" />

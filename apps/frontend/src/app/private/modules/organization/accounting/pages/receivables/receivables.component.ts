@@ -51,6 +51,8 @@ import type {
   FilterValues,
   DropdownAction,
 } from '../../../../../../shared/components/index';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { NO_CUSTOMER_NAME } from '../../../../store/accounting/utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-org-receivables',
@@ -78,7 +80,7 @@ import type {
         <app-stats
           title="Total Pendiente"
           [value]="formatted_total_pending()"
-          smallText="Saldo por cobrar"
+          smallText="Súmale «Vencido» para el total"
           iconName="wallet"
           iconBgColor="bg-blue-100"
           iconColor="text-blue-500"
@@ -178,7 +180,7 @@ import type {
             <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div>
                 <p class="text-xs text-text-secondary">Cliente</p>
-                <p class="text-sm font-semibold">{{ d.customer?.name || '—' }}</p>
+                <p class="text-sm font-semibold">{{ d.customer?.name || 'Sin cliente registrado' }}</p>
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Email</p>
@@ -249,6 +251,9 @@ import type {
                             @if (payment.payment_method) { · {{ getPaymentMethodLabel(payment.payment_method) }} }
                             @if (payment.reference) { · Ref: {{ payment.reference }} }
                           </p>
+                          @if (payment.given_back_amount) {
+                            <p class="text-xs text-text-secondary">Devuelto: {{ format(payment.given_back_amount) }}</p>
+                          }
                         </div>
                       </div>
                     </div>
@@ -259,7 +264,7 @@ import type {
               }
             </div>
 
-            @if (d.status !== 'paid' && d.status !== 'written_off') {
+            @if (d.status !== 'paid' && d.status !== 'written_off' && d.status !== 'cancelled') {
               <div class="flex justify-end gap-3 pt-4 border-t border-border">
                 <app-button variant="outline" size="sm" (clicked)="confirmWriteOff(d)">
                   <app-icon name="x-circle" [size]="14" slot="icon"></app-icon>
@@ -295,7 +300,7 @@ import type {
             <div class="p-3 bg-[var(--color-surface-secondary)] rounded-lg space-y-1">
               <div class="flex justify-between text-sm">
                 <span class="text-text-secondary">Cliente</span>
-                <span class="font-medium">{{ receivableData.customer?.name || '—' }}</span>
+                <span class="font-medium">{{ receivableData.customer?.name || 'Sin cliente registrado' }}</span>
               </div>
               <div class="flex justify-between text-sm">
                 <span class="text-text-secondary">Documento</span>
@@ -385,11 +390,11 @@ export class OrgReceivablesComponent {
   readonly is_loading = signal(false);
   readonly dashboard = signal<CarteraDashboard | null>(null);
 
-  readonly meta = signal({ total: 0, page: 1, limit: 20, totalPages: 0 });
+  readonly meta = signal({ total: 0, page: 1, limit: initialPageSize(20), totalPages: 0 });
 
   readonly search_term = signal('');
   readonly filter_values = signal<FilterValues>({});
-  readonly query_params = signal<ArQueryParams>({ page: 1, limit: 20 });
+  readonly query_params = signal<ArQueryParams>({ page: 1, limit: initialPageSize(20) });
 
   // Modals
   readonly is_payment_modal_open = signal(false);
@@ -436,7 +441,7 @@ export class OrgReceivablesComponent {
 
   columns: TableColumn[] = [
     { key: 'document_number', label: 'Documento', sortable: true, priority: 1, transform: (val: any) => val || '—' },
-    { key: 'customer_name', label: 'Cliente', priority: 1, transform: (_val: any, row: any) => row?.customer?.name || '—' },
+    { key: 'customer.name', label: 'Cliente', priority: 1, defaultValue: NO_CUSTOMER_NAME },
     { key: 'original_amount', label: 'Monto Original', sortable: true, align: 'right', priority: 2, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'balance', label: 'Saldo', sortable: true, align: 'right', priority: 1, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'due_date', label: 'Vencimiento', sortable: true, align: 'center', priority: 2, transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
@@ -456,7 +461,7 @@ export class OrgReceivablesComponent {
 
   card_config: ItemListCardConfig = {
     titleKey: 'document_number',
-    subtitleTransform: (item: any) => item?.customer?.name || '—',
+    subtitleTransform: (item: any) => item?.customer?.name || NO_CUSTOMER_NAME,
     badgeKey: 'status',
     badgeConfig: {
       type: 'status',
@@ -481,14 +486,14 @@ export class OrgReceivablesComponent {
       icon: 'banknote',
       variant: 'primary',
       action: (row: AccountReceivable) => this.openPaymentModal(row),
-      show: (row: AccountReceivable) => row.status !== 'paid' && row.status !== 'written_off',
+      show: (row: AccountReceivable) => row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled',
     },
     {
       label: 'Castigar',
       icon: 'x-circle',
       variant: 'danger',
       action: (row: AccountReceivable) => this.confirmWriteOff(row),
-      show: (row: AccountReceivable) => row.status !== 'paid' && row.status !== 'written_off',
+      show: (row: AccountReceivable) => row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled',
     },
   ];
 
@@ -500,7 +505,7 @@ export class OrgReceivablesComponent {
       if (storeId === lastStoreId) return;
       lastStoreId = storeId;
       untracked(() => {
-        this.query_params.set({ page: 1, limit: 20 });
+        this.query_params.set({ page: 1, limit: initialPageSize(20) });
         this.search_term.set('');
         this.filter_values.set({});
         this.loadReceivables();
@@ -561,7 +566,7 @@ export class OrgReceivablesComponent {
   onClearFilters(): void {
     this.search_term.set('');
     this.filter_values.set({});
-    this.query_params.set({ page: 1, limit: 20 });
+    this.query_params.set({ page: 1, limit: initialPageSize(20) });
     this.loadReceivables();
   }
 
@@ -671,6 +676,7 @@ export class OrgReceivablesComponent {
       overdue: 'Vencida',
       paid: 'Pagada',
       written_off: 'Castigada',
+      cancelled: 'Cancelada',
     };
     return labels[status] || status;
   }

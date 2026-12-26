@@ -158,7 +158,12 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
         ...source,
       };
       const tx = {
-        $queryRaw: jest.fn().mockResolvedValue([]),
+        // El bloqueo de la cuenta devuelve su saldo vigente.
+        $queryRaw: jest.fn((sql: TemplateStringsArray, ..._values: unknown[]): Promise<any[]> =>
+          Promise.resolve(
+            sql.join('?').includes('FROM accounts_payable') ? [ap] : [],
+          ),
+        ),
         ap_payments: {
           create: jest
             .fn()
@@ -197,7 +202,7 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
         $transaction: transactionOf(tx),
         accounts_payable: { findFirst: jest.fn().mockResolvedValue(ap) },
       };
-      return { tx, service: build(prisma) };
+      return { ap, tx, service: build(prisma) };
     };
     const dto = { amount: 100000, payment_method: 'transfer' };
 
@@ -206,8 +211,11 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
 
       await runAsStoreAdmin(() => service.registerPayment(60, dto as never, 7));
 
-      // 1.º el bloqueo de la orden; 2.º las cuotas del plan (QUI-1087).
-      expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+      // 1.º la orden; 2.º la cuenta; 3.º las cuotas del plan (QUI-1087).
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+      expect(rawSql(tx.$queryRaw.mock.calls[1])).toContain(
+        'FROM accounts_payable WHERE id = ? FOR NO KEY UPDATE',
+      );
       expect(rawSql(tx.$queryRaw.mock.calls[0])).toContain(
         'FROM purchase_orders WHERE id = ? FOR NO KEY UPDATE',
       );
@@ -240,6 +248,7 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
         const built = build2({ source_type: 'purchase_order', source_id: 503 });
         built.tx.$queryRaw
           .mockResolvedValueOnce([]) // bloqueo de la orden
+          .mockResolvedValueOnce([built.ap]) // bloqueo de la cuenta
           .mockResolvedValueOnce(rows); // cuotas FOR UPDATE
         return built;
       };
@@ -253,10 +262,10 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
 
         await pay(service, 250000);
 
-        expect(rawSql(tx.$queryRaw.mock.calls[1])).toContain(
+        expect(rawSql(tx.$queryRaw.mock.calls[2])).toContain(
           'FROM purchase_order_payment_schedules WHERE purchase_order_id = ? ORDER BY scheduled_date ASC, id ASC FOR UPDATE',
         );
-        expect(tx.$queryRaw.mock.calls[1][1]).toBe(503);
+        expect(tx.$queryRaw.mock.calls[2][1]).toBe(503);
         expect(tx.purchase_order_payment_allocations.createMany).toHaveBeenCalledWith({
           data: [{ purchase_order_payment_id: 77, payment_schedule_id: 1, amount: 250000 }],
         });
@@ -332,25 +341,62 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
 
       await runAsStoreAdmin(() => service.registerPayment(60, dto as never, 7));
 
-      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(rawSql(tx.$queryRaw.mock.calls[0])).not.toContain('purchase_orders');
       expect(tx.accounts_payable.update).toHaveBeenCalled();
+    });
+
+    // QUI-1382 — la nota de ajuste entró entre la primera lectura y el pago.
+    it('una nota de ajuste simultánea no se pierde: el saldo sale del valor vigente', async () => {
+      const { ap, tx, service } = build2({ source_type: 'support_document', source_id: 9 });
+      tx.$queryRaw.mockResolvedValueOnce([
+        { ...ap, original_amount: 250000, balance: 250000 },
+      ]);
+
+      await runAsStoreAdmin(() => service.registerPayment(60, dto as never, 7));
+
+      expect(tx.accounts_payable.update).toHaveBeenCalledWith({
+        where: { id: 60 },
+        data: { paid_amount: 100000, balance: 150000, status: 'partial' },
+      });
+    });
+
+    it('si la nota dejó menos saldo que el pago, no se registra', async () => {
+      const { ap, tx, service } = build2({ source_type: 'support_document', source_id: 9 });
+      tx.$queryRaw.mockResolvedValueOnce([
+        { ...ap, original_amount: 50000, balance: 50000 },
+      ]);
+
+      await expect(
+        runAsStoreAdmin(() => service.registerPayment(60, dto as never, 7)),
+      ).rejects.toThrow('excede el saldo pendiente ($50000)');
+      expect(tx.ap_payments.create).not.toHaveBeenCalled();
+      expect(tx.accounts_payable.update).not.toHaveBeenCalled();
     });
   });
 
   it('getDashboard: lo programado descuenta lo ya abonado a las cuotas', async () => {
-    const aggregate = (sum: Record<string, number>, count = 0) =>
-      jest.fn().mockResolvedValue({ _sum: sum, _count: count });
     const prisma = {
       accounts_payable: {
         aggregate: jest
           .fn()
-          .mockResolvedValueOnce({ _sum: { balance: 0 }, _count: 0 })
-          .mockResolvedValueOnce({ _sum: { balance: 0 }, _count: 0 }),
+          .mockResolvedValue({ _sum: { balance: 0 }, _count: 0 }),
       },
       ap_payment_schedules: {
-        aggregate: aggregate({ amount: 500000, paid_amount: 100000 }, 2),
+        findMany: jest.fn().mockResolvedValue(
+          [100000, 0].map((paid_amount, i) => ({
+            id: i + 1,
+            scheduled_date: new Date('2026-09-20T00:00:00Z'),
+            status: 'scheduled',
+            amount: 250000,
+            paid_amount,
+            accounts_payable: { id: 60, balance: 400000, paid_amount: 100000 },
+          })),
+        ),
       },
-      ap_payments: { aggregate: aggregate({ amount: 0 }) },
+      ap_payments: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+      },
     };
 
     const out = await build(prisma).getDashboard();

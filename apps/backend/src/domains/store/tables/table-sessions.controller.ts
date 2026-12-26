@@ -74,6 +74,8 @@ export const STAFF_EVENT_WHITELIST = (type: string): boolean => {
   if (type === 'table_payment_confirmed') return true;
   // La cuenta fue pagada, pero la mesa permanece ocupada hasta su cierre.
   if (type === 'session_paid') return true;
+  // Se anuló el cobro: la mesa deja de verse «Pagada».
+  if (type === 'session_payment_voided') return true;
   // Mesa cerrada (POS close-out o cierre canónico / reconciliación Wompi) —
   // el dashboard refresca la mesa a `cleaning` / libre.
   if (type === 'session_closed') return true;

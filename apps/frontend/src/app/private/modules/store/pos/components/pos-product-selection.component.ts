@@ -3,6 +3,7 @@ import {
   Component,
   ElementRef,
   NO_ERRORS_SCHEMA,
+  OnInit,
   input,
   output,
   inject,
@@ -57,6 +58,7 @@ import {
   isPosProductsLoadError,
 } from '../services/pos-product.service';
 import { PosScaleService } from '../services/pos-scale.service';
+import { POS_PRODUCT_PICKER_MODALS } from './pos-product-picker-modals.template';
 import { trackConsumedSearch } from '../utils/pos-consumed-search.util';
 import {
   PosSaleUnitService,
@@ -70,6 +72,7 @@ import {
   weighMaxFor,
 } from '../utils/manual-weigh.util';
 import { availableStockLabel } from '../utils/product-card-stock.util';
+import { PRESENTATION_ON_TABLE_MESSAGE } from '../utils/line-units.util';
 import {
   REGISTER_REQUIRED_MESSAGE,
   isRegisterStockGateActive,
@@ -109,6 +112,8 @@ import {
   Brand,
   ProductCategory,
 } from '../../products/interfaces';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 /**
  * Minimal typed view of an active order-scope promotion, mapped from the
@@ -201,6 +206,7 @@ export function scannedPriceTierIdOf(product: {
   selector: 'app-pos-product-selection',
   standalone: true,
   imports: [
+    AppImageDirective,
     FormsModule,
     IconComponent,
     ButtonComponent,
@@ -241,6 +247,7 @@ export function scannedPriceTierIdOf(product: {
 
           <!-- Componente de filtros -->
           <app-options-dropdown
+            [adaptive]="true"
             [filters]="filterConfigs"
             [filterValues]="filterValues()"
             [isLoading]="loading()"
@@ -484,7 +491,8 @@ export function scannedPriceTierIdOf(product: {
                 >
                   @if (product.image_url || product.image) {
                     <img
-                      [src]="product.image_url || product.image"
+                      [appImage]="product.image_url || product.image"
+                      display="112px"
                       [alt]="product.name"
                       class="w-full h-full object-contain mix-blend-multiply group-hover:scale-105 transition-transform"
                       (error)="onImageError($event)"
@@ -673,7 +681,9 @@ export function scannedPriceTierIdOf(product: {
                   <!-- Product Image -->
                   @if (product.image_url || product.image) {
                     <img
-                      [src]="product.image_url || product.image"
+                      [appImage]="product.image_url || product.image"
+                      [display]="IMAGE_DISPLAY.card"
+                      [coverRatio]="1"
                       [alt]="product.name"
                       class="w-full h-full object-cover"
                       (error)="onImageError($event)"
@@ -951,46 +961,7 @@ export function scannedPriceTierIdOf(product: {
       </div>
     </div>
 
-    <!-- Variant Selector Modal -->
-    @if (showVariantSelector() && selectedProductForVariant()) {
-      <app-pos-variant-selector
-        [product]="selectedProductForVariant()"
-        [variants]="selectedProductForVariant()!.product_variants"
-        (variantSelected)="onVariantSelected($event)"
-        (closed)="onVariantSelectorClosed()"
-      ></app-pos-variant-selector>
-    }
-
-    <!-- Add-ons (adiciones) Modal -->
-    @if (optionSelector(); as pending) {
-      <app-pos-option-selector
-        [productName]="pending.product.name"
-        [groups]="pending.groups"
-        [basePrice]="pending.basePrice"
-        (confirmed)="onOptionsConfirmed($event)"
-        (closed)="onOptionSelectorClosed()"
-      ></app-pos-option-selector>
-    }
-
-    <!-- Stock Sourcing Suggestion Modal -->
-    <app-pos-stock-sourcing-modal
-      [(isOpen)]="showSourcingModal"
-      [suggestion]="sourcingResponse()"
-      [productName]="sourcingProductName()"
-      [variantLabel]="sourcingVariantLabel()"
-      (closed)="onSourcingModalClosed()"
-    ></app-pos-stock-sourcing-modal>
-
-    <!-- QUI-431: serial-number selection for serialized products -->
-    <app-pos-serial-selection-modal
-      [isOpen]="serialModalOpen()"
-      [productName]="serialModalProductName()"
-      [quantity]="serialModalQuantity()"
-      [options]="serialModalOptions()"
-      [loading]="serialModalLoading()"
-      (confirmed)="onSerialConfirmed($event)"
-      (cancelled)="onSerialCancelled()"
-    ></app-pos-serial-selection-modal>
+${POS_PRODUCT_PICKER_MODALS}
   `,
   styles: [
     `
@@ -1120,10 +1091,12 @@ export function scannedPriceTierIdOf(product: {
     `,
   ],
 })
-export class PosProductSelectionComponent {
+export class PosProductSelectionComponent implements OnInit {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   /** CP-pos-smart-search · E.1 — tamaño de página fijo de la grilla POS. */
   private static readonly GRID_PAGE_SIZE = 20;
-  private destroyRef = inject(DestroyRef);
+  protected destroyRef = inject(DestroyRef);
   readonly loading = signal(false);
   readonly searchQuery = signal('');
   readonly selectedCategory = signal<any>(null);
@@ -1267,7 +1240,11 @@ export class PosProductSelectionComponent {
     variant: PosProductVariant | null;
     groups: PosProductOptionGroup[];
     basePrice: number;
+    /** QUI-1224 — cantidad pedida desde la vista en tabla (1 si no viene). */
+    quantity?: number;
   } | null>(null);
+  /** QUI-1224 — cantidad que espera a que se elija la variante. */
+  private variantQuantity = 1;
 
   // Stock sourcing modal state — surfaced when in-scope stock is insufficient
   // and `pos_stock_scope === 'main_location'`.
@@ -1352,7 +1329,7 @@ export class PosProductSelectionComponent {
   private productsRequest$ = new Subject<ProductsPageRequest>(); // LEGÍTIMO — switchMap paginación con cancelación
   private requestSeq = 0;
   /** Query con la que se pidió la última página 1 (fast path Enter, F-053). */
-  private lastLoadedQuery = '';
+  protected lastLoadedQuery = '';
 
   /**
    * R7 — texto del buscador que ya produjo un alta al carrito (Enter del
@@ -1377,7 +1354,7 @@ export class PosProductSelectionComponent {
   private hostRef = inject(ElementRef);
   private productService = inject(PosProductService);
   private categoriesService = inject(CategoriesService);
-  private cartService = inject(PosCartService);
+  protected cartService = inject(PosCartService);
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
   private router = inject(Router);
@@ -1452,34 +1429,33 @@ export class PosProductSelectionComponent {
     this.initializeBrands();
     this.setupSearchSubscription();
     this.setupProductsStream();
-    this.loadProducts();
     this.loadOrderScopePromotions();
 
-    // E.1 review fix — `untracked()` en ambos: `filterProducts()` lee
+    // E.1 review fix — `untracked()`: `filterProducts()` lee
     // `filteredProducts()` (hasPrevious) y cada respuesta hace `.set()` con
     // array fresco. Sin `untracked`, el effect rastrea esa lectura y cada
     // respuesta lo re-dispara: tormenta de ~300 reqs hasta agotar el throttle
     // (medido en vivo: 301 llamadas en 17s). El effect debe reaccionar SOLO
-    // a su trigger (input/modo), jamás a su propio resultado.
+    // a su trigger, jamás a su propio resultado.
+    //
+    // QUI-1396 — la primera carga la hace `ngOnInit`; aquí solo cuenta un
+    // cambio. El contador ya viene en > 0 cuando la grilla se vuelve a montar.
+    let lastRefreshTrigger: number | undefined;
     effect(() => {
-      if (this.refreshTrigger() > 0) {
-        untracked(() => this.loadProducts());
-      }
-    });
-
-    effect(() => {
-      if (this.restaurantIntegration.isRestaurantMode()) {
-        untracked(() => this.filterProducts());
-      }
+      const trigger = this.refreshTrigger();
+      const changed =
+        lastRefreshTrigger !== undefined && trigger !== lastRefreshTrigger;
+      lastRefreshTrigger = trigger;
+      if (changed) untracked(() => this.loadProducts());
     });
 
     // "Bodega de la caja": the backend scopes the grid to the warehouse of the
     // operator's open register, so opening, switching or closing the register
     // must refetch. Keyed on the open session id so unrelated session updates
     // (totals, status polling) never retrigger; the first run is the initial
-    // load already issued above.
+    // load issued in `ngOnInit`.
     // Entering or leaving the order editor changes whether plans are listed:
-    // refetch on change only (the first run is the initial load above).
+    // refetch on change only (the first run is the initial load).
     let lastExcludePlans: boolean | undefined;
     effect(() => {
       const exclude = this.excludePlans();
@@ -1506,6 +1482,11 @@ export class PosProductSelectionComponent {
         untracked(() => this.loadProducts());
       }
     });
+  }
+
+  /** Una sola carga inicial, ya con los inputs (`excludePlans`) puestos. */
+  ngOnInit(): void {
+    this.loadProducts();
   }
 
   private initializeCategories(): void {
@@ -2138,7 +2119,7 @@ export class PosProductSelectionComponent {
     }
   }
 
-  private readonly searchInput = viewChild(InputsearchComponent);
+  protected readonly searchInput = viewChild(InputsearchComponent);
 
   /**
    * CP-pos-checkout-enter-focus (step A.2) — devuelve el foco al buscador de
@@ -2359,7 +2340,11 @@ export class PosProductSelectionComponent {
     return 'add-fab absolute bottom-2 right-2 z-[2] w-8 h-8 rounded-full flex items-center justify-center bg-[var(--color-success-700)] text-[var(--color-text-on-primary)] hover:brightness-110';
   }
 
-  async onAddToCart(product: any): Promise<void> {
+  /**
+   * `quantity` (QUI-1224) solo lo pasa la vista en tabla; la gráfica agrega de
+   * a uno, como siempre. Un servicio agendado es una reserva: no lo usa.
+   */
+  async onAddToCart(product: any, quantity: number = 1): Promise<void> {
     if (this.blockedWithoutRegister()) return;
     // E.4 (F-069) — al tope: la elección ya se hizo aunque el flujo derive
     // (variantes/booking/precio). Fire-and-forget, jamás bloquea la venta.
@@ -2385,6 +2370,7 @@ export class PosProductSelectionComponent {
 
     // Intercept products with variants — open selector modal
     if (product.has_variants && product.product_variants?.length > 0) {
+      this.variantQuantity = quantity;
       this.showVariantSelector.set(true);
       this.selectedProductForVariant.set(product);
       return;
@@ -2398,9 +2384,9 @@ export class PosProductSelectionComponent {
       return;
     }
 
-    if (await this.openOptionSelectorIfNeeded(product, null)) return;
+    if (await this.openOptionSelectorIfNeeded(product, null, quantity)) return;
 
-    await this.addToCartNormal(product);
+    await this.addToCartNormal(product, quantity);
   }
 
   /**
@@ -2414,6 +2400,7 @@ export class PosProductSelectionComponent {
   private async openOptionSelectorIfNeeded(
     product: any,
     variant: PosProductVariant | null,
+    quantity: number = 1,
   ): Promise<boolean> {
     if (!this.productOptionsEnabled()) return false;
     // QUI-1001: add-ons follow their industry rule (`products_option_groups`,
@@ -2432,7 +2419,7 @@ export class PosProductSelectionComponent {
       );
     } catch {
       // QUI-1277: sin los grupos no se sabe si hay uno obligatorio; no se
-      // agrega el producto (la mesa ya no manda `option_ids` vacío).
+      // agrega el producto.
       this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
       return true;
     }
@@ -2464,6 +2451,7 @@ export class PosProductSelectionComponent {
       variant,
       groups,
       basePrice: Number.isFinite(basePrice) ? basePrice : 0,
+      quantity,
     });
     return true;
   }
@@ -2476,12 +2464,18 @@ export class PosProductSelectionComponent {
     const pending = this.optionSelector();
     this.optionSelector.set(null);
     if (!pending) return;
-    const { product, variant } = pending;
+    const { product, variant, quantity = 1 } = pending;
 
     this.addingToCart.add(product.id);
     const tableSession = this.linkedTableSession();
     if (tableSession) {
-      this.addOptionsToOpenTable(tableSession, product, variant, selection);
+      if (scannedPriceTierIdOf(product) != null) {
+        // La cuenta de la mesa guarda unidades sueltas: la caja se cobraría como una.
+        this.addingToCart.delete(product.id);
+        this.toastService.warning(PRESENTATION_ON_TABLE_MESSAGE);
+        return;
+      }
+      this.addOptionsToOpenTable(tableSession, product, variant, selection, quantity);
       return;
     }
     // QUI-1277 — el código escaneado era el de una presentación: la línea con
@@ -2490,7 +2484,7 @@ export class PosProductSelectionComponent {
     this.cartService
       .addToCart({
         product,
-        quantity: 1,
+        quantity,
         ...(variant ? { variant } : {}),
         ...(scannedTierId != null ? { scannedPriceTierId: scannedTierId } : {}),
         option_ids: selection.option_ids,
@@ -2505,11 +2499,11 @@ export class PosProductSelectionComponent {
           this.addingToCart.delete(product.id);
           this.toastService.success(`${product.name} agregado al carrito`);
           this.warnIfOversold(product, variant ?? undefined);
-          this.productAddedToCart.emit({ product, quantity: 1 });
+          this.productAddedToCart.emit({ product, quantity });
         },
         error: (error) => {
           this.addingToCart.delete(product.id);
-          this.handleAddToCartError(error, product, variant ?? undefined, 1);
+          this.handleAddToCartError(error, product, variant ?? undefined, quantity);
         },
       });
   }
@@ -2527,17 +2521,15 @@ export class PosProductSelectionComponent {
     product: any,
     variant: PosProductVariant | null,
     selection: PosOptionSelection,
+    quantity: number,
   ): void {
     this.restaurantIntegration
       .addItemsToTableSession(session.id, [
         {
           product_id: Number(product.id),
-          quantity: 1,
+          quantity,
           ...(variant ? { product_variant_id: Number(variant.id) } : {}),
-          ...(scannedPriceTierIdOf(product) != null
-            ? { price_tier_id: scannedPriceTierIdOf(product)! }
-            : {}),
-          ...tableLineOptionIds(selection.option_ids),
+          ...tableLineOptionIds({ option_ids: selection.option_ids, product }),
           ...(selection.option_notes?.length ? { option_notes: selection.option_notes } : {}),
         },
       ])
@@ -2549,7 +2541,7 @@ export class PosProductSelectionComponent {
         next: () => {
           this.addingToCart.delete(product.id);
           this.toastService.success(`${product.name} agregado a la mesa`);
-          this.productAddedToCart.emit({ product, quantity: 1 });
+          this.productAddedToCart.emit({ product, quantity });
         },
         error: (error) => {
           this.addingToCart.delete(product.id);
@@ -2562,10 +2554,17 @@ export class PosProductSelectionComponent {
       });
   }
 
-  async onVariantSelected(variant: PosProductVariant): Promise<void> {
-    this.showVariantSelector.set(false);
-    const product = this.selectedProductForVariant();
-    this.selectedProductForVariant.set(null);
+  /**
+   * `scannedProduct`: la variante la leyó el lector. Entra una unidad y la
+   * elección que el cajero tenga abierta en la ventana sigue esperando.
+   */
+  async onVariantSelected(
+    variant: PosProductVariant,
+    scannedProduct?: Product,
+  ): Promise<void> {
+    const quantity = scannedProduct ? 1 : this.variantQuantity;
+    const product = scannedProduct ?? this.selectedProductForVariant();
+    if (!scannedProduct) this.onVariantSelectorClosed();
 
     if (!product) return;
     if (this.blockedWithoutRegister()) return;
@@ -2575,11 +2574,15 @@ export class PosProductSelectionComponent {
       return;
     }
 
-    if (await this.openOptionSelectorIfNeeded(product, variant)) return;
+    if (await this.openOptionSelectorIfNeeded(product, variant, quantity)) return;
+
+    const scannedTierId = scannedPriceTierIdOf(product);
 
     // If product is weight-based and scale is enabled, prompt for weight
     const isWeightProduct =
-      product.pricing_type === 'weight' && this.scaleEnabled();
+      scannedTierId == null &&
+      product.pricing_type === 'weight' &&
+      this.scaleEnabled();
     if (isWeightProduct) {
       const variantPrice =
         variant.final_price ?? variant.price_override ?? product.final_price;
@@ -2652,8 +2655,10 @@ export class PosProductSelectionComponent {
     this.cartService
       .addToCart({
         product,
-        quantity: 1,
+        quantity,
         variant,
+        // El código leído era el de una caja: entra la caja, no la unidad.
+        ...(scannedTierId != null ? { scannedPriceTierId: scannedTierId } : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -2665,16 +2670,17 @@ export class PosProductSelectionComponent {
             `${product.name} (${variantLabel}) agregado al carrito`,
           );
           this.warnIfOversold(product, variant);
-          this.productAddedToCart.emit({ product, quantity: 1 });
+          this.productAddedToCart.emit({ product, quantity });
         },
         error: (error) => {
           this.addingToCart.delete(product.id);
-          this.handleAddToCartError(error, product, variant, 1);
+          this.handleAddToCartError(error, product, variant, quantity);
         },
       });
   }
 
   onVariantSelectorClosed(): void {
+    this.variantQuantity = 1;
     this.showVariantSelector.set(false);
     this.selectedProductForVariant.set(null);
   }
@@ -2891,7 +2897,7 @@ export class PosProductSelectionComponent {
     return product?.requires_serial_numbers === true;
   }
 
-  private async addToCartNormal(product: any): Promise<void> {
+  private async addToCartNormal(product: any, quantity: number = 1): Promise<void> {
     if (product.effective_track_inventory !== false && product.track_inventory !== false) {
       if (product.stock > 0 && this.isProductLowStock(product)) {
         this.toastService.warning(
@@ -2901,7 +2907,7 @@ export class PosProductSelectionComponent {
 
       if (Number(product.stock ?? 0) <= 0 && !this.allowNegativeStock()) {
         this.toastService.warning(
-          `No puedes agregar ${product.name}: no hay unidades disponibles. Actualiza el inventario o pide habilitar «Permitir sobreventa» en Configuración → Logística.`,
+          `No puedes agregar ${product.name}: no hay unidades disponibles. Actualiza el inventario o pide habilitar «Permitir sobreventa» en Configuración → Inventario y compras.`,
         );
         return;
       }
@@ -2917,7 +2923,7 @@ export class PosProductSelectionComponent {
       this.cartService
         .addToCart({
           product,
-          quantity: 1,
+          quantity,
           scannedPriceTierId: scannedTierId,
         })
         .pipe(takeUntilDestroyed(this.destroyRef))
@@ -2928,11 +2934,11 @@ export class PosProductSelectionComponent {
               `${product.name} agregado al carrito en la presentación pistoleada`,
             );
             this.warnIfOversold(product);
-            this.productAddedToCart.emit({ product, quantity: 1 });
+            this.productAddedToCart.emit({ product, quantity });
           },
           error: (error) => {
             this.addingToCart.delete(product.id);
-            this.handleAddToCartError(error, product, undefined, 1);
+            this.handleAddToCartError(error, product, undefined, quantity);
           },
         });
       return;
@@ -3023,7 +3029,7 @@ export class PosProductSelectionComponent {
     this.cartService
       .addToCart({
         product: product,
-        quantity: 1,
+        quantity,
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -3031,11 +3037,11 @@ export class PosProductSelectionComponent {
           this.addingToCart.delete(product.id);
           this.toastService.success(`${product.name} agregado al carrito`);
           this.warnIfOversold(product);
-          this.productAddedToCart.emit({ product, quantity: 1 });
+          this.productAddedToCart.emit({ product, quantity });
         },
         error: (error) => {
           this.addingToCart.delete(product.id);
-          this.handleAddToCartError(error, product, undefined, 1);
+          this.handleAddToCartError(error, product, undefined, quantity);
         },
       });
   }
@@ -3506,7 +3512,7 @@ export class PosProductSelectionComponent {
     return 'Los productos aparecerán aquí cuando estén disponibles.';
   }
 
-  private formatPrice(amount: number): string {
+  protected formatPrice(amount: number): string {
     return this.currencyService.format(amount);
   }
 

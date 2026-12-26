@@ -290,9 +290,9 @@ const RULES: Record<string, Rule> = {
       nonnegative(i.cost_price) &&
       positive(i.quantity) &&
       array(d.data).some((l) => record(l).is_active === true) &&
-      array(read(obs, 'duplicate', 'find_product').products).length === 0 &&
+      array(read(obs, 'duplicate', 'find_products').products).length === 0 &&
       trusted(
-        obs.find((o) => o.step_id === 'duplicate' && o.tool === 'find_product'),
+        obs.find((o) => o.step_id === 'duplicate' && o.tool === 'find_products'),
       ),
   },
   'compra-proveedor': {
@@ -345,7 +345,7 @@ const RULES: Record<string, Rule> = {
       positive(i.amount) && financialPayment(d, i, 'ap_payments'),
   },
   'crear-cliente': {
-    tool: 'lookup_customer',
+    tool: 'find_customer',
     id: 'customer_id',
     identity: (d) => record(array(d.customers)[0]).customer_id,
     required: ['documento'],

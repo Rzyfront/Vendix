@@ -81,4 +81,10 @@ export interface PosFiscalStatus {
    * documento (emisión automática apagada o vencida); se emite con «Factura».
    */
   reason?: 'nothing_to_invoice' | 'not_emitted';
+  /**
+   * Sólo con `state === 'failed'`: la factura de la orden que nació en ESTE
+   * intento. Quien descarta el borrador de un intento fallido cancela ésta y
+   * ninguna otra; ausente si el intento no creó ninguna.
+   */
+  created_invoice_id?: number;
 }

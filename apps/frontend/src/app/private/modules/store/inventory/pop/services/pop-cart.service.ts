@@ -263,16 +263,25 @@ export class PopCartService {
           const supplierId = Number(state.supplierId ?? 0) || 0;
           const base = Number(state.summary.subtotal ?? 0) || 0;
           const ivaAmount = Number(state.summary.tax_amount ?? 0) || 0;
-          return { supplierId, base, ivaAmount };
+          // Sin fecha: la orden se guarda con la de hoy, y esa es la que rige.
+          // Las líneas separan bienes de servicios (QUI-1208).
+          const items = state.items.map((item) => ({
+            ...(item.product.id > 0 ? { product_id: item.product.id } : {}),
+            product_type: item.prebulk_data?.product_type ?? null,
+            base: Math.max(Number(item.subtotal) || 0, 0),
+            ivaAmount: Math.max(Number(item.tax_amount) || 0, 0),
+          }));
+          return { supplierId, base, ivaAmount, items };
         }),
         distinctUntilChanged(
           (a, b) =>
             a.supplierId === b.supplierId &&
             a.base === b.base &&
-            a.ivaAmount === b.ivaAmount,
+            a.ivaAmount === b.ivaAmount &&
+            JSON.stringify(a.items) === JSON.stringify(b.items),
         ),
         debounceTime(300),
-        switchMap(({ supplierId, base, ivaAmount }) => {
+        switchMap(({ supplierId, base, ivaAmount, items }) => {
           // Fiscal gate: retefuente is an `accounting` subfeature. Skip the
           // preview entirely when the tenant's accounting area is not ACTIVE/
           // LOCKED. `activeFiscalAreas()` already resolves store-vs-org by
@@ -290,6 +299,7 @@ export class PopCartService {
             supplier_id: supplierId,
             base,
             ivaAmount,
+            items,
           });
         }),
         takeUntilDestroyed(this.destroyRef),
@@ -302,9 +312,16 @@ export class PopCartService {
     const current = this.currentState;
     const amount = Number(result?.total_withholding ?? 0) || 0;
     const lines = result?.lines ?? [];
+    const review = result?.review_concepts ?? [];
+    const missingPurchase = result?.missing_purchase_concept === true;
+    // Se comparan completas: dos conceptos pueden retener el mismo valor.
     if (
       (current.summary.withholding_amount ?? 0) === amount &&
-      (current.summary.withholding_lines?.length ?? 0) === lines.length
+      JSON.stringify(current.summary.withholding_lines ?? []) ===
+        JSON.stringify(lines) &&
+      JSON.stringify(current.summary.withholding_review ?? []) ===
+        JSON.stringify(review) &&
+      (current.summary.withholding_missing_purchase ?? false) === missingPurchase
     ) {
       return; // No-op: avoids a redundant signal write / re-render loop.
     }
@@ -314,6 +331,8 @@ export class PopCartService {
         ...current.summary,
         withholding_amount: amount,
         withholding_lines: lines,
+        withholding_review: review,
+        withholding_missing_purchase: missingPurchase,
       },
     });
   }
@@ -1093,7 +1112,10 @@ export class PopCartService {
       summary: this.calculateSummary(updatedItems),
       // La factura escaneada pertenece a las líneas que trajo: sin líneas no
       // hay orden a la que adjuntarla (igual que `clearCart`).
-      ...(updatedItems.length === 0 ? { scan_attachment: undefined } : {}),
+      // Igual el «no lleva IVA»: era de esas líneas, no de la compra siguiente.
+      ...(updatedItems.length === 0
+        ? { scan_attachment: undefined, vat_declared: false }
+        : {}),
       updatedAt: new Date(),
     };
   }
@@ -1180,13 +1202,17 @@ export class PopCartService {
    */
   setHasVat(value: boolean): void {
     const current = this.currentState;
-    if (current.has_vat === value) return;
+    if (current.has_vat === value) {
+      // Decir «no lleva» con el maestro ya apagado también es responder.
+      if (!current.vat_declared) this.updateState({ vat_declared: true });
+      return;
+    }
     const items = current.items.map((item) => {
       const clone = { ...item };
       this.recalculateItemTotals(clone, current.prices_include_tax, value);
       return clone;
     });
-    this.updateState({ has_vat: value, items });
+    this.updateState({ has_vat: value, vat_declared: true, items });
   }
 
   /**
@@ -1342,6 +1368,8 @@ export class PopCartService {
       totalItems: 0,
       withholding_amount: previousSummary?.withholding_amount ?? 0,
       withholding_lines: previousSummary?.withholding_lines,
+      withholding_review: previousSummary?.withholding_review,
+      withholding_missing_purchase: previousSummary?.withholding_missing_purchase,
       tax_groups: this.buildTaxGroups(
         taxInputs,
         state.prices_include_tax,
@@ -1437,6 +1465,12 @@ export class PopCartService {
         rawItems.some(
           (it: any) => Number(it.tax_rate) > 0 || Number(it.tax_amount) > 0,
         ));
+    // Misma regla del servidor (`hasUnconfirmedTax`). Solo borradores: una
+    // orden ya aprobada o recibida se muestra como quedó.
+    const isUnconfirmed = (it: any): boolean =>
+      order.status === 'draft' &&
+      it.tax_rate == null &&
+      !(it.purchase_order_item_taxes?.length > 0);
     const items: PopCartItem[] = rawItems.map(item => {
       const product = item.products || item.product;
       const popProduct: PopProduct = {
@@ -1528,7 +1562,9 @@ export class PopCartService {
           Number((item as any).discount_amount) > 0
             ? Number((item as any).discount_amount)
             : undefined,
-        tax_rate: item.tax_rate || 0,
+        // Un borrador sin confirmar vuelve sin confirmar, no como «0 %».
+        tax_rate: isUnconfirmed(item) ? null : item.tax_rate || 0,
+        ...(isUnconfirmed(item) ? { tax_needs_review: true } : {}),
         // IVA cycle (F1): restore tax classification and per-line override.
         tax_type: (item as any).tax_type ?? 'iva',
         prices_include_tax: (item as any).prices_include_tax ?? undefined,
@@ -1553,6 +1589,7 @@ export class PopCartService {
       orderId: order.id,
       prices_include_tax: headerInclude,
       has_vat: hasVat,
+      vat_declared: !rawItems.some(isUnconfirmed),
       items: items,
       supplierId: order.supplier_id,
       locationId: order.location_id,

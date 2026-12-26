@@ -106,6 +106,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
 
     const tx: any = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: {
         findFirst: jest.fn(async ({ where }: any) => {
           if (where.id !== ITEM_ID) return null;
@@ -526,6 +527,9 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
         quantity_after: 2,
       }),
     }));
+    // QUI-1311 — lo que salió de la línea (2 de 4 a $25.000 + 19 %).
+    const [, event] = ctx.history.record.mock.calls[0];
+    expect(event.payload).toMatchObject({ total_price_cancelled: 50000, tax_cancelled: 9500 });
   });
 
   it('«Cancelar todas» (cantidad = total) usa el flujo de siempre: ítem cancelado', async () => {

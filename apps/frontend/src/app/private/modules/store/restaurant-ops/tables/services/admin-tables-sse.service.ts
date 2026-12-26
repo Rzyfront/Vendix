@@ -1,4 +1,5 @@
 import {
+  computed,
   effect,
   inject,
   Injectable,
@@ -8,6 +9,7 @@ import {
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
+import { FloorChanges, touchedTableIds } from '../utils/floor-changes.util';
 import { TablesService } from './tables.service';
 
 /**
@@ -113,6 +115,12 @@ export type AdminTablesEvent =
   | {
       type: 'session_paid';
       data: { table_session_id: number; order_id: number; payment_id?: number };
+      created_at: string;
+    }
+  | {
+      // QUI-1362 — se anuló el cobro de una mesa abierta.
+      type: 'session_payment_voided';
+      data: { table_session_id: number; order_id: number };
       created_at: string;
     }
   | { type: 'item_added'; data: Record<string, unknown>; ts?: number }
@@ -228,8 +236,43 @@ export class AdminTablesSseService {
    * llegue el primer `snapshot`.
    */
   readonly tablesLive = signal<Map<number, AdminTablesLivePayload>>(new Map());
+  /**
+   * Avisos de cuenta pagada: sesión → última lectura del plano pedida al llegar.
+   * Vive aquí y no en un `effect` sobre `lastEvent`: dos eventos seguidos dejan
+   * ver solo el último.
+   */
+  private readonly paidNotices = signal<ReadonlyMap<number, number>>(new Map());
+  /**
+   * Mesas cobradas según el stream que el plano a la vista aún no refleja. Un
+   * aviso vale hasta que llega una lectura de esa mesa pedida después de él; desde ahí manda
+   * el servidor, para que un cobro anulado durante un corte no siga «Pagada».
+   */
+  readonly paidSessionIds = computed<ReadonlySet<number>>(() => {
+    return new Set(
+      [...this.paidNotices()]
+        .filter(([id, read]) => read >= this.tablesService.shownReadOfSession(id))
+        .map(([id]) => id),
+    );
+  });
   readonly connectionState = signal<AdminTablesConnectionState>('idle');
-  readonly lastEvent = signal<AdminTablesEvent | null>(null);
+  /**
+   * `seq` numera los avisos: una señal solo conserva el último, así que un salto
+   * le dice a quien escucha que se perdió alguno y debe releer todo.
+   */
+  readonly lastEvent = signal<(AdminTablesEvent & { seq?: number }) | null>(null);
+  private eventSeq = 0;
+  /**
+   * Orden → número del último aviso que cambió sus productos. Vive aquí y no en
+   * un `effect` sobre `lastEvent`: dos avisos seguidos dejan ver solo el último.
+   */
+  private readonly accountChanges = signal<ReadonlyMap<number, number>>(new Map());
+  /** Último momento en que pudieron perderse avisos (corte o modo manual). */
+  private readonly missedAt = signal(0);
+  /** Ya llegó el estado inicial de esta conexión: otro `snapshot` es un regreso. */
+  private streamStarted = false;
+  private readonly floorChanges = new FloorChanges();
+  private refreshingFloor = false;
+  private floorRefreshPending = false;
   readonly lastError = signal<string | null>(null);
   readonly mode = signal<AdminTablesMode>('live');
   readonly consecutiveFailures = signal<number>(0);
@@ -265,6 +308,20 @@ export class AdminTablesSseService {
     });
   }
 
+  /** Número del último aviso recibido: marca desde cuándo es fresca una lectura. */
+  currentSeq(): number {
+    return this.eventSeq;
+  }
+
+  /**
+   * Número del último aviso que pudo cambiar los productos de esta orden: el
+   * suyo, o el regreso de la conexión tras un corte. Una lectura de la cuenta
+   * pedida antes de ese número puede ser vieja. Es reactivo.
+   */
+  accountChangeSeq(orderId: number): number {
+    return Math.max(this.accountChanges().get(orderId) ?? 0, this.missedAt());
+  }
+
   /** Open the SSE stream. Idempotent — calling twice is a no-op while open. */
   connect(): void {
     if (this.destroyed) return;
@@ -285,6 +342,8 @@ export class AdminTablesSseService {
   /** Close the SSE stream and cancel any pending reconnect. */
   disconnect(): void {
     this.generation += 1;
+    this.streamStarted = false;
+    this.accountChanges.set(new Map());
     this.clearReconnectTimer();
     this.stopPollingInternal();
     if (this.eventSource) {
@@ -301,6 +360,7 @@ export class AdminTablesSseService {
     this.reconnectStartedAt = null;
     this.consecutiveFailures.set(0);
     this.tablesLive.set(new Map());
+    this.paidNotices.set(new Map());
     this.lastError.set(null);
     this.hasSnapshot.set(false);
     this.connectionState.set('idle');
@@ -397,9 +457,24 @@ export class AdminTablesSseService {
       this.lastError.set('Malformed SSE payload');
       return;
     }
-    this.lastEvent.set(parsed);
+    this.lastEvent.set({ ...parsed, seq: ++this.eventSeq });
     this.lastEventAt.set(new Date());
+    this.trackAccountChange(parsed);
     this.applyEvent(parsed);
+  }
+
+  private trackAccountChange(event: AdminTablesEvent): void {
+    if (event.type === 'snapshot') {
+      if (this.streamStarted) this.missedAt.set(this.eventSeq);
+      this.streamStarted = true;
+      return;
+    }
+    const changesItems =
+      event.type === 'order.items.updated' ||
+      (event.type === 'order.list_updated' && event.data?.['reason'] === 'items');
+    const orderId = changesItems ? Number(event.data?.['order_id']) : 0;
+    if (!orderId) return;
+    this.accountChanges.update((prev) => new Map(prev).set(orderId, this.eventSeq));
   }
 
   /**
@@ -423,8 +498,8 @@ export class AdminTablesSseService {
       return;
     }
 
-    // Transiciones de estado de mesas y sesiones: disparan un refetch inmediato
-    // del plano de mesas para que todas las pantallas reflejen el estado en vivo.
+    // Transiciones de estado de mesas y sesiones: disparan una relectura inmediata
+    // de las mesas tocadas para que todas las pantallas reflejen el estado en vivo.
     if (
       event.type === 'session_opened' ||
       event.type === 'session_closed' ||
@@ -433,7 +508,7 @@ export class AdminTablesSseService {
       event.type === 'table_created' ||
       event.type === 'table_deleted'
     ) {
-      void this.handleFloorTransition(event);
+      this.handleFloorTransition(event);
       return;
     }
 
@@ -544,7 +619,24 @@ export class AdminTablesSseService {
         });
         return;
       }
+      case 'session_payment_voided': {
+        this.setSessionPaid(sessionId, false);
+        this.tablesLive.update((m) => {
+          const current = m.get(sessionId);
+          if (!current) return m;
+          return new Map(m).set(sessionId, {
+            ...current,
+            payment_state: 'none',
+            updated_at: Date.now(),
+          });
+        });
+        // El plano trae la marca de pagada en cada mesa: se relee la suya.
+        this.floorChanges.add(event.data);
+        void this.refreshTouchedTables();
+        return;
+      }
       case 'session_paid': {
+        this.setSessionPaid(sessionId, true);
         this.tablesLive.update((m) => {
           const current = m.get(sessionId);
           if (!current) return m;
@@ -571,27 +663,60 @@ export class AdminTablesSseService {
   }
 
   /**
-   * Transición del plano de mesas (apertura, cierre, cambio de estado,
-   * creación o eliminación de mesa): refresca el plano llamando a
-   * `getFloorMap()`, que actualiza la señal reactiva `TablesService.floorTables`.
+   * Apertura, cierre, cambio de estado, creación o eliminación de mesa: relee
+   * las mesas que nombra el aviso. Si el cambio mueve la lista (mesa nueva,
+   * borrada, renombrada o de otra zona), relee el plano completo.
    */
-  private async handleFloorTransition(event: AdminTablesEvent): Promise<void> {
+  private handleFloorTransition(event: AdminTablesEvent): void {
     this.lastEventAt.set(new Date());
-    await this.refetchFloorMap();
+    if (
+      event.type === 'session_opened' ||
+      event.type === 'session_closed' ||
+      (event.type === 'table_status_changed' && !this.movesInList(event.data))
+    ) {
+      this.floorChanges.add(event.data);
+    } else {
+      this.floorChanges.addAll();
+    }
+    void this.refreshTouchedTables();
+  }
+
+  /** ¿El aviso trae otro nombre u otra zona? El plano se ordena por ellos. */
+  private movesInList(data: Record<string, unknown>): boolean {
+    const row = this.tablesService
+      .floorTables()
+      .find((t) => t.id === this.extractTableId(data));
+    if (!row) return true;
+    return (['name', 'zone'] as const).some(
+      (key) => data[key] !== undefined && (data[key] ?? null) !== (row[key] ?? null),
+    );
   }
 
   /**
-   * Refresh helper — calls `tablesService.getFloorMap()` to pull the
-   * latest floor state. The floor-page consumes a separate `tables()`
-   * signal from `TablesService`; we just trigger the HTTP call here so
-   * the page can re-render. Errors are silent (the next snapshot or
-   * poll tick will recover).
+   * Una lectura a la vez: lo que llega mientras tanto se junta en la siguiente,
+   * que sale apenas termina la actual. Los errores son silenciosos: lo pendiente
+   * se conserva para el próximo aviso y la página relee todo cada cierto tiempo.
    */
-  private async refetchFloorMap(): Promise<void> {
+  private async refreshTouchedTables(): Promise<void> {
+    this.floorRefreshPending = true;
+    if (this.refreshingFloor) return;
+    this.refreshingFloor = true;
     try {
-      await firstValueFrom(this.tablesService.getFloorMap());
-    } catch {
-      // Silencioso: el próximo snapshot/poll tick reintentará.
+      while (this.floorRefreshPending) {
+        this.floorRefreshPending = false;
+        const touched = this.floorChanges.take();
+        const ids = touchedTableIds(touched, this.tablesService.floorTables());
+        if (ids !== 'all' && ids.length === 0) continue;
+        try {
+          await firstValueFrom(
+            this.tablesService.getFloorMap(ids === 'all' ? null : ids),
+          );
+        } catch {
+          this.floorChanges.restore(touched);
+        }
+      }
+    } finally {
+      this.refreshingFloor = false;
     }
   }
 
@@ -616,7 +741,20 @@ export class AdminTablesSseService {
       });
     }
     this.tablesLive.set(next);
+    const read = this.tablesService.lastFloorRead();
+    this.paidNotices.set(
+      new Map(sessions.filter((s) => !!s?.paid_at).map((s) => [s.id, read] as const)),
+    );
     this.hasSnapshot.set(true);
+  }
+
+  private setSessionPaid(sessionId: number, paid: boolean): void {
+    this.paidNotices.update((notices) => {
+      const next = new Map(notices);
+      if (paid) next.set(sessionId, this.tablesService.lastFloorRead());
+      else next.delete(sessionId);
+      return next;
+    });
   }
 
   // ─── helpers ───────────────────────────────────────────────────────
@@ -720,6 +858,8 @@ export class AdminTablesSseService {
         // service. El último evento timestamp se actualiza para que la
         // UI muestre "Actualizado hace Xs".
         this.lastEventAt.set(new Date());
+        // Sin avisos en vivo, la cuenta abierta se relee al mismo ritmo.
+        this.missedAt.set(++this.eventSeq);
       }
     } catch {
       // Silencioso: el siguiente tick reintentará.

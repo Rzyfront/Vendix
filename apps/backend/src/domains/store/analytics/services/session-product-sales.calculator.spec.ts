@@ -232,6 +232,35 @@ describe('computeSessionProductSales (QUI-1288)', () => {
     expect(byName(res.rows, 'Jugo')).toMatchObject({ sold_quantity: 1, returned_quantity: 1, net_quantity: 0, net_amount: 0 });
   });
 
+  it('QUI-1311: cancelar una venta ya reembolsada no cambia las cajas cerradas', async () => {
+    const at = async (session: number, cancelled: boolean) => {
+      const sold = { cancelled, refunded_valid_qty: cancelled ? 1 : null };
+      const f = threeSales();
+      // Vendida en la 10, reembolsada en la 20 y cancelada después: el
+      // encabezado queda en cero y la consulta trae el estado anterior.
+      f.orders.push(
+        order(4, { state: 'refunded', is_cancelled: cancelled, subtotal_amount: D(cancelled ? 0 : 5000) }),
+      );
+      f.lines.push(line(41, 4, 300, 'Torta', 1, 5000, sold));
+      f.sessions = [{ ...SESSION_10, id: session }];
+      if (session === 20) {
+        f.orders = [];
+        f.refunds = [{ id: 902, cash_session_id: 20, processed_at: OPEN, processed_by_user_id: 7 }];
+        f.refundLines = [
+          { ...line(41, 4, 300, 'Torta', 1, 5000, sold), refund_id: 902, refund_quantity: 1, refund_amount: D(5000), refund_tax: D(0), refund_discount: D(0), seller_id: 7 },
+        ];
+      }
+      return computeSessionProductSales(fakeDb(f).db, { store_id: 1, session_ids: [session] });
+    };
+    const monday = await at(10, true);
+    expect(byName(monday.rows, 'Torta')).toMatchObject({ sold_quantity: 1, returned_quantity: 0, net_amount: 5000 });
+    expect(monday.reconciliation.causes).toEqual([{ kind: 'fully_refunded_orders', count: 1, amount: 5000 }]);
+    expect(monday).toEqual(await at(10, false));
+    const tuesday = await at(20, true);
+    expect(byName(tuesday.rows, 'Torta')).toMatchObject({ sold_quantity: 0, returned_quantity: 1, net_amount: -5000 });
+    expect(tuesday).toEqual(await at(20, false));
+  });
+
   it('devolución legado sin sesión: se atribuye por ventana y cajero; fuera de ellos no', async () => {
     const f = threeSales();
     f.refunds = [
@@ -293,7 +322,9 @@ describe('computeSessionProductSales (QUI-1288)', () => {
       }) as unknown as SessionProductSalesDb['$queryRaw'],
     };
     await computeSessionProductSales(db, { store_id: 1, session_ids: [10] });
-    expect(linesSql.replace(/\s+/g, ' ')).toContain('CASE WHEN oi.cancelled_at IS NOT NULL THEN');
+    expect(linesSql.replace(/\s+/g, ' ')).toContain(
+      "CASE WHEN oi.cancelled_at IS NOT NULL OR o.state::text = 'cancelled' THEN",
+    );
   });
 
   it('venta con anticipo cobrado en otra sesión: cuenta en la del cobro final y el cuadre lo explica', async () => {

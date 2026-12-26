@@ -123,7 +123,7 @@ interface ActivityItem {
                   [style.background]="activity.color + '1a'"
                   [style.color]="activity.color"
                 >
-                  <i class="fas {{ activity.icon }}"></i>
+                  <app-icon [name]="activity.icon" [size]="14"></app-icon>
                 </div>
                 <div class="flex-1 min-w-0">
                   <p class="text-sm font-medium truncate text-text-primary">
@@ -187,12 +187,13 @@ interface ActivityItem {
                   </div>
                 </div>
                 <div class="flex items-center gap-1 flex-shrink-0">
-                  <i
-                    class="fas text-xs"
-                    [class.fa-arrow-up]="org.growth > 0"
-                    [class.fa-arrow-down]="org.growth < 0"
-                    [style.color]="org.growth > 0 ? 'var(--color-primary)' : 'var(--color-destructive)'"
-                  ></i>
+                  @if (org.growth !== 0) {
+                    <app-icon
+                      [name]="org.growth > 0 ? 'arrow-up' : 'arrow-down'"
+                      [size]="12"
+                      [style.color]="org.growth > 0 ? 'var(--color-primary)' : 'var(--color-destructive)'"
+                    ></app-icon>
+                  }
                   <span
                     class="text-xs font-bold"
                     [style.color]="org.growth > 0 ? 'var(--color-primary)' : 'var(--color-destructive)'"
@@ -502,13 +503,13 @@ export class DashboardComponent implements OnInit {
 
   private getActivityIcon(type: string): string {
     const icons: Record<string, string> = {
-      organization: 'fa-building',
-      user: 'fa-user',
-      store: 'fa-store',
-      subscription: 'fa-credit-card',
-      payment: 'fa-receipt',
+      organization: 'building',
+      user: 'user',
+      store: 'store',
+      subscription: 'credit-card',
+      payment: 'receipt',
     };
-    return icons[type] || 'fa-info-circle';
+    return icons[type] || 'info';
   }
 
   private getActivityColor(type: string): string {

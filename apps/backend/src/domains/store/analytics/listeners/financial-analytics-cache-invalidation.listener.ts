@@ -1,5 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import {
+  CREDIT_SURPLUS_RESOLVED_EVENT,
+  type CreditSurplusResolvedEvent,
+} from '../../payments/utils/credit-payment-legs.util';
+import { REFUND_DISCOUNTED_EVENT, type RefundDiscountedEvent } from '../../orders/shared/refund-discounted.event';
+import {
+  RETURN_DECISION_COST_EVENT,
+  type ReturnDecisionCostEvent,
+} from '../../orders/shared/return-decision-cost.event';
 import { FinancialAnalyticsService } from '../services/financial-analytics.service';
 
 /**
@@ -14,6 +23,7 @@ import { FinancialAnalyticsService } from '../services/financial-analytics.servi
  *  - `expense.state_changed`  (emitido por ExpenseFlowService approve/pay/cancel/refund)
  *  - `payment.received`       (emitido por payments.service.ts:1267, 3860; NO OrderFlowService)
  *  - `refund.completed`       (emitido por refund-flow.service.ts:379)
+ *  - `credit.surplus_resolved` (devolver el sobrante de un pago en línea, QUI-1360)
  *
  * Cada handler resuelve el `store_id` del payload (o del RequestContext como
  * fallback) y llama `invalidateCache(storeId)`. Si el listener falla, el catch
@@ -58,6 +68,28 @@ export class FinancialAnalyticsCacheInvalidationListener {
     if (!storeId) return;
     await this.financialAnalytics.invalidateCache(storeId);
     this.logger.log(`Cache invalidated after refund.completed (store=${storeId})`);
+  }
+
+  /** QUI-1397 — el pedido bajó de valor: ventas e impuestos cambian. */
+  @OnEvent(REFUND_DISCOUNTED_EVENT)
+  async handleRefundDiscounted(payload: RefundDiscountedEvent): Promise<void> {
+    const storeId = this.resolveStoreId(payload);
+    if (storeId) await this.financialAnalytics.invalidateCache(storeId);
+  }
+
+  /** QUI-1402 — reponer, o que vuelva el producto sin devolver su dinero, cambia el costo. */
+  @OnEvent(RETURN_DECISION_COST_EVENT)
+  async handleReturnDecisionCost(payload: ReturnDecisionCostEvent): Promise<void> {
+    const storeId = this.resolveStoreId(payload);
+    if (storeId) await this.financialAnalytics.invalidateCache(storeId);
+  }
+
+  @OnEvent(CREDIT_SURPLUS_RESOLVED_EVENT)
+  async handleSurplusResolved(payload: CreditSurplusResolvedEvent): Promise<void> {
+    const storeId = this.resolveStoreId(payload);
+    if (!storeId) return;
+    await this.financialAnalytics.invalidateCache(storeId);
+    this.logger.log(`Cache invalidated after ${CREDIT_SURPLUS_RESOLVED_EVENT} (store=${storeId})`);
   }
 
   private resolveStoreId(payload: { store_id?: number }): number | null {

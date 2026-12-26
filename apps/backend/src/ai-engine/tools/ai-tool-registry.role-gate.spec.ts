@@ -41,7 +41,6 @@ const PUBLIC_TOOLS = [
   'write_endpoint',
   // capability catalog metadata
   'list_capabilities',
-  'explain_capability',
   // ai-toolbox over the caller's chat content
   'ai_extract_document',
   // checks the read permission of each table it matches, section by section
@@ -274,7 +273,10 @@ describe('T13 role gate — the whole tool catalog', () => {
     expect(visible).toEqual(staffPublic);
     const every = [...new Set(catalog.flatMap((c) => c.tool.requiredPermissions ?? []))];
     expect(registry.getAvailableDefinitions(every)).toHaveLength(
-      registry.getAll().filter((t) => t.domain !== 'storefront').length,
+      registry
+        .getAll()
+        // The organization panel's own reads are not offered in a store turn.
+        .filter((t) => t.domain !== 'storefront' && !t.orgPanelOnly).length,
     );
     expect(registry.getDeniedPermissions(every)).toEqual([]);
   });

@@ -51,6 +51,8 @@ import {
 } from '../../interfaces/order.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { orderStateColor } from '../../../../../../shared/utils/status-tone.util';
+import { currentStoreDay, formatPanelDateTime } from '../../../../../../shared/utils/date.util';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
@@ -66,9 +68,15 @@ import {
   cancelCreditNoteConfirm,
   readCancelCreditNoteRequired,
 } from '../../utils/cancel-credit-note.util';
+import { isEmptiedOrder } from '../../utils/emptied-order.util';
+import { formatOrderDateRange, parseOrderDateRange } from '../../utils/order-date-range.util';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import { environment } from '../../../../../../../environments/environment';
+import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * QUI-1328 — listado incrustado en otra vista («Mi restaurante»): barra
@@ -165,6 +173,9 @@ export class OrdersListComponent {
   private stationsService = inject(ServiceStationsService);
   private dialogService = inject(DialogService);
   private toastService = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
+  /** Descarga en curso: un segundo toque en «Exportar» no la repite. */
+  private readonly exporting = signal(false);
   private destroyRef = inject(DestroyRef);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -186,6 +197,8 @@ export class OrdersListComponent {
   private authFacade = inject(AuthFacade);
   /** QUI-1328 — ver `ORDERS_LIST_EMBEDDED`. */
   readonly embedded = inject(ORDERS_LIST_EMBEDDED, { optional: true }) === true;
+  /** Solo la tabla incrustada muestra la hora, siempre en la zona de la tienda. */
+  private readonly storeSettings = this.embedded ? inject(StoreSettingsFacade) : null;
   /** T10 B3 — gate de industria reusado por `columns` y `cardConfig`. */
   readonly isRestaurant = computed<boolean>(() => this.authFacade.isRestaurant());
   /** Gate de industria para la columna Estación (espejo de Mesa). */
@@ -213,6 +226,7 @@ export class OrdersListComponent {
   readonly selectedPaymentMethod = signal('');
   readonly paymentMethods = signal<OrderPaymentMethodOption[]>([]);
   readonly selectedDateRange = signal('');
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
   readonly dispatchableFilter = signal(false);
   /** QUI-1314 — botón «Sin pagar»: solo órdenes con saldo por cobrar. */
   readonly pendingBalanceFilter = signal(false);
@@ -420,7 +434,7 @@ export class OrdersListComponent {
     payment_method_id: undefined,
     date_range: undefined,
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     sort_by: 'created_at',
     sort_order: 'desc',
   });
@@ -436,7 +450,7 @@ export class OrdersListComponent {
     dispatchable: undefined,
     pending_balance: undefined,
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     sort_by: 'created_at',
     sort_order: 'desc',
   };
@@ -516,18 +530,10 @@ export class OrdersListComponent {
     {
       key: 'date_range',
       label: 'Período',
-      type: 'select',
-      options: [
-        { value: '', label: 'Todo el Período' },
-        { value: 'today', label: 'Hoy' },
-        { value: 'yesterday', label: 'Ayer' },
-        { value: 'thisWeek', label: 'Esta Semana' },
-        { value: 'lastWeek', label: 'Semana Pasada' },
-        { value: 'thisMonth', label: 'Este Mes' },
-        { value: 'lastMonth', label: 'Mes Pasado' },
-        { value: 'thisYear', label: 'Este Año' },
-        { value: 'lastYear', label: 'Año Pasado' },
-      ],
+      type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
     ];
     const ts = this.tables();
@@ -538,13 +544,11 @@ export class OrdersListComponent {
         type: 'select',
         options: [
           { value: '', label: 'Todas las Mesas' },
-          ...ts
-            .slice()
-            .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
-            .map((t) => ({
-              value: String(t.id),
-              label: t.zone ? `${t.name} (${t.zone})` : t.name,
-            })),
+          // QUI-1386: ya vienen en el orden del servidor; no se reordenan aquí.
+          ...ts.map((t) => ({
+            value: String(t.id),
+            label: t.zone ? `${t.name} (${t.zone})` : t.name,
+          })),
         ],
       });
     }
@@ -603,11 +607,11 @@ export class OrdersListComponent {
     const hasTables = this.isRestaurant() && this.tables().length > 0;
     const hasStations = this.isServiceIndustry() && this.hasStations();
     const base: TableColumn[] = [
-      { key: 'order_number', label: 'Order ID', sortable: true, priority: 1 },
+      { key: 'order_number', label: 'Orden', sortable: true, priority: 1 },
       {
         // Dato calculado, no columna de `orders`: el backend no puede ordenarlo.
         key: 'customer_name',
-        label: 'Customer',
+        label: 'Cliente',
         sortable: false,
         priority: 2,
       },
@@ -632,7 +636,7 @@ export class OrdersListComponent {
       },
       {
         key: 'list_state',
-        label: 'Status',
+        label: 'Estado',
         sortable: true,
         badge: true,
         priority: 1,
@@ -663,14 +667,14 @@ export class OrdersListComponent {
       },
       {
         key: 'created_at',
-        label: 'Date',
+        label: 'Fecha',
         sortable: true,
         priority: 3,
         transform: (value: any) => {
           if (!value) return 'N/A';
           const date = new Date(value);
           return isNaN(date.getTime())
-            ? 'Invalid Date'
+            ? 'Fecha inválida'
             : date.toLocaleDateString();
         },
       },
@@ -712,12 +716,18 @@ export class OrdersListComponent {
     const money = 'whitespace-nowrap tabular-nums';
     const overrides: Record<string, Partial<TableColumn>> = {
       order_number: { label: 'Orden', cellClass: () => 'whitespace-nowrap' },
+      created_at: {
+        label: 'Fecha',
+        cellClass: () => 'whitespace-nowrap tabular-nums',
+        transform: (value: unknown) => this.formatEmbeddedDate(value),
+      },
       customer_name: {
         label: 'Cliente',
         sortable: false,
         grow: true,
         cellClass: () => 'w-20 !min-w-full truncate',
       },
+      channel: { label: 'Canal' },
       mesa: {
         label: 'Mesa',
         // La zona se corta solo donde la mitad es angosta.
@@ -827,6 +837,8 @@ export class OrdersListComponent {
       detailKeys.push({
         key: 'mesa',
         label: 'Mesa',
+        // Mesa o estación, nunca las dos: solo la que tenga la orden.
+        show: (item) => !!item?.mesa,
         transform: (value: unknown) =>
           value == null || value === '' ? '—' : (value as string),
         infoIconTransform: (value: unknown) =>
@@ -839,6 +851,7 @@ export class OrdersListComponent {
       detailKeys.push({
         key: 'estacion',
         label: 'Estación',
+        show: (item) => !!item?.estacion && !item?.mesa,
         transform: (value: unknown) =>
           value == null || value === '' ? '—' : (value as string),
         infoIconTransform: (value: unknown) =>
@@ -859,7 +872,7 @@ export class OrdersListComponent {
         if (!value) return 'N/A';
         const date = new Date(value);
         return isNaN(date.getTime())
-          ? 'Invalid Date'
+          ? 'Fecha inválida'
           : date.toLocaleDateString();
       },
     });
@@ -1128,8 +1141,9 @@ export class OrdersListComponent {
     // que necesita un dropdown de filtro. listPaginated() obligaria a
     // paginar un desplegable, sin sentido para un restaurante con decenas
     // de mesas.
+    // `shared`: en «Mi restaurante» el plano de al lado ya lo está leyendo.
     this.tablesService
-      .getFloorMap()
+      .getFloorMap(null, { shared: true })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (tables: Table[]) => this.tables.set(tables ?? []),
@@ -1273,10 +1287,24 @@ export class OrdersListComponent {
       channel: toFilterArray(f.channel),
       payment_status: toFilterArray(f.payment_status),
       payment_method_id: f.payment_method_id != null ? String(f.payment_method_id) : null,
-      date_range: f.date_range ?? null,
+      ...this.dateRangeToFilterValues(f.date_range),
       table_id: f.table_id != null ? String(f.table_id) : null,
       [SALES_FILTERS_PIN_KEY]: this.isPinned() ? 'true' : null,
     };
+  }
+
+  /** Fechas del período para el calendario del dropdown. */
+  private dateRangeToFilterValues(dateRange: string | undefined): FilterValues {
+    const range = parseOrderDateRange(dateRange, this.today());
+    return {
+      date_range_start: range?.start_date ?? null,
+      date_range_end: range?.end_date ?? null,
+      date_range_preset: range?.preset ?? null,
+    };
+  }
+
+  private today(): string {
+    return currentStoreDay(this.storeTimezone());
   }
 
   /**
@@ -1394,6 +1422,12 @@ export class OrdersListComponent {
     // QUI-744: round-trip EXACTO — se devuelve la forma emitida tal cual
     // (incluida la key del pin) para que el sync effect del dropdown no pise
     // el estado local. Solo se DERIVA de ella; nunca se normaliza aquí.
+    // Vexi nombra el período (`date_range: 'today'`); el calendario emite sus fechas.
+    const named = values['date_range'];
+    if (typeof named === 'string') {
+      const { date_range: _named, ...rest } = values;
+      values = { ...rest, ...this.dateRangeToFilterValues(named) };
+    }
     this.filterValues.set(values);
     // Multi-select: array vacío = sin filtro (viaja `undefined` a `_filters`
     // para no mandar `[]` al backend ni a la URL).
@@ -1410,7 +1444,16 @@ export class OrdersListComponent {
     this.selectedChannel.set(channel);
     this.selectedPaymentStatus.set(paymentStatus);
     this.selectedPaymentMethod.set((values['payment_method_id'] as string) || '');
-    this.selectedDateRange.set((values['date_range'] as string) || '');
+    this.selectedDateRange.set(
+      formatOrderDateRange(
+        {
+          start: values['date_range_start'],
+          end: values['date_range_end'],
+          preset: values['date_range_preset'],
+        },
+        this.today(),
+      ) ?? '',
+    );
     // Carril B - B2: '' = sin filtro (viaja undefined al backend para no
     // romper el @IsInt() @Min(1) del DTO). Cualquier otro valor es el id
     // de la mesa como string.
@@ -2187,20 +2230,35 @@ export class OrdersListComponent {
       );
       return;
     }
-    const confirmed = await this.dialogService.confirm({
+    const reasonInput = await this.dialogService.prompt({
       title: 'Cancelar Orden',
-      message: `¿Estás seguro de que deseas cancelar la orden ${order.order_number}? Esta acción no se puede deshacer.`,
+      message: `¿Estás seguro de que deseas cancelar la orden ${order.order_number}? Esta acción no se puede deshacer.${
+        // QUI-1311 — lo cobrado que siga sin devolver nunca se pierde.
+        isEmptiedOrder(order)
+          ? `${
+              (order.retained_money ?? 0) > 0.01
+                ? ` Quedan ${this.currencyService.format(order.retained_money ?? 0)} cobrados sin devolver: se registra su devolución al cliente.`
+                : ''
+            } Si a su factura le falta nota crédito, puedes cancelar y te decimos el valor pendiente.`
+          : (order.wompi_money ?? 0) > 0
+            ? ` Le pediremos a Wompi que devuelva ${this.currencyService.format(order.wompi_money ?? 0)} al cliente.`
+            : ''
+      }`,
+      placeholder: 'Describe el motivo (mínimo 3 caracteres)',
+      maxLength: 500,
       confirmText: 'Cancelar Orden',
       cancelText: 'Volver',
+      suggestions: CANCEL_REASON_PRESETS,
     });
 
-    if (confirmed) {
+    if (reasonInput !== undefined) {
+      const reason = reasonInput.trim();
+      if (reason.length < 3) {
+        this.toastService.error('El motivo debe tener al menos 3 caracteres');
+        return;
+      }
       this.ordersService
-        .updateOrderStatus(
-          order.id.toString(),
-          'cancelled',
-          'Cancelada desde el listado de órdenes',
-        )
+        .updateOrderStatus(order.id.toString(), 'cancelled', reason)
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (res: unknown) => {
@@ -2218,7 +2276,7 @@ export class OrdersListComponent {
             // nota crédito total + cancelación en vez de un error sin salida.
             const creditNoteBlock = readCancelCreditNoteRequired(error);
             if (creditNoteBlock) {
-              void this.cancelOrderWithCreditNote(order, creditNoteBlock.invoiceNumber);
+              void this.cancelOrderWithCreditNote(order, creditNoteBlock.invoiceNumber, reason);
               return;
             }
             console.error('Error cancelling order:', error);
@@ -2231,6 +2289,7 @@ export class OrdersListComponent {
   private async cancelOrderWithCreditNote(
     order: Order,
     invoiceNumber: string | null,
+    reason: string,
   ): Promise<void> {
     const confirmed = await this.dialogService.confirm(
       cancelCreditNoteConfirm(invoiceNumber),
@@ -2238,13 +2297,16 @@ export class OrdersListComponent {
     if (!confirmed) return;
     this.ordersService
       .flowCancelOrder(order.id.toString(), {
-        reason: 'Cancelada desde el listado de órdenes',
+        reason,
         issueCreditNote: true,
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.toastService.success('Nota crédito emitida y orden cancelada');
+          for (const warning of cancellationWarnings({ data: res })) {
+            this.toastService.warning(warning, undefined, 10000);
+          }
           this.loadOrders();
           this.refresh.emit();
         },
@@ -2255,30 +2317,16 @@ export class OrdersListComponent {
   }
 
   exportOrders(): void {
-    this.ordersService
-      .exportOrders(this._filters)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response: any) => {
-          // Handle file download
-          const blob = new Blob([response], { type: 'text/csv' });
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `orders_${new Date().toISOString().split('T')[0]}.csv`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-        },
-        error: (error: any) => {
-          console.error('Error exporting orders:', error);
-          this.toastService.error('Failed to export orders. Please try again.');
-        },
-      });
+    this.downloads.download(
+      this.ordersService.exportOrders(this._filters),
+      { base: 'ordenes' },
+      this.exporting,
+    );
   }
 
   // Helper methods for formatting
   formatStatus(status: string | undefined): string {
-    if (!status) return 'Unknown';
+    if (!status) return 'Sin estado';
     const statusMap: Record<string, string> = {
       draft: 'Borrador',
       created: 'Creada',
@@ -2293,6 +2341,23 @@ export class OrdersListComponent {
     };
     return (
       statusMap[status] || status.charAt(0).toUpperCase() + status.slice(1)
+    );
+  }
+
+  /** «22 dic, 5:21 p. m.»; con el año solo si no es el actual. */
+  private formatEmbeddedDate(value: unknown): string {
+    if (typeof value !== 'string' || !value) return '—';
+    const timezone = this.storeSettings?.timezone() ?? 'America/Bogota';
+    const year = (date: string | Date) => formatPanelDateTime(date, timezone, { year: 'numeric' });
+    return (
+      formatPanelDateTime(value, timezone, {
+        day: 'numeric',
+        month: 'short',
+        ...(year(value) === year(new Date()) ? {} : { year: '2-digit' as const }),
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      }) || '—'
     );
   }
 

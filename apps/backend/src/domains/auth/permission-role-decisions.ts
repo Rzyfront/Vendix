@@ -190,14 +190,16 @@ const R = {
     'Superficie de plataforma: solo super_admin (QUI-771, QUI-600-ext). Es permiso de sistema; organization/roles no deja asignarlo a un rol de organización (ORG_PERM_001).',
   SUPERADMIN_NO_ROW:
     'Sin fila en el seed: el endpoint es de plataforma y solo lo alcanza super_admin por el bypass del guard. Nadie más puede recibirlo hasta que exista la fila (Para decidir: crear la fila o cambiar el decorador a un permiso sembrado).',
-  TEST_CONTROLLER:
-    'Controlador de pruebas (src/test/test.controller.ts), no es superficie de producto.',
   PLATFORM_CRM:
     'Vendix Platform: solo super_admin y el rol «Comercial Vendix» de la org plataforma (platform-crm-role.seed.ts); no es rol base.',
   SUPPLIER_WRITES_ORG_ADMIN:
     'Escritura de proveedores de tienda movida a ORG_ADMIN: el filtro del manager la excluye a propósito (seed, managerPermissions). Hueco de front: el gerente en alcance STORE ve los botones (suppliers.component.ts:177-179) y recibe 403.',
   SELLER_CORRECTION_OWNER_ADMIN:
     'Corregir el vendedor de una orden cambia a quién se atribuye la venta: solo quien administra usuarios (QUI-1284)',
+  STORE_SECURITY_OWNER_ADMIN:
+    'Sesiones, accesos y auditoría del personal: solo quien administra usuarios (QUI-1228)',
+  ATTENDANCE_OWNER_ADMIN:
+    'Reporte, correcciones y configuración de asistencia: «llegan solos a dueño y administrador» (QUI-1375)',
   STORE_USERS_OWNER_ADMIN:
     'Gestión de usuarios de tienda exclusiva de owner/admin por decisión de negocio: el manager no administra usuarios (seed, managerPermissions).',
   CRM_CAMPAIGNS_SPEND_MONEY:
@@ -206,6 +208,8 @@ const R = {
     'Flujos: diseñar, forzar/cancelar y administrar grupos queda para owner/admin; el gerente lee, inicia y atiende (odd flujos-ai-business §5.5).',
   API_KEYS_CREDENTIALS:
     'API keys: credenciales de integración, solo owner/admin (odd flujos-ai-business §5.5).',
+  EXTERNAL_AI_CONNECTION:
+    'Conectar una IA externa saca datos de la tienda: nace para owner/admin, y el dueño se lo da a quien quiera (QUI-1385).',
   RECEIVED_MATCH_HISTORY:
     'Documentos recibidos: las asignaciones modifican historial comercial; solo owner/admin (seed, managerPermissions).',
   RECEIVED_ORG_ADMIN:
@@ -383,6 +387,14 @@ export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
     since: SNAPSHOT,
     reason: R.API_KEYS_CREDENTIALS,
   },
+  'store:integrations:mcp': {
+    since: '2026-12-25',
+    reason: R.EXTERNAL_AI_CONNECTION,
+  },
+  'store:integrations:mcp:manage': {
+    since: '2026-12-25',
+    reason: R.EXTERNAL_AI_CONNECTION,
+  },
   'store:inventory:suppliers:create': {
     since: SNAPSHOT,
     reason: R.SUPPLIER_WRITES_ORG_ADMIN,
@@ -398,6 +410,26 @@ export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
   'store:orders:seller:update': {
     since: '2026-12-17',
     reason: R.SELLER_CORRECTION_OWNER_ADMIN,
+  },
+  'store:attendance:configure': {
+    since: '2026-12-24',
+    reason: R.ATTENDANCE_OWNER_ADMIN,
+  },
+  'store:attendance:correct': {
+    since: '2026-12-24',
+    reason: R.ATTENDANCE_OWNER_ADMIN,
+  },
+  'store:attendance:read': {
+    since: '2026-12-24',
+    reason: R.ATTENDANCE_OWNER_ADMIN,
+  },
+  'store:security:read': {
+    since: '2026-12-23',
+    reason: R.STORE_SECURITY_OWNER_ADMIN,
+  },
+  'store:security:sessions:close': {
+    since: '2026-12-23',
+    reason: R.STORE_SECURITY_OWNER_ADMIN,
   },
   'store:users:create': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
   'store:users:read': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
@@ -705,5 +737,4 @@ export const NOT_IN_SEED_ALLOWLIST: Record<string, AllowlistEntry> = {
   'superadmin:read': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
   'superadmin:subscriptions': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
   'superadmin:write': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
-  'users.read': { since: SNAPSHOT, reason: R.TEST_CONTROLLER },
 };

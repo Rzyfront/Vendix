@@ -321,7 +321,7 @@ describe('AIEngineConfigService', () => {
           readOnly: true,
         },
         {
-          name: 'create_stock_adjustment',
+          name: 'adjust_stock',
           domain: 'inventory',
           description: 'Ajusta stock',
           requiredPermissions: ['inventory.write'],
@@ -345,7 +345,7 @@ describe('AIEngineConfigService', () => {
           irreversible: false,
         }),
         expect.objectContaining({
-          name: 'create_stock_adjustment',
+          name: 'adjust_stock',
           category: 'write',
           irreversible: true,
         }),

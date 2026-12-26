@@ -1,5 +1,4 @@
-import {Component, inject, signal, effect, input, output, DestroyRef} from '@angular/core';
-import { DatePipe } from '@angular/common';
+import {Component, inject, signal, effect, input, linkedSignal, output, DestroyRef} from '@angular/core';
 import {
   FormBuilder,
   FormGroup,
@@ -37,14 +36,17 @@ import {
 } from '../../../../../../shared/components/selector/selector.component';
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { FileUploadDropzoneComponent } from '../../../../../../shared/components/file-upload-dropzone/file-upload-dropzone.component';
+import { ExpenseReceiptModalComponent } from '../expense-receipt/expense-receipt-modal.component';
+import { ExpenseReceiptSectionComponent } from '../expense-receipt/expense-receipt-section.component';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'vendix-expense-edit',
   standalone: true,
   imports: [
+    PanelDatePipe,
     AccountingEntriesPanelComponent,
-    DatePipe,
     ReactiveFormsModule,
     FormsModule,
     ModalComponent,
@@ -53,6 +55,8 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
     SelectorComponent,
     TextareaComponent,
     FileUploadDropzoneComponent,
+    ExpenseReceiptModalComponent,
+    ExpenseReceiptSectionComponent,
     WorkflowEntityLinkComponent,
 ],
   template: `
@@ -87,7 +91,7 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
             >
             <p class="text-sm text-orange-800">
               <strong>Reembolsado:</strong>
-              {{ expense()!.refunded_at | date: 'short' }}
+              {{ expense()!.refunded_at | panelDate: 'short' }}
             </p>
             @if (expense()!.refunded_by_user) {
               <p class="text-sm text-orange-700">
@@ -160,22 +164,15 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
     
           <!-- Receipt -->
           <div class="space-y-2">
-            @if (expense()?.receipt_url) {
-              <div class="flex items-center gap-2">
-                <span class="text-sm text-text-secondary">Comprobante:</span>
-                <a
-                  [href]="expense()!.receipt_url"
-                  target="_blank"
-                  class="text-sm text-primary hover:underline"
-                  >
-                  Ver comprobante actual
-                </a>
-              </div>
+            <!-- Solo con el detalle abierto: el enlace es temporal -->
+            @if (isOpen() && expense(); as e) {
+              <vendix-expense-receipt-section [expense]="e" (view)="receiptOpen.set(true)" />
             }
             <!-- Upload new receipt (only for pending) -->
             @if (expense()?.state === 'pending') {
               <app-file-upload-dropzone
-                label="Subir comprobante"
+                class="block"
+                [label]="expense()?.receipt_url ? 'Reemplazar comprobante' : 'Subir comprobante'"
                 helperText="Imágenes o PDF"
                 accept="image/*,application/pdf"
                 (fileSelected)="onFileSelected($event)"
@@ -371,6 +368,11 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
           </div>
         </div>
       </app-modal>
+
+      <vendix-expense-receipt-modal
+        [(isOpen)]="receiptOpen"
+        [expenseId]="expense()?.id ?? null"
+      />
     `,
 })
 export class ExpenseEditComponent {
@@ -399,6 +401,8 @@ export class ExpenseEditComponent {
     { initialValue: [] as { label: string; value: number }[] }
   );
 
+  /** Visor del comprobante; se cierra junto con el detalle. */
+  readonly receiptOpen = linkedSignal({ source: this.isOpen, computation: () => false });
   readonly receiptFile = signal<File | null>(null);
   readonly submitting = signal(false);
   readonly showRefundModal = signal(false);

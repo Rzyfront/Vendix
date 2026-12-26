@@ -33,6 +33,7 @@ import {
   parseClockToMinutes,
   snapRangeToStep,
 } from '../calendar-range.util';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface AgendaItem {
   booking: Booking;
@@ -291,7 +292,7 @@ export class ProviderDayAgendaComponent {
   }
 
   hourLabel(hour: number): string {
-    return `${String(hour).padStart(2, '0')}:00`;
+    return panelClock(`${String(hour).padStart(2, '0')}:00`);
   }
 
   goToDay(delta: -1 | 1): void {

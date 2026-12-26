@@ -19,6 +19,7 @@ import {
   CardComponent,
   EmptyStateComponent,
 } from '../../../../../../shared/components';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-promotional',
@@ -174,7 +175,7 @@ export class PromotionalComponent {
 
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

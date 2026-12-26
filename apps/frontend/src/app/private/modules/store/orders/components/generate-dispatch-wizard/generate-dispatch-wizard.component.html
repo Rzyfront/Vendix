@@ -98,7 +98,7 @@
                 <p class="text-sm text-gray-900 truncate">{{ row.product_name }}</p>
                 <p class="text-xs text-gray-500">
                   Pendiente: {{ row.pending_quantity }} ·
-                  {{ row.unit_price | currency }} c/u
+                  {{ row.unit_price | currency }} {{ row.price_unit ? '/ ' + row.price_unit : 'c/u' }}
                 </p>
               </div>
               <div class="flex items-center gap-2 shrink-0">

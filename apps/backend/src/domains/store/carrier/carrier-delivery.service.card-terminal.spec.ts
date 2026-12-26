@@ -21,6 +21,7 @@ describe('CarrierDeliveryService — por cobrar con datáfono', () => {
   beforeEach(() => {
     prisma = {
       dispatch_routes: { findFirst: jest.fn() },
+      dispatch_route_stops: { findMany: jest.fn().mockResolvedValue([]) },
       orders: { findMany: jest.fn(), count: jest.fn().mockResolvedValue(1) },
       user_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },

@@ -11,11 +11,13 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Roles } from '../../../auth/decorators/roles.decorator';
@@ -24,6 +26,12 @@ import { UserRole } from '../../../auth/enums/user-role.enum';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { VendorSupportDocumentsService } from './vendor-support-documents.service';
 import { VendorSupportFiscalService } from './vendor-support-fiscal.service';
+import { VendorSupportPdfService } from './vendor-support-pdf.service';
+import { VendorSupportAdjustmentsService } from './vendor-support-adjustments.service';
+import {
+  PreviewVendorSupportAdjustmentDto,
+  SendVendorSupportAdjustmentDto,
+} from './dto/vendor-support-adjustment.dto';
 import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-document.dto';
 import { UpdateVendorSupportDocumentDto } from './dto/update-vendor-support-document.dto';
 import { QueryVendorSupportDocumentDto } from './dto/query-vendor-support-document.dto';
@@ -41,6 +49,8 @@ export class VendorSupportDocumentsController {
   constructor(
     private readonly service: VendorSupportDocumentsService,
     private readonly fiscalService: VendorSupportFiscalService,
+    private readonly pdfService: VendorSupportPdfService,
+    private readonly adjustments: VendorSupportAdjustmentsService,
     private readonly response: ResponseService,
   ) {}
 
@@ -112,6 +122,121 @@ export class VendorSupportDocumentsController {
   @Permissions('superadmin:fiscal:invoicing')
   async findOne(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(await this.service.findOne(id));
+  }
+
+  /** Representación gráfica de un documento aceptado por la DIAN. */
+  @Get(':id/pdf')
+  @Permissions('superadmin:fiscal:invoicing')
+  async getPdf(
+    @Param('id', ParseIntPipe) id: number,
+    @Res() res: Response,
+  ): Promise<void> {
+    const { buffer, file_name } = await this.pdfService.render(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${file_name}"`);
+    res.send(buffer);
+  }
+
+  /** Enlace temporal al PDF que entregó el proveedor. */
+  @Get(':id/attachment')
+  @Permissions('superadmin:fiscal:invoicing')
+  async getAttachment(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.service.getAttachment(id));
+  }
+
+  // ── Notas de ajuste (QUI-1381) ───────────────────────────
+
+  @Get(':id/adjustment-notes')
+  @Permissions('superadmin:fiscal:invoicing')
+  async getAdjustments(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.adjustments.overview(id));
+  }
+
+  /** Qué cambia si se envía: no guarda ni envía nada. */
+  @Post(':id/adjustment-notes/preview')
+  @Permissions('superadmin:fiscal:invoicing')
+  @HttpCode(HttpStatus.OK)
+  async previewAdjustment(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: PreviewVendorSupportAdjustmentDto,
+  ) {
+    return this.response.success(await this.adjustments.preview(id, dto));
+  }
+
+  /** Crea la nota, o corrige la rechazada con su mismo número, y la envía. */
+  @Post(':id/adjustment-notes')
+  @Permissions('superadmin:fiscal:invoicing')
+  @HttpCode(HttpStatus.OK)
+  async sendAdjustment(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SendVendorSupportAdjustmentDto,
+  ) {
+    return this.response.success(
+      await this.adjustments.send(
+        id,
+        dto,
+        RequestContextService.getUserId() ?? null,
+      ),
+    );
+  }
+
+  @Post(':id/adjustment-notes/:noteId/confirm')
+  @Permissions('superadmin:fiscal:invoicing')
+  @HttpCode(HttpStatus.OK)
+  async confirmAdjustment(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('noteId', ParseIntPipe) note_id: number,
+  ) {
+    return this.response.success(
+      await this.adjustments.confirm(
+        id,
+        note_id,
+        RequestContextService.getUserId() ?? null,
+      ),
+    );
+  }
+
+  /** Cierra una nota rechazada o sin enviar que no se va a corregir. */
+  @Post(':id/adjustment-notes/:noteId/discard')
+  @Permissions('superadmin:fiscal:invoicing')
+  @HttpCode(HttpStatus.OK)
+  async discardAdjustment(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('noteId', ParseIntPipe) note_id: number,
+  ) {
+    return this.response.success(await this.adjustments.discard(id, note_id));
+  }
+
+  @Post(':id/adjustment-notes/:noteId/post-entry')
+  @Permissions('superadmin:fiscal:invoicing')
+  @HttpCode(HttpStatus.OK)
+  async postAdjustmentEntry(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('noteId', ParseIntPipe) note_id: number,
+  ) {
+    return this.response.success(
+      await this.adjustments.postEntry(
+        id,
+        note_id,
+        RequestContextService.getUserId() ?? null,
+      ),
+    );
+  }
+
+  @Get(':id/adjustment-notes/:noteId/pdf')
+  @Permissions('superadmin:fiscal:invoicing')
+  async getAdjustmentPdf(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('noteId', ParseIntPipe) note_id: number,
+    @Res() res: Response,
+  ): Promise<void> {
+    const { buffer, file_name } = await this.pdfService.renderAdjustment(
+      id,
+      note_id,
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${file_name}"`);
+    res.send(buffer);
   }
 
   @Post()

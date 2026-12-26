@@ -7,6 +7,7 @@ import {
   buildToolManifest,
   catalogHash,
   localToolScores,
+  wideToolScores,
   ToolDocument,
 } from './tool-catalog';
 import { FullCatalogRateMonitor } from './tool-router.full-catalog-rate';
@@ -29,13 +30,12 @@ const DISCOVERY = new Set([
   'list_capabilities',
   'list_endpoints',
   // Bridge + capability detail: the prompts send the model to list_endpoints →
-  // call_endpoint/write_endpoint and list_capabilities → explain_capability.
+  // call_endpoint/write_endpoint and list_capabilities (also the detail).
   // Offering the map without the way to use it produced AI_AGENT_TOOL_NOT_OFFERED
   // on every bridge call (P0-7). Still authorization-filtered like all scaffold;
   // write_endpoint keeps its mandatory confirmation.
   'call_endpoint',
   'write_endpoint',
-  'explain_capability',
   // F10/T61: only registered/offered with AI_TOOL_DISCOVERY_STUBS=true.
   DESCRIBE_TOOL,
 ]);
@@ -66,13 +66,9 @@ export const AGENT_TOOL_CORE: Readonly<Record<string, readonly string[]>> = {
   vex: [
     'vex_render_table',
     'vex_render_chart',
+    // The other blocks (timeline, list, image, file, block_read,
+    // block_transform) load when the message or a reference asks for them.
     'vex_render_kpi',
-    'vex_render_timeline',
-    'vex_render_list',
-    'vex_render_image',
-    'vex_render_file',
-    'vex_block_read',
-    'vex_block_transform',
     // Evaluated on every turn (F1/T5): the prompt orders it, so it is in hand.
     'suggest_followup',
     // F7/T48: exact arithmetic, so the model never computes percentages by head.
@@ -90,6 +86,19 @@ export const AGENT_TOOL_CORE: Readonly<Record<string, readonly string[]>> = {
 export function agentToolCore(agent: string | undefined): readonly string[] {
   return AGENT_TOOL_CORE[agent ?? 'vexi'] ?? [];
 }
+/**
+ * Blocks out of the Vex core. They get a place of their own in the prefetch:
+ * against the business reads of the same message («la línea de tiempo de esta
+ * orden») a block never makes the top.
+ */
+const BLOCKS_ON_DEMAND = new Set([
+  'vex_render_timeline',
+  'vex_render_list',
+  'vex_render_image',
+  'vex_render_file',
+  'vex_block_read',
+  'vex_block_transform',
+]);
 const MIN_PLAN = new Set(['propose_plan', 'ask_user']);
 /**
  * Discovery backed by a per-turn subsystem session (M1): offered in the core
@@ -242,7 +251,10 @@ export class ToolRouterService {
       signature,
       dependencies,
       used: [...new Set(history)],
-      loaded: [...new Set(history)].slice(-room),
+      // With what usually comes next: «ordénala» after a table of last turn.
+      loaded: history.length
+        ? this.withDependencies([...new Set(history)]).slice(-room)
+        : [],
       agent,
       unloadedAuthorizedCalls: 0,
     };
@@ -344,8 +356,10 @@ export class ToolRouterService {
    * D1: one hybrid search per turn over the message (+ active goal) before
    * the first inference. Loads the top-8 with score ≥ 0.35 × top-1. The turn
    * cascades to the FULL authorized catalog (the #934 floor) when the index
-   * covers < 90 % of the authorized tools, the search errors or times out, or
-   * no layer finds evidence and the history brought nothing to work with.
+   * covers < 90 % of the authorized tools or the search errors or times out.
+   * Without evidence it widens in steps instead (`widen`): a match of the core
+   * already is evidence, and what is still missing is found with search_tools
+   * or called by its name from the index.
    */
   async prefetch(
     session: ToolRoutingSession,
@@ -391,13 +405,18 @@ export class ToolRouterService {
       if (coverage < TOOL_WORKING_SET.minCoverage)
         session.fullCatalog = 'index_coverage';
       else if (
-        !top.length &&
+        !Object.keys(result.scores ?? {}).some((n) => authorized.has(n)) &&
         !session.loaded.some((n) => authorized.has(n) && !core.has(n))
       )
-        session.fullCatalog = 'no_evidence';
+        this.widen(
+          session,
+          operational,
+          core,
+          authorizedDefinitions.some((d) => d.function.name === 'search_tools'),
+        );
       appendLoaded(
         session.loaded,
-        this.withDependencies(top),
+        this.withDependencies([...top, ...this.askedBlock(session, operational)]),
         authorized,
         core,
       );
@@ -413,6 +432,79 @@ export class ToolRouterService {
         degraded: [session.fullCatalog],
       };
     }
+  }
+
+  /** The block the message asks for, if any (at most one). */
+  private askedBlock(
+    session: ToolRoutingSession,
+    operational: ToolDocument[],
+  ): string[] {
+    const scores = localToolScores(
+      session.query,
+      operational.filter((d) => BLOCKS_ON_DEMAND.has(d.name)),
+    );
+    const [best] = relevantTop(Object.fromEntries(scores), 1);
+    return best && scores.get(best)! >= TOOL_WORKING_SET.blockEvidence
+      ? [best]
+      : [];
+  }
+
+  /**
+   * No layer found evidence. First the same words by likeness (typos, word
+   * families); only if that finds nothing, the business area they point at,
+   * with its closest tools. Words that point nowhere («hola») load nothing.
+   * A turn without a message has nothing to look for, and an agent without
+   * search_tools could not find the rest: both keep the full floor.
+   */
+  private widen(
+    session: ToolRoutingSession,
+    operational: ToolDocument[],
+    core: ReadonlySet<string>,
+    canSearch: boolean,
+  ): void {
+    if (!session.query.trim() || !canSearch) {
+      session.fullCatalog = 'no_evidence';
+      return;
+    }
+    const docs = operational.filter((d) => !core.has(d.name));
+    let step = 'widened_search';
+    let names = relevantTop(
+      wideToolScores(session.query, docs, TOOL_WORKING_SET.widenLikeness),
+    );
+    if (!names.length) {
+      step = 'widened_area';
+      names = this.closestArea(session.query, docs);
+    }
+    appendLoaded(
+      session.loaded,
+      this.withDependencies(names),
+      new Set(operational.map((d) => d.name)),
+      core,
+    );
+    session.retrieval!.prefetchHits = names.length;
+    session.retrieval!.degraded = [
+      ...session.retrieval!.degraded,
+      names.length ? step : 'no_evidence',
+    ];
+  }
+
+  /** Tools of the one area the words of the message are closest to. */
+  private closestArea(query: string, docs: ToolDocument[]): string[] {
+    const scores = wideToolScores(query, docs, TOOL_WORKING_SET.areaLikeness);
+    const areas = new Map<string, number>();
+    for (const { name, domain } of docs)
+      areas.set(domain, Math.max(areas.get(domain) ?? 0, scores[name] ?? 0));
+    const [area] = [...areas]
+      .filter(([, score]) => score > 0)
+      .sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+    if (!area) return [];
+    return docs
+      .filter((d) => d.domain === area[0])
+      .map((d) => d.name)
+      .sort(
+        (a, b) => (scores[b] ?? 0) - (scores[a] ?? 0) || a.localeCompare(b),
+      )
+      .slice(0, TOOL_WORKING_SET.searchMax);
   }
 
   /**

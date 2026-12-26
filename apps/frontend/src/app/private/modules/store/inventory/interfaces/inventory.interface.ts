@@ -264,6 +264,8 @@ export interface PurchaseOrderItem {
 
 export interface PurchaseOrder {
   id: number;
+  /** Solo al crear: impuestos de productos que la compra no cambió. */
+  tax_warning?: string;
   organization_id: number;
   order_number?: string;
   supplier_id: number;
@@ -460,6 +462,8 @@ export interface AdjustableProduct {
     quantity_reserved: number;
     quantity_available: number;
   };
+  /** `false`: tiene apagado el control de inventario (propio o heredado). */
+  manages_inventory?: boolean;
 }
 
 export interface PreselectedProduct {
@@ -480,6 +484,7 @@ export interface AdjustmentItem {
   quantity_after: number;
   reason_code: string;
   description: string;
+  manages_inventory?: boolean;
 }
 
 export interface BatchCreateAdjustmentsRequest {
@@ -491,6 +496,8 @@ export interface BatchCreateAdjustmentsRequest {
     quantity_after: number;
     reason_code?: string;
     description?: string;
+    /** Encender el control de inventario al aplicar este ajuste. */
+    enable_inventory_control?: boolean;
   }[];
 }
 
@@ -577,8 +584,80 @@ export type MovementType =
 
 export type SourceOrderType = 'purchase' | 'sale' | 'transfer' | 'return';
 
+export type MovementOriginDocumentType =
+  | 'purchase_order'
+  | 'transfer'
+  | 'dispatch_note'
+  | 'adjustment'
+  | 'production_order'
+  | 'plant_order'
+  | 'layaway'
+  | 'return_order';
+
+export interface MovementOrderItem {
+  product_name: string;
+  variant: string | null;
+  quantity: number;
+  /** Unidad de venta, para `formatOrderLineQuantity` («1,35 kg», «300 g»). */
+  weight?: number | null;
+  weight_unit?: string | null;
+  sale_unit_code_snapshot?: string | null;
+  sale_quantity_snapshot?: number | null;
+  stock_units_consumed?: number | null;
+  products?: {
+    stock_uom?: { code: string; dimension: string } | null;
+  } | null;
+  notes: string | null;
+  kitchen_status: string | null;
+  delivered_at: string | null;
+  delivered_by: string | null;
+  cancelled_at: string | null;
+  cancelled_by: string | null;
+  cancellation_reason: string | null;
+  /** Solo si ESTE movimiento nació de cancelar una parte de la línea. */
+  partial_cancellation?: {
+    quantity: number;
+    quantity_before: number;
+    cancelled_at: string;
+    cancelled_by: string | null;
+  } | null;
+}
+
+/** Sin permiso para ver órdenes solo llegan `order_number` y `can_open: false`. */
+export interface MovementOrder {
+  order_number: string;
+  can_open: boolean;
+  id?: number;
+  created_at?: string | null;
+  state?: string;
+  channel?: string;
+  customer_name?: string | null;
+  grand_total?: number;
+  pending_balance?: number;
+  table?: { name: string; zone: string | null; session_id: number | null } | null;
+  station?: string | null;
+  attended_by?: { role: 'waiter' | 'seller'; name: string } | null;
+  item?: MovementOrderItem | null;
+}
+
+/** El listado trae las tres primeras; el detalle (`GET :id`), todas. */
+export interface MovementOrigin {
+  type_label: string;
+  reason_label: string | null;
+  order_number: string | null;
+  order?: MovementOrder | null;
+  document?: {
+    type: MovementOriginDocumentType;
+    id: number;
+    number: string;
+    can_open: boolean;
+  } | null;
+  balance?: { before: number; after: number } | null;
+}
+
 export interface InventoryMovement {
   id: number;
+  origin?: MovementOrigin | null;
   organization_id: number;
   product_id: number;
   product_variant_id?: number;
@@ -607,7 +686,9 @@ export interface InventoryMovement {
   to_location?: InventoryLocation;
   users?: {
     id: number;
-    user_name: string;
+    first_name?: string | null;
+    last_name?: string | null;
+    username?: string | null;
     email?: string;
   } | null;
 }

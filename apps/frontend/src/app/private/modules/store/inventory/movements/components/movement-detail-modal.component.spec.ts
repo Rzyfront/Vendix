@@ -1,5 +1,6 @@
-import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { NO_ERRORS_SCHEMA, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { MovementDetailModalComponent } from './movement-detail-modal.component';
 import {
   InventoryMovement,
@@ -27,6 +28,12 @@ describe('MovementDetailModalComponent isInbound (QUI-441)', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [MovementDetailModalComponent],
+      providers: [
+        {
+          provide: StoreSettingsFacade,
+          useValue: { timezone: signal('America/Bogota') },
+        },
+      ],
       schemas: [NO_ERRORS_SCHEMA],
     }).compileComponents();
 
@@ -109,5 +116,32 @@ describe('MovementDetailModalComponent isInbound (QUI-441)', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('-20');
+  });
+
+  it('QUI-1367: muestra el motivo traducido, sin repetirlo en notas, y quién lo hizo', () => {
+    const raw = 'Fire-to-kitchen add-on (order #12 – item #34)';
+    setMovement({
+      ...movement('consumption', 5),
+      reason: raw,
+      notes: raw,
+      users: { id: 1, first_name: 'Ana', last_name: 'Paz' },
+      origin: {
+        type_label: 'Consumo de insumos',
+        reason_label: 'Adición enviada a cocina',
+        order_number: null,
+        order: null,
+        document: null,
+        balance: { before: 5, after: 3 },
+      },
+    });
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('Adición enviada a cocina');
+    expect(text).not.toContain('Fire-to-kitchen');
+    expect(text).toContain('Ana Paz');
+    expect(text).toMatch(/antes\s+5\s+·\s+después\s+3/);
+    expect(fixture.nativeElement.querySelector('app-movement-origin')).toBeNull();
   });
 });

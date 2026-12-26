@@ -463,7 +463,11 @@ export class KitchenFireController {
     @Body() body?: CancelKitchenTicketDto,
   ) {
     try {
-      const ticket = await this.kitchenFireService.cancelTicket(id, body?.disposition);
+      const ticket = await this.kitchenFireService.cancelTicket(
+        id,
+        body?.disposition,
+        body?.reason,
+      );
       return this.responseService.success(ticket, 'Ticket cancelado');
     } catch (error) {
       throw error;

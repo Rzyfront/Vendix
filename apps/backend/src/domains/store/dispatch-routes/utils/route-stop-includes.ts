@@ -15,13 +15,17 @@ export const STOP_NOTE_ITEMS_SELECT = {
     product_id: true,
     product_variant_id: true,
     location_id: true,
+    sales_order_item_id: true,
     ordered_quantity: true,
     dispatched_quantity: true,
     unit_price: true,
     discount_amount: true,
     tax_amount: true,
     total_price: true,
-    product: { select: { id: true, name: true, sku: true } },
+    // `requires_serial_numbers`: which lines must say what units go out.
+    product: {
+      select: { id: true, name: true, sku: true, requires_serial_numbers: true },
+    },
     product_variant: { select: { id: true, name: true, sku: true } },
   },
 };

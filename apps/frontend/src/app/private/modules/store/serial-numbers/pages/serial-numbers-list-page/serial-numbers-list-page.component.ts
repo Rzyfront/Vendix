@@ -29,6 +29,7 @@ import {
   SerialNumberStatus,
   SerialNumbersService,
 } from '../../services/serial-numbers.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface SerialNumbersStats {
   total: number;
@@ -96,7 +97,7 @@ export class SerialNumbersListPageComponent implements OnInit {
     reserved: 0,
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
 

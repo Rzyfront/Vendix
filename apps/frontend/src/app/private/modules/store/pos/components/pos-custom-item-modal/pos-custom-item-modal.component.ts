@@ -105,6 +105,7 @@ import { AddCustomItemRequest } from '../../models/cart.model';
         [taxes]="taxOptions()"
         [isAiu]="false"
         [isEditing]="false"
+        [counterSale]="true"
         (saved)="onSaved($event)"
         (closed)="closed.emit()"
       />
@@ -231,7 +232,7 @@ export class PosCustomItemModalComponent {
     }
     if (!Number.isInteger(rawQuantity)) {
       return (
-        'El cobro del POS factura por unidades enteras. Para vender una ' +
+        'La cantidad debe ser un número entero. Para vender una ' +
         'fracción, ponla en la descripción y cobra 1 unidad por el valor total.'
       );
     }
@@ -239,8 +240,8 @@ export class PosCustomItemModalComponent {
     const taxes = Array.isArray(draft.taxes) ? draft.taxes : [];
     if (taxes.length > 1) {
       return (
-        'Una línea del POS declara un solo impuesto. Si necesitas IVA + INC en ' +
-        'el mismo renglón, crea en Finanzas → Impuestos de venta una categoría que agrupe ' +
+        'Este ítem lleva un solo impuesto. Si necesitas IVA + INC en ' +
+        'el mismo ítem, crea en Finanzas → Impuestos de venta una categoría que agrupe ' +
         'ambas tarifas y selecciónala aquí.'
       );
     }

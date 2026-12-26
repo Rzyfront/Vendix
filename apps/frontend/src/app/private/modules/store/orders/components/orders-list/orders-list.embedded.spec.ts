@@ -10,6 +10,7 @@ import {
 } from './orders-list.component';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { OrderPrintService } from '../../services/order-print.service';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
@@ -127,6 +128,7 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
         },
         { provide: Router, useValue: { navigate } },
         { provide: OrdersListSseService, useValue: sse },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
       ],
     });
     fixture = TestBed.createComponent(OrdersListComponent);
@@ -147,9 +149,21 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
     expect(el.querySelector('app-item-list')).toBeNull();
     expect(el.querySelector('.table-scrollable')).not.toBeNull();
     expect(component.embeddedColumns().map((c) => c.label)).toEqual([
-      'Orden', 'Cliente', 'Mesa', 'Estado', 'Total', 'Saldo',
+      'Orden', 'Fecha', 'Cliente', 'Canal', 'Mesa', 'Estado', 'Total', 'Saldo',
     ]);
     expect(component.embeddedColumns().every((c) => c.priority === 1)).toBeTrue();
+  });
+
+  it('muestra la fecha con la hora de la tienda y el canal de venta', () => {
+    const text = (key: string, value: unknown) =>
+      component.embeddedColumns().find((column) => column.key === key)!.transform!(value, {});
+    const year = new Date().getUTCFullYear();
+    // 22:21 UTC = 5:21 p. m. en Bogotá.
+    expect(text('created_at', `${year}-06-15T22:21:00.000Z`)).toMatch(/^15 .*jun.*5:21/);
+    expect(text('created_at', '2020-06-15T22:21:00.000Z')).toContain('20');
+    expect(text('created_at', null)).toBe('—');
+    expect(text('channel', 'pos')).toBe('POS');
+    expect(text('channel', 'ecommerce')).toBe('Online');
   });
 
   it('no lee ni escribe la URL, ni usa o pisa los filtros fijados en Órdenes', () => {
@@ -440,19 +454,19 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
       for (const sheet of foreign) sheet.disabled = false;
     });
 
-    it('orden, total y saldo van en una línea, los montos a la derecha; cede Cliente', () => {
+    it('orden, fecha, total y saldo van en una línea, los montos a la derecha; cede Cliente', () => {
       expect(cells(1).length).toBe(20);
-      for (const column of [1, 2, 5, 6]) {
+      for (const column of [1, 2, 3, 7, 8]) {
         for (const cell of cells(column)) expect(lines(cell)).toBe(1);
       }
-      for (const column of [5, 6]) {
+      for (const column of [7, 8]) {
         const cell = cells(column)[0];
         expect(cell.textContent?.trim()).toBe('$1.250.000');
         expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth);
         expect(getComputedStyle(cell).textAlign).toBe('right');
         expect(getComputedStyle(cell).fontVariantNumeric).toContain('tabular-nums');
       }
-      const client = cells(2)[0];
+      const client = cells(3)[0];
       expect(client.textContent?.trim()).toBe(LONG_NAME);
       expect(client.scrollWidth).toBeGreaterThan(client.clientWidth);
       expect(getComputedStyle(client).textOverflow).toBe('ellipsis');
@@ -460,7 +474,7 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
 
     it('el saldo pendiente se resalta y las celdas son compactas a cualquier ancho', () => {
       const color = (cell: Element): string => getComputedStyle(cell).color;
-      expect(color(cells(6)[0])).not.toBe(color(cells(5)[0]));
+      expect(color(cells(8)[0])).not.toBe(color(cells(7)[0]));
       // Relleno de 0.375rem × 0.5rem también por debajo de 768 px.
       const td = getComputedStyle(cells(1)[0].closest('td')!);
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);

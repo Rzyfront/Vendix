@@ -23,6 +23,7 @@ import {
   byDeliveryTurn,
   canStationDeliver,
   canToggleDish,
+  ACTION_BUTTON_CLASSES,
   DELIVERY_BUTTON_CLASSES,
   deliveryTurn,
   dishProgress,
@@ -36,6 +37,7 @@ import {
   KitchenTicket,
   KitchenTicketItem,
 } from '../../interfaces';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 /**
  * Single KDS ticket card — shows the order id, optional table id,
@@ -55,6 +57,7 @@ import {
   selector: 'app-kds-ticket-card',
   standalone: true,
   imports: [
+    AppImageDirective,
     CommonModule,
     ButtonComponent,
     BadgeComponent,
@@ -163,6 +166,8 @@ export class KdsTicketCardComponent {
   readonly isMutating = input<boolean>(false);
   /** QUI-1327 — platos con una marca en vuelo: solo se bloquea ese plato. */
   readonly mutatingItemIds = input<ReadonlySet<number>>(new Set<number>());
+  /** Líneas cuyo «Listo» aún no se confirma: «Entregar» espera. */
+  readonly deliverLockedItemIds = input<ReadonlySet<number>>(new Set<number>());
   readonly showDelivered = input<boolean>(true);
 
   readonly startClicked = output<KitchenTicket>();
@@ -380,6 +385,7 @@ export class KdsTicketCardComponent {
   /** Ya listo y con mesa abierta: falta que el mesero lo lleve. Va atenuado. */
   readonly waitsForWaiter = computed(() => ticketDeliveryRank(this.ticket()) === 2);
   readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
+  readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
 
   deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
     return deliveryTurn(this.ticket(), item);
@@ -397,6 +403,16 @@ export class KdsTicketCardComponent {
     return this.ticket().status !== 'ready' && canToggleDish(this.ticket(), item);
   }
 
+  /** R48 — línea «Por entregar» sin despachar dentro de una comanda con platos. */
+  canReadyDelivery(item: KitchenTicketItem): boolean {
+    return (
+      !this.isDeliveryOnlyTicket() &&
+      !isDishDone(item) &&
+      this.deliveryTurn(item) === 'act' &&
+      this.canToggleItem(item)
+    );
+  }
+
   isItemBusy(item: KitchenTicketItem): boolean {
     return this.isMutating() || this.mutatingItemIds().has(item.id);
   }
@@ -406,8 +422,12 @@ export class KdsTicketCardComponent {
     this.toggleItemClicked.emit(item);
   }
 
+  isDeliverLocked(item: KitchenTicketItem): boolean {
+    return this.isItemBusy(item) || this.deliverLockedItemIds().has(item.id);
+  }
+
   onDeliverItem(item: KitchenTicketItem): void {
-    if (this.isMutating() || !this.canDeliverItem(item)) return;
+    if (this.isDeliverLocked(item) || !this.canDeliverItem(item)) return;
     this.deliverItemClicked.emit(item);
   }
 

@@ -30,6 +30,7 @@ import {
   FiscalScopeValue,
   FiscalScopeWizardService,
 } from './services/fiscal-scope.service';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 type FiscalScopeAuditLogRow = FiscalScopeAuditLogEntry & {
   changeLabel: string;
@@ -166,13 +167,13 @@ export class FiscalScopeComponent {
   formatTimestamp(value: string): string {
     if (!value) return '-';
     try {
-      return new Date(value).toLocaleString('es-CO', {
+      return new Date(value).toLocaleString('es-CO', panelHour({
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-      });
+      }));
     } catch {
       return formatDateOnlyUTC(value);
     }

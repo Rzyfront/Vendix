@@ -39,6 +39,7 @@ import {
   FilterValues,
 } from '../../../../../../shared/components/index';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { reloadOnPageSizeChange } from '../../../../../../shared/utils/panel-reading.util';
 
 interface EntryStats {
   total: number;
@@ -413,6 +414,7 @@ export class JournalEntriesComponent {
 
   constructor() {
     this.store.dispatch(AccountingActions.loadEntries());
+    reloadOnPageSizeChange(() => this.store.dispatch(AccountingActions.loadEntries()));
     this.accountingService
       .getEntrySourceSummary()
       .pipe(takeUntilDestroyed(this.destroyRef))

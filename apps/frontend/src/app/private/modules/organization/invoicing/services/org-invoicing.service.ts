@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import type { NoteRefundAnswer, NoteRefundOption } from '../../../store/invoicing/interfaces/invoice.interface';
 import type { ResolutionsInUseResponse } from '../../../../../shared/components/dian/resolutions-in-use.util';
 
 export interface ApiResponse<T> {
@@ -169,6 +170,8 @@ export interface OrgCreateInvoicePayload {
 /** F7a · body of a note created from an invoice (its store issues it). */
 export interface OrgNotePayload {
   reason?: string;
+  /** Credit note of a sale with refunds (QUI-1370). */
+  refund_answers?: NoteRefundAnswer[];
 }
 
 @Injectable({ providedIn: 'root' })
@@ -307,6 +310,13 @@ export class OrgInvoicingService {
     return this.http.post<ApiResponse<OrgInvoiceDetail>>(
       `${this.apiUrl}/organization/invoicing/invoices/${id}/send`,
       {},
+    );
+  }
+
+  /** QUI-1370: refunds of the sale to ask about before a credit note. */
+  getRefundOptions(id: number): Observable<ApiResponse<NoteRefundOption[]>> {
+    return this.http.get<ApiResponse<NoteRefundOption[]>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/refund-options`,
     );
   }
 

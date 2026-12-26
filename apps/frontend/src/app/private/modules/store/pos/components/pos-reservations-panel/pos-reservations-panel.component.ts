@@ -6,11 +6,13 @@ import { environment } from '../../../../../../../environments/environment';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { SpinnerComponent } from '../../../../../../shared/components/spinner/spinner.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 @Component({
   selector: 'app-pos-reservations-panel',
   standalone: true,
-  imports: [IconComponent, SpinnerComponent, ButtonComponent],
+  imports: [PanelClockPipe, IconComponent, SpinnerComponent, ButtonComponent],
   templateUrl: './pos-reservations-panel.component.html',
   styleUrls: ['./pos-reservations-panel.component.scss'],
 })
@@ -148,7 +150,7 @@ export class PosReservationsPanelComponent {
     const minutes = parts[1] || '00';
     const ampm = hours >= 12 ? 'PM' : 'AM';
     const displayHours = hours % 12 || 12;
-    return `${displayHours}:${minutes} ${ampm}`;
+    return panelClock(time, `${displayHours}:${minutes} ${ampm}`);
   }
 
   /** Returns the top position (%) of a booking block in the timeline */

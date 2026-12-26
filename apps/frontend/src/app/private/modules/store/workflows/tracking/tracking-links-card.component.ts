@@ -11,7 +11,7 @@ import {
   InputComponent,
   ToastService,
 } from '../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import {
   TrackingLinkRow,
   TrackingLinkState,
@@ -121,7 +121,7 @@ export class TrackingLinksCardComponent {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   send(): void {

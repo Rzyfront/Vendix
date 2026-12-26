@@ -6,6 +6,7 @@ import {
   MenuFilterService,
   DEFAULT_ON_PANEL_KEYS,
   ADMINISTRATION_PERMISSION_ROUTES,
+  PANEL_UI_NO_ACCESS_ROUTE,
 } from './menu-filter.service';
 import { AuthFacade } from '../store/auth/auth.facade';
 import { SubscriptionAccessService } from './subscription-access.service';
@@ -17,7 +18,7 @@ import {
 } from '../../shared/constants/store-module-catalog.constant';
 import { APP_MODULES } from '../../shared/constants/app-modules.constant';
 import { getModulesHiddenByIndustries } from '../../shared/constants/industry-modules.constant';
-import { BehaviorSubject, firstValueFrom, map, of, take } from 'rxjs';
+import { BehaviorSubject, type Observable, firstValueFrom, map, of, take } from 'rxjs';
 import { AccessGateService } from './access-gate.service';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
@@ -184,7 +185,9 @@ describe('MenuFilterService.diagnose', () => {
       panel_ui: { STORE_ADMIN: { inventory: false } },
     });
     authFacade.isModuleVisible.and.returnValue(false);
-    expect(service.diagnose(item()).blockedBy).toBe('store_panel_ui');
+    const result = service.diagnose(item());
+    expect(result.blockedBy).toBe('store_panel_ui');
+    expect(result.fixPath).toBe('/admin/settings/general/negocio?ajuste=modulos-tienda');
   });
 
   it('detecta el bloqueo por store_type', () => {
@@ -222,6 +225,21 @@ describe('MenuFilterService.diagnose', () => {
     expect(result.visible).toBe(false);
     expect(result.blockedBy).toBe('permission');
     expect(result.fixPath).toBeNull();
+  });
+
+  it('V8: «Órdenes de Venta» y «Órdenes de Compra» siguen obedeciendo su módulo', () => {
+    authFacade.isOwner.and.returnValue(false);
+    const orders = STORE_ADMIN_MENU_ITEMS.find((entry) => entry.label === 'Órdenes')!;
+    for (const [label, key] of [
+      ['Órdenes de Venta', 'orders_sales'],
+      ['Órdenes de Compra', 'orders_purchase_orders'],
+    ]) {
+      const entry = orders.children!.find((child) => child.label === label)!;
+      authFacade.isModuleVisible.and.returnValue(true);
+      expect(service.isMenuItemVisible(entry)).withContext(label).toBeTrue();
+      authFacade.isModuleVisible.and.callFake((module: string) => module !== key);
+      expect(service.diagnose(entry).blockedBy).withContext(label).toBe('user_panel_ui');
+    }
   });
 
   it('isMenuItemVisible es la proyección booleana de diagnose', () => {
@@ -558,6 +576,9 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
     storeSettings$: unknown;
     userOrganization$: unknown;
     activeFiscalAreas$: unknown;
+    currentAppPanelUi$: unknown;
+    userPermissions$: unknown;
+    userSettings: ReturnType<typeof signal<any>>;
   };
 
   beforeEach(() => {
@@ -576,15 +597,18 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
       hasAnyPermission: jasmine.createSpy('hasAnyPermission').and.returnValue(false),
       isOwner: jasmine.createSpy('isOwner').and.returnValue(false),
       isAdmin: jasmine.createSpy('isAdmin').and.returnValue(false),
-      getVisibleModules$: jasmine.createSpy('getVisibleModules$'),
+      getVisibleModules$: jasmine.createSpy('getVisibleModules$').and.returnValue(of(['pos', 'products'])),
       // QUI-1099: el árbol en frío es el del sidebar, que incluye el
       // «Asistente fiscal» (lee el app type para su permiso).
       selectedAppType: signal<string | null>('STORE_ADMIN'),
-      userStoreType$: null,
-      userIndustries$: null,
-      storeSettings$: null,
-      userOrganization$: null,
-      activeFiscalAreas$: null,
+      userStoreType$: of('physical'),
+      userIndustries$: of(['retail']),
+      storeSettings$: of(null),
+      userOrganization$: of(null),
+      activeFiscalAreas$: of([]),
+      currentAppPanelUi$: of(null),
+      userPermissions$: of([]),
+      userSettings: signal<any>(null),
     };
 
     TestBed.configureTestingModule({
@@ -655,9 +679,32 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
   });
 
   it('un usuario sin ningún módulo visible es llevado a /admin/no-access', () => {
+    // Con el permiso de Impresoras o el de conectar su IA entraría ahí (store-admin-tools-menu.spec.ts).
+    authFacade.hasPermission.and.callFake(
+      (permission: string) => !['store:vendix_print:read', 'store:integrations:mcp'].includes(permission),
+    );
     authFacade.isModuleVisible.and.returnValue(false);
     const route = service.firstActiveModuleRoute([]);
     expect(route).toBe('/admin/no-access');
+  });
+
+  it('QUI-1392: lo que la persona oculta sale de su menú y de su entrada, no de lo que puede ver', async () => {
+    const visible = ['pos', 'products', 'orders', 'orders_sales'];
+    authFacade.isModuleVisible.and.callFake((key: string) => visible.includes(key));
+    authFacade.userSettings.set({ config: { panel_hidden: { STORE_ADMIN: { modules: ['pos'], submodules: {} } } } });
+    const menu: MenuItem[] = [
+      { orderKey: 'pos', label: 'Punto de Venta', route: '/admin/pos', icon: '' },
+      { orderKey: 'products', label: 'Productos', route: '/admin/products', icon: '' },
+    ];
+    const keys = async (tree: Observable<MenuItem[]>) => (await firstValueFrom(tree)).map((item) => item.orderKey);
+    expect(await keys(service.availableTree$(menu))).toContain('pos');
+    expect(await keys(service.filteredTree$(menu))).not.toContain('pos');
+    expect(service.firstActiveModuleRoute([])).not.toBe('/admin/pos');
+
+    // Mostrar no abre nada: lo que el negocio apagó sigue afuera aunque nadie lo oculte.
+    visible.splice(visible.indexOf('products'), 1);
+    authFacade.userSettings.set({ config: {} });
+    expect(service.diagnose(menu[1]).visible).toBeFalse();
   });
 
   it('un propietario (owner) siempre tiene acceso al panel y no cae a /admin/no-access', () => {
@@ -764,11 +811,12 @@ describe('MenuFilterService.registerMenuTree — QUI-773 (orden registrado vs ca
 describe('MenuFilterService — QUI-1099 (carga en frío entra al primer módulo del menú lateral)', () => {
   let service: MenuFilterService;
   let warnSpy: jasmine.Spy;
+  const storeSettings = signal<any>(null);
 
   beforeEach(() => {
-    // Restaurante con Mesas y Órdenes activos: el menú lateral pone
-    // «Operaciones de Restaurante» antes que «Órdenes»; el catálogo de
-    // «Módulos del Panel» los pone al revés.
+    storeSettings.set(null);
+    // Restaurante con Mesas y Órdenes activos. Sin orden guardado, se
+    // entra a «Órdenes» antes que a «Operaciones de Restaurante» (`LANDING_MODULES`).
     const visible = new Set([
       'restaurant_ops',
       'restaurant_ops_tables',
@@ -779,7 +827,7 @@ describe('MenuFilterService — QUI-1099 (carga en frío entra al primer módulo
       fiscalScope: signal('STORE'),
       operatingScope: signal('STORE'),
       activeFiscalAreas: signal<string[]>([]),
-      storeSettings: signal<any>(null),
+      storeSettings,
       userIndustries: signal<string[]>(['restaurant']),
       userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: signal<Record<string, boolean> | null>(null),
@@ -813,12 +861,19 @@ describe('MenuFilterService — QUI-1099 (carga en frío entra al primer módulo
   it('sin layout montado, el destino es el primer módulo visible del menú lateral, no el del catálogo', () => {
     const coldTarget = service.firstActiveModuleRoute(service.currentMenuTree());
 
-    expect(coldTarget).toBe('/admin/restaurant-ops/tables');
+    expect(coldTarget).toBe('/admin/orders/sales');
     // Mismo destino que da el sidebar real una vez montado.
     expect(coldTarget).toBe(
       service.firstActiveModuleRoute([...STORE_ADMIN_MENU_ITEMS]),
     );
     // Un caller que pasa un árbol vacío cae al mismo árbol del sidebar.
+    expect(service.firstActiveModuleRoute([])).toBe('/admin/orders/sales');
+  });
+
+  it('si la tienda sube Restaurante, el destino es el primer módulo de ese menú (QUI-1392)', () => {
+    storeSettings.set({
+      panel_order: { STORE_ADMIN: { modules: ['restaurant_ops', 'orders'], submodules: {} } },
+    });
     expect(service.firstActiveModuleRoute([])).toBe('/admin/restaurant-ops/tables');
   });
 
@@ -846,6 +901,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
   let settingsState: WritableSignal<Record<string, any>>;
   let panelUiState: WritableSignal<Record<string, boolean>>;
   let fiscalScope: WritableSignal<string>;
+  let userSettings: WritableSignal<any>;
   /** Moves the filter (organization$) and diagnose (fiscalScope) together. */
   const setScope = (scope: 'STORE' | 'ORGANIZATION') => {
     organization$.next({ operating_scope: scope, fiscal_scope: scope });
@@ -877,6 +933,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     organization$ = new BehaviorSubject<Record<string, string>>({ operating_scope: 'STORE', fiscal_scope: 'ORGANIZATION' });
     fiscalScope = signal<string>('ORGANIZATION');
     settingsState = signal<Record<string, any>>({});
+    userSettings = signal<any>(null);
     panelUiState = signal<Record<string, boolean>>({ invoicing: true, accounting: true, fiscal_operations: true });
     const authFacade = {
       getVisibleModules$: () => visibleModules$.asObservable(),
@@ -884,7 +941,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
       userOrganization$: organization$.asObservable(), activeFiscalAreas$: activeAreas$.asObservable(),
       currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: permissions$.asObservable(),
       fiscalScope, operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
-      storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('physical'),
+      storeSettings: settingsState, userSettings, userIndustries: signal(['retail']), userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: panelUiState,
       storeHasPqrs: signal(false),
       hasPermission: (permission: string) => permissions$.value.includes(permission), hasAnyRole: () => true, hasAnyPermission: () => true,
@@ -901,6 +958,26 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
   const filteredOnce = async (scope: 'STORE' | 'ORGANIZATION' = 'STORE') => {
     return firstValueFrom(service.filterMenuItems(buildTree(scope)).pipe(take(1)));
   };
+
+  it('QUI-1392: ordena lo visible (persona, tienda, recomendado) y nunca muestra lo oculto', async () => {
+    const entry = (label: string, orderKey: string): MenuItem => ({ label, icon: 'x', route: `/admin/${orderKey}`, orderKey });
+    const tree = [entry('Productos', 'products'), entry('Punto de Venta', 'pos'), entry('Órdenes', 'orders')];
+    visibleModules$.next(['orders', 'products']);
+    const seen: string[][] = [];
+    const subscription = service.filterMenuItems(tree).subscribe((items) => seen.push(items.map((item) => item.label)));
+    const last = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return seen[seen.length - 1];
+    };
+    const saved = (modules: string[]) => ({ panel_order: { STORE_ADMIN: { modules, submodules: {} } } });
+
+    expect(await last()).toEqual(['Órdenes', 'Productos']);
+    settingsState.set(saved(['pos', 'products', 'orders']));
+    expect(await last()).toEqual(['Productos', 'Órdenes']);
+    userSettings.set({ config: saved(['orders', 'products']) });
+    expect(await last()).toEqual(['Órdenes', 'Productos']);
+    subscription.unsubscribe();
+  });
 
   it('shows only a received-documents route when fiscal area is inactive and the exact reader permission is present', async () => {
     const result = await filteredOnce();
@@ -1639,7 +1716,7 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
     industries = signal<string[]>(['administration']);
     permissions = [];
     owner = true;
-    const visibleModules$ = new BehaviorSubject<string[]>(['flows', 'documents']);
+    const visibleModules$ = new BehaviorSubject<string[]>(['flows', 'documents', 'settings']);
     const authFacade = {
       getVisibleModules$: () => visibleModules$.asObservable(),
       userStoreType$: of('hybrid'), userIndustries$: of(['administration']), storeSettings$: settings$.asObservable(),
@@ -1686,8 +1763,10 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
 
   it('el owner de una tienda Administración ve todos los hijos, sin candado, con un panel_ui previo a las keys', async () => {
     const groups = await filtered();
-    expect(groups.map((g) => g.label)).toEqual(['Flujos', 'Documentos']);
-    expect(await childRoutes()).toEqual(ALL_CHILDREN.map((c) => c.route));
+    expect(groups.map((g) => g.label)).toEqual(['Documentos', 'Flujos']);
+    expect(await childRoutes()).toEqual(
+      [...EXPECTED['Documentos'], ...EXPECTED['Flujos']].map((c) => c.route),
+    );
     expect(groups.flatMap((g) => [g, ...(g.children ?? [])]).some((i) => i._planLocked)).toBe(false);
   });
 
@@ -1705,6 +1784,28 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
       expect(service.administrationPermissionBlockForUrl(`${child.route}?tab=1`)).toBeNull();
     });
   }
+
+  it('T37.6 · Métodos de pago: solo con su permiso, también por URL; el dueño siempre', async () => {
+    const route = '/admin/settings/payments';
+    const sees = async () => {
+      const group = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Configuración')!;
+      const only = { ...group, children: group.children!.filter((child) => child.route === route) };
+      const menu = await firstValueFrom(service.filterMenuItems([only]).pipe(take(1)));
+      return menu.flatMap((item) => item.children ?? []).some((child) => child.route === route);
+    };
+    setUserPanel({ settings: true });
+    expect(await sees()).withContext('dueño').toBeTrue();
+    expect(service.administrationPermissionBlockForUrl(route)).toBeNull();
+
+    owner = false;
+    permissions = ['store:settings:read', 'store:settings:write', 'store:users:update'];
+    expect(await sees()).withContext('sin permiso').toBeFalse();
+    expect(service.administrationPermissionBlockForUrl(route)?.blockedBy).toBe('permission');
+
+    permissions = ['store:payment_methods:manage'];
+    expect(await sees()).withContext('con permiso').toBeTrue();
+    expect(service.administrationPermissionBlockForUrl(route)).toBeNull();
+  });
 
   it('un rol con solo tareas ve «Mis tareas» y «Ayuda» (P7.7) y abre por URL la solicitud de una tarea', async () => {
     owner = false;
@@ -2195,7 +2296,7 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
   };
   /**
    * Same user after the admin switched «Configuración» off: the editor
-   * cascades the parent onto its children, but «Canales»
+   * cascades the parent onto its children, but «Conectores»
    * (`marketing_social_sales`, a Marketing key) stays on and «Agentes IA»
    * (`settings_ai_agents`) is not in the editor at all.
    */
@@ -2207,7 +2308,11 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     settings_security: false,
   };
 
+  let userPermissions$: BehaviorSubject<string[]>;
+
   beforeEach(() => {
+    // Permissions of a store admin (seed).
+    userPermissions$ = new BehaviorSubject(['store:analytics:read', 'store:security:read']);
     visibleModules$ = new BehaviorSubject<string[]>([]);
     panelUi$ = new BehaviorSubject<Record<string, boolean>>({});
     settings$ = new BehaviorSubject<Record<string, any>>({ general: { store_type: 'hybrid' } });
@@ -2220,15 +2325,16 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
       userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
       // A store admin holds store:analytics:read (seed), so the Analíticas
       // children's `permissionAnyOf` (C5 r2 H5) never decides here.
-      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: of(['store:analytics:read']),
-      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
+      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: userPermissions$.asObservable(),
+      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]), fiscalStatus: signal(null),
       storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('hybrid'),
       currentAppPanelUi: panelUiState,
       selectedAppType: signal<string | null>('STORE_ADMIN'),
       isModuleVisible: (key: string) => panelUiState()[key] === true,
       // A store admin: may manage users and AI agents (role gates of the
-      // children), so only panel_ui decides what they see.
-      hasPermission: () => true,
+      // children), so only panel_ui decides what they see. Not the printers, which
+      // stay with their permission alone (`store-admin-tools-menu.spec.ts`).
+      hasPermission: (permission: string) => permission !== 'store:vendix_print:read',
       hasAnyRole: () => false, hasAnyPermission: () => false,
       isOwner: () => owner, isAdmin: () => true,
     };
@@ -2256,12 +2362,35 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     expect(await labels()).toEqual(['Analíticas']);
   });
 
+  it('Seguridad (QUI-1228): sin su permiso no se ofrece; lo demás sigue igual', async () => {
+    setUserPanel(allowed);
+    const before = await childLabels('Configuración');
+    userPermissions$.next(['store:analytics:read']);
+    expect(before).toContain('Seguridad');
+    expect(await childLabels('Configuración')).toEqual(before.filter((label) => label !== 'Seguridad'));
+  });
+
   it('Configuración permitida: sigue visible con sus hijos activos', async () => {
     setUserPanel(allowed);
     expect(await labels()).toEqual(['Analíticas', 'Configuración']);
     expect(await childLabels('Configuración')).toEqual(
-      jasmine.arrayContaining(['General', 'Usuarios', 'Seguridad', 'Canales', 'Agentes IA']),
+      jasmine.arrayContaining(['General', 'Usuarios', 'Seguridad', 'Conectores', 'Agentes IA']),
     );
+  });
+
+  it('Usuarios abre a un administrador salvo que a él o a la tienda se la apaguen; al dueño, siempre', () => {
+    const opens = () => service.canOpenFiscalRoute('/admin/settings/users', 'store');
+    setUserPanel(allowed);
+    expect(opens()).toBeTrue();
+    setUserPanel({ ...allowed, settings_users: false });
+    expect(opens()).toBeFalse();
+    setUserPanel(settingsBlocked);
+    expect(opens()).toBeFalse();
+    setUserPanel(allowed);
+    setStorePanel({ settings: false });
+    expect(opens()).toBeFalse();
+    owner = true;
+    expect(opens()).toBeTrue();
   });
 
   it('Configuración apagada para toda la tienda: el usuario tampoco la ve', async () => {
@@ -2294,7 +2423,7 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
       '/admin/settings/general',
       '/admin/settings/users',
       '/admin/settings/ai-agents',
-      '/admin/integrations/channels',
+      '/admin/integrations/connectors',
       '/admin/settings/users?tab=roles',
     ]) {
       expect(service.closedByOptOutPanel(url, tree())).withContext(url).toBeTrue();
@@ -2314,5 +2443,109 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
     setUserPanel(settingsBlocked);
     const configFirst = [realEntry('Configuración'), realEntry('Analíticas')];
     expect(service.firstActiveModuleRoute(configFirst)).toBe('/admin/analytics/overview');
+  });
+
+  it('QUI-1392: con todo Finanzas apagado, «Asistente fiscal» no deja el módulo en el menú', async () => {
+    const finance = [realEntry('Finanzas')];
+    const key = (child: MenuItem) => child.panelUiKey ?? child.orderKey!;
+    const others = finance[0].children!.filter((child) => child.label !== 'Asistente fiscal').map(key);
+    const off = (keys: string[]) => Object.fromEntries(keys.map((name) => [name, false]));
+    const shown = async () => {
+      const groups = await firstValueFrom(service.filterMenuItems(finance).pipe(take(1)));
+      return groups.flatMap((group) => group.children!.map((child) => child.label));
+    };
+    owner = true;
+    setUserPanel({ settings: true });
+    // Con uno solo encendido, el asistente sigue donde estaba.
+    setStorePanel(off(others.filter((name) => name !== 'expenses')));
+    expect(await shown()).toContain('Asistente fiscal');
+    setStorePanel(off(others));
+    expect(await shown()).toEqual([]);
+    expect(service.firstActiveModuleRoute(finance)).not.toBe('/admin/fiscal/wizard');
+    // Salir del menú no cierra el enlace.
+    expect(service.closedByOptOutPanel('/admin/fiscal/wizard', finance)).toBeFalse();
+  });
+
+  describe('QUI-1228: Cajas pasa de Configuración a Finanzas sin cambiar quién la ve', () => {
+    const ROUTE = '/admin/cash-registers';
+    /** The entry as it was before the move: a plain child of Configuración. */
+    const treeBefore = (): MenuItem[] => {
+      const settings = realEntry('Configuración');
+      const finanzas = realEntry('Finanzas');
+      return [
+        { ...finanzas, children: finanzas.children!.filter((child) => child.route !== ROUTE) },
+        {
+          ...settings,
+          children: [
+            ...settings.children!,
+            { label: 'Caja Registradora', icon: 'circle', route: ROUTE },
+          ],
+        },
+      ];
+    };
+    const treeNow = (): MenuItem[] => [realEntry('Finanzas'), realEntry('Configuración')];
+    const verdict = async (items: MenuItem[]) => {
+      const groups = await firstValueFrom(service.filterMenuItems(items).pipe(take(1)));
+      return {
+        inMenu: groups.some((group) => group.children?.some((child) => child.route === ROUTE)),
+        // Same steps as `panelUiGuard` for the panel layers.
+        opensByUrl:
+          owner ||
+          (!service.closedByOptOutPanel(ROUTE, items) &&
+            service.diagnoseModule('settings_cash_registers', items).visible),
+      };
+    };
+    const panel = (settings?: boolean, cash?: boolean): Record<string, boolean> => ({
+      ...(settings === undefined ? {} : { settings }),
+      ...(cash === undefined ? {} : { settings_cash_registers: cash }),
+    });
+
+    it('menú y enlace directo dan lo mismo que antes en todas las combinaciones', async () => {
+      const values = [undefined, true, false];
+      let shown = 0;
+      let hidden = 0;
+      for (const isOwner of [false, true])
+        for (const storeType of ['hybrid', 'online'])
+          for (const userSettings of values)
+            for (const userCash of values)
+              for (const storeSettings of values)
+                for (const storeCash of values) {
+                  owner = isOwner;
+                  setUserPanel(panel(userSettings, userCash));
+                  const store = {
+                    general: { store_type: storeType },
+                    panel_ui: { STORE_ADMIN: panel(storeSettings, storeCash) },
+                  };
+                  settings$.next(store);
+                  settingsState.set(store);
+                  const before = await verdict(treeBefore());
+                  const now = await verdict(treeNow());
+                  expect(now)
+                    .withContext(JSON.stringify({ isOwner, storeType, userSettings, userCash, storeSettings, storeCash }))
+                    .toEqual(before);
+                  if (now.inMenu) shown++;
+                  else hidden++;
+                }
+      expect(shown).toBeGreaterThan(0);
+      expect(hidden).toBeGreaterThan(0);
+    });
+
+    it('Vexi encuentra el módulo por su nombre nuevo y por el viejo', () => {
+      expect(resolveStoreModule('Cajas')?.key).toBe('settings_cash_registers');
+      expect(resolveStoreModule('Caja Registradora')?.key).toBe('settings_cash_registers');
+      expect(resolveStoreModule('caja')?.key).toBe('settings_cash_registers');
+    });
+
+    it('quien solo tiene Cajas la ve en Finanzas, sin ningún otro módulo del grupo', async () => {
+      setUserPanel({ settings: true, settings_cash_registers: true });
+      const groups = await firstValueFrom(service.filterMenuItems([realEntry('Finanzas')]).pipe(take(1)));
+      expect(groups.map((group) => group.children?.map((child) => child.label))).toEqual([['Cajas']]);
+    });
+
+    it('con Configuración apagada no aparece, no abre por enlace y no es el primer módulo', async () => {
+      setUserPanel({ settings: false, settings_cash_registers: true });
+      expect(await verdict(treeNow())).toEqual({ inMenu: false, opensByUrl: false });
+      expect(service.firstActiveModuleRoute(treeNow())).toBe(PANEL_UI_NO_ACCESS_ROUTE);
+    });
   });
 });

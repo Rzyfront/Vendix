@@ -21,6 +21,11 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { operationIsGoverned } from '../../workflows/gates/approval-gate';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import { assertBarcodeUnique } from './barcode-uniqueness.util';
+import {
+  assertOptimisticPriceGuard,
+  assertOptimisticVariantPriceGuard,
+  type OptimisticExpectedValues,
+} from './optimistic-price-guard';
 
 @Injectable()
 export class ProductVariantService {
@@ -368,6 +373,10 @@ export class ProductVariantService {
     variantId: number,
     updateVariantDto: UpdateProductVariantDto,
     tx?: Prisma.TransactionClient,
+    /** Values the caller based its write on; any change ⇒ 409, no write. */
+    expectedValues?: OptimisticExpectedValues,
+    /** Same, for the product: a variant without own price charges its price. */
+    expectedProductValues?: OptimisticExpectedValues,
   ) {
     const context = RequestContextService.getContext();
     const user_id = context?.user_id;
@@ -444,7 +453,27 @@ export class ProductVariantService {
         existingVariant.account_code,
       );
 
+      const assertExpected = async (client: Prisma.TransactionClient) => {
+        // Product first, like the product editor, so the two never deadlock.
+        if (expectedProductValues) {
+          await assertOptimisticPriceGuard(
+            client,
+            existingVariant.product_id,
+            existingVariant.products.store_id,
+            expectedProductValues,
+          );
+        }
+        if (expectedValues) {
+          await assertOptimisticVariantPriceGuard(
+            client,
+            variantId,
+            expectedValues,
+          );
+        }
+      };
+
       if (tx) {
+        await assertExpected(tx);
         return this.executeUpdateVariant(
           tx,
           variantId,
@@ -455,6 +484,7 @@ export class ProductVariantService {
       }
 
       return await this.prisma.$transaction(async (p) => {
+        await assertExpected(p);
         return this.executeUpdateVariant(
           p,
           variantId,
@@ -567,15 +597,18 @@ export class ProductVariantService {
         FROM stock_levels
         WHERE product_variant_id = ${variantId}
         GROUP BY location_id
-        HAVING COALESCE(SUM(quantity_available), 0) > 0
+        HAVING COALESCE(SUM(quantity_available), 0) <> 0
       `;
+      // QUI-1365 — un saldo negativo también cuenta: sin él, fijar 8 en una
+      // variante que está en −10 sumaba 8 y la dejaba en −2.
+      const withStock = stockRows.filter((row) => Number(row.total ?? 0) > 0);
 
       // Una cantidad sola no puede repartir stock entre varias ubicaciones. El
       // código aplicaba toda la diferencia en la ubicación por defecto, así que
       // fijar el total de una variante repartida vaciaba esa ubicación y dejaba
       // intactas las demás. Antes que adivinar el reparto, se rechaza y se
       // manda al flujo que sí sabe hacerlo.
-      if (stockRows.length > 1) {
+      if (withStock.length > 1) {
         throw new VendixHttpException(
           ErrorCodes.INV_STOCK_001,
           'Esta variante tiene existencias en varias ubicaciones. Ajusta el stock desde Ajustes de Stock o Transferencias, no desde el editor del producto.',
@@ -630,9 +663,11 @@ export class ProductVariantService {
         // el saldo se descontaba hasta 0 ahí y las unidades reales, en otra
         // ubicación, quedaban intactas. La ubicación por defecto sólo sirve de
         // destino cuando la variante todavía no tiene existencias en ninguna.
+        const targetRow =
+          stockRows.find((row) => Number(row.total ?? 0) > 0) ?? stockRows[0];
         const targetLocationId =
-          stockRows.length === 1
-            ? Number(stockRows[0].location_id)
+          targetRow
+            ? Number(targetRow.location_id)
             : (
                 await this.inventoryLocationsService.getDefaultLocation(
                   existingVariant.products.store_id,
@@ -757,31 +792,11 @@ export class ProductVariantService {
 
     const unscopedPrisma = this.prisma.withoutScope() as any;
 
-    return await unscopedPrisma.$transaction(async (prisma: any) => {
+    const removed = await unscopedPrisma.$transaction(async (prisma: any) => {
       await this.cleanupVariantForeignKeys(prisma, variantId);
 
-      // Limpiar imagen de variante (DB + S3)
+      // Limpiar imagen de variante
       if (existingVariant.image_id) {
-        if (existingVariant.product_images?.image_url) {
-          const key = existingVariant.product_images.image_url;
-          const parts = key.split('/');
-          const fileName = parts.pop();
-          const thumbKey = [...parts, `thumb_${fileName}`].join('/');
-          this.s3Service
-            .deleteFile(key)
-            .catch((err) =>
-              this.logger.warn('S3 delete failed', { key, err: err.message }),
-            );
-          this.s3Service
-            .deleteFile(thumbKey)
-            .catch((err) =>
-              this.logger.warn('S3 delete failed', {
-                key: thumbKey,
-                err: err.message,
-              }),
-            );
-        }
-
         await prisma.product_variants.update({
           where: { id: variantId },
           data: { image_id: null },
@@ -802,5 +817,46 @@ export class ProductVariantService {
         where: { id: variantId },
       });
     });
+
+    if (existingVariant.image_id) {
+      await this.deleteUnusedImageFiles(
+        unscopedPrisma,
+        existingVariant.product_images?.image_url,
+      );
+    }
+    return removed;
+  }
+
+  /**
+   * Borra el archivo y su miniatura si ninguna fila usa ya la foto (puede estar
+   * también en la galería del producto). Va tras el commit: un borrado que se
+   * rechaza conserva la variante y su foto. No falla: la variante ya se borró.
+   */
+  private async deleteUnusedImageFiles(
+    db: {
+      product_images: {
+        count(args: { where: { image_url: string } }): PromiseLike<number>;
+      };
+    },
+    key: string | null | undefined,
+  ): Promise<void> {
+    if (!key) return;
+    try {
+      const uses = await db.product_images.count({ where: { image_url: key } });
+      if (uses > 0) return;
+    } catch (err) {
+      this.logger.warn('Image file kept, usage unknown', {
+        key,
+        err: (err as Error)?.message,
+      });
+      return;
+    }
+    const parts = key.split('/');
+    const fileName = parts.pop();
+    for (const file of [key, [...parts, `thumb_${fileName}`].join('/')]) {
+      this.s3Service.deleteFile(file).catch((err) =>
+        this.logger.warn('S3 delete failed', { key: file, err: err.message }),
+      );
+    }
   }
 }

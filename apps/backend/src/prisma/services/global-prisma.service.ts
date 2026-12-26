@@ -43,6 +43,26 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.api_v1_payroll_documents;
   }
 
+  // Vendix Print: the agent guard resolves a token BEFORE any tenant context
+  // exists (lookup by token_hash only); the sweep job visits every store.
+  get print_agents() {
+    return this.baseClient.print_agents;
+  }
+
+  get print_jobs() {
+    return this.baseClient.print_jobs;
+  }
+
+  /** Copias públicas de imágenes: se consultan por ruta de S3, sin tienda. */
+  get public_image_sizes() {
+    return this.baseClient.public_image_sizes;
+  }
+
+  /** Fotos subidas y aún sin guardar: la limpieza nocturna las revisa. */
+  get unsaved_image_uploads() {
+    return this.baseClient.unsaved_image_uploads;
+  }
+
   get suppliers() {
     return this.baseClient.suppliers;
   }
@@ -399,6 +419,64 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.notification_deliveries;
   }
 
+  // QUI-1380: WhatsApp propio de Vendix. Sin scope: cada lectura de una
+  // tienda filtra `store_id` de forma explícita.
+  get platform_whatsapp_links() {
+    return this.baseClient.platform_whatsapp_links;
+  }
+
+  get platform_whatsapp_link_codes() {
+    return this.baseClient.platform_whatsapp_link_codes;
+  }
+
+  get platform_whatsapp_consents() {
+    return this.baseClient.platform_whatsapp_consents;
+  }
+
+  get platform_whatsapp_messages() {
+    return this.baseClient.platform_whatsapp_messages;
+  }
+
+  get platform_whatsapp_approvals() {
+    return this.baseClient.platform_whatsapp_approvals;
+  }
+
+  get platform_whatsapp_preferences() {
+    return this.baseClient.platform_whatsapp_preferences;
+  }
+
+  get platform_whatsapp_store_settings() {
+    return this.baseClient.platform_whatsapp_store_settings;
+  }
+
+  get store_mcp_settings() {
+    return this.baseClient.store_mcp_settings;
+  }
+
+  get mcp_activity() {
+    return this.baseClient.mcp_activity;
+  }
+
+  get mcp_change_requests() {
+    return this.baseClient.mcp_change_requests;
+  }
+
+  get mcp_oauth_clients() {
+    return this.baseClient.mcp_oauth_clients;
+  }
+
+  get mcp_oauth_records() {
+    return this.baseClient.mcp_oauth_records;
+  }
+
+  get platform_whatsapp_usage() {
+    return this.baseClient.platform_whatsapp_usage;
+  }
+
+  get platform_whatsapp_templates() {
+    return this.baseClient.platform_whatsapp_templates;
+  }
+
   // QUI-1124: el recordatorio de rutas pendientes corre sin contexto y
   // filtra siempre por `store_id` explícito.
   get dispatch_routes() {
@@ -650,6 +728,16 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.official_uvt_values;
   }
 
+  // QUI-1208: biblioteca oficial de documentos (global, sin alcance)
+  get official_reference_documents() {
+    return this.baseClient.official_reference_documents;
+  }
+
+  // QUI-1208: tabla oficial fiscal de la plataforma (global, sin alcance)
+  get official_fiscal_versions() {
+    return this.baseClient.official_fiscal_versions;
+  }
+
   get fiscal_status_audit_log() {
     return (this.baseClient as any).fiscal_status_audit_log;
   }
@@ -851,6 +939,23 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.store_notification_flows;
   }
 
+  // QUI-1379 · destinatarios elegidos por la tienda para un aviso y sus envíos
+  get cash_registers() {
+    return this.baseClient.cash_registers;
+  }
+
+  get cash_register_sessions() {
+    return this.baseClient.cash_register_sessions;
+  }
+
+  get notice_recipients() {
+    return this.baseClient.notice_recipients;
+  }
+
+  get notice_recipient_deliveries() {
+    return this.baseClient.notice_recipient_deliveries;
+  }
+
   // Booking reminder logs
   get booking_reminder_logs() {
     return this.baseClient.booking_reminder_logs;
@@ -952,6 +1057,12 @@ export class GlobalPrismaService extends BasePrismaService {
   // its store and user; the job only claims and notifies their owner.
   get user_reminders() {
     return this.baseClient.user_reminders;
+  }
+
+  // QUI-1395 — a held e-mail goes out only if its step is still open (cron
+  // without store context; filtered by store_id explicitly).
+  get workflow_tasks() {
+    return this.baseClient.workflow_tasks;
   }
 
   // Subscription / SaaS billing models — global access (no tenant scope)
@@ -1161,5 +1272,30 @@ export class GlobalPrismaService extends BasePrismaService {
 
   get lodging_inventory_blocks() {
     return this.baseClient.lodging_inventory_blocks;
+  }
+
+  // QUI-1375 — Asistencia
+  get attendance_settings() {
+    return this.baseClient.attendance_settings;
+  }
+
+  get attendance_exclusions() {
+    return this.baseClient.attendance_exclusions;
+  }
+
+  get attendance_workdays() {
+    return this.baseClient.attendance_workdays;
+  }
+
+  get attendance_records() {
+    return this.baseClient.attendance_records;
+  }
+
+  get attendance_marks() {
+    return this.baseClient.attendance_marks;
+  }
+
+  get attendance_consents() {
+    return this.baseClient.attendance_consents;
   }
 }

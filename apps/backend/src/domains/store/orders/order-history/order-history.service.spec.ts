@@ -33,6 +33,39 @@ describe('OrderHistoryService', () => {
     jest.restoreAllMocks();
   });
 
+  // QUI-1396 — varias filas de un toque en una sola escritura.
+  describe('recordMany', () => {
+    const events = [101, 102].map((orderItemId) => ({
+      orderId: 10,
+      storeId: 5,
+      organizationId: 3,
+      type: 'item_ready' as const,
+      orderItemId,
+      payload: { station_name: 'Barra' },
+    }));
+
+    it('escribe las mismas filas que record() una por una, en orden', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(42);
+      jest.spyOn(RequestContextService, 'getRequestId').mockReturnValue('req-1');
+      const createMany = jest.fn().mockResolvedValue({ count: 2 });
+
+      for (const event of events) await service.record(mockTx as any, event);
+      await service.recordMany({ order_events: { createMany } } as any, events);
+
+      expect(createMany).toHaveBeenCalledTimes(1);
+      expect(createMany.mock.calls[0][0].data).toEqual(
+        mockTx.order_events.create.mock.calls.map(([{ data }]) => data),
+      );
+      expect(createMany.mock.calls[0][0].data[0]).toMatchObject({ actor_user_id: 42, order_item_id: 101 });
+    });
+
+    it('sin eventos no escribe', async () => {
+      const createMany = jest.fn();
+      await service.recordMany({ order_events: { createMany } } as any, []);
+      expect(createMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('record', () => {
     it('escribe el actor y el request_id desde RequestContextService cuando hay contexto', async () => {
       jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(42);

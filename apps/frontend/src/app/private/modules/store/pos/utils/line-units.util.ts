@@ -125,6 +125,22 @@ export function isPresentationLine(item: LineUnitsInput): boolean {
   return resolveLinePackSize(item) > 1;
 }
 
+export const PRESENTATION_ON_TABLE_MESSAGE =
+  'Las cajas y paquetes no se pueden agregar a una mesa. Agrega las unidades sueltas o cóbralos en una venta aparte.';
+
+/**
+ * El código leído de la presentación, para enviarlo con la línea. Solo viaja
+ * mientras la presentación siga puesta.
+ */
+export function scannedBarcodeOf(item: {
+  applied_price_tier_id?: number | null;
+  scanned_barcode?: string;
+}): { scanned_barcode?: string } {
+  return item.applied_price_tier_id != null && item.scanned_barcode
+    ? { scanned_barcode: item.scanned_barcode }
+    : {};
+}
+
 /**
  * Multiplicador monetario de la línea. Multiplicá `finalPrice` (o `unitPrice`)
  * por este valor para obtener el total (o la base gravable) de la línea.

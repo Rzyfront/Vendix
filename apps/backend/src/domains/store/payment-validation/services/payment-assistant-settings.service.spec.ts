@@ -316,17 +316,33 @@ describe('PaymentAssistantSettingsService', () => {
       const expires = new Date(Date.now() + 60_000);
       settingsDb.findFirst.mockResolvedValue({ gmail_code_encrypted: 'cipher', gmail_code_expires_at: expires });
       const out = await run(() => service.gmailCode());
-      expect(out).toEqual({ available: true, code: '123456', expires_at: expires.toISOString() });
+      expect(out).toEqual({ available: true, code: '123456', link: null, expires_at: expires.toISOString() });
       expect(encryption.decrypt).toHaveBeenCalledWith('cipher');
       expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'payment_assistant.gmail_code_revealed' }));
       expect(JSON.stringify(audit.log.mock.calls)).not.toContain('123456');
     });
 
+    it('sin código devuelve el enlace de Google y audita sin escribirlo', async () => {
+      const expires = new Date(Date.now() + 60_000);
+      const link = 'https://mail-settings.google.com/mail/vf-token';
+      settingsDb.findFirst.mockResolvedValue({ gmail_code_encrypted: 'cipher', gmail_code_expires_at: expires });
+      encryption.decrypt.mockReturnValue(link);
+      expect(await run(() => service.gmailCode())).toEqual({ available: true, code: null, link, expires_at: expires.toISOString() });
+      expect(JSON.stringify(audit.log.mock.calls)).not.toContain('vf-token');
+    });
+
+    it('un enlace guardado que no es de Google no se entrega', async () => {
+      settingsDb.findFirst.mockResolvedValue({ gmail_code_encrypted: 'cipher', gmail_code_expires_at: new Date(Date.now() + 60_000) });
+      encryption.decrypt.mockReturnValue('https://evil.example/mail/vf-token');
+      expect(await run(() => service.gmailCode())).toEqual({ available: false, code: null, link: null, expires_at: null });
+      expect(audit.log).not.toHaveBeenCalled();
+    });
+
     it('vencido o ausente: no disponible y sin descifrar', async () => {
       settingsDb.findFirst.mockResolvedValue({ gmail_code_encrypted: 'cipher', gmail_code_expires_at: new Date(Date.now() - 1000) });
-      expect(await run(() => service.gmailCode())).toEqual({ available: false, code: null, expires_at: null });
+      expect(await run(() => service.gmailCode())).toEqual({ available: false, code: null, link: null, expires_at: null });
       settingsDb.findFirst.mockResolvedValue(null);
-      expect(await run(() => service.gmailCode())).toEqual({ available: false, code: null, expires_at: null });
+      expect(await run(() => service.gmailCode())).toEqual({ available: false, code: null, link: null, expires_at: null });
       expect(encryption.decrypt).not.toHaveBeenCalled();
       expect(audit.log).not.toHaveBeenCalled();
     });

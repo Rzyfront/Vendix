@@ -9,7 +9,9 @@ import {
   INDUSTRY_METADATA,
   StoreIndustry,
   getModulesHiddenByIndustries,
+  industryGateCloses,
 } from '../../shared/constants/industry-modules.constant';
+import { STORE_TYPE_HIDDEN_MODULES, modulesHiddenByKitchen } from '../../shared/constants/store-type-modules.constant';
 import {
   MODULE_INDUSTRIES,
   type ModuleIndustry,
@@ -43,6 +45,16 @@ import {
 } from './access-gate.service';
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
+import {
+  LANDING_MODULES,
+  hideMenuItems,
+  orderMenuItems,
+  panelOfMenu,
+  resolvePanelOrder,
+  savedPanelHidden,
+  savedPanelOrder,
+} from '../utils/panel-order.util';
+import { registerStoreSwitchReset } from '../utils/store-scoped-cache';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { OrganizationStoreFiscalStatusService } from './organization-store-fiscal-status.service';
 import {
@@ -53,6 +65,7 @@ import {
   TEMPLATES_ROUTE,
   type TemplatesChannel,
 } from '../../shared/constants/templates-module.constant';
+import { PRINTERS_ROUTE } from '../../private/modules/store/settings/center/settings-center.constant';
 import type {
   OrganizationOperatingScope,
   OrganizationFiscalScope,
@@ -82,6 +95,9 @@ import {
  * vacío. Es el terminal de A.4 / B.1 / `storeDashboardGuard`.
  */
 export const PANEL_UI_TERMINAL_ROUTE = '/admin/settings/general';
+
+/** Where the modules of the whole store are turned on and off. */
+const STORE_MODULES_ROUTE = '/admin/settings/general/negocio?ajuste=modulos-tienda';
 
 /**
  * Pantalla a la que se envía a un usuario SIN módulos activos. Se diferencia
@@ -177,6 +193,10 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
   // QUI-1197: módulo Pagos; su API exige `store:payments:view`.
   '/admin/payments': ['store:payments:view'],
+  // T37.6: antes lo veía cualquiera con Configuración; su API exige este permiso.
+  '/admin/settings/payments': ['store:payment_methods:manage'],
+  // Vendix Print: equipos, impresoras y reglas. Quien solo imprime no la ve.
+  [PRINTERS_ROUTE]: ['store:vendix_print:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */
@@ -311,6 +331,41 @@ export class MenuFilterService {
   private gateRouteIndexCache: Record<string, string[]> | null = null;
   private orgRouteIndexCache: Record<string, string[]> | null = null;
 
+  /** QUI-1392: order of the panel for this person: theirs, the store's, the recommended one. */
+  readonly panelOrder = computed(() => this.resolveOrder(), {
+    equal: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  });
+  /** T99: same saved orders, but without one the first screen does not follow the menu. */
+  private readonly landingOrder = computed(() => this.resolveOrder(LANDING_MODULES));
+  private readonly panelOrder$ = toObservable(this.panelOrder);
+
+  private resolveOrder(modules?: readonly string[]) {
+    return resolvePanelOrder(
+      savedPanelOrder(this.authFacade.userSettings?.()?.config),
+      savedPanelOrder(this.authFacade.storeSettings?.()),
+      modules,
+    );
+  }
+
+  /** QUI-1392: what this person hid from their own menu («Mi panel»), by panel. */
+  private readonly panelHidden = computed(
+    () => {
+      const config = this.authFacade.userSettings?.()?.config;
+      return {
+        STORE_ADMIN: savedPanelHidden(config, 'STORE_ADMIN'),
+        ORG_ADMIN: savedPanelHidden(config, 'ORG_ADMIN'),
+      };
+    },
+    { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  private readonly panelHidden$ = toObservable(this.panelHidden);
+
+  constructor() {
+    // QUI-1395: al cambiar de entorno no hay recarga y los guards de entrada
+    // corren antes de montar el panel nuevo: el menú registrado es del anterior.
+    registerStoreSwitchReset(() => (this.menuTree = null));
+  }
+
   /**
    * Emits whenever an authorization prefilter flips, so `filterMenuItems`
    * re-runs. Its value is unused — the gates are read from the signals inside
@@ -321,22 +376,9 @@ export class MenuFilterService {
   private readonly authorizationGates$ = toObservable(
     computed(
       () =>
-        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
+        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.attendanceOn()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
     ),
   );
-
-  /**
-   * Modules hidden per store type.
-   * - physical/popup/kiosko: hide ecommerce (no online store)
-   * - online: hide POS and cash registers (no physical presence)
-   * - hybrid: show everything
-   */
-  private storeTypeHiddenModules: Record<string, string[]> = {
-    physical: ['ecommerce'],
-    popup: ['ecommerce'],
-    kiosko: ['ecommerce'],
-    online: ['pos', 'settings_cash_registers'],
-  };
 
   /**
    * Mapping between menu item labels and panel_ui module keys.
@@ -368,8 +410,8 @@ export class MenuFilterService {
 
     // STORE_ADMIN - Órdenes (padre + submódulos)
     Órdenes: 'orders',
-    'Ordenes de Venta': 'orders_sales',
-    'Ordenes de Compra': 'orders_purchase_orders',
+    'Órdenes de Venta': 'orders_sales',
+    'Órdenes de Compra': 'orders_purchase_orders',
     Cotizaciones: 'orders_quotations',
     // Contratos de obra (A.2, ADR-02, FB-02). La pagina y la entrada del
     // sidebar llegan con C.2; el mapeo existe desde ahora para que el filtro
@@ -426,7 +468,8 @@ export class MenuFilterService {
     // STORE_ADMIN - Reportes
     Reportes: 'reports',
 
-    // Caja Registradora (submodule of Configuración)
+    // Cajas (Finanzas, QUI-1228). The old label stays mapped for Vexi.
+    Cajas: 'settings_cash_registers',
     'Caja Registradora': 'settings_cash_registers',
 
     // Gastos
@@ -556,16 +599,12 @@ export class MenuFilterService {
 
   /**
    * Module keys hidden by a store setting (not by panel_ui). Today only the
-   * physical kitchen mode: comandas are printed, so the virtual KDS screen
-   * ("Comandas") makes no sense. Absent / null / 'virtual' hides nothing.
-   * KDS station configuration is a different entry and stays visible.
+   * physical kitchen mode.
    */
   private hiddenBySettings(
     settings: { restaurant?: { kitchen_mode?: string | null } } | null | undefined,
   ): string[] {
-    return settings?.restaurant?.kitchen_mode === 'physical'
-      ? ['restaurant_ops_kds']
-      : [];
+    return modulesHiddenByKitchen(settings?.restaurant?.kitchen_mode);
   }
 
   /**
@@ -579,6 +618,39 @@ export class MenuFilterService {
     // Register the tree so `currentMenuTree()`/`firstActiveModuleRoute()`
     // reflect the real sidebar (with audit-only items/badges) once mounted.
     this.menuTree = menuItems;
+    return this.filteredTree$(menuItems);
+  }
+
+  /**
+   * What the sidebar shows, for a screen that only reads it: it does not replace
+   * the tree the guards read. To know what the person can open, use
+   * `availableTree$`: here what they hid in «Mi panel» is already out.
+   */
+  filteredTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
+    return combineLatest([this.availableTree$(menuItems), this.panelHidden$]).pipe(
+      map(([available]) => this.withoutHidden(available)),
+    );
+  }
+
+  /**
+   * QUI-1392: takes out what the person hid in «Mi panel». It is a preference,
+   * not a permission: the guards do not read it, so a link still opens.
+   */
+  private withoutHidden(items: MenuItem[]): MenuItem[] {
+    return hideMenuItems(items, this.panelHidden()[panelOfMenu(items)], !!this.authFacade.isOwner?.());
+  }
+
+  /** The person hid this module (or the group it lives in) in «Mi panel». */
+  isHiddenByPerson(moduleKey: string): boolean {
+    const tree = this.currentMenuTree();
+    const item = this.findItemByModuleKey(tree, moduleKey);
+    if (!item) return false;
+    const shown = this.withoutHidden(tree).flatMap((entry) => [entry, ...(entry.children ?? [])]);
+    return !shown.some((entry) => entry.label === item.label && entry.route === item.route);
+  }
+
+  /** Whole menu the person may see, already sorted, before what they hid themselves. */
+  availableTree$(menuItems: MenuItem[]): Observable<MenuItem[]> {
     return combineLatest([
       this.authFacade.getVisibleModules$(),
       this.authFacade.userStoreType$,
@@ -595,6 +667,7 @@ export class MenuFilterService {
       // imperatively inside `map`, or the menu would not re-emit when the PQR
       // count flips from zero.
       this.authorizationGates$,
+      this.panelOrder$,
     ]).pipe(
       map(
         ([
@@ -654,7 +727,7 @@ export class MenuFilterService {
           // (login snapshot).
           const storeType = storeSettings?.general?.store_type || loginStoreType;
           const hiddenByStoreType =
-            this.storeTypeHiddenModules[storeType || ''] || [];
+            STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
 
           // The normal visible-modules selector intentionally removes fiscal
           // module keys while an area is inactive. Reader-only fallback items
@@ -682,7 +755,7 @@ export class MenuFilterService {
               | undefined) ?? 'STORE';
           // DT-17: same default as AuthFacade.fiscalScope and the selectors.
           const fiscalScope: OrganizationFiscalScope = resolveFiscalScope(organization);
-          return this.filterItemsRecursive(
+          const visible = this.filterItemsRecursive(
             menuItems,
             effectiveModules,
             operatingScope,
@@ -691,6 +764,8 @@ export class MenuFilterService {
             fallbackModuleKeys,
             userPermissions ?? [],
           );
+          // QUI-1392: last step, so the order never shows or hides anything.
+          return orderMenuItems(visible, this.panelOrder());
         },
       ),
     );
@@ -1077,7 +1152,7 @@ export class MenuFilterService {
     const hiddenBySettings = this.hiddenBySettings(settings);
     if (keys.every((key) => hiddenBySettings.includes(key))) return 'store_panel_ui';
     const storeType = settings?.general?.store_type || this.authFacade.userStoreType();
-    const hiddenByStoreType = this.storeTypeHiddenModules[storeType || ''] || [];
+    const hiddenByStoreType = STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
     if (keys.every((key) => hiddenByStoreType.includes(key))) return 'store_type';
     const rawPanel = this.authFacade.currentAppPanelUi();
     if (!rawPanel || typeof rawPanel !== 'object' || !keys.some((key) => (rawPanel as Record<string, unknown>)[key] === true)) return 'user_panel_ui';
@@ -1129,6 +1204,9 @@ export class MenuFilterService {
       if (!this.passesAuthorizationGates(item)) {
         return filtered;
       }
+      if (!this.sectionAllows(item)) {
+        return filtered;
+      }
       if (!this.canSeeFiscalSetup(item, (permission) => userPermissions.includes(permission))) {
         return filtered;
       }
@@ -1141,6 +1219,12 @@ export class MenuFilterService {
         : item;
       if (!menuItem) return filtered;
       item = menuItem;
+
+      // The permission checks above are its whole rule.
+      if (this.opensByPermissionOnly(item)) {
+        filtered.push(item.permissionOnly ? item : { ...item, permissionOnly: true });
+        return filtered;
+      }
 
       // Operating scope guard:
       //   - 'hide' → drop item (legacy behavior)
@@ -1159,6 +1243,17 @@ export class MenuFilterService {
       // still goes through the access gate (industry in enforce mode).
       if (item.panelUiOptOut) {
         if (!this.optOutPanelAllows(item)) {
+          // Switched off, the group keeps only its `permissionOnly` entries.
+          const children = this.filterItemsRecursive(
+            (item.children ?? []).filter((child) => this.opensByPermissionOnly(child)),
+            visibleModules,
+            operatingScope,
+            fiscalScope,
+            activeFiscalAreas,
+            fallbackModuleKeys,
+            userPermissions,
+          );
+          if (children.length) filtered.push({ ...item, children, _locked: locked });
           return filtered;
         }
         if (!this.applyAccessGate(this.gateKeysFor(item), true, 'sidebar', item.route)) {
@@ -1278,7 +1373,7 @@ export class MenuFilterService {
       // Only include if it has visible children
       else if (item.children && item.children.length > 0) {
         const filteredChildren = this.filterItemsRecursive(
-          item.children,
+          this.childrenOfOpenGroup(item.children),
           visibleModules,
           operatingScope,
           fiscalScope,
@@ -1406,7 +1501,7 @@ export class MenuFilterService {
           user_panel_ui: 'Activa Facturación en la configuración personal del panel para ver la bandeja.',
           subscription: '', permission: '', empty: '',
         };
-        return { visible: false, blockedBy: panelBlock, detail: detail[panelBlock], fixPath: panelBlock === 'store_panel_ui' || panelBlock === 'user_panel_ui' ? '/admin/settings/general' : null };
+        return { visible: false, blockedBy: panelBlock, detail: detail[panelBlock], fixPath: panelBlock === 'store_panel_ui' ? STORE_MODULES_ROUTE : panelBlock === 'user_panel_ui' ? '/admin/settings/general' : null };
       }
       if (this.resolveScopeOutcome(menuItem, this.authFacade.operatingScope()) === 'hide') {
         return { visible: false, blockedBy: 'operating_scope', detail: 'Este módulo no corresponde al modo de operación de la organización.', fixPath: '/admin/settings/general' };
@@ -1548,7 +1643,7 @@ export class MenuFilterService {
           blockedBy: 'store_panel_ui',
           detail:
             'El módulo está desactivado para toda la tienda en la configuración de módulos del panel. El propietario o un administrador puede volver a activarlo.',
-          fixPath: '/admin/settings/general',
+          fixPath: STORE_MODULES_ROUTE,
         };
       }
 
@@ -1558,7 +1653,7 @@ export class MenuFilterService {
           visible: false,
           blockedBy: 'store_panel_ui',
           detail:
-            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración > Mesas > Cocina.',
+            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración → Industria → Restaurante.',
           fixPath: '/admin/settings/general/mesas',
         };
       }
@@ -1567,13 +1662,24 @@ export class MenuFilterService {
       const storeType =
         settings?.general?.store_type || this.authFacade.userStoreType();
       const hiddenByStoreType =
-        this.storeTypeHiddenModules[storeType || ''] || [];
+        STORE_TYPE_HIDDEN_MODULES[storeType || ''] || [];
       if (moduleKeys.every((key) => hiddenByStoreType.includes(key))) {
         return {
           visible: false,
           blockedBy: 'store_type',
           detail: `La tienda está configurada como "${storeType}", y en esa modalidad este módulo no se usa.`,
           fixPath: '/admin/settings/general',
+        };
+      }
+
+      // QUI-1228: the entry also closes with the section it belongs to.
+      if (!this.sectionAllows(menuItem)) {
+        return {
+          visible: false,
+          blockedBy: 'user_panel_ui',
+          detail:
+            'Configuración está apagada para tu usuario o para la tienda, y este módulo depende de ella. Pídele a un administrador que la active.',
+          fixPath: null,
         };
       }
 
@@ -1590,7 +1696,8 @@ export class MenuFilterService {
       if (
         !this.authFacade.isOwner() &&
         !moduleKeys.some((key) => this.isUserModuleVisible(key)) &&
-        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true)
+        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true) &&
+        !this.grantedWithoutModule(menuItem)
       ) {
         return {
           visible: false,
@@ -1660,7 +1767,7 @@ export class MenuFilterService {
         blockedBy: 'permission',
         detail: this.appsCatalogEnabled()
           ? 'Necesitas el permiso de lectura de Apps para ver el catálogo de aplicaciones.'
-          : 'El módulo Apps está apagado en esta tienda. El propietario lo enciende en Configuración > General > Negocio.',
+          : 'El módulo Apps está apagado en esta tienda. El propietario lo enciende en Configuración → Equipo y acceso → Módulo Apps.',
         fixPath: null,
       };
     }
@@ -1751,6 +1858,9 @@ export class MenuFilterService {
     if (item.route === '/admin/scheduled-orders' && !this.scheduledOrdersEnabled()) {
       return false;
     }
+    if (item.route === '/admin/reports/attendance' && !this.attendanceOn()) {
+      return false;
+    }
     if (item.route === '/admin/settings/ai-agents' && !this.canConfigureAiAgents()) {
       return false;
     }
@@ -1829,12 +1939,16 @@ export class MenuFilterService {
 
   /**
    * Árbol de menú actual (layout real si ya se montó, o el del sidebar en
-   * frío). Usado por `panelUiGuard`, `storeDashboardGuard` y el redirect de
+   * frío), SIN el orden de la persona: `findItemByModuleKey` toma la primera
+   * entrada con la key y no debe cambiar de respuesta al ordenar el menú.
+   * Quien necesite el orden visible usa `orderMenuItems` con `panelOrder()`.
+   * Usado por `panelUiGuard`, `storeDashboardGuard` y el redirect de
    * B.1, que corren antes de que el layout se monte — por eso el default es el
    * árbol del sidebar y no un array vacío.
    *
    * QUI-1099 (decisión 20B, derivada de QUI-773): al abrir el panel desde cero
-   * el admin entra al primer módulo visible de SU menú lateral. Antes la carga
+   * el admin entra al primer módulo visible de SU menú lateral (desde T99, solo
+   * si alguien guardó un orden; si no, manda `LANDING_MODULES`). Antes la carga
    * en frío usaba el orden del catálogo (`STORE_MODULE_CATALOG`), que difiere
    * del sidebar; el catálogo y el editor «Módulos del Panel» no se reordenan.
    */
@@ -2083,11 +2197,11 @@ export class MenuFilterService {
     // sidebar and the Apps card keep them visible with a lock
     // (`isIndustryLocked`); a URL or a Vexi navigation is blocked and the
     // caller opens the industry paywall. Every other key follows the mode.
-    const alwaysEnforced =
-      industryDenied &&
-      verdicts.every((verdict) => isIndustryAlwaysEnforced(verdict.key));
-    const block =
-      industryDenied && (alwaysEnforced || this.accessGate.mode() === 'enforce');
+    const block = industryGateCloses(
+      keys,
+      verdicts[0].industries,
+      this.accessGate.mode() === 'enforce',
+    );
     const reported = industryDenied
       ? verdicts[0]
       : (verdicts.find((verdict) => verdict.layer !== 'industry') ?? verdicts[0]);
@@ -2199,8 +2313,10 @@ export class MenuFilterService {
   }
 
   /**
-   * Primera ruta navegable de un módulo activo, en el orden del árbol recibido
-   * (o del sidebar en frío si llega vacío). Es el terminal de la cadena de fallback: nunca devuelve `null`.
+   * Primera ruta navegable de un módulo activo, del árbol recibido o del sidebar
+   * en frío si llega vacío. Sigue el orden que guardó la persona o la tienda
+   * (QUI-1392); sin él, `LANDING_MODULES`, que no cambia con el menú (T99).
+   * Es el terminal de la cadena de fallback: nunca devuelve `null`.
    *
    * - Si hay un módulo activo → su primera ruta.
    * - Si NO hay módulos activos:
@@ -2209,7 +2325,8 @@ export class MenuFilterService {
    *       cuando ni siquiera la config global de panel del catálogo tiene
    *       rutas — rarísimo; igual se le da el terminal para no quedar en
    *       blanco.
-   *     - **no-owner con cero módulos** → `PANEL_UI_NO_ACCESS_ROUTE`. Es el
+   *     - **no-owner con cero módulos** → la pantalla `permissionOnly` que
+   *       tenga permitida (Impresoras) o `PANEL_UI_NO_ACCESS_ROUTE`. Es el
    *       caso del bug C1(2): usuario que termina en `/admin/settings/general`
    *       sin tener nada activo, debiera ver "sin acceso" + cerrar sesión.
    *
@@ -2224,15 +2341,64 @@ export class MenuFilterService {
     // árbol del sidebar en frío (QUI-1099; antes el catálogo), que pasa por
     // el mismo filtro. El terminal correcto (NO_ACCESS
     // para no-owner, TERMINAL para owner) sale sin condicional nuevo.
-    const tree = modules?.length ? modules : this.coldMenuTree();
-    const route = this.firstVisibleRoute(tree);
+    const tree = orderMenuItems(modules?.length ? modules : this.coldMenuTree(), this.landingOrder());
+    // Lo que la persona ocultó no es su página de llegada, salvo que no quede otra.
+    const route = this.firstVisibleRoute(this.withoutHidden(tree)) ?? this.firstVisibleRoute(tree);
     if (route) return route;
     if (this.authFacade.isOwner()) return PANEL_UI_TERMINAL_ROUTE;
-    return PANEL_UI_NO_ACCESS_ROUTE;
+    return this.firstPermissionOnlyRoute(tree) ?? PANEL_UI_NO_ACCESS_ROUTE;
+  }
+
+  /** Its module is off for this person, but they were given `permissionOpens`. */
+  private grantedWithoutModule(item: MenuItem): boolean {
+    return (
+      !!item.permissionOpens &&
+      this.authFacade.hasPermission(item.permissionOpens) &&
+      !this.authFacade.isOwner() &&
+      !this.authFacade.isAdmin() &&
+      !this.moduleKeysFor(item).some((key) => this.isUserModuleVisible(key))
+    );
+  }
+
+  private opensByPermissionOnly(item: MenuItem): boolean {
+    return !!item.permissionOnly || (this.grantedWithoutModule(item) && this.diagnose(item).visible);
+  }
+
+  /** Primera pantalla `permissionOnly` que el usuario puede abrir, aunque su grupo esté apagado. */
+  private firstPermissionOnlyRoute(items: MenuItem[]): string | null {
+    for (const item of items) {
+      if (this.opensByPermissionOnly(item)) {
+        if (
+          item.route &&
+          this.passesAuthorizationGates(item) &&
+          this.holdsAnyPermission(item, (permission) => this.authFacade.hasPermission(permission))
+        ) {
+          return item.route;
+        }
+        continue;
+      }
+      const child = item.children?.length ? this.firstPermissionOnlyRoute(item.children) : null;
+      if (child) return child;
+    }
+    return null;
+  }
+
+  /**
+   * Children of a group without a key of its own. With all the others switched
+   * off (for the person or the store), a `leavesWithGroup` entry goes too, so
+   * the group is really off. It is only the menu: the link still opens.
+   */
+  private childrenOfOpenGroup(children: MenuItem[]): MenuItem[] {
+    const staying = children.filter((child) => !child.leavesWithGroup);
+    if (staying.length === children.length) return children;
+    return staying.some((child) => this.optOutPanelAllows(child)) ? children : staying;
   }
 
   private firstVisibleRoute(items: MenuItem[]): string | null {
     for (const item of items) {
+      // Una pantalla que solo se configura no compite como página de llegada:
+      // es el último recurso antes de «sin acceso» (`firstPermissionOnlyRoute`).
+      if (this.opensByPermissionOnly(item)) continue;
       if (
         item.fiscalReadFallback &&
         (!this.matchesFiscalScope(item, this.authFacade.fiscalScope()) ||
@@ -2263,7 +2429,7 @@ export class MenuFilterService {
         // Un grupo sin ruta propia (header de grupo) cae a su primer hijo visible.
         if (item.route) return item.route;
         if (item.children?.length) {
-          const child = this.firstVisibleRoute(item.children);
+          const child = this.firstVisibleRoute(this.childrenOfOpenGroup(item.children));
           if (child) return child;
         }
       }
@@ -2280,6 +2446,11 @@ export class MenuFilterService {
     return (item.panelUiAnyOf ?? []).filter(
       (key) => key !== 'orders_scheduled' || this.scheduledOrdersOn(),
     );
+  }
+
+  /** QUI-1375 · A store that does not keep attendance has no attendance report. */
+  private attendanceOn(): boolean {
+    return this.authFacade.storeSettings()?.attendance?.enabled === true;
   }
 
   /**
@@ -2379,10 +2550,26 @@ export class MenuFilterService {
   }
 
   /**
+   * QUI-1228: verdict of `panelUiSectionKey`, the same opt-out rule the entry
+   * inherited as a child of Configuración (owner always passes).
+   */
+  private sectionAllows(item: MenuItem): boolean {
+    if (!item.panelUiSectionKey) return true;
+    return this.optOutPanelAllows({
+      label: '',
+      icon: '',
+      panelUiKey: item.panelUiSectionKey,
+      ownerAlwaysVisible: true,
+    });
+  }
+
+  /**
    * QUI-1213: true when the sidebar entry that owns `url` (longest route
    * prefix in `tree`), or one of its ancestors, is an opt-out entry
-   * (`panelUiOptOut`) switched off for this user. E.g. «Configuración»
-   * blocked closes `/admin/settings/users`. The URL guards apply it to
+   * (`panelUiOptOut`) switched off for this user, or hangs from a switched
+   * off section (`panelUiSectionKey`). E.g. «Configuración»
+   * blocked closes `/admin/settings/users`, but not its `permissionOnly`
+   * entries. The URL guards apply it to
    * non-owners so a link opens exactly what the sidebar shows.
    */
   closedByOptOutPanel(url: string, tree: MenuItem[]): boolean {
@@ -2405,8 +2592,12 @@ export class MenuFilterService {
       }
     };
     walk(tree, []);
+    const target = best.chain.at(-1);
+    if (target && this.opensByPermissionOnly(target)) return false;
     return best.chain.some(
-      (item) => !!item.panelUiOptOut && !this.optOutPanelAllows(item),
+      (item) =>
+        (!!item.panelUiOptOut && !this.optOutPanelAllows(item)) ||
+        !this.sectionAllows(item),
     );
   }
 

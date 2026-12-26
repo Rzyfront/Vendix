@@ -108,6 +108,26 @@ describe('OrdersService.assignShipping — impuesto del envío', () => {
     expect(data).toMatchObject({ ...EMPTY_SHIPPING_TAX, shipping_cost: 12000, grand_total: 22800 });
   });
 
+  it('cotiza como el Punto de Venta: sin ítems libres ni líneas canceladas', async () => {
+    const line = { product_id: 7, quantity: 2, total_price: 20000, order_item_taxes: [{ tax_amount: 3800 }], products: { weight: 1.5, product_type: 'physical' } };
+    prisma.orders.findFirst
+      .mockResolvedValueOnce({ id: 10, store_id: 1, state: 'created', subtotal_amount: 20000, tax_amount: 3800, discount_amount: 0 })
+      .mockResolvedValueOnce({
+        addresses_orders_shipping_address_idToaddresses: { country_code: 'CO', city: 'Bogotá' },
+        order_items: [
+          line,
+          { ...line, product_id: 8, cancelled_at: new Date() },
+          { product_id: null, quantity: 1, total_price: 90000, order_item_taxes: [] },
+        ],
+      });
+    const calculateRates = jest.fn().mockResolvedValue([{ method_id: 4, rate_id: 31, cost: 9000 }]);
+    service.shippingCalculatorService = { calculateRates };
+    await service.assignShipping(10, { shipping_method_id: 4, auto_calculate: true });
+    expect(calculateRates.mock.calls[0][1]).toEqual([
+      { product_id: 7, quantity: 2, price: 23800, weight: 3, product_type: 'physical' },
+    ]);
+  });
+
   it('sin tarifa (solo método + costo): copia vacía', async () => {
     await service.assignShipping(10, { shipping_method_id: 4, shipping_cost: 5000 });
     expect(snapshotForRate).not.toHaveBeenCalled();

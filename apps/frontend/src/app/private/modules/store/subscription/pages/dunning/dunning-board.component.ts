@@ -21,6 +21,7 @@ import {
 import { SubscriptionFacade } from '../../../../../../core/store/subscription/subscription.facade';
 import * as SubscriptionActions from '../../../../../../core/store/subscription/subscription.actions';
 import { SupportRequestModalComponent } from '../../components/support-request-modal/support-request-modal.component';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * G6 — Dunning board.
@@ -37,6 +38,7 @@ import { SupportRequestModalComponent } from '../../components/support-request-m
   selector: 'app-dunning-board',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     CardComponent,
     ButtonComponent,

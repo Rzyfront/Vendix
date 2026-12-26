@@ -23,7 +23,14 @@ import { NotificationsSseService } from '../../store/notifications/notifications
 import { NotificationsService } from '../../store/notifications/notifications.service';
 import { StorePaymentMethodsService } from '../../store/payments/services/store-payment-methods.service';
 import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
-import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
+import { getPaidTowardSale } from '../../store/payments/services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../store/orders/shared/refund-cancelled-lines.util';
+import {
+  creditOrderBalanceDue,
+  creditSettledCents,
+  withCreditReceivable,
+  type CreditReceivable,
+} from '../../store/payments/utils/order-balance-sync.util';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
@@ -100,6 +107,11 @@ export interface ResolveByTokenResult {
    * carril `session_closed`, cuyo mensaje al comensal es distinto).
    */
   session_moved?: boolean;
+  /**
+   * Solo en recargas (`resume`): la cuenta de esa visita ya no está abierta. No
+   * se vuelve a abrir ni se entrega la de quien ocupe la mesa ahora.
+   */
+  session_closed?: boolean;
 }
 
 /**
@@ -172,6 +184,8 @@ export interface BillItemView {
    * are passed through untouched to avoid double-signing.
    */
   image_url: string | null;
+  /** Miniatura firmada de `image_url` (aditivo). Puede no existir en S3. */
+  thumbnail_url: string | null;
   /** Adiciones de la línea (nombre y nota). Su valor ya está en el precio. */
   addons: string[];
   /**
@@ -213,7 +227,7 @@ export interface BillView {
   } | null;
   /** Sum of settled payments against this order (see `dinerPaidAmount`). */
   total_paid: number;
-  /** Outstanding amount the diner still owes (`grand_total − total_paid`). */
+  /** Outstanding amount the diner still owes (see `dinerBalanceDue`). */
   balance_due: number;
   /**
    * QUI-1351 — manual payments still waiting for the cash register, so the diner
@@ -248,10 +262,25 @@ const DINER_RECEIPT_WINDOW_SECONDS = 60 * 60;
 
 /** QUI-1343 — what `dinerPaidAmount` reads from the order. */
 const DINER_PAID_SELECT = {
+  id: true,
+  store_id: true,
+  grand_total: true,
+  tip_amount: true,
   total_paid: true,
+  remaining_balance: true,
   payment_form: true,
   active_financial_split_id: true,
-  payments: { select: { state: true, amount: true, withheld_amount: true } },
+  refunds: COMPLETED_REFUNDS_NET_SELECT,
+  payments: {
+    select: {
+      id: true,
+      state: true,
+      amount: true,
+      withheld_amount: true,
+      paid_at: true,
+      gateway_response: true,
+    },
+  },
 } satisfies Prisma.ordersSelect;
 
 /**
@@ -265,8 +294,25 @@ function dinerPaidAmount(
 ): number {
   const stored = Number(order?.total_paid ?? 0);
   if (!order || order.active_financial_split_id != null) return stored;
-  const settled = getSettledOrderAmount(order).toNumber();
-  return order.payment_form === '2' ? Math.max(stored, settled) : settled;
+  if (order.payment_form === '2') {
+    return Math.max(stored, creditSettledCents(order.payments) / 100);
+  }
+  return Math.max(getPaidTowardSale(order).toNumber(), 0);
+}
+
+/** QUI-1360 — what the diner owes, with the same rule as the staff screen. */
+function dinerBalanceDue(
+  order:
+    | (Prisma.ordersGetPayload<{ select: typeof DINER_PAID_SELECT }> & {
+        receivable: CreditReceivable | null;
+      })
+    | null,
+  grandTotal: number,
+): number {
+  if (order?.payment_form === '2' && order.active_financial_split_id == null) {
+    return creditOrderBalanceDue(order, order.payments);
+  }
+  return Math.max(Math.round((grandTotal - dinerPaidAmount(order)) * 100) / 100, 0);
 }
 
 /**
@@ -418,10 +464,13 @@ export class EcommerceTablesService {
    *   tener persistida para este token. Su ausencia preserva exactamente el
    *   comportamiento anterior; cuando llega, habilita el marcador
    *   `session_moved` (ver `ResolveByTokenResult`).
+   * @param resume El comensal recargó la página de una visita en curso: solo se
+   *   lee el estado, sin abrir cuenta, marcar la mesa ni avisar al mesero.
    */
   async resolveByToken(
     token: string,
     knownSessionId?: number,
+    resume = false,
   ): Promise<ResolveByTokenResult> {
     if (!token || typeof token !== 'string') {
       throw new VendixHttpException(
@@ -456,7 +505,38 @@ export class EcommerceTablesService {
 
     let session_id: number | undefined;
 
-    switch (behavior) {
+    // La cuenta que el comensal ya tenía sigue abierta en esta mesa: reescanear
+    // lo devuelve a ella, sin efectos nuevos.
+    let activeSession =
+      resume || knownSessionId != null
+        ? await this.tablesService.getActiveSession(table.id)
+        : null;
+    const same_session =
+      knownSessionId != null && activeSession?.id === knownSessionId;
+    if (same_session) session_id = knownSessionId;
+
+    // HIGH-6 — defensa en frío contra el cambio de mesa. El comensal puede
+    // llegar sin SSE (recarga dura, pestaña reabierta) trayendo en su
+    // `localStorage` una sesión que ya no vive aquí. Sólo se marca
+    // `session_moved` cuando esa sesión sigue ABIERTA en OTRA mesa: si se
+    // cerró, el carril correcto es `session_closed`, no éste.
+    // Va antes de los efectos: reabrir el link de la mesa anterior no debe abrir
+    // allí otra cuenta, ocuparla ni llamar al mesero.
+    let session_moved = false;
+    if (
+      knownSessionId != null &&
+      knownSessionId !== (activeSession?.id ?? null)
+    ) {
+      const previousSession = await this.prisma.table_sessions.findFirst({
+        where: { id: knownSessionId, closed_at: null },
+        select: { table_id: true },
+      });
+      session_moved =
+        !!previousSession && previousSession.table_id !== table.id;
+    }
+    const is_new_scan = !resume && !same_session && !session_moved;
+
+    switch (is_new_scan ? behavior : null) {
       case 'menu_only':
         // No-op — the diner sees the digital menu only.
         break;
@@ -489,17 +569,26 @@ export class EcommerceTablesService {
         break;
 
       default:
-        // Unknown behavior — fall back to menu_only (safest).
+        // Reload / same account, or unknown behavior (menu_only, safest).
         break;
     }
+
+    const session_closed =
+      resume &&
+      !same_session &&
+      !session_moved &&
+      (knownSessionId != null || behavior === 'open_tab');
 
     // Step 4 — resolve the identity attached to the table's active session
     // (if any) so the welcome wizard can pre-fill / skip the identity step.
     // Works for every mode: `open_tab` just opened one; the others may still
     // have a POS-opened session. Derived SERVER-SIDE from `orders.customer_id`.
     let customer: { id: number; name: string } | null = null;
-    const activeSession = await this.tablesService.getActiveSession(table.id);
-    if (activeSession) {
+    if (is_new_scan) {
+      activeSession = await this.tablesService.getActiveSession(table.id);
+    }
+    // Visita terminada: quien ocupa la mesa ahora es otro grupo.
+    if (activeSession && !session_closed && !session_moved) {
       customer = await this.resolveOrderCustomer(activeSession.order_id);
     }
 
@@ -517,24 +606,6 @@ export class EcommerceTablesService {
       }
     }
 
-    // HIGH-6 — defensa en frío contra el cambio de mesa. El comensal puede
-    // llegar sin SSE (recarga dura, pestaña reabierta) trayendo en su
-    // `localStorage` una sesión que ya no vive aquí. Sólo se marca
-    // `session_moved` cuando esa sesión sigue ABIERTA en OTRA mesa: si se
-    // cerró, el carril correcto es `session_closed`, no éste.
-    let session_moved = false;
-    if (
-      knownSessionId != null &&
-      knownSessionId !== (activeSession?.id ?? null)
-    ) {
-      const previousSession = await this.prisma.table_sessions.findFirst({
-        where: { id: knownSessionId, closed_at: null },
-        select: { table_id: true },
-      });
-      session_moved =
-        !!previousSession && previousSession.table_id !== table.id;
-    }
-
     return {
       store_id,
       table: { id: table.id, name: table.name },
@@ -546,6 +617,7 @@ export class EcommerceTablesService {
       customer,
       ...(session_id !== undefined && { session_id }),
       ...(session_moved && { session_moved: true }),
+      ...(session_closed && { session_closed: true }),
     };
   }
 
@@ -1028,8 +1100,6 @@ export class EcommerceTablesService {
       where: { id: session.order_id },
       select: {
         currency: true,
-        grand_total: true,
-        tip_amount: true,
         // `remaining_balance` is not read: it is refreshed only when a payment
         // is applied and stays 0 on an unpaid draft tab while items accumulate.
         // The live balance is `grand_total` − settled payments.
@@ -1143,6 +1213,7 @@ export class EcommerceTablesService {
           tax_amount: Math.max(Math.round((lineTotalGross - netTotal) * 100) / 100, 0),
           cancelled_at: it.cancelled_at ?? null,
           image_url: signedImageUrl,
+          thumbnail_url: await this.s3Service.signThumbnailUrl(rawImageUrl),
           addons: orderItemAddonLabels(it.order_item_options),
           // QUI-1152: the diner sees only the text a person wrote, never the
           // schedule marker (`[BOOKING:{...}]`).
@@ -1153,7 +1224,10 @@ export class EcommerceTablesService {
 
     const grandTotal = Number(orderRow?.grand_total ?? order?.grand_total ?? 0);
     const totalPaid = dinerPaidAmount(orderRow);
-    const balanceDue = Math.max(Math.round((grandTotal - totalPaid) * 100) / 100, 0);
+    const balanceDue = dinerBalanceDue(
+      orderRow && (await withCreditReceivable(this.prisma, orderRow)),
+      grandTotal,
+    );
 
     // Propina sugerida (informativa). Base = productos brutos del bill.
     let suggestedTip: BillView['suggested_tip'] = null;
@@ -1493,8 +1567,6 @@ export class EcommerceTablesService {
     const order = await this.prisma.orders.findFirst({
       where: { id: session.order_id },
       select: {
-        id: true,
-        grand_total: true,
         currency: true,
         ...DINER_PAID_SELECT,
       },
@@ -1505,13 +1577,13 @@ export class EcommerceTablesService {
     // Cuenta dividida: la orden principal es informativa; se cobra por cuenta.
     assertNoActiveFinancialSplit(order);
 
-    // Outstanding balance = grand_total − settled payments, same as getBill.
-    // `remaining_balance` stays 0 on an unpaid draft tab, so it is not used.
+    // Outstanding balance, same as getBill. `remaining_balance` stays 0 on an
+    // unpaid draft tab, so only a credit order uses it.
     const currencyCode = order.currency ?? 'COP';
-    const balanceDue =
-      Math.round(
-        Math.max(Number(order.grand_total) - dinerPaidAmount(order), 0) * 100,
-      ) / 100;
+    const balanceDue = dinerBalanceDue(
+      await withCreditReceivable(this.prisma, order),
+      Number(order.grand_total),
+    );
 
     // Default to the full outstanding balance when the diner does not pass
     // an explicit amount (full-bill pay). A client-supplied amount is

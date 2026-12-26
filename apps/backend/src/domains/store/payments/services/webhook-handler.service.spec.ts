@@ -97,3 +97,38 @@ describe('WebhookHandlerService payment.failed notice event', () => {
     expect(payment.state).toBe('failed');
   });
 });
+
+describe('WebhookHandlerService — pago rechazado y cancelación automática (QUI-1311)', () => {
+  const reject = async (cancelled_at: Date | null, payments: unknown[] = []) => {
+    const cancelOrder = jest.fn().mockResolvedValue({});
+    const order = {
+      id: 12, store_id: 3, state: 'pending_payment', active_financial_split_id: null,
+      order_items: [{ cancelled_at, quantity: 1, refunded_qty: 0 }],
+      payment_form: '1', grand_total: 100000, payments,
+    };
+    const handler = new WebhookHandlerService(
+      { withoutScope: () => ({ orders: { findUnique: async () => order } }) } as any,
+      {} as any,
+      { runInStoreContext: (_id: number, fn: () => unknown) => fn() } as any,
+      { cancelOrder } as any,
+      {} as any, {} as any, {} as any,
+    );
+    await (handler as any).cancelOrderIfOpen(12, 'failed', {});
+    return cancelOrder;
+  };
+
+  it('no cierra sola una orden sin ítems activos', async () => {
+    expect(await reject(new Date())).not.toHaveBeenCalled();
+  });
+
+  it('una orden con ítems activos se sigue cancelando', async () => {
+    expect(await reject(null)).toHaveBeenCalledTimes(1);
+  });
+
+  it('si otro pago ya cubre la orden, el rechazo no la cancela ni devuelve ese pago', async () => {
+    const paid = { id: 1, state: 'succeeded', amount: 100000, withheld_amount: 0 };
+    const declined = { id: 2, state: 'failed', amount: 100000, withheld_amount: 0 };
+    expect(await reject(null, [paid, declined])).not.toHaveBeenCalled();
+    expect(await reject(null, [declined])).toHaveBeenCalledTimes(1);
+  });
+});

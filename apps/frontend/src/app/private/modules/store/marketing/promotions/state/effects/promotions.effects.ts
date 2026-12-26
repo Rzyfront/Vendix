@@ -8,6 +8,7 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils/api-erro
 import { PromotionsService } from '../../services/promotions.service';
 import { PromotionsActions } from '../actions/promotions.actions';
 import { selectPromotionsState } from '../selectors/promotions.selectors';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 @Injectable()
 export class PromotionsEffects {
@@ -25,7 +26,7 @@ export class PromotionsEffects {
         this.promotions_service
           .getPromotions({
             page: state.page,
-            limit: state.limit,
+            limit: initialPageSize(state.limit),
             search: state.search || undefined,
             sort_by: state.sort_by,
             sort_order: state.sort_order,

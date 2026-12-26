@@ -163,7 +163,10 @@ export class SchedulingRecordHostComponent {
           .cancelReservation(booking.id)
           .pipe(takeUntilDestroyed(this.destroyRef))
           .subscribe({
-            next: () => this.afterChange('Reserva cancelada'),
+            next: (result) => {
+              this.afterChange('Reserva cancelada');
+              for (const warning of result?.warnings ?? []) this.toast.warning(warning, undefined, 10000);
+            },
             // Una reserva con anticipo puede negarse (p. ej. STATION_BOOKING_004): se muestra por qué.
             error: (err) =>
               this.toast.error(extractApiErrorMessage(err) || 'Error al cancelar la reserva'),

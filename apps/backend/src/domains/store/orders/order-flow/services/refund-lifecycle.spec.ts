@@ -361,6 +361,7 @@ describe('RefundFlowService — gate de ciclo de vida (pasos 1+2, CP-REFUND-FLOW
       });
 
     it('(a) un reembolso que falla por pasarela re-agrega el caché (sus líneas quedan en 0)', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: 1, state: 'finished' }]);
       mockGateway.reversePaymentWithProcessor.mockResolvedValue({
         status: 'failed',
         message: 'rechazado por la pasarela',
@@ -369,21 +370,22 @@ describe('RefundFlowService — gate de ciclo de vida (pasos 1+2, CP-REFUND-FLOW
       const result = await (service as any).dispatchRefundProcessor(gatewayOrder(), { id: 999 }, 1000);
 
       expect(result.status).toBe('failed');
-      expect(mockPrisma.refunds.update).toHaveBeenCalledWith({
-        where: { id: 999 },
+      expect(mockPrisma.refunds.updateMany).toHaveBeenCalledWith({
+        where: { id: 999, state: { in: ['processing', 'pending_approval'] } },
         data: expect.objectContaining({ state: 'failed' }),
       });
       expect(mockCoverageService.recomputeLineCache).toHaveBeenCalledWith(mockPrisma, 1);
     });
 
     it('(a) si la pasarela lanza, el refund cae a failed y también re-agrega', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: 1, state: 'finished' }]);
       mockGateway.reversePaymentWithProcessor.mockRejectedValue(new Error('red caída'));
 
       const result = await (service as any).dispatchRefundProcessor(gatewayOrder(), { id: 999 }, 1000);
 
       expect(result.status).toBe('failed');
-      expect(mockPrisma.refunds.update).toHaveBeenCalledWith({
-        where: { id: 999 },
+      expect(mockPrisma.refunds.updateMany).toHaveBeenCalledWith({
+        where: { id: 999, state: { in: ['processing', 'pending_approval'] } },
         data: expect.objectContaining({ state: 'failed' }),
       });
       expect(mockCoverageService.recomputeLineCache).toHaveBeenCalledWith(mockPrisma, 1);

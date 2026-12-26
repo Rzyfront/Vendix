@@ -2,6 +2,7 @@ import { lockOrderLifecycle } from '../../../orders/order-flow/order-lifecycle-l
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import { AuditResource } from '@common/audit/audit.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
@@ -25,8 +26,16 @@ import {
   createBatchAwareExploders,
   expandProduction,
 } from '../../../kitchen-fire/addon-consumption';
+import { stockLineAddonConsumption } from '../../../kitchen-fire/addon-return';
+import {
+  PARTIAL_DISPOSITION_ACTION,
+  disposedLeavesFromAudits,
+  netConsumedOfPartialDispositions,
+} from '../../../kitchen-fire/partial-disposition.util';
 import { StockValidatorService } from './stock-validator.service';
 import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
+import { claimDeliveryRows, retryWhileStockBusy } from '../helpers/stock-lock.helper';
+import { runStockBatch, stockBatchOf } from '../helpers/stock-batch.helper';
 
 /**
  * Options that drive a single delivery-commit run. The same contract is shared
@@ -90,7 +99,43 @@ export interface CommitOpts {
    * before — this flag changes nothing for them.
    */
   allowNegativeOnShortfall?: boolean;
+  /** QUI-1402 — seriales que salieron en cada línea. */
+  onSerialsSold?: (serials: SoldSerial[]) => void;
 }
+
+export interface SoldSerial {
+  id: number;
+  serial_number: string;
+}
+
+/** Línea vendida de la que sale una reposición. */
+export interface ReplacedLine {
+  id: number;
+  order_id: number;
+  product_id: number | null;
+  product_variant_id: number | null;
+  product_name: string | null;
+  quantity: number;
+  stock_units_consumed: number | null;
+  cost_price: Prisma.Decimal | null;
+  fulfillment_destination: string | null;
+  inventory_committed: boolean | null;
+  inventory_consumed_at_fire: boolean | null;
+  products: {
+    track_inventory: boolean | null;
+    product_type: string | null;
+    is_combo: boolean | null;
+  } | null;
+  product_variants: { track_inventory_override: boolean | null } | null;
+}
+
+/** Lo que `units` le costaron a la venta: la regla de `lineCogsSql`. */
+export const soldCostOf = (
+  line: Pick<ReplacedLine, 'quantity' | 'stock_units_consumed' | 'cost_price'>,
+  units: number,
+): number =>
+  (Number(line.cost_price ?? 0) * (line.stock_units_consumed ?? line.quantity) * units) /
+  line.quantity;
 
 export interface CommitResult {
   totalCost: number;
@@ -310,7 +355,18 @@ export class OrderStockCommitService {
    * in lockstep instead of duplicating the direct_delivery serial guard, the
    * per-line loop and the end-of-commit reservation sweep.
    */
-  private async runOrderCommit(
+  private runOrderCommit(
+    orderId: number,
+    opts: CommitOpts,
+    tx: Prisma.TransactionClient,
+    itemIdFilter: Set<number> | null,
+  ): Promise<CommitResult> {
+    return runStockBatch(tx, () =>
+      this.runOrderCommitInBatch(orderId, opts, tx, itemIdFilter),
+    );
+  }
+
+  private async runOrderCommitInBatch(
     orderId: number,
     opts: CommitOpts,
     tx: Prisma.TransactionClient,
@@ -368,6 +424,7 @@ export class OrderStockCommitService {
       return { totalCost: 0, committedItemCount: 0 };
     }
 
+    stockBatchOf(tx)?.hint(order.order_items ?? []);
     const isRestaurant = storeIsRestaurant((order as any).stores?.industries);
     const posMatcher = this.buildPosMatcher(opts.posSelection);
     const serialSelectionByLine = new Map<number, PosSelection>();
@@ -784,6 +841,216 @@ export class OrderStockCommitService {
   }
 
   /**
+   * QUI-1402 — sale una reposición sin cobro de una línea ya vendida. Sale lo mismo que
+   * salió con la venta (empaque, componentes del combo, insumos de la receta, adiciones),
+   * en proporción a `units`. No marca la línea vendida: sus movimientos siguen siendo
+   * solo los de la venta, que son la base de un reembolso posterior.
+   * Sin existencias lanza `INV_STOCK_002`, salvo que la tienda permita sobreventa.
+   * `untracked_cost` es lo que costó sin pasar por el inventario (producto sin control,
+   * servicio): completa el costo que llevaba la venta y no se asienta.
+   */
+  async commitReplacement(
+    line: ReplacedLine,
+    units: number,
+    opts: {
+      store_id: number;
+      reason: string;
+      user_id?: number;
+      serial_ids?: number[];
+      afterCommit: Array<() => void>;
+    },
+    tx: Prisma.TransactionClient,
+  ): Promise<{ total_cost: number; untracked_cost: number; serials: SoldSerial[] }> {
+    const serials: SoldSerial[] = [];
+    const policy = await this.stockValidator!.resolveInventoryPolicy(opts.store_id, tx);
+    const own = (row: { product_id: number }) => row.product_id === line.product_id;
+    const leaves = await this.replacementLeaves(line, units, opts.store_id, tx);
+    const sold_leaves = leaves.length;
+    const addons = await stockLineAddonConsumption(tx, line.id);
+    for (const addon of addons ? await addons.of(units) : []) {
+      leaves.push({
+        product_id: addon.product_id,
+        product_variant_id: addon.variant_id ?? null,
+        quantity: addon.quantity,
+      });
+    }
+
+    const products: Array<{
+      id: number;
+      name: string | null;
+      track_inventory: boolean | null;
+      product_type: string | null;
+    }> = leaves.length
+      ? await tx.products.findMany({
+          where: { id: { in: [...new Set(leaves.map((leaf) => leaf.product_id))] } },
+          select: { id: true, name: true, track_inventory: true, product_type: true },
+        })
+      : [];
+    const variant_ids = leaves.flatMap((leaf) => leaf.product_variant_id ?? []);
+    const variants = variant_ids.length
+      ? await tx.product_variants.findMany({
+          where: { id: { in: variant_ids } },
+          select: { id: true, track_inventory_override: true },
+        })
+      : [];
+    const serial_location = opts.serial_ids?.length
+      ? (
+          await tx.inventory_serial_numbers.findFirst({
+            where: { id: { in: opts.serial_ids } },
+            select: { location_id: true },
+          })
+        )?.location_id
+      : null;
+
+    let total_cost = 0;
+    let sold_cost = 0;
+    let is_untracked = sold_leaves === 0;
+    for (const [index, leaf] of leaves.entries()) {
+      const product = products.find((row) => row.id === leaf.product_id);
+      const variant = variants.find((row) => row.id === leaf.product_variant_id);
+      const track_inventory = !!(variant?.track_inventory_override ?? product?.track_inventory);
+      // Un insumo sigue la regla de cocina de la tienda, igual que al venderlo.
+      const allow_negative =
+        policy.allowOversell ||
+        (policy.allowIngredientOveruse && line.products?.product_type === 'prepared' && !own(leaf));
+      const res = await this.processLine(
+        {
+          product_id: leaf.product_id,
+          product_variant_id: leaf.product_variant_id,
+          quantity: leaf.quantity,
+          track_inventory,
+          product_type: product?.product_type ?? null,
+          product_name: own(leaf) ? line.product_name : (product?.name ?? null),
+          order_item_id: null,
+          skip_claim: true,
+          location_id_override: own(leaf) ? serial_location : null,
+          posSelection: own(leaf) ? { serial_ids: opts.serial_ids } : undefined,
+        },
+        {
+          movementType: 'stock_out',
+          blockOnInsufficient: !allow_negative,
+          allowNegativeOnShortfall: allow_negative,
+          consumeSerials: true,
+          reason: opts.reason,
+          userId: opts.user_id,
+          afterCommit: opts.afterCommit,
+          onSerialsSold: (sold_serials) => serials.push(...sold_serials),
+        },
+        // Una reposición no tiene reserva: ninguna remisión lleva el id 0.
+        'dispatch_note',
+        0,
+        false,
+        opts.store_id,
+        tx,
+      );
+      total_cost += res.cost;
+      // Las adiciones no hacen parte del costo de la venta.
+      if (index < sold_leaves) {
+        sold_cost += res.cost;
+        if (!track_inventory || product?.product_type === 'service') is_untracked = true;
+      }
+    }
+    return {
+      total_cost,
+      untracked_cost: is_untracked ? Math.max(0, soldCostOf(line, units) - sold_cost) : 0,
+      serials,
+    };
+  }
+
+  /**
+   * Qué sale para reponer `units`. Los movimientos de la venta no sirven para un producto o
+   * un combo: una remisión anulada y entregada otra vez los repite, y una parcial los deja
+   * cortos. Solo un plato sale de ellos, porque la cocina lo descuenta una sola vez.
+   */
+  private async replacementLeaves(
+    line: ReplacedLine,
+    units: number,
+    store_id: number,
+    tx: Prisma.TransactionClient,
+  ): Promise<Array<{ product_id: number; product_variant_id: number | null; quantity: number }>> {
+    const { product_id } = line;
+    if (product_id == null) return [];
+    const sold = Number(line.quantity);
+    const stock_units = resolveLineStockUnits(units, sold, line.stock_units_consumed);
+    if (line.products?.is_combo === true) {
+      const combo = (await loadComboLeaves(tx, store_id, [product_id])).get(product_id);
+      if (combo?.length) {
+        return combo.map((leaf) => ({
+          product_id: leaf.product_id,
+          product_variant_id: null,
+          quantity: Number((leaf.quantity * stock_units).toFixed(6)),
+        }));
+      }
+    }
+    const itself = [
+      { product_id, product_variant_id: line.product_variant_id, quantity: stock_units },
+    ];
+    // Lo producido sale del inventario como cualquier producto cuando se entrega.
+    if (!lineConsumesOwnStock(line) && line.inventory_committed === true) return itself;
+    const consumed = await this.consumedByLine(line, tx);
+    if (
+      line.inventory_consumed_at_fire === true ||
+      consumed.some((row) => row.product_id !== product_id)
+    ) {
+      return consumed.map((row) => ({
+        ...row,
+        quantity: Math.round((row.quantity * units) / sold),
+      }));
+    }
+    const is_plain = line.products?.product_type !== 'prepared' && lineConsumesOwnStock(line);
+    return consumed.length > 0 || is_plain ? itself : [];
+  }
+
+  /** Lo que sacó del inventario una línea vendida, sin lo que ya se canceló de ella. */
+  async consumedByLine(
+    line: { id: number; order_id: number },
+    tx: Prisma.TransactionClient,
+  ): Promise<
+    Array<{
+      product_id: number;
+      product_variant_id: number | null;
+      quantity: number;
+      unit_cost?: number;
+    }>
+  > {
+    const rows = await tx.inventory_transactions.findMany({
+      where: { order_item_id: line.id, quantity_change: { lt: 0 } },
+      select: {
+        product_id: true, product_variant_id: true, quantity_change: true,
+        unit_cost: true, total_cost: true,
+      },
+    });
+    if (rows.length === 0) return [];
+    const audits = await tx.audit_logs.findMany({
+      where: {
+        resource: AuditResource.ORDERS,
+        resource_id: line.order_id,
+        action: PARTIAL_DISPOSITION_ACTION,
+        metadata: { path: ['order_item_id'], equals: line.id },
+      },
+      select: { metadata: true },
+    });
+    const leaves = new Map<
+      string,
+      { product_id: number; product_variant_id: number | null; quantity: number; cost: number }
+    >();
+    for (const row of netConsumedOfPartialDispositions(rows, disposedLeavesFromAudits(audits))) {
+      const key = `${row.product_id}:${row.product_variant_id}`;
+      const leaf = leaves.get(key) ?? {
+        product_id: row.product_id, product_variant_id: row.product_variant_id,
+        quantity: 0, cost: 0,
+      };
+      leaf.quantity += Math.abs(row.quantity_change);
+      leaf.cost += Math.abs(Number(row.total_cost ?? 0));
+      leaves.set(key, leaf);
+    }
+    return [...leaves.values()].map(({ cost, ...leaf }) => ({
+      ...leaf,
+      unit_cost: leaf.quantity > 0 ? cost / leaf.quantity : 0,
+    }));
+  }
+
+  /**
    * Commit stock for a dispatch note being delivered. Maps
    * `dispatch_note_items` → lines. Reservations are keyed by the PAR
    * `(refType, refId)`: `('order', sales_order_id ?? order_id)` cuando la
@@ -793,13 +1060,43 @@ export class OrderStockCommitService {
    * número. When the remisión links to an order (`order_id`), the matching
    * `order_items` are flagged `inventory_committed` (same product/variant
    * claim-once matching as POS).
+   *
+   * QUI-1365 — without `tx` the whole note is delivered in ONE transaction that
+   * first takes every row it will write ({@link claimDeliveryRows}): several
+   * notes of the same product (a route sheet) no longer overwrite each other's
+   * balance. Events are published after the commit.
    */
   async commitDispatchDelivery(
     dispatchNote: any,
     opts: CommitOpts,
     tx?: Prisma.TransactionClient,
   ): Promise<CommitResult> {
-    const db: any = tx ?? this.prisma;
+    if (tx) return this.runDispatchCommit(dispatchNote, opts, tx, false);
+
+    let afterCommit: Array<() => void> = [];
+    const result = await retryWhileStockBusy(() => {
+      afterCommit = [];
+      return this.prisma.$transaction(
+        (client: Prisma.TransactionClient) =>
+          this.runDispatchCommit(dispatchNote, { ...opts, afterCommit }, client, true),
+        { timeout: 20_000, maxWait: 15_000 },
+      ) as Promise<CommitResult>;
+    });
+    for (const publish of afterCommit) {
+      try { publish(); } catch (error) {
+        this.logger.warn(`Stock committed; notification failed: ${(error as Error).message}`);
+      }
+    }
+    return result;
+  }
+
+  private async runDispatchCommit(
+    dispatchNote: any,
+    opts: CommitOpts,
+    tx: Prisma.TransactionClient,
+    claimRows: boolean,
+  ): Promise<CommitResult> {
+    const db: any = tx;
 
     let items = dispatchNote?.dispatch_note_items as any[] | undefined;
     if (!items) {
@@ -875,6 +1172,21 @@ export class OrderStockCommitService {
         })
       : [];
     const variantMap = new Map<number, any>(variants.map((v) => [v.id, v]));
+
+    // Before reading any balance or `inventory_committed` flag.
+    if (claimRows) {
+      await claimDeliveryRows(tx, {
+        orderId: dispatchNote.order_id ?? null,
+        reservedForType: reservationRefType,
+        reservedForId: reservationRefId,
+        productIds: [
+          ...new Set([
+            ...productIds,
+            ...[...comboLeavesById.values()].flat().map((leaf) => leaf.product_id),
+          ]),
+        ],
+      });
+    }
 
     // Only order-linked remisiones have order_items to flag as committed.
     // (sales_order-linked remisiones settle their own sales_order_items; there
@@ -1252,7 +1564,8 @@ export class OrderStockCommitService {
         );
       }
       // Dispatch delivery: goods already left physically — deduct the
-      // remainder from the intended location (floor 0) and raise an alert
+      // remainder from the intended location (floor 0, or below it when
+      // the store allows overselling) and raise an alert
       // instead of blocking.
       const candidateLocationId =
         line.location_id_override ??
@@ -1274,7 +1587,8 @@ export class OrderStockCommitService {
       this.logger.warn(
         `[commit] Stock insuficiente al entregar (no bloqueante) — product ${line.product_id}` +
           `${variant ? ` variant ${variant}` : ''} disponible ${allocation.available} requerido ${qty} ` +
-          `loc ${fallbackLocationId} ref ${reservationRefId}; se deduce con piso 0.`,
+          `loc ${fallbackLocationId} ref ${reservationRefId}; ` +
+          `${opts.allowNegativeOnShortfall ? 'sobreventa activa: el saldo queda en negativo' : 'se deduce con piso 0'}.`,
       );
       opts.onShortfall?.({
         product_id: line.product_id,
@@ -1295,6 +1609,7 @@ export class OrderStockCommitService {
         slices,
         line.posSelection,
         tx,
+        opts.onSerialsSold,
       );
     }
 
@@ -1350,6 +1665,7 @@ export class OrderStockCommitService {
     slices: StockAllocationSlice[],
     posSelection: PosSelection | undefined,
     tx?: Prisma.TransactionClient,
+    onSold?: CommitOpts['onSerialsSold'],
   ): Promise<void> {
     if (!(await this.serialEnforcement.isSerialized(product_id, tx))) {
       return;
@@ -1429,6 +1745,8 @@ export class OrderStockCommitService {
       }
       if (sold?.serial_number) soldSerialNumbers.push(sold.serial_number);
     }
+
+    onSold?.(serialIds.map((id, index) => ({ id, serial_number: soldSerialNumbers[index] ?? '' })));
 
     // Immutable snapshot (CSV of serial_number strings) on the line.
     if (order_item_id != null) {

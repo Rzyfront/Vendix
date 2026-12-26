@@ -1,8 +1,13 @@
 import { belongsToSale } from '../../../payments/utils/credit-payment-legs.util';
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import { isPreDeliveryRefundState } from '../order-action-policy.util';
 import { bankAccountAvailableInStoreWhere } from '@common/helpers/bank-account-availability.helper';
-import { onlinePaymentBlocksOriginalRefund } from './refund-flow.service';
+import {
+  onlinePaymentBlocksOriginalRefund,
+  paidWithoutCardOnWompi,
+  selectRefundChannelPayments,
+} from './refund-flow.service';
 
 export interface RefundMethodOption {
   value: 'original_payment' | 'cash' | 'bank_transfer' | 'store_credit';
@@ -38,6 +43,8 @@ export interface AvailableRefundMethods {
  *     QUI-1287: no se ofrece si la venta a crédito tiene un abono en línea
  *     aprobado, ni si un pago en línea convive con otros métodos
  *     (`onlinePaymentBlocksOriginalRefund`; `createRefund` lo rechaza igual).
+ *     QUI-1359: tampoco si Wompi cobró por un medio sin tarjeta
+ *     o si no se ha entregado ningún producto.
  *
  *   - `cash`: siempre disponible. La caja se valida al ejecutar el refund;
  *     exigir `pos.cash_register.enabled` aquí dejaba a la tienda muda en
@@ -61,6 +68,8 @@ export class RefundMethodsService {
       select: {
         store_id: true,
         customer_id: true,
+        state: true,
+        order_items: { where: { cancelled_at: null }, select: { delivered_at: true } },
         payments: {
           where: {
             state: { in: ['succeeded', 'pending', 'partially_refunded'] },
@@ -112,7 +121,25 @@ export class RefundMethodsService {
       { id: orderId, store_id: order.store_id },
       order.payments,
     );
-    const originalPaymentAvailable = hasPayments && !onlineBlocked;
+    // QUI-1359 — Wompi solo anula pagos con tarjeta: PSE, Nequi y demás no se
+    // ofrecen, en vez de fallar al enviar.
+    const wompiPayments = order.payments.filter(
+      (p) => p.store_payment_method?.system_payment_method?.type === 'wompi',
+    );
+    const withoutCard = selectRefundChannelPayments(wompiPayments).some(
+      paidWithoutCardOnWompi,
+    );
+    // Y no devuelve lo que aún no se entrega (`REFUND_PRE_DELIVERY_GATEWAY_001`).
+    const paidByWompi =
+      selectRefundChannelPayments(order.payments)[0]?.store_payment_method
+        ?.system_payment_method?.type === 'wompi';
+    const undelivered =
+      paidByWompi &&
+      isPreDeliveryRefundState(order.state) &&
+      order.order_items.length > 0 &&
+      order.order_items.every((line) => line.delivered_at == null);
+    const originalPaymentAvailable =
+      hasPayments && !onlineBlocked && !withoutCard && !undelivered;
 
     const methods: RefundMethodOption[] = [
       {
@@ -124,7 +151,11 @@ export class RefundMethodsService {
           ? undefined
           : onlineBlocked
             ? 'La venta tiene un pago en línea que no se puede devolver por aquí. Elige efectivo, transferencia o billetera.'
-            : 'La orden no tiene pagos registrados',
+            : withoutCard
+              ? 'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera.'
+              : undelivered
+                ? 'Mientras la venta no se haya entregado, su pago en línea no se puede devolver por aquí. Elige efectivo, transferencia o billetera.'
+                : 'La orden no tiene pagos registrados',
       },
       {
         value: 'cash',

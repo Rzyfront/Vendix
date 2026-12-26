@@ -10,6 +10,7 @@ import {
   MetricChartComponent,
   TimeRangeSelectorComponent,
   SlowEndpointsComponent,
+  SlowRequestsComponent,
 } from '../../components';
 import { MonitoringService } from '../../services';
 import {
@@ -26,7 +27,8 @@ import {
     StatsComponent,
     MetricChartComponent,
     TimeRangeSelectorComponent,
-    SlowEndpointsComponent
+    SlowEndpointsComponent,
+    SlowRequestsComponent,
   ],
   template: `
     <div class="space-y-6">
@@ -140,6 +142,12 @@ import {
         [endpoints]="performanceSnapshot()?.slowestEndpoints ?? null"
         [loading]="loadingPerformance()"
       ></app-slow-endpoints>
+
+      <app-slow-requests
+        [requests]="performanceSnapshot()?.slowRequests ?? []"
+        [pools]="performanceSnapshot()?.dbPools ?? []"
+        [loading]="loadingPerformance()"
+      ></app-slow-requests>
 
       <!-- Error & Event Loop Charts -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">

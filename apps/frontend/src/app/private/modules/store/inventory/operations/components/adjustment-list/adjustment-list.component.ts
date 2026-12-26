@@ -20,6 +20,7 @@ import {
 
 // Interfaces
 import { InventoryAdjustment, AdjustmentType } from '../../../interfaces';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-adjustment-list',
@@ -39,7 +40,7 @@ export class AdjustmentListComponent {
   readonly isLoading = input<boolean>(false);
   readonly paginationData = input({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

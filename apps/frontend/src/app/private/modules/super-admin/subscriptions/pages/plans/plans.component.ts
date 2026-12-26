@@ -16,6 +16,7 @@ import { EmptyStateComponent } from '../../../../../../shared/components/empty-s
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { PaginationComponent } from '../../../../../../shared/components/pagination/pagination.component';
 import { ResponsiveDataViewComponent, TableColumn, TableAction, ItemListCardConfig } from '../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-plans',
@@ -179,7 +180,7 @@ export class PlansComponent {
 
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

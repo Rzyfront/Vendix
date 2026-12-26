@@ -14,7 +14,7 @@ import { Router } from '@angular/router';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { bookingNoteText } from '../../../../../../shared/utils/booking-note.util';
 import {
   productionOrderDetailRoute,
@@ -337,7 +337,7 @@ export class ScheduleDetailModalComponent {
   }
 
   formatDateTime(iso: string | null): string {
-    return iso ? formatStoreDateTime(iso, this.settings.timezone()) : '';
+    return iso ? formatPanelDateTime(iso, this.settings.timezone()) : '';
   }
 
   describeChange(c: ScheduledOrderChange): string {

@@ -9,6 +9,11 @@ import {
 } from '../../src/common/constants/lodging-roles.constant';
 import { IMPORT_PERMISSIONS } from '../../src/domains/store/imports/contracts/imports-contract';
 
+/** Vendix Print: enviar a imprimir y resolver una falla. */
+const VENDIX_PRINT_PRINT = 'store:vendix_print:print';
+/** QUI-1375: cada persona ve sus asistencias, sea cual sea su rol. */
+const ATTENDANCE_SELF = 'store:attendance:self';
+
 /**
  * permisos-roles F2 (12-dic-2026): permisos de LECTURA u operación que cada
  * rol base ya debía tener por su propósito y por los módulos que su panel por
@@ -159,6 +164,7 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
  * Vex no cambia: sigue siendo de owner y admin.
  */
 export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
+  ATTENDANCE_SELF,
   // Contabilidad · lectura
   'store:accounting:chart_of_accounts:read',
   'store:accounting:fiscal_periods:read',
@@ -206,6 +212,8 @@ export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
   'store:accounting:fiscal_periods:update',
   'store:accounting:bank_reconciliation:create',
   'store:accounting:bank_reconciliation:update',
+  'store:accounting:bank_reconciliation:reopen',
+  'store:accounting:bank_reconciliation:approve_adjustments',
   'store:accounting:budgets:create',
   'store:accounting:budgets:update',
   // Activos fijos: el seed solo tiene `:write` (crea y edita; borrar es `:delete`).
@@ -228,6 +236,17 @@ export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
   // Impuestos de venta (sin :delete)
   'store:taxes:create',
   'store:taxes:update',
+  // T37.5: aprobar en lista el impuesto de los productos (Excel y Vex).
+  'store:products:taxes:approve',
+];
+
+/**
+ * T37.5 y T37.7 (Rafael, 23-dic-2026): estas aprobaciones son solo del dueño y
+ * del contador. Ni `admin` ni `manager` las reciben por sus filtros amplios.
+ */
+const OWNER_OR_ACCOUNTANT_ONLY: readonly string[] = [
+  'store:products:taxes:approve',
+  'store:accounting:bank_reconciliation:approve_adjustments',
 ];
 
 export interface SeedPermissionsResult {
@@ -699,6 +718,14 @@ export async function seedPermissionsAndRoles(
       name: 'store:products:bulk_update',
       description: 'Edición masiva de productos (preview y aplicación)',
       path: '/api/store/products/bulk-edit',
+      method: 'POST',
+    },
+    // T37.5: aprobar cambios de impuestos en lista. La edición masiva sola no basta.
+    {
+      name: 'store:products:taxes:approve',
+      description:
+        'Aprobar cambios de impuestos de varios productos (Excel, Vex y edición masiva)',
+      path: '/api/store/products/taxes/excel/apply',
       method: 'POST',
     },
 
@@ -2064,6 +2091,13 @@ export async function seedPermissionsAndRoles(
       description:
         'Escribir configuración de tienda (metadata, templates, email)',
       path: '/api/store/settings',
+      method: 'POST',
+    },
+    // T37.6: Configuración → Métodos de pago (ver la pantalla y cambiarla).
+    {
+      name: 'store:payment_methods:manage',
+      description: 'Ver y configurar los métodos de pago de la tienda',
+      path: '/api/store/payment-methods/enable/:systemMethodId',
       method: 'POST',
     },
     {
@@ -3608,6 +3642,28 @@ export async function seedPermissionsAndRoles(
       method: 'GET',
     },
 
+    // Vendix Print: configurar es de dueño/admin/gerente; `print` lo llevan los
+    // roles que ya imprimen; ticket y factura piden además poder abrirlos, así que
+    // cocina solo maneja comandas (migración 20270427091000_vendix_print_permissions).
+    {
+      name: 'store:vendix_print:read',
+      description: 'Ver equipos, impresoras y reglas de Vendix Print',
+      path: '/api/store/vendix-print/agents',
+      method: 'GET',
+    },
+    {
+      name: 'store:vendix_print:manage',
+      description: 'Vincular equipos y configurar impresoras y reglas de Vendix Print',
+      path: '/api/store/vendix-print/pairing-codes',
+      method: 'POST',
+    },
+    {
+      name: 'store:vendix_print:print',
+      description: 'Enviar a imprimir con Vendix Print y resolver fallas de impresión',
+      path: '/api/store/vendix-print/jobs',
+      method: 'POST',
+    },
+
     // Nómina - Empleados
     {
       name: 'store:payroll:employees:create',
@@ -4101,6 +4157,19 @@ export async function seedPermissionsAndRoles(
       description: 'Eliminar cuentas bancarias, transacciones y conciliaciones',
       path: '/api/store/accounting/bank-reconciliation/accounts/:id',
       method: 'DELETE',
+    },
+    {
+      name: 'store:accounting:bank_reconciliation:reopen',
+      description: 'Reabrir una conciliación bancaria cerrada',
+      path: '/api/store/accounting/bank-reconciliation/reconciliations/:id/reopen',
+      method: 'POST',
+    },
+    // T37.7: aprobar, registrar o descartar ajustes de la conciliación.
+    {
+      name: 'store:accounting:bank_reconciliation:approve_adjustments',
+      description: 'Aprobar los ajustes de la conciliación bancaria',
+      path: '/api/store/accounting/bank-reconciliation/reconciliations/:id/adjustments/approve',
+      method: 'POST',
     },
 
     // ──── Presupuestos ────
@@ -5282,6 +5351,50 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/users/management',
       method: 'PATCH',
     },
+    // QUI-1228: Configuración → Seguridad (store/security — solo owner/admin)
+    {
+      name: 'store:security:read',
+      description:
+        'Ver sesiones, intentos de acceso y auditoría de la tienda',
+      path: '/api/store/security/*',
+      method: 'GET',
+    },
+    {
+      name: 'store:security:sessions:close',
+      description: 'Cerrar sesiones del personal de la tienda',
+      path: '/api/store/security/sessions/*',
+      method: 'DELETE',
+    },
+    // QUI-1375: Asistencia. Ver lo propio es de todo el personal; lo demás,
+    // de owner/admin.
+    {
+      name: 'store:attendance:self',
+      description:
+        'Ver mis propias asistencias',
+      path: '/api/store/attendance/me/records',
+      method: 'GET',
+    },
+    {
+      name: 'store:attendance:read',
+      description:
+        'Ver el reporte de asistencia, quién está ahora y descargarlo',
+      path: '/api/store/attendance/records',
+      method: 'GET',
+    },
+    {
+      name: 'store:attendance:correct',
+      description:
+        'Corregir entradas y salidas del personal con motivo',
+      path: '/api/store/attendance/corrections',
+      method: 'POST',
+    },
+    {
+      name: 'store:attendance:configure',
+      description:
+        'Configurar la asistencia y excluir personas',
+      path: '/api/store/attendance/settings',
+      method: 'PUT',
+    },
 
     // PQR (Peticiones, Quejas, Reclamos) — canal público/privado
     {
@@ -5384,6 +5497,21 @@ export async function seedPermissionsAndRoles(
       description: 'Crear, listar y revocar las API keys de la tienda',
       path: '/api/store/integrations/api-keys',
       method: 'POST',
+    },
+    // QUI-1385: conectar una IA externa (solo owner/admin por ahora).
+    {
+      name: 'store:integrations:mcp',
+      description:
+        'Conectar una inteligencia artificial con los permisos propios',
+      path: '/api/store/integrations/mcp/connections',
+      method: 'GET',
+    },
+    {
+      name: 'store:integrations:mcp:manage',
+      description:
+        'Encender la conexión con inteligencias artificiales y desconectar las de todo el personal',
+      path: '/api/store/integrations/mcp/settings',
+      method: 'PUT',
     },
     {
       name: 'store:work_groups:manage',
@@ -5730,7 +5858,8 @@ export async function seedPermissionsAndRoles(
       !p.name.startsWith('superadmin:users:') &&
       !isPlatformPermission(p.name) &&
       !p.name.includes('system.test') &&
-      !p.name.includes('users.impersonate'),
+      !p.name.includes('users.impersonate') &&
+      !OWNER_OR_ACCOUNTANT_ONLY.includes(p.name),
   );
   const adminSync = await syncRolePermissions(
     client,
@@ -5796,7 +5925,8 @@ export async function seedPermissionsAndRoles(
       // persona, retenciones de la tienda (Formulario 220), reportes contables
       // con la bitácora de Vex, exógena, consolidación y Cartera de
       // organización quedan «Para decidir».
-      FISCAL_SUPERVISOR_READ_GAPS_F2.includes(p.name),
+      FISCAL_SUPERVISOR_READ_GAPS_F2.includes(p.name) ||
+      p.name === ATTENDANCE_SELF,
   );
 
   const fiscalSupervisorSync = await syncRolePermissions(
@@ -5840,8 +5970,17 @@ export async function seedPermissionsAndRoles(
       // Gestión de usuarios de tienda (incl. su panel_ui) es exclusiva de
       // owner/admin por decisión de negocio: manager NO administra usuarios.
       !p.name.startsWith('store:users:') &&
+      // QUI-1228: sesiones y auditoría del personal siguen la misma regla.
+      !p.name.startsWith('store:security:') &&
+      // QUI-1375: reporte, correcciones y configuración de asistencia, igual.
+      (p.name === ATTENDANCE_SELF ||
+        !p.name.startsWith('store:attendance:')) &&
       // QUI-1284: corregir el vendedor sigue a la gestión de usuarios.
       p.name !== 'store:orders:seller:update' &&
+      // QUI-1330 (P11): reabrir lo conciliado es del dueño, el administrador o el contador.
+      p.name !== 'store:accounting:bank_reconciliation:reopen' &&
+      // T37.5 y T37.7: impuestos en lista y ajustes, solo dueño o contador.
+      !OWNER_OR_ACCOUNTANT_ONLY.includes(p.name) &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).
       p.name !== 'store:crm_campaigns:send' &&
@@ -5854,6 +5993,8 @@ export async function seedPermissionsAndRoles(
       p.name !== 'store:work_groups:manage' &&
       // API keys: credenciales de integración, solo owner/admin (§5.5).
       p.name !== 'store:integrations:api_keys' &&
+      // QUI-1385: conectar una IA externa saca datos de la tienda: owner/admin.
+      !p.name.startsWith('store:integrations:mcp') &&
       // Documentos recibidos en el espacio de organización requieren un rol
       // ORG_ADMIN; el gerente conserva únicamente los tres permisos de tienda.
       !p.name.startsWith('organization:invoicing:received:') &&
@@ -6010,7 +6151,11 @@ export async function seedPermissionsAndRoles(
       // store:pos:access (incluye reembolsos), store:price-tiers:read (sin
       // apply_pricing_tier rompe el cobro) ni store:settings:read (abre pagos
       // y cuentas bancarias): «Para decidir».
-      SUPERVISOR_READ_GAPS_F2.includes(p.name),
+      SUPERVISOR_READ_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT ||
+      p.name === ATTENDANCE_SELF,
+
   );
 
   const supervisorSync = await syncRolePermissions(
@@ -6071,7 +6216,11 @@ export async function seedPermissionsAndRoles(
       // remisiones (mueven inventario), store:customers:create (abre la carga
       // masiva y la importación con IA de clientes) ni store:settings:read
       // (abre pagos y cuentas bancarias): «Para decidir».
-      EMPLOYEE_OPERATION_GAPS_F2.includes(p.name),
+      EMPLOYEE_OPERATION_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT ||
+      p.name === ATTENDANCE_SELF,
+
   );
 
   const employeeSync = await syncRolePermissions(
@@ -6262,6 +6411,9 @@ export async function seedPermissionsAndRoles(
       // listado respondía 403. Solo leer: crear, editar y convertir llevan
       // precios y quedan «Para decidir».
       CASHIER_READ_GAPS_F2.includes(p.name) ||
+      // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+      p.name === VENDIX_PRINT_PRINT ||
+      p.name === ATTENDANCE_SELF ||
       // NO store:layaway:create (r1 H2): LayawayService.create acepta
       // unit_price/discount_amount del cliente sin exigir
       // store:pos:price_override, y sin store:layaway:read el POS cae en una
@@ -6340,6 +6492,7 @@ export async function seedPermissionsAndRoles(
       p.name === 'store:cash_registers:reports' ||
       // Notificaciones - lectura
       p.name === 'store:notifications:read' ||
+      p.name === ATTENDANCE_SELF ||
       // Resolvers públicos + health
       p.name === 'domains.resolve' ||
       p.name === 'domains.check' ||
@@ -6445,6 +6598,9 @@ export async function seedPermissionsAndRoles(
     // promociones y KDS). Solo leer: abrir/cerrar turno de KDS,
     // cupones, listas de precios y crear/editar reservas quedan «Para decidir».
     ...WAITER_READ_GAPS_F2,
+    // Impresión directa (Vendix Print): mandar a imprimir y resolver fallas.
+    VENDIX_PRINT_PRINT,
+    ATTENDANCE_SELF,
   ];
 
   const waiterPermissions = allPermissions.filter((p) =>
@@ -6536,6 +6692,10 @@ export async function seedPermissionsAndRoles(
     'store:production_orders:read',
     'store:production_orders:create',
     'store:production_orders:update',
+    // Vendix Print: solo comandas. Ticket y factura llevan dinero y piden además
+    // un permiso que cocina no tiene (POS_DOCUMENT_PERMISSIONS, ADR-10).
+    VENDIX_PRINT_PRINT,
+    ATTENDANCE_SELF,
   ];
 
   const kitchenPermissions = allPermissions.filter((p) =>
@@ -6626,7 +6786,7 @@ export async function seedPermissionsAndRoles(
   ];
   for (const [role, names] of manufacturingRolePermissions) {
     const ids = allPermissions
-      .filter((p) => names.includes(p.name))
+      .filter((p) => names.includes(p.name) || p.name === ATTENDANCE_SELF)
       .map((p) => p.id);
     const sync = await syncRolePermissions(client, role.id, ids, role.name);
     assignmentsCreated += sync.added;

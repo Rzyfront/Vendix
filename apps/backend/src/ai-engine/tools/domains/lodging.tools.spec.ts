@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { AIToolRegistry } from '../ai-tool-registry';
@@ -224,8 +225,26 @@ describe('quote_lodging_availability (H9.1)', () => {
         CTX,
       )) as string,
     );
+    expect(result.total).toBe(0);
     expect(result.room_types).toEqual([]);
     expect(result.note).toContain('huéspedes');
+  });
+
+  it('caps the room types at 30 and reports the real total', async () => {
+    const { tool, bookingEngine } = setup();
+    bookingEngine.search.mockResolvedValue({
+      ...SEARCH_RESULT,
+      room_types: Array.from({ length: 35 }, () => SEARCH_RESULT.room_types[0]),
+    });
+    const result = JSON.parse(
+      (await tool.handler!(
+        { arrival_date: '2026-11-10', departure_date: '2026-11-13', adults: 2 },
+        CTX,
+      )) as string,
+    );
+    expect(result.room_types).toHaveLength(30);
+    expect(result.total).toBe(35);
+    expect(result.has_more).toBe(true);
   });
 
   it('rejects malformed stays without searching', async () => {
@@ -440,7 +459,7 @@ describe('create_lodging_deposit_link (H9.3)', () => {
     const result = JSON.parse((await link.handler!(ARGS, CTX)) as string);
 
     expect(deposits.createLink).toHaveBeenCalledWith(31, { amount: 100000, request_id: expect.any(String) });
-    expect(result).toEqual({
+    expect(withoutReadBack(result)).toEqual({
       reservation_number: 'RES-0031',
       guest: 'Juan Pérez',
       amount: 100000,
@@ -592,6 +611,26 @@ describe('send_lodging_precheckin (H9.4)', () => {
     });
     expect(result.next_step).toBeDefined();
     expect(result.applied).toBeUndefined();
+  });
+
+  it('QUI-1371: a resend is never confirmed by the log of the earlier email', async () => {
+    const { precheckin, guestMessages } = setup();
+    guestMessages.precheckinArrivals.mockResolvedValue(
+      arrivals({
+        arrivals: arrivals().arrivals.map((a) => ({ ...a, reminder_sent: a.reservation_id === 32 })),
+      }),
+    );
+    guestMessages.sendPrecheckinNow.mockResolvedValue({ sent: ['RES-0032'], failed: ['RES-0031'] });
+    const onlyResent = JSON.parse((await precheckin.handler!({}, CTX)) as string);
+    expect(onlyResent).toMatchObject({ sent: 1, verificado: false });
+
+    guestMessages.sendPrecheckinNow.mockResolvedValue({ sent: ['RES-0031', 'RES-0032'], failed: [] });
+    const mixed = JSON.parse((await precheckin.handler!({}, CTX)) as string);
+    expect(mixed.quedo).toEqual({
+      envios_registrados: 0,
+      sin_registro: ['RES-0031'],
+      reenvios_sin_comprobar: ['RES-0032'],
+    });
   });
 
   it('records nothing applied when no email went out', async () => {

@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
-import { CashSessionCloseReport } from '../services/pos-cash-register.service';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
+import { CashSessionCloseReport, REVERSALS_FAILED_NOTE } from '../services/pos-cash-register.service';
 
 /**
  * Etiquetas de método de pago: el backend manda `method` crudo, sin label.
@@ -337,7 +337,10 @@ export function cashDiffLabel(diff: number | null | undefined): string {
         <div class="csr-row csr-strong csr-highlight"><span>Total cobrado</span><span class="csr-num">{{ sl.grand_total | currency }}</span></div>
         <div class="csr-row"><span>Ticket promedio</span><span class="csr-num">{{ sl.average_ticket | currency }}</span></div>
         @if (cancelled(); as c) {
-          <div class="csr-row"><span>Canceladas / reembolsadas ({{ c.count }})</span><span class="csr-num">{{ c.total | currency }}</span></div>
+          <div class="csr-row"><span>{{ r.reversals ? 'Cobradas y luego anuladas' : 'Canceladas / reembolsadas' }} ({{ c.count }})</span><span class="csr-num">{{ c.total | currency }}</span></div>
+        }
+        @if (r.reversals_failed) {
+          <p class="csr-empty" role="status" data-testid="reversals-failed">{{ reversalsFailedNote }}</p>
         }
       </section>
 
@@ -474,16 +477,17 @@ export function cashDiffLabel(diff: number | null | undefined): string {
   ],
 })
 export class CashSessionReportComponent {
+  readonly reversalsFailedNote = REVERSALS_FAILED_NOTE;
   readonly report = input.required<CashSessionCloseReport>();
 
   private readonly settings = inject(StoreSettingsFacade);
 
   readonly openedAt = computed(() =>
-    formatStoreDateTime(this.report().session.opened_at, this.settings.timezone()),
+    formatPanelDateTime(this.report().session.opened_at, this.settings.timezone()),
   );
   readonly closedAt = computed(() => {
     const closed = this.report().session.closed_at;
-    return closed ? formatStoreDateTime(closed, this.settings.timezone()) : '';
+    return closed ? formatPanelDateTime(closed, this.settings.timezone()) : '';
   });
   readonly hasNew = computed(() => cashReportHasNew(this.report()));
   readonly hasDiscounts = computed(() => cashReportHasDiscounts(this.report().discounts));
@@ -499,7 +503,7 @@ export class CashSessionReportComponent {
     const tz = this.settings.timezone();
     return (this.report().outflows ?? []).map((o) => ({
       id: o.id,
-      time: formatStoreDateTime(o.at, tz),
+      time: formatPanelDateTime(o.at, tz),
       kindLabel: CASH_OUTFLOW_LABELS[o.kind] ?? o.kind,
       order: o.order_number ? `#${o.order_number}` : o.order_id ? `#${o.order_id}` : '',
       methodLabel: cashMethodLabel(o.payment_method),
@@ -511,7 +515,7 @@ export class CashSessionReportComponent {
     const tz = this.settings.timezone();
     return (this.report().inflows ?? []).map((i) => ({
       id: i.id,
-      time: formatStoreDateTime(i.at, tz),
+      time: formatPanelDateTime(i.at, tz),
       methodLabel: cashMethodLabel(i.payment_method),
       amount: i.amount,
       detail: cashMovementDetail([i.reference, i.notes, i.user_name]),

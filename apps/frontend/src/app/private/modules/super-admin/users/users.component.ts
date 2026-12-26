@@ -34,6 +34,7 @@ import {
 import {
   FormBuilder,
   FormGroup} from '@angular/forms';
+import { initialPageSize, panelHour } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-users',
@@ -124,7 +125,7 @@ export class UsersComponent implements OnInit {
   // Pagination
   pagination = {
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0};
 
@@ -474,12 +475,12 @@ loadUsers(): void {
   formatDate(dateString: string | null | undefined): string {
     if (!dateString) return 'Nunca';
     const date = new Date(dateString);
-    return date.toLocaleDateString('es-ES', {
+    return date.toLocaleDateString('es-ES', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
-      minute: '2-digit'});
+      minute: '2-digit'}));
   }
 
   getEmptyStateTitle(): string {

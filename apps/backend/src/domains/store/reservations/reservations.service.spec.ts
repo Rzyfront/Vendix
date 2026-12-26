@@ -96,6 +96,83 @@ describe('ReservationsService — state machine (appointments redesign)', () => 
     return { service, prisma, bookings, eventEmitter, emits, orderHistory };
   }
 
+  describe('QUI-1396: la reserva avisa al plano de mesas', () => {
+    function buildWithTables(booking: Record<string, unknown>) {
+      const built = buildService();
+      const announceTableChanged = jest.fn();
+      (built.service as any).tablesService = {
+        getById: jest.fn().mockResolvedValue({ id: 8, store_id: 1, status: 'available' }),
+        announceTableChanged,
+      };
+      built.prisma.tables = { update: jest.fn().mockResolvedValue({}) };
+      built.prisma.bookings.update = jest.fn(({ data }: any) => Promise.resolve({ ...booking, ...data }));
+      built.bookings.push({ id: 1, store_id: 1, status: 'pending', ...booking } as any);
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({ user_id: 1, store_id: 1, organization_id: 1 });
+      return { ...built, announceTableChanged };
+    }
+
+    it('asignar mesa avisa la nueva y, si cambió, la anterior', async () => {
+      const first = buildWithTables({ table_id: null });
+      await first.service.assignTable(1, 8);
+      expect(first.announceTableChanged.mock.calls).toEqual([[1, 8]]);
+
+      const moved = buildWithTables({ table_id: 7 });
+      await moved.service.assignTable(1, 8);
+      expect(moved.announceTableChanged.mock.calls).toEqual([[1, 7], [1, 8]]);
+    });
+
+    it('cancelar una reserva con mesa avisa; sin mesa, no', async () => {
+      const withTable = buildWithTables({ table_id: 7 });
+      await (withTable.service as any).transition(1, 'cancelled');
+      expect(withTable.announceTableChanged.mock.calls).toEqual([[1, 7]]);
+
+      const without = buildWithTables({ table_id: null });
+      await (without.service as any).transition(1, 'cancelled');
+      expect(without.announceTableChanged).not.toHaveBeenCalled();
+    });
+
+    it('cancelar con anticipo también avisa, y la retención ya anunciada igual', async () => {
+      for (const closed of [{ closed: true }, { closed: true, emitted: true }]) {
+        const built = buildWithTables({ table_id: 7 });
+        (built.service as any).reservationDeposits = { cancelWithDeposit: jest.fn().mockResolvedValue(closed) };
+        jest.spyOn(built.service, 'findOne').mockResolvedValue({
+          id: 1, store_id: 1, table_id: 7, date: new Date('2030-01-10T00:00:00Z'),
+        } as any);
+        jest.spyOn(built.service as any, 'releaseBookingOrder').mockResolvedValue(undefined);
+        await built.service.cancel(1);
+        expect(built.announceTableChanged.mock.calls).toEqual([[1, 7]]);
+      }
+    });
+
+    it('check-in avisa después de guardar; sin mesa, no', async () => {
+      const withTable = buildWithTables({ table_id: 7 });
+      withTable.bookings[0].status = 'confirmed';
+      withTable.prisma.bookings.update = jest.fn(({ data }: any) =>
+        Promise.resolve({ id: 1, store_id: 1, table_id: 7, date: new Date('2030-01-10T00:00:00Z'), ...data }),
+      );
+      await withTable.service.checkIn(1, 'customer');
+      expect(withTable.announceTableChanged.mock.calls).toEqual([[1, 7]]);
+      expect(withTable.announceTableChanged.mock.invocationCallOrder[0]).toBeGreaterThan(
+        withTable.prisma.bookings.update.mock.invocationCallOrder[0],
+      );
+
+      const without = buildWithTables({ table_id: null });
+      without.bookings[0].status = 'confirmed';
+      await without.service.checkIn(1, 'customer');
+      expect(without.announceTableChanged).not.toHaveBeenCalled();
+    });
+
+    it('un fallo del aviso no tumba la acción', async () => {
+      const built = buildWithTables({ table_id: 7 });
+      built.announceTableChanged.mockImplementation(() => {
+        throw new Error('sse');
+      });
+      await expect((built.service as any).transition(1, 'cancelled')).resolves.toMatchObject({
+        status: 'cancelled',
+      });
+    });
+  });
+
   it('findOne returns the series position and size of a recurring booking (S19 "Serie i/n")', async () => {
     const { service, prisma, bookings } = buildService();
     bookings.push({ id: 1, status: 'confirmed', series_id: 4, series_index: 2, series: { id: 4, occurrences: 6, frequency: 'weekly' } });
@@ -1432,6 +1509,29 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
     const call = eventEmitter.emit.mock.calls.find(([name]) => name === 'booking.rescheduled');
     expect(call?.[1]).toEqual(expect.objectContaining({ booking_id: expect.any(Number), new_date: '2099-11-03' }));
     expect(call?.[1].via_request).toBeUndefined();
+  });
+
+  it('QUI-1361: reabrir el pedido de un crédito cancelado se rechaza y la cita no se mueve; de contado se reabre', async () => {
+    const open = (payment_form: string) => {
+      const h = build();
+      h.bookings[0].order_id = 90;
+      h.prisma.orders = {
+        findUnique: jest.fn().mockResolvedValue({ id: 90, state: 'cancelled', store_id: 1, order_number: 'O-90', payment_form, stores: { organization_id: 2 } }),
+        update: jest.fn(),
+      };
+      return h;
+    };
+    const credit = open('2');
+    await expect(credit.service.reschedule(7, { ...dto, reopen_order: true } as any))
+      .rejects.toMatchObject({ errorCode: 'ORD_CREDIT_REACTIVATE_REQUIRED_001' });
+    expect(credit.prisma.bookings.update).not.toHaveBeenCalled();
+    expect(credit.prisma.orders.update).not.toHaveBeenCalled();
+
+    const cash = open('1');
+    await cash.service.reschedule(7, { ...dto, reopen_order: true } as any);
+    expect(cash.prisma.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ state: 'processing' }),
+    }));
   });
 
   it('keeps the provider when dto has no provider_id', async () => {

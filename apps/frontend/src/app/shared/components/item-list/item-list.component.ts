@@ -18,6 +18,7 @@ import {
   RowSelectionState,
   TableAction,
 } from './item-list.interfaces';
+import { AppImageDirective } from '../../directives/app-image.directive';
 
 export type ItemListActionsDisplay = 'buttons' | 'dropdown';
 
@@ -25,7 +26,7 @@ export type ItemListActionsDisplay = 'buttons' | 'dropdown';
   selector: 'app-item-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NgClass, NgStyle, IconComponent, TooltipComponent],
+  imports: [AppImageDirective, NgClass, NgStyle, IconComponent, TooltipComponent],
   templateUrl: './item-list.component.html',
   styleUrl: './item-list.component.scss',
 })
@@ -143,6 +144,11 @@ export class ItemListComponent {
     }
     event.stopPropagation();
     avatarClick(item, event);
+  }
+
+  /** Detail fields this card shows: the ones without `show` or whose `show` accepts the item. */
+  getDetailFields(item: any): ItemListDetailField[] {
+    return (this.cardConfig().detailKeys ?? []).filter((field) => field.show?.(item) ?? true);
   }
 
   getBadgeValue(item: any): any {

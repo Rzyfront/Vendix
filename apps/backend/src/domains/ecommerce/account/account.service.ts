@@ -1,4 +1,5 @@
 import { loadSessionIntakeAnswers } from '../../store/service-sessions/utils/session-intake-answers.util';
+import { revokeMcpKeysOfUser } from '../../store/integrations/api-keys/api-key.util';
 import { resolveOrderLinePrintedGross } from 'src/domains/store/taxes/utils/final-price.util';
 import {
   Injectable,
@@ -237,6 +238,8 @@ export class AccountService {
       where: { id: user_id },
       data: { password: hashed_password, updated_at: new Date() },
     });
+    // La misma persona puede ser empleada: su contraseña es una sola.
+    await revokeMcpKeysOfUser(this.prisma.withoutScope(), user_id);
 
     return { message: 'Password changed successfully' };
   }
@@ -587,6 +590,10 @@ export class AccountService {
           variant_image_url: item.variant_image_url
             ? await this.s3Service.signUrl(item.variant_image_url)
             : null,
+          thumbnail_url: await this.s3Service.signThumbnailUrl(
+            item.variant_image_url ||
+              item.products?.product_images?.[0]?.image_url,
+          ),
           // Tells the detail page whether the line is a bookable service.
           // Without it the page treats every order as physical: it renders
           // the shipping stepper for a service-only order and never surfaces

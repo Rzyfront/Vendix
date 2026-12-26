@@ -353,12 +353,25 @@ export class DispatchTicketPrintService {
     };
   }
 
+  /** Notas y adiciones las escribe una persona: siempre escapadas. */
+  private detailLines(details: string[] = []): string {
+    return details.map((line) => `<div>${this.escapeHtml(line)}</div>`).join('');
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   private buildLegacyBody(data: DispatchTicketData): string {
     const items = data.items
       .map(
         (it, i) =>
-          `<tr><td style="width: 6%;">${i + 1}</td><td style="width: 20%;">${it.sku}</td><td style="width: 38%;">${it.productName}</td>` +
-          `<td style="width: 18%;">${it.orderedQty}</td><td style="width: 18%;">${it.dispatchedQty}</td></tr>`,
+          `<tr><td style="width: 6%;">${i + 1}</td><td style="width: 20%;">${it.sku}</td><td style="width: 38%;">${it.productName}${this.detailLines(it.details)}</td>` +
+          `<td style="width: 18%;">${this.escapeHtml(it.quantityText ?? String(it.orderedQty))}</td><td style="width: 18%;">${this.escapeHtml(it.quantityText ?? String(it.dispatchedQty))}</td></tr>`,
       )
       .join('');
     return `

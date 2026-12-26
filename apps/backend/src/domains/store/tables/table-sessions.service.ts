@@ -54,25 +54,34 @@ import {
   resolvePaymentReceivedSaleFields,
   withRecognizedSale,
 } from '../payments/utils/payment-sale-share.util';
-import { syncOrderBalanceFromPayments } from '../payments/utils/order-balance-sync.util';
+import {
+  creditOrderBalanceDue,
+  syncOrderBalanceFromPayments,
+  withCreditReceivable,
+  type CreditReceivable,
+} from '../payments/utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
   formatTableMoney,
   rejectTableAlreadyCharged,
   rejectTableBalanceChanged,
 } from './utils/table-charge-guard.util';
-import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { getPaidTowardSale } from '../payments/services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
 import {
   applyOptionNotes,
   OptionPricingService,
+  OptionResolveMemo,
   ResolvedOptions,
 } from '../product-options/option-pricing.service';
 import { PromotionEngineService } from '../promotions/promotion-engine/promotion-engine.service';
 import { loadLinePromotionLabels } from '../promotions/utils/line-promotion-label.util';
 import { buildOrderLineBreakdown } from '../orders/utils/order-breakdown.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
+import { RETAINED_TOLERANCE, isEmptiedOrder, retainedMoney } from '../orders/shared/emptied-order.util';
 import { canReassignOrderToTable } from '../orders/shared/order-table-reassignment-policy.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { assertCreditSaleTakesPayments } from '../orders/order-flow/credit-sale-closed.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../orders/utils/service-budget-cap.util';
 import {
   FullTaxRow,
@@ -100,15 +109,34 @@ const STAFF_CONFIRMED_METHODS: ReadonlySet<payment_methods_type_enum> = new Set(
   'card',
 ]);
 
-/** QUI-1343 — order total minus its settled payments, never negative. */
+/** Lo que `getPaidTowardSale` lee de la cuenta, además de sus pagos. */
+type TableOrderPaid = Omit<Parameters<typeof getPaidTowardSale>[0], 'payments'>;
+
+/** QUI-1343 — order total minus the money that pays it, never negative. */
 function orderBalanceDue(
-  grandTotal: Prisma.Decimal | number | null,
-  payments: Parameters<typeof getSettledOrderAmount>[0]['payments'],
+  order: TableOrderPaid & { grand_total: Prisma.Decimal | number | null },
+  payments: Parameters<typeof getPaidTowardSale>[0]['payments'],
 ): number {
-  const due = new Prisma.Decimal(grandTotal ?? 0).minus(
-    getSettledOrderAmount({ payments }),
+  const due = new Prisma.Decimal(order.grand_total ?? 0).minus(
+    getPaidTowardSale({ ...order, payments }),
   );
   return due.gt(0) ? due.toDecimalPlaces(2).toNumber() : 0;
+}
+
+/** QUI-1360 — same, but a credit sale also counts the abonos from Cartera. */
+function tableOrderBalanceDue(
+  order: TableOrderPaid & {
+    grand_total: Prisma.Decimal | number | null;
+    payment_form?: string | null;
+    total_paid?: unknown;
+    remaining_balance?: unknown;
+    receivable: CreditReceivable | null;
+  },
+  payments: Parameters<typeof creditOrderBalanceDue>[1],
+): number {
+  return order.payment_form === '2'
+    ? creditOrderBalanceDue(order, payments)
+    : orderBalanceDue(order, payments);
 }
 
 import { OpenTableSessionDto, AddItemsToTableSessionDto } from './dto';
@@ -689,7 +717,13 @@ export class TableSessionsService {
     const { storeId, userId } = this.requireContext();
 
     // 1. Verify table exists, is not already occupied.
-    const table = await this.tablesService.getById(dto.table_id);
+    //    QUI-1396: la mesa y los ajustes no dependen entre sí.
+    const [table, settings] = await Promise.all([
+      this.tablesService.getById(dto.table_id),
+      dto.customer_id == null || dto.seller_code
+        ? this.settingsService.getSettings()
+        : null,
+    ]);
     if (table.status === 'occupied') {
       const existing = await this.tablesService.getActiveSession(
         dto.table_id,
@@ -717,9 +751,8 @@ export class TableSessionsService {
     //    `allow_alias_sales=true` y `allow_anonymous_sales=false` no puede
     //    abrir mesa con alias y la feature queda inalcanzable.
     if (dto.customer_id == null) {
-      const settings = await this.settingsService.getSettings();
-      const allowAnonymous = settings.pos?.allow_anonymous_sales === true;
-      const allowAlias = settings.pos?.allow_alias_sales === true;
+      const allowAnonymous = settings?.pos?.allow_anonymous_sales === true;
+      const allowAlias = settings?.pos?.allow_alias_sales === true;
       const hasAlias = !!dto.customer_alias;
       if (!allowAnonymous && !(allowAlias && hasAlias)) {
         throw new VendixHttpException(
@@ -732,7 +765,7 @@ export class TableSessionsService {
     const sellerUserId = dto.seller_code
       ? await resolvePosSellerUserId(this.prisma, {
           storeId,
-          policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+          policy: readSellerCodePolicy(settings),
           sellerCode: dto.seller_code,
           isDraft: true,
         })
@@ -883,6 +916,34 @@ export class TableSessionsService {
 
   // ----------------------------------------------------------------- add
   /**
+   * QUI-1311 — el dinero que entró con la cuenta ya sin ítems no paga lo nuevo:
+   * entró sin asiento y se devuelve al cancelar esa orden. Con el candado de la
+   * orden tomado, un pago que llega a la vez no se cuela.
+   */
+  private async assertNoRetainedMoneyOnEmptiedCheck(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ): Promise<void> {
+    const order = await tx.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: {
+        state: true,
+        payment_form: true,
+        total_paid: true,
+        order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+        payments: {
+          select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
+        },
+        refunds: { select: { state: true, amount: true, payment_id: true, notes: true } },
+      },
+    });
+    if (order && isEmptiedOrder(order) && retainedMoney(order).gt(RETAINED_TOLERANCE)) {
+      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_MONEY_RETAINED_001);
+    }
+  }
+
+  /**
    * Append a batch of items to the draft order backing a table session.
    *
    * Validates the order is still in 'draft' state (cannot mutate a
@@ -904,7 +965,7 @@ export class TableSessionsService {
     // already gated by @Permissions('store:table_sessions:update') (auth).
     const { storeId } = this.requireStoreContext();
 
-    const session = await this.findOne(sessionId);
+    const session = await this.loadSessionRef(sessionId);
     if (session.closed_at) {
       throw new VendixHttpException(ErrorCodes.TABLE_SESSION_CLOSED);
     }
@@ -912,9 +973,6 @@ export class TableSessionsService {
       throw new VendixHttpException(
         ErrorCodes.TABLE_SESSION_ORDER_NOT_DRAFT,
       );
-    }
-    if (!session.order) {
-      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
     }
 
     // 1. Resolve product details (name, unit_price, base_price).
@@ -926,44 +984,45 @@ export class TableSessionsService {
           .filter((id): id is number => typeof id === 'number'),
       ),
     );
-    const products = await this.prisma.products.findMany({
-      where: { id: { in: productIds } },
-      select: {
-        id: true,
-        name: true,
-        base_price: true,
-        // P2-2 — oferta del producto base: tercer peldaño de la escalera de
-        // precio del POS (`resolveCatalogUnitBasePrice`), tras la oferta y el
-        // override de la variante.
-        is_on_sale: true,
-        sale_price: true,
-        is_sellable: true,
-        usage_nature: true,
-        state: true,
-        product_type: true,
-        // QUI-1090 (r3 P1-A): precio por hora × horas.
-        service_pricing_type: true,
-        service_duration_minutes: true,
-        track_inventory: true,
-        // QUI-648 / ADR-08 commit 5 (F-038/F-080) — escala de precio del
-        // catálogo, para snapshotear `price_unit_quantity` en la línea igual
-        // que `buildOrderItemSnapshot`. Ausente hasta ahora: la línea de
-        // mesa nunca declaraba su propia escala.
-        price_unit_quantity: true,
-        // ERR-07 — basta saber SI el producto tiene variantes, no cuáles.
-        // `take: 1` evita traer el catálogo completo de variantes por línea.
-        product_variants: { select: { id: true }, take: 1 },
-      },
-    });
     // F-038/F-050/F-093/F-094 (ADR-08 commit 5) — UN batch de
     // `product_tax_assignments`, ANTES de abrir la transacción (F-094 punto 1:
     // el fix original hacía esta consulta -o algo peor- por LÍNEA dentro del
     // `$transaction`, sobre un endpoint `@OptionalAuth` sin cota de tamaño).
     // Con esto `addItems` dejó de escribir `tax_amount_item = NULL` — el
     // defecto de origen de ADR-08 (base inflada + IVA 0 en inclusivos, IVA
-    // ausente en exclusivos).
-    const taxRowsByProductId =
-      await this.resolveFullTaxRowsByProductId(productIds);
+    // ausente en exclusivos). QUI-1396: va junto con el catálogo.
+    const [products, taxRowsByProductId] = await Promise.all([
+      this.prisma.products.findMany({
+        where: { id: { in: productIds } },
+        select: {
+          id: true,
+          name: true,
+          base_price: true,
+          // P2-2 — oferta del producto base: tercer peldaño de la escalera de
+          // precio del POS (`resolveCatalogUnitBasePrice`), tras la oferta y el
+          // override de la variante.
+          is_on_sale: true,
+          sale_price: true,
+          is_sellable: true,
+          usage_nature: true,
+          state: true,
+          product_type: true,
+          // QUI-1090 (r3 P1-A): precio por hora × horas.
+          service_pricing_type: true,
+          service_duration_minutes: true,
+          track_inventory: true,
+          // QUI-648 / ADR-08 commit 5 (F-038/F-080) — escala de precio del
+          // catálogo, para snapshotear `price_unit_quantity` en la línea igual
+          // que `buildOrderItemSnapshot`. Ausente hasta ahora: la línea de
+          // mesa nunca declaraba su propia escala.
+          price_unit_quantity: true,
+          // ERR-07 — basta saber SI el producto tiene variantes, no cuáles.
+          // `take: 1` evita traer el catálogo completo de variantes por línea.
+          product_variants: { select: { id: true }, take: 1 },
+        },
+      }),
+      this.resolveFullTaxRowsByProductId(productIds),
+    ]);
     type ProductRow = (typeof products)[number];
     const productMap = new Map<number, ProductRow>(
       products.map((p: ProductRow) => [p.id, p]),
@@ -1009,8 +1068,12 @@ export class TableSessionsService {
     // renglón conserva las suyas: dos pizzas con adiciones distintas quedan en
     // dos líneas. Un grupo obligatorio sin elegir rechaza todo el lote.
     const lineOptions: ResolvedOptions[] = [];
+    // QUI-1396: el ajuste de la tienda se lee una vez por petición, no por línea.
+    const optionsMemo: OptionResolveMemo = {};
     for (const item of dto.items) {
-      lineOptions.push(await this.resolveLineOptions(storeId, item, options.channel));
+      lineOptions.push(
+        await this.resolveLineOptions(storeId, item, options.channel, optionsMemo),
+      );
     }
 
     // 2. Persist lines + re-derive totals in a single transaction.
@@ -1048,6 +1111,8 @@ export class TableSessionsService {
       if (lockedOrders[0].state !== 'draft') {
         throw new VendixHttpException(ErrorCodes.TABLE_SESSION_ORDER_NOT_DRAFT);
       }
+
+      await this.assertNoRetainedMoneyOnEmptiedCheck(tx, session.order_id, storeId);
 
       // CP-POLLO-ARABE-727 C.4 — validación ERR-15 ANTES del bucle, en UN solo
       // `findMany` (no un findFirst por ítem — presión de pool, ver A.7). Una
@@ -1192,6 +1257,9 @@ export class TableSessionsService {
               priceUnitQuantity > 1 ? priceUnitQuantity : null,
             item_type: product.product_type ?? 'physical',
             cost_price: null,
+            // QUI-1396: la recotización de abajo exige 0 explícito; nace así
+            // para no reescribir la línea recién creada.
+            ...(this.openOrderPromotion ? { discount_amount: 0 } : {}),
             is_price_overridden: false,
             inventory_consumed_at_fire: false,
             // QUI-999: the matrix decision owns `skip_kds`; without one
@@ -1503,6 +1571,7 @@ export class TableSessionsService {
     storeId: number,
     item: AddItemsToTableSessionDto['items'][number],
     channel?: 'ecommerce',
+    memo?: OptionResolveMemo,
   ): Promise<ResolvedOptions> {
     if (!this.optionPricing) {
       if (item.option_ids?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
@@ -1513,7 +1582,7 @@ export class TableSessionsService {
       item.product_id,
       item.option_ids,
       item.quantity,
-      { channel },
+      { channel, memo },
     );
     return applyOptionNotes(resolved, item.option_notes);
   }
@@ -1601,7 +1670,7 @@ export class TableSessionsService {
         select: { state: true },
       }),
     ]);
-    // Mandan los pagos vigentes: `paid_at` queda puesta aunque el cobro se anule.
+    // Mandan los pagos vigentes, no la marca `paid_at`.
     const charged = hasSettledLinePayment(settledPayments);
     const removeBlock = tableLineRemoveBlock(freshLine ?? item, charged);
     if (removeBlock) {
@@ -1661,20 +1730,24 @@ export class TableSessionsService {
     try {
       await this.prisma.$transaction(
         async (tx: any) => {
+          // Bloquea antes de leer: si otra persona agrega a la vez, la cabecera
+          // se calcula con sus líneas y no con una lectura vieja.
+          await tx.$queryRaw`
+            SELECT id FROM orders
+            WHERE id = ${orderId} AND store_id = ${RequestContextService.getStoreId()}
+            FOR UPDATE
+          `;
           if (opts.fromPayments) {
-            await tx.$queryRaw`
-              SELECT id FROM orders
-              WHERE id = ${orderId} AND store_id = ${RequestContextService.getStoreId()}
-              FOR UPDATE
-            `;
             // Otro equipo pudo cobrarla o dividirla mientras tanto.
             const current = await tx.orders.findFirst({
               where: { id: orderId },
               select: {
                 grand_total: true,
+                tip_amount: true,
                 payment_form: true,
                 active_financial_split_id: true,
-                payments: { select: { state: true, amount: true, withheld_amount: true } },
+                payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+                refunds: COMPLETED_REFUNDS_NET_SELECT,
               },
             });
             if (
@@ -1682,7 +1755,7 @@ export class TableSessionsService {
               current.payment_form === '2' ||
               current.active_financial_split_id != null ||
               (hasSettledLinePayment(current.payments) &&
-                orderBalanceDue(current.grand_total, current.payments) <= 0.01)
+                orderBalanceDue(current, current.payments) <= 0.01)
             ) {
               return;
             }
@@ -1816,10 +1889,24 @@ export class TableSessionsService {
    * agrega un test que documente la decisión.
    */
   async closeSession(sessionId: number) {
-    const session = await this.findOne(sessionId);
+    // Solo lo que el cierre decide y avisa: la cuenta completa se arma una vez,
+    // al final, para la respuesta.
+    const session = await this.prisma.table_sessions.findFirst({
+      where: { id: sessionId },
+      select: {
+        store_id: true,
+        table_id: true,
+        order_id: true,
+        paid_at: true,
+        closed_at: true,
+      },
+    });
+    if (!session) {
+      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
+    }
     if (session.closed_at) {
       // Idempotent — return the existing closed session.
-      return session;
+      return this.findOne(sessionId);
     }
 
     // QUI-1313 — «No permitir cerrar mesa sin pago»: with the store flag on,
@@ -1855,11 +1942,18 @@ export class TableSessionsService {
       session.table_id,
       session.order_id,
     );
+    const [view] = await Promise.all([
+      this.findOne(sessionId),
+      // QUI-1366 — sin mesa abierta, la barra vuelve a poder entregar lo ya listo.
+      session.order_id != null
+        ? this.kitchenFireService.emitOpenDeliveryTicketsOfOrder(session.order_id)
+        : undefined,
+    ]);
 
     this.logger.log(
       `Table session closed: session=${sessionId} table=${session.table_id} order=${session.order_id} (order state unchanged — see docblock)`,
     );
-    return this.findOne(sessionId);
+    return view;
   }
 
   /**
@@ -3021,16 +3115,30 @@ export class TableSessionsService {
 
     const order = await client.orders.findUnique({
       where: { id: orderId },
-      select: { grand_total: true, stores: { select: { organization_id: true } } },
+      select: {
+        id: true,
+        store_id: true,
+        grand_total: true,
+        tip_amount: true,
+        payment_form: true,
+        total_paid: true,
+        remaining_balance: true,
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
+        stores: { select: { organization_id: true } },
+      },
     });
     const settled = await client.payments.findMany({
       where: {
         order_id: orderId,
         state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
       },
-      select: { state: true, amount: true, withheld_amount: true },
+      select: {
+        id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+      },
     });
-    if (!order || orderBalanceDue(order.grand_total, settled) > 0.01) return 0;
+    if (!order || tableOrderBalanceDue(await withCreditReceivable(client, order), settled) > 0.01) {
+      return 0;
+    }
 
     let cancelled = 0;
     for (const payment of pending) {
@@ -3069,14 +3177,32 @@ export class TableSessionsService {
     const [order, received] = await Promise.all([
       client.orders.findUnique({
         where: { id: orderId },
-        select: { grand_total: true },
+        select: {
+          id: true,
+          store_id: true,
+          grand_total: true,
+          payment_form: true,
+          total_paid: true,
+          remaining_balance: true,
+        },
       }),
       client.payments.findMany({
         where: { order_id: orderId, state: { in: ['succeeded', 'captured'] } },
-        select: { id: true, amount: true },
+        select: {
+          id: true,
+          state: true,
+          amount: true,
+          withheld_amount: true,
+          paid_at: true,
+          gateway_response: true,
+        },
       }),
     ]);
     if (!order || !received?.some((p) => p.id === paymentId)) return false;
+    // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
+    if (order.payment_form === '2') {
+      return creditOrderBalanceDue(await withCreditReceivable(client, order), received) <= 0.01;
+    }
     const paid = received.reduce(
       (sum, p) => sum.plus(p.amount ?? 0),
       new Prisma.Decimal(0),
@@ -3129,6 +3255,60 @@ export class TableSessionsService {
       return { ...current, newlyPaid: claimed.count === 1 };
     };
     return tx ? run(tx) : this.prisma.$transaction(run);
+  }
+
+  /**
+   * QUI-1362 — the payment of an order was voided: its OPEN table session is no
+   * longer paid, so the mark is removed and the next charge can set it again.
+   * Runs inside the void's transaction. Returns the session it changed, or null.
+   */
+  async clearSessionPaidMark(
+    orderId: number,
+    storeId: number,
+    tx: Prisma.TransactionClient,
+  ): Promise<number | null> {
+    const session = await tx.table_sessions.findFirst({
+      where: {
+        order_id: orderId,
+        store_id: storeId,
+        closed_at: null,
+        paid_at: { not: null },
+      },
+      select: { id: true },
+    });
+    if (!session) return null;
+    await tx.table_sessions.updateMany({
+      where: { id: session.id, store_id: storeId, closed_at: null },
+      data: { paid_at: null, updated_at: new Date() },
+    });
+    return session.id;
+  }
+
+  /**
+   * Counterpart of `emitSessionPaid`: the floor map stops showing «Pagada».
+   * Staff only, after the commit, best-effort.
+   */
+  emitSessionPaymentVoided(
+    storeId: number,
+    sessionId: number,
+    orderId: number,
+  ): void {
+    try {
+      this.notificationsSseService.push(storeId, {
+        id: 0,
+        type: 'session_payment_voided',
+        title: 'Cobro anulado',
+        body: 'La cuenta de la mesa volvió a quedar por cobrar',
+        data: { table_session_id: sessionId, order_id: orderId },
+        created_at: new Date().toISOString(),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to push session_payment_voided for session ${sessionId}: ${
+          (err as Error).message
+        }`,
+      );
+    }
   }
 
   /**
@@ -3334,6 +3514,8 @@ export class TableSessionsService {
             id: true,
             state: true,
             grand_total: true,
+            payment_form: true,
+            payments: { select: { state: true } },
             users: {
               select: {
                 id: true,
@@ -3354,7 +3536,14 @@ export class TableSessionsService {
         table_id: r.table_id,
         order_id: r.order_id,
         opened_at: r.opened_at,
-        paid_at: r.paid_at,
+        // QUI-1362 — a charge voided before the mark was cleared on void left
+        // `paid_at` behind: with money owed and no live payment it is not paid.
+        paid_at:
+          Number(r.order.grand_total ?? 0) > 0 &&
+          r.order.payment_form !== '2' &&
+          !hasSettledLinePayment(r.order.payments)
+            ? null
+            : r.paid_at,
         guest_count: r.guest_count,
         table: r.table
           ? {
@@ -3381,6 +3570,41 @@ export class TableSessionsService {
   }
 
   // ---------------------------------------------------------------- read
+  /**
+   * QUI-1396 — lo mínimo de la sesión para validar una acción, sin armar la
+   * cuenta (líneas, cocina, impuestos y fotos firmadas). Mismo alcance por
+   * tienda y mismo 404 que `findOne`. Con `orderItemId` trae esa línea solo si
+   * pertenece a la cuenta.
+   */
+  private async loadSessionRef(id: number, orderItemId?: number) {
+    const session = await this.prisma.table_sessions.findFirst({
+      where: { id },
+      select: {
+        id: true,
+        order_id: true,
+        closed_at: true,
+        order: {
+          select: {
+            id: true,
+            state: true,
+            ...(orderItemId != null
+              ? {
+                  order_items: {
+                    where: { id: orderItemId },
+                    select: { id: true },
+                  },
+                }
+              : {}),
+          },
+        },
+      },
+    });
+    if (!session) {
+      throw new VendixHttpException(ErrorCodes.TABLE_SESSION_NOT_FOUND);
+    }
+    return session;
+  }
+
   /** `signImages: false` para quien no usa la foto de cada línea (la cuenta del comensal firma las suyas). */
   async findOne(
     id: number,
@@ -3400,6 +3624,7 @@ export class TableSessionsService {
             subtotal_amount: true,
             tax_amount: true,
             discount_amount: true,
+            tip_amount: true,
             // QUI-1333 r4 — promociones con dinero: el modal de cancelación
             // decide si ofrece la parcial con el mismo criterio que el backend
             // (`partial-cancel-discount.ts`). Las de $0 no se proyectan.
@@ -3408,7 +3633,16 @@ export class TableSessionsService {
               select: { discount_amount: true },
             },
             // QUI-1210 / QUI-1343: para saber si la cuenta está cobrada y cuánto falta. Los pagos no salen en la vista.
-            payments: { select: { state: true, amount: true, withheld_amount: true } },
+            store_id: true,
+            payment_form: true,
+            total_paid: true,
+            remaining_balance: true,
+            payments: {
+              select: {
+                id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+              },
+            },
+            refunds: COMPLETED_REFUNDS_NET_SELECT,
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // Customer of the draft order. orders.customer_id is Int?
@@ -3562,10 +3796,18 @@ export class TableSessionsService {
         promotion_label?: string;
       }
     >();
-    if (order && !this.isKitchenRole()) {
-      const ratesByProductId = await this.resolveLineRatesByProductId(
-        order.order_items,
-      );
+    const forStaff = !!order && !this.isKitchenRole();
+    // QUI-1396 — lecturas independientes entre sí, en un solo viaje.
+    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId] =
+      await Promise.all([
+        forStaff
+          ? this.resolveLineRatesByProductId(order.order_items)
+          : new Map<number, TypedTaxRate[]>(),
+        forStaff ? this.loadPromotionLabels(order) : new Map<number, string>(),
+        forStaff ? withCreditReceivable(this.prisma, order) : null,
+        this.signLineImages(signImages ? (order?.order_items ?? []) : []),
+      ]);
+    if (forStaff) {
       for (const it of order.order_items) {
         const rates =
           it.product_id != null
@@ -3611,37 +3853,11 @@ export class TableSessionsService {
           ...discounted,
         });
       }
-      // Etiqueta de la promo por línea (display-only, ADITIVO): `order_items`
-      // guarda el descuento, no qué promoción lo produjo. Solo se etiquetan
-      // líneas con descuento; un fallo del motor no rompe la cuenta.
-      try {
-        const labels = await loadLinePromotionLabels(
-          this.prisma as any,
-          order.id,
-          order.order_items.map((it) => ({
-            id: it.id,
-            product_id: it.product_id ?? null,
-            discount_amount: it.discount_amount,
-            unit_price: it.unit_price,
-          })),
-          this.promotionEngine
-            ? (products) =>
-                this.promotionEngine!.findActiveAutoPromotionsForProducts(
-                  products,
-                )
-            : null,
-        );
-        for (const [itemId, label] of labels) {
-          const entry = finalsByItemId.get(itemId);
-          if (entry) entry.promotion_label = label;
-        }
-      } catch {
-        // Cosmético: la cuenta sigue mostrando precio y descuento.
+      for (const [itemId, label] of promotionLabels) {
+        const entry = finalsByItemId.get(itemId);
+        if (entry) entry.promotion_label = label;
       }
     }
-    const imageUrlByItemId = await this.signLineImages(
-      signImages ? (order?.order_items ?? []) : [],
-    );
     return {
       ...rest,
       table: session.table
@@ -3684,9 +3900,16 @@ export class TableSessionsService {
             // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
             has_settled_payment: hasSettledLinePayment(order.payments),
             // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
-            ...(this.isKitchenRole()
+            ...(!creditOrder
               ? {}
-              : { balance_due: orderBalanceDue(order.grand_total, order.payments) }),
+              : {
+                  balance_due: tableOrderBalanceDue(
+                    creditOrder,
+                    order.payments,
+                  ),
+                  // QUI-1362: propina ya incluida en el total (también la de un cobro anulado).
+                  tip_amount: order.tip_amount,
+                }),
             order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({
               id: it.id,
@@ -3741,6 +3964,40 @@ export class TableSessionsService {
           }
         : undefined,
     };
+  }
+
+  /**
+   * Etiqueta de la promo por línea (display-only, ADITIVO): `order_items`
+   * guarda el descuento, no qué promoción lo produjo. Solo se etiquetan líneas
+   * con descuento; un fallo del motor no rompe la cuenta (sale sin etiqueta).
+   */
+  private async loadPromotionLabels(order: {
+    id: number;
+    order_items: Array<{
+      id: number;
+      product_id: number | null;
+      discount_amount: Prisma.Decimal | null;
+      unit_price: Prisma.Decimal;
+    }>;
+  }): Promise<Map<number, string>> {
+    try {
+      return await loadLinePromotionLabels(
+        this.prisma as any,
+        order.id,
+        order.order_items.map((it) => ({
+          id: it.id,
+          product_id: it.product_id ?? null,
+          discount_amount: it.discount_amount,
+          unit_price: it.unit_price,
+        })),
+        this.promotionEngine
+          ? (products) =>
+              this.promotionEngine!.findActiveAutoPromotionsForProducts(products)
+          : null,
+      );
+    } catch {
+      return new Map();
+    }
   }
 
   /**
@@ -3812,7 +4069,7 @@ export class TableSessionsService {
     sessionId: number,
     orderItemId: number,
   ): Promise<TableSessionView> {
-    const session = await this.findOne(sessionId);
+    const session = await this.loadSessionRef(sessionId, orderItemId);
     if (session.closed_at) {
       throw new VendixHttpException(ErrorCodes.TABLE_SESSION_CLOSED);
     }
@@ -3822,8 +4079,7 @@ export class TableSessionsService {
     // y que esa orden sea de la tienda del contexto, pero una mesa puede
     // tener varios items en la misma orden — la pertenencia a la sesion es
     // un check local a este servicio.
-    const item = session.order?.order_items.find((it) => it.id === orderItemId);
-    if (!item) {
+    if (!session.order?.order_items?.length) {
       throw new VendixHttpException(
         ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
         `El item #${orderItemId} no pertenece a esta cuenta`,
@@ -3831,12 +4087,13 @@ export class TableSessionsService {
     }
 
     // Delegar al seam compartido: idempotencia + compuerta prepared/ready
-    // + stamp de `delivered_at` / `delivered_by_user_id`. Su return es la
-    // vista de la orden (forma `getOrder`), que descartamos — al caller de
-    // mesa le interesa la vista de la sesion, que recargamos con
-    // `findOne(sessionId)` para que vea el `order_items[].delivered_at`
-    // nuevo.
-    await this.orderFlowService.deliverOrderItem(session.order_id, orderItemId);
+    // + stamp de `delivered_at` / `delivered_by_user_id`. La vista de la
+    // orden no se pide (`returnOrder: false`): al caller de mesa le interesa
+    // la vista de la sesion, que recargamos con `findOne(sessionId)` para que
+    // vea el `order_items[].delivered_at` nuevo.
+    await this.orderFlowService.deliverOrderItem(session.order_id, orderItemId, {
+      returnOrder: false,
+    });
 
     return this.findOne(sessionId);
   }
@@ -4056,6 +4313,8 @@ export class TableSessionsService {
         payload: { from_customer_id: priorCustomerId, to_customer_id: customerId },
       });
     }
+    // El plano muestra el nombre del cliente en la mesa.
+    this.tablesService.announceTableChanged(storeId, session.table_id);
 
     this.logger.log(
       `Table session customer ${
@@ -4079,7 +4338,7 @@ export class TableSessionsService {
    * so the POS UI can show "Efectivo $X" / "Transferencia $Y" badges
    * without a follow-up round-trip per row.
    *
-   * Tenant-guard: `findOne(sessionId)` is store-scoped via
+   * Tenant-guard: `loadSessionRef(sessionId)` is store-scoped via
    * `StorePrismaService`, so a session id from another store surfaces as
    * `TABLE_SESSION_NOT_FOUND` before we touch the payments table.
    */
@@ -4093,7 +4352,7 @@ export class TableSessionsService {
   }
 
   private async listSessionPayments(sessionId: number, states: readonly string[]) {
-    const session = await this.findOne(sessionId);
+    const session = await this.loadSessionRef(sessionId);
 
     const rows = await this.prisma.payments.findMany({
       where: {
@@ -4238,8 +4497,11 @@ export class TableSessionsService {
               tip_amount: true,
               grand_total: true,
               total_paid: true,
+              payment_form: true,
+              remaining_balance: true,
               customer_id: true,
               active_financial_split_id: true,
+              refunds: COMPLETED_REFUNDS_NET_SELECT,
               stores: { select: { organization_id: true } },
             },
           },
@@ -4294,10 +4556,16 @@ export class TableSessionsService {
           orderId: payment.orders.id,
           shouldProject:
             payment.state === 'succeeded' &&
-            Number(payment.orders.total_paid || 0) >=
-              Number(payment.orders.grand_total || 0),
+            (payment.orders.payment_form === '2'
+              ? Number(payment.orders.remaining_balance || 0) <= 0.01
+              : Number(payment.orders.total_paid || 0) >=
+                Number(payment.orders.grand_total || 0)),
         };
       }
+
+      // QUI-1361 — bajo el bloqueo: una venta a crédito cancelada o reembolsada
+      // conserva su saldo en la orden, pero ya no se le cobra.
+      assertCreditSaleTakesPayments(payment.orders);
 
       // QUI-1343 — the check may have been charged after the diner asked to pay.
       const settledPayments = await tx.payments.findMany({
@@ -4305,9 +4573,14 @@ export class TableSessionsService {
           order_id: payment.orders.id,
           state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
         },
-        select: { state: true, amount: true, withheld_amount: true },
+        select: {
+          id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+        },
       });
-      const balanceDue = orderBalanceDue(payment.orders.grand_total, settledPayments);
+      const balanceDue = tableOrderBalanceDue(
+        await withCreditReceivable(tx, payment.orders),
+        settledPayments,
+      );
       if (Number(payment.amount) > balanceDue + 0.01) {
         if (balanceDue <= 0.01) rejectTableAlreadyCharged();
         rejectTableBalanceChanged(
@@ -4438,7 +4711,10 @@ export class TableSessionsService {
         amount: Number(payment.amount),
         methodType,
         newTotalPaid: orderTotalPaid,
-        shouldProject: orderTotalPaid >= Number(order.grand_total || 0),
+        shouldProject:
+          order.payment_form === '2'
+            ? balanceDue - Number(payment.amount) <= 0.01
+            : orderTotalPaid >= Number(order.grand_total || 0),
       };
     }, serviceOrderTxOptions(serviceOrder?.service_session_id)).catch((error: unknown) => {
       if ((error as { code?: string })?.code === 'P2034') {
@@ -4600,19 +4876,26 @@ export class TableSessionsService {
       });
       if (!event.overpaid && !event.late) return;
       const order = event.order_number ? `la orden ${event.order_number}` : `la orden #${event.order_id}`;
-      const surplus = event.overpaid
+      // QUI-1360 — already in the books: only what to do with it is missing.
+      const credited = (event.customer_balance ?? 0) > 0;
+      const surplus = event.overpaid && !credited
         ? ` y sobran ${formatTableMoney(event.overpaid_amount)}. Revisa los pagos y devuelve lo que sobra.`
         : '.';
       const detail = event.late === 'order_closed'
-        ? ', que ya estaba cancelada o reembolsada. Revisa si hay que devolverlo.'
+        ? `, que ya estaba cancelada o reembolsada.${credited ? '' : ' Revisa si hay que devolverlo.'}`
         : event.late
           ? `, después de anularse o rechazarse ese cobro${surplus}`
           : surplus;
+      const books = credited
+        ? ' Quedó como saldo a favor del cliente: devuélvelo o abónalo desde la orden.'
+        : event.unbooked_amount > 0
+          ? ` En contabilidad faltan ${formatTableMoney(event.unbooked_amount)} por registrar.`
+          : '';
       await this.notificationsService.createAndBroadcast(
         event.store_id,
         'table_payment_confirmed',
         event.late ? 'Pago en línea tardío en una mesa' : 'Pago en línea de más en una mesa',
-        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order}${detail} En contabilidad faltan ${formatTableMoney(event.unbooked_amount)} por registrar.`,
+        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order}${detail}${books}`,
         {
           route: `/admin/orders/sales/${event.order_id}`,
           order_id: event.order_id,

@@ -81,6 +81,8 @@ export interface TrigramFilterSet {
   readonly posOptimized?: boolean | null;
   readonly brandId?: number | null;
   readonly categoryId?: number | null;
+  /** QUI-1364: en CUALQUIERA de estas; con `withoutCategory`, o en ninguna. */
+  readonly categoryIds?: readonly number[] | null;
   /** true: solo productos sin marca (`brand_id IS NULL`). */
   readonly withoutBrand?: boolean | null;
   /** true: solo productos sin ninguna categoría (`product_categories` vacío). */
@@ -206,13 +208,29 @@ export function buildTrigramFilterClauses(
       `EXISTS (SELECT 1 FROM public.product_categories pc WHERE pc.product_id = p.id AND pc.category_id = ${acc.push(f.categoryId)}::int)`,
     );
   }
+  const hasCategoryIds = f.categoryIds !== undefined && f.categoryIds !== null;
+  if (hasCategoryIds) {
+    if (!Array.isArray(f.categoryIds) || f.categoryIds.length === 0) {
+      throw new TrigramFilterError('categoryIds vacío: [] no filtra nada válido');
+    }
+    const cleanCategoryIds = f.categoryIds.map((id) => {
+      assertPositiveInt(id, 'categoryIds[]');
+      return id;
+    });
+    const inCategories = `EXISTS (SELECT 1 FROM public.product_categories pc WHERE pc.product_id = p.id AND pc.category_id = ANY(${acc.push(cleanCategoryIds)}::int[]))`;
+    clauses.push(
+      f.withoutCategory === true
+        ? `(${inCategories} OR NOT EXISTS (SELECT 1 FROM public.product_categories pc WHERE pc.product_id = p.id))`
+        : inCategories,
+    );
+  }
   if (f.withoutBrand !== undefined && f.withoutBrand !== null) {
     assertBoolean(f.withoutBrand, 'withoutBrand');
     if (f.withoutBrand) clauses.push(`p.brand_id IS NULL`);
   }
   if (f.withoutCategory !== undefined && f.withoutCategory !== null) {
     assertBoolean(f.withoutCategory, 'withoutCategory');
-    if (f.withoutCategory) {
+    if (f.withoutCategory && !hasCategoryIds) {
       clauses.push(
         `NOT EXISTS (SELECT 1 FROM public.product_categories pc WHERE pc.product_id = p.id)`,
       );
@@ -451,15 +469,17 @@ export function buildScoreExpression(
   // espeja `normalizeSearchText` (símbolos→espacio) para que 'CAFE-001' case
   // con 'cafe 001'; es bonus-only (no toca recall ni GIN), así que un
   // locale raro como mucho pierde +20, jamás filas.
+  // `OFFSET 0` no cambia el resultado: obliga a mirar solo las variantes del
+  // producto encontrado. Sin él, Postgres recorre las de TODAS las tiendas.
   const foldCode = (col: string): string =>
     `btrim(regexp_replace(${canon(col)}, '[^[:alnum:] ]+', ' ', 'g'))`;
   const identitySku =
     `(CASE WHEN ${foldCode('p.sku')} = ${queryRef}::text OR EXISTS ` +
-    `(SELECT 1 FROM public.product_variants v3 WHERE v3.product_id = p.id AND ${foldCode('v3.sku')} = ${queryRef}::text) ` +
+    `(SELECT 1 FROM public.product_variants v3 WHERE v3.product_id = p.id AND ${foldCode('v3.sku')} = ${queryRef}::text OFFSET 0) ` +
     `THEN ${weightNumber(SEARCH_SCORE_BONUSES.skuExact)} ELSE 0 END)`;
   const identityBarcode =
     `(CASE WHEN ${foldCode('p.barcode')} = ${queryRef}::text OR EXISTS ` +
-    `(SELECT 1 FROM public.product_variants v4 WHERE v4.product_id = p.id AND ${foldCode('v4.barcode')} = ${queryRef}::text) ` +
+    `(SELECT 1 FROM public.product_variants v4 WHERE v4.product_id = p.id AND ${foldCode('v4.barcode')} = ${queryRef}::text OFFSET 0) ` +
     `THEN ${weightNumber(SEARCH_SCORE_BONUSES.barcodeExact)} ELSE 0 END)`;
   return (
     `(${perToken.join(' + ')}) + ${weightNumber(SEARCH_SCORE_BONUSES.fullCoverage)} + ` +
@@ -500,6 +520,7 @@ export interface TrigramRankedQuery {
  * Query rankeada: ids+score de LA página + ORDER BY espejo de
  * `compareSearchRank` (score→coverage→featured→created_at→id, F-019).
  * `created_at DESC NULLS LAST`: NULL saca epoch 0 en JS ⇒ va al fondo.
+ * `total` es el conjunto completo (la ventana se calcula antes del LIMIT).
  */
 export function buildTrigramRankedQuery(
   storeId: number,
@@ -532,7 +553,7 @@ export function buildTrigramRankedQuery(
   const offsetRef = acc.push(offset);
   const where = [...filterClauses, ...recallClauses].join(' AND ');
   const sql =
-    `SELECT p.id AS id, (${scoreExpr}) AS score, ${clean.length} AS coverage ` +
+    `SELECT p.id AS id, (${scoreExpr}) AS score, ${clean.length} AS coverage, COUNT(*) OVER()::int AS total ` +
     `FROM public.products p WHERE ${where} ` +
     `ORDER BY score DESC, coverage DESC, p.is_featured DESC, p.created_at DESC NULLS LAST, p.id DESC ` +
     `LIMIT ${limitRef}::int OFFSET ${offsetRef}::int`;

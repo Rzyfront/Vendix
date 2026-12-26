@@ -1,5 +1,8 @@
 import { ForbiddenException } from '@nestjs/common';
-import { collectToolCatalog } from '../tools/tool-catalog.test-helper';
+import {
+  collectRegisteredTools,
+  collectToolCatalog,
+} from '../tools/tool-catalog.test-helper';
 import type {
   RegisteredTool,
   ToolExecutionResult,
@@ -31,7 +34,10 @@ const live = new Map<string, RegisteredTool>(
 
 const policy = (tools: Map<string, RegisteredTool> = live) =>
   new CodeModePolicyService(
-    { get: (name: string) => tools.get(name) } as never,
+    {
+      get: (name: string) => tools.get(name),
+      mergedFor: () => undefined,
+    } as never,
     { authorize: jest.fn() } as never,
   );
 
@@ -157,9 +163,13 @@ describe('Code Mode allowlist snapshot', () => {
   });
 
   it('keeps every exclusion alive and justified: a stale entry fails instead of hiding a tool', () => {
+    // An excluded read may have joined another tool: it is still declared.
+    const declared = new Map(
+      collectRegisteredTools().map(({ tool }) => [tool.name, tool]),
+    );
     for (const [name, reason] of Object.entries(CODEMODE_EXCLUDED)) {
       expect({ name, reason: reason.length > 10 }).toEqual({ name, reason: true });
-      const tool = live.get(name);
+      const tool = declared.get(name);
       expect({ name, exists: !!tool }).toEqual({ name, exists: true });
       // It is excluded ONLY by this list: it would qualify on shape alone.
       expect({ name, candidate: codeModeCandidate(tool) }).toEqual({
@@ -275,6 +285,26 @@ describe('CodeModePolicyService argument and result bounds', () => {
     expect(() => policy().assertArgs(typed.name, { [key]: 'yes' })).toThrow(
       ForbiddenException,
     );
+  });
+
+  it('a script cannot reach an excluded read through the tool it joined', () => {
+    const joined = {
+      ...live.get(SAMPLE)!,
+      name: 'get_dian_status',
+      mergedInto: { tool: SAMPLE, when: () => true },
+    };
+    const withJoined = new CodeModePolicyService(
+      {
+        get: (name: string) => live.get(name),
+        mergedFor: (_name: string, args: Record<string, unknown>) =>
+          args.low_stock_only === undefined ? undefined : joined,
+      } as never,
+      { authorize: jest.fn() } as never,
+    );
+    expect(() => withJoined.assertArgs(SAMPLE, {})).not.toThrow();
+    expect(() =>
+      withJoined.assertArgs(SAMPLE, { low_stock_only: true }),
+    ).toThrow(ForbiddenException);
   });
 
   it('refuses arguments for a tool that is not allowlisted', () => {

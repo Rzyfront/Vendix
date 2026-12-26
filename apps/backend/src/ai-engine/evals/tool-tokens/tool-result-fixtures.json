@@ -79,7 +79,7 @@
    },
    "default_rows": 20
   },
-  "find_product": {
+  "find_products": {
    "rows_key": "products",
    "envelope": {
     "query": "camiseta",
@@ -91,7 +91,7 @@
     "notes": []
    },
    "fidelity": "handler_shape",
-   "derived_from": "find_product handler",
+   "derived_from": "find_products handler",
    "sample_row": {
     "product_id": 1042,
     "name": "Camiseta algodón talla M",

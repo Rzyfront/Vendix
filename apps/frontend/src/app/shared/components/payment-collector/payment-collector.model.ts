@@ -42,8 +42,10 @@ export type PaymentMode = 'contado' | 'credito';
  *  - `flat`    : the classic single-scroll stack (default; unchanged).
  *  - `stepped` : an opt-in vertical sub-wizard (mode → method → amount) with
  *    collapse-on-select panels and the touch keypad docked to the right.
+ *  - `columns` : contado in one view. Total + methods on the left, tip + payment
+ *    data on the right; a single column below 768px. No credit mode.
  */
-export type PaymentCollectorLayout = 'flat' | 'stepped';
+export type PaymentCollectorLayout = 'flat' | 'stepped' | 'columns';
 
 /**
  * Visual variant. `default` keeps each context's current rendering;
@@ -114,7 +116,10 @@ export interface PaymentCollectorConfig {
   requireCustomer: boolean;
   /** Allow the operator to override the amount to charge. */
   allowAmountOverride: boolean;
-  /** Show the on-screen numeric keypad for cash. */
+  /**
+   * Show the on-screen numeric keypad for cash. Off in every context: a consumer
+   * that offers it binds the store setting (`isOnscreenKeypadEnabled`).
+   */
   showKeypad: boolean;
   /** Allow splitting the total across multiple payment methods (multi-tender). */
   allowMultiTender: boolean;
@@ -199,6 +204,11 @@ export interface PaymentSubmit {
    * «Pago incluye propina» marcada y tipo/valor sin editar.
    */
   tipFromSuggested?: boolean;
+  /**
+   * QUI-1362 — el cajero quitó la propina que la cuenta ya traía (p. ej. de un
+   * cobro anulado) sin poner otra. El consumidor lo traduce a `tip_amount: 0`.
+   */
+  removesPriorTip?: boolean;
   /**
    * T1 — id del mesero que recibe la propina. Opcional: el mostrador
    * sin meseros puede cobrar sin este dato. El backend lo persiste
@@ -323,7 +333,7 @@ export const DEFAULT_CONFIG_BY_CONTEXT: Record<PaymentContext, PaymentCollectorC
     allowWallet: true,
     requireCustomer: false,
     allowAmountOverride: false,
-    showKeypad: true,
+    showKeypad: false,
     allowMultiTender: false,
   },
   ecommerce: {
@@ -363,7 +373,7 @@ export const DEFAULT_CONFIG_BY_CONTEXT: Record<PaymentContext, PaymentCollectorC
     allowWallet: false,
     requireCustomer: false,
     allowAmountOverride: false,
-    showKeypad: true,
+    showKeypad: false,
     allowMultiTender: false,
   },
   order: {

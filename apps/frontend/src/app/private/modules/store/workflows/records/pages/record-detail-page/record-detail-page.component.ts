@@ -13,7 +13,7 @@ import {
 } from '../../../../../../../shared/components/index';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { DossierItemView } from '../../../interfaces/workflow.interfaces';
 import { isPlanLimit, toWorkflowError } from '../../../utils/workflow-errors.util';
 import {
@@ -25,6 +25,8 @@ import {
 import { RecordDetail } from '../../interfaces/records.interfaces';
 import { RecordsApiService } from '../../services/records-api.service';
 import { formatRecordValue } from '../../utils/records-ui.util';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 /** `/admin/workflows/records/:recordId`: fields, dossier ("Expediente"), requests and "Iniciar flujo". */
 @Component({
@@ -202,6 +204,8 @@ export class RecordDetailPageComponent implements OnInit {
   private readonly api = inject(RecordsApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly settings = inject(StoreSettingsFacade);
@@ -254,7 +258,7 @@ export class RecordDetailPageComponent implements OnInit {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 
   sizeText(bytes: number | string): string {
@@ -351,7 +355,9 @@ export class RecordDetailPageComponent implements OnInit {
       .subscribe({
         next: () => {
           this.toast.success('Registro archivado');
-          this.router.navigate(['/admin/workflows/records/collections', d.collection.id]);
+          this.panelHistory.finish();
+          const list = `/admin/workflows/records/collections/${d.collection.id}`;
+          this.router.navigate([list], { queryParams: this.listUrl.returnParams(list) });
         },
         error: (error) => this.toast.error(toWorkflowError(error).message),
       });

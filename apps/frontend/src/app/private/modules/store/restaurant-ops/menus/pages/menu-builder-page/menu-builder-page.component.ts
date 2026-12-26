@@ -48,6 +48,9 @@ import {
   MenuWindowModalComponent,
   MenuWindowValue,
 } from '../../components/menu-window-modal/menu-window-modal.component';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
+import { PanelClockPipe } from '../../../../../../../shared/pipes/panel-clock.pipe';
 
 const DAY_LABELS = [
   'Domingo',
@@ -77,6 +80,8 @@ interface ProductOption {
   // QUI-862: sin CommonModule. La plantilla solo usa control flow nativo y su
   // `currency` competía con el pipe de moneda de Vendix (NG0313).
   imports: [
+    PanelClockPipe,
+    AppImageDirective,
     FormsModule,
     DragDropModule,
     StickyHeaderComponent,
@@ -96,6 +101,7 @@ interface ProductOption {
 })
 export class MenuBuilderPageComponent implements OnInit {
   private readonly menusService = inject(MenusService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly productsService = inject(ProductsService);
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
@@ -368,7 +374,9 @@ export class MenuBuilderPageComponent implements OnInit {
   /** Vuelve al listado de cartas. La vista autoguarda cada cambio, así que no
    * hay nada pendiente que persistir aquí. */
   exitBuilder(): void {
-    this.router.navigate(['/admin/restaurant-ops/menus']);
+    this.router.navigate(['/admin/restaurant-ops/menus'], {
+      queryParams: this.listUrl.returnParams('/admin/restaurant-ops/menus'),
+    });
   }
 
   // -------------------------- menu name (modal, R2) --------------------

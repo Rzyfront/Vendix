@@ -514,6 +514,19 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     expect(state.uses).toHaveLength(0);
   });
 
+  it('QUI-1360: transferencia mayor que el saldo de una venta a crédito: 409, sin reservar el aviso ni confirmar', async () => {
+    const { service, prisma, orderFlow, state } = build();
+    prisma.orders.findFirst.mockResolvedValue(
+      orderRow({ payment_form: '2', total_paid: '40000', remaining_balance: '60000' }),
+    );
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_EXCEEDS_CREDIT_BALANCE',
+      response: { details: { remaining_balance: 60000, payment_amount: 100000 } },
+    });
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    expect(state.uses).toHaveLength(0);
+  });
+
   it('orden con otro pago manual por confirmar (pago mixto): 409 PAYVAL_PARTIAL_PAYMENT', async () => {
     const { service, prisma, orderFlow } = build();
     prisma.orders.findFirst.mockResolvedValue(

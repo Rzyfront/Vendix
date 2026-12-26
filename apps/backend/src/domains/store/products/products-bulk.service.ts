@@ -3,6 +3,7 @@ import { isAscii, isUtf8 } from 'node:buffer';
 import { v4 as uuidv4 } from 'uuid';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ProductsService } from './products.service';
+import { canApproveTaxesInContext } from './tax-review/product-tax-approval';
 import { assertVariantsAllowed } from './services/tiers-variants-exclusive.util';
 import { AccessValidationService } from '@common/services/access-validation.service';
 import { S3Service, isS3NotFoundError } from '@common/services/s3.service';
@@ -166,6 +167,11 @@ export class ProductsBulkService {
 
   private readonly INITIAL_LOAD_AS_COUNT_VARIANCE =
     'La cantidad inicial se aplicará como diferencia de conteo (count_variance): la carga inicial solo permite entradas positivas con existencia previa en 0. Se conserva el costo actual.';
+
+  private readonly TAXES_NOT_APPROVED =
+    'Los impuestos quedaron como estaban: solo el dueño o el contador pueden aprobar ese cambio.';
+  private readonly TAXES_WILL_NOT_CHANGE =
+    'Los impuestos quedarán como están: solo el dueño o el contador pueden aprobar ese cambio.';
 
   private initialLoadLocationKey(storeId: number, sessionId: string): string {
     return `tmp/bulk-products/${storeId}/${sessionId}.initial-load.json`;
@@ -1670,6 +1676,16 @@ export class ProductsBulkService {
       }
     >();
 
+    // T37.5: impuestos actuales, solo si quien sube el archivo no los aprueba.
+    const currentTaxes = canApproveTaxesInContext()
+      ? null
+      : await this.loadCurrentTaxes(
+          products
+            .filter((p) => p.tax_category_ids !== undefined)
+            .map((p) => activeProductBySku(p.sku)?.id)
+            .filter((id): id is number => id !== undefined),
+        );
+
     // 6. Analyze each product
     const analysisItems: BulkProductAnalysisItemDto[] = [];
     let ready = 0;
@@ -1909,6 +1925,23 @@ export class ProductsBulkService {
             field: 'sku',
           });
         }
+      }
+
+      const fileTaxes = this.parseTaxIds(product.tax_category_ids);
+      if (
+        currentTaxes &&
+        fileTaxes &&
+        item.existing_product_id !== undefined &&
+        this.differsFromTaxes(
+          currentTaxes.get(item.existing_product_id) ?? [],
+          fileTaxes,
+        )
+      ) {
+        item.warnings.push({
+          code: 'TAXES_NOT_APPROVED',
+          message: this.TAXES_WILL_NOT_CHANGE,
+          field: 'tax_category_ids',
+        });
       }
 
       const hasInventoryQuantity = this.hasInitialLoadQuantity(product);
@@ -4051,6 +4084,8 @@ export class ProductsBulkService {
       initialLoadLocationId = Number(defaultLocation.id);
     }
 
+    const taxBatchId = uuidv4();
+    const canApproveTaxes = canApproveTaxesInContext();
     const results: BulkUploadItemResultDto[] = [];
     let successful = 0;
     let failed = 0;
@@ -4367,9 +4402,35 @@ export class ProductsBulkService {
             productData,
           );
           const updateProductDto = this.mapToUpdateProductDto(productData);
+          if (
+            !canApproveTaxes &&
+            updateProductDto.tax_category_ids !== undefined
+          ) {
+            // T37.5: el resto de la fila se guarda; el impuesto se queda igual.
+            if (
+              await this.changesTaxes(
+                existingProduct.id,
+                updateProductDto.tax_category_ids,
+              )
+            ) {
+              rowWarnings.push(this.TAXES_NOT_APPROVED);
+            }
+            delete updateProductDto.tax_category_ids;
+          }
           resultProduct = await this.productsService.update(
             existingProduct.id,
             updateProductDto,
+            // QUI-1209 — los impuestos del archivo se registran juntos.
+            ...(updateProductDto.tax_category_ids !== undefined
+              ? [
+                  {
+                    tax_change: {
+                      via: 'excel' as const,
+                      batch_id: taxBatchId,
+                    },
+                  },
+                ]
+              : []),
           );
 
           // Variantes del archivo: upsert por SKU, sin borrar las ausentes.
@@ -4579,16 +4640,8 @@ export class ProductsBulkService {
       if (product.tax_category_ids === this.NULL_MARKER) {
         // Se resuelve en el mapper como arreglo vacío para limpiar asignaciones.
       } else {
-        const rawTaxIds =
-          typeof product.tax_category_ids === 'string'
-            ? product.tax_category_ids.split(',')
-            : Array.isArray(product.tax_category_ids)
-              ? product.tax_category_ids
-              : [];
-        const taxCategoryIds = rawTaxIds
-          .map((id: any) => parseInt(id.toString().trim(), 10))
-          .filter((id: number) => !isNaN(id) && id > 0);
-        if (rawTaxIds.length > 0 && taxCategoryIds.length === 0) {
+        const taxCategoryIds = this.parseTaxIds(product.tax_category_ids);
+        if (taxCategoryIds === undefined) {
           delete product.tax_category_ids;
         } else {
           product.tax_category_ids = taxCategoryIds;
@@ -5111,6 +5164,61 @@ export class ProductsBulkService {
         await this.productsService.createVariant(productId, dto as any);
       }
     }
+  }
+
+  /** ¿El archivo pide un impuesto distinto del que ya tiene el producto? */
+  private async changesTaxes(
+    productId: number,
+    taxCategoryIds: number[],
+  ): Promise<boolean> {
+    const current = await this.prisma.product_tax_assignments.findMany({
+      where: { product_id: productId },
+      select: { tax_category_id: true },
+    });
+    return this.differsFromTaxes(
+      current.map((row) => row.tax_category_id),
+      taxCategoryIds,
+    );
+  }
+
+  private differsFromTaxes(current: number[], wantedIds: number[]): boolean {
+    const wanted = new Set(wantedIds);
+    return (
+      current.length !== wanted.size || current.some((id) => !wanted.has(id))
+    );
+  }
+
+  /** Impuestos que pide la celda; `undefined` = no pide ninguno válido. */
+  private parseTaxIds(value: unknown): number[] | undefined {
+    if (value === undefined) return undefined;
+    if (value === this.NULL_MARKER) return [];
+    const raw: unknown[] =
+      typeof value === 'string'
+        ? value.split(',')
+        : Array.isArray(value)
+          ? value
+          : [];
+    const ids = raw
+      .map((id) => parseInt(String(id).trim(), 10))
+      .filter((id) => !isNaN(id) && id > 0);
+    return raw.length > 0 && ids.length === 0 ? undefined : ids;
+  }
+
+  private async loadCurrentTaxes(
+    productIds: number[],
+  ): Promise<Map<number, number[]>> {
+    const byProduct = new Map<number, number[]>();
+    if (productIds.length === 0) return byProduct;
+    const rows = await this.prisma.product_tax_assignments.findMany({
+      where: { product_id: { in: Array.from(new Set(productIds)) } },
+      select: { product_id: true, tax_category_id: true },
+    });
+    for (const row of rows) {
+      const ids = byProduct.get(row.product_id) ?? [];
+      ids.push(row.tax_category_id);
+      byProduct.set(row.product_id, ids);
+    }
+    return byProduct;
   }
 
   private mapToUpdateProductDto(product: BulkProductItemDto): any {

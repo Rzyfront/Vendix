@@ -241,7 +241,7 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
           escapeHtml: (v: unknown) => String(v ?? ''),
         } as any) as any).renderRefundsSection(model);
         const at = (id: string) => html.slice(html.indexOf(`data-element-id="${id}"`)).split('</tr>')[0];
-        return { totals: model.custom_variables.refunds.totals, refunded: at('rf_refunded'), net: at('rf_net') };
+        return { totals: model.custom_variables.refunds.totals, refunded: at('rf_refunded'), net: at('rf_net'), before: at('rf_before'), html };
       };
       const money = (n: number) => n.toLocaleString('es-CO');
 
@@ -262,6 +262,39 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
         const out = await print(8000, [refundRow({ amount: 3000, refund_items: [cancelled] })]);
         expect(out.totals.refunded_amount).toBe(3000);
         expect(out.net).toContain(money(7500));
+      });
+
+      // Venta de 100.000: el total ya bajó a 80.000 por los 20.000 devueltos como descuento.
+      const returnedMoney = (effect: 'discount' | 'owed') =>
+        refundRow({
+          amount: 20000, refund_items: [], order_effect: effect,
+          order_discount_amount: effect === 'discount' ? 20000 : 0,
+        });
+      const pesos = (row: string) => Number(row.replace(/<[^>]*>/g, '').replace(/[^0-9]/g, ''));
+
+      it('devolución como descuento: las filas del tiquete suman y el descuento se resta una sola vez', async () => {
+        const out = await print(80000, [returnedMoney('discount')]);
+        expect(out.refunded).toContain(money(20000));
+        expect(out.net).toContain(`>$${money(80000)}<`);
+        if (_name === 'pos_sale_ticket') expect(pesos(out.before)).toBe(100000);
+        else expect(out.html).not.toContain('rf_before');
+      });
+
+      it('descuento y producto devuelto juntos también suman', async () => {
+        const out = await print(80000, [returnedMoney('discount'), refundRow({ id: 56 })]);
+        expect(out.totals.refunded_amount).toBe(22500);
+        expect(out.net).toContain(`>$${money(77500)}<`);
+        if (_name === 'pos_sale_ticket') expect(pesos(out.before)).toBe(100000);
+      });
+
+      it.each([
+        ['un reembolso normal', [refundRow()]],
+        ['un reembolso normal y dinero que sigue debiendo', [refundRow(), returnedMoney('owed')]],
+      ])('%s: no agrega filas', async (_label, rows) => {
+        const out = await print(5000, rows);
+        expect(out.html).not.toContain('rf_before');
+        expect(out.totals).not.toHaveProperty('discounted_from_total');
+        expect(out.net).toContain(money(2500));
       });
 
       it('una cancelación sin ítems no infla lo reembolsado', async () => {

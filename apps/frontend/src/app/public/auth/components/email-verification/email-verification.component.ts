@@ -20,7 +20,7 @@ import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { SpinnerComponent } from '../../../../shared/components/spinner/spinner.component';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
-import { IconComponent } from '../../../../shared/components';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
 
 @Component({
   selector: 'app-email-verification',

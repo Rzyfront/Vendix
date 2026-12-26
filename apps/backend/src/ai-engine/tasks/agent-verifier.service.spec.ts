@@ -1018,7 +1018,7 @@ describe('AgentVerifierService server-only D2 evidence', () => {
       },
       { customer_id: 900070 },
     );
-    h.reads.set('lookup_customer', {
+    h.reads.set('find_customer', {
       match_count: 1,
       ambiguous: false,
       customers: [{ customer_id: 900070, document: 'CC SIMULADO-sufijo' }],

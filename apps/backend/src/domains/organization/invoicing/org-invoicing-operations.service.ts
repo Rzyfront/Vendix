@@ -92,6 +92,11 @@ export class OrgInvoicingOperationsService {
     });
   }
 
+  /** `GET organization/invoicing/invoices/:id/refund-options` (QUI-1370). */
+  async refundOptions(invoiceId: number) {
+    return this.inInvoiceStore(invoiceId, () => this.creditNotes.getRefundOptions(invoiceId));
+  }
+
   /** `POST organization/invoicing/invoices/:id/credit-notes` (DT-9). */
   async createCreditNote(invoiceId: number, dto: OrgCreateCreditNoteDto) {
     return this.inInvoiceStore(invoiceId, () =>

@@ -54,8 +54,9 @@ backend on the host). No builds unless asked (`buildcheck-dev`).
 
 ## CI/CD
 
-`ci.yml` runs `npm ci` at the root and then per-workspace jobs (path filters for backend, frontend,
-mobile). Keep image builds scoped to the app workspace unless the Dockerfile requires repo context.
+`ci.yml` runs `npm ci` at the root and then per-workspace jobs. On PRs to `develop`,
+`scripts/ci/specs.cjs` runs only the jobs whose tests import or read something that changed; pushes
+to `develop` run all. Spec lists live in `.github/ci-specs/*.txt` (one path per line), not in `ci.yml`. Keep image builds scoped to the app workspace unless the Dockerfile requires repo context.
 
 ## Adding or removing a workspace
 

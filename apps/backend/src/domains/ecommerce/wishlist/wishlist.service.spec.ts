@@ -1,6 +1,10 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { WishlistService } from './wishlist.service';
 
+const s3 = {
+  signUrl: async (key?: string) => (key ? `https://firmada/${key}` : undefined),
+};
+
 // QUI-1090 r4 (P2-A): la lista de deseos muestra el precio real de un servicio
 // por hora (tarifa × horas); productos normales y servicios no por hora quedan
 // exactamente igual (regla F).
@@ -23,7 +27,7 @@ describe('WishlistService — precio del servicio por hora', () => {
         }),
       },
     };
-    return new WishlistService(prisma as any);
+    return new WishlistService(prisma as any, s3 as any);
   };
 
   it('servicio per_hour de 180 min a 50.000/h muestra 150.000', async () => {
@@ -52,6 +56,18 @@ describe('WishlistService — precio del servicio por hora', () => {
     ).getWishlist();
 
     expect(res.items[0].variant?.final_price).toBe(80000);
+  });
+
+  it('entrega la foto con enlace firmado, no la ruta interna', async () => {
+    const res = await build({
+      id: 9,
+      base_price: 1000,
+      product_images: [{ image_url: 'org/1/products/a.webp' }],
+    }).getWishlist();
+    expect(res.items[0].product.image_url).toBe('https://firmada/org/1/products/a.webp');
+
+    const without = await build({ id: 9, base_price: 1000 }).getWishlist();
+    expect(without.items[0].product.image_url).toBeNull();
   });
 
   it('regla F: un producto normal y un servicio no por hora muestran su precio', async () => {
@@ -85,7 +101,7 @@ describe('WishlistService — «Permitir sobreventa» (QUI-1363)', () => {
           }),
         },
       };
-      const res = await new WishlistService(prisma as any).getWishlist();
+      const res = await new WishlistService(prisma as any, s3 as any).getWishlist();
       expect(res.items[0].product.stock_quantity).toBe(expected);
     },
   );

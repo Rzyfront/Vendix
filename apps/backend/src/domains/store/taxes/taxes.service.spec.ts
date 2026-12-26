@@ -142,4 +142,37 @@ describe('TaxesService (FQ5) — persistencia de «Incluido», porcentaje y KPIs
     expect(dto.is_inclusive).toBeUndefined();
     expect(dto.status).toBeUndefined();
   });
+
+  it('los impuestos leídos en grupo dan lo mismo que producto por producto (QUI-1396)', async () => {
+    const assignment = (product_id: number, id: number, rate: number, is_inclusive = false) => ({
+      product_id,
+      tax_category_id: id,
+      tax_categories: {
+        id, name: `C${id}`, tax_type: 'iva', is_inclusive,
+        tax_rates: [{ id: id * 10, name: `T${id}`, rate, is_inclusive, is_compound: false }],
+      },
+    });
+    const rows = [assignment(1, 1, 0.19), assignment(2, 2, 0.05, true), assignment(2, 3, 0.08)];
+    const findMany = jest.fn(async ({ where }: any) =>
+      rows.filter((r) => (where.product_id.in ?? [where.product_id]).includes(r.product_id)),
+    );
+    const client = { product_tax_assignments: { findMany } };
+
+    const loaded = await service.loadProductTaxAssignments([1, 2, 3], { client, store_id: 5 });
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      product_id: { in: [1, 2, 3] },
+      products: { store_id: 5 },
+    });
+
+    for (const id of [1, 2, 3]) {
+      const alone = await service.calculateProductTaxes(id, 1000, { client, store_id: 5 });
+      const calls = findMany.mock.calls.length;
+      const grouped = await service.calculateProductTaxes(id, 1000, {
+        client, store_id: 5, assignments: loaded.get(id) ?? [],
+      });
+      expect(grouped).toEqual(alone);
+      expect(findMany).toHaveBeenCalledTimes(calls);
+    }
+  });
 });

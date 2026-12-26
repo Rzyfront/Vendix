@@ -28,7 +28,8 @@ import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
  * territorio de E.2). Solo expone la proyección mínima
  * `{ id, name, bank_name, account_number }`. Permisos: lectura
  * `store:settings:read`; escrituras `store:settings:write` (el cajero solo
- * tiene `read`, así que solo el admin configura cuentas).
+ * tiene `read`, así que solo el admin configura cuentas). También abren con
+ * `store:payment_methods:manage`: las cuentas se editan en esa pantalla (T37.6).
  *
  * Los handlers NO envuelven el servicio en try/catch: `responseService.error()`
  * arma el body pero NO cambia el status HTTP, así que un `return` de error
@@ -48,14 +49,14 @@ export class BankAccountsController {
   ) {}
 
   @Get()
-  @Permissions('store:settings:read')
+  @Permissions('store:settings:read', 'store:payment_methods:manage')
   async list() {
     const result = await this.bankAccountsService.listForStore();
     return this.responseService.success(result, 'Cuentas bancarias obtenidas');
   }
 
   @Post()
-  @Permissions('store:settings:write')
+  @Permissions('store:settings:write', 'store:payment_methods:manage')
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateBankAccountDto) {
     const result = await this.bankAccountsService.create(dto);
@@ -63,14 +64,14 @@ export class BankAccountsController {
   }
 
   @Patch(':id')
-  @Permissions('store:settings:write')
+  @Permissions('store:settings:write', 'store:payment_methods:manage')
   async update(@Param('id') id: string, @Body() dto: UpdateBankAccountDto) {
     const result = await this.bankAccountsService.update(+id, dto);
     return this.responseService.success(result, 'Cuenta bancaria actualizada');
   }
 
   @Delete(':id')
-  @Permissions('store:settings:write')
+  @Permissions('store:settings:write', 'store:payment_methods:manage')
   @HttpCode(HttpStatus.OK)
   async close(@Param('id') id: string) {
     const result = await this.bankAccountsService.close(+id);

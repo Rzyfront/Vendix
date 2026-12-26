@@ -24,6 +24,7 @@ export const ORDER_HISTORY_FILTERS: ReadonlyArray<{
 const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   order_created: 'state',
   order_scheduled: 'state',
+  order_continued: 'state',
   state_changed: 'state',
   state_forced: 'state',
   item_added: 'items',
@@ -31,15 +32,21 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   item_updated: 'items',
   item_price_overridden: 'items',
   item_cancelled: 'items',
+  item_outcome_explained: 'items',
   item_ready: 'items',
   item_delivered: 'items',
   item_delivery_reverted: 'items',
+  return_decided: 'items',
+  replacement_delivered: 'items',
+  replacement_cancelled: 'items',
   kitchen_fired: 'items',
   payment_registered: 'payments',
   payment_cancelled: 'payments',
   refund_created: 'payments',
   refund_resolved: 'payments',
+  refund_discounted: 'payments',
   balance_adjusted: 'payments',
+  credit_debt_reduced: 'payments',
   invoice_issued: 'payments',
   lodging_deposit_received: 'payments',
   lodging_deposit_applied: 'payments',
@@ -136,6 +143,13 @@ const DELIVERY_TYPE_LABELS: Record<string, string> = {
   direct_delivery: 'Entrega directa',
   dine_in: 'En el local',
   other: 'Otro',
+};
+
+/** QUI-1378 — lo que se aclaró de un producto entregado y cancelado. */
+const EXPLAINED_OUTCOME_LABELS: Partial<Record<string, string>> = {
+  returned: 'Volvió a inventario',
+  lost: 'Se dio de baja o se perdió',
+  other: 'Otra explicación',
 };
 
 const CHANNEL_LABELS: Record<string, string> = {
@@ -236,6 +250,19 @@ export function orderEventReason(
   return typeof reason === 'string' && reason.trim() ? reason.trim() : null;
 }
 
+/** «1 × Camiseta: se repuso» por cada producto de la devolución (QUI-1402). */
+function returnedLines(raw: unknown): string {
+  return (Array.isArray(raw) ? (raw as Record<string, unknown>[]) : [])
+    .map((line) => {
+      const decided =
+        line['decision'] === 'replace'
+          ? line['replacement_status'] === 'pending' ? 'por reponer' : 'se repuso'
+          : line['decision'] === 'customer_assumes' ? 'lo asumió el cliente' : 'una parte del dinero';
+      return `${line['quantity']} × ${line['product_name']}: ${decided}`;
+    })
+    .join(', ');
+}
+
 function sellerLabel(raw: unknown): string | null {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
@@ -286,6 +313,12 @@ export function auditEventLabel(
         ? `Ítem agregado — ${qty} × ${productName}`
         : `Ítem agregado — ${productName}`;
     }
+    case 'item_outcome_explained': {
+      const outcome = EXPLAINED_OUTCOME_LABELS[String(payload['outcome'])];
+      const note = typeof payload['note'] === 'string' ? payload['note'].trim() : '';
+      const detail = [outcome, note].filter(Boolean).join(': ');
+      return `Aclaró qué pasó con ${productName}${detail ? ` — ${detail}` : ''}`;
+    }
     case 'item_cancelled': {
       // QUI-1333 — cancelación parcial: cuántas de cuántas. La línea entera
       // conserva el título de siempre («Ítem cancelado»).
@@ -298,6 +331,17 @@ export function auditEventLabel(
       }
       const rest = typeof after === 'number' ? ` (quedan ${after})` : '';
       return `Ítem cancelado parcialmente — ${cancelled} de ${before} × ${productName}${rest}`;
+    }
+    case 'return_decided': {
+      const lines = returnedLines(payload['lines']);
+      return lines ? `Devolución registrada — ${lines}` : null;
+    }
+    case 'replacement_delivered':
+    case 'replacement_cancelled': {
+      if (typeof payload['product_name'] !== 'string') return null;
+      const title =
+        evt.event_type === 'replacement_delivered' ? 'Reposición entregada' : 'Ya no se repone';
+      return `${title} — ${payload['quantity']} × ${productName}`;
     }
     case 'item_removed':
       return `Ítem quitado — ${productName}`;

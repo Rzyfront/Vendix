@@ -8,6 +8,8 @@ import {
 import { CommonModule } from '@angular/common';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { blockEnum, cssBgUrl, safeUrl } from '../../app-page/app-page-view.util';
+import { BackgroundImageDirective } from '../../../shared/directives/background-image.directive';
+import { AppImageDirective } from '../../../shared/directives/app-image.directive';
 
 const HERO_VARIANTS = ['centered', 'image_right', 'background'] as const;
 type HeroVariant = (typeof HERO_VARIANTS)[number];
@@ -23,12 +25,12 @@ const MAX_HERO_IMAGES = 6;
   selector: 'app-hero-block',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, IconComponent],
+  imports: [AppImageDirective, BackgroundImageDirective, CommonModule, IconComponent],
   template: `
     <section class="hero-container relative overflow-hidden"
              [attr.data-variant]="variant()"
              [class.hero--on-image]="backgroundImage() !== null"
-             [style.background-image]="backgroundImage()"
+             [appBackgroundImage]="backgroundImage()"
              [style.background-size]="backgroundImage() ? 'cover' : null"
              [style.background-position]="backgroundImage() ? 'center' : null">
 
@@ -87,7 +89,7 @@ const MAX_HERO_IMAGES = 6;
                 <div #track class="hero-carousel-track" tabindex="0">
                   @for (url of slides; track $index) {
                     <div class="hero-slide" role="group" aria-roledescription="slide" [attr.aria-label]="($index + 1) + ' de ' + slides.length">
-                      <img [src]="url" [alt]="'Imagen ' + ($index + 1) + ' de ' + slides.length" loading="lazy" />
+                      <img [appImage]="url" display="(max-width: 799px) 94vw, 768px" [alt]="'Imagen ' + ($index + 1) + ' de ' + slides.length" loading="lazy" />
                     </div>
                   }
                 </div>
@@ -97,7 +99,7 @@ const MAX_HERO_IMAGES = 6;
                         (click)="track.scrollBy({ left: track.clientWidth, behavior: 'smooth' })">›</button>
               </div>
             } @else {
-              <img class="hero-image" [src]="singleImage()" [alt]="props()['title'] || 'Imagen de portada'" loading="lazy" />
+              <img class="hero-image" [appImage]="singleImage()" display="(max-width: 799px) 94vw, 768px" [alt]="props()['title'] || 'Imagen de portada'" loading="lazy" />
             }
           </figure>
         }

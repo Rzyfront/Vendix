@@ -1,3 +1,5 @@
+import { panelClock } from '../../../../../shared/utils/panel-reading.util';
+
 /**
  * Absolute payment page to share with the customer. The backend answers
  * `payment_url` on the store's public domain (the admin app has no `/pagar`
@@ -24,7 +26,7 @@ const SHORT_MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 's
 function clockLabel(time: string): string {
   const [hours, minutes] = time.split(':').map(Number);
   const suffix = hours >= 12 ? 'p. m.' : 'a. m.';
-  return `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${suffix}`;
+  return panelClock(time, `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${suffix}`);
 }
 
 /** «10 dic» from `YYYY-MM-DD[...]` (calendar day, no time zone shift). */

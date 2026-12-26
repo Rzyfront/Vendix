@@ -13,6 +13,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 @Injectable()
 export class StorePrismaService extends BasePrismaService {
   private readonly store_scoped_models = [
+    'order_return_decisions',
     // Operational store ownership is independent of fiscal entity scope.
     'document_reception_email_inboxes',
     'document_reception_email_messages',
@@ -193,6 +194,8 @@ export class StorePrismaService extends BasePrismaService {
     'email_templates',
     'template_assignments',
     'store_notification_flows',
+    'notice_recipients',
+    'notice_recipient_deliveries',
     'messaging_channels',
     'social_channels',
     'social_webhook_events',
@@ -309,6 +312,10 @@ export class StorePrismaService extends BasePrismaService {
     'workflow_public_links',
     // API keys por tienda (bloque 13): `store_id` propio NOT NULL.
     'store_api_keys',
+    // Conexión de una IA externa (QUI-1385): todas con `store_id` NOT NULL.
+    'store_mcp_settings',
+    'mcp_activity',
+    'mcp_change_requests',
     // Webhooks salientes de Flujos (bloque 13): ambas llevan `store_id` NOT NULL.
     'workflow_webhook_endpoints',
     'workflow_webhook_deliveries',
@@ -413,6 +420,11 @@ export class StorePrismaService extends BasePrismaService {
     'product_options',
     'product_option_group_assignments',
     'order_item_options',
+    // ===== Vendix Print (impresión directa) — `store_id` propio NOT NULL =====
+    'print_agents',
+    'print_printers',
+    'print_routes',
+    'print_jobs',
   ];
 
   private readonly fiscal_entity_scoped_models = [
@@ -655,9 +667,13 @@ export class StorePrismaService extends BasePrismaService {
       'budgets', // Org scoped
       'consolidation_sessions', // Org scoped
       'intercompany_transactions', // Org scoped
+      'bank_statements', // Org scoped (QUI-1330 — extractos originales)
       'bank_transactions', // Relational
       'bank_reconciliations', // Relational
       'bank_reconciliation_matches', // Relational
+      'bank_reconciliation_match_items', // Relational (QUI-1330)
+      'bank_reconciliation_adjustments', // Relational (QUI-1330)
+      'bank_reconciliation_closings', // Relational (QUI-1330)
       'depreciation_entries', // Relational
       'budget_lines', // Relational
       'consolidation_adjustments', // Relational
@@ -879,6 +895,23 @@ export class StorePrismaService extends BasePrismaService {
           bank_account: { organization_id: context.organization_id },
         },
       },
+      bank_reconciliation_match_items: {
+        match: {
+          reconciliation: {
+            bank_account: { organization_id: context.organization_id },
+          },
+        },
+      },
+      bank_reconciliation_adjustments: {
+        reconciliation: {
+          bank_account: { organization_id: context.organization_id },
+        },
+      },
+      bank_reconciliation_closings: {
+        reconciliation: {
+          bank_account: { organization_id: context.organization_id },
+        },
+      },
       depreciation_entries: {
         fixed_asset: { organization_id: context.organization_id },
       },
@@ -972,6 +1005,7 @@ export class StorePrismaService extends BasePrismaService {
       'employee_advances',
       'bank_accounts',
       'bank_account_stores',
+      'bank_statements',
       'fixed_asset_categories',
       'fixed_assets',
       'budgets',
@@ -1380,6 +1414,10 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.refunds;
   }
 
+  get order_return_decisions() {
+    return this.scoped_client.order_return_decisions;
+  }
+
   get stock_transfers() {
     return this.scoped_client.stock_transfers;
   }
@@ -1755,6 +1793,10 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.bank_account_stores;
   }
 
+  get bank_statements() {
+    return this.scoped_client.bank_statements;
+  }
+
   get bank_transactions() {
     return this.scoped_client.bank_transactions;
   }
@@ -1765,6 +1807,18 @@ export class StorePrismaService extends BasePrismaService {
 
   get bank_reconciliation_matches() {
     return this.scoped_client.bank_reconciliation_matches;
+  }
+
+  get bank_reconciliation_match_items() {
+    return this.scoped_client.bank_reconciliation_match_items;
+  }
+
+  get bank_reconciliation_adjustments() {
+    return this.scoped_client.bank_reconciliation_adjustments;
+  }
+
+  get bank_reconciliation_closings() {
+    return this.scoped_client.bank_reconciliation_closings;
   }
 
   // Fixed Assets models
@@ -1942,6 +1996,16 @@ export class StorePrismaService extends BasePrismaService {
   // QUI-1207: UVT oficial de la plataforma (global, sin alcance de tienda)
   get official_uvt_values() {
     return this.baseClient.official_uvt_values;
+  }
+
+  // QUI-1208: biblioteca oficial de documentos (global, sin alcance)
+  get official_reference_documents() {
+    return this.baseClient.official_reference_documents;
+  }
+
+  // QUI-1208: tabla oficial fiscal de la plataforma (global, sin alcance)
+  get official_fiscal_versions() {
+    return this.baseClient.official_fiscal_versions;
   }
 
   get fiscal_obligations() {
@@ -2344,6 +2408,14 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.store_notification_flows;
   }
 
+  get notice_recipients() {
+    return this.scoped_client.notice_recipients;
+  }
+
+  get notice_recipient_deliveries() {
+    return this.scoped_client.notice_recipient_deliveries;
+  }
+
   // Messaging Channels
   get messaging_channels() {
     return this.scoped_client.messaging_channels;
@@ -2393,6 +2465,18 @@ export class StorePrismaService extends BasePrismaService {
 
   get store_api_keys() {
     return this.scoped_client.store_api_keys;
+  }
+
+  get store_mcp_settings() {
+    return this.scoped_client.store_mcp_settings;
+  }
+
+  get mcp_activity() {
+    return this.scoped_client.mcp_activity;
+  }
+
+  get mcp_change_requests() {
+    return this.scoped_client.mcp_change_requests;
   }
 
   get workflow_webhook_endpoints() {
@@ -3040,6 +3124,23 @@ export class StorePrismaService extends BasePrismaService {
   // ===== Apps media (docs/apps/apps-customization-plan.md F1.1) — scoped getter =====
   get store_app_media() {
     return this.scoped_client.store_app_media;
+  }
+
+  // ===== Vendix Print =====
+  get print_agents() {
+    return this.scoped_client.print_agents;
+  }
+
+  get print_printers() {
+    return this.scoped_client.print_printers;
+  }
+
+  get print_routes() {
+    return this.scoped_client.print_routes;
+  }
+
+  get print_jobs() {
+    return this.scoped_client.print_jobs;
   }
 
   // Email reception remains scoped to the operational tenant, not a shared NIT.

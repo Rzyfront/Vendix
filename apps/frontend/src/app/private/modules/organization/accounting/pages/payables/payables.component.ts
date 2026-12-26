@@ -54,6 +54,8 @@ import type {
   FilterValues,
   DropdownAction,
 } from '../../../../../../shared/components/index';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accounting/utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-org-payables',
@@ -80,7 +82,7 @@ import type {
         <app-stats
           title="Total Pendiente"
           [value]="formatted_total_pending()"
-          smallText="Saldo por pagar"
+          smallText="Súmale «Vencido» para el total"
           iconName="wallet"
           iconBgColor="bg-blue-100"
           iconColor="text-blue-500"
@@ -98,7 +100,7 @@ import type {
         <app-stats
           title="Programado"
           [value]="formatted_scheduled()"
-          smallText="Próximo a vencer"
+          smallText="Pagos programados"
           iconName="calendar-clock"
           iconBgColor="bg-amber-100"
           iconColor="text-amber-500"
@@ -181,7 +183,7 @@ import type {
             <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div>
                 <p class="text-xs text-text-secondary">Proveedor</p>
-                <p class="text-sm font-semibold">{{ d.supplier?.name || '—' }}</p>
+                <p class="text-sm font-semibold">{{ d.supplier?.name || 'Sin proveedor registrado' }}</p>
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Email</p>
@@ -280,6 +282,8 @@ import type {
                             Programado: {{ schedule.scheduled_date | date: 'dd/MM/yyyy':'UTC' }}
                             @if (schedule.processed_at) { · Procesado: {{ schedule.processed_at | date: 'dd/MM/yyyy' }} }
                             @if (schedulePaid(schedule) > 0 && schedule.status === 'scheduled') { · Abonado: {{ format(schedulePaid(schedule)) }} }
+                            @let remaining = installmentRemaining(schedule);
+                            @if (remaining !== null) { · Por pagar: {{ format(remaining) }} }
                           </p>
                         </div>
                       </div>
@@ -337,7 +341,7 @@ import type {
             <div class="p-3 bg-[var(--color-surface-secondary)] rounded-lg space-y-1">
               <div class="flex justify-between text-sm">
                 <span class="text-text-secondary">Proveedor</span>
-                <span class="font-medium">{{ payableData.supplier?.name || '—' }}</span>
+                <span class="font-medium">{{ payableData.supplier?.name || 'Sin proveedor registrado' }}</span>
               </div>
               <div class="flex justify-between text-sm">
                 <span class="text-text-secondary">Documento</span>
@@ -433,11 +437,11 @@ export class OrgPayablesComponent {
   readonly is_loading = signal(false);
   readonly dashboard = signal<CarteraDashboard | null>(null);
 
-  readonly meta = signal({ total: 0, page: 1, limit: 20, totalPages: 0 });
+  readonly meta = signal({ total: 0, page: 1, limit: initialPageSize(20), totalPages: 0 });
 
   readonly search_term = signal('');
   readonly filter_values = signal<FilterValues>({});
-  readonly query_params = signal<ApQueryParams>({ page: 1, limit: 20 });
+  readonly query_params = signal<ApQueryParams>({ page: 1, limit: initialPageSize(20) });
 
   // Modals
   readonly is_payment_modal_open = signal(false);
@@ -502,7 +506,7 @@ export class OrgPayablesComponent {
 
   columns: TableColumn[] = [
     { key: 'document_number', label: 'Documento', sortable: true, priority: 1, transform: (val: any) => val || '—' },
-    { key: 'supplier_name', label: 'Proveedor', priority: 1, transform: (_val: any, row: any) => row?.supplier?.name || '—' },
+    { key: 'supplier.name', label: 'Proveedor', priority: 1, defaultValue: NO_SUPPLIER_NAME },
     { key: 'original_amount', label: 'Monto Original', sortable: true, align: 'right', priority: 2, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'balance', label: 'Saldo', sortable: true, align: 'right', priority: 1, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'due_date', label: 'Vencimiento', sortable: true, align: 'center', priority: 2, transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
@@ -533,7 +537,7 @@ export class OrgPayablesComponent {
 
   card_config: ItemListCardConfig = {
     titleKey: 'document_number',
-    subtitleTransform: (item: any) => item?.supplier?.name || '—',
+    subtitleTransform: (item: any) => item?.supplier?.name || NO_SUPPLIER_NAME,
     badgeKey: 'status',
     badgeConfig: {
       type: 'status',
@@ -576,7 +580,7 @@ export class OrgPayablesComponent {
       if (storeId === lastStoreId) return;
       lastStoreId = storeId;
       untracked(() => {
-        this.query_params.set({ page: 1, limit: 20 });
+        this.query_params.set({ page: 1, limit: initialPageSize(20) });
         this.search_term.set('');
         this.filter_values.set({});
         this.loadPayables();
@@ -638,7 +642,7 @@ export class OrgPayablesComponent {
   onClearFilters(): void {
     this.search_term.set('');
     this.filter_values.set({});
-    this.query_params.set({ page: 1, limit: 20 });
+    this.query_params.set({ page: 1, limit: initialPageSize(20) });
     this.loadPayables();
   }
 
@@ -748,6 +752,8 @@ export class OrgPayablesComponent {
     return this.currencyService.format(Number(value) || 0);
   }
 
+  readonly installmentRemaining = installmentRemaining;
+
   /** QUI-714 — lo abonado a una cuota; con abono sigue programada. */
   schedulePaid(schedule: { paid_amount?: number | string | null }): number {
     return Number(schedule.paid_amount ?? 0) || 0;
@@ -755,7 +761,7 @@ export class OrgPayablesComponent {
 
   readonly formatted_total_pending = computed(() => this.currencyService.format(this.dashboard()?.total_pending || 0));
   readonly formatted_total_overdue = computed(() => this.currencyService.format(this.dashboard()?.total_overdue || 0));
-  readonly formatted_scheduled = computed(() => this.currencyService.format(this.dashboard()?.due_soon || 0));
+  readonly formatted_scheduled = computed(() => this.currencyService.format(this.dashboard()?.total_scheduled || 0));
   readonly formatted_paid_this_month = computed(() => this.currencyService.format(this.dashboard()?.paid_this_month || 0));
 
   hasFilters(): boolean {

@@ -4,3 +4,4 @@ export * from './stripe/stripe.module';
 export * from './paypal/paypal.module';
 export * from './bank-transfer/bank-transfer.module';
 export * from './wompi/wompi.module';
+export * from './voucher/voucher.module';

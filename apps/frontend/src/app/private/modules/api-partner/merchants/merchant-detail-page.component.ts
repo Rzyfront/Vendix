@@ -20,6 +20,7 @@ import {
   merchantStatus,
   PAY_TO_EMIT_NOTICE,
 } from './merchant-status.util';
+import { ListUrlStateService } from '../../../../shared/services/list-url-state.service';
 
 const TAX_REGIME_LABEL: Record<string, string> = {
   COMUN: 'Responsable de IVA (régimen común)',
@@ -66,6 +67,7 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                 <p class="font-medium text-text-primary" role="alert">{{ message }}</p>
                 <a
                   routerLink="/admin/merchants"
+                  [queryParams]="listParams"
                   class="inline-block font-medium text-primary underline"
                   data-testid="merchant-back-link"
                 >
@@ -235,6 +237,8 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly merchants = inject(PartnerMerchantsService);
+  /** Búsqueda y página con las que se dejó el listado, para el enlace de error. */
+  readonly listParams = inject(ListUrlStateService).returnParams('/admin/merchants');
   private readonly offboardingApi = inject(PartnerOffboardingService);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);

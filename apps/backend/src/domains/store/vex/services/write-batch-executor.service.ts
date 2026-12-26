@@ -1,10 +1,20 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { AuditService } from '../../../../common/audit/audit.service';
-import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
+import {
+  AIToolRegistry,
+  toolPreviewHash,
+} from '../../../../ai-engine/tools/ai-tool-registry';
+import {
+  isUnconfirmedWrite,
+  readBackLine,
+  withUnconfirmedNotice,
+} from '../../../../ai-engine/tools/applied-output';
 import type { ToolExecutionContext } from '../../../../ai-engine/tools/interfaces/tool.interface';
+import { readInOrder } from '../../../../ai-engine/tools/parallel-reads';
 import { USER_NOTICES } from '../../../../ai-engine/agent-execution.contract';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
 import { VexiPlanStateService } from '../../vexi/vexi-plan-state.service';
@@ -12,9 +22,12 @@ import { VexiActivityService } from '../../vexi/vexi-activity.service';
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
 import { WriteBatchService, writeBatchArgsHash } from './write-batch.service';
 import {
+  VEX_BATCH_DECIDED_EVENT,
   WRITE_BATCH_COMPENSATION_OUTPUT_MAX,
+  WRITE_BATCH_REVALIDATE_AFTER_MS,
   summarizeWriteBatch,
   writeBatchOperationId,
+  type VexBatchDecidedEvent,
   type WriteBatchStatus,
   type WriteBatchStepRecord,
   type WriteBatchSummary,
@@ -42,7 +55,14 @@ export const BATCH_STEP_MESSAGES = {
     'El cambio guardado no coincide con lo que aprobaste; no se aplicó.',
   confirmation: 'No se pudo autorizar este cambio. Propónlo de nuevo.',
   generic: 'No se pudo aplicar este cambio.',
+  stale:
+    'Los datos cambiaron mientras esto esperaba y no se aplicó nada. Pídele a Vex que lo proponga de nuevo.',
 } as const;
+
+/** Longest step line the card shows. */
+const STEP_SUMMARY_MAX = 200;
+/** Longest reason shown when a tool applied nothing (up to 100 set aside). */
+const NOT_APPLIED_REASON_MAX = 600;
 
 /** Dedupe key of the batch's single metering unit (one turn, N4). */
 export function writeBatchQuotaRequestId(batchId: string): string {
@@ -94,7 +114,18 @@ export class WriteBatchExecutorService {
     private readonly activity: VexiActivityService,
     private readonly audit: AuditService,
     private readonly access: SubscriptionAccessService,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
+
+  /** Only the call that won the claim announces it: one decision, one turn. */
+  private announceDecision(batchId: string, conversationId: unknown): void {
+    if (!conversationId) return;
+    const event: VexBatchDecidedEvent = {
+      batch_id: batchId,
+      conversation_id: Number(conversationId),
+    };
+    this.events?.emit(VEX_BATCH_DECIDED_EVENT, event);
+  }
 
   async approve(input: {
     batchId: string;
@@ -103,6 +134,20 @@ export class WriteBatchExecutorService {
   }): Promise<WriteBatchApprovalResult> {
     const row = await this.batches.loadOwned(input.batchId, input.userId);
     const now = new Date();
+
+    if (
+      row.status === 'proposed' &&
+      now.getTime() - new Date(row.created_at).getTime() >
+        WRITE_BATCH_REVALIDATE_AFTER_MS &&
+      !(await this.stillMatches(row.steps ?? [], input.stepIds ?? []))
+    ) {
+      // The data moved while the card waited: nothing runs, Vex re-proposes.
+      await this.expireStale(input.batchId, row.steps ?? []);
+      return {
+        batch: await this.batches.getView(input.batchId, input.userId),
+        replayed: true,
+      };
+    }
 
     const claim = await this.prisma.ai_agent_write_batches.updateMany({
       where: {
@@ -126,6 +171,8 @@ export class WriteBatchExecutorService {
         replayed: true,
       };
     }
+
+    this.announceDecision(input.batchId, row.conversation_id);
 
     const selected = new Set(
       (input.stepIds ?? []).filter((id) => typeof id === 'string'),
@@ -191,6 +238,7 @@ export class WriteBatchExecutorService {
         if (outcome.outcome === 'applied') {
           step.status = 'applied';
           step.result_summary = outcome.summary;
+          step.result_readback = readBackLine(outcome.output);
           outputs.set(step.step_id, outcome.output);
         } else {
           step.status = outcome.outcome;
@@ -248,6 +296,66 @@ export class WriteBatchExecutorService {
     };
   }
 
+  /**
+   * Re-runs the preview of the selected steps. `false` when any of them would
+   * now show something different or is no longer allowed. Tools that check their
+   * own rows are left out: they set aside what moved. An infrastructure
+   * failure is rethrown: the card stays as it was and can be approved again.
+   */
+  private async stillMatches(
+    steps: WriteBatchStepRecord[],
+    stepIds: string[],
+  ): Promise<boolean> {
+    const selected = steps.filter(
+      (step) =>
+        step.status === 'pending' &&
+        stepIds.includes(step.step_id) &&
+        !this.toolRegistry.get(this.toolRegistry.canonicalName(step.tool))
+          ?.revalidatesRows,
+    );
+    const checked = readInOrder(selected, async (step) => {
+      try {
+        const consent = await this.toolRegistry.previewForConsent(
+          step.tool,
+          step.arguments,
+        );
+        return toolPreviewHash(consent.preview) === step.preview_hash;
+      } catch (error) {
+        if (error instanceof VendixHttpException && error.getStatus() < 500)
+          return false;
+        throw error;
+      }
+    });
+    for await (const same of checked) if (!same) return false;
+    return true;
+  }
+
+  private async expireStale(
+    batchId: string,
+    steps: WriteBatchStepRecord[],
+  ): Promise<void> {
+    const now = new Date();
+    const cancelled = steps.map((step) =>
+      step.status === 'pending'
+        ? { ...step, status: 'cancelled' as const }
+        : step,
+    );
+    await this.prisma.ai_agent_write_batches.updateMany({
+      where: { id: batchId, status: 'proposed' },
+      data: {
+        status: 'expired',
+        steps: cancelled as any,
+        // Tells it apart from a card nobody approved in time (no summary).
+        summary: {
+          ...summarizeWriteBatch(cancelled),
+          message: BATCH_STEP_MESSAGES.stale,
+        } as any,
+        expires_at: now,
+        version: { increment: 1 },
+      },
+    });
+  }
+
   async reject(input: {
     batchId: string;
     userId: number | undefined;
@@ -266,6 +374,8 @@ export class WriteBatchExecutorService {
         version: { increment: 1 },
       },
     });
+    if (claim.count > 0)
+      this.announceDecision(input.batchId, row.conversation_id);
     return {
       batch: await this.batches.getView(input.batchId, input.userId),
       replayed: claim.count === 0,
@@ -370,7 +480,12 @@ export class WriteBatchExecutorService {
         step.compensation_snapshot = undefined;
         return uncertain
           ? { outcome: 'unknown', error: USER_NOTICES.unknown_effect }
-          : { outcome: 'failed', error: USER_NOTICES.apply_failed };
+          : {
+              outcome: 'failed',
+              error:
+                this.notAppliedReason(dispatch.output) ??
+                USER_NOTICES.apply_failed,
+            };
       }
       if (step.compensable) {
         step.compensation_output = String(execution.output ?? '').slice(
@@ -435,21 +550,53 @@ export class WriteBatchExecutorService {
     return BATCH_STEP_MESSAGES.generic;
   }
 
-  /** The tool's own `summary` line when short and textual; else the label. */
+  /**
+   * Why the tool applied nothing, in its own words. Only `NOT_APPLIED` answers:
+   * their text is written for the person; any other error stays generic.
+   */
+  private notAppliedReason(output: string | undefined): string | null {
+    try {
+      const parsed = JSON.parse(output ?? '') as {
+        error?: unknown;
+        error_code?: unknown;
+      } | null;
+      const reason =
+        parsed?.error_code === 'NOT_APPLIED' && typeof parsed.error === 'string'
+          ? parsed.error.trim()
+          : '';
+      if (!reason) return null;
+      return reason.length > NOT_APPLIED_REASON_MAX
+        ? `${reason.slice(0, NOT_APPLIED_REASON_MAX - 1).trimEnd()}…`
+        : reason;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The tool's own `summary` line when short and textual; else the label.
+   * A write the tool could not read back says so, never a plain «aplicado».
+   */
   private humanSummary(output: string, label: string): string {
+    const own = this.ownSummary(output);
+    if (!isUnconfirmedWrite(output)) return own ?? `${label}: aplicado.`;
+    return withUnconfirmedNotice(output, own ?? label, STEP_SUMMARY_MAX)!;
+  }
+
+  private ownSummary(output: string): string | null {
     try {
       const parsed = JSON.parse(output) as { summary?: unknown };
       if (
         typeof parsed?.summary === 'string' &&
         parsed.summary.trim() &&
-        parsed.summary.length <= 200
+        parsed.summary.length <= STEP_SUMMARY_MAX
       ) {
         return parsed.summary.trim();
       }
     } catch {
       /* not JSON: fall through to the label */
     }
-    return `${label}: aplicado.`;
+    return null;
   }
 
   // ── persistence ───────────────────────────────────────────────────────

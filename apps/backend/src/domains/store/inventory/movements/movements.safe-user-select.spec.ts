@@ -39,6 +39,7 @@ describe('MovementsService — movement author with minimal user columns', () =>
       {} as never,
       {} as never,
       {} as never,
+      { describeList: async () => new Map(), describeDetail: async () => null } as never,
     );
     jest
       .spyOn(service as any, 'updateStockLevels')

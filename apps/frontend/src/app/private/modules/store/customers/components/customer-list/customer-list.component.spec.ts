@@ -70,3 +70,48 @@ describe('CustomerListComponent · Teléfono', () => {
     });
   }
 });
+
+describe('CustomerListComponent · volver con los filtros (QUI-1331)', () => {
+  function open(location: { state_province?: string; city?: string }) {
+    TestBed.overrideComponent(CustomerListComponent, { set: { template: '', imports: [] } });
+    TestBed.configureTestingModule({
+      imports: [CustomerListComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: String } },
+        { provide: CrmService, useValue: { memberships: () => of([]) } },
+        { provide: CrmSegmentsService, useValue: {} },
+        { provide: ToastService, useValue: {} },
+        { provide: AuthFacade, useValue: { isOwner: () => true, hasPermission: () => true } },
+        {
+          provide: DianMunicipalityLookupService,
+          useValue: {
+            listDepartments: () => of([{ code: '05', name: 'Antioquia' }]),
+            listByDepartment: () => of([{ code: '05001', name: 'Medellín' }]),
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(CustomerListComponent);
+    const emitted = jasmine.createSpy('locationFilter');
+    fixture.componentInstance.locationFilter.subscribe(emitted);
+    fixture.componentRef.setInput('initialLocation', location);
+    fixture.componentRef.setInput('initialCrm', { segment_id: 4 });
+    fixture.detectChanges();
+    return { component: fixture.componentInstance, emitted };
+  }
+
+  it('marca departamento, ciudad y segmento sin volver a consultar', () => {
+    const { component, emitted } = open({ state_province: 'Antioquia', city: 'Medellín' });
+    expect(component.filterValues()).toEqual(
+      jasmine.objectContaining({ department: '05', city: '05001', segment: '4' }),
+    );
+    expect(emitted).not.toHaveBeenCalled();
+  });
+
+  it('quita del filtro la ciudad que no existe en el catálogo', () => {
+    const { component, emitted } = open({ state_province: 'Antioquia', city: 'Otra' });
+    expect(component.filterValues()['city']).toBeNull();
+    expect(emitted).toHaveBeenCalledOnceWith({ state_province: 'Antioquia', city: undefined });
+  });
+});

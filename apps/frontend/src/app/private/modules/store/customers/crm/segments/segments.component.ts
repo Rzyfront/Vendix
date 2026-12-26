@@ -16,6 +16,7 @@ import {
 } from '../../../../../../shared/components';
 import type { StickyHeaderActionButton, StickyHeaderTab } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmCampaign, CrmSegment } from '../shared/crm-segments.interface';
@@ -351,6 +352,8 @@ const PAGE_SIZE = 25;
   `,
 })
 export class SegmentsComponent {
+  /** Fija mientras está abierta: «Cargar más» sigue con la misma cantidad. */
+  private readonly pageSize = initialPageSize(PAGE_SIZE);
   private readonly api = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
@@ -519,7 +522,7 @@ export class SegmentsComponent {
     this.campaignsError.set(null);
     try {
       const page = reset ? 1 : this.campaignsPage() + 1;
-      const result = await firstValueFrom(this.api.campaigns({ page, limit: PAGE_SIZE }));
+      const result = await firstValueFrom(this.api.campaigns({ page, limit: this.pageSize }));
       this.campaigns.update((rows) => (reset ? result.data : [...rows, ...result.data]));
       this.campaignsPage.set(result.page);
       this.campaignsTotalPages.set(result.totalPages);

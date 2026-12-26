@@ -116,6 +116,8 @@ export interface NotificationFlowView {
   /** Channels the flow offers. */
   channels: NotificationFlowChannels;
   delivery: NotificationFlowDelivery;
+  /** QUI-1379: the store writes who receives it (`store/notification-recipients`). */
+  external_recipients: boolean;
   default_recipients: NotificationFlowRecipients;
   lock: NotificationFlowLock | null;
   /** `panel_ui` keys that make it visible (any of them active), empty = always. */
@@ -1499,6 +1501,7 @@ export class NotificationFlowsService {
       keywords: flow.keywords,
       channels: flow.channels,
       delivery: flow.delivery,
+      external_recipients: flow.external_recipients,
       default_recipients: flow.default_recipients,
       lock: flow.lock,
       module_keys,

@@ -297,11 +297,11 @@ loadBudgets(): void {
   }
 
   onEdit(budget: Budget): void {
-    this.router.navigate(['/store/accounting/budgets', budget.id, 'editor']);
+    this.router.navigate(['/admin/accounting/budgets', budget.id, 'editor']);
   }
 
   onVariance(budget: Budget): void {
-    this.router.navigate(['/store/accounting/budgets', budget.id, 'variance']);
+    this.router.navigate(['/admin/accounting/budgets', budget.id, 'variance']);
   }
 
   onDelete(budget: Budget): void {

@@ -29,6 +29,7 @@ import {
   selectMeta,
 } from './state/selectors/store-users.selectors';
 import { StoreUser, StoreUserState } from './interfaces/store-user.interface';
+import { reloadOnPageSizeChange } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-store-users-settings',
@@ -304,6 +305,10 @@ export class StoreUsersSettingsComponent implements OnInit {
       show: (user: StoreUser) => user.state !== StoreUserState.ACTIVE,
     },
   ];
+
+  constructor() {
+    reloadOnPageSizeChange(() => this.store.dispatch(StoreUsersActions.loadUsers()));
+  }
 
   ngOnInit() {
     this.store.dispatch(StoreUsersActions.loadUsers());

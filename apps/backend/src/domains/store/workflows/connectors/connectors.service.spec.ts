@@ -369,7 +369,7 @@ describe('QUI-1225 (F6): external connectors of the first batch', () => {
 
     const empty = build();
     const off = Object.fromEntries((await inStore(1, () => empty.service.list(), ALL)).map((c) => [c.key, c.status]));
-    expect(off.wompi).toMatchObject({ state: 'not_connected', missing: expect.stringContaining('Ajustes > Pagos') });
+    expect(off.wompi).toMatchObject({ state: 'not_connected', missing: expect.stringContaining('Configuración → Métodos de pago') });
     expect(off.telegram.missing).toContain('api.telegram.org');
     expect(off.smtp.state).toBe('available');
   });

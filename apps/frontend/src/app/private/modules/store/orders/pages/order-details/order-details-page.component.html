@@ -50,6 +50,7 @@
       [badgeVariant]="headerBadgeVariant()"
       badgeIcon="receipt"
       [backQueryParams]="listReturnQuery()"
+      [backExplicit]="backExplicit()"
       [actions]="headerActions()"
       (actionClicked)="onHeaderAction($event)"
     ></app-sticky-header>
@@ -86,6 +87,23 @@
     <!-- Avisos de la orden: DEBAJO del sticky header y dentro del contenido,
          para que al aparecer/desaparecer no empujen el encabezado. -->
     <div class="max-w-[1600px] mx-auto mt-3">
+      <!-- QUI-1311: enlace entre la orden devuelta y la que siguió. -->
+      @if (orderData.continues_in || orderData.continues_from) {
+        <p class="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-text-secondary" data-testid="order-continuation">
+          @if (orderData.continues_from; as previous) {
+            <span>
+              Viene de la orden
+              <a class="font-semibold text-primary hover:underline" [routerLink]="['/admin/orders', previous.id]">{{ previous.order_number }}</a>
+            </span>
+          }
+          @if (orderData.continues_in; as next) {
+            <span>
+              Continúa en la orden
+              <a class="font-semibold text-primary hover:underline" [routerLink]="['/admin/orders', next.id]">{{ next.order_number }}</a>
+            </span>
+          }
+        </p>
+      }
   <!-- C.9 CP-pos-exclusive-tax-double-charge — banner de alerta fiscal derivado
        del diccionario (`orders/utils/fiscal-alert-dictionary.ts`), nunca copy
        fijo: `fiscal_alert_code` lo fija el auto-envío del webhook cuando la
@@ -263,6 +281,29 @@
 
     <!-- Main Grid: Two columns -->
     <div class="max-w-[1600px] mx-auto">
+      @if (chatOrigin(); as origin) {
+        <!-- QUI-1312: creada desde un chat; el pago acordado no es un cobro. -->
+        <div
+          class="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text-secondary"
+          data-testid="order-chat-origin"
+        >
+          <span class="inline-flex items-center gap-1 font-medium text-text-primary">
+            <app-icon name="message-circle" [size]="14"></app-icon>
+            Origen: WhatsApp
+          </span>
+          @if (origin.conversationId; as conversationId) {
+            <a
+              class="font-semibold text-primary hover:underline"
+              [routerLink]="['/admin/customers/inbox']"
+              [queryParams]="{ c: conversationId }"
+              >Ver conversación</a
+            >
+          }
+          @if (chatAgreedPayment(); as agreed) {
+            <span data-testid="order-agreed-payment">Pago acordado: <strong class="font-semibold text-text-primary">{{ agreed }}</strong></span>
+          }
+        </div>
+      }
       <!-- Order summary strip: channel + delivery + credit (ultra-thin) -->
       <div class="od-strip bg-surface border border-border rounded-lg px-3 py-1 mb-2">
         <div class="od-strip-row flex items-center gap-2.5 text-[11px]">
@@ -749,17 +790,19 @@
                     >
                       Atención {{ serviceSessionStatusLabel(svc.status) }}
                     </span>
-                    <span
-                      class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
-                      [ngClass]="serviceSessionBalance() > 0 ? 'bg-red-50 text-red-700 border border-red-200/80' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'"
-                    >
-                      {{ serviceSessionBalance() > 0 ? 'Pago pendiente' : 'Pagada' }}
-                    </span>
+                    @if (!isCancelledOrder()) {
+                      <span
+                        class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                        [ngClass]="serviceSessionBalance() > 0 ? 'bg-red-50 text-red-700 border border-red-200/80' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'"
+                      >
+                        {{ serviceSessionBalance() > 0 ? 'Pago pendiente' : 'Pagada' }}
+                      </span>
+                    }
                   </div>
                 </div>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                  <div><span class="text-text-secondary block">Ingreso</span><span class="font-semibold">{{ svc.opened_at | date: 'short' }}</span></div>
-                  <div><span class="text-text-secondary block">Cierre</span><span class="font-semibold">{{ svc.closed_at ? (svc.closed_at | date: 'short') : 'En curso' }}</span></div>
+                  <div><span class="text-text-secondary block">Ingreso</span><span class="font-semibold">{{ svc.opened_at | panelDate: 'short' }}</span></div>
+                  <div><span class="text-text-secondary block">Cierre</span><span class="font-semibold">{{ svc.closed_at ? (svc.closed_at | panelDate: 'short') : 'En curso' }}</span></div>
                   <div><span class="text-text-secondary block">Técnico</span><span class="font-semibold">{{ svc.provider_name || 'Sin asignar' }}</span></div>
                   <div><span class="text-text-secondary block">Saldo por pagar</span><span class="font-semibold" [class.text-red-600]="serviceSessionBalance() > 0">{{ serviceSessionBalance() | currency }}</span></div>
                   @if (svc.customer_name) {
@@ -951,7 +994,7 @@
                       @if (!isTimelessBooking(booking.start_time, booking.end_time)) {
                         <span class="flex items-center gap-1" data-test="booking-hours">
                           <app-icon name="clock" [size]="12"></app-icon>
-                          {{ booking.start_time }} – {{ booking.end_time }}
+                          {{ booking.start_time | panelClock }} – {{ booking.end_time | panelClock }}
                         </span>
                       }
                       @if (bookingPaxLabel(booking); as pax) {
@@ -1228,7 +1271,8 @@
                       <div class="oi-thumb overflow-hidden rounded-xl border border-border">
                         @if (item.variant_image_url || (item.products && item.products.image_url)) {
                           <img
-                            [src]="item.variant_image_url || item.products?.image_url"
+                            [appImage]="item.variant_image_url || item.products?.image_url"
+                            display="112px"
                             [alt]="item.product_name"
                             class="h-full w-full object-cover"
                           />
@@ -1509,7 +1553,7 @@
                   <div class="oi-state" [class.oi-state--reason]="!!row.cancelReason" role="cell" data-testid="order-item-states">
                     @for (chip of row.chips; track chip.kind) {
                       <app-tooltip
-                        [content]="chip.hint + (chip.at ? (chip.at | date: 'short') : '') + (chip.hintEnd ?? '')"
+                        [content]="chip.hint + (chip.at ? (chip.at | panelDate: 'short') : '') + (chip.hintEnd ?? '')"
                         color="default"
                         size="sm"
                       >
@@ -2015,7 +2059,7 @@
                       <dt class="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Abonos en Cartera</dt>
                       @for (abono of order()?.receivable_collections ?? []; track abono.id) {
                         <dd class="text-gray-900" data-testid="order-receivable-collection">
-                          {{ abono.amount | currency }} · {{ paymentCollectorLabel(abono) }}
+                          {{ abono.amount | currency }} · {{ receivableCollectionLabel(abono) }}
                         </dd>
                       }
                     </div>
@@ -2203,7 +2247,7 @@
           </div>
 
           <!-- PLAN DE CUOTAS (Credit Installments) -->
-          @if (isInstallmentCredit() && order()?.order_installments?.length) {
+          @if (isInstallmentCredit() && creditInstallments().length) {
             <app-card
               class="od-o-items"
               title="Plan de Cuotas"
@@ -2258,7 +2302,7 @@
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-border">
-                    @for (inst of order()!.order_installments!; track inst.id) {
+                    @for (inst of creditInstallments(); track inst.id) {
                       <tr
                         class="hover:bg-[var(--color-surface)] transition-colors"
                       >
@@ -2352,7 +2396,7 @@
 
               <!-- Mobile Cards -->
               <div class="md:hidden divide-y divide-border -mx-3 sm:-mx-4">
-                @for (inst of order()!.order_installments!; track inst.id) {
+                @for (inst of creditInstallments(); track inst.id) {
                   <div class="px-3 py-2.5 space-y-1.5">
                     <div class="flex justify-between items-center">
                       <span class="text-sm font-bold text-gray-900"
@@ -2825,6 +2869,24 @@
             </div>
           }
 
+          <!-- QUI-1383: lo que volvió de una entrega parcial ya facturada. -->
+          @if (showsUndeliveredReturns) {
+            <app-undelivered-returns
+              class="od-o-flow"
+              [orderId]="order()?.id ?? null"
+              [refreshKey]="order()"
+              (changed)="onUndeliveredReturnChanged()"
+            />
+          }
+
+          <!-- QUI-1402 — qué se decidió con cada producto devuelto -->
+          <app-order-return-decisions
+            [orderId]="orderData.id"
+            [tick]="returnDecisionsTick()"
+            [canAct]="canDecideReturns()"
+            (changed)="loadData()"
+          />
+
           <!-- Refund History (for partial refunds or detailed view) -->
           @if (orderRefunds() && orderRefunds().length > 0) {
             <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true" data-testid="refund-history-card">
@@ -2862,6 +2924,39 @@
                         {{ refundStateLabel(refund.state) }}
                       </span>
                     </div>
+                    @if (refund.order_effect && refund.state === 'completed') {
+                      <app-badge
+                        [variant]="refund.order_effect === 'discount' ? 'info' : refundedOwedSettled() ? 'success' : 'warning'"
+                        size="sm"
+                        data-testid="refund-order-effect"
+                      >
+                        {{ refund.order_effect === 'discount' ? 'Quedó como descuento' : refundedOwedSettled() ? 'Quedó debiendo y ya está al día' : 'Quedó debiendo' }}
+                      </app-badge>
+                    }
+                    @if (moneyRefundDebts().get(refund.id); as debt) {
+                      <div class="mt-2">
+                        @if (debt.blocked_reason) {
+                          <app-tooltip [content]="debt.blocked_reason" color="default" size="sm">
+                            <span
+                              tabindex="0"
+                              class="oi-focus inline-block rounded-xl"
+                              [attr.aria-label]="'Dejar como descuento: ' + debt.blocked_reason"
+                            >
+                              <app-button variant="outline" size="xsm" [disabled]="true">Dejar como descuento</app-button>
+                            </span>
+                          </app-tooltip>
+                        } @else {
+                          <app-button
+                            variant="outline"
+                            size="xsm"
+                            data-testid="refund-as-discount"
+                            (clicked)="openMoneyRefund(debt)"
+                          >
+                            Dejar como descuento
+                          </app-button>
+                        }
+                      </div>
+                    }
                     @if (
                       refund.state === "requested" ||
                       refund.state === "pending_approval" ||
@@ -2876,13 +2971,86 @@
                         Resolver manualmente
                       </button>
                     }
-                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required) {
+                    @if (canRetryGatewayRefund(refund)) {
+                      <button
+                        type="button"
+                        class="oi-focus mt-2 ml-2 px-3 py-1.5 text-xs font-semibold rounded-md border border-border text-text-primary disabled:opacity-50"
+                        [disabled]="isProcessingAction()"
+                        [attr.aria-label]="'Pedir otra vez a la pasarela la devolución de ' + (refund.amount | currency)"
+                        data-testid="refund-retry-gateway"
+                        (click)="confirmRetryGatewayRefund(refund)"
+                      >
+                        {{ isProcessingAction() ? "Pidiendo..." : "Pedir otra vez a la pasarela" }}
+                      </button>
+                    }
+                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required && !refund.gateway_response?.gateway_reversed) {
                       <p
                         class="mt-2 mb-1 text-xs font-semibold text-warning"
                         role="status"
                         data-testid="refund-manual-payout"
                       >
-                        La pasarela no devolvió este dinero. Devuélvelo a mano al cliente y luego pulsa «Resolver manualmente».
+                        @if (refund.gateway_response?.customer_credit) {
+                          Este dinero se había abonado con el saldo a favor del cliente. Devuélveselo y luego pulsa «Resolver manualmente».
+                        } @else {
+                          La pasarela no devolvió este dinero{{ refund.gateway_response?.message ? " (" + refund.gateway_response?.message + ")" : "" }}. {{ canRetryGatewayRefund(refund) ? "Pídeselo otra vez, o devuélvelo" : "Devuélvelo" }} a mano al cliente y luego pulsa «Resolver manualmente».
+                        }
+                      </p>
+                    }
+                    @if (refund.state === "processing" && refund.gateway_response?.awaiting_gateway) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-awaiting-gateway"
+                      >
+                        @if (canRetryGatewayRefund(refund)) {
+                          La pasarela todavía no confirma esta devolución. No la devuelvas aún por otro medio: pulsa «Pedir otra vez a la pasarela» para consultarla. Si ya devolvió, no la paga dos veces.
+                        } @else {
+                          La pasarela todavía no confirma esta devolución. No la pidas otra vez: revisa el pago en la pasarela y, según lo que veas allí, pulsa «Resolver manualmente». Los productos vuelven al inventario solo si la marcas como completada.
+                        }
+                        @if (refund.gateway_response?.late_void_until; as waitUntil) {
+                          Podrás {{ owesCancelledSale(refund) ? "" : "marcarla como «Fallido» o " }}completarla por otro medio desde: {{ storeDateTime(waitUntil) }}.
+                        }
+                      </p>
+                    }
+                    @if (refund.state === "processing" && refund.gateway_response?.gateway_reversed) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-gateway-reversed"
+                      >
+                        La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» y márcala como completada{{ refund.gateway_response?.stock_pending ? ': ahí vuelven los productos al inventario' : '' }}.
+                      </p>
+                    }
+                    @if (refund.gateway_response?.gateway_reversed && refund.state === "failed") {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="refund-failed-gateway-reversed"
+                      >
+                        Wompi avisó que sí devolvió este dinero. No lo devuelvas otra vez por otro medio.
+                      </p>
+                    }
+                    @if (
+                      refund.gateway_response?.gateway_reversed &&
+                      refund.state === "completed" &&
+                      refund.refund_method !== "gateway" &&
+                      refund.refund_method !== "original_payment"
+                    ) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="refund-paid-twice"
+                      >
+                        Wompi también devolvió este pago: el cliente pudo recibir el dinero dos veces. Revísalo con el cliente.
+                      </p>
+                    }
+                    @if (refund.state === "completed" && refund.gateway_response?.stock_pending) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-stock-pending"
+                      >
+                        El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.
                       </p>
                     }
                     @if (refund.reason) {
@@ -2890,11 +3058,7 @@
                         {{ refund.reason }}
                       </p>
                     }
-                    @if (
-                      refund.state === "completed" ||
-                      refund.state === "processing" ||
-                      refund.state === "pending_approval"
-                    ) {
+                    @if (canPrintRefundTicket(refund)) {
                       <div class="mt-2 flex flex-wrap items-center gap-2">
                         <app-button
                           variant="outline"
@@ -3150,6 +3314,7 @@
                           "
                           [fullWidth]="true"
                           [disabled]="true"
+                          [customClasses]="actionButtonClasses(action)"
                         >
                           <app-icon
                             slot="icon"
@@ -3173,6 +3338,7 @@
                       "
                       [fullWidth]="true"
                       [disabled]="isProcessingAction()"
+                      [customClasses]="actionButtonClasses(action)"
                       (clicked)="executeAction(action.id)"
                     >
                       <app-icon
@@ -3267,7 +3433,7 @@
                 </app-tooltip>
                 <div class="flex justify-between items-center text-sm">
                   <span class="text-text-secondary">Importe original</span>
-                  <span class="font-semibold text-gray-900">{{ orderData.grand_total || 0 | currency }}</span>
+                  <span class="font-semibold text-gray-900">{{ soldTotal() | currency }}</span>
                 </div>
                 @if (totalRefunded() > 0) {
                   <div class="flex justify-between items-center text-sm">
@@ -3436,6 +3602,13 @@
                   }}</span>
                 </div>
               }
+              <!-- Productos devueltos sin entregar: ya no están en las líneas de arriba. -->
+              @if (refundedOutOfTotal() > 0) {
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Ya devuelto</span>
+                  <span class="font-semibold text-gray-900">{{ refundedOutOfTotal() | currency }}</span>
+                </div>
+              }
               <div
                 class="pt-3 mt-1 border-t border-border flex justify-between items-center"
               >
@@ -3443,7 +3616,7 @@
                 <span
                   class="text-xl sm:text-2xl font-black text-primary-600 font-mono tracking-tighter"
                 >
-                  {{ orderData.grand_total || 0 | currency }}
+                  {{ soldTotal() | currency }}
                 </span>
               </div>
               <!-- QUI-576 / M1 — venta a un cliente agente retenedor: el Total
@@ -3493,15 +3666,23 @@
                 </div>
               }
               <!-- CP-REFUND-FLOW-REDESIGN paso 8 — filas derivadas: lo
-                   facturado (`grand_total`) intacto arriba; Reembolsado y Neto
+                   vendido (`soldTotal`) arriba; Reembolsado y Neto
                    derivados de refunds `completed`. -->
               @if (totalRefunded() > 0) {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Reembolsado</span>
-                  <span class="font-semibold text-orange-600"
-                    >-{{ totalRefunded() | currency }}</span
-                  >
-                </div>
+                @if (refundedOffSale() > 0) {
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Reembolsado</span>
+                    <span class="font-semibold text-orange-600"
+                      >-{{ refundedOffSale() | currency }}</span
+                    >
+                  </div>
+                }
+                @if (refundedOwed() > 0) {
+                  <div class="flex justify-between items-center text-sm" data-testid="refunded-owed">
+                    <span class="text-text-secondary">{{ refundedOwedSettled() ? 'Devuelto, ya está al día' : 'Devuelto y quedó debiendo' }}</span>
+                    <span class="font-semibold text-gray-900">{{ refundedOwed() | currency }}</span>
+                  </div>
+                }
                 <div class="flex justify-between items-center">
                   <span class="text-base font-bold text-gray-900">Neto</span>
                   <span
@@ -3515,7 +3696,15 @@
             }
 
             <!-- Credit Payment Progress -->
-            @if (isCreditOrder()) {
+            @if (isCancelledOrder()) {
+              <!-- Cancelada no debe nada: de su crédito solo queda lo que se alcanzó a abonar. -->
+              @if (isCreditOrder() && totalPaid() > 0) {
+                <div class="flex justify-between items-center text-sm mt-2.5" data-testid="cancelled-credit-paid">
+                  <span class="text-text-secondary">Pagado</span>
+                  <span class="font-bold text-green-600">{{ totalPaid() | currency }}</span>
+                </div>
+              }
+            } @else if (isCreditOrder()) {
               <div class="pt-3 mt-1 border-t border-border space-y-2.5">
                 <div class="flex justify-between items-center text-sm">
                   <span class="text-text-secondary">Total a pagar</span>
@@ -3824,6 +4013,15 @@
                         Motivo: {{ cancelLabel }}
                       </p>
                     }
+                    @if (isVoidedByGateway(payment)) {
+                      <p
+                        class="mt-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="payment-voided-by-gateway"
+                      >
+                        Wompi avisó que ya le devolvió este pago al cliente. No lo devuelvas otra vez por otro medio.
+                      </p>
+                    }
                     <p class="text-[10px] text-gray-400 mt-1">
                       {{ formatDate(payment.created_at) }}
                     </p>
@@ -3876,7 +4074,12 @@
                         </div>
                       </div>
                     }
-                    @if (onlineAbonoUnapplied(payment); as unapplied) {
+                    @for (done of surplusResolutions(payment); track $index) {
+                      <p class="mt-1 text-[11px] text-text-secondary" data-testid="online-surplus-resolved">
+                        {{ surplusResolutionText(done) }}
+                      </p>
+                    }
+                    @if (pendingOnlineSurplus(payment, isCreditOrder(), order()?.refunds); as unapplied) {
                       <p
                         class="mt-1 text-[11px] font-semibold text-warning"
                         role="status"
@@ -3884,6 +4087,16 @@
                       >
                         Por conciliar: {{ unapplied | currency }} de este pago no se aplicó al saldo.
                       </p>
+                      @if (isCreditOrder() && (canReturnSurplus() || canApplySurplus())) {
+                        <app-button
+                          class="mt-1 inline-block"
+                          variant="outline"
+                          size="xsm"
+                          (clicked)="surplusPaymentId.set(+payment.id)"
+                        >
+                          {{ surplusActionLabel() }}
+                        </app-button>
+                      }
                     }
                     <!-- QUI-1351 — la misma confirmación de la mesa, desde la orden -->
                     @if (isTablePaymentToConfirm(payment)) {
@@ -3936,9 +4149,10 @@
                   </div>
                 }
               </div>
-            } @else {
+            } @else if (!isCancelledOrder()) {
               <div
                 class="mt-4 p-3 bg-[var(--color-surface)] rounded-lg border border-border flex items-center justify-between"
+                data-testid="payment-status-pending"
               >
                 <span class="text-xs font-bold text-text-secondary uppercase"
                   >Estado del Pago</span
@@ -4102,6 +4316,7 @@
           [paymentMethods]="payModalMethods()"
           [manualPaymentPending]="isManualPayPending()"
           [pendingPayment]="manualPendingPaymentPreset()"
+          [agreedMethodId]="chatAgreedMethodId()"
           [isCreditOrder]="isCreditOrder()"
           [remainingBalance]="remainingBalance()"
           [installments]="orderData.order_installments || []"
@@ -4125,7 +4340,7 @@
       <app-order-items-edit-modal
         [(isOpen)]="showItemsEditModal"
         [order]="orderData"
-        (saved)="loadData()"
+        (saved)="onItemsSaved($event)"
         (orderReloaded)="loadData()"
       />
     }
@@ -4195,14 +4410,6 @@
                 <div>
                   <span class="text-gray-500">Método</span>
                   <p class="font-medium text-gray-900">{{ method.name }}</p>
-                </div>
-              }
-              @if (orderData.shipping_rate?.shipping_zone; as zone) {
-                <div>
-                  <span class="text-gray-500">Zona</span>
-                  <p class="font-medium text-gray-900">
-                    {{ zone.display_name || zone.name }}
-                  </p>
                 </div>
               }
               <div>
@@ -4331,6 +4538,15 @@
       (useFinalConsumer)="onHolderUseFinalConsumer()"
       (assignCustomer)="onAssignCustomerForInvoice()"
     ></app-customer-holder-completion-modal>
+
+    <!-- QUI-1360 — devolver o abonar lo que el cliente pagó de más en línea -->
+    <app-credit-surplus-modal
+      [paymentId]="surplusPaymentId()"
+      [canReturn]="canReturnSurplus()"
+      [canApply]="canApplySurplus()"
+      (resolved)="loadData()"
+      (closed)="surplusPaymentId.set(null)"
+    />
 
     <!-- COURIER NAME (despacho rápido: "Entrega completa" pide el domiciliario) -->
     <app-courier-name-modal
@@ -4566,7 +4782,11 @@
               La orden volverá al estado anterior a su cancelación
             </p>
             <p class="text-xs text-amber-600 mt-0.5">
-              Se re-reservara el stock. Si algún producto no tiene stock suficiente, la operación se cancela y no se modifica la orden.
+              @if (reactivateAllowsOversell()) {
+                Se volverá a reservar el stock. La tienda permite sobreventa: si falta stock, la orden se reactiva igual y el disponible queda en negativo. Los productos con serial sí necesitan unidades.
+              } @else {
+                Se volverá a reservar el stock. Si algún producto no tiene stock suficiente, la operación se cancela y no se modifica la orden.
+              }
             </p>
           </div>
         </div>
@@ -4618,7 +4838,9 @@
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
           >
             <option value="completed">Completado (el dinero salió)</option>
-            <option value="failed">Fallido (cerrar sin reversión)</option>
+            @if (!resolveRefundContext()?.gateway_response?.gateway_reversed && !owesCancelledSale(resolveRefundContext())) {
+              <option value="failed">Fallido (cerrar sin reversión)</option>
+            }
           </select>
         </div>
 
@@ -4632,9 +4854,11 @@
               class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
             >
               <option value="" disabled>Selecciona el canal...</option>
-              <option value="cash">Efectivo</option>
-              <option value="bank_transfer">Transferencia bancaria</option>
-              <option value="store_credit">Crédito en tienda</option>
+              @if (!resolveRefundContext()?.gateway_response?.gateway_reversed) {
+                <option value="cash">Efectivo</option>
+                <option value="bank_transfer">Transferencia bancaria</option>
+                <option value="store_credit">Crédito en tienda</option>
+              }
               <option value="gateway">Pasarela de pago</option>
             </select>
           </div>
@@ -4720,6 +4944,40 @@
               <!-- QUI-1151: la cancelación también cancela sus citas. -->
               <p class="text-xs font-semibold text-red-700 mt-1">
                 También se cancelarán sus citas agendadas.
+              </p>
+            }
+            @if (cancelWompiMoney() > 0) {
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-wompi-money">
+                Le pediremos a Wompi que devuelva {{ cancelWompiMoney() | currency }} al cliente. Si no
+                lo confirma, queda pendiente y te avisamos.
+              </p>
+            }
+            @if (cancelRetainedMoney() > 0) {
+              <!-- QUI-1311: lo cobrado que no se ha devuelto nunca se pierde. -->
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-retained-money">
+                Quedan {{ cancelRetainedMoney() | currency }} cobrados sin devolver. Al cancelar
+                se registra su devolución al cliente. Si el pago en línea no se puede devolver
+                automáticamente, queda pendiente y te avisamos para devolverlo a mano.
+              </p>
+            }
+            @if (cancelCustomerCredit() > 0) {
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-customer-credit">
+                El cliente conserva {{ cancelCustomerCredit() | currency }} a favor: es lo que pagó de
+                más en línea y no se devuelve al cancelar.
+              </p>
+            }
+            @for (invoice of order()?.uncredited_invoices ?? []; track invoice.id) {
+              <!-- QUI-1311: avisa cuánto falta por acreditar y deja cancelar. -->
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-uncredited-invoice">
+                @if (invoice.in_progress) {
+                  La factura {{ invoice.invoice_number ?? '#' + invoice.id }} por
+                  {{ invoice.amount | currency }} sigue en trámite con la DIAN. Puedes cancelar la
+                  orden; si la DIAN la acepta, emite su nota crédito desde Facturación.
+                } @else {
+                  La factura {{ invoice.invoice_number ?? '#' + invoice.id }} tiene
+                  {{ invoice.amount | currency }} sin nota crédito. Puedes cancelar la orden y emitirla
+                  después desde Facturación.
+                }
               </p>
             }
           </div>
@@ -4993,6 +5251,9 @@
             placeholder="Describe la razón de la cancelación (mínimo 3 caracteres)..."
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
           ></textarea>
+          @if (cancelReasonNeedsDetail()) {
+            <p role="alert" class="mt-1 text-xs text-error">{{ otherReasonHint }}</p>
+          }
         </div>
       </div>
 
@@ -5017,9 +5278,23 @@
       <app-order-refund-modal
         [isOpen]="showRefundModal()"
         [order]="orderData"
+        [moneyBlockedReason]="returnMoneyBlockedReason()"
         (isOpenChange)="showRefundModal.set($event)"
         (closed)="showRefundModal.set(false)"
-        (refundSubmitted)="onRefundSubmitted()"
+        (refundSubmitted)="onRefundSubmitted($event)"
+        (moneyFailed)="onReturnMoneyFailed($event)"
+        (alreadyRecorded)="onReturnAlreadyRecorded($event)"
+        (orderStale)="loadData()"
+      />
+    }
+
+    @defer (when showMoneyRefundModal()) {
+      <app-order-money-refund-modal
+        [(isOpen)]="showMoneyRefundModal"
+        [orderId]="orderData.id"
+        [debt]="moneyRefundDebt()"
+        (finished)="onMoneyRefundFinished($event)"
+        (orderStale)="loadData()"
       />
     }
 

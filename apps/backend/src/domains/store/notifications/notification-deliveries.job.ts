@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { notification_type_enum, Prisma } from '@prisma/client';
+import { EmailResult } from '../../../email/interfaces/email.interface';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { NotificationRecipientsService } from './notification-recipients.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
@@ -12,18 +13,23 @@ import {
   NotificationFlowPolicyService,
 } from './flows/notification-flow-policy.service';
 import { getNotificationFlow } from './flows/notification-flow-catalog';
+import { NoticeSilenceService } from './silence/notice-silence.service';
+import { HELD_BY_SILENCE, NoticeSubject, ReadyEmail } from './silence/notice-silence.util';
+import {
+  DELIVERY_BACKOFF_MINUTES,
+  DELIVERY_BATCH,
+  DELIVERY_CYCLE_BUDGET_MS,
+  DELIVERY_LEASE_MINUTES,
+  DELIVERY_MAX_ATTEMPTS,
+} from './notification-delivery.constants';
 
-export const DELIVERY_BATCH = 20;
-export const DELIVERY_MAX_ATTEMPTS = 5;
-/** Espera antes de los intentos 2..5 (minutos): 1m, 5m, 30m, 2h. */
-export const DELIVERY_BACKOFF_MINUTES = [1, 5, 30, 120];
-/**
- * Lease del claim: mientras un worker procesa la fila, `next_attempt_at` queda
- * en el futuro. Si el worker muere, la fila vuelve a estar disponible al vencer.
- */
-export const DELIVERY_LEASE_MINUTES = 10;
-/** Un ciclo drena lotes seguidos hasta vaciar la cola o gastar este tiempo. */
-export const DELIVERY_CYCLE_BUDGET_MS = 50_000;
+export {
+  DELIVERY_BACKOFF_MINUTES,
+  DELIVERY_BATCH,
+  DELIVERY_CYCLE_BUDGET_MS,
+  DELIVERY_LEASE_MINUTES,
+  DELIVERY_MAX_ATTEMPTS,
+} from './notification-delivery.constants';
 /** `error` de una fila que agotó sus intentos sin que su worker terminara. */
 export const DELIVERY_ABANDONED_ERROR =
   'Abandoned while sending after the last attempt (worker died)';
@@ -42,11 +48,16 @@ export interface DeliverySummary {
   claimed: number;
   sent: number;
   skipped: number;
+  /** Esperan el fin del horario sin molestar o de la pausa (QUI-1395). */
+  held: number;
   retried: number;
   failed: number;
 }
 
-type DeliveryOutcome = { status: 'sent' } | { status: 'skipped'; reason: string };
+type DeliveryOutcome =
+  | { status: 'sent' }
+  | { status: 'skipped'; reason: string }
+  | { status: 'held'; until: Date };
 
 /**
  * Entrega el correo de los avisos personales encolados por
@@ -64,6 +75,14 @@ type DeliveryOutcome = { status: 'sent' } | { status: 'skipped'; reason: string 
  * maestro de tienda no lo apagó. Si algo falla, la fila queda `skipped` con
  * el motivo, sin enviar. El correo sale con la plantilla que la tienda eligió
  * para el flujo o, sin ella, con el correo por defecto.
+ *
+ * En el horario sin molestar o la pausa de la persona, el correo espera y sale
+ * al terminar (QUI-1395): con la campana del flujo apagada es su único rastro.
+ * Flujos y los recordatorios envían su propio correo; en silencio lo dejan aquí
+ * ya armado (`payload.email`) y sale con las reglas de ese emisor: el correo del
+ * flujo, sin el maestro de tienda ni plantilla. El de Flujos llega también a
+ * dueños y administradores de la organización sin vínculo con la tienda. Si lo
+ * que avisaba (`payload.subject`) ya se atendió mientras esperaba, no sale.
  */
 @Injectable()
 export class NotificationDeliveriesJob {
@@ -76,6 +95,7 @@ export class NotificationDeliveriesJob {
     private readonly preferences: NotificationPreferencesService,
     private readonly email_service: NotificationEmailService,
     private readonly flow_policy: NotificationFlowPolicyService,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -103,7 +123,7 @@ export class NotificationDeliveriesJob {
     let processed = 0;
     for (;;) {
       const summary = await this.dispatchBatch();
-      processed += summary.sent + summary.skipped + summary.retried + summary.failed;
+      processed += summary.sent + summary.skipped + summary.held + summary.retried + summary.failed;
       if (summary.claimed === 0 || clock() - startedAt >= budgetMs) break;
     }
     return processed;
@@ -119,6 +139,7 @@ export class NotificationDeliveriesJob {
       claimed: rows.length,
       sent: 0,
       skipped: 0,
+      held: 0,
       retried: 0,
       failed: buried,
     };
@@ -129,7 +150,7 @@ export class NotificationDeliveriesJob {
     const templates = new Map<string, Promise<number | null>>();
     for (const row of rows) {
       try {
-        const outcome = await this.deliver(row, masters, flows, templates);
+        const outcome = await this.deliver(row, now, masters, flows, templates);
         await this.finish(row, outcome);
         summary[outcome.status]++;
       } catch (error) {
@@ -183,18 +204,29 @@ export class NotificationDeliveriesJob {
 
   private async deliver(
     row: ClaimedDelivery,
+    now: Date,
     masters: Map<number, Promise<boolean>>,
     flows: Map<string, Promise<EffectiveNotificationFlow>> = new Map(),
     templates: Map<string, Promise<number | null>> = new Map(),
   ): Promise<DeliveryOutcome> {
-    const recipient = (
-      await this.recipients.classify(row.store_id, [row.user_id])
-    ).get(row.user_id);
-    if (!recipient || recipient.kind !== 'staff') {
+    const payload = parsePayload(row.payload);
+    // Flujos also writes to owners and admins without a store row, who have no
+    // bell there: this e-mail is their only trace (QUI-1395).
+    const from_workflow = !!payload.email && row.type === 'workflow_task';
+    const recipient = from_workflow
+      ? null
+      : (await this.recipients.classify(row.store_id, [row.user_id])).get(row.user_id);
+    if (!from_workflow && recipient?.kind !== 'staff') {
       return { status: 'skipped', reason: 'Recipient is no longer active staff of the store' };
     }
-    if (!recipient.email) {
-      return { status: 'skipped', reason: 'Recipient has no e-mail' };
+    const to = from_workflow
+      ? await this.recipients.workflowEmail(row.store_id, row.user_id)
+      : recipient?.email;
+    if (!to) {
+      return {
+        status: 'skipped',
+        reason: from_workflow ? 'Recipient is out of reach of the store or has no e-mail' : 'Recipient has no e-mail',
+      };
     }
     if (getNotificationCatalogEntry(row.type)?.channels.email) {
       const prefs = await this.preferences.resolveForUsers(row.store_id, [row.user_id], row.type);
@@ -202,7 +234,9 @@ export class NotificationDeliveriesJob {
         return { status: 'skipped', reason: 'E-mail preference is off' };
       }
     }
-    const payload = parsePayload(row.payload);
+    const silent = await this.silence.silentPeople(row.store_id, [row.user_id], row.type, 'email', now);
+    const until = silent.get(row.user_id);
+    if (until) return { status: 'held', until };
     const by_key = !!payload.flow_key && !!getNotificationFlow(payload.flow_key);
     const flow_id = `${row.store_id}|${by_key ? `flow:${payload.flow_key}` : `type:${row.type}`}`;
     let pending = flows.get(flow_id);
@@ -215,8 +249,15 @@ export class NotificationDeliveriesJob {
       flows.set(flow_id, pending);
     }
     const flow = await pending;
-    if (!flow.hub_email) {
+    if (!(payload.email ? flow.email_enabled : flow.hub_email)) {
       return { status: 'skipped', reason: 'Flow e-mail is off in the store' };
+    }
+    if (payload.email) {
+      const subject = noticeSubject(row.payload);
+      if (subject && !(await this.stillPending(row, subject))) {
+        return { status: 'skipped', reason: 'Already attended while the e-mail waited' };
+      }
+      return delivered(await this.email_service.sendReady(to, payload.email));
     }
     let master = masters.get(row.store_id);
     if (!master) {
@@ -240,25 +281,73 @@ export class NotificationDeliveriesJob {
       template_id = await template;
     }
 
-    const result = await this.email_service.send({
+    return delivered(await this.email_service.send({
       store_id: row.store_id,
-      to: recipient.email,
-      first_name: recipient.first_name,
+      to,
+      first_name: recipient?.first_name ?? null,
       title: payload.title,
       body: payload.body,
       url: payload.url,
       flow_key: flow.flow_key,
       created_at: row.created_at,
       template_id,
+    }));
+  }
+
+  /** El recordatorio sigue sin hacer y a la misma hora, o queda alguna tarea suya abierta. */
+  private async stillPending(row: ClaimedDelivery, subject: NoticeSubject): Promise<boolean> {
+    const { store_id, user_id } = row;
+    const found =
+      subject.kind === 'reminder'
+        ? await this.global_prisma.user_reminders.count({
+            where: {
+              id: subject.id,
+              store_id,
+              user_id,
+              status: 'pending',
+              notified_at: new Date(subject.notified_at),
+            },
+          })
+        : await this.openTasksOf(store_id, user_id, subject.ids);
+    return found > 0;
+  }
+
+  /** De esas tareas, las abiertas que siguen siendo suyas: otro pudo tomarla o recibirla al vencer. */
+  private async openTasksOf(store_id: number, user_id: number, ids: number[]): Promise<number> {
+    const roles = await this.global_prisma.user_roles.findMany({
+      where: { user_id, OR: [{ store_id }, { store_id: null }] },
+      select: { role_id: true },
     });
-    if (!result.success) {
-      throw new Error(result.error || 'E-mail provider rejected the message');
-    }
-    return { status: 'sent' };
+    const role_ids = roles.flatMap(({ role_id }) => role_id ?? []);
+    return this.global_prisma.workflow_tasks.count({
+      where: {
+        id: { in: ids },
+        store_id,
+        status: { in: ['open', 'claimed'] },
+        OR: [
+          { assignee_user_id: user_id },
+          {
+            assignee_user_id: null,
+            OR: [
+              { group: { members: { some: { user_id } } } },
+              { assignee_role_id: { in: role_ids } },
+            ],
+          },
+        ],
+      },
+    });
   }
 
   private async finish(row: ClaimedDelivery, outcome: DeliveryOutcome): Promise<void> {
     const now = new Date();
+    if (outcome.status === 'held') {
+      // Esperar no gasta un intento.
+      await this.global_prisma.notification_deliveries.updateMany({
+        where: { id: row.id, status: 'pending' },
+        data: { next_attempt_at: outcome.until, error: HELD_BY_SILENCE, attempts: { decrement: 1 } },
+      });
+      return;
+    }
     await this.global_prisma.notification_deliveries.updateMany({
       where: { id: row.id, status: 'pending' },
       data:
@@ -302,6 +391,27 @@ export class NotificationDeliveriesJob {
   }
 }
 
+/** Un rechazo del proveedor se lanza para que la fila reintente. */
+function delivered(result: EmailResult): DeliveryOutcome {
+  if (!result.success) {
+    throw new Error(result.error || 'E-mail provider rejected the message');
+  }
+  return { status: 'sent' };
+}
+
+function readyEmail(value: unknown): ReadyEmail | null {
+  const { subject, html, text } = (value ?? {}) as Partial<Record<keyof ReadyEmail, unknown>>;
+  return typeof subject === 'string' && typeof html === 'string' && typeof text === 'string'
+    ? { subject, html, text }
+    : null;
+}
+
+/** Lo escribe `holdEmail`; las filas de la cola normal no lo llevan. */
+function noticeSubject(payload: Prisma.JsonValue): NoticeSubject | null {
+  const { subject } = (payload ?? {}) as { subject?: NoticeSubject };
+  return subject ?? null;
+}
+
 function parsePayload(value: Prisma.JsonValue): NotificationDeliveryPayload {
   const raw =
     value && typeof value === 'object' && !Array.isArray(value)
@@ -312,5 +422,6 @@ function parsePayload(value: Prisma.JsonValue): NotificationDeliveryPayload {
     body: typeof raw.body === 'string' ? raw.body : '',
     url: typeof raw.url === 'string' ? raw.url : null,
     flow_key: typeof raw.flow_key === 'string' && raw.flow_key ? raw.flow_key : null,
+    email: readyEmail(raw.email),
   };
 }

@@ -9,6 +9,7 @@ import { ProductsService } from '../../products/services/products.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { VexiUiHostRegistry } from '../../../../../core/services/vexi-ui-host.registry';
 import { BulkUploadLogService } from '../../bulk-uploads/services/bulk-upload-log.service';
@@ -47,6 +48,7 @@ describe('PopComponent — QUI-1078 OC abierta por :id', () => {
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: { getUserId: () => 1 } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => null } },
         { provide: DispatchNotesService, useValue: {} },
         { provide: VexiUiHostRegistry, useValue: { register: () => undefined, unregister: () => undefined } },
         { provide: BulkUploadLogService, useValue: { register: () => of(true) } },
@@ -133,5 +135,15 @@ describe('PopComponent — QUI-1078 OC abierta por :id', () => {
       'Por favor agrega al menos un producto antes de crear la orden.',
     );
     expect(toast.warning).not.toHaveBeenCalledWith(READ_ONLY_MESSAGE);
+  });
+
+  it('«Cambiar estrategia →» abre el costeo, no las existencias (QUI-1228)', async () => {
+    const component = await openWithRoute(null);
+
+    component.onNavigateToSettings();
+
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/general/logistica'], {
+      queryParams: { ajuste: 'costeo-inventario' },
+    });
   });
 });

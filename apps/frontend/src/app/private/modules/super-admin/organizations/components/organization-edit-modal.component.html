@@ -912,7 +912,7 @@
                     <div class="min-w-0 flex-1">
                       <p class="text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-0.5">Creada</p>
                       <p class="text-sm font-medium text-gray-900 truncate">
-                        {{ organization()?.created_at | date: 'medium' }}
+                        {{ organization()?.created_at | panelDate: 'medium' }}
                       </p>
                     </div>
                   </div>
@@ -926,7 +926,7 @@
                     <div class="min-w-0 flex-1">
                       <p class="text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-0.5">Última actualización</p>
                       <p class="text-sm font-medium text-gray-900 truncate">
-                        {{ organization()?.updated_at | date: 'medium' }}
+                        {{ organization()?.updated_at | panelDate: 'medium' }}
                       </p>
                     </div>
                   </div>
@@ -1173,7 +1173,7 @@
                         >
                           <app-icon name="ban" [size]="14" class="text-red-600"></app-icon>
                           <span class="truncate">
-                            {{ organization()?.fraud_blocked_at ? (organization()?.fraud_blocked_at | date: 'medium') : '—' }}
+                            {{ organization()?.fraud_blocked_at ? (organization()?.fraud_blocked_at | panelDate: 'medium') : '—' }}
                           </span>
                         </div>
                       </div>

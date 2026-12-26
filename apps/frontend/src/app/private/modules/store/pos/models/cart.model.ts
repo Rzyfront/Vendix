@@ -89,6 +89,10 @@ export interface CartItem {
   // Multi-tarifa (Phase 5) + Empaque por tarifa.
   applied_price_tier_id?: number | null;
   applied_price_tier_name?: string | null;
+  /** Orden guardada: promoción de categoría que descontó esta línea. */
+  saved_category_promotion_id?: number;
+  /** Código propio de la presentación, si entró leyéndolo. Viaja al guardar y al cobrar. */
+  scanned_barcode?: string;
   // `is_package_unit` is true when the applied tier resolves a pack size > 1.
   is_package_unit?: boolean;
   // Resolved pack size for the applied tier (packaging cascade:
@@ -192,6 +196,24 @@ export interface StationLineCharge {
   accumulates_consumption?: boolean;
 }
 
+export interface PromotionProductTier {
+  product_ids: number[];
+  type: 'percentage' | 'fixed';
+  value: number;
+}
+
+/** Líneas a las que se limita el descuento de una promoción de producto o categoría. */
+export interface PromotionLineScope {
+  product_ids?: number[];
+  category_ids?: number[];
+  /** Escala en porcentaje: el descuento se redondea línea por línea. */
+  tier_percentage?: number;
+  /** Escala «Por producto»: el tramo que alcanzó cada producto. */
+  product_tiers?: PromotionProductTier[];
+  /** Prioridad de la promoción: la menor gana la línea que dos comparten. */
+  priority?: number;
+}
+
 export interface CartDiscount {
   id: string;
   type: 'percentage' | 'fixed';
@@ -229,12 +251,21 @@ export interface CartDiscount {
    * shoppers see the same UX.
    */
   affected_products?: string[];
+  /** Ausente = promoción de toda la orden: el descuento se reparte entre todas las líneas. */
+  line_scope?: PromotionLineScope;
+  /**
+   * Promoción puesta con un código: lo que descuenta por sí sola. `amount` es
+   * lo que AGREGA a la automática, que puede ser menos.
+   */
+  full_amount?: number;
 }
 
 export interface CartSummary {
   subtotal: number;
   taxAmount: number;
   discountAmount: number;
+  /** Productos con IVA ANTES del descuento: base de la propina sugerida y del cupón. */
+  grossBeforeDiscount?: number;
   total: number;
   itemCount: number;
   totalItems: number;
@@ -395,6 +426,17 @@ export interface CartState {
   linkedOrderId: number | null;
   linkedOrderNumber: string | null;
   /**
+   * Subtotal + impuesto guardados en la orden enlazada: base con la que el
+   * servidor calcula la propina al cobrarla (`flow/pay`). Se refresca al cargar
+   * y al guardar la orden, no con los cambios locales.
+   */
+  savedTipBase?: number;
+  /**
+   * QUI-1341 — venta a crédito sin productos que este carrito reemplaza. Va con
+   * el carrito para que salir del POS y volver no la suelte en silencio.
+   */
+  replacesOrderId?: number;
+  /**
    * QUI-1324 — el carrito espejo de una orden (`linkedOrderId`) tiene cambios
    * locales que el cajero todavía no guardó (cantidad, peso, ítem
    * personalizado, tarifa, cliente, descuento o cupón). La ponen esas
@@ -543,17 +585,16 @@ export function posLineOptionIds(
 }
 
 /**
- * QUI-1277 — `option_ids` para la cuenta de una mesa (enviar a mesa, borrador
- * de mesa y adiciones sobre la cuenta abierta): viaja solo cuando hay
- * adiciones. Sin adiciones el campo no se manda, así un backend que aún no lo
- * conoce (ventana de despliegue, `forbidNonWhitelisted`) acepta la línea; para
- * el servidor, la ausencia es «sin adiciones». El selector de la caja ya exige
- * los grupos obligatorios antes de llegar aquí.
+ * QUI-1362 — `option_ids` para la cuenta de una mesa (enviar a mesa, borrador
+ * de mesa y adiciones sobre la cuenta abierta). Misma regla que el cobro
+ * directo: viaja vacío si no se eligió nada, así el servidor exige los grupos
+ * obligatorios aunque esta caja no haya mostrado el selector.
  */
 export function tableLineOptionIds(
-  ids: readonly number[] | null | undefined,
+  item: Pick<CartItem, 'option_ids' | 'product'>,
 ): { option_ids?: number[] } {
-  return ids?.length ? { option_ids: [...ids] } : {};
+  const ids = posLineOptionIds(item);
+  return ids ? { option_ids: [...ids] } : {};
 }
 
 /**

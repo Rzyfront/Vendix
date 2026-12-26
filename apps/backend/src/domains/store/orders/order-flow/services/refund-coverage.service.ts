@@ -10,6 +10,8 @@ import {
   buildRefundCoverageLedger,
   REFUND_LEDGER_STATES,
 } from './refund-calculation.service';
+import { returnNoteOfRefund } from '../../../invoicing/credit-notes/undelivered-return.util';
+import { awaitsGatewayConfirmation } from '../../../payments/utils/gateway-refund-claim.util';
 
 /**
  * CP-REFUND-FLOW-REDESIGN paso 7 — cobertura refund↔NC por línea.
@@ -49,6 +51,7 @@ const AMOUNT_EPSILON = 0.05;
 type AcceptedSalesInvoice = {
   id: number;
   invoice_number: string | null;
+  created_at?: Date | null;
   invoice_items: Array<{
     id: number;
     product_id: number | null;
@@ -71,6 +74,17 @@ type FreeCredit = {
 /** Crédito libre del envío facturado (solo monto). */
 type FreeShippingCredit = { invoiced_amount: number; amount: number };
 
+/**
+ * Crédito de una NC manual en la que la persona dijo qué reembolsos incluye
+ * (QUI-1370): nunca cubre uno que es «otra devolución».
+ */
+type AnsweredCredit = {
+  credit_note_id: number;
+  answers: ReadonlyMap<number, boolean>;
+  by_line: Map<number, FreeCredit>;
+  shipping_amount: number;
+};
+
 type FiscalCredit = {
   fully_credited: boolean;
   /** Lo acreditado por línea de la orden (lo que muestra la cobertura). */
@@ -87,11 +101,14 @@ type FiscalCredit = {
    * `noteConsumesCredit` de la guarda), en cualquier estado de trámite.
    */
   linked_refund_ids: Set<number>;
+  answered: AnsweredCredit[];
 };
 
 type PendingRefund = {
   refund_id: number;
   uncovered_order_item_ids: number[];
+  /** QUI-1397 — dinero devuelto que quedó como descuento: no tiene productos. */
+  as_discount?: true;
 };
 
 export interface RefundCoverageLineNote {
@@ -223,7 +240,11 @@ export class RefundCoverageService {
         select: {
           id: true,
           state: true,
+          created_at: true,
+          gateway_response: true,
           shipping_refund: true,
+          order_discount_amount: true,
+          order_effect_at: true,
           refund_items: {
             select: {
               id: true,
@@ -337,7 +358,15 @@ export class RefundCoverageService {
       { refunded_qty: 0, refunded_amount: 0, nc_covered_qty: 0, nc_covered_amount: 0 },
     );
 
-    const pending = fe ? await this.resolvePendingRefunds(refunds, fiscal) : [];
+    const uncovered = fe ? await this.resolvePendingRefunds(refunds, fiscal, fe.created_at) : [];
+    // QUI-1383: the note of a partial delivery covers the refund of its units
+    // also while it is a draft, when it does not discount from the invoice yet.
+    const pending: PendingRefund[] = [];
+    for (const row of uncovered) {
+      const refund = refunds.find((item) => item.id === row.refund_id)!;
+      const note = await returnNoteOfRefund(this.prisma as unknown as Prisma.TransactionClient, { ...refund, order_id });
+      if (!note?.whole) pending.push(row);
+    }
     const fe_notice = fe ? this.buildFeNotice(fe, pending) : null;
 
     return {
@@ -366,6 +395,7 @@ export class RefundCoverageService {
       select: {
         id: true,
         invoice_number: true,
+        created_at: true,
         invoice_items: {
           select: {
             id: true,
@@ -445,22 +475,41 @@ export class RefundCoverageService {
       // Lo que acredita cada NC ligada a un reembolso de esta orden sale del
       // crédito libre: ya cubre a SU reembolso, no puede cubrir a otro.
       const linked_refund_ids = new Set<number>();
+      const answered: AnsweredCredit[] = [];
       for (const note of credited.notes) {
-        if (note.refund_id == null || !order_refund_ids.has(note.refund_id)) {
+        const own: AnsweredCredit | null = note.refund_answers?.size
+          ? {
+              credit_note_id: note.credit_note_id,
+              answers: note.refund_answers,
+              by_line: new Map(),
+              shipping_amount: 0,
+            }
+          : null;
+        if (own) {
+          answered.push(own);
+        } else if (note.refund_id == null || !order_refund_ids.has(note.refund_id)) {
           continue;
+        } else {
+          linked_refund_ids.add(note.refund_id);
         }
-        linked_refund_ids.add(note.refund_id);
         for (const [invoice_item_id, consumed] of note.lines) {
           const to = target.get(invoice_item_id);
           if (to == null) continue;
           if (to === 'shipping') {
             shipping_acc.amount -= consumed.total.toNumber();
+            if (own) own.shipping_amount += consumed.total.toNumber();
             continue;
           }
           const free = free_by_line.get(to);
           if (!free) continue;
           free.qty -= consumed.quantity.toNumber();
           free.amount -= consumed.total.toNumber();
+          if (own) {
+            const line = own.by_line.get(to) ?? { ...free, qty: 0, amount: 0 };
+            line.qty += consumed.quantity.toNumber();
+            line.amount += consumed.total.toNumber();
+            own.by_line.set(to, line);
+          }
         }
       }
 
@@ -475,6 +524,7 @@ export class RefundCoverageService {
             }
           : null,
         linked_refund_ids,
+        answered,
       };
     } catch (error) {
       this.logger.warn(
@@ -535,6 +585,7 @@ export class RefundCoverageService {
    * ÚNICO cálculo de «reembolso pendiente de NC» (lo consumen el banner y
    * la sugerencia por reembolso del detalle de la orden).
    *
+   * - Reembolso que la pasarela todavía no confirma → aún no se pide su NC.
    * - Factura totalmente acreditada por NC vigentes → nada pendiente.
    * - Reembolso con NC ligada (`invoices.refund_id`) viva — mismo criterio
    *   que `resolveRefundLink` usa para impedir una segunda NC — o que ya
@@ -544,6 +595,11 @@ export class RefundCoverageService {
    *   cantidad Y por valor, repartido del reembolso más antiguo al más
    *   nuevo; el envío reembolsado se cruza contra la línea de envío de la
    *   factura. Lo que quede sin cubrir es el remanente pendiente.
+   * - Una NC manual que dice qué reembolsos incluye (QUI-1370) cubre primero a
+   *   esos y nunca a los que son otra devolución. Mientras no acredite
+   *   (borrador), los que incluye no se vuelven a pedir.
+   * - Dinero devuelto como descuento (QUI-1397): no dice productos, así que lo cubre
+   *   el crédito libre por valor. Si la factura salió después, ya lo trae descontado.
    * - Sin saldo legible (`fiscal` nulo) no hay crédito libre conocido: solo
    *   cuentan las NC ligadas vivas.
    */
@@ -551,7 +607,10 @@ export class RefundCoverageService {
     refunds: Array<{
       id: number;
       state: string;
+      gateway_response?: unknown;
       shipping_refund: Prisma.Decimal | null;
+      order_discount_amount?: Prisma.Decimal | null;
+      order_effect_at?: Date | null;
       refund_items: Array<{
         id: number;
         order_item_id: number;
@@ -559,24 +618,46 @@ export class RefundCoverageService {
       }>;
     }>,
     fiscal: FiscalCredit | null,
+    invoiced_at?: Date | null,
   ): Promise<PendingRefund[]> {
     if (fiscal?.fully_credited) return [];
-    const suggestible = refunds.filter((r) =>
-      (NC_SUGGESTIBLE_STATES as readonly string[]).includes(r.state),
+    const suggestible = refunds.filter(
+      (r) =>
+        (NC_SUGGESTIBLE_STATES as readonly string[]).includes(r.state) &&
+        !awaitsGatewayConfirmation(r),
     );
     if (suggestible.length === 0) return [];
 
+    const suggestible_ids = suggestible.map((r) => r.id);
     const linked = await this.prisma.invoices.findMany({
       where: {
         invoice_type: 'credit_note',
-        refund_id: { in: suggestible.map((r) => r.id) },
-        ...LIVE_REFUND_CREDIT_NOTE_WHERE,
+        AND: [
+          LIVE_REFUND_CREDIT_NOTE_WHERE,
+          {
+            OR: [
+              { refund_id: { in: suggestible_ids } },
+              {
+                refund_answers: {
+                  some: { refund_id: { in: suggestible_ids }, is_included: true },
+                },
+              },
+            ],
+          },
+        ],
       },
-      select: { refund_id: true },
+      select: {
+        id: true,
+        refund_id: true,
+        refund_answers: { where: { is_included: true }, select: { refund_id: true } },
+      },
     });
+    const credited_ids = new Set(fiscal?.answered.map((note) => note.credit_note_id));
     const linked_ids = new Set<number>(fiscal?.linked_refund_ids ?? []);
     for (const row of linked) {
       if (row.refund_id != null) linked_ids.add(row.refund_id);
+      if (credited_ids.has(row.id)) continue;
+      for (const answer of row.refund_answers ?? []) linked_ids.add(answer.refund_id);
     }
 
     const pool = new Map<number, FreeCredit>();
@@ -586,23 +667,39 @@ export class RefundCoverageService {
     const shipping = fiscal?.free_shipping
       ? { ...fiscal.free_shipping }
       : null;
+    /** Crédito que puede cubrir a un reembolso: el que lo incluye va primero. */
+    const poolsOf = (refund_id: number) => {
+      const answered = fiscal?.answered ?? [];
+      return {
+        included: answered.filter((note) => note.answers.get(refund_id) === true),
+        unasked: answered.filter((note) => !note.answers.has(refund_id)),
+      };
+    };
 
     const pending: PendingRefund[] = [];
     for (const refund of [...suggestible].sort((a, b) => a.id - b.id)) {
       if (linked_ids.has(refund.id)) continue;
       const items = refund.refund_items.filter((ri) => Number(ri.quantity) > 0);
+      const { included, unasked } = poolsOf(refund.id);
       const uncovered = new Set<number>();
       for (const ri of items) {
         const qty = Number(ri.quantity);
-        const free = pool.get(ri.order_item_id);
-        const take = free ? Math.min(this.coverableQty(free), qty) : 0;
-        if (free && take > 0) {
+        let left = qty;
+        for (const lines of [
+          ...included.map((note) => note.by_line),
+          pool,
+          ...unasked.map((note) => note.by_line),
+        ]) {
+          const free = lines.get(ri.order_item_id);
+          const take = free ? Math.min(this.coverableQty(free), left) : 0;
+          if (!free || take <= 0) continue;
           // Consume en las dos dimensiones, en proporción a lo cubierto.
           const ratio = free.invoiced_qty > 0 ? take / free.invoiced_qty : 0;
           free.qty -= take;
           free.amount -= ratio * free.invoiced_amount;
+          left -= take;
         }
-        if (qty - take > QTY_EPSILON) uncovered.add(ri.order_item_id);
+        if (left > QTY_EPSILON) uncovered.add(ri.order_item_id);
       }
       const shipping_refund = Number(refund.shipping_refund ?? 0);
       let shipping_uncovered = false;
@@ -610,9 +707,21 @@ export class RefundCoverageService {
         if (shipping) {
           // Lo reembolsado de envío nunca supera lo facturado de envío.
           const need = Math.min(shipping_refund, shipping.invoiced_amount);
-          const take = Math.min(Math.max(shipping.amount, 0), need);
+          let left = need;
+          for (const note of included) {
+            const take = Math.min(Math.max(note.shipping_amount, 0), left);
+            note.shipping_amount -= take;
+            left -= take;
+          }
+          const take = Math.min(Math.max(shipping.amount, 0), left);
           shipping.amount -= take;
-          shipping_uncovered = need - take > AMOUNT_EPSILON;
+          left -= take;
+          for (const note of unasked) {
+            const rest = Math.min(Math.max(note.shipping_amount, 0), left);
+            note.shipping_amount -= rest;
+            left -= rest;
+          }
+          shipping_uncovered = left > AMOUNT_EPSILON;
         } else {
           // Factura sin línea de envío identificable: un reembolso SOLO de
           // envío queda pendiente mientras la factura tenga saldo; en uno
@@ -625,6 +734,27 @@ export class RefundCoverageService {
           refund_id: refund.id,
           uncovered_order_item_ids: [...uncovered],
         });
+      }
+    }
+    // Al final: cada producto devuelto toma primero su crédito.
+    for (const refund of suggestible) {
+      let left = Number(refund.order_discount_amount ?? 0);
+      if (left <= 0 || linked_ids.has(refund.id)) continue;
+      if (invoiced_at && refund.order_effect_at && refund.order_effect_at < invoiced_at) continue;
+      const { included, unasked } = poolsOf(refund.id);
+      for (const lines of [
+        ...included.map((note) => note.by_line),
+        pool,
+        ...unasked.map((note) => note.by_line),
+      ]) {
+        for (const free of lines.values()) {
+          const take = Math.min(Math.max(free.amount, 0), left);
+          free.amount -= take;
+          left -= take;
+        }
+      }
+      if (left > AMOUNT_EPSILON) {
+        pending.push({ refund_id: refund.id, uncovered_order_item_ids: [], as_discount: true });
       }
     }
     return pending;
@@ -654,7 +784,9 @@ export class RefundCoverageService {
       invoice_number: fe.invoice_number,
       message:
         `La orden tiene factura electrónica aceptada (${invoice_label}) ${detail}. ` +
-        `Emite la NC por lo reembolsado: el sistema deriva las líneas del reembolso, tú revisas y confirmas.`,
+        (pending.every((p) => p.as_discount)
+          ? 'Emite la nota crédito por el valor que quedó como descuento.'
+          : `Emite la NC por lo reembolsado: el sistema deriva las líneas del reembolso, tú revisas y confirmas.`),
       suggested_refund_ids: pending.map((p) => p.refund_id),
       uncovered_order_item_ids: uncovered_ids,
     };

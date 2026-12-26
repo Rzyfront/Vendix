@@ -5,6 +5,12 @@ import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
 import { InputComponent } from '../input/input.component';
 import { ReasonChipsComponent } from '../reason-chips/reason-chips.component';
+import {
+  applyReason,
+  OTHER_REASON,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../constants/cancel-reasons.constant';
 
 @Component({
   selector: 'app-prompt-modal',
@@ -61,11 +67,18 @@ export class PromptModalComponent implements OnInit {
     this.typedValue.set(String(value ?? ''));
   }
 
+  /** «Otro» de la lista sin explicación: no se confirma todavía. */
+  readonly needsDetail = computed(
+    () => this.suggestions().includes(OTHER_REASON) && reasonNeedsDetail(this.typedValue()),
+  );
+  readonly detailHint = OTHER_REASON_HINT;
+
   pickSuggestion(value: string): void {
-    this.onValueChange(value);
+    this.onValueChange(applyReason(this.inputValue, value, this.suggestions()));
   }
 
   onConfirm(): void {
+    if (this.needsDetail()) return;
     this.confirm.emit(this.inputValue);
     this.isOpen.set(false);
   }

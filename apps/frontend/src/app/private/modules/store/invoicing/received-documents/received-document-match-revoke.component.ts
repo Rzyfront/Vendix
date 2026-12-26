@@ -6,7 +6,7 @@ import { ModalComponent } from '../../../../../shared/components/modal/modal.com
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
 import type {
   ReceivedDocument,
@@ -156,7 +156,7 @@ export class ReceivedDocumentMatchRevokeComponent {
   dateTimeLabel(value: string | null | undefined): string {
     if (!value) return 'Fecha no disponible';
     const timezone = this.storeSettings.timezone() || 'America/Bogota';
-    return formatStoreDateTime(value, timezone, { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha no disponible';
+    return formatPanelDateTime(value, timezone, { dateStyle: 'short', timeStyle: 'short' }) || 'Fecha no disponible';
   }
 
   receiptStateLabel(state: string | null | undefined): string {

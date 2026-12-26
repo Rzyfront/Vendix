@@ -7,6 +7,8 @@ import {
   MinuteBucket,
   EventLoopSample,
 } from './performance-collector.service';
+import { getSlowRequests } from '../../../../common/observability/slow-requests';
+import { getPoolStatus } from '../../../../prisma/base/metered-pool';
 import { CACHE_TTL_PERFORMANCE } from '../constants/cloudwatch.constants';
 
 export interface ResponseTimeStats {
@@ -24,6 +26,8 @@ export interface SlowEndpoint {
   avgDuration: number;
   p95Duration: number;
   count: number;
+  /** Solo en respuestas en vivo: los tiempos son hasta el primer mensaje. */
+  live?: true;
 }
 
 export interface ErrorCounts {
@@ -52,6 +56,8 @@ export class PerformanceMetricsService {
     const result = {
       responseTime: this.calculateResponseTimeStats(buffer),
       slowestEndpoints: this.getTopSlowEndpoints(buffer, 50),
+      slowRequests: getSlowRequests(),
+      dbPools: getPoolStatus(),
       throughput: {
         current: this.getCurrentThroughput(minuteBuckets),
         history: minuteBuckets.map((b) => ({
@@ -175,7 +181,7 @@ export class PerformanceMetricsService {
     // Group by method + path
     const groups = new Map<
       string,
-      { durations: number[]; method: string; path: string }
+      { durations: number[]; method: string; path: string; live: boolean }
     >();
 
     for (const record of records) {
@@ -185,6 +191,7 @@ export class PerformanceMetricsService {
           durations: [],
           method: record.method,
           path: record.path,
+          live: record.live === true,
         });
       }
       groups.get(key)!.durations.push(record.duration);
@@ -201,6 +208,7 @@ export class PerformanceMetricsService {
         avgDuration: Math.round(avg * 100) / 100,
         p95Duration: Math.round(this.percentile(sorted, 95) * 100) / 100,
         count: sorted.length,
+        ...(group.live ? { live: true as const } : {}),
       });
     }
 

@@ -2,11 +2,13 @@ import {
   calculateVariantFinalPrice,
   extractTypedRates,
   groupRatesByProductId,
+  resolveDispatchNoteLinePrintedGross,
   resolveLineUnits,
   resolveOrderLineFinals,
   resolveOrderLinePrintedGross,
   resolveOrderLineTaxTotal,
   resolveVariantEffectivePrice,
+  scaledNoteLineBase,
 } from './final-price.util';
 // F-158: `calculateVariantFinalPrice`/`resolveOrderLineFinals` solo exponen
 // `.total` — para observar `unclosed_residual_cents` (el campo que declara el
@@ -461,6 +463,28 @@ describe('final-price.util', () => {
       });
       expect(gross.gross_total_price).toBe(11899.99);
       expect(gross.gross_unit_price).toBe(3966.66);
+    });
+  });
+
+  describe('línea de remisión por peso o docena (I17)', () => {
+    // 500 g a $20.000 el kilo, IVA 19 % y $1.000 de descuento.
+    const cheese = {
+      quantity: 500, unit_price: 20000, discount_amount: 1000, tax_amount: 1710, total_price: 10710,
+    };
+
+    it('la base sale del total guardado y el papel no suma el impuesto dos veces', () => {
+      expect(scaledNoteLineBase(cheese)).toBe(10000);
+      expect(resolveDispatchNoteLinePrintedGross(cheese)).toEqual({
+        gross_unit_price: 21.42,
+        gross_total_price: 10710,
+      });
+    });
+
+    it('por unidad, en cualquiera de las formas guardadas, se lee como siempre', () => {
+      const line = { quantity: 3, unit_price: 100000, discount_amount: 30000, tax_amount: 51300 };
+      for (const total_price of [321300, 270000, 300000, null]) {
+        expect(scaledNoteLineBase({ ...line, total_price })).toBeNull();
+      }
     });
   });
 

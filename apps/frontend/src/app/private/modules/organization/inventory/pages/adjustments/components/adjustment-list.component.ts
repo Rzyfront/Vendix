@@ -18,6 +18,7 @@ import {
   OrgAdjustmentStatus,
   OrgAdjustmentType,
 } from '../../../interfaces/org-adjustment.interface';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface AdjustmentRow extends OrgAdjustment {
   computed_status: OrgAdjustmentStatus;
@@ -34,7 +35,7 @@ const TYPE_LABELS: Record<OrgAdjustmentType, string> = {
 };
 
 const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
-  pending: 'Pendiente',
+  pending: 'Por aprobar',
   approved: 'Aprobado',
   cancelled: 'Cancelado',
 };
@@ -123,7 +124,7 @@ export class OrgAdjustmentListComponent {
   readonly canCreate = input(false);
   readonly paginationData = input({
     page: 1,
-    limit: 25,
+    limit: initialPageSize(25),
     total: 0,
     totalPages: 0,
   });
@@ -169,7 +170,7 @@ export class OrgAdjustmentListComponent {
       type: 'select',
       options: [
         { value: '', label: 'Todos' },
-        { value: 'pending', label: 'Pendiente' },
+        { value: 'pending', label: 'Por aprobar' },
         { value: 'approved', label: 'Aprobado' },
       ],
     },

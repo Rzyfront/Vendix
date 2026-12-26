@@ -8,6 +8,8 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import * as SalesActions from './sales-summary.actions';
 import { selectDateRange, selectGranularity, selectChannel } from './sales-summary.selectors';
 import { SalesAnalyticsQueryDto } from '../../../interfaces/sales-analytics.interface';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
 
 @Injectable()
 export class SalesSummaryEffects {
@@ -15,6 +17,8 @@ export class SalesSummaryEffects {
   private store = inject(Store);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
+  private dateRangeSync = inject(DateRangeSyncService);
+  private downloads = inject(ReportDownloadService);
 
   loadSummary$ = createEffect(() =>
     this.actions$.pipe(
@@ -70,6 +74,16 @@ export class SalesSummaryEffects {
     ),
   );
 
+  /** El período elegido aquí sigue puesto en las demás vistas del módulo. */
+  shareRange$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(SalesActions.setDateRange),
+        tap(({ dateRange }) => this.dateRangeSync.setDateRange(dateRange)),
+      ),
+    { dispatch: false },
+  );
+
   filterChanged$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -96,23 +110,12 @@ export class SalesSummaryEffects {
           date_range: dateRange,
           ...(channel && { channel }),
         };
-        return this.analyticsService.exportSalesAnalytics(query).pipe(
-          tap((blob) => {
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `ventas_${new Date().toISOString().split('T')[0]}.xlsx`;
-            a.click();
-            window.URL.revokeObjectURL(url);
-            this.toastService.success('Reporte exportado correctamente');
-          }),
-          map(() => SalesActions.exportSalesReportSuccess()),
-          catchError((error) =>
-            of(SalesActions.exportSalesReportFailure({
-              error: error.error?.message || error.message || 'Error al exportar el reporte',
-            })),
-          ),
-        );
+        return this.downloads
+          .file(this.analyticsService.exportReport('sales', query), {
+            base: 'ventas',
+            range: dateRange,
+          })
+          .pipe(map(() => SalesActions.exportSalesReportSuccess()));
       }),
     ),
   );
@@ -123,7 +126,6 @@ export class SalesSummaryEffects {
         ofType(
           SalesActions.loadSalesSummaryFailure,
           SalesActions.loadSalesTrendsFailure,
-          SalesActions.exportSalesReportFailure,
         ),
         tap(({ error }) => this.toastService.error(error)),
       ),

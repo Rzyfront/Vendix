@@ -167,6 +167,110 @@ describe('H SSE replay is bounded transport, never an execution authority', () =
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
+  describe('a turn that outlives its connection (`detach`)', () => {
+    const gated = () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const signals: { turn?: AbortSignal; speech?: AbortSignal } = {};
+      const execute = jest.fn(async function* (
+        turn: AbortSignal,
+        _checkpoint: unknown,
+        speech: AbortSignal,
+      ) {
+        Object.assign(signals, { turn, speech });
+        yield { type: 'text', content: 'antes' };
+        await gate;
+        yield { type: 'text', content: 'después' };
+        yield { type: 'done' };
+      });
+      return { release, signals, execute };
+    };
+
+    it('keeps working after the reader leaves and is read whole on return', async () => {
+      const replay = new ChatStreamReplay<Frame>();
+      const { release, signals, execute } = gated();
+      const client = new AbortController();
+      const reader = replay.open('t', scope, {}, execute, client.signal, {
+        detach: true,
+      });
+      await reader.next();
+      await reader.next();
+      const left = reader.next();
+      client.abort();
+      expect((await left).done).toBe(true);
+      expect(signals.turn?.aborted).toBe(false);
+      release();
+      const resumed = await collect(
+        replay.open('t', scope, { after_sequence: 2 }, execute, undefined, {
+          detach: true,
+        }),
+      );
+      expect(resumed.map((frame) => frame.content ?? frame.type)).toEqual([
+        'después',
+        'done',
+      ]);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('silences the voice a moment after nobody listens, never the turn; coming back in time keeps it', async () => {
+      jest.useFakeTimers();
+      try {
+        const replay = new ChatStreamReplay<Frame>();
+        const { release, signals, execute } = gated();
+        const leave = async (cursor?: number) => {
+          const client = new AbortController();
+          const reader = replay.open(
+            't',
+            scope,
+            cursor === undefined ? {} : { after_sequence: cursor },
+            execute,
+            client.signal,
+            { detach: true },
+          );
+          if (cursor === undefined) {
+            await reader.next();
+            await reader.next();
+          }
+          const pending = reader.next();
+          client.abort();
+          await pending;
+        };
+        await leave();
+        jest.advanceTimersByTime(2_000);
+        await leave(2);
+        jest.advanceTimersByTime(2_000);
+        expect(signals.speech?.aborted).toBe(false);
+        jest.advanceTimersByTime(1_500);
+        expect(signals.speech?.aborted).toBe(true);
+        expect(signals.turn?.aborted).toBe(false);
+        release();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('a turn that started alone is attached from zero once, without running again', async () => {
+      const replay = new ChatStreamReplay<Frame>();
+      const execute = run();
+      const nobody = new AbortController();
+      nobody.abort();
+      await collect(
+        replay.open('t', scope, {}, execute, nobody.signal, {
+          detach: true,
+          unattended: true,
+        }),
+      );
+      const frames = await collect(
+        replay.open('t', scope, {}, execute, undefined, { detach: true }),
+      );
+      expect(frames.at(-1)?.type).toBe('done');
+      await expect(
+        collect(replay.open('t', scope, {}, execute)),
+      ).rejects.toThrow('AI_STREAM_CURSOR_REQUIRED');
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('delivers all audio frames to an active live reader even when total audio bytes exceed limits.bytes', async () => {
     const replay = new ChatStreamReplay<Frame & { audio_base64?: string }>({
       sessions: 2,

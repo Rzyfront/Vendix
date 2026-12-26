@@ -21,6 +21,7 @@ import {
   PosProductOption,
   PosProductOptionGroup,
 } from '../../services/pos-product-options.service';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /** Con más adiciones que estas (sumando todos los grupos) aparece el buscador. */
 const SEARCH_THRESHOLD = 5;
@@ -40,7 +41,7 @@ interface VisibleOptionGroup {
   selector: 'app-pos-option-selector',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, InputsearchComponent, QuantityControlComponent, CurrencyPipe],
+  imports: [AppImageDirective, IconComponent, InputsearchComponent, QuantityControlComponent, CurrencyPipe],
   template: `
     <div
       class="fixed inset-0 z-[10000] flex items-center justify-center p-4"
@@ -141,7 +142,8 @@ interface VisibleOptionGroup {
                     >
                       @if (imageOf(option); as src) {
                         <img
-                          [src]="src"
+                          [appImage]="src"
+                          display="112px"
                           [alt]="option.name"
                           class="w-full h-full object-cover"
                           loading="lazy"
@@ -240,13 +242,24 @@ export class PosOptionSelectorComponent {
   /** Cantidad con la que abre el control (solo con `showQuantity`). */
   readonly initialQuantity = input(1);
 
+  /**
+   * Adiciones y notas con las que abre, para editar una línea ya armada (orden
+   * del chat). Vacías por defecto: el POS y las mesas siempre abren en blanco.
+   */
+  readonly initialOptionIds = input<readonly number[]>([]);
+  readonly initialNotes = input<readonly PosOptionNote[]>([]);
+
   readonly quantity = linkedSignal(() => Math.max(1, this.initialQuantity()));
 
   readonly confirmed = output<PosOptionSelection>();
   readonly closed = output<void>();
 
-  private readonly selectedIds = signal<ReadonlySet<number>>(new Set());
-  private readonly notes = signal<Readonly<Record<number, string>>>({});
+  private readonly selectedIds = linkedSignal<ReadonlySet<number>>(
+    () => new Set(this.initialOptionIds()),
+  );
+  private readonly notes = linkedSignal<Readonly<Record<number, string>>>(() =>
+    Object.fromEntries(this.initialNotes().map(({ option_id, note }) => [option_id, note])),
+  );
 
   readonly searchQuery = signal('');
 

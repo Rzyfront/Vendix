@@ -20,6 +20,41 @@
     </label>
   </section>
 
+  <!-- Números de serie: se capturan antes de confirmar (el servidor los exige). -->
+  @if (ackReceive() && serialLines().length > 0) {
+    <section class="recv-section" data-testid="pop-receive-serials">
+      <p class="section-title">Números de serie</p>
+      <div class="preview-list">
+        @for (line of serialLines(); track line.key) {
+          <div class="preview-row">
+            <div class="preview-head">
+              <span class="preview-name">{{ line.product_name }}</span>
+              <span class="serial-actions">
+                <span
+                  class="serial-count"
+                  [class.serial-count--ok]="serialCount(line) >= line.quantity"
+                >
+                  {{ serialCount(line) }}/{{ line.quantity }} seriales
+                </span>
+                <button
+                  type="button"
+                  class="serial-capture"
+                  (click)="captureSerials.emit(line)"
+                >
+                  <app-icon name="barcode" [size]="14"></app-icon>
+                  Capturar seriales
+                </button>
+              </span>
+            </div>
+          </div>
+        }
+      </div>
+      @if (showSerialErrors() && missingSerials(); as message) {
+        <p class="serial-error" role="alert">{{ message }}</p>
+      }
+    </section>
+  }
+
   <!--
     A.5 — Fallo de la vista previa: panel VISIBLE en vez de un paso vacío.
     Mientras esté, el shell bloquea «Confirmar»: aprobar una recepción sin haber

@@ -1,3 +1,5 @@
+import { lockStockLevel } from '../helpers/stock-lock.helper';
+import { costLayerUnits } from '../helpers/cost-layer-units.helper';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, product_state_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -5,6 +7,7 @@ import { GlobalPrismaService } from '../../../../../prisma/services/global-prism
 import { RequestContextService } from '@common/context/request-context.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
+import { stockBatchOf } from '../helpers/stock-batch.helper';
 
 /**
  * Universo de ubicaciones que un agregado de costo puede mirar.
@@ -170,6 +173,15 @@ export interface ConsumeCostParams {
   location_id: number;
   quantity: number;
   costing_method: 'weighted_average' | 'fifo' | 'lifo';
+  /**
+   * Saldo que el movimiento ya leyó con la fila bloqueada, con los costos de
+   * respaldo de su producto y variante. Sin él, se lee aquí.
+   */
+  stock_level?: {
+    cost_per_unit?: unknown;
+    products?: { cost_price: unknown } | null;
+    product_variants?: { cost_price: unknown } | null;
+  };
 }
 
 @Injectable()
@@ -505,6 +517,16 @@ export class CostingService {
     const prisma = tx || this.prisma;
     const organizationId = this.getOrganizationId();
 
+    // QUI-1365 — el promedio parte del saldo: dos entradas a la vez no pueden
+    // calcularlo desde el mismo número.
+    if (tx) {
+      await lockStockLevel(tx, {
+        product_id: params.product_id,
+        product_variant_id: params.variant_id,
+        location_id: params.location_id,
+      });
+    }
+
     // Get current stock level for existing cost/quantity. Carga las relaciones
     // products/product_variants para el fallback de costo (mismo join, sin
     // query extra).
@@ -591,7 +613,10 @@ export class CostingService {
         product_variant_id: params.variant_id || null,
         location_id: params.location_id,
         purchase_order_id: params.purchase_order_id || null,
-        quantity_remaining: params.quantity_received,
+        quantity_remaining: costLayerUnits(
+          existingQty + params.quantity_received,
+          params.quantity_received,
+        ),
         unit_cost: new Prisma.Decimal(params.unit_cost),
         received_at: new Date(),
         batch_number: params.batch_number || null,
@@ -624,6 +649,7 @@ export class CostingService {
         data: { cost_price: new Prisma.Decimal(scopedCostPerUnit) },
       });
     }
+    stockBatchOf(prisma)?.forget(params.product_id, params.variant_id);
 
     return {
       new_cost_per_unit: newCostPerUnit,
@@ -658,7 +684,7 @@ export class CostingService {
       // to more than the real stock and break a future FIFO switch or the
       // historical valuation. The COGS amount is unaffected by which layers we
       // touch: we always cost consumed units at the average cost_per_unit.
-      const stockLevel = await prisma.stock_levels.findFirst({
+      const stockLevel = params.stock_level ?? (await prisma.stock_levels.findFirst({
         where: {
           product_id: params.product_id,
           product_variant_id: params.variant_id || null,
@@ -668,7 +694,7 @@ export class CostingService {
           products: { select: { cost_price: true } },
           product_variants: { select: { cost_price: true } },
         },
-      });
+      }));
       // Fix colapso CPP: este costo alimenta el COGS de venta bajo CPP. Si el
       // cost_per_unit del stock quedó NULL/0, el COGS sería 0. Fallback
       // canónico (`||`, no `??`): cost_per_unit → variante → producto → 0.
@@ -873,6 +899,10 @@ export class CostingService {
   /**
    * Weighted average formula:
    * new_cost = ((existing_qty * existing_cost) + (received_qty * received_cost)) / (existing_qty + received_qty)
+   *
+   * QUI-1365 (R50): a negative balance has no units to average, so it counts as
+   * zero and the new cost is the received one. Weighing it would divide by zero
+   * (−4 + 4) or give a negative or inflated cost (−3 at 100 + 4 at 50 = −100).
    */
   private calculateWeightedAverage(
     existingQty: number,
@@ -880,10 +910,11 @@ export class CostingService {
     receivedQty: number,
     receivedCost: number,
   ): number {
-    const totalQty = existingQty + receivedQty;
+    const weighedQty = Math.max(0, existingQty);
+    const totalQty = weighedQty + receivedQty;
     if (totalQty <= 0) return receivedCost;
 
-    const totalValue = existingQty * existingCost + receivedQty * receivedCost;
+    const totalValue = weighedQty * existingCost + receivedQty * receivedCost;
     return totalValue / totalQty;
   }
 

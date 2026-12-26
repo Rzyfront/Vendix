@@ -30,6 +30,7 @@ import {
   OrgStockLevelSummary,
 } from '../../services/org-inventory.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * ORG_ADMIN — Niveles de Stock consolidados.
@@ -222,7 +223,7 @@ export class OrgStockLevelsComponent {
 
   // ─── Pagination and sorting (server-side) ────────────────────────────────
   readonly page = signal(1);
-  readonly limit = signal(25);
+  readonly limit = signal(initialPageSize(25));
   readonly total = signal(0);
   private readonly sort = signal<
     Pick<OrgStockLevelQuery, 'sort_by' | 'sort_order'>

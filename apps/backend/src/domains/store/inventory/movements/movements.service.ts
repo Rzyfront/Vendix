@@ -13,6 +13,11 @@ import {
 import { StockLevelManager } from '../shared/services/stock-level-manager.service';
 import { CostingService } from '../shared/services/costing.service';
 import { CostingMethodResolverService } from '../shared/services/costing-method-resolver.service';
+import { MovementOriginService } from './movement-origin.service';
+import {
+  localInstantFilter,
+  resolveStoreTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
 
 @Injectable()
@@ -22,6 +27,7 @@ export class MovementsService {
     private stockLevelManager: StockLevelManager,
     private costingService: CostingService,
     private costingMethodResolver: CostingMethodResolverService,
+    private movementOrigin: MovementOriginService,
   ) {}
 
   /**
@@ -141,7 +147,7 @@ export class MovementsService {
    * agregaba en uno quedaba fuera del otro y las cifras dejaban de hablar del
    * mismo conjunto sin que nada fallara.
    */
-  private buildWhere(query: MovementQueryDto): any {
+  private async buildWhere(query: MovementQueryDto): Promise<any> {
     const where: any = {
       product_id: query.product_id,
       product_variant_id: query.product_variant_id,
@@ -153,13 +159,11 @@ export class MovementsService {
 
     // Add date range filter
     if (query.start_date || query.end_date) {
-      where.created_at = {};
-      if (query.start_date) {
-        where.created_at.gte = new Date(query.start_date);
-      }
-      if (query.end_date) {
-        where.created_at.lte = new Date(query.end_date);
-      }
+      const tz = await resolveStoreTimezoneOrDefault(
+        this.prisma,
+        RequestContextService.getContext()?.store_id,
+      );
+      where.created_at = localInstantFilter(query.start_date, query.end_date, tz);
     }
 
     // Add search filter
@@ -183,7 +187,7 @@ export class MovementsService {
     } = query;
     const skip = (page - 1) * limit;
 
-    const where = this.buildWhere(query);
+    const where = await this.buildWhere(query);
 
     const [data, total] = await Promise.all([
       this.prisma.inventory_movements.findMany({
@@ -202,8 +206,14 @@ export class MovementsService {
       this.prisma.inventory_movements.count({ where }),
     ]);
 
+    // QUI-1367 — orden y motivo en palabras claras, resueltos por lote.
+    const origins = await this.movementOrigin.describeList(data);
+
     return {
-      data,
+      data: data.map((movement) => ({
+        ...movement,
+        origin: origins.get(movement.id) ?? null,
+      })),
       meta: {
         total,
         page,
@@ -250,7 +260,7 @@ export class MovementsService {
    * cierran: entradas + salidas + transferencias = total.
    */
   async getStats(query: MovementQueryDto) {
-    const where = this.buildWhere(query);
+    const where = await this.buildWhere(query);
 
     // Las listas viven en el contrato de métricas, no aquí. Cuando la serie de
     // analítica y estas tarjetas definían "entrada" cada una por su lado, las
@@ -326,7 +336,10 @@ export class MovementsService {
       throw new VendixHttpException(ErrorCodes.INV_FIND_001);
     }
 
-    return movement;
+    return {
+      ...movement,
+      origin: await this.movementOrigin.describeDetail(movement),
+    };
   }
 
   /**

@@ -1,0 +1,38 @@
+/* Pie de las ventanas de cobro: «Cancelar» y «Cobrar» en una fila, siempre a la
+   vista porque el pie del modal no se desplaza. */
+.payment-actions {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  gap: 8px 10px;
+  width: 100%;
+}
+
+/* Qué falta para cobrar, junto al botón apagado. */
+.payment-actions-missing {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.875rem;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+.payment-actions-cancel,
+.payment-actions-submit {
+  display: block;
+  min-width: 0;
+}
+
+/* En celular el ancho es para el valor a cobrar. */
+.payment-actions-submit app-icon {
+  display: none;
+}
+
+@media (min-width: 640px) {
+  .payment-actions {
+    grid-template-columns: 170px minmax(0, 1fr);
+  }
+
+  .payment-actions-submit app-icon {
+    display: inline-flex;
+  }
+}

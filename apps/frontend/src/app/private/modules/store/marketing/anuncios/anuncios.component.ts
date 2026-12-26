@@ -27,6 +27,7 @@ import {
 } from './anuncios.interface';
 import { AnunciosService } from './anuncios.service';
 import { AdCreativeAssetService } from './services/ad-creative-asset.service';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-anuncios',
@@ -822,10 +823,10 @@ export class AnunciosComponent {
 
   protected formatDateTime(value?: string | null): string {
     if (!value) return 'Sin fecha';
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       dateStyle: 'medium',
       timeStyle: 'short',
-    }).format(new Date(value));
+    })).format(new Date(value));
   }
 
   protected copyImage(creative: MarketingAdCreative): Promise<void> {

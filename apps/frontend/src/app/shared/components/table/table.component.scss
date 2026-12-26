@@ -1109,3 +1109,22 @@ tr.order-row--new {
     }
   }
 }
+
+// QUI-1395 · «Lista compacta» de la persona: menos aire entre filas. Gana a los
+// tamaños y anchos de arriba; botones y letra no cambian.
+:host-context([data-list-density="compact"]) .table-container .table-element {
+  thead th {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  tbody td {
+    padding-top: 5px;
+    padding-bottom: 5px;
+  }
+
+  // El mensaje de lista vacía conserva su espacio.
+  tbody td.empty-cell {
+    padding: 0;
+  }
+}

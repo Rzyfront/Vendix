@@ -1,3 +1,5 @@
+import type { AddressPayload } from '../../../../../../shared/components';
+import type { CustomerAddressPayload } from '../../services/customers.service';
 import type {
   BadgeVariant,
   StickyHeaderTab,
@@ -28,6 +30,7 @@ import {
   InboxFilter,
   SentEmailsFilters,
 } from './crm-inbox.interface';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 export const CHANNEL_META: Record<CrmChannel, { label: string; icon: string }> = {
   whatsapp: { label: 'WhatsApp', icon: 'message-circle' },
@@ -50,11 +53,11 @@ export function agentSilenceEndsAt(
 
 /** HH:MM in the browser's local time, 24 h (es-CO), e.g. «14:05». */
 export function clockLabel(epochMs: number): string {
-  return new Date(epochMs).toLocaleTimeString('es-CO', {
+  return new Date(epochMs).toLocaleTimeString('es-CO', panelHour({
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
-  });
+  }));
 }
 
 /** QUI-1215 · Chip of the AI state of a chat; null when no AI attends it. */
@@ -327,6 +330,27 @@ export function contactPrefill(
   };
 }
 
+/** Address typed next to a new customer, as the address book saves it. */
+export function newCustomerAddress(
+  customerId: number,
+  address: AddressPayload,
+): CustomerAddressPayload {
+  return {
+    address_line_1: address.address_line1 ?? '',
+    address_line_2: address.address_line2 ?? undefined,
+    city: address.city ?? '',
+    state: address.state_province ?? '',
+    country: address.country_code ?? '',
+    postal_code: address.postal_code ?? undefined,
+    type: 'shipping',
+    is_primary: true,
+    customer_id: customerId,
+    latitude: address.latitude != null ? String(address.latitude) : undefined,
+    longitude: address.longitude != null ? String(address.longitude) : undefined,
+    municipality_code: address.municipality_code || undefined,
+  };
+}
+
 export function initials(text: string): string {
   const parts = text.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/);
   const value = (parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '');
@@ -354,10 +378,10 @@ export function dayLabel(iso: string, now = new Date()): string {
 
 export function timeLabel(iso: string | null): string {
   if (!iso) return '';
-  return new Date(iso).toLocaleTimeString('es-CO', {
+  return new Date(iso).toLocaleTimeString('es-CO', panelHour({
     hour: 'numeric',
     minute: '2-digit',
-  });
+  }));
 }
 
 /** List timestamp: time today, short date otherwise. */

@@ -66,10 +66,9 @@
             [ngModel]="filters().limit"
             (ngModelChange)="onLimitChange($event)"
           >
-            <option [ngValue]="10">10</option>
-            <option [ngValue]="20">20</option>
-            <option [ngValue]="50">50</option>
-            <option [ngValue]="100">100</option>
+            @for (size of limitOptions; track size) {
+              <option [ngValue]="size">{{ size }}</option>
+            }
           </select>
         </div>
       </div>

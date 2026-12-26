@@ -11,7 +11,8 @@ import { initialReportsState, ReportsState } from './reports.state';
 import { selectSelectedReport } from './reports.selectors';
 import { getReportById } from '../config/report-registry';
 import { ReportsDataService } from '../services/reports-data.service';
-import { ReportExportService } from '../services/report-export.service';
+import { ReportDownloadService } from '../../../../../shared/services/report-download.service';
+import { STORE_TIMEZONE } from '../../../../../shared/services/store-timezone.token';
 import { ReportAdaptedData } from '../interfaces/report.interface';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 
@@ -21,8 +22,8 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
   let actions: Subject<Action>;
   let state: ReportsState;
   let data: jasmine.SpyObj<Pick<ReportsDataService, 'fetchReportData' | 'exportFromBackend' | 'clearCache'>>;
-  let exporter: jasmine.SpyObj<ReportExportService>;
-  let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error'>>;
+  let save: jasmine.Spy;
+  let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'warning'>>;
   let subscriptions: Subscription;
   let loads: Subject<ReportAdaptedData>[];
   let exports: Subject<Blob>[];
@@ -37,17 +38,18 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
     data = jasmine.createSpyObj('ReportsDataService', ['fetchReportData', 'exportFromBackend', 'clearCache']);
     data.fetchReportData.and.callFake(() => { const request = new Subject<ReportAdaptedData>(); loads.push(request); return request; });
     data.exportFromBackend.and.callFake(() => { const request = new Subject<Blob>(); exports.push(request); return request; });
-    exporter = jasmine.createSpyObj('ReportExportService', ['downloadBlob']);
-    toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
     TestBed.configureTestingModule({ providers: [
       provideZonelessChangeDetection(), provideMockStore({ initialState: { reports: state } }), ReportsEffects,
       { provide: Actions, useValue: new Actions(actions) },
       { provide: ReportsDataService, useValue: data },
-      { provide: ReportExportService, useValue: exporter },
+      { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
       { provide: ToastService, useValue: toast },
     ] });
     store = TestBed.inject(MockStore);
     effects = TestBed.inject(ReportsEffects);
+    // Descarga real salvo el guardado: el nombre se calcula con el rango del reporte.
+    save = spyOn(TestBed.inject(ReportDownloadService), 'save');
   });
 
   afterEach(() => {
@@ -175,19 +177,31 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
     send(ReportsActions.exportReport());
     expect(exports[0].observed).toBeFalse();
     exports[0].next(new Blob(['old']));
-    expect(exporter.downloadBlob).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
     const blob = new Blob(['new']); exports[1].next(blob);
-    expect(exporter.downloadBlob).toHaveBeenCalledOnceWith(blob, 'stock_bajo');
+    expect(save).toHaveBeenCalledOnceWith(blob, { base: 'stock_bajo', range: undefined, extension: 'xlsx' });
     expect(toast.success).toHaveBeenCalledTimes(1);
     expect(results).toEqual([ReportsActions.exportReportSuccess()]);
   });
 
-  it('reports export failure with no download or success toast', () => {
+  it('reports export failure with no download or success toast, releasing the busy state', async () => {
     const results: Action[] = [];
     subscriptions.add(effects.exportReport$.subscribe(action => results.push(action)));
     send(ReportsActions.exportReport()); exports[0].error({ error: { message: 'export failed' } });
-    expect(results).toEqual([ReportsActions.exportReportFailure({ error: 'export failed' })]);
-    expect(exporter.downloadBlob).not.toHaveBeenCalled(); expect(toast.success).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(results).toEqual([ReportsActions.exportReportSuccess()]);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(save).not.toHaveBeenCalled(); expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1354 sin datos avisa y no descarga un archivo vacío', async () => {
+    const results: Action[] = [];
+    subscriptions.add(effects.exportReport$.subscribe(action => results.push(action)));
+    send(ReportsActions.exportReport());
+    exports[0].error({ status: 422, error: new Blob([JSON.stringify({ error_code: 'REPORT_EXPORT_EMPTY' })], { type: 'application/json' }) });
+    while (!results.length) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(toast.warning).toHaveBeenCalledOnceWith('No hay datos para descargar con los filtros seleccionados.');
+    expect(toast.error).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
   });
 
   it('reports forbidden load separately without inventing successful data', () => {
@@ -302,7 +316,7 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
         'store/reports/payroll/summary/export-pdf', range, jasmine.any(Object));
       const blob = new Blob(['%PDF-']);
       exports[0].next(blob);
-      expect(exporter.downloadBlob).toHaveBeenCalledWith(blob, 'resumen-nomina', 'pdf');
+      expect(save).toHaveBeenCalledOnceWith(blob, { base: 'resumen_nomina', range, extension: 'pdf' });
       expect(results).toEqual([ReportsActions.exportReportSuccess()]);
     });
 

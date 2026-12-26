@@ -18,6 +18,7 @@ import {
 import { Table, PendingBookingSummary } from '../../interfaces';
 import { ReservationsService } from '../../../../reservations/services/reservations.service';
 import { Router } from '@angular/router';
+import { PanelClockPipe } from '../../../../../../../shared/pipes/panel-clock.pipe';
 
 /**
  * Modal para sentar una reserva en una mesa. Lista las reservas
@@ -26,12 +27,12 @@ import { Router } from '@angular/router';
  *    (PATCH /store/reservations/:id/seat), o
  *  - reasignar la mesa a otra reserva (PATCH .../assign-table).
  *
- * Tras sentar, navega a la sesión recién abierta.
+ * Tras sentar, navega a la sesión recién abierta (salvo `stayOnFloor`).
  */
 @Component({
   selector: 'app-seat-booking-modal',
   standalone: true,
-  imports: [CommonModule, ModalComponent, ButtonComponent, IconComponent],
+  imports: [PanelClockPipe, CommonModule, ModalComponent, ButtonComponent, IconComponent],
   templateUrl: './seat-booking-modal.component.html',
   styleUrl: './seat-booking-modal.component.scss',
 })
@@ -43,6 +44,8 @@ export class SeatBookingModalComponent {
 
   readonly isOpen = input(false);
   readonly table = input<Table | null>(null);
+  /** QUI-1389 — sentada desde el menú «⋯»: se queda en el plano. */
+  readonly stayOnFloor = input(false);
 
   readonly isOpenChange = output<boolean>();
   readonly seated = output<{ bookingId: number; sessionId: number }>();
@@ -64,6 +67,7 @@ export class SeatBookingModalComponent {
 
   seat(b: PendingBookingSummary): void {
     this.internalLoading.set(true);
+    const stay = this.stayOnFloor();
     this.reservationsService
       .seat(b.id, this.table()?.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -76,7 +80,7 @@ export class SeatBookingModalComponent {
           this.seated.emit({ bookingId: b.id, sessionId: session?.id });
           this.isOpenChange.emit(false);
           // Navega a la sesión recién abierta.
-          if (session?.id) {
+          if (session?.id && !stay) {
             this.router.navigate([
               '/admin/restaurant-ops/tables/session',
               session.id,

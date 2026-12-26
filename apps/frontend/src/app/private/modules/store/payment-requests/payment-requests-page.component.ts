@@ -18,7 +18,7 @@ import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../shared/utils/date.util';
 import {
   PAYMENT_REQUEST_STATUS_LABELS,
   PaymentRequest,
@@ -27,6 +27,7 @@ import {
 } from './interfaces/payment-request.interface';
 import { PaymentRequestsService } from './services/payment-requests.service';
 import { PaymentRequestDetailModalComponent } from './components/payment-request-detail-modal/payment-request-detail-modal.component';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 const MANAGE_PERMISSION = 'store:payment_requests:manage';
 const PAGE_SIZE = 20;
@@ -66,6 +67,7 @@ export class PaymentRequestsPageComponent implements OnInit {
   ];
 
   readonly status = signal<PaymentRequestStatus>('pending');
+  readonly pageSize = initialPageSize(PAGE_SIZE);
   readonly page = signal(1);
   readonly rows = signal<PaymentRequest[]>([]);
   readonly total = signal(0);
@@ -146,13 +148,13 @@ export class PaymentRequestsPageComponent implements OnInit {
   }
 
   private formatDate(value: unknown): string {
-    return typeof value === 'string' && value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return typeof value === 'string' && value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
   }
 
   private load(): void {
     this.loading.set(true);
     this.api
-      .list(this.status(), this.page(), PAGE_SIZE)
+      .list(this.status(), this.page(), this.pageSize)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {

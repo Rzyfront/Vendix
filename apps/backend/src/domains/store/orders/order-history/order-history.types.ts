@@ -26,11 +26,30 @@ export type OrderEventType =
   | 'payment_receipt_replaced'
   | 'refund_created'
   | 'refund_resolved'
+  /** QUI-1397: una devolución de dinero sin producto quedó como descuento. `amount` =
+   * lo que bajó el total. Payload: `refund_id`, `reason`, `later` (se marcó después). */
+  | 'refund_discounted'
+  /** QUI-1402: en una devolución la persona decidió algo distinto a devolver las
+   * unidades completas en dinero. Payload: `reason`, `refund_id`, `lines`
+   * (`decision_id`, `product_name`, `quantity`, `decision`, `inventory_action`,
+   * `replacement_status`). */
+  | 'return_decided'
+  /** QUI-1402: se entregó (o ya no se entregará) una reposición pendiente. Payload:
+   * `decision_id`, `product_name`, `quantity`. */
+  | 'replacement_delivered'
+  | 'replacement_cancelled'
   /** Saldo de la orden reducido sin pago (QUI-1127: entrega parcial en ruta
    * recaudando solo lo entregado). `amount` = valor descontado. Payload:
    * `reason`, `from_remaining_balance`, `to_remaining_balance`,
    * `dispatch_note_id`, `return_dispatch_note_id`, `route_id`, `stop_id`. */
   | 'balance_adjusted'
+  /** Venta a crédito: se canceló un producto y su valor dejó de deberse. `amount` =
+   * lo que bajó la deuda. Payload: `order_item_ids`, `from_remaining_balance`,
+   * `to_remaining_balance` y lo que sale de la contabilidad (`sale_amount`,
+   * `tip_amount`, `tax_amount`, `tax_breakdown`; `closes_sale`: la orden quedó en
+   * cero y sale todo lo que quede de la venta). No es una condonación: el
+   * total de la orden ya bajó, así que no se resta de él. */
+  | 'credit_debt_reduced'
   | 'customer_changed'
   /** QUI-1284: corrección del vendedor de la orden. Payload: `from_user_id`,
    * `from_label`, `to_user_id`, `to_label` (nombres congelados). */
@@ -42,6 +61,11 @@ export type OrderEventType =
   | 'item_delivered'
   | 'item_cancelled'
   | 'item_delivery_reverted'
+  /** QUI-1378: alguien aclaró, desde el cierre de caja, qué se hizo con un
+   * producto entregado y cancelado. Solo deja la explicación: no mueve stock ni
+   * cambia la cancelación. Payload: `row_key`, `product_name`, `quantity`,
+   * `outcome` (`returned` | `lost` | `other`), `note`, `cash_session_id`. */
+  | 'item_outcome_explained'
   | 'shipping_assigned'
   /** pos-envio-flujo: precio de envío puesto a mano (cobro POS o editor de
    * órdenes). `amount` = bruto cobrado por envío. Payload
@@ -86,7 +110,14 @@ export type OrderEventType =
    * Actor = quien lo programó (cliente en la tienda en línea o usuario del
    * panel/POS). Payload: `channel: 'scheduled'`, `scheduled_start`,
    * `scheduled_end`, `fulfillment_type`. */
-  | 'order_scheduled';
+  | 'order_scheduled'
+  /** QUI-1311: una orden vaciada que ya tuvo dinero siguió en otra. Payload:
+   * `to_order_id`/`to_order_number` en la anterior, `from_*` en la nueva. */
+  | 'order_continued'
+  /** QUI-1312: orden creada desde mensajes de una conversación. Payload:
+   * `channel`, `conversation_id`, `message_ids`, `client_request_id`,
+   * `agreed_payments` (forma de pago dicha por el cliente; NO es un pago). */
+  | 'order_created_from_chat';
 
 /** Un campo que cambió: valor anterior y nuevo, ya normalizados a JSON. */
 export interface OrderFieldChange {
@@ -109,7 +140,8 @@ export type OrderAuditOrigin =
   | 'order_items_update'
   | 'order_editor'
   | 'order_item_changes'
-  | 'force_state';
+  | 'force_state'
+  | 'payment_cancelled';
 
 /**
  * Origen del cambio. Determina `actor_source` cuando el llamador no puede

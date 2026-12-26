@@ -1,13 +1,8 @@
-import { Component, computed, effect, input, output, signal } from '@angular/core';
+import { Component, computed, effect, input, output, signal, untracked } from '@angular/core';
 
 import { ReactiveFormsModule, FormGroup, FormControl } from '@angular/forms';
-import { SettingToggleComponent } from '../../../../../../../shared/components/setting-toggle/setting-toggle.component';
-import {
-  AlertBannerComponent,
-  BadgeComponent,
-  ExpandableCardComponent,
-  IconComponent,
-} from '../../../../../../../shared/components/index';
+import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
+import { SettingRowComponent } from '../../../center/components/setting-row.component';
 
 export type OrderStateUpdateMode = 'live' | 'on_close';
 
@@ -34,14 +29,8 @@ const DISPATCH_METHOD_KEYS: DispatchMethodKey[] = [
 @Component({
   selector: 'app-dispatch-settings-form',
   standalone: true,
-  imports: [
-    ReactiveFormsModule,
-    SettingToggleComponent,
-    AlertBannerComponent,
-    BadgeComponent,
-    ExpandableCardComponent,
-    IconComponent,
-  ],
+  imports: [ReactiveFormsModule, ToggleComponent, SettingRowComponent],
+  host: { class: 'block' },
   templateUrl: './dispatch-settings-form.component.html',
 })
 export class DispatchSettingsForm {
@@ -64,13 +53,17 @@ export class DispatchSettingsForm {
    * Signal mirror of the mode the form is currently showing. `FormControl.value`
    * is a plain getter (never reactive inside `computed`), so both write paths —
    * the `settings` effect and `onFieldChange` — refresh this signal, and the
-   * comparison panel derives from it.
+   * warning derives from it.
    */
   private readonly activeMode = signal<OrderStateUpdateMode>(
     DEFAULT_ORDER_STATE_UPDATE_MODE,
   );
 
-  readonly isLive = computed(() => this.activeMode() === 'live');
+  /** Mode the form opened with: changing it also changes the routes already out. */
+  private readonly openedMode = signal<OrderStateUpdateMode | null>(null);
+  readonly modeChanged = computed(
+    () => this.openedMode() !== null && this.openedMode() !== this.activeMode(),
+  );
 
   get liveStateUpdateControl(): FormControl<boolean> {
     return this.form.get('live_state_update') as FormControl<boolean>;
@@ -102,6 +95,7 @@ export class DispatchSettingsForm {
         { emitEvent: false },
       );
       this.activeMode.set(mode);
+      if (untracked(this.openedMode) === null) this.openedMode.set(mode);
       this.methodsError.set(null);
     });
   }

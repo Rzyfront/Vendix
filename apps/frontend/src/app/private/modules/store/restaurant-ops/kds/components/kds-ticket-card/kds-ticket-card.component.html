@@ -117,6 +117,24 @@
         } @else {
           <ng-container [ngTemplateOutlet]="dish" [ngTemplateOutletContext]="{ $implicit: item }" />
         }
+        @if (canReadyDelivery(item)) {
+          <!-- R48 — en una comanda con platos, la bebida también tiene su «Listo»
+               grande: los botones del pie son de los platos. -->
+          <div class="kds-card__item-cta kds-card__item-cta--main" (click)="$event.stopPropagation()" (keydown)="$event.stopPropagation()">
+            <app-button
+              variant="success"
+              size="md"
+              [fullWidth]="true"
+              [customClasses]="deliveryButtonClasses"
+              (clicked)="onToggleItem(item)"
+              [disabled]="isItemBusy(item)"
+              data-testid="kds-item-delivery-ready"
+            >
+              <app-icon slot="icon" name="check" [size]="18" />
+              Listo
+            </app-button>
+          </div>
+        }
         @if (canDeliverItem(item)) {
           <div class="kds-card__item-cta kds-card__item-cta--main" (click)="$event.stopPropagation()">
             <app-button
@@ -125,7 +143,7 @@
               [fullWidth]="true"
               [customClasses]="deliveryButtonClasses"
               (clicked)="onDeliverItem(item)"
-              [disabled]="isMutating()"
+              [disabled]="isDeliverLocked(item)"
               data-testid="kds-item-deliver"
             >
               <app-icon slot="icon" name="package-check" [size]="18" />
@@ -167,7 +185,7 @@
             @for (addon of item.addons; track addon.id) {
               <li class="kds-card__addon">
                 @if (addon.image_url) {
-                  <img [src]="addon.image_url" [alt]="'Foto de ' + addon.name" class="kds-card__addon-img" loading="lazy" />
+                  <img [appImage]="addon.image_url" display="112px" [alt]="'Foto de ' + addon.name" class="kds-card__addon-img" loading="lazy" />
                 }
                 <span class="kds-card__addon-text">
                   <span class="kds-card__addon-name">+ {{ addon.name }} ×{{ addon.quantity }}@if (addon.uom) { {{ addon.uom }}}</span>
@@ -230,8 +248,9 @@
     } @else if (ticket().status === 'pending') {
       <app-button
         variant="primary"
-        size="xsm"
+        size="sm"
         [fullWidth]="true"
+        [customClasses]="actionButtonClasses"
         (clicked)="onStart()"
         [disabled]="isMutating() || !canStart()"
         [loading]="isMutating()"
@@ -242,8 +261,9 @@
       </app-button>
       <app-button
         variant="outline-danger"
-        size="xsm"
+        size="sm"
         [fullWidth]="true"
+        [customClasses]="actionButtonClasses"
         (clicked)="onCancel()"
         [disabled]="isMutating() || !canCancelTicket()"
         [attr.title]="canCancelTicket() ? null : cancelDisabledReason"
@@ -254,8 +274,9 @@
     } @else if (ticket().status === 'in_preparation') {
       <app-button
         variant="success"
-        size="xsm"
+        size="sm"
         [fullWidth]="true"
+        [customClasses]="actionButtonClasses"
         (clicked)="onReady()"
         [disabled]="isMutating()"
         [loading]="isMutating()"
@@ -265,8 +286,9 @@
       </app-button>
       <app-button
         variant="outline-danger"
-        size="xsm"
+        size="sm"
         [fullWidth]="true"
+        [customClasses]="actionButtonClasses"
         (clicked)="onCancel()"
         [disabled]="isMutating() || !canCancelTicket()"
         [attr.title]="canCancelTicket() ? null : cancelDisabledReason"
@@ -284,8 +306,9 @@
       -->
       <app-button
         variant="primary"
-        size="xsm"
+        size="sm"
         [fullWidth]="true"
+        [customClasses]="actionButtonClasses"
         (clicked)="onDeliver()"
         [disabled]="isMutating() || !allTakeaway()"
         [loading]="isMutating()"
@@ -296,8 +319,9 @@
       </app-button>
       <app-button
         variant="outline-danger"
-        size="xsm"
+        size="sm"
         [fullWidth]="true"
+        [customClasses]="actionButtonClasses"
         (clicked)="onCancel()"
         [disabled]="isMutating() || !canCancelTicket()"
         [attr.title]="canCancelTicket() ? null : cancelDisabledReason"
@@ -325,44 +349,48 @@
       <span class="kds-card__name">
         {{ item.product?.name || ('Producto #' + item.product_id) }}
       </span>
-      <!-- QUI-1333 — unidades canceladas desde la orden: la cantidad ya es la nueva. -->
-      @if (item.status !== 'cancelled' && (item.cancelled_quantity ?? 0) > 0) {
-        <app-badge variant="error" size="xs" data-testid="kds-item-cancelled-units">
-          −{{ item.cancelled_quantity }} {{ item.cancelled_quantity === 1 ? 'cancelada' : 'canceladas' }}
-        </app-badge>
-      }
-      <!-- El rótulo de empaque respeta el plato individual en mesa y la orden en mostrador/envío. -->
-      @if (itemDeliveryBadge(item); as label) {
-        <app-badge variant="info" size="xs" [title]="label === 'DOMICILIO' ? 'Pedido para envío a domicilio' : 'Pedido para llevar'">
-          <app-icon [name]="label === 'DOMICILIO' ? 'bike' : 'shopping-bag'" [size]="10" /> {{ label }}
-        </app-badge>
-      }
-      <!-- QUI-1278 — línea que no se prepara: «Por entregar» / «Entregado». -->
-      @if (item.is_delivery_only) {
-        @if (item.status === 'delivered') {
-          <app-badge variant="success" size="xs" data-testid="kds-item-delivered">
-            <app-icon name="check-circle" [size]="10" /> Entregado
-          </app-badge>
-        } @else if (deliveryTurn(item) === 'wait') {
-          <app-badge variant="neutral" size="xs" data-testid="kds-item-waiting-waiter">Espera al mesero</app-badge>
-        } @else {
-          <app-badge variant="info" size="xs" data-testid="kds-item-to-deliver">
-            <app-icon name="package-check" [size]="10" /> Por entregar
+      <!-- QUI-1368 — los rótulos van juntos: si no caben al lado del nombre, bajan
+           de línea completos en vez de cortarse contra el borde. -->
+      <span class="kds-card__tags" data-testid="kds-item-tags">
+        <!-- QUI-1333 — unidades canceladas desde la orden: la cantidad ya es la nueva. -->
+        @if (item.status !== 'cancelled' && (item.cancelled_quantity ?? 0) > 0) {
+          <app-badge variant="error" size="xs" data-testid="kds-item-cancelled-units">
+            −{{ item.cancelled_quantity }} {{ item.cancelled_quantity === 1 ? 'cancelada' : 'canceladas' }}
           </app-badge>
         }
-      } @else if (!itemHasRecipe(item)) {
-        <app-badge variant="warning" size="xs" title="Este plato no tiene receta activa">
-          <app-icon name="alert-triangle" [size]="10" /> Sin receta
-        </app-badge>
-      } @else if (itemUrgency(item) === 'danger') {
-        <app-badge variant="error" size="xs" [attr.title]="'Tiempo objetivo ' + itemPrepMinutes(item) + ' min superado'">
-          <app-icon name="alert-triangle" [size]="10" /> Vencido
-        </app-badge>
-      } @else if (itemUrgency(item) === 'warning') {
-        <app-badge variant="warning" size="xs" [attr.title]="'Tiempo objetivo ' + itemPrepMinutes(item) + ' min'">
-          <app-icon name="clock" [size]="10" /> Demorado
-        </app-badge>
-      }
+        <!-- El rótulo de empaque respeta el plato individual en mesa y la orden en mostrador/envío. -->
+        @if (itemDeliveryBadge(item); as label) {
+          <app-badge variant="info" size="xs" [title]="label === 'DOMICILIO' ? 'Pedido para envío a domicilio' : 'Pedido para llevar'">
+            <app-icon [name]="label === 'DOMICILIO' ? 'bike' : 'shopping-bag'" [size]="10" /> {{ label }}
+          </app-badge>
+        }
+        <!-- QUI-1278 — línea que no se prepara: «Por entregar» / «Entregado». -->
+        @if (item.is_delivery_only) {
+          @if (item.status === 'delivered') {
+            <app-badge variant="success" size="xs" data-testid="kds-item-delivered">
+              <app-icon name="check-circle" [size]="10" /> Entregado
+            </app-badge>
+          } @else if (deliveryTurn(item) === 'wait') {
+            <app-badge variant="neutral" size="xs" data-testid="kds-item-waiting-waiter">Espera al mesero</app-badge>
+          } @else {
+            <app-badge variant="info" size="xs" data-testid="kds-item-to-deliver">
+              <app-icon name="package-check" [size]="10" /> Por entregar
+            </app-badge>
+          }
+        } @else if (!itemHasRecipe(item)) {
+          <app-badge variant="warning" size="xs" title="Este plato no tiene receta activa">
+            <app-icon name="alert-triangle" [size]="10" /> Sin receta
+          </app-badge>
+        } @else if (itemUrgency(item) === 'danger') {
+          <app-badge variant="error" size="xs" [attr.title]="'Tiempo objetivo ' + itemPrepMinutes(item) + ' min superado'">
+            <app-icon name="alert-triangle" [size]="10" /> Vencido
+          </app-badge>
+        } @else if (itemUrgency(item) === 'warning') {
+          <app-badge variant="warning" size="xs" [attr.title]="'Tiempo objetivo ' + itemPrepMinutes(item) + ' min'">
+            <app-icon name="clock" [size]="10" /> Demorado
+          </app-badge>
+        }
+      </span>
     </div>
     <!--
       CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante va como SUB-LÍNEA propia

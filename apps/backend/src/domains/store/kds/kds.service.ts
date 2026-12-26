@@ -46,6 +46,15 @@ export class KdsService {
     });
   }
 
+  /** Estaciones con turno abierto: `remove` no las desactiva. */
+  async findOpenStationIds(): Promise<Set<number>> {
+    const sessions = await this.prisma.kds_sessions.findMany({
+      where: { status: 'open' },
+      select: { kds_id: true },
+    });
+    return new Set(sessions.map(({ kds_id }) => kds_id));
+  }
+
   async findOne(id: number) {
     const station = await this.prisma.kds.findFirst({
       where: { id },
