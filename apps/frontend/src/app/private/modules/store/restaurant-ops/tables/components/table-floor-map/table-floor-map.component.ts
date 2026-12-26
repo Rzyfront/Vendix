@@ -627,6 +627,18 @@ export class TableFloorMapComponent {
       }
     });
 
+    // El «⋯» sale cuando la mesa queda libre. Si tenía el foco, pasa a la mesa:
+    // Enter la abre y el teclado no se pierde.
+    effect(() => {
+      const ids = this.actionTableIds();
+      const focused = document.activeElement;
+      if (!focused?.matches('.cell-actions')) return;
+      const layer = untracked(this.layer)?.nativeElement;
+      const cell = focused.closest<HTMLElement>('.table-cell');
+      if (!cell || !layer?.contains(cell) || ids.has(Number(cell.dataset['tableId']))) return;
+      cell.focus({ preventScroll: true });
+    });
+
     // Cuando el padre reactiva `autoReset` (p.ej. al alternar entre
     // vista de tabla y plano en la página de gestión), forzamos un
     // reencuadre ignorando `hasInitialFit`.

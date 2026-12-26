@@ -365,6 +365,8 @@ app-table-floor-search {
   // Espacio del botón de acciones (QUI-1389).
   padding-right: 52px;
 }
+// Sin botón (mesa libre) ese espacio es de los datos.
+.floor-layer .table-cell:not(:has(.cell-actions, .account)) .cell-footer { padding-right: 0; }
 
 .account {
   display: flex;

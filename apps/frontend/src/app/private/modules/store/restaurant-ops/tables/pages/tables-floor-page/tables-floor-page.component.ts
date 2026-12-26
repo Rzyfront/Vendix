@@ -3,12 +3,14 @@ import {
   Component,
   computed,
   DestroyRef,
+  effect,
   inject,
   Injector,
   input,
   OnInit,
   Signal,
   signal,
+  untracked,
   viewChild,
   viewChildren,
 } from '@angular/core';
@@ -341,7 +343,7 @@ export class TablesFloorPageComponent implements OnInit {
   );
   /** Mesas donde la persona tiene algo que hacer: solo esas muestran «⋯». */
   readonly actionTableIds = computed(() => tablesWithActions(this.tables(), this.can()));
-  /** Menú abierto de una mesa sin cuenta (libre, reservada o en limpieza). */
+  /** Menú abierto de una mesa sin cuenta (reservada o en limpieza). */
   readonly stateMenu = signal<TableActionsRequest | null>(null);
   readonly stateActions = computed(() => {
     const open = this.stateMenu();
@@ -360,7 +362,7 @@ export class TablesFloorPageComponent implements OnInit {
       this.accountMenuRefs().find((menu) => menu.menuOpen())?.table().id ??
       null,
   );
-  /** Abrir o sentar desde «⋯» no sale del plano; tocar la mesa sí entra a la cuenta. */
+  /** Sentar desde «⋯» no sale del plano; tocar la mesa sí entra a la cuenta. */
   readonly stayOnFloor = signal(false);
   private readonly refreshFloor$ = new Subject<void>();
 
@@ -436,6 +438,17 @@ export class TablesFloorPageComponent implements OnInit {
   });
 
   constructor() {
+    // La mesa cambió con el menú abierto y ya no hay nada que ofrecer.
+    effect(() => {
+      const menu = this.stateMenu();
+      if (!menu || this.stateActions().length > 0) return;
+      untracked(() => {
+        this.stateMenu.set(null);
+        menu.anchor.focus({ preventScroll: true });
+        this.warnTableChanged(menu.table);
+      });
+    });
+
     const tableEvents$ = this.liveEvents(this.adminTablesSseService.lastEvent);
     const kitchenEvents$ = this.liveEvents(this.kdsSse.lastEvent);
 
@@ -981,20 +994,19 @@ export class TablesFloorPageComponent implements OnInit {
     const table = this.freshTable(menu.table);
     const action = buildTableStateActions(table, this.can()).find((a) => a.id === id);
     if (!action) {
-      this.toastService.warning(`${table.name} cambió en otro equipo. Revisa su estado.`);
+      this.warnTableChanged(table);
       this.refreshFloor();
       return;
     }
     this.runStateAction(action.id, table);
   }
 
+  private warnTableChanged(table: Table): void {
+    this.toastService.warning(`${table.name} cambió en otro equipo. Revisa su estado.`);
+  }
+
   private runStateAction(id: TableStateActionId, table: Table): void {
     switch (id) {
-      case 'open':
-        this.stayOnFloor.set(true);
-        this.selectedTable.set(table);
-        this.isOpenModalOpen.set(true);
-        return;
       case 'seat':
         this.stayOnFloor.set(true);
         this.seatTable.set(table);
@@ -1049,10 +1061,6 @@ export class TablesFloorPageComponent implements OnInit {
           this.isOpenModalOpen.set(false);
           this.selectedTable.set(null);
           this.toastService.success(`Mesa abierta — sesión #${session.id}`);
-          if (this.stayOnFloor()) {
-            this.refreshFloor();
-            return;
-          }
           this.router.navigate([
             '/admin/restaurant-ops/tables/session',
             session.id,
@@ -1063,8 +1071,7 @@ export class TablesFloorPageComponent implements OnInit {
           this.isOpeningSession.set(false);
           this.isOpenModalOpen.set(false);
           this.selectedTable.set(null);
-          if (this.stayOnFloor()) this.refreshFloor();
-          else this.loadFloor();
+          this.loadFloor();
           const msg = typeof err === 'string' ? err : 'Error al abrir la mesa';
           this.toastService.warning(
             msg.toLowerCase().includes('abierta') ||
