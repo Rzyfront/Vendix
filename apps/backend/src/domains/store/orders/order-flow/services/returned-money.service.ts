@@ -206,8 +206,9 @@ export class ReturnedMoneyService {
     const refund = await this.prisma.$transaction((tx) =>
       this.claim(orderId, payment.id, dto, user.id, tx),
     );
+    let closed: Awaited<ReturnType<RefundFlowService['manuallyResolveRefund']>>;
     try {
-      return await this.refundFlow.manuallyResolveRefund(
+      closed = await this.refundFlow.manuallyResolveRefund(
         orderId, refund!.id, 'completed', dto.reason, user.id,
         `DINERO-${refund!.id}`, channel as RefundPayoutChannel,
       );
@@ -220,6 +221,7 @@ export class ReturnedMoneyService {
         this.logger.error(`Refund #${refund!.id} could not be released: ${release}`));
       throw error;
     }
+    return { ...closed, left_owed: await this.leftOwed(dto, { id: refund!.id }) };
   }
 
   /**
@@ -528,13 +530,7 @@ export class ReturnedMoneyService {
     );
     if (!success) return { pending: true, message };
     if (dto.order_effect !== 'discount') return { pending: false, message: null };
-    // El pedido pudo cambiar mientras la pasarela respondía (`applyOrderEffect`).
-    const saved = await this.prisma.refunds.findFirst({
-      where: { payment_id: payment.id, state: 'completed' },
-      orderBy: { id: 'desc' },
-      select: { order_effect: true },
-    });
-    const left_owed = saved?.order_effect === 'owed';
+    const left_owed = await this.leftOwed(dto, { payment_id: payment.id });
     return {
       pending: false,
       left_owed,
@@ -542,5 +538,27 @@ export class ReturnedMoneyService {
         ? 'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.'
         : null,
     };
+  }
+
+  /**
+   * Se pidió descuento, pero el pedido cambió antes de cerrar la devolución y ya no
+   * cabía (`applyOrderEffect`). El dinero ya salió: no poder leerlo no es un error.
+   */
+  private async leftOwed(
+    dto: CreateMoneyRefundDto,
+    where: { id: number } | { payment_id: number },
+  ): Promise<boolean> {
+    if (dto.order_effect !== 'discount') return false;
+    const saved = await this.prisma.refunds
+      .findFirst({
+        where: { ...where, state: 'completed' },
+        orderBy: { id: 'desc' },
+        select: { order_effect: true },
+      })
+      .catch((error: unknown) => {
+        this.logger.error(`Could not read how the refund was left: ${error}`);
+        return null;
+      });
+    return saved?.order_effect === 'owed';
   }
 }

@@ -6479,6 +6479,14 @@ export class OrderDetailsPageComponent {
       this.toastService.warning(
         'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.',
       );
+    } else if (outcome === 'wallet_failed') {
+      this.toastService.warning(
+        'La devolución quedó registrada, pero el saldo no entró a la billetera del cliente. Revisa su billetera antes de confirmárselo.',
+      );
+    } else if (outcome === 'cash_pending') {
+      this.toastService.warning(
+        'El dinero se devolvió, pero la salida todavía no aparece en la caja. Revisa los movimientos antes de cerrarla.',
+      );
     } else if (outcome === 'accounting_review') {
       this.toastService.warning(
         'La devolución quedó como descuento, pero es antigua y no tiene su asiento contable. Pide a contabilidad que la registre.',

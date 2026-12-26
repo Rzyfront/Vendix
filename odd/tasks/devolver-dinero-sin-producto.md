@@ -48,3 +48,6 @@ sin que el cliente devuelva el producto, para que no quede debiendo una plata qu
 - 2026-12-25: a crédito, devolver parte de la cuota inicial suma lo que se vuelve a deber a la primera
   cuota sin pagar; antes las cuotas pedían menos que Cartera. Lo mismo con un pago anterior a la cuenta
   por cobrar (hotel con el saldo a crédito): ahora la cuenta sube igual que el pedido.
+- 2026-12-25: después de un descuento, lo que falta por devolver de un producto se reparte entre las
+  unidades que quedan, con impuesto o sin él; antes, sin impuesto se rechazaba la devolución. La ventana
+  avisa si el saldo no entró a la billetera, si la salida no está en la caja, o si el descuento ya no cabía.

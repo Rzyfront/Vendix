@@ -5352,6 +5352,7 @@ export class RefundFlowService {
         ? resolveEffectiveRefundChannel(payoutChannel!, null)
         : null;
     let cash_movement: RefundCashMovementNotice | undefined;
+    let wallet_credited: boolean | undefined;
     if (deliveryId !== null) {
       // The row survives a process crash here; the retry worker also sweeps
       // stranded rows. A journal failure cannot undo a real-world payout.
@@ -5426,6 +5427,7 @@ export class RefundFlowService {
             `Wallet credited: customer=${order.customer_id} amount=${payoutAmount} refund=#${refundId} (manual resolve)`,
           );
         } catch (e) {
+          wallet_credited = false;
           this.logger.error(
             `Failed to credit wallet for manually resolved refund #${refundId} (customer=${order.customer_id}): ${e?.message ?? e}`,
           );
@@ -5482,9 +5484,12 @@ export class RefundFlowService {
     this.logger.log(
       `Refund #${refundId} (order #${orderId}) manually resolved to '${newState}' by user #${userId}: "${trimmedNotes.slice(0, 80)}${trimmedNotes.length > 80 ? '…' : ''}"`,
     );
-    return cash_movement === undefined
-      ? updatedRefund
-      : { ...updatedRefund, cash_movement };
+    return {
+      ...updatedRefund,
+      ...(cash_movement === undefined ? {} : { cash_movement }),
+      // Solo viaja si el saldo no entró a la billetera, para que la pantalla lo diga.
+      ...(wallet_credited === undefined ? {} : { wallet_credited }),
+    };
   }
 
   /**

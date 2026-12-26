@@ -926,11 +926,21 @@ export class StoreOrdersService {
     );
   }
 
-  /** `pending`: la pasarela todavía no confirma. `left_owed`: el descuento ya no cabía. */
+  /**
+   * `pending`: la pasarela todavía no confirma. `left_owed`: el descuento ya no cabía.
+   * `wallet_credited: false`: el saldo no entró a la billetera. `cash_movement` en
+   * `pending`: la salida todavía no está en la caja.
+   */
   refundMoney(
     orderId: string,
     dto: CreateMoneyRefundRequest,
-  ): Observable<{ pending?: boolean; left_owed?: boolean; message?: string | null }> {
+  ): Observable<{
+    pending?: boolean;
+    left_owed?: boolean;
+    message?: string | null;
+    wallet_credited?: boolean;
+    cash_movement?: { status: string };
+  }> {
     return this.unwrap(
       this.http.post<any>(`${this.apiUrl}/store/orders/${orderId}/flow/refund/money`, dto),
     );

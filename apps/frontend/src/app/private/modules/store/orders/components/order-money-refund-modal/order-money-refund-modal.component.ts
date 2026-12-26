@@ -61,14 +61,17 @@ export interface MoneyRefundDebt {
 /**
  * Cómo quedó. `pending`: la pasarela todavía no confirma. `left_owed`: el descuento ya
  * no cabía y el cliente lo sigue debiendo. `accounting_review`: quedó como descuento,
- * pero contabilidad debe registrarlo a mano.
+ * pero contabilidad debe registrarlo a mano. `wallet_failed`: el saldo no entró a la
+ * billetera. `cash_pending`: la salida todavía no está en la caja.
  */
 export type MoneyRefundOutcome =
   | 'done'
   | 'pending'
   | 'discounted'
   | 'left_owed'
-  | 'accounting_review';
+  | 'accounting_review'
+  | 'wallet_failed'
+  | 'cash_pending';
 
 /**
  * QUI-1397 — devolver dinero sin que vuelva el producto. La persona elige si el
@@ -479,7 +482,13 @@ export class OrderMoneyRefundModalComponent {
         reason: this.reason().trim(),
         expected_paid: this.preview()!.now.paid,
       }),
-      (result) => (result?.pending ? 'pending' : result?.left_owed ? 'left_owed' : 'done'),
+      (result) => {
+        if (result?.pending) return 'pending';
+        // Primero lo que obliga a revisar dónde quedó el dinero.
+        if (result?.wallet_credited === false) return 'wallet_failed';
+        if (result?.cash_movement?.status === 'pending') return 'cash_pending';
+        return result?.left_owed ? 'left_owed' : 'done';
+      },
       this.preview()!.now.paid,
     );
   }

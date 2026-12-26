@@ -84,7 +84,11 @@ const USER = { id: 3 };
 const cents = (value: unknown) => Math.round(Number(value || 0) * 100);
 
 interface Sale {
-  items: { base: number; tax: number; type: 'iva' | 'inc'; rate: number; discount?: number }[];
+  items: {
+    base: number; tax: number; type: 'iva' | 'inc'; rate: number; discount?: number; quantity?: number;
+    /** El producto no tiene impuesto asignado: no guarda filas. */
+    untaxed?: boolean;
+  }[];
   shipping?: number;
   shipping_tax?: number;
   tip?: number;
@@ -132,14 +136,15 @@ function build(sold: Sale = SALE) {
     }],
     order_items: sold.items.map((item, index) => ({
       id: 11 + index, order_id: ORDER, product_id: 7 + index, product_variant_id: null,
-      product_name: `Producto ${index + 1}`, quantity: 1, unit_price: item.base, total_price: item.base,
-      discount_amount: item.discount ?? 0, tax_amount_item: item.tax, weight: null, price_unit_quantity: 1,
+      product_name: `Producto ${index + 1}`, quantity: item.quantity ?? 1,
+      unit_price: item.base / (item.quantity ?? 1), total_price: item.base,
+      discount_amount: item.discount ?? 0, tax_amount_item: item.tax / (item.quantity ?? 1), weight: null, price_unit_quantity: 1,
       cancelled_at: null, refunded_amount: 0, refunded_qty: 0,
     })),
     order_item_taxes: sold.items.map((item, index) => ({
       id: 31 + index, order_item_id: 11 + index, tax_rate_id: 1, tax_name: item.type, tax_type: item.type,
       tax_rate: item.rate, tax_amount: item.tax, is_inclusive: false, is_compound: false,
-    })),
+    })).filter((_, index) => !sold.items[index].untaxed),
     withholding_calculations: sold.withheld
       ? [{
           id: 1, order_id: ORDER, role: 'suffered', withholding_type: 'retefuente', concept_code: 'RTE',
@@ -450,6 +455,7 @@ function build(sold: Sale = SALE) {
 
   return {
     total, order, invoice, pay, problems, service, flow, gateway, processor, emitter, answer, wallet, cash_register, autoEntry, settled,
+    calculation: new RefundCalculationService(prisma),
     rows: (name: string) => list(name),
     refund: async (amount: number, order_effect: Effect | undefined, extra: Row = {}) => {
       const result = await service.refund(
@@ -620,6 +626,88 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       h.adds();
       booksMatchOrder(h);
     }
+  });
+
+  describe('devolver unidades antes y después de un descuento', () => {
+    /** El cliente devuelve unidades del producto: lo que calcula el sistema y queda guardado. */
+    const giveBack = async (h: Harness, quantity: number) => {
+      const result = await h.calculation.calculate({
+        order_id: ORDER, include_shipping: false, include_pending_states: true,
+        items: [{ order_item_id: 11, quantity, inventory_action: 'no_return' }],
+      });
+      const [item] = result.items;
+      h.rows('refunds').push({
+        id: 900 + h.rows('refunds').length, order_id: ORDER, payment_id: 100, state: 'completed',
+        amount: result.total_refund, subtotal_refund: result.subtotal_refund, tax_refund: result.tax_refund,
+        shipping_refund: 0, withholding_reversed: 0, order_effect: null, order_discount_amount: 0,
+        refund_method: 'cash', gateway_response: null, created_at: new Date(), processed_at: new Date(),
+        refund_items: [{ order_item_id: 11, quantity, refund_amount: item.refund_amount }],
+      });
+      const line = h.rows('order_items')[0];
+      line.refunded_amount = (cents(line.refunded_amount) + cents(item.refund_amount)) / 100;
+      line.refunded_qty += quantity;
+      return result.total_refund;
+    };
+    const sale = (quantity: number, taxed = false): Sale => ({
+      items: [taxed
+        ? { base: 100000, tax: 19000, type: 'iva', rate: 0.19, quantity }
+        : { base: 100000, tax: 0, type: 'iva', rate: 0, quantity, untaxed: true }],
+    });
+
+    it.each([
+      ['2 unidades, vuelve 1 y después la otra', 2, 1, [1], [30000]],
+      ['3 unidades, vuelve 1 y después las otras 2', 3, 1, [2], [46666.67]],
+      ['3 unidades de a una: las que quedan valen lo mismo', 3, 1, [1, 1], [23333.34, 23333.33]],
+      ['4 unidades, vuelven 3 y después la otra', 4, 3, [1], [5000]],
+      ['2 unidades, el descuento va primero', 2, 0, [2], [80000]],
+    ])('sin impuesto, %s', async (_name, quantity, first, later, expected) => {
+      const h = build(sale(quantity));
+      await h.pay({ amount: 100000 });
+      if (first) await giveBack(h, first);
+      await h.refund(20000, 'discount');
+      const got: number[] = [];
+      for (const units of later) got.push(await giveBack(h, units));
+      expect(got).toEqual(expected);
+      expect(h.rows('refunds').reduce((sum, row) => sum + cents(row.amount), 0)).toBe(cents(100000));
+    });
+
+    it('un descuento grande no deja en cero la siguiente unidad, con impuesto o sin él', async () => {
+      for (const taxed of [false, true]) {
+        const h = build(sale(10, taxed));
+        await h.pay({ amount: h.total });
+        await giveBack(h, 5);
+        const left = h.total / 2 - 40000;
+        await h.refund(40000, 'discount');
+        for (let unit = 0; unit < 5; unit += 1) {
+          expect(Math.abs((await giveBack(h, 1)) - left / 5)).toBeLessThanOrEqual(0.05);
+        }
+        const out = h.rows('refunds').reduce((sum, row) => sum + cents(row.amount), 0);
+        expect(out).toBeLessThanOrEqual(cents(h.total));
+        expect(cents(h.total) - out).toBeLessThanOrEqual(5);
+      }
+    });
+  });
+
+  it('si el saldo no entra a la billetera, la respuesta lo dice', async () => {
+    const h = build();
+    await h.pay({ amount: 100000 });
+    h.wallet.creditForRefund.mockRejectedValueOnce(new Error('billetera inactiva'));
+    expect(await h.refund(20000, 'owed', { refund_method: 'store_credit' })).toMatchObject({
+      state: 'completed', wallet_credited: false,
+    });
+    expect(await h.refund(20000, 'owed', { refund_method: 'store_credit' })).not.toHaveProperty('wallet_credited');
+  });
+
+  it('en efectivo también se dice si el descuento ya no cabía al cerrar', async () => {
+    const h = build({ ...SALE, shipping: 30000 });
+    await h.pay({ amount: 130000 });
+    const resolve = h.flow.manuallyResolveRefund.bind(h.flow);
+    jest.spyOn(h.flow, 'manuallyResolveRefund').mockImplementationOnce(((...args: Parameters<typeof resolve>) => {
+      h.rows('order_items')[0].refunded_amount = 90000;
+      return resolve(...args);
+    }) as never);
+    expect(await h.refund(20000, 'discount')).toMatchObject({ state: 'completed', left_owed: true });
+    expect(h.seen()).toEqual({ total: 130000, paid: 110000, owed: 20000 });
   });
 
   it('una parte pagada: el descuento baja el total y el cliente debe solo lo que faltaba', async () => {
