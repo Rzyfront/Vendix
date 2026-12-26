@@ -1165,6 +1165,9 @@ export class PosteriorActivityProbe {
       // already undone stop counting when their undo reverted them, or kept
       // them only because their own stock was compensated to 0 (§5.3.1
       // «queda en 0 y bloqueada»).
+      // `OFFSET 0` keeps it one index lookup per row: right after an import the
+      // tables have no statistics yet, and as a join the planner compared every
+      // product with every item of the run.
       filters.push(Prisma.sql`NOT EXISTS (
         SELECT 1 FROM "import_run_items" i
         WHERE i."store_id" = ${this.run.store_id}
@@ -1180,7 +1183,8 @@ export class PosteriorActivityProbe {
                   AND NOT EXISTS (SELECT 1 FROM "import_run_effects" f
                     WHERE f."item_id" = i."id" AND f."store_id" = ${this.run.store_id}
                       AND f."kind" = ANY(${STOCK_EFFECT_KINDS}::text[])
-                      AND f."compensated_by_ref_id" IS NULL))))))`);
+                      AND f."compensated_by_ref_id" IS NULL)))))
+        OFFSET 0)`);
     }
     return filters.length > 0
       ? Prisma.sql`AND ${Prisma.join(filters, ' AND ')}`
