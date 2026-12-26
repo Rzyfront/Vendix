@@ -1170,6 +1170,31 @@ describe('what stays, and who said no (u5-22)', () => {
     ]);
   });
 
+  it('sold while it waited: the list, the figures and the file say it stays, and why (u5-22)', async () => {
+    const h = new Harness();
+    const { handler } = approvals(h);
+    handler.revertRejections = async () => [];
+    handler.revertApprovalState = async (items) => ({ required: items.length, approved: 0, rejected: 0, pending: items.length });
+    const file = async () => (await sheetOf(await h.admin(() => h.service.latestBlockedFile(RUN_UUID)))).slice(1).map((r) => [r[4], r[5]]);
+    await h.undo(ALL);
+    expect((await see(h)).so_far).toEqual([{ ...none, target: 'inventory_adjustments', approval: 2 }]);
+    expect(await file()).toEqual([]);
+
+    handler.blocked.set(1, { reason: 'stock_moved_after' });
+    const seen = await see(h);
+    expect(seen.blocked_records?.map((r) => r.label)).toEqual(['Camiseta · XL']);
+    expect(seen.so_far).toEqual([{ ...none, target: 'inventory_adjustments', blocked: 1, approval: 1 }]);
+    expect(await file()).toEqual([['Camiseta · XL', 'El inventario tuvo movimientos después (ventas, traslados o ajustes)']]);
+
+    // The other one is approved: it can be undone, so it is not among the ones that stay.
+    handler.blocked.delete(2);
+    expect((await see(h)).so_far).toEqual(seen.so_far);
+    expect(await file()).toHaveLength(1);
+    // Out of time nothing is calculated again: both stay.
+    h.clock.advance(10 * DAY);
+    expect(await file()).toHaveLength(2);
+  });
+
   it('a product stays blocked, not waiting, when the approval of its stock was rejected', async () => {
     const h = new Harness();
     h.addRun();

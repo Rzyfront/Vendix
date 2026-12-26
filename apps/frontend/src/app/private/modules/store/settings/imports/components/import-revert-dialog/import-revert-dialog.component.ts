@@ -142,12 +142,14 @@ import {
                 (requested)="reload()"
               />
               <app-import-revert-blocked [preview]="result">
-                <app-import-revert-download
-                  class="pl-6"
-                  [publicId]="publicId()"
-                  [number]="number()"
-                  [request]="request()"
-                />
+                @if (!missing()) {
+                  <app-import-revert-download
+                    class="pl-6"
+                    [publicId]="publicId()"
+                    [number]="number()"
+                    [request]="request()"
+                  />
+                }
               </app-import-revert-blocked>
               @for (line of stays(); track line) {
                 <p class="flex items-start gap-2" data-testid="stays">

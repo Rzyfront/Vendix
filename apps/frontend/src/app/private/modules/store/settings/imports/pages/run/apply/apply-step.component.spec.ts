@@ -16,6 +16,7 @@ import {
   type ImportRunView,
   type ImportStockEntryView,
   type ImportTableTallyView,
+  importRevertPermissions,
 } from '../../../../../../../../shared/constants/imports-contract';
 import {
   importRevertBlockedFixture,
@@ -593,9 +594,11 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
   describe('Deshacer', () => {
     const scope = IMPORT_ENABLED_SCOPE as { undo: boolean };
+    /** What undoing Productos asks for besides the permission of the importer. */
+    const ofProducts = importRevertPermissions('products')!.filter((name) => name !== 'store:imports:revert');
     beforeEach(() => {
       scope.undo = true;
-      permissions.push('store:imports:revert');
+      permissions.push(...ofProducts, 'store:imports:revert');
     });
     afterEach(() => void (scope.undo = false));
 
@@ -774,6 +777,58 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(button('Reintentar los bloqueados')).toBeDefined();
     });
 
+    it('de 4 que esperaban, 1 aprobado, 1 vendido y 2 pendientes: cada uno se cuenta donde está ahora', async () => {
+      await open(undone());
+      await latest(status({ so_far: [{ ...so_far[0], blocked: 10, approval: 4 }] }));
+      await preview({
+        ...blocked14,
+        to_revert: 1,
+        records: [importRevertRecordsFixture('products', { reverted: 1, blocked: 11, approval: 2 })],
+        so_far: [{ ...so_far[0], blocked: 11, approval: 3 }],
+        approval: { required: 2, requested: 4, approved: 1, rejected: 0, pending: 2 },
+      });
+      expect(part('revert-summary')).toContain('11 bloqueados · 2 esperan aprobación · 1 ya no espera aprobación');
+      expect(stats()[1]).toContain('Bloqueados11');
+      expect(stats()[2]).toContain('Esperan aprobación2');
+      expect(stats()[3]).toContain('Ya no esperan aprobación1');
+      expect(part('approval')).toContain('2 ajustes necesitan aprobación');
+    });
+
+    it('todos los que esperaban se vendieron: la lista los muestra y se pueden descargar', async () => {
+      await open(undone());
+      await latest(status({ so_far: [{ ...so_far[0], blocked: 0, approval: 14 }] }));
+      expect(button('Descargar bloqueados')).toBeUndefined();
+      await preview(blocked14);
+      expect(part('revert-summary')).toContain('14 bloqueados · 0 fallidos');
+      expect(button('Descargar bloqueados')).toBeDefined();
+    });
+
+    it('sin el permiso del módulo que se quedó no se ofrece un archivo que el servidor negaría', async () => {
+      permissions = permissions.filter((name) => !ofProducts.includes(name));
+      await open(undone({ undo_until: '2020-01-01T00:00:00.000Z' }));
+      await latest(status({ so_far }));
+      expect(part('revert-summary')).toContain('14 bloqueados');
+      expect(button('Descargar bloqueados')).toBeUndefined();
+    });
+
+    it('otra pestaña deshizo sin cambiar ninguna cifra: al releer la importación, manda el motivo del último', async () => {
+      await open(loaded());
+      await latest(status({ status: 'failed', stop: 'lock_wait_exhausted' }));
+      expect(part('revert-stop')).toContain('otra importación ocupaba la tienda');
+      button('Deshacer importación')!.click();
+      fixture.detectChanges();
+      http.expectOne(RUN).flush(ok(loaded()));
+      fixture.detectChanges();
+      http.expectOne(`${RUN}/revert/preview`).flush({ error_code: 'IMPORT_RUN_STATE_CONFLICT', message: 'x' }, { status: 409, statusText: 'Conflict' });
+      await settle(1);
+      http.expectOne(RUN).flush(ok(loaded()));
+      await settle(2);
+      fixture.detectChanges();
+      await latest(status({ public_id: 'rev-2', status: 'failed', stop: 'forbidden' }));
+      expect(part('revert-stop')).toContain('ya no tienes permiso');
+      await answerRows();
+    });
+
     it('mientras se calcula qué queda no hay plazo ni botón; si no se pudo calcular, «lo que queda»', async () => {
       await open(undone());
       await latest(status({ so_far: [{ ...so_far[0], failed: 2 }] }));
@@ -847,6 +902,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         ...blocked14,
         to_revert: 3,
         retryable: { blocked: 3, failed: 0 },
+        records: [importRevertRecordsFixture('products', { reverted: 3, blocked: 7, approval: 4 })],
+        so_far: [{ ...so_far[0], blocked: 10, approval: 4 }],
         approval: { required: 4, requested: 0, approved: 0, rejected: 0, pending: 0 },
       });
       expect(button('Reintentar los bloqueados')).toBeDefined();

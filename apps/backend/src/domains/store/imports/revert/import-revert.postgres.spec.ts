@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
 
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { TestingModule } from '@nestjs/testing';
@@ -33,7 +34,7 @@ import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from './import-revert-interrupted';
 import { ImportRevertRunner } from './import-revert.runner';
-import { PosteriorActivityProbe } from './posterior-activity.probe';
+import { PosteriorActivityProbe, PosteriorProbeShared } from './posterior-activity.probe';
 import {
   ImportRevertEngine,
   ImportRevertQueuePort,
@@ -840,6 +841,21 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(theirs.approval).toEqual({
       required: 1, requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 1, rejections: seen.approval?.rejections,
     });
+    // Closed by an automatic step after somebody said yes: that person is not who rejected it, nor is their comment the reason.
+    const said = async (...answers: object[]) => {
+      await db().workflow_instance_events.deleteMany({ where: { instance_id: instance.id } });
+      for (const [k, payload] of answers.entries()) await event(k + 1, 'task_completed', { actor_type: 'user', actor_id: boss.id }, payload);
+      await event(answers.length + 1, 'transitioned', { actor_type: 'system' }, { outcome: 'rejected' });
+      return (await preview(who, job)).preview.approval?.rejections;
+    };
+    await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { reason: null } });
+    expect(await said({ outcome: 'approve', comment: 'Por mí, sí' })).toEqual([{ by: null, reason: null, count: 1 }]);
+    expect(await said({ outcome: 'reject', comment: 'No' }, { outcome: 'submit' })).toEqual([{ by: null, reason: null, count: 1 }]);
+    expect(await said({ outcome: 'approve' }, { outcome: 'reject', comment: 'El conteo ya se cerró' })).toEqual([
+      { by: 'Marta Ruiz', reason: 'El conteo ya se cerró', count: 1 },
+    ]);
+    await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { reason: 'El conteo ya se cerró' } });
+
     // Sold since, with the window still open: it does not go back to waiting, for either of them.
     await db().stock_levels.updateMany({ where: { product_id: product.id }, data: { quantity_on_hand: 4 } });
     const rejected = [[`Gorra ${tag}`, 'Rechazada por Marta Ruiz: El conteo ya se cerró']];
@@ -883,7 +899,7 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await states()).toMatchObject({ approval: 3, blocked: 0 });
   });
 
-  it('the approvals of a large import are read together: as many reads for 30 products as for 3 (u5-22)', async () => {
+  it('a preview, «Listo» and the approvals of a large import are read together: as many reads for 30 products as for 3 (u5-22)', async () => {
     const who = await createStore('N');
     realCosting();
     const many = (n: number): Data[] => {
@@ -915,9 +931,17 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       await fn(counted(db()));
       return reads;
     };
+    const seen: number[] = [];
     const listo: number[] = [];
     const asked: number[] = [];
     for (const job of jobs) {
+      const whole = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+      seen.push(await inStore(who, () => readsOf(async (client) => {
+        const data = await engine.planData(client, whole);
+        const { scope } = engine.plan(data, { scope: 'all' });
+        const base = { revert_public_id: randomUUID(), now: new Date(), kept_item_ids: [], shared: new PosteriorProbeShared() };
+        await engine.probe(whole, scope, base, true, client);
+      })));
       await undo(who, job);
       await inStore(who, () => service.requestApproval(job.public_id));
       const ids = (await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'inventory_adjustments' }, select: { id: true } })).map((i: any) => Number(i.id));
@@ -930,6 +954,7 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
         expect((await engine.approvals(client, run, items)).counts).toMatchObject({ requested: ids.length, rejected: 1 });
       })));
     }
+    expect(seen[1]).toBe(seen[0]);
     expect(listo[1]).toBe(listo[0]);
     expect(asked[1]).toBe(asked[0]);
   });

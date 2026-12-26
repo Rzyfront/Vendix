@@ -1589,14 +1589,25 @@ export class ImportRevertEngine {
   /**
    * How the undos so far left the run, in the records of the preview. Read
    * from the items, so it also tells an undo started by somebody else.
-   * `known` = what a preview just read of the live ones.
+   * `known` = what a preview just read of the live ones; `held` = what it
+   * found that keeps each one now.
    */
-  async soFar(db: ImportApplyDb, run: ImportRevertRunRow, known?: ImportRevertPlanData): Promise<ImportRevertRecords[]> {
-    return importRevertRecordRows((await this.outcome(db, run, known)).records);
+  async soFar(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    known?: ImportRevertPlanData,
+    held?: ReadonlyMap<number, LaterActivity>,
+  ): Promise<ImportRevertRecords[]> {
+    return importRevertRecordRows((await this.outcome(db, run, known, held)).records);
   }
 
   /** The records of {@link soFar}. */
-  async outcome(db: ImportApplyDb, run: ImportRevertRunRow, known?: ImportRevertPlanData): Promise<ImportRevertDecided> {
+  async outcome(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    known?: ImportRevertPlanData,
+    held?: ReadonlyMap<number, LaterActivity>,
+  ): Promise<ImportRevertDecided> {
     const tables = known?.tables ?? (await this.store.tables(db, run));
     const alive: ImportRunItem[] = known ? [...known.live, ...known.unavailable] : [];
     const aliveIds = new Set(alive.map((i) => i.id));
@@ -1623,6 +1634,9 @@ export class ImportRevertEngine {
       const outcome = importRevertItemOutcome(item);
       const why = rejected.get(item.id);
       if (outcome.block?.reason !== 'approval_required') return outcome;
+      // Sold while it waited: an approval would not be enough any more.
+      const since = why ? undefined : held?.get(item.id);
+      if (since && since.reason !== 'approval_required' && !GONE_REASONS.has(since.reason)) return { ...outcome, block: since };
       return { ...outcome, block: { ...outcome.block, ...(why ? { rejected: why } : {}), ...(expired ? { expired } : {}) } };
     });
     return { records, tables, links };
@@ -2195,7 +2209,14 @@ export class ImportRevertService {
     const caller = this.caller();
     const run = await this.visibleRun(publicId, caller);
     const base = this.tx.base();
-    const outcome = await this.engine.outcome(base, run);
+    let outcome = await this.engine.outcome(base, run);
+    if (outcome.records.some((r) => r.state === 'approval') && this.undoRefusal(run) === null) {
+      // What waited may have been sold since: the same calculation as the list and the figures of the screen.
+      outcome = await this.readOnly(run, caller, async (db, _adoption, tx) => {
+        const { data, held } = await this.decide(db, run, normalizeRequest({ scope: 'all' }), tx);
+        return this.engine.outcome(db, run, data, held);
+      });
+    }
     assertRevertPermissions(blockedOf(outcome.records).map((r) => r.item), caller);
     return this.fileOf(base, run, outcome, caller);
   }
@@ -2307,7 +2328,7 @@ export class ImportRevertService {
         ? { retryable: { blocked: this.engine.retryable(data, signals, 'blocked'), failed: this.engine.retryable(data, signals, 'failed') } }
         : {}),
       nodes: [...new Set([...plan.nodes, ...this.byModule(data, unavailable).map(({ target }) => target)])],
-      ...(touched ? { so_far: await this.engine.soFar(db, run, data) } : {}),
+      ...(touched ? { so_far: await this.engine.soFar(db, run, data, request.scope === 'all' && !request.retry ? held : undefined) } : {}),
       unavailable: unavailable.length,
       unavailable_by_module: this.byModule(data, unavailable),
       unrecognised: adoption.unrecognised + adoption.gone + (await this.interrupted.toCheck(db, run.store_id, run.id)),
@@ -2940,23 +2961,30 @@ export class ImportRevertService {
   /** Visible, in an undoable status and inside the window (409 otherwise). */
   private async undoableRun(publicId: string, caller: Caller): Promise<ImportRevertRunRow> {
     const run = await this.visibleRun(publicId, caller);
+    const refusal = this.undoRefusal(run);
+    if (refusal) throw refusal;
+    return run;
+  }
+
+  /** Why nothing of the run can be undone now, whoever asks; `null` when it can. */
+  private undoRefusal(run: ImportRevertRunRow): VendixHttpException | null {
     if (!IMPORT_REVERT_SOURCE_STATUSES.includes(run.status)) {
-      throw new VendixHttpException(
+      return new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         run.status === 'reverting' ? 'Ya se está deshaciendo esta importación.' : undefined,
       );
     }
     if (run.save_only) {
-      throw new VendixHttpException(
+      return new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         'Esta importación se guardó sin cargar nada: no hay nada que deshacer.',
         { reason: 'save_only' },
       );
     }
     if (!importUndoWindowOpen(run.undo_until, new Date(this.clock.now()))) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_UNDO_WINDOW_CLOSED);
+      return new VendixHttpException(ErrorCodes.IMPORT_UNDO_WINDOW_CLOSED);
     }
-    return run;
+    return null;
   }
 
   /** Records without undo, counted by the module of their table. */
@@ -3701,6 +3729,7 @@ export class PrismaImportRevertStore extends ImportRevertStore {
   async rejections(db: ImportApplyDb, run: ImportRevertRunRow, gateIds: readonly number[]): Promise<Map<number, ImportRevertRejected>> {
     if (gateIds.length === 0) return new Map();
     // The request keeps the comment; who wrote it is in the last move a person made of it.
+    // When that move was a yes, what closed it was an automatic step: nobody is named.
     const rows = await importScopedQueryRaw<
       { id: unknown; reason: string | null; first_name: string | null; last_name: string | null; username: string | null }[]
     >(
@@ -3711,12 +3740,13 @@ export class PrismaImportRevertStore extends ImportRevertStore {
         FROM "workflow_approval_gates" g
         JOIN "stores" s ON s."id" = g."store_id"
         LEFT JOIN LATERAL (
-          SELECT ev."actor_id", COALESCE(ev."payload" ->> 'comment', ev."payload" ->> 'reason') AS comment
+          SELECT ev."actor_id", COALESCE(ev."payload" ->> 'comment', ev."payload" ->> 'reason') AS comment,
+            ev."payload" ->> 'outcome' AS outcome
           FROM "workflow_instance_events" ev
           WHERE ev."instance_id" = g."instance_id" AND ev."store_id" = g."store_id"
             AND ev."actor_type" = 'user' AND ev."type" IN ('task_completed', 'forced')
           ORDER BY ev."seq" DESC LIMIT 1
-        ) e ON true
+        ) e ON e."outcome" IS NULL OR e."outcome" NOT IN ('approve', 'submit')
         LEFT JOIN "users" u ON u."id" = e."actor_id"
         WHERE ${tenantSql({ organization_id: run.organization_id }, 's')} ${ownStore(run)} AND g."status" = 'rejected' AND g."id" = ANY(${[...gateIds]}::int[])`,
     );

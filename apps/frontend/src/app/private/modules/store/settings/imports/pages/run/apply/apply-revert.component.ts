@@ -25,6 +25,7 @@ import { ImportRevertBlockedComponent } from '../../../components/import-revert-
 import { ImportRevertDownloadComponent } from '../../../components/import-revert-dialog/import-revert-download.component';
 import { ImportRevertDialogComponent } from '../../../components/import-revert-dialog/import-revert-dialog.component';
 import {
+  canRevertNode,
   canUndoImport,
   importCountersAreRecords,
   importRevertTally,
@@ -209,9 +210,15 @@ export class ApplyRevertComponent {
     );
   });
 
+  /**
+   * How the undos left the import. While it can still be undone, the ones of
+   * the preview: what waited for an approval and was sold since is blocked.
+   */
+  private readonly rows = computed(() => this.rest()?.so_far ?? this.last()?.so_far ?? this.left()?.so_far ?? null);
+
   /** How the undos left the import, counted like the preview; `null` when the server did not say. */
   readonly tally = computed(() => {
-    const rows = this.last()?.so_far ?? this.left()?.so_far;
+    const rows = this.rows();
     if (!rows) return null;
     return {
       reverted: importRevertTally(rows, 'reverted'),
@@ -225,8 +232,8 @@ export class ApplyRevertComponent {
   /**
    * The figures of «Listo», the ones of the summary; `null` when nobody can
    * say them in records. `stays` is what the file of the blocked has: neither
-   * the ones that still wait for an approval nor, in time, the ones that no
-   * longer do (`settled`: approved meanwhile, or sold). Out of time they just stay.
+   * the ones that still wait for an approval nor, in time, the ones already
+   * approved (`settled`). Out of time they just stay.
    */
   readonly figures = computed<ImportRevertFigures | null>(() => {
     const view = this.view();
@@ -234,7 +241,13 @@ export class ApplyRevertComponent {
     if (tally) {
       const left = this.left();
       const held = this.inTime() ? tally.approval : 0;
-      const waiting = !left || left.approval ? held : 0;
+      const waiting = !left
+        ? held
+        : left.records
+          ? Math.min(held, importRevertTally(left.records, 'approval').count)
+          : left.approval
+            ? held
+            : 0;
       return {
         reverted: tally.reverted.count,
         stays: tally.blocked + tally.approval - held,
@@ -298,10 +311,16 @@ export class ApplyRevertComponent {
     () => this.canUndo() && !this.reading() && (this.actions().length > 0 || (this.figures()?.waiting ?? 0) > 0),
   );
 
-  /** The file has what the last undo left blocked, also out of time. */
-  readonly canDownload = computed(
-    () => !!this.last()?.so_far && (this.tally()?.blocked ?? 0) > 0 && this.can(IMPORT_PERMISSIONS.revert),
-  );
+  /** The file has what the last undo left blocked, also out of time; the server asks for the permission of each module in it. */
+  readonly canDownload = computed(() => {
+    const stay = (this.rows() ?? []).filter(({ blocked, approval }) => blocked + (this.inTime() ? 0 : approval) > 0);
+    return (
+      !!this.last()?.so_far &&
+      stay.length > 0 &&
+      this.can(IMPORT_PERMISSIONS.revert) &&
+      stay.every(({ target }) => canRevertNode(target, (name) => this.can(name)))
+    );
+  });
 
   /** Only what this person can open: the server leaves out the rest. */
   readonly documents = computed(() =>
@@ -372,13 +391,13 @@ export class ApplyRevertComponent {
 
   async onStarted(): Promise<void> {
     this.dialog.set(null);
-    await this.store.refresh();
-    // So quick that it ended before this answer: nothing else reads its result.
-    if (this.view()?.status !== 'reverting') this.again();
+    await this.refresh();
   }
 
-  refresh(): void {
-    void this.store.refresh();
+  async refresh(): Promise<void> {
+    await this.store.refresh();
+    // An undo that already ended, so quick or from another tab, may leave the same figures: nothing else reads its result.
+    if (this.view()?.status !== 'reverting') this.again();
   }
 
   private can(permission: string): boolean {

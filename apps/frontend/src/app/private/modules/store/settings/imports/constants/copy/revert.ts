@@ -119,7 +119,7 @@ export const IMPORT_REVERT_COPY = {
   revertedNone: 'No se deshizo ningún registro',
   resultBlocked: (n: number): string => plural(n, 'bloqueado', 'bloqueados'),
   resultApproval: (n: number): string => plural(n, 'espera aprobación', 'esperan aprobación'),
-  /** Approved or sold since: the list and the buttons say what can be done. */
+  /** Approved since: the buttons say what can be done. */
   resultSettled: (n: number): string => plural(n, 'ya no espera aprobación', 'ya no esperan aprobación'),
   resultGone: (n: number): string => plural(n, 'ya no existía', 'ya no existían'),
   resultFailed: (n: number): string => plural(n, 'fallido', 'fallidos'),

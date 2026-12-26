@@ -333,8 +333,11 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
   it('si lo elegido arrastra un módulo sin permiso, no se puede confirmar', () => {
     open(productsRun({ stock_entry: { applies: false } as ImportRunView['stock_entry'] }));
     answer({ missing_permissions: [{ target: 'inventory_adjustments' }] });
-    answer({ missing_permissions: [{ target: 'inventory_adjustments' }], dragged: [{ target: 'inventory_adjustments', count: 40 }] });
+    answer({ missing_permissions: [{ target: 'inventory_adjustments' }], dragged: [{ target: 'inventory_adjustments', count: 40 }], blocked: importRevertBlockedFixture(2), blocked_total: 2 });
     expect(part('missing-permission')).toContain('Inventario cargado');
+    // The server would refuse the file too.
+    expect(part('blocked')).toContain('2');
+    expect(fixture.nativeElement.querySelector('[data-testid="blocked-download"]')).toBeNull();
     expect(confirmButton().disabled).toBeTrue();
   });
 
