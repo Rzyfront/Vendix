@@ -35,7 +35,7 @@
 
 .doc-search__suggestions {
   position: absolute;
-  z-index: 30;
+  z-index: var(--doc-suggestions-z, 30);
   top: calc(100% + 4px);
   left: 0;
   right: 0;
