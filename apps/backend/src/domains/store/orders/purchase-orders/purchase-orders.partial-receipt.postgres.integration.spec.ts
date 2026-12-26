@@ -30,6 +30,12 @@ type Purchase = {
   discount?: number;
   freight?: number;
   freightMode?: 'prorate' | 'expense';
+  /** Plan de pago escogido al crear la compra. */
+  plan?: {
+    payment_plan: 'partial' | 'deferred';
+    down_payment_amount?: number;
+    payment_due_date?: string;
+  };
 };
 
 const MESAS_Y_ARROZ: Line[] = [
@@ -180,6 +186,7 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         shipping_cost: purchase.freight,
         shipping_cost_allocation: purchase.freightMode,
         prices_include_tax: false,
+        ...purchase.plan,
       } as any),
     );
     await db.purchase_orders.update({
@@ -187,7 +194,6 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
       // El número que pone `create` es al azar y entre tantas órdenes se repite.
       data: { status: 'approved', order_number: `PR-${run}-${created.id}` },
     });
-    events = [];
     return db.purchase_orders.findUniqueOrThrow({
       where: { id: created.id },
       include: { purchase_order_items: { orderBy: { id: 'asc' } } },
@@ -263,6 +269,7 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
 
   async function play(purchase: Purchase, steps: Step[], booking: Booking = 'on') {
     const po = await order(purchase);
+    if (booking !== 'off') for (const event of events) await book(event);
     let late: Array<[string, any]> = [];
     let reception = 0;
     for (const step of steps) {
@@ -518,6 +525,184 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         await pay(po, TOTAL - 700_000);
         expect(await snapshot(po)).toMatchObject(settled);
       });
+    });
+  });
+
+  describe('compra con abono y fecha de pago (QUI-1421)', () => {
+    const SILLAS: Line[] = [{ qty: 2, price: 60_000 }];
+    const ABONO = {
+      payment_plan: 'partial' as const,
+      down_payment_amount: 50_000,
+    };
+    const FECHA = '2099-01-20';
+    const TODO: Step[] = [{ receive: [2] }];
+    const PARTES: Step[] = [{ receive: [1] }, { receive: [1] }];
+
+    /** La cuenta por pagar con sus abonos, tal como se ve en Cartera. */
+    async function account(po: Order) {
+      const rows = await db.accounts_payable.findMany({
+        where: { source_type: 'purchase_order', source_id: po.id },
+        include: { ap_payments: { orderBy: { id: 'asc' } } },
+      });
+      expect(rows).toHaveLength(1);
+      const [ap] = rows;
+      return {
+        id: ap.id,
+        debt: Number(ap.original_amount),
+        paid: Number(ap.paid_amount),
+        balance: Number(ap.balance),
+        status: ap.status,
+        payments: ap.ap_payments.map((p) => Number(p.amount)),
+        due: ap.due_date.toISOString().slice(0, 10),
+      };
+    }
+
+    const cash = () =>
+      events
+        .filter(([name]) =>
+          ['purchase_order.payment', 'ap.payment_registered'].includes(name),
+        )
+        .map(([, e]) => Number(e.amount));
+
+    describe.each(['on', 'off'] as Booking[])('contabilidad %s', (booking) => {
+      it.each([
+        ['de una vez', TODO],
+        ['por partes', PARTES],
+      ])('abono al crear, recibida %s: debe solo el saldo', async (_n, steps) => {
+        const { po } = await play({ lines: SILLAS, plan: ABONO }, steps, booking);
+        expect(await account(po)).toMatchObject({
+          debt: 120_000,
+          paid: 50_000,
+          balance: 70_000,
+          status: 'partial',
+          payments: [50_000],
+        });
+        expect(cash()).toEqual([50_000]);
+        // Apagada, los avisos no se contabilizan: no hay asientos que revisar.
+        if (booking === 'off') return;
+        const sum = (kind: string) =>
+          entries()
+            .filter(([name]) => name === kind)
+            .reduce((total, [, amount]) => total + amount, 0);
+        expect(sum('inventario')).toBe(120_000);
+        expect(sum('anticipo')).toBe(50_000);
+      });
+
+      it('varios abonos antes de recibir se descuentan todos', async () => {
+        const { po } = await play(
+          { lines: SILLAS, plan: ABONO },
+          [{ pay: 20_000 }, { pay: 10_000 }, ...TODO],
+          booking,
+        );
+        expect(await account(po)).toMatchObject({
+          debt: 120_000,
+          paid: 80_000,
+          balance: 40_000,
+          payments: [50_000, 20_000, 10_000],
+        });
+        expect(cash()).toEqual([50_000, 20_000, 10_000]);
+      });
+
+      it('pagada completa antes de recibir: queda en $0', async () => {
+        const { po } = await play(
+          { lines: SILLAS, plan: ABONO },
+          [{ pay: 70_000 }, ...PARTES],
+          booking,
+        );
+        expect(await account(po)).toMatchObject({
+          debt: 120_000,
+          paid: 120_000,
+          balance: 0,
+          status: 'paid',
+          payments: [50_000, 70_000],
+        });
+      });
+
+      it.each(['la compra', 'Cuentas por Pagar'])(
+        'pagar el saldo después de recibir, desde %s, cierra las dos',
+        async (from) => {
+          const { po } = await play({ lines: SILLAS, plan: ABONO }, TODO, booking);
+          const { id } = await account(po);
+          if (from === 'la compra') await pay(po, 70_000);
+          else {
+            await asStaff(() =>
+              payables.registerPayment(
+                id,
+                { amount: 70_000, payment_method: 'transfer' } as any,
+                userId,
+              ),
+            );
+          }
+          expect(await account(po)).toMatchObject({
+            debt: 120_000,
+            balance: 0,
+            status: 'paid',
+            payments: [50_000, 70_000],
+          });
+          expect(await snapshot(po)).toMatchObject({ order: 'received/paid' });
+          expect(cash()).toEqual([50_000, 70_000]);
+        },
+      );
+    });
+
+    it('el mismo aviso varias veces a la vez deja una cuenta y un abono', async () => {
+      const po = await order({ lines: SILLAS, plan: ABONO });
+      await receive(po, [2]);
+      const [notice] = received();
+      await Promise.all([deliver(notice), deliver(notice), deliver(notice)]);
+      await deliver(notice);
+      expect(await account(po)).toMatchObject({
+        debt: 120_000,
+        balance: 70_000,
+        payments: [50_000],
+      });
+    });
+
+    it('un pago que entra junto con el aviso no se pierde ni se repite', async () => {
+      const po = await order({ lines: SILLAS, plan: ABONO });
+      await receive(po, [2]);
+      const [notice] = received();
+      await Promise.all([deliver(notice), pay(po, 20_000)]);
+      const { payments, ...state } = await account(po);
+      expect(state).toMatchObject({ debt: 120_000, paid: 70_000, balance: 50_000 });
+      expect([...payments].sort()).toEqual([20_000, 50_000]);
+    });
+
+    it.each([
+      ['a crédito, de una vez', { payment_plan: 'deferred' as const }, TODO],
+      ['a crédito, por partes', { payment_plan: 'deferred' as const }, PARTES],
+      ['con abono, de una vez', ABONO, TODO],
+      ['con abono, por partes', ABONO, PARTES],
+    ])('%s: vence el día escogido en la compra', async (_n, plan, steps) => {
+      const po = await order({
+        lines: SILLAS,
+        plan: { ...plan, payment_due_date: FECHA },
+      });
+      for (const step of steps) {
+        await receive(po, (step as { receive: number[] }).receive);
+        await deliver(received().pop());
+        expect((await account(po)).due).toBe(FECHA);
+      }
+    });
+
+    it('sin fecha escogida vence a los 30 días, como siempre', async () => {
+      const in30Days = () =>
+        new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+      const before = in30Days();
+      const { po } = await play({ lines: SILLAS, plan: ABONO }, PARTES);
+      expect([before, in30Days()]).toContain((await account(po)).due);
+    });
+
+    it('una cuenta ya creada conserva su vencimiento al recibir otra parte', async () => {
+      const po = await order({
+        lines: SILLAS,
+        plan: { payment_plan: 'deferred', payment_due_date: FECHA },
+      });
+      await receive(po, [1]);
+      await deliver({ ...received().pop(), due_date: new Date('2099-03-01') });
+      await receive(po, [1]);
+      await deliver(received().pop());
+      expect(await account(po)).toMatchObject({ debt: 120_000, due: '2099-03-01' });
     });
   });
 

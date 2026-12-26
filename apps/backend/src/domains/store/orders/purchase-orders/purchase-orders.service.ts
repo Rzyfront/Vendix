@@ -7477,6 +7477,11 @@ export class PurchaseOrdersService {
         // Solo en la recepción que cierra la orden: lo que se debe por TODA la
         // compra. Cuando viene, manda sobre `gross_reception_share`.
         order_payable_total,
+        // QUI-1421 — la cuenta por pagar vence el día escogido en la compra.
+        // Se guarda a medianoche UTC y `due_date` es `@db.Date`: pasa tal cual,
+        // sin convertir a hora local, que correría el día. Sin fecha escogida,
+        // `upsertPayableForReception` aplica los 30 días de siempre.
+        due_date: result.updated_po.payment_due_date ?? undefined,
         // GL de recepción (DR 1435 / CR 2205): SIEMPRE neto del batch para O-48
         // (el IVA va por el complemento vat_recognized) y bruto para O-49.
         // Alias legacy para listeners que aún lean `total_amount`.
