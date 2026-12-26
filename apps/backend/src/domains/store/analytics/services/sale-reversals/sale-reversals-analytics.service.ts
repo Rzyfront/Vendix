@@ -171,6 +171,7 @@ interface RefundRow {
   reason: string | null;
   notes: string | null;
   refund_method: string | null;
+  order_effect: string | null;
   person_id: number | null;
   person_name: string | null;
   payment_id: number | null;
@@ -180,6 +181,7 @@ interface RefundRow {
   payment_paid_at: Date | null;
   payment_method: string | null;
   payment_is_cash: boolean | null;
+  payment_type: string | null;
   session_closed_at: Date | null;
 }
 
@@ -1154,11 +1156,12 @@ export class SaleReversalsAnalyticsService {
       // The same rows as «Reembolsos».
       this.read<RefundRow>(Prisma.sql`
         SELECT r.id, r.order_id, r.created_at, r.amount, r.tax_refund,
-          r.withholding_reversed, r.reason, r.notes, r.payment_id, r.refund_method, u.id AS person_id, ${fullName('u')} AS person_name,
+          r.withholding_reversed, r.reason, r.notes, r.payment_id, r.refund_method, r.order_effect, u.id AS person_id, ${fullName('u')} AS person_name,
           r.ar_payment_id, a.payment_method AS ar_method, a.reference AS ar_reference,
           COALESCE(p.paid_at, a.payment_date) AS payment_paid_at,
           COALESCE(spm.display_name, sys.display_name) AS payment_method,
           COALESCE(sys.type::text = 'cash', a.payment_method = 'cash') AS payment_is_cash,
+          sys.type::text AS payment_type,
           s.closed_at AS session_closed_at
         FROM refunds r
         JOIN orders o ON o.id = r.order_id
@@ -1330,6 +1333,7 @@ export class SaleReversalsAnalyticsService {
           amount: num(refund.amount),
           withholding: num(refund.withholding_reversed),
           from_cancellation: isCancellationRefund(refund.notes),
+          from_card_terminal: refund.order_effect != null && refund.payment_type === 'voucher',
           payment_method:
             refund.payment_method ?? receivableMethod(refund.ar_method, refund.ar_reference),
         },
