@@ -1220,6 +1220,19 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(doubts.rows.map((r) => r.row_number)).toEqual([rows[2].row_number]);
   });
 
+  it('un motivo se cuenta por su dato en toda la tabla: «212 filas: precio vacío» (u5-03)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3)]);
+    const issue = (field: string) => ({ code: 'required', field, message: 'Falta', severity: 'error' });
+    const reasons = [[issue('base_price')], [issue('base_price'), issue('sku')], [issue('sku')]];
+    rowsOf(w, tableId).forEach((row, i) => Object.assign(row, { action: 'error', status: 'error', errors: reasons[i] }));
+    const total = async (query: Record<string, unknown>) =>
+      (await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { page_size: 1, error_code: 'required', ...query }))).total;
+    expect(await total({})).toBe(3);
+    expect(await total({ error_field: 'base_price' })).toBe(2);
+    expect(await total({ error_field: 'name' })).toBe(0);
+  });
+
   it('los repetidos se cuentan por grupo y por lo que se eligió para cada uno, sin las excluidas (u6-18)', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [1, 2, 3, 4, 5, 6, 7, 8].map((i) => productRow(i)));
@@ -1337,6 +1350,26 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       const cols = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
       expect(cols.columns).toHaveLength(3);
       expect(cols.columns.map((c) => c.samples[0])).toEqual(['P-1', 'Arroz', '3000']);
+    });
+
+    it('las columnas traen los ajustes vigentes, si la tabla se puede reacomodar y el tipo de cada campo (u5-03)', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [['P-1;Arroz;3000']], {
+        layout: 'raw',
+        column_map: [],
+        source: { format_class: 'text' },
+      });
+      const ops = [{ op: 'split', col: 0, separator: ';' }];
+      await asUser(AUTHOR, () => w.staging.setLayout(run.public_id, tableId, { revision: run.revision, ops }));
+      const cols = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
+      expect(cols.layout_ops).toEqual(ops);
+      expect(cols.structural).toBe(true);
+      expect(cols.fields.find((f) => f.key === 'base_price')).toMatchObject({ type: 'money' });
+
+      const grid = build();
+      const other = await analyzed(grid, AUTHOR, [productRow(1)]);
+      const plain = await asUser(AUTHOR, async () => grid.view.columns(await grid.access.reload(other.run), other.tableId));
+      expect(plain).toMatchObject({ layout_ops: [], structural: false });
     });
 
     it('una operación estructural sobre una tabla leída con IA (L) → 422 con details', async () => {

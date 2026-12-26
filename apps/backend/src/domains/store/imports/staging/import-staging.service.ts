@@ -621,11 +621,7 @@ export class ImportStagingService {
     const { run, table } = await this.start(publicId, tableId, body.revision);
     if (!Array.isArray(body.ops)) throw this.layoutInvalid([{ index: 0, reason: 'invalid_op' }]);
     const tenant = this.access.tenantOf(run);
-    const source = (await this.prisma.import_sources.findFirst({
-      where: { id: table.source_id, run_id: run.id },
-    })) as StagingSourceRecord | null;
-    const structural =
-      !table.table_key.startsWith('ai-') && (table.layout === 'raw' || source?.format_class === 'text');
+    const structural = await this.view.isStructural(run.id, table);
     const width = await this.repo.maxWidth(tenant, run.id, tableId);
     const refs = new Set<string>();
     for (const op of body.ops as Record<string, unknown>[]) {

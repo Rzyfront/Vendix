@@ -3048,7 +3048,7 @@ class RereadJob extends ReadJob {
           const items = splitTruncated(item);
           if (items) return { kind: 'split', items };
           const data = salvageTruncatedJson((error as AiExtractionError).response?.content);
-          return data ? { kind: 'answer', data, truncated: true } : { kind: 'failed', reason: 'invalid_output' };
+          return data ? { kind: 'answer', data, truncated: true } : { kind: 'failed', reason: 'truncated' };
         }
       }
     }

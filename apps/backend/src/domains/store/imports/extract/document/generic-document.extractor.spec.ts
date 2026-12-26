@@ -1793,6 +1793,14 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       }
     });
 
+    it('una página que al releerla sale cortada y sin nada que rescatar lo dice con su propio motivo (u5-03)', async () => {
+      const { h, read } = rereading([batch([2])], async () => {
+        throw new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      });
+      await read();
+      expect(rereadFailedPages(h.source(11))).toEqual([{ page: 2, code: 'truncated' }]);
+    });
+
     it('dos tablas viejas sin encabezado en la página → no hereda y pregunta a dónde va', async () => {
       const { h, table, read } = rereading([batch([2])], ok());
       for (const key of ['p2t1', 'p2t2']) table(key, 2, [['Arroz', '1.000']], { layout: 'grid', column_map: unnamed('name', null) });

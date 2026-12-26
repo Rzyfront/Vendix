@@ -27,6 +27,7 @@ import {
   isImportUnsupportedKind,
   isNeedsInputReason,
   type FieldSpec,
+  type FieldSpecType,
   type ImportAiBatchReason,
   type ImportDecisionView,
   type ImportDocumentCheckView,
@@ -116,6 +117,7 @@ import {
   stockHistoryMessage,
   importPendingAnalysis,
   isStagingTableReplaced,
+  type StagingLayoutOp,
   type StagingRowRecord,
   type StagingRunRecord,
   type StagingTableRecord,
@@ -220,6 +222,8 @@ export interface StagingRowsQuery {
   status?: ImportRowStatus;
   action?: ImportRowAction;
   error_code?: string;
+  /** With `error_code`: only the rows whose reason is about this field. */
+  error_field?: string;
   match?: ImportMatchFilter;
   /** «Solo filas con dudas»: what the reading of the document is not sure of (u4-03). */
   doubtful?: boolean;
@@ -292,7 +296,21 @@ export interface StagingColumnsView {
   /** Required fields of the target without a column (§14.5 `column`). */
   required_missing: string[];
   /** Fields a column can be mapped to by hand (D20), and the names of `rows[].changes`. Empty without a target. */
-  fields: { key: string; label: string; required: boolean }[];
+  fields: StagingFieldView[];
+  /** Ops in force: `PATCH …/layout` replaces the whole list, so an edit has to send these again. */
+  layout_ops: StagingLayoutOp[];
+  /** Whether the rows and columns themselves can be rearranged (`merge`, `header_row`, `drop_rows`). */
+  structural: boolean;
+}
+
+/** A field as «Revisar» needs it to pick its control. */
+export interface StagingFieldView {
+  key: string;
+  label: string;
+  required: boolean;
+  type: FieldSpecType;
+  enum_values?: string[];
+  description?: string;
 }
 
 interface StagingRowMatches {
@@ -571,7 +589,9 @@ export class ImportRunViewService {
     else if (query.status) Object.assign(where, { status: query.status, excluded: false });
     if (query.action) Object.assign(where, { action: query.action, excluded: false });
     if (query.error_code) {
-      where.errors = { array_contains: [{ code: query.error_code }] };
+      where.errors = {
+        array_contains: [{ code: query.error_code, ...(query.error_field ? { field: query.error_field } : {}) }],
+      };
       where.excluded = false;
     }
     if (query.match) {
@@ -646,8 +666,28 @@ export class ImportRunViewService {
       })),
       derived_columns: this.derivedColumnsOf(table).map((c) => ({ column: c.ref, header: c.header, field: c.field as string })),
       required_missing,
-      fields: fields.map(({ key, label, required }) => ({ key, label, required })),
+      fields: fields.map(({ key, label, required, type, enum_values, description }) => ({
+        key,
+        label,
+        required,
+        type,
+        ...(enum_values?.length ? { enum_values } : {}),
+        ...(description ? { description } : {}),
+      })),
+      layout_ops: readLayoutOps(table.layout_ops),
+      structural: await this.isStructural(run.id, table),
     };
+  }
+
+  /** Tables without a grid of their own: `raw` ones and pasted text, never what the AI read (§7.6). */
+  async isStructural(runId: number, table: Pick<StagingTableRecord, 'table_key' | 'layout' | 'source_id'>): Promise<boolean> {
+    if (table.table_key.startsWith('ai-')) return false;
+    if (table.layout === 'raw') return true;
+    const source = await this.prisma.import_sources.findFirst({
+      where: { id: table.source_id, run_id: runId },
+      select: { format_class: true },
+    });
+    return source?.format_class === 'text';
   }
 
   /** Rule of the repeated rows of the table (§18.4.1), or `null`. */

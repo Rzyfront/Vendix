@@ -1656,6 +1656,8 @@ export type ImportAiBatchStatus = (typeof IMPORT_AI_BATCH_STATUSES)[number];
 export const IMPORT_AI_BATCH_REASONS = [
   'provider_error',
   'invalid_output',
+  /** The page did not fit in one answer: it was cut and charged, and nothing of it could be kept. */
+  'truncated',
   'rate_limited',
   'deferred',
   'skipped',

@@ -72,6 +72,12 @@ export class ImportRowsQueryDto {
   @MaxLength(64)
   error_code?: string;
 
+  @ApiPropertyOptional({ description: 'Con `error_code`: solo las filas cuyo motivo es de este dato' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  error_field?: string;
+
   @ApiPropertyOptional({
     enum: IMPORT_MATCH_FILTERS,
     description: '`existing`: «Ya existe» · `possible`: «Posible repetido» · `other_store`: cliente de otra tienda de la organización · `none`: no repite nada',
