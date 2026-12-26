@@ -416,6 +416,28 @@ export class S3Service {
   }
 
   /**
+   * The first `length` bytes of an object, and its whole size: what is shown of
+   * a big file never brings the rest. An empty object answers no bytes.
+   */
+  async downloadHead(key: string, length: number): Promise<{ body: Buffer; size: number }> {
+    this.validateS3Key(key);
+    try {
+      const response = await this.s3Client.send(
+        new GetObjectCommand({ Bucket: this.bucketName, Key: key, Range: `bytes=0-${length - 1}` }),
+      );
+      const stream = response.Body as { transformToByteArray?: () => Promise<Uint8Array> } | undefined;
+      if (!stream?.transformToByteArray) throw new Error('S3 response body is not readable');
+      const body = Buffer.from(await stream.transformToByteArray());
+      const total = /\/(\d+)$/.exec(response.ContentRange ?? '')?.[1];
+      return { body, size: total === undefined ? body.length : Number(total) };
+    } catch (error) {
+      // An empty object has no first byte to ask for.
+      if ((error as { name?: string })?.name === 'InvalidRange') return { body: Buffer.alloc(0), size: 0 };
+      throw error;
+    }
+  }
+
+  /**
    * Starts a multipart upload (chunked public uploads). Returns the S3
    * `UploadId`; every part but the last must be at least 5 MiB.
    */

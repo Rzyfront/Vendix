@@ -5,6 +5,7 @@ import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages
 import { isS3NotFoundError, S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { AiPoolService } from '../../../subscriptions/services/ai-pool.service';
+import { ImportSourceArchiveService } from '../../archive/import-source-archive.service';
 import { AiConsentService, composeProviderNote } from '../../ai/ai-consent.service';
 import { freeTextFallbackTokens, IMPORT_AI_FALLBACK_TOKENS, withAiMargin } from '../../ai/import-ai-cost-estimator';
 import { AiEstimatePort, type ImportAiWork } from '../../analysis/ai-estimate.port';
@@ -21,7 +22,7 @@ import {
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../../staging/staging.types';
 import { lostChoices, lostLayoutOps, nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
-import { importPageS3Key, preparePhotoPage, writePageObjects, type PageObjectStore } from './page-range.preparer';
+import { importPageS3Key, importPagesS3Prefix, preparePhotoPage, writePageObjects, type PageObjectStore } from './page-range.preparer';
 import {
   documentPageCount,
   failedAiPages,
@@ -83,7 +84,18 @@ export interface ImportPageView {
   image_url?: string;
   text?: string;
   text_truncated?: boolean;
+  /** Why there is nothing to show, in words for the person. Only without image and text. */
+  message?: string;
 }
+
+const WORD_NOT_SHOWN_MESSAGE =
+  'Un archivo de Word no se puede ver aquí por páginas. Para revisar lo que dice, ábrelo en tu computador y compáralo con las filas leídas.';
+const PAGE_NOT_SHOWN_MESSAGE = 'No pudimos mostrar esta página. Para revisar lo que dice, abre tu archivo y compáralo con las filas leídas.';
+
+/** Pages drawn at once by one process: each one holds a whole file in memory. */
+export const IMPORT_PAGE_DRAW_CONCURRENCY = 2;
+/** Bytes that surely hold the text shown: 3 per UTF-16 unit at most, the BOM and one letter more. */
+const PAGE_TEXT_BYTES = 3 * IMPORT_PAGE_TEXT_MAX_CHARS + 8;
 
 /** `not_rereadable` is of this route only (§7.6). */
 type RereadRangeReason = Extract<ImportAiRangeInvalidReason, 'unknown_source' | 'out_of_bounds' | 'over_limit'> | 'not_rereadable';
@@ -111,11 +123,16 @@ const json = (value: unknown) => value as Prisma.InputJsonValue;
  *   `import_sources.ai_batches` (their own estimate and acceptance; the
  *   run's `ai_consent` is never touched) and the AI lane reads them.
  * - `page` serves one page of a stored original: a signed image and the text
- *   in the body, always from the prefix of the run.
+ *   in the body, always from the prefix of the run. A file with payroll asks
+ *   for the same permissions as its download, but for its author in review.
  */
 @Injectable()
 export class PageRereadService {
   private readonly logger = new Logger(PageRereadService.name);
+  /** Pages being drawn now: whoever asks for one of them waits for the same drawing. */
+  private readonly drawing = new Map<string, Promise<boolean>>();
+  private drawingNow = 0;
+  private readonly waitingToDraw: (() => void)[] = [];
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -126,6 +143,7 @@ export class PageRereadService {
     private readonly dispatcher: ImportAiLaneDispatcher,
     private readonly s3: S3Service,
     private readonly documents: DocumentPagesService,
+    private readonly archive: ImportSourceArchiveService,
   ) {}
 
   // ─── POST …/pages/reread ──────────────────────────────────────────────────
@@ -484,20 +502,25 @@ export class PageRereadService {
     const run = await this.runOfPage(publicId);
     const source = await this.storedSource(run, sourceId);
     if (!source || !Number.isInteger(n) || n < 1 || n > documentPageCount(source)) throw notFound();
+    // Whoever uploaded it is still reviewing what it says.
+    const reviewing = run.status === 'uploaded' || run.status === 'analyzing' || this.access.isEditable(run);
+    if (!(reviewing && this.access.isAuthor(run))) await this.archive.assertMayShow(run, source.id);
 
     if (source.format_class === 'text' || source.format_class === 'json') {
-      const original = await this.objectOrNull(source.s3_key);
-      if (!original) throw notFound();
+      const start = await this.startOf(source.s3_key);
+      if (!start) throw notFound();
       // A Word file is stored as `text`: its bytes are not the text.
-      return original.subarray(0, 2).toString('latin1') === 'PK' ? {} : cutText(original.toString('utf8'));
+      if (start.body.subarray(0, 2).toString('latin1') === 'PK') return { message: WORD_NOT_SHOWN_MESSAGE };
+      return cutText(wholeLetters(start.body, start.size), start.size > start.body.length);
     }
     if (source.format_class !== 'pdf' && source.format_class !== 'image') throw notFound();
 
     const key = (ext: 'jpg' | 'txt') =>
       importPageS3Key(run.organization_id, run.store_id, run.public_id, source.id, n, ext);
     let hasImage = (await this.s3.headObjectMeta(key('jpg'))) !== null;
-    if (!hasImage) hasImage = await this.renderPage(run, source, n);
+    if (!hasImage) hasImage = await this.drawOnce(run, source, n);
     const text = (await this.objectOrNull(key('txt')))?.toString('utf8') ?? '';
+    if (!hasImage && !text.trim()) return { message: PAGE_NOT_SHOWN_MESSAGE };
     return {
       ...(hasImage ? { image_url: await this.s3.getPresignedUrl(key('jpg'), IMPORT_PAGE_IMAGE_URL_SECONDS) } : {}),
       ...(text.trim() ? cutText(text) : {}),
@@ -533,10 +556,46 @@ export class PageRereadService {
   }
 
   /**
+   * One drawing per page however many ask for it at once, and at most
+   * {@link IMPORT_PAGE_DRAW_CONCURRENCY} in this process. A page this server
+   * could not draw is noted, so the next visit does not bring the whole file
+   * again to fail the same way.
+   */
+  private drawOnce(run: StagingRunRecord, source: RereadSource & { s3_key: string | null }, n: number): Promise<boolean> {
+    const id = `${run.id}:${source.id}:${n}`;
+    const going = this.drawing.get(id);
+    if (going) return going;
+    const drawing = (async () => {
+      const key = importPageS3Key(run.organization_id, run.store_id, run.public_id, source.id, n, 'jpg');
+      if ((await this.s3.headObjectMeta(this.notDrawnKey(run, source.id, n))) !== null) return false;
+      if (this.drawingNow >= IMPORT_PAGE_DRAW_CONCURRENCY) await new Promise<void>((resolve) => this.waitingToDraw.push(resolve));
+      else this.drawingNow += 1;
+      try {
+        // The one before may have finished between the first look and here.
+        if ((await this.s3.headObjectMeta(key)) !== null) return true;
+        return await this.renderPage(run, source, n);
+      } finally {
+        // The turn goes to the next one in line, or is free.
+        const next = this.waitingToDraw.shift();
+        if (next) next();
+        else this.drawingNow -= 1;
+      }
+    })().finally(() => this.drawing.delete(id));
+    this.drawing.set(id, drawing);
+    return drawing;
+  }
+
+  /** The note of a page that cannot be drawn; it goes with the pages of the import. */
+  private notDrawnKey(run: StagingRunRecord, sourceId: number, n: number): string {
+    return `${importPagesS3Prefix(run.organization_id, run.store_id, run.public_id)}${sourceId}-${n}.not-drawn`;
+  }
+
+  /**
    * A page the AI has not read has no thumbnail: it is drawn now and kept
    * with the others. If the original was deleted meanwhile, what was written
    * goes too: the cleanup of the prefix already passed. `false`: this server
-   * cannot draw it (HEIC, a broken page); its text is still served.
+   * cannot draw it (HEIC, a broken page); its text is still served. A failure
+   * of S3 is not the page's: it is thrown and the next visit tries again.
    */
   private async renderPage(
     run: StagingRunRecord,
@@ -547,9 +606,14 @@ export class PageRereadService {
     if (!original) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
     const written: { key: string; versionId: string | null }[] = [];
     let drawn = false;
+    /** S3 or the clock failed, not the page: the next visit tries again. */
+    let transient = false;
     const store: PageObjectStore = {
       putObjectEncrypted: async (key, body, contentType) => {
-        const saved = await this.s3.putObjectEncrypted(key, body, contentType);
+        const saved = await this.s3.putObjectEncrypted(key, body, contentType).catch((error: unknown) => {
+          transient = true;
+          throw error;
+        });
         written.push({ key, versionId: saved.versionId });
         if (key.endsWith('.jpg')) drawn = true;
         return saved;
@@ -566,12 +630,18 @@ export class PageRereadService {
       else {
         const { pages } = await this.documents.renderPdfPages(original, { pageRange: { from: n, to: n }, maxPages: 1 });
         const page = pages.find((p) => p.page_number === n);
-        if (page?.data_uri) await writePageObjects(store, target, n, page.data_uri, page.text ?? '');
+        // Without image, its text is still worth keeping.
+        if (page?.data_uri || page?.text) await writePageObjects(store, target, n, page.data_uri ?? null, page.text ?? '');
       }
     } catch (error) {
-      this.logger.warn(
-        `[PageReread] run=${run.public_id} source=${source.id} page=${n} not drawn: ${(error as Error)?.name ?? 'error'}`,
-      );
+      const name = (error as Error)?.name ?? 'error';
+      if (/timeout|abort/i.test(name)) transient = true;
+      this.logger.warn(`[PageReread] run=${run.public_id} source=${source.id} page=${n} not drawn: ${name}`);
+    }
+    if (!drawn && !transient) {
+      await store
+        .putObjectEncrypted(this.notDrawnKey(run, source.id, n), Buffer.from('1'), 'text/plain')
+        .catch(() => this.logger.warn(`[PageReread] run=${run.public_id} source=${source.id} page=${n} not noted`));
     }
     if (written.length && !(await this.storedSource(run, source.id))) {
       for (const object of written) {
@@ -582,6 +652,17 @@ export class PageRereadService {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
     }
     return drawn;
+  }
+
+  /** The first bytes of a text and its whole size; `null` when it is not there any more. */
+  private async startOf(key: string | null): Promise<{ body: Buffer; size: number } | null> {
+    if (!key) return null;
+    try {
+      return await this.s3.downloadHead(key, PAGE_TEXT_BYTES);
+    } catch (error) {
+      if (isS3NotFoundError(error)) return null;
+      throw error;
+    }
   }
 
   private async objectOrNull(key: string | null): Promise<Buffer | null> {
@@ -614,9 +695,25 @@ function groupsOf(source: RereadSource, pages: number[]): number[][] {
   return out;
 }
 
-function cutText(text: string): Pick<ImportPageView, 'text' | 'text_truncated'> {
+/** The text of those bytes, without the letter the end of the range cut in half. */
+function wholeLetters(body: Buffer, size: number): string {
+  if (body.length >= size) return body.toString('utf8');
+  let end = body.length;
+  // Back to the first byte of the last letter; out if it needs more than there are.
+  let start = end - 1;
+  while (start > 0 && end - start < 4 && (body[start] & 0xc0) === 0x80) start -= 1;
+  const lead = body[start];
+  const needs = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+  if (needs > end - start) end = start;
+  return body.toString('utf8', 0, end);
+}
+
+/** `more`: the file goes on after `text`. */
+function cutText(text: string, more = false): Pick<ImportPageView, 'text' | 'text_truncated'> {
   const clean = text.replace(/^\uFEFF/, '');
-  return clean.length > IMPORT_PAGE_TEXT_MAX_CHARS
-    ? { text: clean.slice(0, IMPORT_PAGE_TEXT_MAX_CHARS), text_truncated: true }
-    : { text: clean };
+  if (clean.length <= IMPORT_PAGE_TEXT_MAX_CHARS) return { text: clean, ...(more ? { text_truncated: true } : {}) };
+  // A letter of two units (an emoji) is not cut in half either.
+  const last = clean.charCodeAt(IMPORT_PAGE_TEXT_MAX_CHARS - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? IMPORT_PAGE_TEXT_MAX_CHARS - 1 : IMPORT_PAGE_TEXT_MAX_CHARS;
+  return { text: clean.slice(0, end), text_truncated: true };
 }
