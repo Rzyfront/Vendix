@@ -1804,6 +1804,7 @@ describe('OrdersService', () => {
         payment_id: true,
         order_effect: true,
         order_discount_amount: true,
+        order_effect_at: true,
         subtotal_refund: true,
         tax_refund: true,
         shipping_refund: true,

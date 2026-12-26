@@ -1136,8 +1136,15 @@ export class OrdersBulkService {
             amount: true,
             order_effect: true,
             order_discount_amount: true,
+            order_effect_at: true,
             refund_items: { select: { refund_amount: true } },
           },
+        },
+        // Solo cuándo nació el crédito (`credit_since`): el plan no viaja.
+        order_installments: {
+          select: { created_at: true },
+          orderBy: { installment_number: 'asc' },
+          take: 1,
         },
         // `id` + `name`, nada más. El emisor (razón social, NIT, dirección) y
         // el logo los resuelve `PosTicketService.generateTicketHTML` por su
@@ -1177,7 +1184,12 @@ export class OrdersBulkService {
     return {
       total: dto.ids.length,
       printable: printable.length,
-      orders: printable,
+      orders: printable.map(({ order_installments, ...order }) => ({
+        ...order,
+        ...(order_installments?.length
+          ? { credit_since: order_installments[0].created_at }
+          : {}),
+      })),
       skipped,
       pos_ticket_format,
       pos_ticket_copies,

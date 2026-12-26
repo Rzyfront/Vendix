@@ -341,6 +341,7 @@ export class OrderTicketService {
       Number(order.total_with_interest ?? order.grand_total ?? 0),
       Number(order.grand_total ?? 0),
       order.refunds || [],
+      order.credit_since ?? order.order_installments?.[0]?.created_at,
     );
     const balance = Math.max(Number(order.remaining_balance ?? 0), 0);
     // Derivado, no sumado: condonaciones y redondeos ya viven en el saldo.

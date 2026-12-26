@@ -258,9 +258,9 @@ describe('ticket — gate de sección Crédito (QUI-979)', () => {
         id: 1, state: 'completed', payment_id: 11, amount: 20000,
         order_effect: 'discount', order_discount_amount: 20000, refund_items: [], ...over,
       });
-      const figures = async (order: any, refunds: any[]) => {
+      const figures = async (order: any, refunds: any[], installments: any[] = []) => {
         const data = await new PosSaleTicketDataProvider(
-          makePrisma({ order: { ...orderRow, ...order }, refunds }),
+          makePrisma({ order: { ...orderRow, ...order }, refunds, installments }),
         ).fetchDocumentData(10, 7);
         const { total, paid_total, balance } = (data as any).custom_variables.credit;
         return [total, paid_total, balance];
@@ -282,6 +282,18 @@ describe('ticket — gate de sección Crédito (QUI-979)', () => {
         ['descuento de antes de pasar la venta a crédito', 80000],
       ])('%s: no se resta dos veces', async (_name, total_with_interest) => {
         expect(await figures({ ...discounted, total_with_interest }, [back()])).toEqual([80000, 20000, 60000]);
+      });
+
+      it('con intereses, el descuento de antes del crédito ya venía restado y el de después sí baja', async () => {
+        const born = new Date('2026-08-27T14:15:00.000Z');
+        const plan = [installment({ created_at: born })];
+        const before = back({ order_effect_at: new Date('2026-08-27T14:00:00.000Z') });
+        const after = back({ id: 2, order_discount_amount: 10000, order_effect_at: new Date('2026-08-28T09:00:00.000Z') });
+        const sale = { grand_total: 80000, total_with_interest: 88000, total_paid: 0, remaining_balance: 88000 };
+        expect(await figures(sale, [before], plan)).toEqual([88000, 0, 88000]);
+        expect(
+          await figures({ ...sale, grand_total: 70000, remaining_balance: 68000 }, [before, after], plan),
+        ).toEqual([78000, 10000, 68000]);
       });
 
       it('sin descuento completado sale igual que antes, también con cuota condonada', async () => {

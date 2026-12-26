@@ -252,6 +252,35 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
       expect(page.creditTotal()).toBe(80000);
     });
 
+    it('con intereses, un descuento de antes del crédito no le quita los intereses al total', async () => {
+      const born = { created_at: '2026-12-20T10:00:00.000Z', interest_amount: 4000, remaining_balance: 44000 };
+      const { page } = await render(
+        sale({
+          grand_total: 80000, total_with_interest: 88000, total_paid: 0, remaining_balance: 88000,
+          order_installments: [installment(1, 'pending', born), installment(2, 'pending', born)],
+        }),
+        [back({ order_effect_at: '2026-12-20T09:00:00.000Z' })],
+      );
+      expect([page.creditTotal(), page.remainingBalance(), page.effectiveInterestPercent()]).toEqual([88000, 88000, 10]);
+    });
+
+    it('un descuento posterior no sube el porcentaje de interés', async () => {
+      const plan = { created_at: '2026-12-20T10:00:00.000Z', interest_amount: 5000 };
+      const { page } = await render(
+        sale({
+          grand_total: 80000, total_with_interest: 110000,
+          order_installments: [installment(1, 'pending', plan), installment(2, 'pending', plan)],
+        }),
+        [back({ order_effect_at: '2026-12-21T09:00:00.000Z' })],
+      );
+      expect([page.creditTotal(), page.totalInterestAmount(), page.effectiveInterestPercent()]).toEqual([90000, 10000, 10]);
+    });
+
+    it('si la lista de devoluciones no carga, usa las que trae la orden', async () => {
+      const { page } = await render(sale({ grand_total: 80000, total_paid: 20000, refunds: [back({})] }), []);
+      expect(page.creditTotal()).toBe(80000);
+    });
+
     it('sin descuento se ve igual: con intereses, sin devoluciones, debiendo o sin completar', async () => {
       const { page } = await render(sale({ total_with_interest: 110000 }), []);
       expect(page.creditTotal()).toBe(110000);

@@ -806,6 +806,16 @@ describe('OrdersBulkService', () => {
       expect(result.printable + result.skipped.length).toBe(result.total);
     });
 
+    it('de un crédito solo envía cuándo nacieron sus cuotas, no el plan', async () => {
+      const born = new Date('2026-08-27T14:15:00.000Z');
+      prisma.orders.findMany.mockResolvedValue([
+        { ...row(1), order_installments: [{ created_at: born }] },
+        { ...row(2), order_installments: [] },
+      ]);
+      const { orders } = await service.bulkPrint({ ids: [1, 2] } as any);
+      expect(orders).toEqual([{ ...row(1), credit_since: born }, row(2)]);
+    });
+
     it('asks Prisma for payments, the accepted DIAN invoice and users.phone', async () => {
       prisma.orders.findMany.mockResolvedValue([row(1)]);
 
@@ -851,6 +861,7 @@ describe('OrdersBulkService', () => {
         // QUI-1397: lo que quedó como descuento ya no está en el total.
         order_effect: true,
         order_discount_amount: true,
+        order_effect_at: true,
         refund_items: { select: { refund_amount: true } },
       });
 

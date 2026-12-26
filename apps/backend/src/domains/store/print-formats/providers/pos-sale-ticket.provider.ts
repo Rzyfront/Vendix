@@ -107,16 +107,21 @@ function isPrintedPayment(
 /**
  * Lo que vale hoy un crédito. El descuento de una devolución (QUI-1397) baja
  * `grand_total`, pero no `total_with_interest`. Si fue antes de pasar la venta a
- * crédito ya viene restado: nunca menos que `grand_total`. Espejo de
- * `creditTotalToday` del frontend.
+ * crédito (de nacer sus cuotas) ya viene restado y no se resta otra vez; tampoco
+ * baja de `grand_total`. Espejo de `creditTotalToday` del frontend.
  */
 function creditTotalToday(
   order: Pick<orders, 'grand_total' | 'total_with_interest'>,
-  refunds: ReadonlyArray<Pick<refunds, 'state' | 'order_discount_amount'>>,
+  refunds: ReadonlyArray<Pick<refunds, 'state' | 'order_discount_amount' | 'order_effect_at'>>,
+  creditSince: Date | undefined,
 ): number {
   const financed = Number(order.total_with_interest ?? order.grand_total ?? 0);
   const discounted = refunds
-    .filter((refund) => refund.state === 'completed')
+    .filter(
+      (refund) =>
+        refund.state === 'completed' &&
+        !(creditSince && refund.order_effect_at && refund.order_effect_at < creditSince),
+    )
     .reduce((sum, refund) => sum + toCents(refund.order_discount_amount), 0);
   if (!discounted) return financed;
   return Math.max(
@@ -556,6 +561,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         shipping_refund: true,
         order_effect: true,
         order_discount_amount: true,
+        order_effect_at: true,
         withholding_reversed: true,
         refund_method: true,
         reason: true,
@@ -917,15 +923,6 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         return;
       }
 
-      // Si esa lectura falla, la sección sale con el total guardado.
-      const total = creditTotalToday(order, await refundRows.catch(() => []));
-      const balance = Math.max(Number(order.remaining_balance ?? 0), 0);
-      // Derivado, no sumado: condonaciones y redondeos ya viven en el saldo.
-      const paidTotal = Math.max(
-        Math.round((total - balance) * 100) / 100,
-        0,
-      );
-
       const orderId = order.id;
       const [installments, posPayments, arRows] = await Promise.all([
         this.prisma.order_installments.findMany({
@@ -967,6 +964,18 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           select: { id: true },
         }),
       ]);
+      // Si no se pueden leer las devoluciones, la sección sale con el total guardado.
+      const total = creditTotalToday(
+        order,
+        await refundRows.catch(() => []),
+        installments[0]?.created_at,
+      );
+      const balance = Math.max(Number(order.remaining_balance ?? 0), 0);
+      // Derivado, no sumado: condonaciones y redondeos ya viven en el saldo.
+      const paidTotal = Math.max(
+        Math.round((total - balance) * 100) / 100,
+        0,
+      );
       // Las `cancelled` no cuentan ni en X ni en Y: solo existen tras la
       // anulación de la orden, y la orden anulada ya retornó arriba. Si
       // alguna sobreviviera, excluirla mantiene «X de Y» significativo.

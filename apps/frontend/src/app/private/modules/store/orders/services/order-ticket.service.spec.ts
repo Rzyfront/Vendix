@@ -241,6 +241,21 @@ describe('OrderTicketService — sección Crédito (QUI-979)', () => {
       }
     });
 
+    it('con intereses, el descuento de antes del crédito ya venía restado y el de después sí baja', () => {
+      const order_installments = [installment({ created_at: '2026-08-27T14:15:00.000Z' })];
+      const before = back({ order_effect_at: '2026-08-27T14:00:00.000Z' });
+      const after = back({ order_discount_amount: '10000', order_effect_at: '2026-08-28T09:00:00.000Z' });
+      const sale = { grand_total: 80000, total_with_interest: 88000, total_paid: 0, remaining_balance: 88000, order_installments };
+      expect(figures(sale, [before])).toEqual([88000, 0, 88000]);
+      expect(
+        figures({ ...sale, grand_total: 70000, remaining_balance: 68000 }, [before, after]),
+      ).toEqual([78000, 10000, 68000]);
+      // La impresión masiva no trae las cuotas, solo la fecha.
+      expect(
+        figures({ ...sale, order_installments: undefined, credit_since: '2026-08-27T14:15:00.000Z' }, [before]),
+      ).toEqual([88000, 0, 88000]);
+    });
+
     it('sin descuento completado sale igual que antes, también con cuota condonada', () => {
       const forgiven = { total_with_interest: 110000, remaining_balance: 60000 };
       const owed = back({ order_effect: 'owed', order_discount_amount: 0 });
