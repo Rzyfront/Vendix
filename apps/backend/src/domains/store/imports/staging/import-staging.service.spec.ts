@@ -1139,6 +1139,37 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(doubts.rows.map((r) => r.row_number)).toEqual([rows[2].row_number]);
   });
 
+  it('los repetidos se cuentan por grupo y por lo que se eligió para cada uno, sin las excluidas (u6-18)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [1, 2, 3, 4, 5, 6, 7, 8].map((i) => productRow(i)));
+    const chosen: [string | null, string, string | null, boolean?][] = [
+      ['sku', 'update', 'update'],
+      ['barcode', 'update', 'replace'],
+      ['sku', 'error', 'create_separate'],
+      // Something else to correct: repeated, but nothing happens to it yet.
+      ['sku', 'error', 'update'],
+      ['name', 'skip', null],
+      ['other_store', 'update', 'update'],
+      ['sku', 'update', 'replace', true],
+      [null, 'create', null],
+    ];
+    rowsOf(w, tableId).forEach((row, i) => {
+      const [matched_by, action, existing_choice, excluded = false] = chosen[i];
+      Object.assign(row, { matched_by, action, existing_choice, excluded });
+    });
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.tables[0].existing).toEqual({
+      existing: 4,
+      possible: 1,
+      other_store: 1,
+      choices: {
+        existing: { update: 1, replace: 1, create_separate: 1, keep: 0 },
+        possible: { update: 0, replace: 0, create_separate: 0, keep: 1 },
+        other_store: { update: 1, replace: 0, create_separate: 0, keep: 0 },
+      },
+    });
+  });
+
   it('«Importar esta hoja»: una tabla ignorada recibe destino y vuelve al análisis', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { target_key: null, movement: null, status: 'skipped' });

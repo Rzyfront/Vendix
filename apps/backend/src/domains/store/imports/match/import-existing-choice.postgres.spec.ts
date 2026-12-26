@@ -1257,4 +1257,40 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(rows.map((r) => codes(r).includes('sku_repeated_in_file'))).toEqual([true, false]);
     expect(rows[0].issues.find((i) => i.code === 'sku_repeated_in_file')?.message).toContain(`${sku}-M ya está en la fila 2 de «Hoja 1»`);
   });
+
+  it('u6-18 · los totales de Revisar cuentan cada opción y la carga da lo mismo: crear 51, actualizar 28, dejar 1', async () => {
+    const a = await createStore('A');
+    const name = `Pan ${uid()}`;
+    const known = [];
+    for (let i = 0; i < 29; i += 1) known.push(await product(a));
+    await product(a, { name });
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price'], [
+      ...known.map((k): Cells => [k.sku, k.name, 2_000]),
+      ['', name, 3_000],
+      ...Array.from({ length: 50 }, (_, i): Cells => [`N-${uid()}`, `Nuevo ${uid()}`, 2_000 + i]),
+    ]);
+    const totals = async () => {
+      const { tables } = await inStore(a, async () => view.view(await runOf(p)));
+      const { counts, existing } = tables[0] as any;
+      return { create: counts.create, update: counts.update, skip: counts.skip, error: counts.error, existing };
+    };
+    const none = { update: 0, replace: 0, create_separate: 0, keep: 0 };
+    const other_store = none;
+
+    expect(await chooseAll(a, p, 'update', 'existing')).toMatchObject({ updated: 29, left: 0 });
+    expect(await totals()).toEqual({
+      create: 50, update: 29, skip: 1, error: 0,
+      existing: { existing: 29, possible: 1, other_store: 0, choices: { existing: { ...none, update: 29 }, possible: { ...none, keep: 1 }, other_store } },
+    });
+    await choose(a, p, 1, 'replace');
+    await choose(a, p, 0, 'create_separate');
+    expect((await totals()).existing.choices.existing).toEqual({ update: 27, replace: 1, create_separate: 1, keep: 0 });
+    await choose(a, p, 1, 'update');
+    await edit(a, p, 0, { sku: `AP-${uid()}` });
+    expect(await totals()).toEqual({
+      create: 51, update: 28, skip: 1, error: 0,
+      existing: { existing: 28, possible: 1, other_store: 0, choices: { existing: { ...none, update: 28 }, possible: { ...none, keep: 1 }, other_store } },
+    });
+    expect((await load(a, p)).counters).toMatchObject({ created: 51, updated: 28, errors: 0 });
+  });
 });
