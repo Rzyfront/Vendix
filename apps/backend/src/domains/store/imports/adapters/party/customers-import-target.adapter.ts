@@ -29,6 +29,7 @@ import {
   coarseNameKey,
   decideRow,
   documentForms,
+  nameKey,
   phoneKey,
   sameDocument,
   textKey,
@@ -56,7 +57,7 @@ import type {
   ImportTogetherScope,
 } from '../../match/import-existing.types';
 import { givesBack, type ImportReturnedKey } from '../../match/import-taken-keys';
-import { fileRowOf, fileRowsWith, sameDocumentRows, type ImportFileRepeatHooks, type ImportFileScope } from '../../match/import-file-repeats';
+import { fileRowOf, fileRowsWith, sameDocumentRows, type ImportFileRepeatHooks, type ImportFileRow, type ImportFileScope } from '../../match/import-file-repeats';
 import type {
   CreatedDependentsSpec,
   PosteriorActivityProbe,
@@ -69,7 +70,7 @@ import {
   partyPersonType,
   type PartyDocumentFields,
 } from './import-party-document';
-import { withdrawAddresses } from './party-existing-address';
+import { CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
@@ -101,7 +102,7 @@ export const CUSTOMER_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'location_name', label: 'Nombre de la sede', type: 'string', required: false, synonyms: syn('location_name') },
   { key: 'address_line_1', label: 'Dirección', type: 'string', required: false, synonyms: syn('address_line_1') },
   { key: 'address_line_2', label: 'Complemento de dirección', type: 'string', required: false, synonyms: syn('address_line_2') },
-  { key: 'city', label: 'Ciudad', type: 'string', required: false, synonyms: syn('city'), description: 'Obligatoria cuando la fila trae dirección.' },
+  { key: 'city', label: 'Ciudad', type: 'string', required: false, synonyms: syn('city'), description: 'Sin ella, la dirección de la fila no se guarda.' },
   // `state` here is the address «Departamento», not `users.state`: the
   // tracked `state` column is only written by `applyReactivations`, and
   // `snapshotBefore` reads nothing so the two never mix (see below).
@@ -408,6 +409,34 @@ export function withCustomerPerson<R extends { data: Record<string, unknown> }>(
   return { ...row, data: { ...row.data, person_type, ...(named ? { legal_name: row.data.full_name } : {}) } };
 }
 
+/** Street and city, what tells an address from another; `null` when the row does not bring both. */
+export function addressPlace(data: Record<string, unknown>): string | null {
+  return isEmptyValue(data.address_line_1) || isEmptyValue(data.city) ? null : `${nameKey(data.address_line_1)}\n${nameKey(data.city)}`;
+}
+
+/** Both rows bring a whole address, and not the same one: the writer adds the second to the customer. */
+export function bringsAnotherAddress(row: Record<string, unknown>, other: Record<string, unknown>): boolean {
+  const [one, two] = [addressPlace(row), addressPlace(other)];
+  return one !== null && two !== null && one !== two;
+}
+
+/** Type and number customers are matched by; `null` without a number. */
+export function customerDocumentKey(data: Record<string, unknown>): string | null {
+  const { type, number } = canonicalPartyDocument(data, CUSTOMER_DOCUMENT, 'by_person_type');
+  return number ? `${type ?? ''}:${number.toUpperCase()}` : null;
+}
+
+/** What `second` says of the customer and is not used, because `first` creates it with other data. */
+function unusedData(first: Record<string, unknown>, second: Record<string, unknown>): string[] {
+  const [names, theirs] = [customerNames(second), customerNames(first)];
+  const [email, phone] = [normalizedEmail(second.email), phoneKey(second.phone)];
+  return [
+    ...(names.length > 0 && !names.some((name) => theirs.includes(name)) ? ['el nombre'] : []),
+    ...(email !== null && email !== normalizedEmail(first.email) ? ['el correo'] : []),
+    ...(phone !== null && phone !== phoneKey(first.phone) ? ['el teléfono'] : []),
+  ];
+}
+
 interface EmailOwner {
   id: number;
   email: string | null;
@@ -499,7 +528,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     rows: ImportStagingRow[],
     scope: ImportValidateScope,
   ): Promise<ImportRowValidation[]> {
-    const validations = await super.validateRows(rows, scope);
+    const validations = await this.withOtherAddresses(await super.validateRows(rows, scope), rows, scope);
     const active = validations.filter((v) => v.action !== 'skip');
     if (active.length === 0) return validations;
 
@@ -515,8 +544,10 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     );
 
     const checked = validations.map((validation) => {
-      const data = dataById.get(validation.row_id);
-      if (validation.action === 'skip' || !data) return validation;
+      const written = dataById.get(validation.row_id);
+      if (validation.action === 'skip' || !written) return validation;
+      // As the writer gets it: half an address is none.
+      const { data } = withoutIncompleteAddress({ data: written }, CUSTOMER_ADDRESS);
       const samePerson = this.samePersonElsewhere(validation, data, takenEmails);
       if (samePerson !== null && scope.movement !== 'create') {
         return recomputeValidation(
@@ -544,6 +575,61 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     );
   }
 
+  /**
+   * Rows of one sheet that repeat a customer to bring each one another address
+   * are no mistake: the writer creates the customer once and adds the rest.
+   * Any other repeated document or email stays an error.
+   */
+  private async withOtherAddresses(
+    validations: ImportRowValidation[],
+    rows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    const repeated = validations.filter((v) => v.issues.some((i) => i.code === 'duplicate_in_file'));
+    if (repeated.length === 0 || scope.run_id === undefined) return validations;
+    const dataById = await this.rowData(rows, repeated.map((v) => v.row_id));
+    const numberOf = (data: Record<string, unknown>) => canonicalPartyDocument(data, CUSTOMER_DOCUMENT, 'by_person_type').number;
+    const asked = [...dataById.values()].filter((data) => numberOf(data) && !isEmptyValue(data.address_line_1) && !isEmptyValue(data.city));
+    if (asked.length === 0) return validations;
+    const digits = (value: unknown) => String(value).toUpperCase().replace(/[^0-9A-Z]/g, '');
+    const file = await fileRowsWith(
+      this.rawClient(),
+      { run_id: scope.run_id, store_id: requestStoreId(), table_ids: [scope.table_id] },
+      null,
+      {
+        // The number may be written with dots and its verification digit.
+        only: Prisma.sql`AND (regexp_replace(upper(coalesce(r."data" ->> 'document_number', '')), '[^0-9A-Z]', '', 'g') LIKE ANY(${[...new Set(asked.map((data) => `${digits(numberOf(data))}%`))]}::text[])
+          OR lower(btrim(coalesce(r."data" ->> 'email', ''))) = ANY(${[...new Set(asked.flatMap((data) => normalizedEmail(data.email) ?? []))]}::text[]))`,
+      },
+    );
+    // Indexed once: hundreds of rows may share a document («222222222222»).
+    const places = new Map<string, Map<string | null, number[]>>();
+    const owners = new Map<string, Set<string | null>>();
+    for (const { id, data } of file) {
+      const [document, email, place] = [customerDocumentKey(data), normalizedEmail(data.email), addressPlace(data)];
+      if (email !== null) owners.set(email, (owners.get(email) ?? new Set()).add(document));
+      if (document === null) continue;
+      const own = places.get(document) ?? new Map<string | null, number[]>();
+      places.set(document, own.set(place, own.get(place) ?? []));
+      own.get(place)?.push(id);
+    }
+    return validations.map((validation) => {
+      const data = dataById.get(validation.row_id);
+      if (!data || !repeated.includes(validation)) return validation;
+      const [document, email, place] = [customerDocumentKey(data), normalizedEmail(data.email), addressPlace(data)];
+      const twins = document === null ? undefined : places.get(document);
+      const another = (ids: readonly number[] = []) => ids.some((id) => id !== validation.row_id);
+      const adds =
+        !!twins &&
+        place !== null &&
+        [...twins.keys()].some((other) => other !== place) &&
+        !another(twins.get(place)) &&
+        !twins.has(null) &&
+        (email === null || [...(owners.get(email) ?? [])].every((owner) => owner === document));
+      return adds ? recomputeValidation(validation, validation.issues.filter((i) => i.code !== 'duplicate_in_file'), scope.movement) : validation;
+    });
+  }
+
   // ─── Repeated rows (§18.4.1) ────────────────────────────────────────────
 
   /** A customer has no key to take from another field. */
@@ -561,14 +647,48 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
 
   /** Two new customers of the file with one document: a cédula and its NIT, or the same one in two sheets. */
   async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
-    const pairs = sameDocumentRows(await fileRowsWith(this.rawClient(), scope, 'document_number'), rowDocument);
-    const typeOf = (data: Record<string, unknown>) => canonicalPartyDocument(data, CUSTOMER_DOCUMENT, 'by_person_type').type;
+    const rows = await fileRowsWith(this.rawClient(), scope, 'document_number');
+    const facts = new Map(
+      rows.map((row, order) => {
+        const { type } = canonicalPartyDocument(row.data, CUSTOMER_DOCUMENT, 'by_person_type');
+        return [row.id, { order, type, document: customerDocumentKey(row.data), place: addressPlace(row.data) }] as const;
+      }),
+    );
+    const factsOf = (row: ImportFileRow) => facts.get(row.id) as NonNullable<ReturnType<typeof facts.get>>;
+    // Looked up, not compared one by one: hundreds of rows may share a document.
+    const saying = new Map<string, ImportFileRow[]>();
+    const oneOfEach = new Map<string | null, ImportFileRow>();
+    for (const row of rows) {
+      const { document, place } = factsOf(row);
+      const key = `${document}\n${place}`;
+      saying.set(key, saying.get(key) ?? []);
+      saying.get(key)?.push(row);
+      if (!oneOfEach.has(document)) oneOfEach.set(document, row);
+    }
+    const otherType = sameDocumentRows([...oneOfEach.values()], rowDocument, (row, other) => factsOf(row).type !== factsOf(other).type);
+    // A row that says nothing new counts first: excluding that one loses nothing.
+    const nothingNew = (row: ImportFileRow): ImportFileRow | undefined => {
+      const { document, place } = factsOf(row);
+      return (
+        saying.get(`${document}\n${place}`)?.find((other) => other.id !== row.id) ??
+        (place === null ? undefined : saying.get(`${document}\n${null}`)?.[0]) ??
+        otherType.get(oneOfEach.get(document)?.id ?? 0)?.other
+      );
+    };
     return new Map(
-      [...pairs].map(([id, { row, other }]) => {
-        const both = typeOf(row.data) !== typeOf(other.data);
-        const message = both
-          ? `La ${fileRowOf(other, row)} trae el mismo número con otro tipo de documento: se crean dos clientes. Si es la misma persona, excluye una de las dos.`
-          : `La ${fileRowOf(other, row)} trae el mismo documento: el cliente se crea una sola vez. Si es la misma persona, excluye una de las dos.`;
+      [...sameDocumentRows(rows, rowDocument)].map(([id, { row, other: first }]) => {
+        const other = nothingNew(row) ?? first;
+        const [own, theirs] = [factsOf(row), factsOf(other)];
+        const both = own.type !== theirs.type;
+        const adds = !both && own.place !== null && theirs.place !== null && own.place !== theirs.place;
+        const later = own.order > theirs.order;
+        const unused = adds ? (later ? unusedData(other.data, row.data) : unusedData(row.data, other.data)) : [];
+        const lost = unused.length > 0 ? ` ${capitalized(listed(unused))} de ${later ? 'esta fila' : `la ${fileRowOf(other, row)}`} no se ${unused.length > 1 ? 'usan' : 'usa'}: el cliente queda con los datos de la primera.` : '';
+        const message = adds
+          ? `La ${fileRowOf(other, row)} trae el mismo documento con otra dirección: el cliente se crea una sola vez y la segunda se agregará como otra dirección.${lost}`
+          : both
+            ? `La ${fileRowOf(other, row)} trae el mismo número con otro tipo de documento: se crean dos clientes. Si es la misma persona, excluye una de las dos.`
+            : `La ${fileRowOf(other, row)} trae el mismo documento: el cliente se crea una sola vez. Si es la misma persona, excluye una de las dos.`;
         return [id, { field: 'document_number', code: this.fileRepeatCodes[0], message, severity: 'warning' as const }];
       }),
     );
@@ -1146,14 +1266,8 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         severity: 'error',
       });
     }
-    if (!isEmptyValue(data.address_line_1) && isEmptyValue(data.city)) {
-      issues.push({
-        field: 'city',
-        code: 'missing_city',
-        message: 'La ciudad es obligatoria cuando la fila trae una dirección.',
-        severity: 'error',
-      });
-    }
+    // The customer goes in without an address, never with half of one (D21).
+    if (hasIncompleteAddress(data, CUSTOMER_ADDRESS)) issues.push(incompleteAddressIssue(data, CUSTOMER_ADDRESS));
     return issues;
   }
 }

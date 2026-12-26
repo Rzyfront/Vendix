@@ -1492,6 +1492,366 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(rows[0].issues.find((i) => i.code === 'sku_repeated_in_file')?.message).toContain(`${sku}-M ya está en la fila 2 de «Hoja 1»`);
   });
 
+  // ─── u5-23 · la dirección incompleta es un aviso (D21) ──────────────────
+  //
+  // Como dueño que sube su Excel de proveedores con Nombre, NIT y Ciudad,
+  // quiero que entren todos aunque falte la dirección, y que cada fila me diga
+  // qué dato no se guardó, para no perder proveedores ni datos sin saberlo.
+  //
+  // Pasos en pantalla: Importar → subir el Excel → Revisar: 30 filas nuevas con
+  // el aviso «La ciudad no se guardó: falta la dirección» → Importar → 30
+  // creados, 0 con error → Proveedores: los 30 están, sin dirección.
+
+  const suppliersOf = (store: SpecStore): Promise<any[]> =>
+    db().suppliers.findMany({ where: { organization_id: store.organization_id }, include: { addresses: true }, orderBy: { id: 'asc' } });
+  const addressesOf = (store: SpecStore): Promise<number> =>
+    db().addresses.count({ where: { OR: [{ store_id: store.store_id }, { organization_id: store.organization_id }] } });
+  const stagedCodes = async (p: Preview): Promise<string[][]> =>
+    (await db().import_staging_rows.findMany({ where: { run_id: p.run.id }, orderBy: { id: 'asc' } })).map((r: any) => (r.errors ?? []).map((i: any) => i.code));
+  const messageOf = (row: StagingRowView, code: string) => row.issues.find((i) => i.code === code)?.message;
+
+  it('30 proveedores con Nombre, NIT y Ciudad: entran los 30, sin dirección y cada uno con su aviso', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'suppliers', ['name', 'tax_id', 'city'], Array.from({ length: 30 }, (_, i) => [`Proveedor ${i + 1}`, nit(), 'Cali']));
+    const rows = await rowsOf(a, p);
+    expect(rows).toHaveLength(30);
+    for (const row of rows) {
+      expect([row.action, row.issues.find((i) => i.code === 'incomplete_address')]).toEqual([
+        'create',
+        expect.objectContaining({ severity: 'warning', message: 'La ciudad no se guardó: falta la dirección' }),
+      ]);
+    }
+    expect((await load(a, p)).counters).toMatchObject({ created: 30, errors: 0, skipped: 0 });
+    const saved = await suppliersOf(a);
+    expect([saved.length, saved.every((s) => s.address_id === null), await addressesOf(a)]).toEqual([30, true, 0]);
+  });
+
+  it('proveedor con dirección y sin ciudad: entra sin dirección; con las dos, la dirección se guarda como siempre', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'suppliers', ['code', 'name', 'address_line1', 'city'], [['X-1', 'Sin ciudad', 'Calle 5', ''], ['X-2', 'Completo', 'Calle 6', 'Cali']]);
+    const rows = await rowsOf(a, p);
+    expect(rows.map((r) => messageOf(r, 'incomplete_address'))).toEqual(['La dirección no se guardó: falta la ciudad', undefined]);
+    expect((await load(a, p)).counters).toMatchObject({ created: 2, errors: 0 });
+    const [half, whole] = await suppliersOf(a);
+    expect([half.address_id, await addressesOf(a)]).toEqual([null, 1]);
+    expect(whole.addresses).toMatchObject({ address_line1: 'Calle 6', city: 'Cali' });
+  });
+
+  it('cliente con dirección y sin ciudad: entra sin dirección y con aviso', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'customers', ['first_name', 'last_name', 'document_type', 'document_number', 'address_line_1', 'state'], [['Ana', 'Ruiz', 'CC', nit(), 'Calle 5', 'Valle']]);
+    const [row] = await rowsOf(a, p);
+    expect([row.action, messageOf(row, 'missing_city')]).toEqual(['create', 'La dirección y el departamento no se guardaron: falta la ciudad']);
+    const { counters, items } = await load(a, p);
+    expect(counters).toMatchObject({ created: 1, errors: 0 });
+    expect((await photo('users', [items[0].entity_id]))[0].addresses).toEqual([]);
+  });
+
+  const HALF = ['code', 'name', 'address_line1', 'city'];
+  it.each([
+    { how: '«Actualizar» con solo otra ciudad', choice: 'update' as const, fields: ['code', 'name', 'city'], cells: ['Bogotá'], says: 'La ciudad no se guardó: falta la dirección. La que ya tiene queda como está.' },
+    { how: '«Reemplazar» con solo otra ciudad', choice: 'replace' as const, fields: HALF, cells: ['', 'Bogotá'], says: 'La ciudad no se guardó: falta la dirección. La que ya tiene queda como está.' },
+    { how: '«Reemplazar» con la misma ciudad y la dirección vacía', choice: 'replace' as const, fields: HALF, cells: ['', 'Cali'], says: 'La ciudad no se guardó: falta la dirección. La que ya tiene queda como está.' },
+  ])('proveedor que ya existe, $how: la dirección guardada no cambia ni se borra, y el resto sí', async ({ choice, fields, cells, says }) => {
+    const a = await createStore('A');
+    const own = await saveAddress(a, { organization_id: a.organization_id });
+    const old = await supplier(a, { address_id: own.id });
+    const p = await preview(a, 'suppliers', fields, [[old.code, 'Nombre nuevo', ...cells]]);
+    await chooseAll(a, p, choice);
+    const [row] = await rowsOf(a, p);
+    expect([row.action, messageOf(row, 'incomplete_address'), Object.keys(changed(row))]).toEqual(['update', says, ['name']]);
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    const [now] = await photo('suppliers', [old.id]);
+    expect([now.name, now.address_id, now.addresses.address_line1, now.addresses.city, await addressesOf(a)]).toEqual(['Nombre nuevo', own.id, 'Calle 1 # 2-3', 'Cali', 1]);
+  });
+
+  it('proveedor que ya existe: la ciudad guardada completa la dirección nueva como hoy, y sin ciudad guardada sale el aviso', async () => {
+    const a = await createStore('A');
+    const own = await saveAddress(a, { organization_id: a.organization_id });
+    const [withCity, without] = [await supplier(a, { address_id: own.id }), await supplier(a)];
+    const p = await preview(a, 'suppliers', ['code', 'name', 'address_line1'], [[withCity.code, 'Uno', 'Calle 99'], [without.code, 'Dos', 'Calle 99']]);
+    await chooseAll(a, p, 'update');
+    expect((await rowsOf(a, p)).map((r) => messageOf(r, 'incomplete_address'))).toEqual([undefined, 'La dirección no se guardó: falta la ciudad']);
+    expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+    const [one, two] = await photo('suppliers', [withCity.id, without.id]);
+    expect(one.addresses).toMatchObject({ address_line1: 'Calle 99', city: 'Cali' });
+    expect([two.name, two.address_id]).toEqual(['Dos', null]);
+  });
+
+  it.each(['update', 'replace'] as const)('cliente que ya existe, «%s» con dirección y sin ciudad: la guardada no cambia, el resto sí, y la fila lo dice', async (choice) => {
+    const a = await createStore('A');
+    const old = await customer(a, { document_type: 'CC', document_number: nit() });
+    await saveAddress(a, { user_id: old.id, type: 'shipping', is_primary: true });
+    const [before] = await photo('users', [old.id]);
+    const p = await preview(a, 'customers', CONTACT, [['CC', old.document_number, 'Nombre', old.last_name, 'Carrera 70', '', '', '']]);
+    await chooseAll(a, p, choice);
+    const [row] = await rowsOf(a, p);
+    expect([row.action, messageOf(row, 'missing_city')]).toEqual(['update', 'La dirección no se guardó: falta la ciudad. La que ya tiene queda como está.']);
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    const [now] = await photo('users', [old.id]);
+    expect([now.first_name, now.addresses]).toEqual(['Nombre', before.addresses]);
+  });
+
+  // ─── u5-23 · un cliente en dos filas con dos direcciones ────────────────
+
+  const PLACE = ['document_type', 'document_number', 'first_name', 'last_name', 'email', 'address_line_1', 'city'];
+  const REPEATED = 'document_repeated_in_file';
+  const LEFT_OUT = 'duplicate_in_file';
+  const repeatedCard = (p: Preview): Promise<any> =>
+    db().import_decisions.findFirst({ where: { run_id: p.run.id, table_id: p.table_id, kind: 'duplicate', status: { not: 'obsolete' } } });
+  /** Answer of the card of the repeated rows. */
+  const answerRepeated = async (store: SpecStore, p: Preview, value: 'keep_first' | 'keep_last' | 'review') => {
+    const { id } = await repeatedCard(p);
+    const { revision } = await runOf(p);
+    await inStore(store, () => staging.decide(p.run.public_id, id, { revision, value }));
+  };
+  const verdicts = async (store: SpecStore, p: Preview) => (await rowsOf(store, p)).map((row) => [row.action, codes(row)]);
+  const citiesOf = async (id: number): Promise<string[]> => (await photo('users', [id]))[0].addresses.map((x: any) => x.city).sort();
+  it.each([
+    { where: 'en una hoja', sheets: 1, type: '', mail: false },
+    { where: 'en una hoja con tipo de documento', sheets: 1, type: 'CC', mail: false },
+    { where: 'en una hoja con tipo y correo', sheets: 1, type: 'CC', mail: true },
+    { where: 'en una hoja con correo y sin tipo', sheets: 1, type: '', mail: true },
+    { where: 'en dos hojas', sheets: 2, type: 'CC', mail: true },
+  ])('el mismo cliente en dos filas con direcciones distintas, $where: el aviso no pide excluir y quedan las dos; deshacer lo retira', async ({ sheets: count, type, mail }) => {
+    const a = await createStore('A');
+    const who = [type, nit(), 'Sara', 'Ruiz', mail ? `dos-${uid()}@harness.test` : ''];
+    const [one, two] = [[...who, 'Calle 1 # 2-3', 'Bogotá'], [...who, 'Carrera 9 # 8-7', 'Cali']];
+    const sheets = await previewSheets(a, 'customers', count === 1 ? [{ fields: PLACE, rows: [one, two] }] : [{ fields: PLACE, rows: [one] }, { fields: PLACE, rows: [two] }]);
+    for (const p of sheets) expect(await repeatedCard(p)).toBeNull();
+    const rows = (await Promise.all(sheets.map((p) => rowsOf(a, p)))).flat();
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect([row.action, codes(row)]).toEqual(['create', [REPEATED]]);
+      expect(messageOf(row, REPEATED)).toContain('se agregará como otra dirección');
+      expect(messageOf(row, REPEATED)).not.toContain('excluye');
+    }
+    const { counters, items } = await load(a, sheets[0]);
+    expect(counters).toMatchObject({ created: 1, updated: 1, errors: 0 });
+    const ids = [...new Set(items.map((i) => i.entity_id as number))];
+    expect(ids).toHaveLength(1);
+    expect((await photo('users', ids))[0].addresses.map((x: any) => x.city).sort()).toEqual(['Bogotá', 'Cali']);
+    expect(await undo(a, sheets[0])).toBe('reverted');
+    expect((await photo('users', ids))[0].state).toBe('archived');
+  });
+
+  it('el mismo cliente en dos filas iguales: el aviso de siempre', async () => {
+    const a = await createStore('A');
+    const same = ['', nit(), 'Sara', 'Ruiz', '', 'Calle 1 # 2-3', 'Bogotá'];
+    const [one, two] = await previewSheets(a, 'customers', [{ fields: PLACE, rows: [same] }, { fields: PLACE, rows: [same] }]);
+    for (const row of [...(await rowsOf(a, one)), ...(await rowsOf(a, two))]) expect(messageOf(row, REPEATED)).toContain('excluye una de las dos');
+
+    const b = await createStore('B');
+    const p = await preview(b, 'customers', PLACE, [same, same]);
+    expect((await rowsOf(b, p)).map((r) => [r.action, codes(r).includes('duplicate_in_file')])).toEqual([['error', true], ['error', true]]);
+  });
+
+  it('tres filas A, B y A: la tarjeta deja una sola A y quedan las dos direcciones, sin tocarla', async () => {
+    const a = await createStore('A');
+    const who = ['CC', nit(), 'Sara', 'Ruiz', ''];
+    const [north, south] = [[...who, 'Calle 1 # 2-3', 'Bogotá'], [...who, 'Carrera 9 # 8-7', 'Cali']];
+    const p = await preview(a, 'customers', PLACE, [north, south, north]);
+    expect(await verdicts(a, p)).toEqual([['skip', [LEFT_OUT]], ['create', [REPEATED]], ['create', [REPEATED]]]);
+    // The row that stays is not a repeated one.
+    expect((await repeatedCard(p)).suggested.details).toEqual({ keys: 1, rows: 2 });
+    await answerRepeated(a, p, 'keep_first');
+    expect(await verdicts(a, p)).toEqual([['create', [REPEATED]], ['create', [REPEATED]], ['skip', [LEFT_OUT]]]);
+    await answerRepeated(a, p, 'review');
+    expect((await verdicts(a, p)).map(([action]) => action)).toEqual(['error', 'create', 'error']);
+    await answerRepeated(a, p, 'keep_last');
+    const { counters, items } = await load(a, p);
+    expect(counters).toMatchObject({ created: 1, updated: 1, errors: 0 });
+    expect(await citiesOf(items[0].entity_id)).toEqual(['Bogotá', 'Cali']);
+  });
+
+  it.each([
+    { how: 'la misma dirección', cells: ['calle 1 # 2-3', 'BOGOTA'] },
+    { how: 'sin dirección en la primera', cells: ['', ''] },
+    { how: 'solo la ciudad en la primera', cells: ['', 'Cali'] },
+  ])('el mismo cliente en dos filas de una hoja, $how: la tarjeta de siempre se queda con la última, sin error', async ({ cells }) => {
+    const a = await createStore('A');
+    const who = ['CC', nit(), 'Sara', 'Ruiz', ''];
+    const p = await preview(a, 'customers', PLACE, [[...who, ...cells], [...who, 'Calle 1 # 2-3', 'Bogotá']]);
+    expect(await verdicts(a, p)).toEqual([['skip', [LEFT_OUT]], ['create', []]]);
+    expect(await repeatedCard(p)).toMatchObject({ status: 'resolved', chosen: { value: 'keep_last' }, suggested: { details: { keys: 1, rows: 2 } } });
+    const { counters, items } = await load(a, p);
+    expect(counters).toMatchObject({ created: 1, errors: 0 });
+    expect(await citiesOf(items[0].entity_id)).toEqual(['Bogotá']);
+  });
+
+  it('al editar una celda las filas quedan igual que al validar la tabla entera', async () => {
+    const a = await createStore('A');
+    const who = ['CC', nit(), 'Sara', 'Ruiz', ''];
+    const p = await preview(a, 'customers', PLACE, [[...who, 'Calle 1', 'Bogotá'], [...who, 'Calle 1', 'Bogotá'], [...who, 'Carrera 9', 'Cali']]);
+    const same = async () => {
+      const edited = await verdicts(a, p);
+      await inStore(a, async () => validation.revalidateTable((await runOf(p)) as any, p.table_id));
+      expect(await verdicts(a, p)).toEqual(edited);
+      return edited.map(([action]) => action);
+    };
+    expect(await same()).toEqual(['skip', 'create', 'create']);
+    await edit(a, p, 0, { city: 'Pasto' });
+    expect(await same()).toEqual(['create', 'create', 'create']);
+    expect(await repeatedCard(p)).toBeNull();
+    await edit(a, p, 2, { address_line_1: 'Calle 1', city: 'Pasto' });
+    expect(await same()).toEqual(['skip', 'create', 'create']);
+    await edit(a, p, 2, { address_line_1: '' });
+    expect(await same()).toEqual(['skip', 'skip', 'create']);
+  });
+
+  it('la segunda fila trae otro nombre, correo o teléfono: el aviso dice que no se usan, y no se usan', async () => {
+    const a = await createStore('A');
+    const document = nit();
+    const [mail, other] = [`uno-${uid()}@harness.test`, `otro-${uid()}@harness.test`];
+    const fields = [...PLACE, 'phone'];
+    const p = await preview(a, 'customers', fields, [
+      ['CC', document, 'Sara', 'Ruiz', mail, 'Calle 1', 'Bogotá', '3001112233'],
+      ['CC', document, 'Sara', 'Ruiz', mail, 'Calle 2', 'Cali', '+57 300 111 2233'],
+      ['CC', document, 'Sarita', 'Ruiz', other, 'Calle 3', 'Pasto', '3009998877'],
+    ]);
+    const said = (await rowsOf(a, p)).map((row) => messageOf(row, REPEATED));
+    expect(said[0]).not.toContain('no se usa');
+    expect(said[1]).not.toContain('no se usa');
+    expect(said[2]).toContain('El nombre, el correo y el teléfono de esta fila no se usan: el cliente queda con los datos de la primera.');
+    const { counters, items } = await load(a, p);
+    expect(counters).toMatchObject({ created: 1, updated: 2, errors: 0 });
+    const [saved] = await photo('users', [items[0].entity_id]);
+    expect([saved.first_name, saved.email, saved.phone, saved.addresses.length]).toEqual(['Sara', mail, '3001112233', 3]);
+
+    const luis = nit();
+    const q = await preview(a, 'customers', fields, [
+      ['CC', luis, 'Luis', 'Paz', '', 'Calle 1', 'Bogotá', '3001112233'],
+      ['CC', luis, 'Luis', 'Paz', '', 'Calle 2', 'Cali', '3005550000'],
+    ]);
+    expect(messageOf((await rowsOf(a, q))[0], REPEATED)).toContain('El teléfono de la fila 3 no se usa:');
+  });
+
+  it('un cliente que ya existe en dos filas con dos direcciones: sigue la tarjeta de siempre y «Actualizar» no da error', async () => {
+    const a = await createStore('A');
+    const old = await customer(a, { document_type: 'CC', document_number: nit() });
+    const who = ['CC', old.document_number, 'Nombre', old.last_name, ''];
+    const p = await preview(a, 'customers', PLACE, [[...who, 'Calle 1', 'Bogotá'], [...who, 'Calle 2', 'Cali']]);
+    expect((await repeatedCard(p)).suggested.details).toEqual({ keys: 1, rows: 2 });
+    await chooseAll(a, p, 'update');
+    expect((await verdicts(a, p)).map(([action]) => action)).toEqual(['skip', 'update']);
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+    expect(await citiesOf(old.id)).toEqual(['Cali']);
+  });
+
+  it.each([
+    { target: 'customers' as const, fields: ['first_name', 'last_name', 'city'], cells: ['Ana', 'Ruiz', 'Cali'], says: 'La ciudad no se guardó: falta la dirección' },
+    { target: 'suppliers' as const, fields: ['name', 'tax_id', 'state_province'], cells: ['Uno', nit(), 'Valle'], says: 'El departamento no se guardó: faltan la dirección y la ciudad' },
+    { target: 'suppliers' as const, fields: ['name', 'tax_id', 'postal_code'], cells: ['Uno', nit(), '760001'], says: 'El código postal no se guardó: faltan la dirección y la ciudad' },
+  ])('$target con solo $fields.2 de la dirección: entra sin dirección y dice qué no se guardó', async ({ target, fields, cells, says }) => {
+    const a = await createStore('A');
+    const p = await preview(a, target, fields, [cells]);
+    const [row] = await rowsOf(a, p);
+    expect([row.action, messageOf(row, 'incomplete_address')]).toEqual(['create', says]);
+    expect((await load(a, p)).counters).toMatchObject({ created: 1, errors: 0 });
+    expect(await addressesOf(a)).toBe(0);
+  });
+
+  it('«Actualizar» con solo la ciudad o el departamento: avisa lo que no se guardó, y calla lo que ya está guardado', async () => {
+    const a = await createStore('A');
+    const people = [await customer(a, { document_type: 'CC', document_number: nit() }), await customer(a, { document_type: 'CC', document_number: nit() })];
+    for (const { id } of people) await saveAddress(a, { user_id: id, type: 'shipping', is_primary: true });
+    const p = await preview(a, 'customers', ['document_type', 'document_number', 'first_name', 'last_name', 'city'], [
+      ['CC', people[0].document_number, 'Uno', people[0].last_name, 'Pasto'],
+      ['CC', people[1].document_number, 'Dos', people[1].last_name, 'CALI'],
+    ]);
+    await chooseAll(a, p, 'update');
+    expect((await rowsOf(a, p)).map((row) => messageOf(row, 'incomplete_address'))).toEqual(['La ciudad no se guardó: falta la dirección. La que ya tiene queda como está.', undefined]);
+    expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+    for (const { id } of people) expect(await citiesOf(id)).toEqual(['Cali']);
+
+    const old = await supplier(a);
+    const q = await preview(a, 'suppliers', ['code', 'name', 'state_province'], [[old.code, 'Nuevo', 'Valle']]);
+    await chooseAll(a, q, 'update');
+    expect((await rowsOf(a, q)).map((row) => [row.action, messageOf(row, 'incomplete_address')])).toEqual([['update', 'El departamento no se guardó: faltan la dirección y la ciudad']]);
+  });
+
+  it('dos direcciones no tapan un correo que se repite en otra persona', async () => {
+    const a = await createStore('A');
+    const [document, email] = [nit(), `tres-${uid()}@harness.test`];
+    const p = await preview(a, 'customers', PLACE, [
+      ['CC', document, 'Sara', 'Ruiz', email, 'Calle 1', 'Bogotá'],
+      ['', document, 'Sara', 'Ruiz', '', 'Carrera 9', 'Cali'],
+      ['CC', nit(), 'Otra', 'Persona', email, 'Calle 7', 'Pasto'],
+    ]);
+    expect((await rowsOf(a, p)).map((r) => [r.action, codes(r).includes('duplicate_in_file')])).toEqual([['error', true], ['create', false], ['error', true]]);
+  });
+
+  // ─── u5-23 · archivados por un deshacer (3b m7 de u6-17) ────────────────
+
+  it.each([
+    { target: 'customers' as const, table: 'users' as const, fields: ['document_type', 'document_number', 'first_name', 'last_name'], cells: (key: string, name: string) => ['CC', key, name, 'Ruiz'], name: 'first_name' },
+    { target: 'suppliers' as const, table: 'suppliers' as const, fields: ['code', 'name'], cells: (key: string, name: string) => [key, name], name: 'name' },
+  ])('$target: uno que archivó un deshacer, «Actualizar» en otra importación lo reactiva sin duplicarlo', async ({ target, table, fields, cells, name }) => {
+    const a = await createStore('A');
+    const key = nit();
+    const first = await preview(a, target, fields, [cells(key, 'Antes')]);
+    const [{ entity_id }] = (await load(a, first)).items;
+    expect(await undo(a, first)).toBe('reverted');
+    expect((await photo(table, [entity_id]))[0].state).toBe('archived');
+    const count = await db()[table].count({ where: { organization_id: a.organization_id } });
+
+    const p = await preview(a, target, fields, [cells(key, 'Ahora')]);
+    await chooseAll(a, p, 'update');
+    const [row] = await rowsOf(a, p);
+    expect(row.action).toBe('update');
+    expect(Object.values(changed(row))).toContainEqual(['Archivado', 'Activo']);
+    expect((await load(a, p)).counters).toMatchObject({ updated: 1, created: 0, errors: 0 });
+    expect((await photo(table, [entity_id]))[0]).toMatchObject({ state: 'active', [name]: 'Ahora' });
+    expect(await db()[table].count({ where: { organization_id: a.organization_id } })).toBe(count);
+  });
+
+  // ─── u5-23 · un NIT que queda en dos proveedores (3a m1 de u6-17) ───────
+
+  const NIT_REPEATED = 'tax_id_repeated_in_file';
+  it('dos proveedores que ya existen con el mismo NIT nuevo: las dos filas avisan antes de cargar, y al dejar una el aviso se va', async () => {
+    const a = await createStore('A');
+    const [one, two] = [await supplier(a), await supplier(a)];
+    const shared = nit();
+    const p = await preview(a, 'suppliers', ['code', 'name', 'tax_id'], [[one.code, one.name, shared], [two.code, two.name, shared]]);
+    expect((await rowsOf(a, p)).flatMap(codes)).not.toContain(NIT_REPEATED);
+    await chooseAll(a, p, 'update');
+    const rows = await rowsOf(a, p);
+    expect(rows.map((r) => [r.action, messageOf(r, NIT_REPEATED)])).toEqual([
+      ['update', expect.stringContaining('La fila 3 deja el mismo NIT en otro proveedor')],
+      ['update', expect.stringContaining('La fila 2 deja el mismo NIT en otro proveedor')],
+    ]);
+    await choose(a, p, 1, 'keep');
+    expect((await rowsOf(a, p)).flatMap(codes)).not.toContain(NIT_REPEATED);
+    await choose(a, p, 1, 'replace');
+    // It is a notice: what is allowed today still loads.
+    expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+    expect((await photo('suppliers', [one.id, two.id])).map((s) => s.tax_id)).toEqual([shared, shared]);
+  });
+
+  it('un proveedor nuevo y uno que se actualiza con el mismo NIT también avisan los dos', async () => {
+    const a = await createStore('A');
+    const old = await supplier(a);
+    const shared = nit();
+    const p = await preview(a, 'suppliers', ['code', 'name', 'tax_id'], [[old.code, old.name, shared], [`N-${uid()}`, 'Nuevo', shared]]);
+    await choose(a, p, 0, 'update');
+    expect((await rowsOf(a, p)).map((r) => [r.action, codes(r).includes(NIT_REPEATED)])).toEqual([['update', true], ['create', true]]);
+  });
+
+  it('un NIT que otro proveedor tomó después de la vista previa: la fila se carga y lo dice; el de otra organización no cuenta', async () => {
+    const [a, b] = [await createStore('A'), await createStore('B')];
+    const [one, two] = [await supplier(a), await supplier(a)];
+    const [taken, elsewhere] = [nit(), nit()];
+    const p = await preview(a, 'suppliers', ['code', 'name', 'tax_id'], [[one.code, one.name, taken], [two.code, two.name, elsewhere]]);
+    await chooseAll(a, p, 'update');
+    expect((await rowsOf(a, p)).flatMap(codes)).not.toContain('tax_id_other_supplier');
+    const owner = await supplier(a, { tax_id: taken });
+    await supplier(b, { tax_id: elsewhere });
+    expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+    expect((await stagedCodes(p)).map((found) => found.includes('tax_id_other_supplier'))).toEqual([true, false]);
+    expect(messageOf((await rowsOf(a, p))[0], 'tax_id_other_supplier')).toContain(owner.name);
+    expect((await photo('suppliers', [one.id]))[0].tax_id).toBe(taken);
+  });
+
   it('u6-18 · los totales de Revisar cuentan cada opción y la carga da lo mismo: crear 51, actualizar 28, dejar 1', async () => {
     const a = await createStore('A');
     const name = `Pan ${uid()}`;

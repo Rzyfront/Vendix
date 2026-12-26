@@ -61,7 +61,10 @@ import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { CONSENT_KINDS } from '../../../customers/consent/customer-consent';
 import { CONSENT_COLUMNS, CONSENT_SELECT, CustomersExistingWriter, consentCells, type CustomersChoiceService } from './customers-existing.writer';
 import {
+  addressPlace,
+  bringsAnotherAddress,
   CUSTOMER_DOCUMENT,
+  customerDocumentKey,
   rowDocument,
   type CustomersImportTargetAdapter,
   withCustomerPerson,
@@ -76,6 +79,7 @@ import {
   type MembershipsImportTargetAdapter,
   membershipCollateralItems,
 } from './memberships-import-target.adapter';
+import { CUSTOMER_ADDRESS, hasIncompleteAddress, SUPPLIER_ADDRESS, withoutIncompleteAddress } from './party-existing-address';
 import type { PartyImportTargetAdapter } from './party-import-target.adapter';
 import { SuppliersExistingWriter } from './suppliers-existing.writer';
 import { SUPPLIER_DOCUMENT, supplierDocument, type SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
@@ -115,11 +119,13 @@ const WRITER_CHUNK = 10;
 const WRITER_BUDGET_MS = 8_000;
 
 /**
- * Customers and members create a user with a password hash per row: 100 do
- * not fit in the writer budget of one page. 25 take about 5.6 s of the 8 s
- * (measured on a laptop); a slower server leaves the rest retryable.
+ * Customers and members create a user with a password hash per row, which
+ * takes almost all their time. Measured over Postgres on a laptop (u6-qa1): a
+ * page of 25 new customers took 6.6 s, and 9.4 s with the machine busy, over
+ * the 8 s of the writer. One batch of {@link WRITER_CHUNK} takes under 4 s
+ * there, and a server that needs 0.7 s per row still loads them all.
  */
-const PERSON_ROWS_PER_PAGE = 25;
+const PERSON_ROWS_PER_PAGE = WRITER_CHUNK;
 
 type RowResults = Map<number, PartyApplyRowResult[]>;
 
@@ -302,6 +308,7 @@ export abstract class PartyImportTarget<
     options: PageOptions,
     ctx: ApplyCtx,
     results: RowResults,
+    { recognising = false }: { recognising?: boolean } = {},
   ): Promise<{
     ready: { row: ImportStagingRow; prepared: BulkPreparedRow }[];
     output: BulkImportHandlerDryRunOutput | null;
@@ -338,6 +345,7 @@ export abstract class PartyImportTarget<
           orphan_variant_policy: 'ask',
         } as BulkImportDryRunContext['input'],
       }),
+      recognising,
     );
     if (!output) return { ready: [], output: null };
     const byNumber = new Map(output.rows.map((row) => [row.row_number, row]));
@@ -380,18 +388,9 @@ export abstract class PartyImportTarget<
     ) => Record<string, unknown> = () => ({}),
   ): Promise<Map<number, BulkImportApplyRowResult>> {
     const written = new Map<number, BulkImportApplyRowResult>();
-    const startedAt = this.startedAt.get(ctx) ?? Date.now();
     for (let from = 0; from < ready.length; from += WRITER_CHUNK) {
-      if (from > 0 && Date.now() - startedAt >= this.writerBudgetMs) {
-        for (const { row } of ready.slice(from)) {
-          results.set(row.id, [
-            rowError(
-              row,
-              PARTY_PAGE_TIME_CODE,
-              'Esta fila no se alcanzó a cargar. Reintenta las filas con error.',
-            ),
-          ]);
-        }
+      if (from > 0 && this.outOfTime(ctx)) {
+        this.leaveForRetry(ready.slice(from).map(({ row }) => row), results);
         break;
       }
       const chunk = ready.slice(from, from + WRITER_CHUNK);
@@ -426,19 +425,37 @@ export abstract class PartyImportTarget<
     return written;
   }
 
+  /** The page has used the time of the writer (`writerBudgetMs`). */
+  protected outOfTime(ctx: ApplyCtx): boolean {
+    return Date.now() - (this.startedAt.get(ctx) ?? Date.now()) >= this.writerBudgetMs;
+  }
+
+  /** Rows the page had no time for: nothing of them is written. */
+  protected leaveForRetry(rows: readonly ImportStagingRow[], results: RowResults): void {
+    for (const row of rows) {
+      results.set(row.id, [rowError(row, PARTY_PAGE_TIME_CODE, 'Esta fila no se alcanzó a cargar. Reintenta las filas con error.')]);
+    }
+  }
+
   /**
    * Runs `call` on the writer's own connection. A throw becomes the error of
    * its rows: outside `undo: 'exact'` the runner does not retry a page, and
    * rethrowing would drop the items of what the page already wrote.
+   *
+   * `recognising`: nothing is being written, only read to tell what a cut page
+   * left. There a failure that is not a business one says nothing about the
+   * rows, so it goes up: the caller undoes its transaction and tries later.
    */
   private async callWriter<T>(
     rows: ImportStagingRow[],
     results: RowResults,
     call: () => Promise<T>,
+    recognising = false,
   ): Promise<T | null> {
     try {
       return await call();
     } catch (error) {
+      if (recognising && !(error instanceof VendixHttpException)) throw error;
       this.logger.warn(
         `writer of "${this.key}" failed for ${rows.length} rows: ${(error as Error)?.message ?? String(error)}`,
       );
@@ -734,6 +751,21 @@ function savedAddress(data: Record<string, unknown>, saved: SavedCustomer['addre
   return rest.every(([cell, value]) => isEmptyValue(cell) || nameKey(cell) === nameKey(value));
 }
 
+/** Rows of a page in calls to the writer: each more address of a customer goes in the next one. */
+function customerBatches(rows: readonly ImportStagingRow[]): ImportStagingRow[][] {
+  const batches: ImportStagingRow[][] = [];
+  const seen = new Map<string, ImportStagingRow[]>();
+  for (const row of rows) {
+    const document = customerDocumentKey(row.data);
+    const before = (document && seen.get(document)) || [];
+    const turn = before.length > 0 && before.every((other) => bringsAnotherAddress(row.data, other.data)) ? before.length : 0;
+    if (document) seen.set(document, [...before, row]);
+    (batches[turn] ??= []).push(row);
+  }
+  // A row that repeats another one takes no turn of its own.
+  return batches.filter((batch) => batch !== undefined);
+}
+
 /** Customers (writer `CustomersBulkService.uploadCustomers`). */
 export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImportTargetAdapter> {
   override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
@@ -762,6 +794,12 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
 
   homonymOf(data: Record<string, unknown>): ImportHomonym {
     return this.adapter.homonymOf(data);
+  }
+
+  /** Another address: the writer adds it to the customer the first row creates. */
+  repeatedAdds(data: Record<string, unknown>): { record: string; adds: string } | null {
+    const [record, adds] = [customerDocumentKey(data), addressPlace(data)];
+    return record !== null && adds !== null ? { record, adds } : null;
   }
 
   planExisting(rows: ImportChosenRow[], scope: ImportChosenScope, ctx: ApplyCtx) {
@@ -817,7 +855,8 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         const person = nameKey(withCustomerPerson(row).data.person_type);
         if (person && person !== nameKey(record.person_type)) return [];
         if (!savedConsents(row.data, record)) return [];
-        return isEmptyValue(row.data.address_line_1) || record.addresses.some((address) => savedAddress(row.data, address, 'whole')) ? [row.id] : [];
+        // Half an address was never saved: it is not something missing.
+        return isEmptyValue(row.data.address_line_1) || hasIncompleteAddress(row.data, CUSTOMER_ADDRESS) || record.addresses.some((address) => savedAddress(row.data, address, 'whole')) ? [row.id] : [];
       }),
     );
   }
@@ -829,7 +868,7 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
    */
   override async adoptCreated(interrupted: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
     const out = await super.adoptCreated(interrupted, ctx);
-    const rows = interrupted.unmatched.filter((row) => !isEmptyValue(row.data.address_line_1));
+    const rows = interrupted.unmatched.filter((row) => !isEmptyValue(row.data.address_line_1) && !hasIncompleteAddress(row.data, CUSTOMER_ADDRESS));
     if (rows.length === 0) return out;
     const owners = await this.adapter.customersOfRun(rows, interrupted.matched.map(({ record_id }) => record_id), ctx);
     const records = await this.savedCustomers([...owners.values()], ctx);
@@ -854,7 +893,24 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     return new Map((records as unknown as SavedCustomer[]).map((record) => [record.id, record]));
   }
 
+  /**
+   * Rows that bring another address of a customer of the same page go after
+   * it: the dry run rejects a document it sees twice in one call.
+   */
   protected async write(
+    rows: ImportStagingRow[],
+    options: PageOptions,
+    ctx: ApplyCtx,
+    results: RowResults,
+  ): Promise<void> {
+    const asSaved = rows.map((row) => withoutIncompleteAddress(row, CUSTOMER_ADDRESS));
+    for (const [index, batch] of customerBatches(asSaved).entries()) {
+      if (index > 0 && this.outOfTime(ctx)) this.leaveForRetry(batch, results);
+      else await this.writeBatch(batch, options, ctx, results);
+    }
+  }
+
+  private async writeBatch(
     rows: ImportStagingRow[],
     options: PageOptions,
     ctx: ApplyCtx,
@@ -977,7 +1033,13 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
   protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
     if (matched.length === 0) return new Set();
     const { store_id, organization_id } = ctx.snapshot;
-    const { output } = await this.prepare(matched.map(({ row }) => row), { movement: 'create' }, ctx, new Map());
+    const { output } = await this.prepare(
+      matched.map(({ row }) => withoutIncompleteAddress(row, SUPPLIER_ADDRESS)),
+      { movement: 'create' },
+      ctx,
+      new Map(),
+      { recognising: true },
+    );
     const sent = new Map(output?.rows.map(({ row_number, data }) => [row_number, data] as const));
     const records = await ctx.tx.suppliers.findMany({
       where: { id: { in: matched.map(({ record_id }) => record_id) }, organization_id, OR: [{ store_id: null }, { store_id }] },
@@ -1004,7 +1066,12 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
     ctx: ApplyCtx,
     results: RowResults,
   ): Promise<void> {
-    const { ready } = await this.prepare(rows, options, ctx, results);
+    const { ready } = await this.prepare(
+      rows.map((row) => withoutIncompleteAddress(row, SUPPLIER_ADDRESS)),
+      options,
+      ctx,
+      results,
+    );
     // The writer resolves the supplier again by code. When it is not the one
     // of the preview there is no `before` to restore: back to «Revisar» (D2).
     const same = ready.filter(({ row, prepared }) => {
