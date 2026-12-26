@@ -227,7 +227,7 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
       ]);
     });
 
-    it('sin nada cancelado ni devuelto el reporte es el de siempre', async () => {
+    it('sin datos para saberlo, el reporte es el de siempre', async () => {
       const report = await withReversals(jest.fn().mockResolvedValue({})).getCloseReport(SESSION_ID);
       expect(report).not.toHaveProperty('reversals');
     });
