@@ -1,0 +1,268 @@
+// La cabecera y el pie quedan fijos y solo se desplazan las mesas. El cuerpo es
+// de `app-modal`, por eso `::ng-deep`, limitado a esta ventana.
+:host ::ng-deep .table-picker {
+  > .vx-window > .overflow-y-auto {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  &.has-available h3 + p {
+    color: color-mix(in srgb, var(--color-success) 62%, var(--color-text-primary));
+    font-weight: 650;
+  }
+}
+
+.tools {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 13px;
+  color: var(--color-text-secondary);
+
+  > app-icon { display: inline-flex; flex-shrink: 0; }
+  &:focus-within {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 2px var(--color-ring);
+  }
+
+  // Los estilos globales de los campos dibujan recuadro, fondo y halo propios.
+  input[type='text'] {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    border: 0 !important;
+    outline: none;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: var(--color-text-primary);
+    font-size: 14px;
+
+    &::placeholder { color: var(--color-text-secondary); }
+  }
+}
+
+.clear {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-right: -8px;
+  border-radius: 10px;
+  color: inherit;
+}
+
+// Muchas zonas: en celular se deslizan; en computador pasan a otra línea.
+.zones {
+  display: flex;
+  gap: 7px;
+  margin: 0 -16px;
+  padding: 3px 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar { display: none; }
+}
+
+.zone {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  height: 42px;
+  padding: 0 15px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--color-text-primary) 5%, var(--color-surface));
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+
+  &[aria-pressed='true'] {
+    background: var(--color-primary);
+    color: var(--color-text-on-primary);
+  }
+}
+
+small { font-size: 12px; font-weight: 700; }
+.zone small, .group-title small { opacity: 0.75; }
+
+.scroller {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 16px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: color-mix(in srgb, var(--color-text-primary) 2%, var(--color-surface));
+}
+
+.group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  margin: 16px 0 11px;
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-weight: 700;
+
+  &::before {
+    content: '';
+    width: 9px;
+    height: 9px;
+    border-radius: 9px;
+    background: var(--color-error);
+  }
+  &[data-tone='available']::before { background: var(--color-success); }
+  &[data-tone='cleaning']::before { background: rgb(var(--color-muted-rgb)); }
+}
+
+.aside {
+  margin-left: auto;
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 44px;
+  margin-top: -12px;
+  margin-bottom: -12px;
+  padding-left: 16px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  &[hidden] { display: none; }
+}
+
+// No se llama `card`: esa clase trae márgenes globales.
+.pick {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  border-radius: 20px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.15s ease;
+
+  &:hover { transform: translateY(-1px); }
+  // Fuera del aro de la mesa elegida.
+  &:focus-visible {
+    outline: 3px solid var(--color-text-primary);
+    outline-offset: 7px;
+  }
+}
+
+.zone:focus-visible,
+.clear:focus-visible,
+.toggle:focus-visible {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 1px;
+}
+
+.none,
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 16px;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.state { padding: 48px 16px; }
+
+.guests {
+  flex-shrink: 0;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-border);
+}
+
+.anon-hint,
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: color-mix(in srgb, var(--color-error) 72%, var(--color-text-primary));
+  font-size: 13px;
+
+  app-icon { display: inline-flex; flex-shrink: 0; }
+}
+.anon-hint { margin: 10px 0 0; }
+.notice { font-size: 14px; font-weight: 650; }
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 4px 4px max(4px, env(safe-area-inset-bottom));
+}
+
+.chosen {
+  min-width: 0;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+
+  small {
+    display: block;
+    color: var(--color-text-secondary);
+    font-weight: 500;
+  }
+  b { font-size: 15px; }
+}
+
+.buttons {
+  display: flex;
+  flex-shrink: 0;
+  gap: 10px;
+
+  > app-button { flex: 1 1 0; }
+}
+
+@media (min-width: 768px) {
+  .tools { flex-direction: row; align-items: center; padding: 14px 24px; }
+  .search { flex: 0 0 270px; }
+  .zones { flex: 1; flex-wrap: wrap; margin: 0; padding: 0; overflow: visible; }
+  .scroller { padding: 4px 24px 22px; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 13px; }
+  .guests { padding: 12px 24px; }
+  .foot { flex-direction: row; align-items: center; justify-content: space-between; }
+  .buttons { max-width: 60%; }
+  .buttons > app-button { flex: 0 1 auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pick { transition: none; }
+  .pick:hover { transform: none; }
+}
