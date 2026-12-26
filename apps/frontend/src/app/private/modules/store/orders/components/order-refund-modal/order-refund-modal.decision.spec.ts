@@ -361,7 +361,10 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
   });
 
   it('si todo está por reponer, lo dice en vez de «ya fueron reembolsadas»', async () => {
-    await reach([line({ available: 0, pending_replacement: 1 })]);
+    const modal = await reach([line({ available: 0, pending_replacement: 1 })]);
+    // El ayudante avanza; con la ventana vacía la persona se queda en el primer paso.
+    modal.prevStep();
+    await settle();
     expect(document.body.textContent).toContain('está por reponer');
     expect(document.body.textContent).not.toContain('ya fueron reembolsadas');
   });
