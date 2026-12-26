@@ -8990,7 +8990,12 @@ export class OrderFlowService {
       ? toCents(receivable.original_amount)
       : toCents(before.remaining_balance) + lowered;
     const rate = before.total_with_interest != null ? Number(before.interest_rate ?? 0) : 0;
-    return Math.max(totalCents - (Math.round(financed / (1 + rate)) - lowered), 0);
+    const capital = Math.round(financed / (1 + rate));
+    const neverOwed = Math.max(totalCents - (capital - lowered), 0);
+    // La orden guarda la tasa con cuatro decimales y al vender se cobró con la completa:
+    // una diferencia que cabe en ese redondeo sí se debe (hasta $50 por millón).
+    const rateRounding = rate > 0 ? Math.ceil(capital * 0.00005) + 1 : 0;
+    return neverOwed <= rateRounding ? 0 : neverOwed;
   }
 
   /** Después del commit: la contabilidad saca de la venta lo que se canceló. */

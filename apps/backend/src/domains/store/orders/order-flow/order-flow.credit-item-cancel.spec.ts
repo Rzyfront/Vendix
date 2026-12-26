@@ -407,6 +407,32 @@ describe('Venta a crédito: cancelar un producto baja la deuda en todas partes',
     });
   });
 
+  describe('crédito libre con una tasa que la orden guarda redondeada a cuatro decimales', () => {
+    // Al vender se cobra con la tasa completa (12,345 %); la orden guarda 0,1235.
+    const financed = Math.round(89700 * 1.12345 * 100) / 100;
+    const order = { total_with_interest: financed, interest_rate: 0.1235 };
+
+    it('cada producto cancelado baja la deuda completa, también el segundo', async () => {
+      const h = build({ free: financed + 8987.6, order: {
+        ...order, shipping_cost: 8000, grand_total: 97700, total_with_interest: financed + 8987.6,
+      } });
+      const owed = h.debt().order;
+      await h.cancel(A);
+      expect(h.debt().order).toBeCloseTo(owed - 35700, 2);
+      expect(h.debt().receivable).toBeCloseTo(owed - 35700, 2);
+      await h.cancel(B);
+      expect(h.debt().order).toBeCloseTo(owed - 89700, 2);
+    });
+
+    it('lo que agregó «Modificar» se sigue sin restar', async () => {
+      const free = Math.round(54000 * 1.12345 * 100) / 100;
+      const h = build({ free, order: { ...order, total_with_interest: free } });
+      await h.cancel(A);
+      // El redondeo de la tasa no convierte un producto agregado en deuda.
+      expect(Math.abs(h.debt().order - free)).toBeLessThan(0.01);
+    });
+  });
+
   it('crédito libre: dos productos seguidos bajan cada uno su valor', async () => {
     const h = build({ free: 97700, order: { shipping_cost: 8000, grand_total: 97700 } });
     await h.cancel(A);
