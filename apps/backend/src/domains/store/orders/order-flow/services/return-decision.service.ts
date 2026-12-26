@@ -8,6 +8,7 @@ import { SerialNumberEnforcementService } from '../../../inventory/serial-number
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
 import {
   OrderStockCommitService,
+  soldCostOf,
   type SoldSerial,
 } from '../../../inventory/shared/services/order-stock-commit.service';
 import { SellableStockAllocator } from '../../../inventory/shared/services/sellable-stock-allocator.service';
@@ -350,7 +351,7 @@ export class ReturnDecisionService {
         where: { id: row.id },
         data: {
           replacement_status: 'delivered',
-          replacement_cost: replaced.total_cost,
+          replacement_cost: replaced.total_cost + replaced.untracked_cost,
           replacement_serials: csv(replaced.serials),
           replacement_at: new Date(),
           replacement_by_user_id: user.id,
@@ -455,14 +456,15 @@ export class ReturnDecisionService {
           location_id: inventory_action === 'no_return'
             ? null
             : (moved?.location_id ?? applied?.location_id ?? input.location_id ?? null),
-          returned_cost: moved?.returned_cost ?? 0,
+          // Lo que no pasó por el inventario cuenta en los reportes, no en los asientos.
+          returned_cost: moved ? moved.returned_cost + moved.untracked_cost : 0,
           returned_serials: moved?.returned_serials ?? null,
           decided_by_user_id: user_id,
           ...(input.decision === 'replace'
             ? moved?.replaced
               ? {
                   replacement_status: 'delivered',
-                  replacement_cost: moved.replaced.total_cost,
+                  replacement_cost: moved.replaced.total_cost + moved.replaced.untracked_cost,
                   replacement_serials: csv(moved.replaced.serials),
                   replacement_at: new Date(),
                   replacement_by_user_id: user_id,
@@ -530,7 +532,9 @@ export class ReturnDecisionService {
           order_item_id: line.id, available: limits.available,
         });
       }
-      return { location_id: null, returned_cost: 0, returned_serials: null, replaced: null };
+      return {
+        location_id: null, returned_cost: 0, untracked_cost: 0, returned_serials: null, replaced: null,
+      };
     }
     if (!this.isDelivered(order, line)) {
       throw new VendixHttpException(ErrorCodes.RET_DECISION_NOT_DELIVERED_001);
@@ -561,7 +565,11 @@ export class ReturnDecisionService {
 
   // ─── MERCANCÍA ──────────────────────────────────────────────
 
-  /** Lo que devolvió el cliente: vuelve a la venta, queda como dañado o no volvió. */
+  /**
+   * Lo que devolvió el cliente: vuelve a la venta, queda como dañado o no volvió.
+   * `untracked_cost` es el costo que llevaba la venta de lo que vuelve a venderse sin
+   * pasar por el inventario.
+   */
   private async takeBack(
     tx: Tx,
     order: Order,
@@ -570,9 +578,15 @@ export class ReturnDecisionService {
     reason: string,
     user_id: number,
     after: AfterCommit,
-  ): Promise<{ location_id: number | null; returned_cost: number; returned_serials: string | null }> {
-    const nothing = { location_id: null, returned_cost: 0, returned_serials: null };
-    if (line.product_id == null) return nothing;
+  ): Promise<{
+    location_id: number | null;
+    returned_cost: number;
+    untracked_cost: number;
+    returned_serials: string | null;
+  }> {
+    const nothing = { location_id: null, returned_cost: 0, untracked_cost: 0, returned_serials: null };
+    const sold_cost = input.inventory_action === 'restock' ? soldCostOf(line, input.quantity) : 0;
+    if (line.product_id == null) return { ...nothing, untracked_cost: sold_cost };
     if (input.inventory_action === 'no_return') {
       return input.decision === 'replace'
         ? { ...nothing, returned_serials: await this.dropReplacedSerials(tx, line, input) }
@@ -581,12 +595,11 @@ export class ReturnDecisionService {
     const is_restock = input.inventory_action === 'restock';
     const text = `Devolución del pedido ${order.order_number}: ${reason}`;
     if (line.products?.product_type === 'prepared' && line.skip_kds !== true) {
-      return {
-        ...nothing,
-        returned_cost: is_restock
-          ? await this.takeDishBack(tx, order, line, input.quantity, text, user_id, after)
-          : 0,
-      };
+      if (!is_restock) return nothing;
+      const cost = await this.takeDishBack(tx, order, line, input.quantity, text, user_id, after);
+      return cost === null
+        ? { ...nothing, untracked_cost: sold_cost }
+        : { ...nothing, returned_cost: cost };
     }
     if (is_restock) await assertComboRestockSupported(tx, line);
     const location_id = input.location_id
@@ -596,11 +609,13 @@ export class ReturnDecisionService {
         );
     // Nunca salió del inventario: no hay nada que devolverle.
     if (!lineConsumesOwnStock(line) && line.inventory_committed !== true) {
-      return { ...nothing, location_id };
+      const is_untracked = is_restock && (await this.stockCommit.consumedByLine(line, tx)).length === 0;
+      return { ...nothing, location_id, untracked_cost: is_untracked ? sold_cost : 0 };
     }
     const quantity = this.stockUnits(line, input.quantity);
     const returned_serials = await this.takeSerialsBack(tx, line, quantity, input);
     let returned_cost = 0;
+    let untracked_cost = 0;
     if (is_restock) {
       const units_before = await this.unitsRestockedBefore(tx, line.id);
       const moved = await this.stockLevels.updateStock(
@@ -619,6 +634,7 @@ export class ReturnDecisionService {
         tx,
       );
       returned_cost = Math.abs(Number(moved?.cost_snapshot?.total_cost ?? 0));
+      if (!moved?.stock_level) untracked_cost = sold_cost;
       // Las adiciones vuelven con el producto: su costo también.
       returned_cost += await restockStockLineAddons(tx, this.stockLevels, {
         order_item_id: line.id,
@@ -642,10 +658,13 @@ export class ReturnDecisionService {
         tx,
       );
     }
-    return { location_id, returned_cost, returned_serials };
+    return { location_id, returned_cost, untracked_cost, returned_serials };
   }
 
-  /** Un plato no vuelve como plato: vuelven sus insumos, a lo que costaron. */
+  /**
+   * Un plato no vuelve como plato: vuelven sus insumos, a lo que costaron. `null` si la
+   * venta no sacó ninguno.
+   */
   private async takeDishBack(
     tx: Tx,
     order: Order,
@@ -654,11 +673,13 @@ export class ReturnDecisionService {
     reason: string,
     user_id: number,
     after: AfterCommit,
-  ): Promise<number> {
+  ): Promise<number | null> {
+    const leaves = await this.stockCommit.consumedByLine(line, tx);
+    if (leaves.length === 0) return null;
     const before = await this.unitsRestockedBefore(tx, line.id);
     const sold = Number(line.quantity);
     let total = 0;
-    for (const leaf of await this.stockCommit.consumedByLine(line, tx)) {
+    for (const leaf of leaves) {
       const share = (count: number) => Math.round((leaf.quantity * count) / sold);
       const quantity = share(Math.min(sold, before + units)) - share(before);
       if (quantity <= 0) continue;

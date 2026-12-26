@@ -117,6 +117,7 @@ export interface ReplacedLine {
   product_name: string | null;
   quantity: number;
   stock_units_consumed: number | null;
+  cost_price: Prisma.Decimal | null;
   fulfillment_destination: string | null;
   inventory_committed: boolean | null;
   inventory_consumed_at_fire: boolean | null;
@@ -127,6 +128,14 @@ export interface ReplacedLine {
   } | null;
   product_variants: { track_inventory_override: boolean | null } | null;
 }
+
+/** Lo que `units` le costaron a la venta: la regla de `lineCogsSql`. */
+export const soldCostOf = (
+  line: Pick<ReplacedLine, 'quantity' | 'stock_units_consumed' | 'cost_price'>,
+  units: number,
+): number =>
+  (Number(line.cost_price ?? 0) * (line.stock_units_consumed ?? line.quantity) * units) /
+  line.quantity;
 
 export interface CommitResult {
   totalCost: number;
@@ -837,6 +846,8 @@ export class OrderStockCommitService {
    * en proporción a `units`. No marca la línea vendida: sus movimientos siguen siendo
    * solo los de la venta, que son la base de un reembolso posterior.
    * Sin existencias lanza `INV_STOCK_002`, salvo que la tienda permita sobreventa.
+   * `untracked_cost` es lo que costó sin pasar por el inventario (producto sin control,
+   * servicio): completa el costo que llevaba la venta y no se asienta.
    */
   async commitReplacement(
     line: ReplacedLine,
@@ -849,11 +860,12 @@ export class OrderStockCommitService {
       afterCommit: Array<() => void>;
     },
     tx: Prisma.TransactionClient,
-  ): Promise<{ total_cost: number; serials: SoldSerial[] }> {
+  ): Promise<{ total_cost: number; untracked_cost: number; serials: SoldSerial[] }> {
     const serials: SoldSerial[] = [];
     const policy = await this.stockValidator!.resolveInventoryPolicy(opts.store_id, tx);
     const own = (row: { product_id: number }) => row.product_id === line.product_id;
     const leaves = await this.replacementLeaves(line, units, opts.store_id, tx);
+    const sold_leaves = leaves.length;
     const addons = await stockLineAddonConsumption(tx, line.id);
     for (const addon of addons ? await addons.of(units) : []) {
       leaves.push({
@@ -891,9 +903,12 @@ export class OrderStockCommitService {
       : null;
 
     let total_cost = 0;
-    for (const leaf of leaves) {
+    let sold_cost = 0;
+    let is_untracked = sold_leaves === 0;
+    for (const [index, leaf] of leaves.entries()) {
       const product = products.find((row) => row.id === leaf.product_id);
       const variant = variants.find((row) => row.id === leaf.product_variant_id);
+      const track_inventory = !!(variant?.track_inventory_override ?? product?.track_inventory);
       // Un insumo sigue la regla de cocina de la tienda, igual que al venderlo.
       const allow_negative =
         policy.allowOversell ||
@@ -903,7 +918,7 @@ export class OrderStockCommitService {
           product_id: leaf.product_id,
           product_variant_id: leaf.product_variant_id,
           quantity: leaf.quantity,
-          track_inventory: !!(variant?.track_inventory_override ?? product?.track_inventory),
+          track_inventory,
           product_type: product?.product_type ?? null,
           product_name: own(leaf) ? line.product_name : (product?.name ?? null),
           order_item_id: null,
@@ -929,8 +944,17 @@ export class OrderStockCommitService {
         tx,
       );
       total_cost += res.cost;
+      // Las adiciones no hacen parte del costo de la venta.
+      if (index < sold_leaves) {
+        sold_cost += res.cost;
+        if (!track_inventory || product?.product_type === 'service') is_untracked = true;
+      }
     }
-    return { total_cost, serials };
+    return {
+      total_cost,
+      untracked_cost: is_untracked ? Math.max(0, soldCostOf(line, units) - sold_cost) : 0,
+      serials,
+    };
   }
 
   /**

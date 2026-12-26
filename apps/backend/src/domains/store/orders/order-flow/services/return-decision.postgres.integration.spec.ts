@@ -938,6 +938,100 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect((await summary(12)).without_refund).toMatchObject({ replaced_units: 1, store_cost: 600 });
     });
 
+    it('sin control de inventario, reponer cuesta lo que costó en la venta, sin asiento', async () => {
+      const shop = await openShop();
+      const free = { track_inventory: false };
+      const plain = await addProduct(shop, 0, free);
+      const service = await addProduct(shop, 0, { ...free, product_type: 'service' });
+      const dish = await addProduct(shop, 0, { ...free, product_type: 'prepared' });
+      const [soap, card] = [await addProduct(shop), await addProduct(shop, 0, free)];
+      const kit = await addProduct(shop, 0, { ...free, is_combo: true });
+      await db.recipes.create({
+        data: {
+          store_id: shop.storeId, product_id: kit, yield_quantity: 1, yield_unit: 'un', is_active: true,
+          items: {
+            create: [
+              { component_product_id: soap, quantity: 1 }, { component_product_id: card, quantity: 1 },
+            ],
+          },
+        } as any,
+      });
+      const at = new Date('2025-11-20T15:00:00Z');
+      const day = () =>
+        db.order_return_decisions.updateMany({
+          where: { store_id: shop.storeId }, data: { created_at: at },
+        });
+      const delivered = () =>
+        db.order_return_decisions.updateMany({
+          where: { store_id: shop.storeId, replacement_status: 'delivered' },
+          data: { replacement_at: at },
+        });
+      const seen = async () => {
+        await day();
+        await delivered();
+        const summary = await as(shop, () => analytics.getRefundsSummary(month(11)));
+        return [summary.without_refund.store_cost, (await profit(shop, 11)).costs.cost_of_goods_sold];
+      };
+      const sold = (product_id: number, extra: object = {}) =>
+        sell(shop, [{ product_id, quantity: 2, extra: { cost_price: 600, ...extra } }]);
+
+      const damaged = await sold(plain);
+      await decide(damaged, [line(damaged.items[0], 'replace', 'write_off')]);
+      expect(costs).toEqual([]);
+      expect(await seen()).toEqual([600, 600]);
+
+      // Uno por otro igual no cuesta; lo que asume el cliente y vuelve baja el costo.
+      const swapped = await sold(plain);
+      await decide(swapped, [line(swapped.items[0], 'replace', 'restock')]);
+      expect(await seen()).toEqual([600, 600]);
+      await decide(swapped, [line(swapped.items[0], 'customer_assumes', 'restock')]);
+      expect(await seen()).toEqual([600, 0]);
+
+      // Entregada después, y por paquete de 6.
+      const packed = await sold(plain, { stock_units_consumed: 12, cost_price: 100 });
+      await decide(packed, [line(packed.items[0], 'replace', 'write_off', { replace_later: true })]);
+      expect(await seen()).toEqual([600, 0]);
+      const [pending] = await rowsOf(packed);
+      await as(shop, () => returns.deliver(packed.id, pending.id, {}, user));
+      expect(await seen()).toEqual([1200, 600]);
+
+      for (const product of [service, dish]) {
+        const sale = await sold(product);
+        await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      }
+      expect(await seen()).toEqual([2400, 1800]);
+      const cooked = await sold(dish);
+      await decide(cooked, [line(cooked.items[0], 'replace', 'restock')]);
+      expect(await seen()).toEqual([2400, 1800]);
+      expect(costs).toEqual([]);
+
+      // Combo con una parte controlada: lo que falta sale de lo que costó en la venta.
+      const combo = await sold(kit, { cost_price: 1000 });
+      await decide(combo, [line(combo.items[0], 'replace', 'write_off')]);
+      expect(costs).toMatchObject([{ movement: 'delivered', total_cost: 600 }]);
+      expect(await seen()).toEqual([3400, 2800]);
+    });
+
+    it('el detalle va del más reciente al más antiguo por la fecha que muestra', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product, quantity: 3 }]);
+      await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'no_return')]);
+      const [late, assumed] = await rowsOf(sale);
+      await db.order_return_decisions.update({
+        where: { id: late.id },
+        data: { created_at: new Date('2025-11-02T15:00:00Z'), replacement_at: new Date('2025-11-25T15:00:00Z') },
+      });
+      await db.order_return_decisions.update({
+        where: { id: assumed.id }, data: { created_at: new Date('2025-11-10T15:00:00Z') },
+      });
+      const page = (n: number) =>
+        as(shop, () => analytics.getReturnsWithoutRefundList({ ...month(11), page: n, limit: 1 }));
+      expect(await page(1)).toMatchObject({ total: 2, data: [{ id: late.id }] });
+      expect(await page(2)).toMatchObject({ total: 2, data: [{ id: assumed.id }] });
+    });
+
     it('con adiciones, lo que vuelve baja el costo de la venta y no más', async () => {
       const shop = await openShop();
       const [product, addon] = [await addProduct(shop), await addProduct(shop)];
