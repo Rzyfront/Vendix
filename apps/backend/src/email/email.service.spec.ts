@@ -1,6 +1,6 @@
-// The shared node_modules of the worktrees may lack nodemailer; providers are
-// replaced by a mock below, so a virtual module is enough.
-jest.mock('nodemailer', () => ({ createTransport: jest.fn() }), { virtual: true });
+// Not `virtual`: nodemailer is installed, and a virtual mock is skipped when an
+// earlier spec of the same Jest worker already resolved the real package.
+jest.mock('nodemailer', () => ({ createTransport: jest.fn() }));
 
 import { createTransport } from 'nodemailer';
 import { EmailService } from './email.service';
