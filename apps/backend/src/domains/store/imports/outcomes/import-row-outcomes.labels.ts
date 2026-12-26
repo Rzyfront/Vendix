@@ -11,6 +11,7 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   multi_variant_cell: 'La fila trae varias variantes en una celda y no se sabe de cuál es la cantidad.',
   stock_not_tracked: 'El producto no controla inventario.',
   count_excluded: 'Elegiste no cargar los conteos: su inventario no cambió.',
+  IMPORT_APPROVAL_REJECTED: 'El conteo no fue aprobado: su inventario no cambió.',
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
   [IMPORT_OUTCOME_CODES.stockOfExisting]:
     'El producto ya estaba en la tienda: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla.',
@@ -48,6 +49,8 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   [IMPORT_CHOICE_CODES.keyRequired]: 'Para crearlo aparte, la fila necesita su propio código o documento.',
   invalid_sale_price: 'El precio de oferta debe ser mayor que 0 y menor que el precio de venta.',
   tax_not_allowed: 'Los impuestos de la fila no se pueden usar juntos en un producto.',
+  lodging_product: 'Es la noche de un tipo de habitación: su nombre y su estado se cambian desde Hotelería.',
+  sale_not_allowed: 'Un insumo o un producto de uso interno no lleva precio de venta ni oferta.',
   variant_not_allowed: 'A ese producto no se le pueden agregar variantes ahora.',
   variant_repeated: 'El producto ya tiene esa variante con otro SKU.',
   incomplete_address: 'A la dirección le falta la ciudad.',

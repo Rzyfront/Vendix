@@ -291,28 +291,31 @@ export const emptyOutcomes = (): ImportOutcomeCounts =>
   Object.fromEntries(IMPORT_ROW_OUTCOMES.map((outcome) => [outcome, 0])) as ImportOutcomeCounts;
 
 /**
- * Why the stock of the created rows was not loaded: the reason is in the
- * notice of the staging. Both sides are grouped by row instead of joined: a
+ * Why the stock of the rows created and of the ones updated was not loaded:
+ * the reason is in the notice the load leaves in the staging (the preview may
+ * leave one of its own before it, without a reason). Both sides are grouped by row instead of joined: a
  * join turns quadratic while Postgres has no statistics of the run.
  */
-function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; reason: string; n: number }[]> {
+function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; outcome: 'created' | 'updated'; reason: string; n: number }[]> {
   const store = { store_id: run.store_id };
   return importScopedQueryRaw(
     tx,
-    importScopedSql`SELECT p.table_id::text AS table_id, p.reason, COUNT(*)::int AS n
+    importScopedSql`SELECT p.table_id::text AS table_id, p.outcome, p.reason, COUNT(*)::int AS n
       FROM (
-        SELECT MAX(x.table_id) AS table_id, MAX(x.reason) AS reason
+        SELECT MAX(x.table_id) AS table_id, MAX(x.outcome) AS outcome, MAX(x.reason) AS reason
         FROM (
-          SELECT o."source_id", o."table_key", o."row_number", NULL::bigint AS table_id, NULL::text AS reason
+          SELECT o."source_id", o."table_key", o."row_number", o."outcome", NULL::bigint AS table_id, NULL::text AS reason
           FROM "import_row_outcomes" o
           WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."failure_code" = ${IMPORT_STOCK_NOT_LOADED}
-            AND o."outcome" = 'created'
+            AND o."outcome" IN ('created', 'updated')
           UNION ALL
-          SELECT t."source_id", t."table_key", s."row_number", t."id", COALESCE(${safeCode(Prisma.sql`i.issue ->> 'reason'`)}, 'other')
+          SELECT t."source_id", t."table_key", s."row_number", NULL::text, t."id", COALESCE(${safeCode(Prisma.sql`i.issue ->> 'reason'`)}, 'other')
           FROM "import_staging_rows" s
           JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
           CROSS JOIN LATERAL (
-            SELECT e AS issue FROM jsonb_array_elements(s."errors") e WHERE e ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} LIMIT 1
+            SELECT e.issue FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS e(issue, n)
+            WHERE e.issue ->> 'code' = ${IMPORT_STOCK_NOT_LOADED}
+            ORDER BY (e.issue ->> 'reason') IS NULL, e.n DESC LIMIT 1
           ) i
           WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')} AND NOT ${isReplaced}
             AND s."errors" @> ${JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED }])}::jsonb
@@ -320,7 +323,7 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; reason: str
         GROUP BY x."source_id", x."table_key", x."row_number"
         HAVING COUNT(*) = 2
       ) p
-      GROUP BY p.table_id, p.reason`,
+      GROUP BY p.table_id, p.outcome, p.reason`,
   );
 }
 
@@ -347,7 +350,7 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
         AND (t."row_ledger" IS NOT NULL OR NOT t."is_manual")
       ORDER BY t."id"`,
   );
-  const reasons = rows.some((row) => row.no_stock > 0) ? await stockReasons(tx, run) : [];
+  const reasons = rows.some((row) => row.no_stock + row.kept_stock > 0) ? await stockReasons(tx, run) : [];
   const tables = new Map<string, ImportStoredTableTally>();
   const total: ImportRunTally['total'] = { received: 0, outcomes: emptyOutcomes(), created_without_stock: 0 };
   for (const row of rows) {
@@ -374,16 +377,26 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
       total.updated_without_stock = (total.updated_without_stock ?? 0) + row.kept_stock;
     }
   }
-  for (const { table_id, reason, n } of reasons) {
+  for (const { table_id, outcome, reason, n } of reasons) {
     const table = tables.get(table_id);
-    if (table) table.stock_reasons[reason] = n;
+    if (!table) continue;
+    if (outcome === 'created') table.stock_reasons[reason] = n;
+    else table.updated_stock_reasons = { ...table.updated_stock_reasons, [reason]: n };
   }
   // Once the staging is purged nobody can say why again: what an earlier close kept stays.
-  const unexplained = [...tables.values()].filter((t) => t.created_without_stock > 0 && Object.keys(t.stock_reasons).length === 0);
+  const unexplained = [...tables.values()].filter(
+    (t) => (t.created_without_stock > 0 && Object.keys(t.stock_reasons).length === 0) || (t.updated_without_stock && !t.updated_stock_reasons),
+  );
   if (unexplained.length > 0) {
     const stored = await tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { tally: true } });
-    const kept = new Map(((stored?.tally as unknown as ImportRunTally | null)?.tables ?? []).map((t) => [t.table_id, t.stock_reasons]));
-    for (const table of unexplained) table.stock_reasons = { ...(kept.get(table.table_id) ?? {}) };
+    const kept = new Map(((stored?.tally as unknown as ImportRunTally | null)?.tables ?? []).map((t) => [t.table_id, t]));
+    for (const table of unexplained) {
+      const earlier = kept.get(table.table_id);
+      if (table.created_without_stock > 0 && Object.keys(table.stock_reasons).length === 0) table.stock_reasons = { ...earlier?.stock_reasons };
+      if (table.updated_without_stock && !table.updated_stock_reasons && earlier?.updated_stock_reasons) {
+        table.updated_stock_reasons = { ...earlier.updated_stock_reasons };
+      }
+    }
   }
   const list = [...tables.values()];
   return { tables: list, total, uncounted_tables: list.filter((t) => t.received === null).length };
