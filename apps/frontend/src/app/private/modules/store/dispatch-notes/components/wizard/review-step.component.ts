@@ -147,7 +147,7 @@ import { customerDisplayName } from '../../../../../../shared/utils/customer-dis
                   {{ item.dispatched_quantity }} x {{ item.unit_price | currency }}
                 </span>
                 <span class="font-medium text-[var(--color-text-primary)] whitespace-nowrap shrink-0 min-w-[4.5rem] text-right">
-                  {{ (item.unit_price * item.dispatched_quantity) | currency }}
+                  {{ wizardService.lineValue(item) | currency }}
                 </span>
               </div>
             }

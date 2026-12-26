@@ -11,6 +11,7 @@ import { DispatchAnalyticsService } from '../../analytics/services/dispatch-anal
 import { CarrierDeliveryService } from '../../carrier/carrier-delivery.service';
 import { DispatchRouteDataProvider } from '../../print-formats/providers/dispatch-route.provider';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
+import { DispatchNotesService } from '../../dispatch-notes/dispatch-notes.service';
 import { DispatchNoteFlowService } from '../../dispatch-notes/dispatch-note-flow/dispatch-note-flow.service';
 import { DispatchNoteEventsListener } from '../../dispatch-notes/listeners/dispatch-note-events.listener';
 import { DispatchNumberGenerator } from '../../dispatch-notes/utils/dispatch-number-generator';
@@ -684,6 +685,133 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     );
     expect(Number(invoice.total_amount)).toBe(3000);
     expect(invoice.invoice_items.map((i: any) => Number(i.quantity))).toEqual([3]);
+  });
+
+  describe('orden con queso por kilo y huevos por docena (I17)', () => {
+    const dispatchNotes = new DispatchNotesService(
+      prisma,
+      new DispatchNumberGenerator(prisma),
+      {} as any,
+      { emit: jest.fn() } as any,
+      validator,
+      {} as any,
+      {} as any,
+      { recomputeOrderFulfillment: async () => undefined } as any,
+    );
+
+    /** $42.119 por unidad + 500 g a $20.000/kg + 24 huevos a $6.000/docena = $64.119. */
+    async function measuredRoute(egg_units: number, advance = 0): Promise<Trip> {
+      const trip = await openRoute();
+      const location = await db.inventory_locations.findFirstOrThrow({
+        where: { store_id: trip.store_id },
+      });
+      const sku = async (name: string, base_price: number, price_unit_quantity: number) =>
+        db.products.create({
+          data: {
+            store_id: trip.store_id, name, slug: `${name}-${trip.order_id}`, base_price, price_unit_quantity,
+            track_inventory: true, stock_quantity: 1000,
+            stock_levels: {
+              create: { location_id: location.id, quantity_on_hand: 1000, quantity_available: 1000 },
+            },
+          },
+        });
+      const eggs = await sku('huevo', 6000, 12);
+      const cheese = await sku('queso', 20000, 1000);
+      const box = await sku('caja', 42119, 1);
+      const order = await db.orders.create({
+        data: {
+          store_id: trip.store_id, order_number: `I17-${trip.order_id}`, customer_id,
+          state: 'processing', channel: 'pos', delivery_type: 'pickup',
+          subtotal_amount: 64119, grand_total: 64119,
+          remaining_balance: 64119 - advance, total_paid: advance,
+          ...(advance > 0
+            ? { payments: { create: { amount: advance, state: 'succeeded', currency: 'COP' } } }
+            : {}),
+          order_items: {
+            create: [
+              { product_id: eggs.id, product_name: 'Huevo', quantity: 24, unit_price: 6000, total_price: 12000, price_unit_quantity: 12 },
+              { product_id: cheese.id, product_name: 'Queso', quantity: 500, unit_price: 20000, total_price: 10000, price_unit_quantity: 1000 },
+              { product_id: box.id, product_name: 'Caja', quantity: 1, unit_price: 42119, total_price: 42119 },
+            ],
+          },
+        },
+        include: { order_items: { orderBy: { id: 'asc' } } },
+      });
+      const [egg_line, cheese_line, box_line] = order.order_items;
+      const note: any = await asStaff(trip.store_id, () =>
+        dispatchNotes.createFromOrder(order.id, {
+          target_status: 'confirmed',
+          items: [
+            { order_item_id: egg_line.id, dispatched_quantity: egg_units, location_id: location.id },
+            { order_item_id: cheese_line.id, dispatched_quantity: 500, location_id: location.id },
+            { order_item_id: box_line.id, dispatched_quantity: 1, location_id: location.id },
+          ],
+        } as any),
+      );
+      const stop = await db.dispatch_route_stops.create({
+        data: { route_id: trip.route_id, dispatch_note_id: note.id, stop_sequence: 2 },
+      });
+      return {
+        ...trip,
+        stop_id: stop.id,
+        order_id: order.id,
+        order_item_id: egg_line.id,
+        product_id: eggs.id,
+        line_id: note.dispatch_note_items.find((l: any) => l.product_id === eggs.id).id,
+      };
+    }
+    const tenEggsBack = (trip: Trip, collected_amount: number) => ({
+      ...partial(trip),
+      partial_items: [
+        {
+          dispatch_note_item_id: trip.line_id,
+          undelivered_quantity: 10,
+          reason: 'rejected_by_customer',
+          disposition: 'restock',
+        },
+      ],
+      collected_amount,
+    });
+    const noteOf = async (trip: Trip) =>
+      Number(
+        (await db.dispatch_notes.findFirstOrThrow({ where: { order_id: trip.order_id } })).grand_total,
+      );
+
+    // Los 4 huevos que no salieron ($2.000) siguen en el saldo de la orden.
+    it('remisión de $62.119; vuelven 10 huevos por $5.000 y se cobra lo demás', async () => {
+      const trip = await measuredRoute(20);
+      expect(await noteOf(trip)).toBe(62119);
+      await expect(settle(trip, tenEggsBack(trip, 4119))).rejects.toMatchObject({
+        errorCode: 'DISPATCH_ROUTE_COLLECTION_MISMATCH',
+      });
+      await settle(trip, tenEggsBack(trip, 57119));
+      await drain();
+      const [ret] = await returns(trip);
+      expect(Number(ret.grand_total)).toBe(5000);
+      expect(await outcome(trip)).toMatchObject({ debt: 2000, payments: [[57119, 0]] });
+    });
+
+    it('con abono previo se descuenta lo mismo y la factura sale por lo entregado', async () => {
+      const trip = await measuredRoute(24, 20000);
+      expect(await noteOf(trip)).toBe(64119);
+      await settle(trip, tenEggsBack(trip, 39119));
+      await drain();
+      expect(await outcome(trip)).toMatchObject({ debt: 0, payments: [[20000, 0], [39119, 0]] });
+      const invoice = await asStaff(trip.store_id, () => invoicing.createFromOrder(trip.order_id));
+      expect(Number(invoice.total_amount)).toBe(59119);
+    });
+
+    it('dos toques a la vez dejan un pago y una devolución', async () => {
+      const trip = await measuredRoute(20);
+      const taps = await Promise.allSettled([
+        settle(trip, tenEggsBack(trip, 57119)),
+        settle(trip, tenEggsBack(trip, 57119)),
+      ]);
+      await drain();
+      expect(taps.filter((tap) => tap.status === 'fulfilled')).toHaveLength(1);
+      expect((await returns(trip)).map((ret) => Number(ret.grand_total))).toEqual([5000]);
+      expect(await outcome(trip)).toMatchObject({ debt: 2000, payments: [[57119, 0]] });
+    });
   });
 
   it('reembolsar lo que ya volvió por la ruta no repone la bodega otra vez', async () => {

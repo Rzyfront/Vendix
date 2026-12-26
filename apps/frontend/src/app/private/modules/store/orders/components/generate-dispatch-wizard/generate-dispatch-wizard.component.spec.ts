@@ -93,6 +93,19 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
     expect(wizard.quantities()).toEqual({ 7: 1, 8: 1 });
   });
 
+  it('I17: queso por kilo y huevos por docena valen lo mismo que en la orden', () => {
+    const { wizard, show } = open();
+    show(1, [
+      { id: 21, product_name: 'Queso', quantity: 500, unit_price: 20000, total_price: 10000, price_unit_quantity: 1000, price_unit_code_snapshot: 'kg' },
+      { id: 22, product_name: 'Huevo', quantity: 24, unit_price: 6000, total_price: 12000, price_unit_quantity: 12 },
+      chair,
+    ]);
+    expect(wizard.totalToDispatch()).toBe(22400);
+    wizard.onQuantityChange(wizard.itemRows()[1], 20);
+    expect(wizard.totalToDispatch()).toBe(20400);
+    expect(wizard.itemRows().map((row) => row.price_unit)).toEqual(['kg', null, null]);
+  });
+
   it('una línea cancelada o quitada sale de la remisión', () => {
     const { wizard, show } = open();
     show(1, [chair, table]);
