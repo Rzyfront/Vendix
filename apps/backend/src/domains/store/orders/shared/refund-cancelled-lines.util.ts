@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 /** Un pedido con dinero devuelto que quedó como descuento no se vuelve a calcular. */
 export const RETURNED_DISCOUNT_EDIT_MESSAGE =
-  'No se pueden cambiar los productos: este pedido tiene dinero devuelto que quedó como descuento.';
+  'Este pedido tiene dinero devuelto que quedó como descuento: ya no se pueden cambiar sus productos. Si lo vas a cobrar, cobra lo que falta desde el detalle de la orden.';
 
 /** Campos de `refund_items` que necesita `refundedOnCancelledLines`. */
 export const REFUND_ITEMS_NET_SELECT = {

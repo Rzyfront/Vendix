@@ -4245,6 +4245,9 @@ describe('OrdersService', () => {
       t.refunds.findMany.mockResolvedValue([{ amount: '20.00', order_discount_amount: '20.00' }]);
       await expect(call(t, 100)).rejects.toMatchObject({
         errorCode: ErrorCodes.ORD_EDIT_NOT_ALLOWED_001.code,
+        message: expect.stringMatching(
+          /no se pueden cambiar sus productos.*cobra lo que falta desde el detalle de la orden/i,
+        ),
       });
     });
 

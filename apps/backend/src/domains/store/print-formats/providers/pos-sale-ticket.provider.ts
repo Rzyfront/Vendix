@@ -812,6 +812,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
             ...(onCancelledLines > 0
               ? { refunded_on_cancelled_amount: onCancelledLines }
               : {}),
+            ...(refunds.some(asDiscount) ? { discounted_from_total: true } : {}),
             refunded_amount_formatted: this.formatOrderMoney(refundedAmount),
             nc_covered_amount: ncCoveredAmount,
             nc_covered_amount_formatted:

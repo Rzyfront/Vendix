@@ -4703,6 +4703,41 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     return { state, update, error, ship };
   };
 
+  describe('«Actualizar» un pedido que conserva parte de un abono devuelto', () => {
+    const save = async (states: string[]) => {
+      const { update, error } = prepareShippingEdit();
+      const order = {
+        id: 700, order_number: 'POS-7', state: 'created',
+        payments: states.map((state, id) => ({ id, state, amount: 40000 })),
+      };
+      update.and.returnValue(of(order));
+      const emitted = jasmine.createSpy('editorUpdated');
+      component.editorUpdated.subscribe(emitted);
+      component.onPrimaryConfirm();
+      await Promise.resolve();
+      expect(emitted).toHaveBeenCalledOnceWith(order as any);
+      return error;
+    };
+
+    it('no pasa a cobrar: manda a cobrar desde el detalle de la orden', async () => {
+      const error = await save(['partially_refunded', 'cancelled']);
+
+      expect(error).toHaveBeenCalledOnceWith(
+        'La orden POS-7 tiene un abono devuelto en parte. Cobra lo que falta desde el detalle de la orden.',
+      );
+      expect((component as any).postEditPaymentMode()).toBeFalse();
+    });
+
+    for (const state of ['', 'pending', 'failed', 'cancelled', 'refunded', 'succeeded']) {
+      it(`con pago «${state || 'ninguno'}» pasa a cobrar igual que siempre`, async () => {
+        const error = await save(state ? [state] : []);
+
+        expect(error).not.toHaveBeenCalled();
+        expect((component as any).postEditPaymentMode()).toBeTrue();
+      });
+    }
+  });
+
   it('QUI-1224: al guardar una orden modificada, la caja conserva su presentación', () => {
     const { state, update } = prepareShippingEdit();
     const base = { itemType: 'product', quantity: 1, taxAmount: 0 };
