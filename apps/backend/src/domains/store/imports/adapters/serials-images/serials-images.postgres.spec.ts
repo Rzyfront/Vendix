@@ -36,7 +36,7 @@ import { ImportApplyRunner } from '../../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../../apply/import-apply.types';
 import type { ImportTransactionOptions } from '../../contracts/import-decisions';
 import type { ImportTargetHandler } from '../../contracts/import-target-handler.types';
-import { IMPORT_ANALYZE_AI_QUEUE, IMPORT_ANALYZE_QUEUE, IMPORT_APPLY_QUEUE, type ImportRunItem, type ImportTargetKey } from '../../contracts/imports-contract';
+import { IMPORT_ANALYZE_AI_QUEUE, IMPORT_ANALYZE_QUEUE, IMPORT_APPLY_QUEUE, type ImportRunItem, type ImportTargetKey, type RevertOutcome } from '../../contracts/imports-contract';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { GenericDocumentExtractor, StateImportAiReadPause } from '../../extract/document/generic-document.extractor';
 import { ImportsModule } from '../../imports.module';
@@ -331,7 +331,7 @@ describeDestructiveE2E('u3-17 · seriales e imágenes por el Importador completo
     for (const row of (await itemsOf(run)).reverse()) {
       const handler = registry.require(row.entity as ImportTargetKey) as ImportTargetHandler;
       const item = { ...row, id: Number(row.id), table_id: String(row.table_id), applied_at: row.applied_at.toISOString() } as unknown as ImportRunItem;
-      const [outcome] = await inStore(store, () =>
+      const [outcome] = await inStore<RevertOutcome[]>(store, () =>
         db().$transaction((tx: any) => handler.revert([item], [], { tx, revert_public_id: run.public_id, now: new Date() })),
       );
       out.push(outcome.reason ?? outcome.status);

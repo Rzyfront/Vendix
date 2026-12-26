@@ -199,7 +199,7 @@ describeDestructiveE2E('u3-09 · plan de cuentas por el runner real (Postgres)',
     db().import_run_items.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
   /** What happened to each row: its error, or the action of its own item (the first of the row). */
   const outcomesOf = async (job: ImportApplyJobData): Promise<string[]> => {
-    const own = new Map<string, string>();
+    const own = new Map<string | null, string>();
     for (const i of await itemsOf(job)) if (!own.has(i.row_ref)) own.set(i.row_ref, i.action);
     return (await rowsOf(job)).map((r) => (r.status === 'error' ? 'error' : (own.get(r.row_ref) ?? 'skipped')));
   };
