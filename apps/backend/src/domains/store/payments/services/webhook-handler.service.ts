@@ -33,7 +33,9 @@ import {
 import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
 import { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
 import { buildOrderSaleTaxPayload } from '../utils/order-sale-tax-payload.util';
+import { readReturnedCharge } from '../utils/returned-charge-sale.util';
 import {
+  type PaymentReceivedSaleFields,
   bookedPaymentAmount,
   readRecognizedSale,
   resolvePaymentReceivedSaleFields,
@@ -1147,6 +1149,11 @@ export class WebhookHandlerService {
       // payment recognizes: the entry must say exactly the same.
       const recognized = readRecognizedSale(payment.gateway_response, Number(payment.amount));
       const booked = bookedPaymentAmount(payment.gateway_response, Number(payment.amount));
+      // QUI-1397 — paga otra vez una parte devuelta: asienta solo esa parte.
+      const again =
+        recognized || reservedPos || booked >= Number(order.grand_total)
+          ? null
+          : await this.returnedSaleShare(client, order.id, payment.id, booked);
       const saleShare = recognized
         ? {
             ...recognized,
@@ -1161,8 +1168,8 @@ export class WebhookHandlerService {
             payment_id: payment.id,
             amount: Number(payment.amount),
           })
-        : null;
-      if (saleShare && !recognized) {
+        : again;
+      if (saleShare && !recognized && !again) {
         const shareCents = Math.round((
           saleShare.subtotal_amount - saleShare.discount_amount +
           saleShare.tax_amount + (saleShare.shipping_amount ?? 0) + saleShare.tip_amount
@@ -1241,6 +1248,28 @@ export class WebhookHandlerService {
         error instanceof Error ? error.stack : undefined,
       );
     }
+  }
+
+  /**
+   * QUI-1397 — parte de la venta que cobra un pago menor que la orden, cuando la
+   * orden devolvió antes un cobro sin productos y volvió a deberlo. `null` = el pago
+   * asienta lo de siempre.
+   */
+  private async returnedSaleShare(
+    client: Prisma.TransactionClient | ReturnType<StorePrismaService['withoutScope']>,
+    order_id: number,
+    payment_id: number,
+    amount: number,
+  ): Promise<PaymentReceivedSaleFields | null> {
+    const refunds = await client.refunds?.findMany({
+      where: { order_id, state: 'completed' },
+      select: { gateway_response: true },
+    });
+    if (!refunds?.some((row) => readReturnedCharge(row.gateway_response)?.left_debt)) return null;
+    const sale = await resolvePaymentReceivedSaleFields(client, { order_id, payment_id, amount });
+    return saleShareMatches(sale, amount) && (!sale.tax_amount || sale.tax_breakdown?.length)
+      ? sale
+      : null;
   }
 
   /**

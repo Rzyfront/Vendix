@@ -2317,11 +2317,11 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
       },
     };
     /** Like PostgreSQL: an error leaves nothing of the transaction. */
-    const $transaction = async (run: (client: any) => Promise<void>) => {
+    const $transaction = async (run: (client: any) => Promise<unknown>) => {
       const entries = [...t.accounting_entries];
       const failures = t.accounting_entry_failures.map((row) => ({ ...row }));
       try {
-        await run(tx);
+        return await run(tx);
       } catch (error) {
         t.accounting_entries = entries;
         t.accounting_entry_failures = failures;
@@ -2580,5 +2580,26 @@ describe('Orden sin ítems activos: factura en cualquier estado, entrada y salid
     await ctx.giveBack(31, GOODS);
     expectClosed(ctx);
     expect(ctx.balance('417505')).toBe(1000);
+  });
+});
+
+describe('Nota crédito total de una venta POS que ya había devuelto una parte (QUI-1397)', () => {
+  it.each([
+    ['un reembolso', false],
+    ['una orden de devolución', true],
+  ])('%s antes de la nota: la nota resta lo que queda y la última devolución no lo repite', async (_n, return_order) => {
+    const ctx = build();
+    ctx.posSale();
+    await ctx.invoice(10, { status: 'not_applicable' });
+    await ctx.refund(31, 500, { return_order });
+    await ctx.note(20, 1000, { parts: { [A]: 595, [B]: 595 } });
+    expect(ctx.balance('417505')).toBe(1000);
+    expect(ctx.balance('240802')).toBe(0);
+    expect(ctx.balance('280505')).toBe(-595);
+    await ctx.refund(32, 500, { product: B });
+    expect(ctx.balance('417505')).toBe(1000);
+    expect(ctx.balance('240802')).toBe(0);
+    expect(ctx.balance('280505')).toBe(0);
+    expect(ctx.balance('110505')).toBe(0);
   });
 });

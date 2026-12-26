@@ -70,30 +70,17 @@ export class WalletPaymentProcessor extends BasePaymentProcessor {
     }
   }
 
-  async refundPayment(
-    paymentId: string,
-    amount?: number,
-  ): Promise<RefundResult> {
-    try {
-      this.logTransaction('REFUND_WALLET_PAYMENT', { paymentId, amount });
-
-      // Refund to wallet = credit back. The walletId needs to come from the original payment.
-      // This is handled by the PaymentGatewayService which looks up the payment record.
-      return {
-        success: true,
-        refundId: `wallet_refund_${Date.now()}`,
-        amount: amount || 0,
-        status: 'succeeded',
-        message: 'Wallet refund will be credited back to wallet',
-      };
-    } catch (error) {
-      return {
-        success: false,
-        amount: amount || 0,
-        status: 'failed',
-        message: error.message,
-      };
-    }
+  /**
+   * QUI-1397 — aquí no hay proveedor que devuelva el dinero ni forma de acreditar el
+   * saldo: decir «succeeded» dejaba al cliente sin él. Se devuelve desde la orden.
+   */
+  async refundPayment(_paymentId: string, amount?: number): Promise<RefundResult> {
+    return {
+      success: false,
+      amount: amount || 0,
+      status: 'failed',
+      message: 'Un pago con billetera se devuelve desde su orden, para que el saldo vuelva al cliente.',
+    };
   }
 
   async validatePayment(paymentData: PaymentData): Promise<boolean> {

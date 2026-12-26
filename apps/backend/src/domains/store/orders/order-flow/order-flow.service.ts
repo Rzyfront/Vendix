@@ -11572,6 +11572,7 @@ export class OrderFlowService {
         payment_id: true,
         refund_method: true,
         notes: true,
+        gateway_response: true,
         withholding_reversed: true,
         subtotal_refund: true,
         shipping_refund: true,
