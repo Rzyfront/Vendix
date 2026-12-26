@@ -1049,6 +1049,7 @@ protected cartService = inject(PosCartService);
       .subscribe(({ tick, promos }) => {
         if (promos === null) return;
         this.activePromotions.set(promos);
+        this.cartService.setActivePromotions(promos);
         if (tick > 0 && this.cartService.cartState().items.length > 0) {
           this.cartService
             .applyPromotions(promos)
@@ -1057,7 +1058,9 @@ protected cartService = inject(PosCartService);
         }
       });
 
-    // Re-apply promotions when cart items change (use item count to avoid infinite loops)
+    // Re-apply promotions when a line changes. Solo mira datos que
+    // `applyPromotions` no toca, para no entrar en ciclo. La lista de precios y
+    // el total cuentan: cambian qué líneas participan y cuánto descuentan.
     toObservable(this.cartService.cartState)
       .pipe(
         map((state) =>
@@ -1065,7 +1068,9 @@ protected cartService = inject(PosCartService);
             state.items.map((i) => ({
               id: i.product.id,
               qty: i.quantity,
-              vid: i.variant_id })),
+              vid: i.variant_id,
+              tier: i.applied_price_tier_id ?? null,
+              total: i.totalPrice })),
           ),
         ),
         distinctUntilChanged(),
@@ -2099,8 +2104,7 @@ protected cartService = inject(PosCartService);
     if (!code) return;
 
     const currentState = this.cartService.getCurrentState();
-    const subtotal =
-      currentState.summary.subtotal + currentState.summary.taxAmount;
+    const subtotal = this.cartService.couponBase();
     const customerId = currentState.customer?.id;
     const productIds = currentState.items
       .filter((item) => item.itemType !== 'custom')
