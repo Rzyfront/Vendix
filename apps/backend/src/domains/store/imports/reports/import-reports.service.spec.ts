@@ -349,6 +349,21 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     }
   });
 
+  it('un asiento que quedó por fuera va con su motivo; una línea en cero no (u3-11, D21)', async () => {
+    const skipped = (id: bigint, row_number: number, errors: Row[]): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${row_number}`, row_number, status: 'applied', action: 'skip', excluded: false, data: {}, errors,
+    });
+    const { service } = setup({
+      staging: [
+        skipped(1n, 2, [{ code: 'unbalanced', message: 'CE-1: no cuadra', severity: 'warning' }]),
+        skipped(2n, 3, [{ code: 'zero_balance', message: 'línea en cero', severity: 'warning' }]),
+      ],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error').slice(1);
+    expect(rows.map((r) => [r[2], r[6], r[7], r[9]])).toEqual([['90:s1:2', 'El asiento no cuadra: sus débitos y sus créditos son distintos.', 'CE-1: no cuadra', 'Excluida']]);
+  });
+
   it('un producto creado sin su inventario también va, con su motivo (u6-21)', async () => {
     const created = (id: bigint, row_number: number, errors: Row[]): Row => ({
       id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${row_number}`, row_number, status: 'applied', excluded: false, data: { sku: `A-${row_number}` }, errors,
