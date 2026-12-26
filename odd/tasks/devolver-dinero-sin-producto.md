@@ -45,3 +45,6 @@ sin que el cliente devuelva el producto, para que no quede debiendo una plata qu
   Cartera respeta el acuerdo de pago y no da por vencido lo que vence hoy.
 - 2026-12-25: si se pierde la respuesta y lo pagado cambió, la ventana avisa y pide elegir otra vez. Un
   pago devuelto entero no impide devolver los demás. Cartera y Vex muestran lo devuelto de cada abono.
+- 2026-12-25: a crédito, devolver parte de la cuota inicial suma lo que se vuelve a deber a la primera
+  cuota sin pagar; antes las cuotas pedían menos que Cartera. Lo mismo con un pago anterior a la cuenta
+  por cobrar (hotel con el saldo a crédito): ahora la cuenta sube igual que el pedido.

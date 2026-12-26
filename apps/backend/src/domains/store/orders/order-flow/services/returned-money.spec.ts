@@ -188,7 +188,8 @@ function build(sold: Sale = SALE) {
       return [...rows].sort((a, b) => (a[key] > b[key] ? 1 : -1) * (way === 'desc' ? -1 : 1));
     };
     const one = async (args: any = {}) => {
-      const row = find(args.where)[0];
+      const rows = find(args.where);
+      const [row] = args.orderBy ? sort(rows, args.orderBy) : rows;
       return row ? view(name, row, args) : null;
     };
     return {
@@ -1139,6 +1140,125 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       expect(h.order()).toMatchObject({ grand_total: 80000, remaining_balance: 40000 });
       expect(receivable(h).balance).toBe(40000);
       expect(h.balance()).toEqual({ dinero: 40000, cartera: 40000, venta: -67226.89, iva: -12773.11 });
+    });
+
+    describe('con cuota inicial de 40.000 y dos cuotas de 30.000', () => {
+      const withInitial = async () => {
+        const h = build({ ...SALE, credit: true });
+        await h.pay({ amount: 40000 });
+        // La inicial no es una cuota: las cuotas nacen sobre lo que falta, sin nada abonado.
+        for (const row of h.rows('order_installments')) {
+          Object.assign(row, {
+            amount: 30000, capital_amount: 30000, amount_paid: 0, remaining_balance: 30000, state: 'pending',
+          });
+        }
+        return h;
+      };
+      /** Las cuotas, el pedido y la cartera deben lo mismo, y cada cuota suma. */
+      const owesEverywhere = (h: Harness, owed: number) => {
+        const rows = h.rows('order_installments');
+        const sum = (key: string) => rows.reduce((acc, row) => acc + cents(row[key]), 0) / 100;
+        expect([sum('remaining_balance'), Number(h.order().remaining_balance), Number(receivable(h).balance)])
+          .toEqual([owed, owed, owed]);
+        rows.forEach((row) => expect(cents(row.amount)).toBe(cents(row.amount_paid) + cents(row.remaining_balance)));
+        const { original_amount, paid_amount, cancelled_amount } = receivable(h);
+        expect(cents(original_amount) - cents(paid_amount) - cents(cancelled_amount)).toBe(cents(owed));
+      };
+
+      it('«lo sigue debiendo»: lo devuelto se suma a la primera cuota sin pagar', async () => {
+        const h = await withInitial();
+        await h.refund(20000, 'owed');
+        owesEverywhere(h, 80000);
+        expect(fees(h)).toEqual([[0, 50000, 'pending'], [0, 30000, 'pending']]);
+        await h.pay({ amount: 80000 });
+        owesEverywhere(h, 0);
+        expect(h.balance()).toEqual({ dinero: 100000, venta: -84033.61, iva: -15966.39 });
+      });
+
+      it('«como descuento»: las cuotas quedan como estaban', async () => {
+        const h = await withInitial();
+        await h.refund(20000, 'discount');
+        owesEverywhere(h, 60000);
+        expect(fees(h)).toEqual([[0, 30000, 'pending'], [0, 30000, 'pending']]);
+      });
+
+      it('la que quedó debiendo se deja después como descuento: vuelven a como estaban', async () => {
+        const h = await withInitial();
+        await h.refund(20000, 'owed');
+        await h.mark();
+        owesEverywhere(h, 60000);
+        expect(fees(h)).toEqual([[0, 30000, 'pending'], [0, 30000, 'pending']]);
+      });
+
+      it('con un abono a la primera cuota, lo que no cabe en ese abono también se vuelve a deber', async () => {
+        const h = await withInitial();
+        await h.pay({ amount: 10000 });
+        await h.refund(40000, 'owed', { payment_id: 100 });
+        owesEverywhere(h, 90000);
+        await h.mark();
+        owesEverywhere(h, 50000);
+      });
+
+      it('la primera cuota vencida sigue vencida y la cuenta también', async () => {
+        const h = await withInitial();
+        const past = new Date(Date.now() - 2 * 86_400_000);
+        h.rows('order_installments')[0].due_date = past;
+        await h.refund(20000, 'owed');
+        expect(fees(h)[0]).toEqual([0, 50000, 'overdue']);
+        expect(receivable(h)).toMatchObject({ status: 'overdue', due_date: past });
+      });
+
+      it('secuencias al azar de abonar, devolver y perdonar: las tres cuentas deben siempre lo mismo', async () => {
+        let seed = 2209;
+        const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+        const between = (max: number) => Math.max(1, Math.round(random() * cents(max))) / 100;
+        let moves = 0;
+        for (let run = 0; run < 60; run++) {
+          const h = await withInitial();
+          for (let step = 0; step < 6 && h.order().state !== 'refunded'; step++) {
+            const kind = random();
+            const { payments, debts } = await h.service.getOptions(ORDER);
+            const debt = debts.find((row) => !row.blocked_reason);
+            const owed = Number(h.order().remaining_balance);
+            try {
+              if (kind < 0.35 && owed > 0) await h.pay({ amount: between(owed) });
+              else if (kind < 0.8 && payments.length) {
+                const from = payments[Math.floor(random() * payments.length)];
+                await h.refund(between(from.available), random() < 0.5 ? 'owed' : 'discount', { payment_id: from.id });
+              } else if (debt) await h.mark(debt.refund_id);
+              else continue;
+              moves++;
+            } catch (error: any) {
+              if (!error.errorCode) throw error;
+            }
+            if (h.order().state !== 'refunded') owesEverywhere(h, Number(h.order().remaining_balance));
+          }
+        }
+        expect(moves).toBeGreaterThan(100);
+      });
+    });
+
+    it('hotel: lo pagado antes de cargar el saldo a crédito también vuelve a la cartera', async () => {
+      const hotel = async () => {
+        const h = build({ ...SALE, credit: true });
+        await h.pay({ amount: 40000 });
+        h.rows('order_installments').length = 0;
+        // La cuenta nace por el saldo: el pago anterior no figura en ella.
+        Object.assign(receivable(h), { original_amount: 60000, paid_amount: 0, balance: 60000 });
+        return h;
+      };
+      const owed = await hotel();
+      await owed.refund(20000, 'owed');
+      expect(owed.order().remaining_balance).toBe(80000);
+      expect(receivable(owed)).toMatchObject({ original_amount: 80000, paid_amount: 0, balance: 80000 });
+      await owed.mark();
+      expect(owed.order().remaining_balance).toBe(60000);
+      expect(receivable(owed)).toMatchObject({ balance: 60000, cancelled_amount: 20000 });
+
+      const discount = await hotel();
+      await discount.refund(20000, 'discount');
+      expect(discount.order().remaining_balance).toBe(60000);
+      expect(receivable(discount).balance).toBe(60000);
     });
   });
 
