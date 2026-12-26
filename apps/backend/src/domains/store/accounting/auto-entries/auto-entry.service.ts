@@ -2249,6 +2249,7 @@ export class AutoEntryService {
         organization_id,
         order_id,
         reversals: reopened_entries.filter((entry) => !no_sale.has(entry.source_id)),
+        invoice_ids: invoices.map((invoice) => invoice.id),
         current:
           current.kind === 'refund'
             ? refund_rows.find((row) => row.id === current.id)?.gateway_response
@@ -2436,7 +2437,8 @@ export class AutoEntryService {
   /**
    * How much of each returned charge was paid again: what the charges booked over the
    * sale of the order (the rule of `saleReturnedBefore`), oldest refund first. A charge
-   * that pays what was still owed since the beginning is not one of them.
+   * that pays what was still owed since the beginning is not one of them. An invoice
+   * issued with a pending balance booked that part itself, without the tip.
    */
   private async repaidReturns(
     params: {
@@ -2444,26 +2446,38 @@ export class AutoEntryService {
       order_id: number;
       /** `refund.completed` entries of the charges that left the order owing. */
       reversals: readonly DocumentEntry[];
+      /** Live sale invoices of the order; none when the charges booked the whole sale. */
+      invoice_ids?: number[];
       /** `gateway_response` of the refund being posted, if it is one. */
       current?: unknown;
     },
     db: ReturnReader,
   ): Promise<RepaidReturns> {
-    const { organization_id, order_id, reversals } = params;
+    const { organization_id, order_id, reversals, invoice_ids = [] } = params;
     const refunds: RepaidReturns['refunds'] = new Map();
     const charge = readReturnedCharge(params.current);
     if (!reversals.length && !charge?.left_debt) return { refunds, current: false };
-    const [order, booked] = await Promise.all([
+    const [order, booked, invoice_entries] = await Promise.all([
       db.orders.findFirst({
         where: { id: order_id },
-        select: { grand_total: true, refunds: COMPLETED_REFUNDS_NET_SELECT },
+        select: { grand_total: true, tip_amount: true, refunds: COMPLETED_REFUNDS_NET_SELECT },
       }),
       this.bookedPosSale(organization_id, order_id, db),
+      this.documentEntries(
+        organization_id,
+        [{ source_type: 'invoice.validated', ids: invoice_ids }],
+        db,
+      ),
     ]);
     if (!order) return { refunds, current: false };
+    const invoiced = invoice_entries
+      .flatMap((entry) => entry.lines)
+      .reduce((sum, line) => sum + toCents(line.credit_amount), 0n);
+    // With a part booked by the invoice, everything is compared without the tip.
+    const without_tip = invoiced > 0n;
     let left =
-      booked.gross -
-      toCents(order.grand_total) -
+      (without_tip ? booked.sale + invoiced : booked.gross) -
+      (toCents(order.grand_total) - (without_tip ? toCents(order.tip_amount) : 0n)) -
       toCents(refundedOnCancelledLines(order.refunds).amount);
     for (const entry of [...reversals].sort((a, b) => (a.source_id ?? 0) - (b.source_id ?? 0))) {
       if (left <= RETURN_ROUNDING_CENTS) break;
@@ -2472,14 +2486,18 @@ export class AutoEntryService {
         .filter((line) => line.description !== COVERED_BY_NOTE_LINE)
         .reduce((sum, line) => sum + toCents(line.debit_amount), 0n);
       if (entry.source_id == null || sale <= 0n || whole <= 0n) continue;
-      const gross = left + RETURN_ROUNDING_CENTS >= whole ? whole : left;
-      refunds.set(entry.source_id, { gross, sale: (sale * gross) / whole });
-      left -= gross;
+      const value = without_tip ? sale : whole;
+      const again = left + RETURN_ROUNDING_CENTS >= value ? value : left;
+      refunds.set(entry.source_id, {
+        gross: (whole * again) / value,
+        sale: (sale * again) / value,
+      });
+      left -= again;
     }
-    return {
-      refunds,
-      current: !!charge?.left_debt && left + RETURN_ROUNDING_CENTS >= toCents(charge.amount),
-    };
+    const current = charge?.left_debt
+      ? toCents(charge.amount) - (without_tip ? toCents(charge.tip_amount) : 0n)
+      : 0n;
+    return { refunds, current: current > 0n && left + RETURN_ROUNDING_CENTS >= current };
   }
 
   /** Sale the charges of an order booked themselves («Venta POS»); `gross` has the tip. */
