@@ -332,7 +332,7 @@ export class ImportRunLifecycleService {
     const run = await this.addFilesRun(publicId, body.replaces_source_id);
     await this.duplicates?.assertNotOpenElsewhere(run, body.sha256);
     const signed = await this.ingest.presignUpload(this.target(run), body);
-    const source = await this.createSource(run, {
+    const source = await this.addSource(run, {
       s3_key: signed.s3_key,
       sha256: body.sha256,
       size_bytes: body.size_bytes,
@@ -341,7 +341,6 @@ export class ImportRunLifecycleService {
       storage_status: 'pending_upload',
       replaces_source_id: body.replaces_source_id,
     });
-    await this.markPendingAnalysis(run, source);
     return { source_id: source, upload_url: signed.upload_url, headers: signed.headers, expires_at: signed.expires_at };
   }
 
@@ -360,7 +359,7 @@ export class ImportRunLifecycleService {
       file_name: file.originalname,
       sha256: body.sha256,
     });
-    const source = await this.createSource(run, {
+    const source = await this.addSource(run, {
       ...this.storedFields(stored),
       ...(await this.duplicates?.received({
         buffer: file.buffer,
@@ -372,7 +371,6 @@ export class ImportRunLifecycleService {
       storage_status: 'stored',
       replaces_source_id: body.replaces_source_id,
     });
-    await this.markPendingAnalysis(run, source);
     return { source_id: source };
   }
 
@@ -382,7 +380,7 @@ export class ImportRunLifecycleService {
     const copied = await this.ingest.copyVexAttachment(this.target(run), body.attachment_id, (sha256) =>
       this.duplicates?.assertNotOpenElsewhere(run, sha256),
     );
-    const source = await this.createSource(run, {
+    const source = await this.addSource(run, {
       ...this.storedFields(copied),
       ...(await this.duplicates?.stored({
         s3_key: copied.s3_key,
@@ -395,7 +393,6 @@ export class ImportRunLifecycleService {
       storage_status: 'stored',
       origin_ref: copied.origin_ref,
     });
-    await this.markPendingAnalysis(run, source);
     return { source_id: source };
   }
 
@@ -418,11 +415,14 @@ export class ImportRunLifecycleService {
     return { organization_id: run.organization_id, store_id: run.store_id, public_id: run.public_id };
   }
 
+  private takesFiles(run: StagingRunRecord): boolean {
+    return ADD_FILES_STATUSES.includes(run.status) && (run.status === 'uploaded' || this.access.isEditable(run));
+  }
+
   /** Author, a status that admits files, room for one more, and a valid replaced source. */
   private async addFilesRun(publicId: string, replacesSourceId?: number): Promise<StagingRunRecord> {
     const run = await this.access.authored(publicId);
-    const editable = run.status === 'uploaded' || this.access.isEditable(run);
-    if (!ADD_FILES_STATUSES.includes(run.status) || !editable) {
+    if (!this.takesFiles(run)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
     const sources = await this.view.sources(run.id);
@@ -439,29 +439,45 @@ export class ImportRunLifecycleService {
   }
 
   /**
+   * Adds the file only while the import still takes files. Saving it and
+   * working out its fingerprint takes a while, and «Analizar» may be pressed
+   * meanwhile in another tab: the run is read again and moved (compare and
+   * set) in the same transaction that creates the source. If the analysis got
+   * there first the file is refused; if the file did, the analysis waits for
+   * the row and reads it. It is never left where nobody looks at it.
+   *
    * A file added to (or correcting) a preview changes what would load: the
    * revision goes up (an open preview sees it) and the source waits for
-   * «Analizar»; until then the run cannot be confirmed (§3.1 etapa 0).
-   * A run still `uploaded` has no preview yet: nothing to mark.
+   * «Analizar»; until then the run cannot be confirmed (§3.1 etapa 0). A run
+   * still `uploaded` has no preview yet: it is only held.
    */
-  private async markPendingAnalysis(loaded: StagingRunRecord, sourceId: number): Promise<void> {
-    if (loaded.status === 'uploaded') return;
+  private async addSource(loaded: StagingRunRecord, input: Parameters<ImportRunLifecycleService['createSource']>[2]): Promise<number> {
     let run = loaded;
     for (let attempt = 0; attempt < 3; attempt++) {
-      const context = record(run.context);
-      const pending = importPendingAnalysis(run);
-      const moved = await this.prisma.import_runs.updateMany({
-        where: { id: run.id, revision: run.revision, status: run.status },
-        data: {
-          revision: run.revision + 1,
-          context: { ...context, [IMPORT_PENDING_ANALYSIS_KEY]: [...new Set([...pending, sourceId])] } as Prisma.InputJsonValue,
-        },
-      });
-      if ((moved?.count ?? 0) > 0) return;
       run = await this.access.reload(run);
-      if (!ADD_FILES_STATUSES.includes(run.status)) break;
+      if (!this.takesFiles(run)) break;
+      const current = run;
+      const preview = current.status !== 'uploaded';
+      const source = await this.prisma.$transaction(async (tx) => {
+        const db = tx as unknown as StorePrismaService;
+        const held = await db.import_runs.updateMany({
+          where: { id: current.id, store_id: current.store_id, revision: current.revision, status: current.status },
+          data: preview ? { revision: current.revision + 1 } : { updated_at: new Date() },
+        });
+        if ((held?.count ?? 0) === 0) return null;
+        const id = await this.createSource(db, current, input);
+        if (preview) {
+          const pending = [...new Set([...importPendingAnalysis(current), id])];
+          await db.import_runs.updateMany({
+            where: { id: current.id, store_id: current.store_id, revision: current.revision + 1 },
+            data: { context: { ...record(current.context), [IMPORT_PENDING_ANALYSIS_KEY]: pending } as Prisma.InputJsonValue },
+          });
+        }
+        return id;
+      });
+      if (source !== null) return source;
     }
-    throw await this.conflict(run);
+    throw await this.conflict(loaded);
   }
 
   private storedFields(stored: ImportStoredObject) {
@@ -474,6 +490,7 @@ export class ImportRunLifecycleService {
   }
 
   private async createSource(
+    db: Pick<StorePrismaService, 'import_sources'>,
     run: StagingRunRecord,
     input: {
       s3_key: string;
@@ -489,7 +506,7 @@ export class ImportRunLifecycleService {
       origin_ref?: string;
     },
   ): Promise<number> {
-    const created = (await this.prisma.import_sources.create({
+    const created = (await db.import_sources.create({
       data: {
         run_id: run.id,
         store_id: run.store_id,
