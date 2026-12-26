@@ -5,7 +5,7 @@
  * transaction snapshots it and restores it on error, like a real rollback.
  * The PUC, opening balance, journal and receivable adapters (u3-09…u3-12)
  * are FAKE handlers declared here: u3-13 depends on their contract only. */
-import { readFileSync } from 'fs';
+import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import type { Redis } from 'ioredis';
 import { Workbook } from 'exceljs';
@@ -1246,7 +1246,7 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(await line()).not.toHaveProperty('message');
   });
 
-  it('the file and the screen use the same words, and every stored key of a block has its text', () => {
+  it('the file and the screen use the same words', () => {
     const read = (path: string) => readFileSync(join(__dirname, path), 'utf8');
     const screen = read('../../../../../../frontend/src/app/private/modules/store/settings/imports/constants/copy/revert.ts');
     for (const [reason, text] of Object.entries(IMPORT_REVERT_REASONS)) expect(screen).toContain(`${reason}: '${text}'`);
@@ -1254,8 +1254,48 @@ describe('what stays, and who said no (u5-22)', () => {
     const texts = [...adapters.matchAll(/'(imports\.revert\.(?:purchase_orders|expenses)\.\w+)': '([^']+)'/g)].filter(([, key]) => !key.endsWith('.cancelled'));
     expect(texts).toHaveLength(6);
     for (const [, key, text] of texts) expect(importRevertMessageText(key, null)).toBe(text);
-    // The generic ones say nothing the reason does not.
-    expect(importRevertMessageText('imports.revert.blocked.used_downstream', 'XL')).toBeUndefined();
+  });
+
+  it('every key an adapter stores has its text, or says nothing its reason does not', () => {
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory() ? files(join(dir, entry.name)) : /(?<!\.spec)\.ts$/.test(entry.name) ? [join(dir, entry.name)] : [],
+      );
+    const keys = new Set(
+      files(join(__dirname, '../adapters')).flatMap((file) =>
+        [...readFileSync(file, 'utf8').matchAll(/'(imports\.revert\.[a-z_.]+)'/g)].map(([, key]) => key),
+      ),
+    );
+    const said = [...keys].filter((key) => importRevertMessageText(key, 'XL') === undefined && !key.startsWith('imports.revert.blocked.'));
+    expect(said.sort()).toEqual([
+      // Undone or failed: they are never in the list of what stays.
+      'imports.revert.bank_statement.removed',
+      'imports.revert.crm_segment_members.removed',
+      'imports.revert.employees.restored',
+      'imports.revert.employees.reverted',
+      'imports.revert.expenses.cancelled',
+      'imports.revert.failed',
+      'imports.revert.price_tier_overrides.removed',
+      'imports.revert.price_tier_overrides.restored',
+      'imports.revert.product_images_zip.removed',
+      'imports.revert.products.archived',
+      'imports.revert.products.reference_archived',
+      'imports.revert.products.restored',
+      'imports.revert.products.variant_deleted',
+      'imports.revert.products.variant_with_parent',
+      'imports.revert.purchase_orders.cancelled',
+      'imports.revert.rooms.deactivated',
+      'imports.revert.serial_numbers.removed',
+      'imports.revert.stock.no_entry',
+      'imports.revert.stock.skipped_entry_resolved',
+      // They stay, and the key is the reason with another name.
+      'imports.revert.products.changed_after_import',
+      'imports.revert.products.used_downstream',
+      'imports.revert.products.variant_used',
+      'imports.revert.stock.entry_pending',
+      'imports.revert.stock.request_approval',
+    ].sort());
+    expect(importRevertMessageText('imports.revert.stock.entry_without_entity', null)).toContain('Contabilidad');
   });
 
   it('a preview of a large load is read in pages of 500; the undo keeps its own of 100 (u5-22)', async () => {

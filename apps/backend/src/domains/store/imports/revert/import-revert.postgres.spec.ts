@@ -597,6 +597,28 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       Object.fromEntries((await itemsOf(job)).filter((i) => i.revert_status !== 'reverted').map((i) => [i.entity, i.revert_reason]));
     expect(await reasons()).toMatchObject({ products: 'changed_after_import', categories: 'used_downstream', brands: 'used_downstream' });
 
+    // What «Listo» offers is what each retry answers, also with its category and brand held by a product that failed (u5-22).
+    const offered = async (): Promise<unknown> => {
+      const each: Record<string, number> = {};
+      for (const retry of ['blocked', 'failed'] as const) {
+        each[retry] = (await preview(a, job, { scope: 'all', retry })).preview.to_revert;
+      }
+      expect((await preview(a, job)).preview.retryable).toEqual(each);
+      return each;
+    };
+    const kept: any[] = await db().import_run_items.findMany({ where: { run_id: job.run_id, revert_status: 'blocked' }, select: { id: true, entity: true } });
+    const mark = (ids: unknown[], revert_status: 'blocked' | 'failed') =>
+      db().import_run_items.updateMany({ where: { id: { in: ids } }, data: { revert_status } });
+    expect(await offered()).toEqual({ blocked: 0, failed: 0 });
+    const held = kept.filter((i) => i.entity === 'products').map((i) => i.id);
+    await mark(held, 'failed');
+    await offered();
+    await mark(held, 'blocked');
+    const loose = kept.filter((i) => i.entity === 'categories' || i.entity === 'brands').map((i) => i.id);
+    await mark(loose, 'failed');
+    await offered();
+    await mark(loose, 'blocked');
+
     await db().products.updateMany({ where, data: { name: rows[0].name as string } });
     const before = await itemsOf(job);
     const seen = await preview(a, job, { scope: 'all', retry: 'blocked' });
@@ -818,10 +840,16 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(theirs.approval).toEqual({
       required: 1, requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 1, rejections: seen.approval?.rejections,
     });
-    // Eight days later, and with sales in between, the file still says who and why.
-    await db().import_runs.update({ where: { id: job.run_id }, data: { undo_until: new Date(Date.now() - HOUR) } });
+    // Sold since, with the window still open: it does not go back to waiting, for either of them.
     await db().stock_levels.updateMany({ where: { product_id: product.id }, data: { quantity_on_hand: 4 } });
-    expect(await reasonsInFile(who, job)).toEqual([[`Gorra ${tag}`, 'Rechazada por Marta Ruiz: El conteo ya se cerró']]);
+    const rejected = [[`Gorra ${tag}`, 'Rechazada por Marta Ruiz: El conteo ya se cerró']];
+    for (const as of [who, colleague]) {
+      expect((await latest(as))?.so_far).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
+      expect(await reasonsInFile(as, job)).toEqual(rejected);
+    }
+    // Eight days later the file still says who and why.
+    await db().import_runs.update({ where: { id: job.run_id }, data: { undo_until: new Date(Date.now() - HOUR) } });
+    expect(await reasonsInFile(who, job)).toEqual(rejected);
     expect((await latest())?.so_far).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
     expect((await failure(latest(b))).getStatus()).toBe(404);
   });

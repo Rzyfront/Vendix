@@ -1683,7 +1683,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * Who said no, read from the requests: a result with thousands of
    * adjustments that wait reads nothing else when nobody rejected any.
    * `closed` = out of time: nothing is undone nor asked for any more, so what
-   * was answered stands whatever happened to the stock afterwards.
+   * was answered stands whatever happened to the stock afterwards. In time it
+   * is so for the ones that something else keeps.
    */
   async revertRejections(items: ImportRunItem[], db: Db, closed: boolean): Promise<{ item_id: number; gate_id: number }[]> {
     const storeId = Number(RequestContextService.getStoreId());
@@ -1722,24 +1723,29 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         WHERE f."run_id" = ${first.run_id} AND ${tenantSql(store, 'f')} AND f."kind" = 'inventory_adjustment'
           AND f."item_id" = ANY(${items.map((item) => item.id)}::bigint[]) AND f."product_id" = ANY(${products}::int[])`,
     );
-    if (!closed) {
-      const ids = new Set(placed.map((p) => Number(p.item_id)));
-      const undo = await this.itemsToUndo(items.filter((item) => ids.has(item.id)), db);
-      return (await this.revertApprovals(undo.items, db, undo.effects)).flatMap(({ item_id, rejected_gate_id }) =>
-        rejected_gate_id === null ? [] : [{ item_id, gate_id: rejected_gate_id }],
-      );
-    }
     const answers = new Map<string, typeof asked>();
     for (const gate of asked) {
       const key = positionKey(gate);
       answers.set(key, [...(answers.get(key) ?? []), gate]);
     }
-    return placed.flatMap((at) => {
-      const given = answers.get(positionKey(at)) ?? [];
-      // One that nobody answered, or that was approved, is not a no.
-      if (given.length === 0 || given.some((gate) => gate.status !== 'rejected')) return [];
-      return [{ item_id: Number(at.item_id), gate_id: Math.max(...given.map((gate) => toId(gate.id))) }];
-    });
+    const answered = (list: typeof placed) =>
+      list.flatMap((at) => {
+        const given = answers.get(positionKey(at)) ?? [];
+        // One that nobody answered, or that was approved, is not a no.
+        if (given.length === 0 || given.some((gate) => gate.status !== 'rejected')) return [];
+        return [{ item_id: Number(at.item_id), gate_id: Math.max(...given.map((gate) => toId(gate.id))) }];
+      });
+    if (closed) return answered(placed);
+    const ids = new Set(placed.map((p) => Number(p.item_id)));
+    const undo = await this.itemsToUndo(items.filter((item) => ids.has(item.id)), db);
+    const plan = await this.revertApprovals(undo.items, db, undo.effects);
+    // What stays for another reason too (sold since) has no compensation to
+    // compare with: what was answered stands, as when out of time.
+    const compared = new Set(plan.map((p) => p.item_id));
+    return [
+      ...plan.flatMap(({ item_id, rejected_gate_id }) => (rejected_gate_id === null ? [] : [{ item_id, gate_id: rejected_gate_id }])),
+      ...answered(placed.filter((at) => !compared.has(Number(at.item_id)))),
+    ];
   }
 
   /**

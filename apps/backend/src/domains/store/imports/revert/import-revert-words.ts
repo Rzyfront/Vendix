@@ -47,6 +47,9 @@ const MESSAGES: Readonly<Record<string, string>> = {
   'imports.revert.expenses.approved': 'Ya se aprobó; anúlalo desde Gastos',
   'imports.revert.expenses.received_document': 'Ya está vinculado a un documento recibido; gestiónalo desde Gastos',
   'imports.revert.expenses.payment_registered': 'Ya se pagó; gestiónalo desde Gastos',
+  'imports.revert.stock.entry_without_entity': 'Su asiento no se puede anular desde aquí; revísalo en Contabilidad',
+  'imports.revert.stock.effect_incomplete': 'Falta información de la carga para devolver este inventario; ajústalo desde Inventario',
+  'imports.revert.stock.cost_changed': 'El costo cambió después de la carga',
 };
 const VARIANT_ZEROED = 'imports.revert.products.variant_zeroed';
 
