@@ -176,6 +176,44 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
     expect(el().querySelector('app-table-floor-map')!.isConnected).toBeTrue();
   });
 
+  /** T137 — en Mesas y en «Mi restaurante» el plano abre como lo deja «Encuadrar». */
+  for (const embedded of [false, true]) {
+    it(`${embedded ? 'en «Mi restaurante»' : 'en Mesas'} abre con todas las mesas a la vista, también al cambiar de pestaña`, async () => {
+      const map = () =>
+        fixture.debugElement.query((node) => node.name === 'app-table-floor-map').componentInstance as TableFloorMapComponent;
+      const view = () => [map().zoom(), map().panX(), map().panY()];
+      el().style.width = '390px';
+      el().style.setProperty('--floor-map-height', '400px');
+      fixture.componentRef.setInput('embedded', embedded);
+      await settle();
+      const page = fixture.componentInstance;
+      const check = (at: string) => {
+        const opened = view();
+        expect(map().isMoving()).withContext(at).toBeFalse();
+        map().zoom.set(2);
+        map().resetView();
+        view().forEach((value, i) => expect(opened[i]).withContext(at).toBeCloseTo(value, 1));
+        // La persona lo deja en otra parte antes de cambiar de pestaña.
+        map().zoomIn();
+      };
+      page.loadFloor();
+      await settle();
+      check('al entrar');
+      for (const id of ['mine', 'all', 'occupied', 'all', 'deliveries', 'mine']) {
+        page.onTabChanged(id);
+        await settle();
+        if (id === 'all' || id === 'mine') check(id);
+      }
+      // Oculto en la otra mitad de «Mi restaurante» y de vuelta.
+      el().style.display = 'none';
+      await settle();
+      el().style.display = '';
+      page.refitFloor();
+      await settle();
+      check('de vuelta de Órdenes');
+    });
+  }
+
   /** QUI-1391 — las flechas tras elegir una pestaña de la cabecera real. */
   describe('flechas tras elegir una pestaña', () => {
     const map = () =>
