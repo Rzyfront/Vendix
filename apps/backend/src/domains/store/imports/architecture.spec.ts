@@ -1202,8 +1202,10 @@ describe('Guardarraíl R7 · casos sintéticos', () => {
  * reversión, a la contabilidad del importador ni a la cola de carga.
  *
  * Además, `StorePrismaService` da acceso a todos los modelos de la tienda: en
- * `analysis/` solo se usan modelos `import_*` y nunca `$transaction`,
- * `$executeRaw` ni `$queryRaw` (escrituras directas fuera del grafo).
+ * `analysis/` solo se usan modelos `import_*` y nunca `$executeRaw` ni
+ * `$queryRaw` (escrituras directas fuera del grafo). `$transaction` solo en
+ * los archivos de `ANALYSIS_ALLOWED_TRANSACTION`, siempre con el cliente `tx`
+ * a la vista, para que sus modelos pasen por la misma regla.
  *
  * Límite conocido: es un guardarraíl del grafo de imports, no de la DI de
  * Nest; un provider inyectado por token sin import con valor no se ve aquí.
@@ -1227,6 +1229,12 @@ const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
     'Parser puro de extractos OFX de Bancos (u3-14): Buffer → movimientos; sin E/S ni Prisma.',
   'domains/store/accounting/bank-reconciliation/parsers/mt940-statement.parser.ts':
     'Parser puro de extractos MT940 de Bancos (u3-14): Buffer → movimientos; sin E/S ni Prisma.',
+};
+
+/** Archivos de `analysis/` que pueden abrir una transacción, con su motivo. */
+const ANALYSIS_ALLOWED_TRANSACTION: Record<string, string> = {
+  'domains/store/imports/analysis/ai-pause.service.ts':
+    'u4-06: el barrido saca la importación de `analyzing` y borra la página leída a medias, todo o nada; solo modelos import_*.',
 };
 
 /** Carpetas del importador con escrituras de dominio o de carga. */
@@ -1283,6 +1291,10 @@ const COMMON_PREFIX = 'common/';
 /** Modelos y operaciones de Prisma que `analysis/` usa (solo `import_*`). */
 const PRISMA_MODEL_RE = /\bprisma\s*\.\s*([A-Za-z_$][\w$]*)\s*\./g;
 const PRISMA_RAW_RE = /\$(?:transaction|executeRaw|executeRawUnsafe|queryRaw|queryRawUnsafe)\b/;
+/** Lo mismo dentro de una transacción (`tx.modelo.`). */
+const PRISMA_TX_MODEL_RE = /\btx\s*\.\s*([A-Za-z_$][\w$]*)\s*\./g;
+/** La única forma permitida de abrirla: con el cliente llamado `tx`. */
+const PRISMA_TX_OPEN_RE = /\$transaction\(\s*async\s*\(\s*tx\b/g;
 
 /** Cobro de la cuota de IA (`AiPoolService.consume`). */
 const AI_POOL_SPEND_RE = /\.\s*consume\s*\(/;
@@ -1348,7 +1360,15 @@ function analysisWorkerViolations(host: SourceHost): {
           violations.push(`${file} escribe/lee prisma.${model} (solo import_*)`);
         }
       }
-      if (PRISMA_RAW_RE.test(text)) {
+      for (const [, model] of text.matchAll(PRISMA_TX_MODEL_RE)) {
+        if (!model.startsWith('import_')) {
+          violations.push(`${file} escribe/lee tx.${model} (solo import_*)`);
+        }
+      }
+      const checked = ANALYSIS_ALLOWED_TRANSACTION[file]
+        ? text.replace(PRISMA_TX_OPEN_RE, '')
+        : text;
+      if (PRISMA_RAW_RE.test(checked)) {
         violations.push(`${file} usa $transaction/$executeRaw/$queryRaw de Prisma`);
       }
     }
@@ -1391,8 +1411,15 @@ describe('Workers de análisis sin servicios de escritura de dominio (u2-03)', (
       ]),
     );
     expect(violations).toEqual([]);
-    for (const reason of Object.values(ANALYSIS_ALLOWED_OUTSIDE)) {
+    for (const reason of [
+      ...Object.values(ANALYSIS_ALLOWED_OUTSIDE),
+      ...Object.values(ANALYSIS_ALLOWED_TRANSACTION),
+    ]) {
       expect(reason.length).toBeGreaterThan(20);
+    }
+    // Un permiso que ya no se usa se quita de la lista.
+    for (const file of Object.keys(ANALYSIS_ALLOWED_TRANSACTION)) {
+      expect(fsSourceHost(SRC_ROOT).read(file) ?? '').toContain('$transaction');
     }
   });
 
@@ -1470,6 +1497,20 @@ describe('Workers de análisis sin servicios de escritura de dominio (u2-03)', (
       `${ANALYSIS_DIR}/x.writer.ts escribe/lee prisma.products (solo import_*)`,
       `${ANALYSIS_DIR}/x.writer.ts usa $transaction/$executeRaw/$queryRaw de Prisma`,
     ]);
+  });
+
+  it('negativo: el permiso de $transaction no deja tocar otros modelos, usar SQL directo ni esconder el cliente', () => {
+    const file = `${ANALYSIS_DIR}/ai-pause.service.ts`;
+    const violationsOf = (body: string) =>
+      analysisWorkerViolations(memorySourceHost({ [file]: body })).violations;
+    const raw = `${file} usa $transaction/$executeRaw/$queryRaw de Prisma`;
+    expect(violationsOf('this.prisma.$transaction(async (tx) => { await tx.import_runs.updateMany({}); });')).toEqual([]);
+    expect(violationsOf('this.prisma.$transaction(async (tx) => { await tx.products.update({}); });')).toEqual([
+      `${file} escribe/lee tx.products (solo import_*)`,
+    ]);
+    expect(violationsOf('this.prisma.$transaction(async (tx) => { await tx.$executeRaw`x`; });')).toEqual([raw]);
+    expect(violationsOf('this.prisma.$transaction(async (db) => { await db.products.update({}); });')).toEqual([raw]);
+    expect(violationsOf('this.prisma.$transaction([]);')).toEqual([raw]);
   });
 
   it('negativo: inyectar la cola de carga en un worker de análisis rompe la prueba', () => {
