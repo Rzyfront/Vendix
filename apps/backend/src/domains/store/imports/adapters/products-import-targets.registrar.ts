@@ -44,6 +44,7 @@ export class ProductsImportTargetsRegistrar implements OnModuleInit {
         {
           variants: this.variants,
           assertProductVatAssignmentAllowed: (taxes) => this.products.assertProductVatAssignmentAllowed(taxes),
+          applyProductNature: (values, product) => this.products.applyProductNature(values, product),
           announceChanges: (store, product_ids) => {
             try {
               // One event per page, as a bulk edit does.

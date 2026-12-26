@@ -13,10 +13,12 @@ import { resolveCatalogInclusiveDefault } from '../../products/dto';
 import type { ProductVariantService } from '../../products/services/product-variant.service';
 import { assertProductSaleValid } from '../../products/services/product-sale.util';
 import { assertProductTaxComboValid } from '../../products/services/product-tax-combination.util';
+import { lodgingNightProductMessage, lodgingUnitTypesOf } from '../../products/services/lodging-night-product.util';
+import { USAGE_NATURE_LABELS, effectiveUsageNature } from '../../products/services/product-usage-nature.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { resolveBrand, resolveCategory, type CatalogRef } from '../../products/utils/catalog-refs';
 import { movedStock, type ChosenRowsWriter, type ChosenUnitPlan } from '../apply/import-chosen-rows';
-import type { ImportApplyRowItem, ImportApplyRowResult } from '../apply/import-apply.types';
+import { IMPORT_STOCK_NOT_LOADED, type ImportApplyRowItem, type ImportApplyRowResult } from '../apply/import-apply.types';
 import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import type { ImportRowIssue } from '../contracts/imports-contract';
 import {
@@ -54,10 +56,20 @@ export interface ProductExistingUnit {
   variants: { row: ImportChosenRow; item: ParsedVariantItem | null }[];
 }
 
+/** The values of a sale the nature of a product may forbid. */
+interface SaleValues {
+  base_price?: number | null;
+  sale_price?: number | null;
+  is_on_sale?: boolean | null;
+}
+type SaleField = keyof SaleValues;
+
 export interface ProductsChoiceServices {
   variants: Pick<ProductVariantService, 'createVariant'>;
   /** A store that is not responsible for VAT cannot add it to a product. */
   assertProductVatAssignmentAllowed(taxes: { tax_type: string | null }[]): Promise<void>;
+  /** What the nature of a product leaves of the sale values somebody writes in it. */
+  applyProductNature(values: SaleValues, product: { usage_nature?: string | null; is_ingredient?: boolean | null }): SaleValues;
   /** The catalogue changed: the search index reads it again. */
   announceChanges(store: { store_id: number; organization_id: number }, product_ids: number[]): void;
 }
@@ -88,6 +100,9 @@ const productSelect = {
   product_type: true,
   track_inventory: true,
   state: true,
+  usage_nature: true,
+  is_ingredient: true,
+  is_sellable: true,
   brand_id: true,
   brands: { select: { name: true } },
   product_categories: { select: { category_id: true, categories: { select: { name: true } } }, orderBy: { category_id: 'asc' } },
@@ -143,6 +158,9 @@ interface ProductUnitPlan extends ChosenUnitPlan {
 
 const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value).trim() || null);
 const filled = (data: Record<string, unknown>, field: string): boolean => text(data[field]) !== null;
+/** «Reemplazar» with a column of the file whose cell is empty. */
+const emptied = (row: ImportChosenRow, field: string, scope: ImportChosenScope): boolean =>
+  chosenValue(row, field, scope) === null;
 const names = (value: unknown): string[] => (text(value) ?? '').split(',').flatMap((name) => name.trim() || []);
 const num = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
 const sameNumber = (a: unknown, b: unknown): boolean => num(a) === num(b);
@@ -185,13 +203,15 @@ function rowAsVariant(row: ImportChosenRow, product: ProductRecord, parsers: Pro
   return buildVariantItem(parsers, 1, mapped, parent, extractRowAttributes(mapped, new Set()));
 }
 
+type References = ReturnType<ProductsExistingWriter['references']>;
+
 export class ProductsExistingWriter {
   constructor(private readonly deps: ProductsExistingDeps) {}
 
   /** Preview: what each row changes now. */
   async plan(units: readonly ProductExistingUnit[], scope: ImportChosenScope, ctx: ApplyCtx): Promise<Map<number, ImportExistingPlan>> {
     const records = await this.read(units.flatMap((unit) => unit.rows[0]?.existing_id ?? []), ctx);
-    const refs = this.references(ctx);
+    const refs = this.references(ctx, [...records.keys()]);
     const out = new Map<number, ImportExistingPlan>();
     for (const unit of units) {
       const record = records.get(unit.rows[0]?.existing_id ?? 0);
@@ -204,22 +224,25 @@ export class ProductsExistingWriter {
 
   /** Load: one unit per product of the file, by the id of its first row. */
   writer(units: ReadonlyMap<number, ProductExistingUnit>, scope: ImportChosenScope, ctx: ApplyCtx): ChosenRowsWriter<ProductUnitPlan> {
-    const refs = this.references(ctx);
+    const refs = this.references(ctx, [...units.values()].flatMap((unit) => unit.rows[0]?.existing_id ?? []));
     return {
       entity: 'products',
       plan: async (rows) => {
         const id = rows[0].existing_id as number;
+        const counts = rows.flatMap((row) => {
+          const stock = shownChanges(row.raw)?.stock;
+          return stock ? [{ row_id: row.id, stock }] : [];
+        });
+        // The stock before the product: the order a sale takes them in.
+        if ((await movedStock(ctx, counts)).size > 0) return null;
         await ctx.tx.$queryRaw(Prisma.sql`SELECT p."id" FROM "products" p WHERE p."id" = ${id}::int AND p."store_id" = ${ctx.snapshot.store_id} FOR UPDATE`);
         await ctx.tx.$queryRaw(Prisma.sql`SELECT v."id" FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id"
           WHERE v."product_id" = ${id}::int AND p."store_id" = ${ctx.snapshot.store_id} ORDER BY v."id" FOR UPDATE OF v`);
         const record = (await this.read([id], ctx)).get(id);
         const unit = units.get(rows[0].id);
         if (!record || !unit) return null;
-        const counts = rows.flatMap((row) => {
-          const stock = shownChanges(row.raw)?.stock;
-          return stock ? [{ row_id: row.id, stock }] : [];
-        });
-        if ((await movedStock(ctx, counts)).size > 0) return null;
+        // One without stock yet had no level to lock; with its product locked, nobody gives it one.
+        if ((await movedStock(ctx, counts.filter(({ stock }) => stock.before === 0))).size > 0) return null;
         const patch = await this.patchOf(unit, record, scope, ctx, refs, true);
         const failed = [...patch.byRow].flatMap(([row_id, { issues }]) => issues.filter((i) => i.severity === 'error').map((i) => ({ row_id, ...i })))[0];
         return {
@@ -309,15 +332,26 @@ export class ProductsExistingWriter {
     return new Map((found as unknown as ProductRecord[]).map((record) => [record.id, record]));
   }
 
-  /** Categories and brands by name, each one asked once. */
-  private references(ctx: ApplyCtx) {
+  /**
+   * What the rows of a page ask of the store besides their product: categories
+   * and brands by name, each one asked once, and the room type of the products
+   * of Hotelería, asked once for all of them.
+   */
+  private references(ctx: ApplyCtx, productIds: readonly number[]) {
     const known = new Map<string, Promise<CatalogRef | null>>();
-    return (kind: 'categories' | 'brands', name: string): Promise<CatalogRef | null> => {
-      const key = `${kind}:${name.toLowerCase()}`;
-      const resolve = kind === 'categories' ? resolveCategory : resolveBrand;
-      const found = known.get(key) ?? resolve(ctx.tx, ctx.snapshot.store_id, name, { findOnly: true });
-      known.set(key, found);
-      return found;
+    let rooms: Promise<Map<number, string>> | undefined;
+    return {
+      byName: (kind: 'categories' | 'brands', name: string): Promise<CatalogRef | null> => {
+        const key = `${kind}:${name.toLowerCase()}`;
+        const resolve = kind === 'categories' ? resolveCategory : resolveBrand;
+        const found = known.get(key) ?? resolve(ctx.tx, ctx.snapshot.store_id, name, { findOnly: true });
+        known.set(key, found);
+        return found;
+      },
+      roomTypeOf: async (productId: number): Promise<string | undefined> => {
+        rooms ??= lodgingUnitTypesOf(ctx.tx, ctx.snapshot.store_id, productIds);
+        return (await rooms).get(productId);
+      },
     };
   }
 
@@ -326,7 +360,7 @@ export class ProductsExistingWriter {
     record: ProductRecord,
     scope: ImportChosenScope,
     ctx: ApplyCtx,
-    refs: ReturnType<ProductsExistingWriter['references']>,
+    refs: References,
     /** The catalogue phase already created what the preview announced. */
     loading: boolean,
   ): Promise<ProductPatch> {
@@ -345,8 +379,41 @@ export class ProductsExistingWriter {
     }
     if (head) await this.productPatch(head, variants.some((v) => v.row.id === head.id && v.single), record, scope, ctx, refs, loading, patch);
     await this.variantsPatch(head, variants, record, scope, ctx, patch);
+    await this.lodgingIssue(head ?? unit.rows[0], record, refs, patch);
     this.quantities(head, variants, record, patch);
     return patch;
+  }
+
+  /** The night of a room type changes its name and its state only from Hotelería, as in the product itself. */
+  private async lodgingIssue(row: ImportChosenRow, record: ProductRecord, refs: References, patch: ProductPatch): Promise<void> {
+    if (!patch.reactivates && patch.data.name === undefined) return;
+    const roomType = await refs.roomTypeOf(record.id);
+    if (roomType === undefined) return;
+    patch.byRow.get(row.id)?.issues.push(issueOf('name', 'lodging_product', `${lodgingNightProductMessage(roomType)}.`));
+  }
+
+  /** Sale values the nature of the product does not take: what its own rule changes of them. */
+  private forbiddenSale(record: ProductRecord): ReadonlySet<SaleField> {
+    const asked = { base_price: 1, sale_price: 1, is_on_sale: true };
+    const left = this.deps.services?.applyProductNature({ ...asked }, { usage_nature: effectiveUsageNature(record), is_ingredient: record.is_ingredient }) ?? asked;
+    const out = new Set((Object.keys(asked) as SaleField[]).filter((field) => left[field] !== asked[field]));
+    // Without an offer its price says nothing.
+    if (out.has('is_on_sale')) out.add('sale_price');
+    return out;
+  }
+
+  /**
+   * `next`, unless the product does not take it: then it keeps what it has and
+   * the row says so. Clearing a value is always allowed.
+   */
+  private saleValue<T>(field: SaleField, stored: unknown, next: T, record: ProductRecord, plan: ImportExistingPlan): T | undefined {
+    if (!next || !this.forbiddenSale(record).has(field)) return next;
+    if (changeOf(field, stored, next, field === 'is_on_sale' ? 'text' : 'number', true).length > 0 && !plan.issues.some((i) => i.code === 'sale_not_allowed')) {
+      const nature = USAGE_NATURE_LABELS[effectiveUsageNature(record)];
+      const what = this.forbiddenSale(record).has('base_price') ? 'no lleva precio de venta ni oferta' : 'no lleva oferta';
+      plan.issues.push(issueOf(field, 'sale_not_allowed', `Este producto es de «${nature}» y ${what}: la fila no lo cambia.`, 'warning'));
+    }
+    return undefined;
   }
 
   /**
@@ -393,7 +460,7 @@ export class ProductsExistingWriter {
     record: ProductRecord,
     scope: ImportChosenScope,
     ctx: ApplyCtx,
-    refs: ReturnType<ProductsExistingWriter['references']>,
+    refs: References,
     loading: boolean,
     patch: ProductPatch,
   ): Promise<void> {
@@ -422,9 +489,10 @@ export class ProductsExistingWriter {
       put('barcode', 'barcode', read('barcode', text));
     }
     if (ownsProduct(head, alsoVariant, record)) {
-      put('base_price', 'base_price', filled(data, 'base_price') ? (parsers.parseMoney(cellText(data.base_price)) ?? undefined) : undefined, 'number');
-      const sale = read('sale_price', (value) => parsers.parseMoney(value));
-      const onSale = read('is_on_sale', (value) => parsers.parseBoolean(value));
+      const allowed = <T>(field: SaleField, next: T) => this.saleValue(field, record[field], next, record, plan);
+      put('base_price', 'base_price', allowed('base_price', filled(data, 'base_price') ? (parsers.parseMoney(cellText(data.base_price)) ?? undefined) : undefined), 'number');
+      const sale = allowed('sale_price', read('sale_price', (value) => parsers.parseMoney(value)));
+      const onSale = allowed('is_on_sale', read('is_on_sale', (value) => parsers.parseBoolean(value)));
       put('sale_price', 'sale_price', sale, 'number');
       // Without an offer price there is no offer.
       put('is_on_sale', 'is_on_sale', onSale === null || (sale === null && onSale === undefined) ? false : onSale);
@@ -442,13 +510,15 @@ export class ProductsExistingWriter {
     await this.brandPatch(cell('brand_name'), record, ctx, refs, loading, plan, patch);
     await this.categoriesPatch(cell('category_names'), record, ctx, refs, loading, plan, patch);
     await this.taxesPatch(cell('tax_category_names'), record, ctx, plan, patch);
-    await this.trackingPatch(head, record, ctx, plan, patch);
+    await this.trackingPatch(head, record, scope, ctx, plan, patch);
 
     const type = filled(data, 'product_type') ? parseProductTypeCell(data.product_type) : null;
     if (type && type !== record.product_type) {
       plan.issues.push(issueOf('product_type', 'product_type_not_changed', 'El tipo de un producto que ya existe no se cambia desde aquí: se conserva el que tiene.', 'warning'));
+    } else if (emptied(head, 'product_type', scope)) {
+      plan.issues.push(issueOf('product_type', 'product_type_not_changed', 'La fila trae el tipo vacío: se conserva el que tiene el producto.', 'warning'));
     }
-    if (!alsoVariant) this.costNotice(head, record.cost_price, plan);
+    if (!alsoVariant) this.costNotice(head, record.cost_price, scope, plan);
 
     const { sku, barcode } = patch.data as { sku?: string; barcode?: string | null };
     if (sku || barcode) plan.issues.push(...(await this.takenIssues({ sku, barcode, product_id: record.id }, ctx)));
@@ -458,14 +528,14 @@ export class ProductsExistingWriter {
     value: unknown,
     record: ProductRecord,
     ctx: ApplyCtx,
-    refs: ReturnType<ProductsExistingWriter['references']>,
+    refs: References,
     loading: boolean,
     plan: ImportExistingPlan,
     patch: ProductPatch,
   ): Promise<void> {
     if (value === undefined) return;
     const name = text(value);
-    const found = name ? await refs('brands', name) : null;
+    const found = name ? await refs.byName('brands', name) : null;
     if (found && found.id === record.brand_id) return;
     const changes = changeOf('brand_name', record.brands?.name, name, 'list', true);
     if (changes.length === 0) return;
@@ -481,14 +551,14 @@ export class ProductsExistingWriter {
     value: unknown,
     record: ProductRecord,
     ctx: ApplyCtx,
-    refs: ReturnType<ProductsExistingWriter['references']>,
+    refs: References,
     loading: boolean,
     plan: ImportExistingPlan,
     patch: ProductPatch,
   ): Promise<void> {
     if (value === undefined) return;
     const wanted = names(value);
-    const found = await Promise.all(wanted.map((name) => refs('categories', name)));
+    const found = await Promise.all(wanted.map((name) => refs.byName('categories', name)));
     const ids = [...new Set(found.flatMap((ref) => ref?.id ?? []))];
     if (found.every(Boolean) && sameSet(ids, record.product_categories.map((c) => c.category_id))) return;
     for (const [i, ref] of found.entries()) {
@@ -555,7 +625,18 @@ export class ProductsExistingWriter {
   }
 
   /** Keeping inventory or not moves stock when there is some: that is decided in the product. */
-  private async trackingPatch(head: ImportChosenRow, record: ProductRecord, ctx: ApplyCtx, plan: ImportExistingPlan, patch: ProductPatch): Promise<void> {
+  private async trackingPatch(
+    head: ImportChosenRow,
+    record: ProductRecord,
+    scope: ImportChosenScope,
+    ctx: ApplyCtx,
+    plan: ImportExistingPlan,
+    patch: ProductPatch,
+  ): Promise<void> {
+    if (record.product_type !== 'service' && emptied(head, 'track_inventory', scope)) {
+      plan.issues.push(issueOf('track_inventory', 'track_inventory_not_changed', 'La fila trae «Controla inventario» vacío: se conserva como está en el producto.', 'warning'));
+      return;
+    }
     const tracks = filled(head.data, 'track_inventory') ? this.deps.parsers.parseBoolean(cellText(head.data.track_inventory)) : null;
     if (tracks === null || tracks === !!record.track_inventory || record.product_type === 'service') return;
     const why =
@@ -625,7 +706,8 @@ export class ProductsExistingWriter {
       const value = chosenValue(row, field, scope);
       return value === undefined || value === null ? value : (parse(cellText(value)) ?? undefined);
     };
-    const price = item.price_override;
+    const allowed = <T>(field: SaleField, stored: unknown, next: T) => this.saleValue(field, stored, next, record, plan);
+    const price = allowed('base_price', own.price_override ?? record.base_price, item.price_override);
     if (price !== undefined) {
       const effective = own.price_override ?? record.base_price;
       // The row of the product already shows the price its variants inherit: one of a variant alone does not.
@@ -642,12 +724,12 @@ export class ProductsExistingWriter {
       put('barcode', 'barcode', read('barcode', text));
       const name = text(row.data.name);
       if (name && row.id !== head?.id && nameKey(name) !== nameKey(record.name) && nameKey(name) !== nameKey(patch.data.name)) put('name', 'name', name);
-      const sale = read('sale_price', (value) => parsers.parseMoney(value));
-      const onSale = read('is_on_sale', (value) => parsers.parseBoolean(value));
+      const sale = allowed('sale_price', own.sale_price, read('sale_price', (value) => parsers.parseMoney(value)));
+      const onSale = allowed('is_on_sale', own.is_on_sale, read('is_on_sale', (value) => parsers.parseBoolean(value)));
       put('sale_price', 'sale_price', sale, 'number');
       put('is_on_sale', 'is_on_sale', onSale === null || (sale === null && onSale === undefined) ? false : onSale);
       this.attributesPatch(item, own, record, plan, data, show);
-      this.costNotice(row, own.cost_price, plan);
+      this.costNotice(row, own.cost_price, scope, plan);
       if (data.sale_price !== undefined || data.is_on_sale !== undefined || data.price_override !== undefined) {
         const next = { ...own, ...data } as unknown as Pick<VariantRecord, 'is_on_sale' | 'sale_price' | 'price_override'>;
         this.saleIssue(plan, next, Number(next.price_override ?? nextBase));
@@ -703,14 +785,18 @@ export class ProductsExistingWriter {
       plan.issues.push(issueOf('sku', 'required', 'Falta el SKU de la variante. Escribe su SKU o su código de barras.'));
       return;
     }
-    const price = item.price_override === undefined || sameNumber(item.price_override, nextBase) ? null : item.price_override;
+    const allowed = <T>(field: SaleField, stored: unknown, next: T) => this.saleValue(field, stored, next, record, plan);
+    const own_price = allowed('base_price', nextBase, item.price_override);
+    const price = own_price === undefined || sameNumber(own_price, nextBase) ? null : own_price;
+    const sale_price = allowed('sale_price', null, item.sale_price);
+    const is_on_sale = allowed('is_on_sale', false, item.is_on_sale);
     show([
       ...changeOf('sku', null, sku),
       ...changeOf('barcode', null, item.barcode),
       ...Object.entries(item.attributes).flatMap(([axis, value]) => changeOf(axisField(axis), null, value)),
-      ...changeOf('base_price', null, item.price_override, 'number'),
+      ...changeOf('base_price', null, own_price, 'number'),
     ]);
-    if (item.is_on_sale) this.saleIssue(plan, { is_on_sale: true, sale_price: item.sale_price }, Number(price ?? nextBase));
+    if (is_on_sale) this.saleIssue(plan, { is_on_sale: true, sale_price }, Number(price ?? nextBase));
     plan.issues.push(...(await this.takenIssues({ sku, barcode: item.barcode, product_id: record.id, variant_id: 0 }, ctx)));
     patch.added.push({
       row_id: row.id,
@@ -721,8 +807,8 @@ export class ProductsExistingWriter {
         ...(item.barcode ? { barcode: item.barcode } : {}),
         ...(price === null ? {} : { price_override: price }),
         ...(item.cost_price === undefined ? {} : { cost_price: item.cost_price }),
-        ...(item.is_on_sale === undefined ? {} : { is_on_sale: item.is_on_sale }),
-        ...(item.sale_price === undefined ? {} : { sale_price: item.sale_price }),
+        ...(is_on_sale === undefined ? {} : { is_on_sale }),
+        ...(sale_price === undefined ? {} : { sale_price }),
       } as NewVariant['dto'],
     });
     patch.stockSku.set(row.id, sku);
@@ -753,7 +839,11 @@ export class ProductsExistingWriter {
     }
   }
 
-  private costNotice(row: ImportChosenRow, stored: unknown, plan: ImportExistingPlan): void {
+  private costNotice(row: ImportChosenRow, stored: unknown, scope: ImportChosenScope, plan: ImportExistingPlan): void {
+    if (Number(stored ?? 0) > 0 && emptied(row, 'cost_price', scope)) {
+      plan.issues.push(issueOf('cost_price', 'cost_not_updated', 'La fila trae el costo vacío: el del producto se conserva. Cambia con una compra o un ajuste de inventario.', 'warning'));
+      return;
+    }
     const cost = filled(row.data, 'cost_price') ? this.deps.parsers.parseMoney(cellText(row.data.cost_price)) : null;
     if (cost === null || sameNumber(cost, stored ?? 0)) return;
     plan.issues.push(
@@ -884,7 +974,7 @@ export class ProductsExistingWriter {
         if (!single && sku) patch.stockSku.set(row_id, sku);
       } else {
         const sku = single?.own ? single.own.sku : record.sku;
-        if (!sku) note('stock_not_loaded', 'La cantidad no se carga: el producto no tiene SKU.');
+        if (!sku) note(IMPORT_STOCK_NOT_LOADED, 'La cantidad no se carga: el producto no tiene SKU.');
         else {
           plan.count = { sku, quantity };
           if (!single) patch.stockSku.set(row_id, text(patch.data.sku) ?? sku);
