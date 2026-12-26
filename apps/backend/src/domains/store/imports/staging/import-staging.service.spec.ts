@@ -1369,7 +1369,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       const again = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
       expect(again.layout_ops).toEqual(cols.layout_ops);
       expect(cols.structural).toBe(true);
-      expect(cols.fields.find((f) => f.key === 'base_price')).toMatchObject({ type: 'money' });
+      expect(cols.fields.find((f) => f.key === 'price')).toMatchObject({ type: 'money' });
 
       const grid = build();
       const other = await analyzed(grid, AUTHOR, [productRow(1)]);

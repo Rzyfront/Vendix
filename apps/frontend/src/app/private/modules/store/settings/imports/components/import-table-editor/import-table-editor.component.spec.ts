@@ -1,3 +1,5 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
@@ -46,7 +48,7 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
 
   const show = (rows: ImportReviewRow[], page = 1, total = rows.length): HTMLElement => {
     TestBed.configureTestingModule({
-      providers: [provideRouter([]), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
     });
     fixture = TestBed.createComponent(ImportTableEditorComponent);
     fixture.componentRef.setInput('page', importRowsFixture(rows, { page, total }));
@@ -227,7 +229,7 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
       wide.set(isWide);
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
-        providers: [provideRouter([]), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
+        providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
       });
       const created = TestBed.createComponent(ChoiceHostComponent);
       document.body.appendChild(created.nativeElement);
@@ -300,7 +302,8 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     );
     fixture.detectChanges();
     const more = el.querySelector<HTMLButtonElement>('[data-more] button')!;
-    expect(more.textContent).toContain('Ver 2 campos más');
+    // 6 datos, 3 a la vista: el del título también cuenta (§14.13: 30 columnas, «Ver 27»).
+    expect(more.textContent).toContain('Ver 3 campos más');
     more.click();
     await settle();
     fixture.detectChanges();
