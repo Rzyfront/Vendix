@@ -1109,6 +1109,26 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(w.decisions.requiresTypedConfirmation('opening_exists', 'skip')).toBe(false);
     });
 
+    it('inventario inicial (§6.5.1): se pueden elegir otras cargas de las que muestra la tarjeta, escribiendo CARGAR; una que no muestra, no', async () => {
+      const w = build({ handlers: [products, balances] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      const card = await asUser(AUTHOR, async () =>
+        w.decisions.ensure(await w.access.reload(run), {
+          kind: 'auto_entries_overlap', table_id: tableId, impact: 'high',
+          options: [{ value: 'revert=r1s1+r2s1', label: 'Revertir la carga inicial' }, { value: 'keep', label: 'Cargar todo' }],
+          details: { groups: [{ key: 'r1s1' }, { key: 'r2s1' }] },
+        }),
+      );
+      expect(w.decisions.toView(card as any).requires_typed_confirmation).toBe(true);
+      const decide = (value: string, typed_confirmation?: string) =>
+        asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value, typed_confirmation }));
+      await expect(decide('revert=r9s1!', 'CARGAR')).rejects.toThrow('Esa opción no está en la tarjeta.');
+      await expect(decide('revert=r2s1!')).rejects.toThrow('Escribe CARGAR para confirmar.');
+      await decide('revert=r2s1!', 'CARGAR');
+      expect(w.db.rows('import_decisions', { id: card.id })[0].chosen).toMatchObject({ value: 'revert=r2s1!' });
+      expect(['revert=r1s1+r2s1', 'keep', 'import_anyway'].map((v) => w.decisions.requiresTypedConfirmation('auto_entries_overlap', v))).toEqual([false, true, true]);
+    });
+
     it('los totales del balance salen en la tabla, se reemplazan al validar otra vez y respetan los demás avisos', async () => {
       let difference = '1.000';
       const told = Object.assign(

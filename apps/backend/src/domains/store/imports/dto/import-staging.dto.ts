@@ -276,9 +276,10 @@ export class ExcludePagesDto extends RevisionDto {
 }
 
 export class DecideDto extends RevisionDto {
+  /** Up to 2.000: the groups of initial stock to revert go in the answer (§6.5.1). */
   @ApiProperty()
   @IsString()
-  @MaxLength(80)
+  @MaxLength(2_000)
   value: string;
 
   @ApiPropertyOptional({ description: 'Typed confirmation of risky choices (CARGAR)' })

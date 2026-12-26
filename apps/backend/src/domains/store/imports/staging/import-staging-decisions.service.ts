@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { isPickedInitialStock, isTypedAutoEntriesChoice } from '../accounting/auto-entries-choice';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
   checkImportRunTransition,
@@ -77,7 +78,6 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   opening_overlap: ['load_anyway'],
   // Only at a December 31 cut-off: the year-end close books no entries (§6.3).
   result_accounts: ['load_december'],
-  auto_entries_overlap: ['import_anyway'],
   puc_leaf_with_entries: ['create'],
   puc_leaf_mapped: ['create'],
 };
@@ -86,7 +86,13 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
 const REPLACE_BESIDE = /^replace:\d+\+/;
 
 const isTypedConfirmation = (kind: string, value: string): boolean =>
-  !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) || (kind === 'opening_exists' && REPLACE_BESIDE.test(value));
+  !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) ||
+  (kind === 'opening_exists' && REPLACE_BESIDE.test(value)) ||
+  (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value));
+
+/** The card admits this answer: one of its options, or other groups of initial stock than the ones it proposes (§6.5.1). */
+export const isDecisionAnswer = (kind: string, options: readonly { value: string }[], details: unknown, value: string): boolean =>
+  options.some((o) => o.value === value) || (kind === 'auto_entries_overlap' && isPickedInitialStock(value, options, details));
 
 /** The card is now about accounts it did not list (`details.accounts`, cut at a maximum, and their `count`). */
 function listsMore(suggested: unknown, details: Record<string, unknown> | undefined): boolean {
@@ -159,7 +165,7 @@ export class ImportStagingDecisionsService {
       const chosen = valueOf(existing.chosen);
       const stillOffered =
         !!chosen &&
-        draft.options.some((o) => o.value === chosen) &&
+        isDecisionAnswer(draft.kind, draft.options, draft.details, chosen) &&
         (draft.subject === undefined || fieldOf<string>(existing.suggested, 'subject') === draft.subject) &&
         !(this.requiresTypedConfirmation(draft.kind, chosen) && listsMore(existing.suggested, draft.details));
       await this.prisma.import_decisions.updateMany({
@@ -242,7 +248,8 @@ export class ImportStagingDecisionsService {
   }
 
   requiresTypedConfirmation(kind: string, value: string | null): boolean {
-    return value === null ? !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind] : isTypedConfirmation(kind, value);
+    if (value !== null) return isTypedConfirmation(kind, value);
+    return kind === 'auto_entries_overlap' || !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind];
   }
 
   toView(d: StagingDecisionRecord): ImportDecisionView {

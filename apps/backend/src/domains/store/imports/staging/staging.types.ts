@@ -44,6 +44,8 @@ export const IMPORT_TARGET_NOTICES = {
   openingTotals: 'imports.notice.opening_totals',
   /** The line «Cuadre de apertura» the person accepted (D16). */
   openingPlug: 'imports.notice.opening_plug',
+  /** «Cargar 1.204 asientos cuadrados y descargar los 3 descuadrados» (§6.5). */
+  journalEntries: 'imports.notice.journal_entries',
 } as const;
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);
