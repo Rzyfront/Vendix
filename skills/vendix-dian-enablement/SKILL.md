@@ -101,6 +101,12 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - Steps compose the shared panels in `apps/frontend/src/app/shared/components/dian/`; do not fork them.
 - Frontend work also requires `vendix-zoneless-signals`.
 
+## Rule 8 - Test set lock: one executor per configuration type (QUI-1426)
+
+- A test set never sends sales invoices for another configuration type, and never spends real numbering, even unused. `BE/dian-config/test-set/dian-test-set.registry.ts` enforces it on enqueue AND in the worker (`DIAN_TEST_SET_011` type without a set, `DIAN_TEST_SET_012` numbering not of that document or not a test range).
+- New type: add `<type>-test-set.executor.ts` in that folder, register it in `DIAN_TEST_SET_EXECUTORS` and mirror its rule in `shared/components/dian/dian-test-set-rules.ts`. Do not touch the invoice set. The executor reserves its own numbering and writes its own result; common guards already ran.
+- "Test numbering" is decided by the RANGE (`isWithinHabilitationRange`), not by the resolution number or prefix.
+
 ## Review
 
 Anti-patterns and review checklist (with the specs to run): `references/review-checklist.md` (read before closing a change here).

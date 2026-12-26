@@ -99,6 +99,12 @@ import {
   resolveTestSetComposition,
   testSetSize,
 } from './dian-test-set-composition';
+import {
+  assertInvoiceTestSetConfig,
+  assertTestSetNumbering,
+  resolveTestSetExecutor,
+} from './test-set/dian-test-set.registry';
+import type { DianTestSetRun } from './test-set/dian-test-set-executor.interface';
 
 /**
  * StatusCodes con los que la DIAN dice "no tengo ese documento".
@@ -575,8 +581,8 @@ export class DianTestService {
    *
    * Las validaciones BARATAS se repiten aquí a propósito, para que el llamador
    * reciba su 409/412 en la misma respuesta HTTP en vez de tener que sondear un
-   * job que va a fallar. Las caras (leer la resolución, contar facturas
-   * emitidas) se quedan solo en el worker.
+   * job que va a fallar. Las caras (contar facturas emitidas) se quedan solo en
+   * el worker.
    */
   async enqueueTestSet(
     config_id: number,
@@ -584,6 +590,7 @@ export class DianTestService {
     options: { smoke?: boolean; validate_only?: boolean } = {},
   ): Promise<{ job_id: string }> {
     const config = await this.getConfigById(config_id);
+    const executor = resolveTestSetExecutor(config);
     // F5-R7: missing requirements answer the list; nothing is queued.
     assertTestSetRequirements(config, options);
 
@@ -654,6 +661,9 @@ export class DianTestService {
         { dian_configuration_id: config_id, zip_key: previous.zip_key },
       );
     }
+
+    const resolution = await this.loadTestSetResolution(resolution_id);
+    assertTestSetNumbering(executor, config_id, resolution);
 
     const context = RequestContextService.getContext();
     const payload: DianTestSetJob = {
@@ -847,12 +857,10 @@ export class DianTestService {
       };
     }
 
-    // Una validación es por definición de UN documento: someter 50 a `SendBillSync`
-    // no diría nada que el primero no diga y gastaría 50 consecutivos. Se deriva
-    // aquí, una vez, para que el resto del método no tenga que recordar la regla.
-    const diagnostic = options.smoke === true || options.validate_only === true;
     const started_at = Date.now();
     const config = await this.getConfigById(config_id);
+    // La configuración pudo cambiar de tipo entre el encolado y el worker.
+    const executor = resolveTestSetExecutor(config);
     // F5-R7: the queue can be fed without `enqueueTestSet`, so the worker
     // repeats the guard BEFORE reserving numbering or calling the DIAN.
     assertTestSetRequirements(config, options);
@@ -935,15 +943,8 @@ export class DianTestService {
     });
 
     // 2. Load resolution
-    const resolution = await this.prisma.invoice_resolutions.findFirst({
-      where: { id: resolution_id },
-    });
-    if (!resolution) {
-      throw new VendixHttpException(
-        ErrorCodes.DIAN_CONFIG_001,
-        'Resolution not found',
-      );
-    }
+    const resolution = await this.loadTestSetResolution(resolution_id);
+    assertTestSetNumbering(executor, config_id, resolution);
 
     // GUARDA — la misma resolución DIAN activa dos veces en la misma organización.
     //
@@ -1065,6 +1066,58 @@ export class DianTestService {
         { resolution_id, issued_invoices },
       );
     }
+
+    return executor.run(
+      { config, resolution, options, software_pin, cert_password, started_at },
+      {
+        prisma: this.prisma,
+        soap_client: this.soap_client,
+        response_parser: this.response_parser,
+        s3_service: this.s3_service,
+        xml_signer: this.xml_signer,
+        technical_key_vault: this.technicalKeyVault,
+        runInvoiceTestSet: (run) => this.runInvoiceTestSet(run),
+      },
+    );
+  }
+
+  /** Numeración del set, leída con el alcance del llamador. */
+  private async loadTestSetResolution(resolution_id: number) {
+    const resolution = await this.prisma.invoice_resolutions.findFirst({
+      where: { id: resolution_id },
+    });
+    if (!resolution) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_CONFIG_001,
+        'Resolution not found',
+      );
+    }
+    return resolution;
+  }
+
+  /**
+   * Set de facturación (facturas y notas). Se llega solo por
+   * `invoiceTestSetExecutor`, con las guardas de `executeTestSet` ya cumplidas.
+   */
+  private async runInvoiceTestSet({
+    config,
+    resolution,
+    options,
+    software_pin,
+    cert_password,
+    started_at,
+  }: DianTestSetRun) {
+    const config_id = config.id;
+    const resolution_id = resolution.id;
+    const environment = config.environment as 'test' | 'production';
+    const previous_result = (config.last_test_result ?? {}) as Record<
+      string,
+      any
+    >;
+    // Una validación es por definición de UN documento: someter 50 a `SendBillSync`
+    // no diría nada que el primero no diga y gastaría 50 consecutivos. Se deriva
+    // aquí, una vez, para que el resto del método no tenga que recordar la regla.
+    const diagnostic = options.smoke === true || options.validate_only === true;
 
     // Composition comes from the tenant's declared mode of operation. La cantidad
     // la provisiona la DIAN por set y la publica en su portal («Total de
@@ -1939,7 +1992,8 @@ export class DianTestService {
             : await this.soap_client.sendTestSetAsync(
                 this.buildMultiFileZip([file]),
                 file_zip_name,
-                config.test_set_id,
+                // No nulo: `executeTestSet` ya lo exigió fuera de `validate_only`.
+                config.test_set_id!,
                 environment,
                 ws_credentials,
               );
@@ -2991,6 +3045,7 @@ export class DianTestService {
   async transmitDeferredNotes(config_id: number, limit?: number) {
     const started_at = Date.now();
     const config = await this.getConfigById(config_id);
+    assertInvoiceTestSetConfig(config);
     const environment = config.environment as 'test' | 'production';
 
     if (!config.test_set_id) {

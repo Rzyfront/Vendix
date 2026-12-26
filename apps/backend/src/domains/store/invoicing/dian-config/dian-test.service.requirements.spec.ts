@@ -12,6 +12,7 @@ describe('DianTestService — test set requirements (F5-R7)', () => {
       id: 27,
       name: 'Tienda',
       nit: '900123456',
+      configuration_type: 'invoicing',
       environment: 'test',
       enablement_status: 'testing',
       last_test_result: null,
