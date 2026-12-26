@@ -276,6 +276,7 @@
 **/orders/pages/order-details/order-details-page.payment-receipt.spec.ts
 **/orders/pages/order-details/order-details-page.print-ticket.spec.ts
 **/orders/pages/order-details/order-details-page.resolve-refund.spec.ts
+**/orders/pages/order-details/order-details-page.shipping-quote.spec.ts
 **/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
@@ -660,6 +661,7 @@
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
 **/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
+**/store/accounting/utils/cartera-response.spec.ts
 **/store/apps/**/*.spec.ts
 **/store/apps/page-builder/vex-design-chat-panel.component.spec.ts
 **/store/attendance/**/*.spec.ts

@@ -19,7 +19,7 @@ const SESSION = {
 };
 
 describe('QUI-1378 · canceladas y devueltas de una sesión de caja', () => {
-  const setup = (rows: object[] = [row()]) => {
+  const setup = (rows: object[] = [row()], refunds_counted = 0, extra: object = {}) => {
     const tx = {
       $queryRaw: jest.fn(),
       order_events: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -31,7 +31,11 @@ describe('QUI-1378 · canceladas y devueltas de una sesión de caja', () => {
       $transaction: jest.fn(async (run: (t: typeof tx) => unknown) => run(tx)),
     };
     const analytics = {
-      forCashSession: jest.fn().mockResolvedValue({ rows, sales: new Map(), truncated: false }),
+      forCashSession: jest.fn().mockResolvedValue({
+        rows, sales: new Map(), truncated: false, unassigned: 0, to_return: 0, cash_due: 0, refunds_counted,
+        refunds_elsewhere: 0, ...extra,
+      }),
+      hasUndatedCancellation: jest.fn().mockResolvedValue(false),
     };
     const history = { record: jest.fn() };
     const service = new SessionReversalsService(prisma as never, analytics as never, history as never);
@@ -98,12 +102,83 @@ describe('QUI-1378 · canceladas y devueltas de una sesión de caja', () => {
     await expect(fine.service.explain(77, 'otra', { outcome: 'lost' })).rejects.toMatchObject({ status: 404 });
   });
 
-  it('si el bloque falla, el cierre se entrega y lo dice; sin nada que mostrar, no', async () => {
+  it('si el bloque falla, el cierre se entrega y lo dice, sin ningún 0', async () => {
     const { service, analytics } = setup();
     jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
     analytics.forCashSession.mockRejectedValue(new Error('timeout'));
     await expect(service.closeBlock(SESSION, [])).resolves.toEqual({ reversals_failed: true });
-    await expect(setup([]).service.closeBlock(SESSION, [])).resolves.toEqual({});
+  });
+
+  it('si solo falla la comprobación del 0, lo que sí se leyó se conserva', async () => {
+    const late = (rows: object[], refunds_counted = 0) => {
+      const { service, analytics } = setup(rows, refunds_counted);
+      jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+      analytics.hasUndatedCancellation.mockRejectedValue(new Error('timeout'));
+      return service.closeBlock(SESSION, []);
+    };
+    const refund = row({ key: 'refund:9', kind: 'refund', refund_id: 9, refund_paid_by: [] });
+    expect((await late([refund])).reversals).toMatchObject({
+      refunds: { count: 1 }, cancellations: { count: 0 }, uncertain: ['cancellation'],
+    });
+    expect((await late([])).reversals).toMatchObject({ refunds: { count: 0 }, uncertain: ['cancellation'] });
+    // Nothing certain left: both doubts are said.
+    expect((await late([], 1)).reversals).toMatchObject({ uncertain: ['cancellation', 'refund'] });
+  });
+
+  it('sin canceladas ni devueltas el cierre dice 0', async () => {
+    const { reversals } = await setup([]).service.closeBlock(SESSION, []);
+    expect(reversals).toMatchObject({
+      cancellations: { count: 0, total: 0 }, refunds: { count: 0, total: 0 }, rows: [], more: 0,
+    });
+    expect(reversals).not.toHaveProperty('uncertain');
+  });
+
+  it('anular un pago de una venta que sigue viva no es una cancelación: dice 0', async () => {
+    const voided = { order_id: 1, reference: 'payment_cancelled', amount: 5000, is_cash: true };
+    const { reversals } = await setup([]).service.closeBlock(SESSION, [voided]);
+    expect(reversals).toMatchObject({ cancellations: { count: 0 }, money: { cash_out: 0 } });
+  });
+
+  it('el 0 que otro dato contradice no se inventa, y el otro grupo sí se muestra', async () => {
+    const move = (reference: string) => ({ order_id: null, reference, amount: 5000, is_cash: true });
+    const doubt = async (s: ReturnType<typeof setup>, ...movements: ReturnType<typeof move>[]) =>
+      (await s.service.closeBlock(SESSION, movements)).reversals?.uncertain;
+    expect(await doubt(setup([]), move('Cancelación orden #12'))).toEqual(['cancellation']);
+    expect(await doubt(setup([]), move('order_cancelled'))).toEqual(['cancellation']);
+    expect(await doubt(setup([]), move('refund:9'))).toEqual(['refund']);
+    // The closing counts it here although its money went out of another register.
+    expect(await doubt(setup([], 1))).toEqual(['refund']);
+    const undated = setup([]);
+    undated.analytics.hasUndatedCancellation.mockResolvedValue(true);
+    expect(await doubt(undated)).toEqual(['cancellation']);
+    // Neither is certain: the section still says so.
+    expect(await doubt(setup([], 1), move('order_cancelled'))).toEqual(['cancellation', 'refund']);
+    const mixed = setup([row()], 1);
+    expect((await mixed.service.closeBlock(SESSION, [])).reversals).toMatchObject({
+      cancellations: { count: 1 }, uncertain: ['refund'],
+    });
+    expect(mixed.analytics.hasUndatedCancellation).not.toHaveBeenCalled();
+  });
+
+  it('lo pendiente por devolver no tapa otro reembolso que el cierre cuenta', async () => {
+    const block = async (counted: number) =>
+      (await setup([row()], counted, { to_return: 5000 }).service.closeBlock(SESSION, [])).reversals;
+    expect(await block(0)).not.toHaveProperty('uncertain');
+    expect(await block(1)).toMatchObject({ uncertain: ['refund'], money: { to_return: 5000 } });
+  });
+
+  it('si se sabe que los reembolsos salieron de otra caja, lo dice; si falta alguno, queda en duda', async () => {
+    const block = async (extra: object, ...movements: string[]) =>
+      (
+        await setup([], 2, extra).service.closeBlock(
+          SESSION,
+          movements.map((reference) => ({ order_id: null, reference, amount: 5000, is_cash: true })),
+        )
+      ).reversals;
+    expect(await block({ refunds_elsewhere: 2 })).toMatchObject({ uncertain: ['refund'], refunds_elsewhere: 2 });
+    expect(await block({ refunds_elsewhere: 1 })).not.toHaveProperty('refunds_elsewhere');
+    expect(await block({ refunds_elsewhere: 2, truncated: true })).not.toHaveProperty('refunds_elsewhere');
+    expect(await block({ refunds_elsewhere: 2 }, 'refund:9')).not.toHaveProperty('refunds_elsewhere');
   });
 
   it('la opción de la tienda decide si se imprime el listado; sin elegir, se imprime', async () => {

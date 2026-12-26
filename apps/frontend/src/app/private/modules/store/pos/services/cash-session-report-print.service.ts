@@ -19,6 +19,7 @@ import {
   inBothGroupsNote,
   REVERSALS_FAILED_NOTE,
   unassignedNote,
+  uncertainNote,
   type CashSessionCloseReport,
   type SessionReversalKind,
 } from './pos-cash-register.service';
@@ -112,7 +113,7 @@ export class CashSessionReportPrintService {
     const empty = (text: string): string => `<div class="empty">${this.esc(text)}</div>`;
     const section = (title: string, inner: string): string =>
       `<h2>${this.esc(title)}</h2>${inner}`;
-    const table = (rows: string): string => `<table>${rows}</table>`;
+    const table = (rows: string): string => (rows ? `<table>${rows}</table>` : '');
 
     const methods =
       r.payment_methods.length > 0
@@ -324,7 +325,9 @@ export class CashSessionReportPrintService {
                 )
                 .join('')
             : '')
-        : '';
+        : rv!.uncertain?.includes(kind)
+          ? empty(uncertainNote(kind, rv!.refunds_elsewhere))
+          : table(row(`${label} (0)`, fmt(0), 'strong'));
     const reversalsSection = rv
       ? section(
           'Canceladas y devueltas',

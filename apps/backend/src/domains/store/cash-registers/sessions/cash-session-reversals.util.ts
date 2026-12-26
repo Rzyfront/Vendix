@@ -273,7 +273,10 @@ export function moneyOut(
   return { cash_out: cash_out / 100, other_out: other_out / 100 };
 }
 
-/** Block of the closing report; `null` when nothing was cancelled or refunded. */
+/**
+ * Block of the closing report. Without cancellations or refunds it says 0,
+ * or that it could not be confirmed (`uncertain`): the section is never missing.
+ */
 export function buildCloseReversals(
   data: {
     rows: readonly ReversalRow[];
@@ -281,13 +284,15 @@ export function buildCloseReversals(
     unassigned?: number;
     to_return?: number;
     cash_due?: number;
+    uncertain?: ReversalKind[];
+    refunds_elsewhere?: number;
   },
   movements: readonly MoneyOutMovement[],
   show_detail: boolean,
-): CashCloseReversals | null {
+): CashCloseReversals {
   const unassigned = data.unassigned ?? 0;
   const to_return = data.to_return ?? 0;
-  if (!data.rows.length && !unassigned && !to_return) return null;
+  const uncertain = data.uncertain ?? [];
   const cancellations = data.rows.filter((r) => r.kind === 'cancellation');
   const refunds = data.rows.filter((r) => r.kind === 'refund');
   const unexplained = cancellations.filter((r) => r.unexplained);
@@ -325,6 +330,10 @@ export function buildCloseReversals(
       total: total(unexplained.map((r) => r.amount)),
     },
     unassigned,
+    ...(uncertain.length ? { uncertain } : {}),
+    ...(data.refunds_elsewhere && uncertain.includes('refund')
+      ? { refunds_elsewhere: data.refunds_elsewhere }
+      : {}),
     show_detail,
     rows: ordered.slice(0, CLOSE_REVERSALS_ROWS).map((g) => ({
       kind: g.kind,
