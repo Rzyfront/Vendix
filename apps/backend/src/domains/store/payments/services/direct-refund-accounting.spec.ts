@@ -415,10 +415,10 @@ function build(sold: Sale = SIMPLE) {
       await settled();
     },
     /** El cliente vuelve a pagar en línea lo que quedó debiendo. */
-    pay: async (amount: number, id = 101) => {
+    pay: async (amount: number, id = 101, gateway_response: Row = {}) => {
       list('payments').push({
         id, order_id: ORDER, state: 'succeeded', amount, withheld_amount: 0, transaction_id: `tx-${id}`,
-        gateway_response: {}, currency: 'COP', store_payment_method_id: 1,
+        gateway_response, currency: 'COP', store_payment_method_id: 1,
       });
       await book(id);
     },
@@ -452,7 +452,8 @@ function build(sold: Sale = SIMPLE) {
     },
     /**
      * Se factura con saldo pendiente: los pagos `before` asentaron su parte de la venta
-     * (99, 100…), la factura asienta solo lo que falta y los `after` la recaudan.
+     * (99, 100…), la factura asienta solo lo que falta y los `after` la recaudan. Cada uno
+     * guarda su parte, como en la mesa: así su asiento lleva solo su propina.
      */
     async chargeAroundInvoice(before: number[], after: number[]): Promise<void> {
       await this.chargeIn(...before);
@@ -472,7 +473,11 @@ function build(sold: Sale = SIMPLE) {
           { account_code: '414505', description: 'Flete', debit_amount: 0, credit_amount: sale.shipping_amount ?? 0 },
         ].filter((line) => line.debit_amount || line.credit_amount),
       });
-      for (const [index, amount] of after.entries()) await this.pay(amount, 99 + before.length + index);
+      for (const [index, amount] of after.entries()) {
+        const id = 99 + before.length + index;
+        const share = await resolvePaymentReceivedSaleFields(prisma, { order_id: ORDER, payment_id: id, amount });
+        await this.pay(amount, id, withRecognizedSale({}, share) as Row);
+      }
     },
     /** Devolución de un producto desde la orden, en efectivo, con su asiento (`engine`: el real). */
     returnItem: async (index: number, state = 'partially_refunded', engine = false) => {
