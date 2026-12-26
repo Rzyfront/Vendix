@@ -44,6 +44,20 @@ describe('OrderFlowController.payOrder — fully-paid preflight', () => {
     });
   }
 
+  it('ruta ya cerrada: dice que la orden está pagada, no que sigue pendiente', async () => {
+    const { controller, service } = setup('created', '60.00');
+    service.getOrderForPayment.mockResolvedValue({
+      id: 700,
+      state: 'finished',
+      grand_total: new Prisma.Decimal('100.00'),
+      remaining_balance: new Prisma.Decimal('0'),
+      payments: [{ state: 'succeeded', amount: new Prisma.Decimal('60.00') }],
+    });
+    await expect(controller.payOrder(700, {} as any, { user: { id: 1 } } as any))
+      .rejects.toMatchObject({ errorCode: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code });
+    expect(service.payOrder).not.toHaveBeenCalled();
+  });
+
   it('keeps unavailable-action rejection distinct for an unpaid order', async () => {
     const { controller, service } = setup('processing', '50.00');
 

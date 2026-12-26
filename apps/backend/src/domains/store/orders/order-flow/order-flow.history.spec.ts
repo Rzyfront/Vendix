@@ -1667,7 +1667,7 @@ describe('OrderFlowService.applyDispatchCodPayment — payment_registered (liste
   const build = () => {
     const prismaMock = createPrismaMock({
       dispatch_notes: ['findFirst'],
-      payments: ['findFirst', 'create'],
+      payments: ['findFirst', 'findMany', 'create', 'updateMany'],
       orders: ['findFirst', 'updateMany'],
     });
     prismaMock.dispatch_notes.findFirst.mockResolvedValue({ order_id: ORDER_ID });
@@ -1680,6 +1680,7 @@ describe('OrderFlowService.applyDispatchCodPayment — payment_registered (liste
       customer_id: 12,
       stores: { organization_id: 3 },
     });
+    prismaMock.payments.findMany.mockResolvedValue([]);
     prismaMock.payments.create.mockResolvedValue({ id: PAYMENT_ID });
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
     const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
@@ -2011,7 +2012,7 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
   const build = (orderOverrides: Record<string, unknown> = {}) => {
     const prismaMock = createPrismaMock({
       dispatch_notes: ['findFirst'],
-      payments: ['findFirst', 'create'],
+      payments: ['findFirst', 'findMany', 'create', 'updateMany'],
       orders: ['findFirst', 'updateMany'],
       order_installments: ['findMany', 'update'],
     });
@@ -2030,6 +2031,7 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
       stores: { organization_id: 3 },
       ...orderOverrides,
     });
+    prismaMock.payments.findMany.mockResolvedValue([]);
     prismaMock.payments.create.mockResolvedValue({ id: PAYMENT_ID });
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.order_installments.findMany.mockResolvedValue([

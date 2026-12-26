@@ -68,6 +68,7 @@ import {
   pendingDeliveryItems,
 } from './order-delivery-summary.util';
 import { forcedTransitionTooltip } from './order-forced-transition.util';
+import { shippingQuoteAddress, shippingQuoteItems } from '../../utils/order-shipping-quote.util';
 import {
   auditEventLabel,
   matchesOrderHistoryFilter,
@@ -6944,19 +6945,8 @@ export class OrderDetailsPageComponent {
     }
 
     this.isCalculatingRate.set(true);
-    const payloadItems = items.map((i) => ({
-      product_id: Number(i.product_id),
-      quantity: Number(i.quantity),
-      price: Number(i.unit_price),
-    }));
-
     this.posShippingService
-      .calculateShipping(payloadItems, {
-        country_code: address.country_code || '',
-        state_province: address.state_province,
-        city: address.city,
-        address_line1: address.address_line1,
-      })
+      .calculateShipping(shippingQuoteItems(items), shippingQuoteAddress(address))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (options: PosShippingOption[]) => {
