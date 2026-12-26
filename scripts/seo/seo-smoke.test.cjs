@@ -23,6 +23,7 @@ function site(over = {}) {
     'http://vendix.online/': { status: 301, headers: { location: 'https://vendix.online/' } },
     'https://www.vendix.online/': { status: 301, headers: { location: 'https://vendix.online/' } },
     [BASE + '/precios']: { status: 301, headers: { location: '/pricing' } },
+    [BASE + '/guias/no-existe-seo-smoke/']: { status: 301, headers: { location: '/guias/no-existe-seo-smoke' } },
     [BASE + '/robots.txt']: { status: 200, body: `User-agent: *\nDisallow: /api\nSitemap: ${BASE}/sitemap.xml\n` },
     [BASE + '/sitemap.xml']: { status: 200, body: sitemap(PAGES.filter(p => p[1]).map(p => BASE + (p[0] === '/' ? '/' : p[0]))) },
     [BASE + '/llms.txt']: { status: 404 },
@@ -134,6 +135,14 @@ test('alerta: con SEO_SMOKE_ENFORCE de los controles estables, perder HSTS o el 
   const soft404 = await exec(site({ [BASE + '/ruta-que-no-existe-seo-smoke']: { status: 200, headers: { 'content-type': 'text/html' }, body: page('/', true) } }), { mode: 'report', enforceIds: stable });
   assert.ok(soft404.summary.falla > 0);
   assert.equal(soft404.exitCode, 0);
+});
+
+test('guía con barra final: debe redirigir a la URL sin barra', async () => {
+  assert.equal(find(await exec(site()), 'guia-barra').status, 'OK');
+  const shell = await exec(site({ [BASE + '/guias/no-existe-seo-smoke/']: { status: 200, headers: { 'content-type': 'text/html' }, body: page('/', true) } }));
+  assert.equal(find(shell, 'guia-barra').status, 'FALLA');
+  const otra = await exec(site({ [BASE + '/guias/no-existe-seo-smoke/']: { status: 301, headers: { location: '/' } } }));
+  assert.equal(find(otra, 'guia-barra').status, 'FALLA');
 });
 
 test('sitio sano en enforce: código 0 y ninguna FALLA', async () => {

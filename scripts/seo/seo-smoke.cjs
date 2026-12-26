@@ -239,6 +239,10 @@ function createSmoke(opts = {}) {
     if (host === APEX_HOST) {
       const guide = await get(base + '/guias/no-existe-seo-smoke');
       add('status', 'guía inexistente responde 404', guide.status === 404 ? 'OK' : 'FALLA', String(guide.status), { id: 'guia-404', rec: guide.rec });
+      // Con barra final, una guía redirige a su URL sin barra (que, si no existe, es el 404 de arriba).
+      const slash = await get(base + '/guias/no-existe-seo-smoke/');
+      const target = base + '/guias/no-existe-seo-smoke';
+      add('status', 'guía con barra final redirige a la URL sin barra', isRedirect(slash.status) && resolveLoc(slash.location, base + '/') === target ? 'OK' : 'FALLA', slash.status + ' → ' + slash.location, { id: 'guia-barra', rec: slash.rec });
     }
   }
 
