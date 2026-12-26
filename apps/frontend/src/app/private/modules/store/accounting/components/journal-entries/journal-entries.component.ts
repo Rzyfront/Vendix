@@ -39,6 +39,7 @@ import {
   FilterValues,
 } from '../../../../../../shared/components/index';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { openDocumentFromQuery } from '../../../../../../shared/utils/open-document-from-query.util';
 
 interface EntryStats {
   total: number;
@@ -413,6 +414,8 @@ export class JournalEntriesComponent {
 
   constructor() {
     this.store.dispatch(AccountingActions.loadEntries());
+    // Deep link of the undo of an import: `?entryId=` opens that entry.
+    openDocumentFromQuery('entryId', (id) => this.accountingService.getJournalEntry(id), (entry) => this.viewEntry(entry));
     this.accountingService
       .getEntrySourceSummary()
       .pipe(takeUntilDestroyed(this.destroyRef))
