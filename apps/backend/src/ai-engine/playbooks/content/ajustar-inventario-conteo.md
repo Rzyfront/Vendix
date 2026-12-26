@@ -141,7 +141,7 @@
         "id": "propose-batch",
         "section": "steps",
         "tool": "propose_write_batch",
-        "instruction": "Proponer los cambios preparados como un solo lote; Vex no escribe nada hasta que el usuario apruebe el lote.",
+        "instruction": "Proponer un solo lote; nada se escribe hasta que el usuario lo apruebe.",
         "depends_on": [
           "adjust"
         ],
@@ -279,6 +279,7 @@
 # ajustar-inventario-conteo
 
 ## activation
+Conteo en un archivo, o pegado como lista de dos o más líneas «producto, cantidad»: si tienes `import_start`, no sigas aquí. Llámalo con el adjunto o con la lista tal cual en `text` y muestra el enlace que devuelve; nunca `propose_write_batch` con `adjust_stock`. Sin `import_start`, sigue este proceso.
 Cuadrar las existencias de un producto en una bodega con el conteo físico de la persona, revisar antes la causa de la diferencia y demostrar la cantidad final.
 Guía, no aprobación ni autoridad. Usar solo para un conteo o corrección explícita; no para entrada de mercancía nueva (eso es compra o recepción) ni para traslados.
 
@@ -295,7 +296,8 @@ Si falta un campo obligatorio pedir exactamente ese campo. Los fixtures numéric
 Resolver permisos actuales, tools/versiones del metadata y bodega. Nunca almacenar usuarios, tiendas, tokens ni IDs comerciales en este documento. El ajuste recibe la cantidad FINAL contada, no la diferencia; deja traza, recalcula costo y genera asiento. No editar el producto para corregir existencias.
 
 ## steps
-Resolver producto, variante y bodega. Pedir la cantidad contada; no estimar. Leer existencias del sistema y comparar con el conteo. Si difieren, cargar discrepancy-preflight antes de adjust.
+Archivo o lista de 2+ líneas: `import_start` si lo tienes, no este lote.
+Resolver producto, variante y bodega. Pedir la cantidad contada; no estimar. Comparar con las existencias. Si difieren, cargar discrepancy-preflight antes de adjust.
 
 ## approvals
 

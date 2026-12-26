@@ -92,6 +92,9 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/dispatch.tools.ts': 'operation',
   'ai-engine/tools/domains/documents.tools.ts': 'operation',
   'ai-engine/tools/domains/expenses.tools.ts': 'operation',
+  // El Importador desde el chat: `import_confirm` no confirma inventario,
+  // contabilidad ni datos leídos con IA; esos llevan a la pantalla.
+  'ai-engine/tools/domains/import.tools.ts': 'operation',
   'ai-engine/tools/domains/inventory-transfers.tools.ts': 'operation',
   'ai-engine/tools/domains/inventory.tools.ts': 'operation',
   'ai-engine/tools/domains/kitchen.tools.ts': 'operation',

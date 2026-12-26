@@ -1,4 +1,5 @@
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { importVexEnabled } from './import.tools';
 import { BulkImportService } from '../../../domains/store/bulk-import/services/bulk-import.service';
 import {
   BULK_IMPORT_ENTITIES,
@@ -13,6 +14,15 @@ import type {
   BulkDryRunDto,
   BulkMapColumnsDto,
 } from '../../../domains/store/bulk-import/dto/bulk-import.dto';
+
+/**
+ * u5-14 (D12, §2.5): with the importer open to Vex, new loads go through
+ * `import_*`. These tools stay registered and answering (D4), only as backup.
+ */
+const BACKUP_NOTICE =
+  'Respaldo: para cargar un archivo o un listado usa import_start, no esta herramienta. Queda para terminar una carga ya empezada aquí. ';
+const describe = (description: string): string =>
+  importVexEnabled() ? BACKUP_NOTICE + description : description;
 
 export interface BulkImportToolDeps {
   bulkImport: BulkImportService;
@@ -85,7 +95,7 @@ function buildEntityTool(
     domain: config.domain,
     readOnly: true,
     requiredPermissions: config.requiredPermissions,
-    description: config.description,
+    description: describe(config.description),
     parameters: {
       type: 'object',
       properties: {
@@ -207,8 +217,9 @@ export function createBulkImportTools(
       access: 'public',
       accessReason:
         'Inspects only headers and sample rows of a file the caller attached in this chat; performs no business reads or writes.',
-      description:
+      description: describe(
         'Inspecciona un Excel/CSV adjunto (o filas inline) y mapea automáticamente columnas desordenadas al formato de la entidad objetivo usando sinónimos en español y detección por contenido. Detecta columnas faltantes, duplicados y posibles instrucciones ocultas dentro del archivo. Nunca escribe nada.',
+      ),
       parameters: {
         type: 'object',
         properties: {

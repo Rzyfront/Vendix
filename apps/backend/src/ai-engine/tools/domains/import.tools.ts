@@ -191,7 +191,7 @@ function runUrl(publicId: string, conversationId?: number): string {
   const conversation = conversationId ? `&conversation=${conversationId}` : '';
   return `${IMPORTER_PATH}/${encodeURIComponent(publicId)}?from=vex${conversation}`;
 }
-const newRunUrl = (target?: ImportTargetKey): string => `${IMPORTER_PATH}/new?${target ? `context=${target}&` : ''}from=vex`;
+export const newRunUrl = (target?: ImportTargetKey): string => `${IMPORTER_PATH}/new?${target ? `context=${target}&` : ''}from=vex`;
 
 const movementsOf = (table: StagingTableView): MovementKind[] =>
   [table.movement, ...table.columns.map((c) => c.movement)].filter((m): m is MovementKind => !!m);
@@ -378,13 +378,13 @@ const refusal = (target: string, message: string, errorCode?: string): ToolPrevi
   ...(errorCode ? { errorCode } : {}),
 });
 
-const toImporter = (target: string, handoff: ImportVexHandoff): ToolPreview =>
+export const toImporter = (target: string, handoff: ImportVexHandoff): ToolPreview =>
   refusal(target, `${handoff.message}. Ábrelo en el Importador: ${handoff.url}`, 'requires_importer');
 
 const fail = (error: string, extra: Record<string, unknown> = {}): string =>
   JSON.stringify({ error, error_code: 'IMPORT_NOT_APPLIED', next_step: 'Explícalo tal cual y espera a la persona; no lo reintentes a ciegas.', ...extra });
 
-const failToImporter = (handoff: ImportVexHandoff): string =>
+export const failToImporter = (handoff: ImportVexHandoff): string =>
   fail(handoff.message, {
     error_code: 'REQUIRES_IMPORTER',
     requires_importer: true,

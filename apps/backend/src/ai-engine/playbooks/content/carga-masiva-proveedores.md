@@ -1,7 +1,7 @@
 ---
 {
   "name": "carga-masiva-proveedores",
-  "description": "Mapear, validar y cargar masivamente hasta 500 proveedores desde un Excel o CSV respetando el alcance de tienda u organización y con aprobación humana.",
+  "description": "Respaldo de importar-datos: mapear, validar y cargar masivamente hasta 500 proveedores desde un Excel o CSV respetando el alcance de tienda u organización y con aprobación humana.",
   "metadata": {
     "version": "1.0.0",
     "owner": "vendix-domain-maintainers",
@@ -207,6 +207,7 @@
 # carga-masiva-proveedores
 
 ## activation
+Si tienes `import_start`, no sigas aquí: carga el proceso `importar-datos`. Este es el respaldo para cuando no está o para terminar una carga ya empezada.
 Usar cuando la persona quiera subir un listado de proveedores desde Excel o CSV (hasta 500 por operación). No inventar códigos ni saltar la validación previa.
 
 ## inputs
@@ -224,6 +225,7 @@ Ejemplo de fila:
 Requiere permiso `store:inventory:suppliers:create`. El servicio respeta automáticamente el alcance operativo (tienda u organización).
 
 ## steps
+Si tienes `import_start`, usa `importar-datos`, no estos pasos.
 - `map` (inicio) → `bulk_map_columns` v1: Mapea encabezados y detecta códigos repetidos.
 - `validate` (map) → `bulk_suppliers` v1: Valida códigos, correos, DV, categoría y direcciones.
 - `apply` (validate) → `write_endpoint` v1: Aplica en `store/bulk-import/suppliers/apply` tras aprobación humana.
