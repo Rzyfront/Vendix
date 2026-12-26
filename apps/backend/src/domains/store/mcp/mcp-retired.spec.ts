@@ -88,7 +88,7 @@ async function scanApp() {
     mcpPaths.push(...mcp);
     if (mcp.length) mcpModules.push(type);
   }
-  return { paths, mcpPaths, mcpModules };
+  return { modules: [...seen], paths, mcpPaths, mcpModules };
 }
 
 const rows = [{ id: 1, key: 'spec_prompt', name: 'spec' }];
@@ -177,9 +177,9 @@ describe('Conexión MCP inicial retirada (QUI-1385)', () => {
     expect(scan.mcpPaths).toEqual(['mcp']);
   });
 
-  it('la aplicación no monta rutas bajo /test', () => {
-    expect(scan.paths).toContain('email');
-    expect(scan.paths.filter((p) => /^test(\/|$)/.test(p))).toEqual([]);
+  it('la aplicación no monta rutas bajo /test ni /email', () => {
+    expect(scan.modules).toContain(EmailModule);
+    expect(scan.paths.filter((p) => /^(test|email)(\/|$)/.test(p))).toEqual([]);
   });
 
   describe.each(ROLES)('sesión %s', (role) => {

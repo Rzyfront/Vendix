@@ -49,11 +49,6 @@ export interface EmailProvider {
     username: string,
     options?: WelcomeEmailOptions,
   ): Promise<EmailResult>;
-  sendOnboardingEmail(
-    to: string,
-    username: string,
-    step: string,
-  ): Promise<EmailResult>;
   sendInvitationEmail(
     to: string,
     token: string,
@@ -176,11 +171,6 @@ export interface EmailConfig {
    * of the sender identity. Unset: no header, sends unchanged.
    */
   sesConfigurationSet?: string;
-}
-
-/** What `EmailService.getConfig()` reports: how emails go out. */
-export interface EmailConfigSummary extends Omit<EmailConfig, 'smtp'> {
-  smtp?: Pick<NonNullable<EmailConfig['smtp']>, 'host' | 'port' | 'secure'>;
 }
 
 export interface EmailAttachment {
