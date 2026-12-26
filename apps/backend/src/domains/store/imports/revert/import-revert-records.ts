@@ -7,6 +7,7 @@ import {
   type LaterActivity,
 } from '../contracts/imports-contract';
 import type { ImportRevertItem } from './import-revert.service';
+import type { ImportRevertRejected } from './import-revert-words';
 import { PROBE_VARIANT_ENTITY } from './posterior-activity.probe';
 
 /**
@@ -20,7 +21,12 @@ import { PROBE_VARIANT_ENTITY } from './posterior-activity.probe';
 /** Items that are stock over a product. */
 export const STOCK_ENTITIES: ReadonlySet<string> = new Set(['inventory_adjustments', 'org_inventory_adjustments']);
 
-type Block = Pick<LaterActivity, 'reason' | 'ref' | 'effect_kind'>;
+type Block = Pick<LaterActivity, 'reason' | 'ref' | 'effect_kind'> & {
+  /** Somebody said no to undoing it: it stays, it does not wait. */
+  rejected?: ImportRevertRejected;
+  /** Out of time: nobody can approve it any more. */
+  expired?: true;
+};
 
 /** What happens to one item; `out`: this undo does not touch it. */
 export interface ImportRevertItemOutcome {
@@ -67,16 +73,17 @@ const HEAD_ORDER: readonly ImportRevertItemOutcome['state'][] = ['failed', 'bloc
 
 /**
  * The reason to show: what really keeps the record, before an approval that
- * would not be enough, before «another record of the import stays».
+ * would not be enough (a rejected one first), before «another record of the
+ * import stays».
  */
 function mainBlock(blocks: readonly Block[]): Block | undefined {
   const weight = (block: Block) =>
-    block.ref?.ref_table === 'import_run_items' ? 2 : block.reason === 'approval_required' ? 1 : 0;
+    block.ref?.ref_table === 'import_run_items' ? 3 : block.reason === 'approval_required' ? (block.rejected ? 1 : 2) : 0;
   return [...blocks].sort((a, b) => weight(a) - weight(b))[0];
 }
 
 const blockedState = (block: Block | undefined): 'blocked' | 'approval' =>
-  block?.reason === 'approval_required' ? 'approval' : 'blocked';
+  block?.reason === 'approval_required' && !block.rejected && !block.expired ? 'approval' : 'blocked';
 
 interface Head {
   item: ImportRevertItem;

@@ -211,6 +211,8 @@ export interface InventoryApprovalCounts {
   approved: number;
   rejected: number;
   pending: number;
+  /** Only of an undo: the rejected items, with the request that says who and why. */
+  rejections?: { item_id: number; gate_id: number }[];
 }
 
 /** Result of one stock row: the frozen contract plus what the runner records. */
@@ -455,6 +457,15 @@ export type RowPlan = WritePlan | { skip: string } | { error: string; code: stri
 type ApprovalState =
   | { state: 'free' | 'missing' }
   | { state: 'approved' | 'pending' | 'rejected'; decision: GateDecision; gate: GateRow };
+
+/** Compensation of one item of an undo and how its request is. */
+interface RevertApproval {
+  item_id: number;
+  dto: CreateAdjustmentDto;
+  state: ApprovalState['state'];
+  gate_id: number | null;
+  waits: boolean;
+}
 
 export interface Catalog {
   /** By the SKU as the file wrote it. */
@@ -1614,12 +1625,14 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   protected async readRevertApprovals(items: ImportRunItem[], db: Db): Promise<InventoryApprovalCounts> {
     const counts = { required: 0, approved: 0, rejected: 0, pending: 0 };
     if (!(await this.storeIsGoverned())) return counts;
-    for (const { state } of await this.revertApprovals(await this.itemsToUndo(items, db), db)) {
+    const rejections: NonNullable<InventoryApprovalCounts['rejections']> = [];
+    for (const { item_id, state, gate_id } of await this.revertApprovals(await this.itemsToUndo(items, db), db)) {
       if (state === 'free') continue;
       counts.required += 1;
       if (state !== 'missing') counts[state] += 1;
+      if (state === 'rejected' && gate_id !== null) rejections.push({ item_id, gate_id });
     }
-    return counts;
+    return rejections.length > 0 ? { ...counts, rejections } : counts;
   }
 
   /**
@@ -1648,17 +1661,24 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     effectsOf?: (item: ImportRunItem) => ImportRunEffect[],
     /** Fail closed (the probe): told of an item whose gate cannot be read, instead of throwing. */
     onError?: (item: ImportRunItem, error: Error) => void,
-  ): Promise<{ item_id: number; dto: CreateAdjustmentDto; state: ApprovalState['state']; waits: boolean }[]> {
-    const out: { item_id: number; dto: CreateAdjustmentDto; state: ApprovalState['state']; waits: boolean }[] = [];
+  ): Promise<RevertApproval[]> {
+    const out: RevertApproval[] = [];
     const onHand = new Map<string, number>();
     const waiting = new Set<string>();
     for (const item of [...items].sort((a, b) => b.id - a.id)) {
       try {
         const comp = await this.compensationFor(item, db, effectsOf?.(item), onHand);
         if (!comp || !('dto' in comp)) continue;
-        const { state } = await this.approvalOf(comp.dto, db, item.store_id);
+        const approval = await this.approvalOf(comp.dto, db, item.store_id);
+        const { state } = approval;
         const settled = state === 'free' || state === 'approved';
-        out.push({ item_id: item.id, dto: comp.dto, state, waits: !settled || waiting.has(comp.key) });
+        out.push({
+          item_id: item.id,
+          dto: comp.dto,
+          state,
+          gate_id: 'gate' in approval ? approval.gate.id : null,
+          waits: !settled || waiting.has(comp.key),
+        });
         if (state === 'rejected') continue;
         onHand.set(comp.key, Number(comp.dto.quantity_after));
         if (!settled) waiting.add(comp.key);

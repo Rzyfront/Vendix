@@ -735,7 +735,8 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     for (const [store, group] of groups) {
       try {
         const counts = await this.inStoreTenant(store, () => ask(group));
-        for (const key of Object.keys(total) as (keyof InventoryApprovalCounts)[]) total[key] += counts[key];
+        for (const key of ['required', 'approved', 'rejected', 'pending'] as const) total[key] += counts[key];
+        if (counts.rejections) total.rejections = [...(total.rejections ?? []), ...counts.rejections];
       } catch (error) {
         if (!(error instanceof ImportApprovalRequiredError)) throw error;
         waiting ??= error;
