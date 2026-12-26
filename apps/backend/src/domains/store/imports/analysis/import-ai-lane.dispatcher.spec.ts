@@ -200,9 +200,9 @@ describe('ImportAiLaneDispatcher', () => {
       getJob: async (id: string) =>
         jobs[id] && { data: { revision: jobs[id][1] }, getState: async () => jobs[id][0] },
       getJobs: async (states: string[]) =>
-        Object.values(jobs)
-          .filter(([state]) => states.includes(state))
-          .map(([, revision]) => ({ data: { run_id: 1, revision } })),
+        Object.entries(jobs)
+          .filter(([, [state]]) => states.includes(state))
+          .map(([id, [, revision]]) => ({ id, data: { run_id: 1, revision } })),
     });
     const ask = (ai: Parameters<typeof queueOf>[0], fast: Parameters<typeof queueOf>[0] = {}) =>
       new ImportAiLaneDispatcher(fakePrisma(runs) as any, queueOf(ai) as any, queueOf(fast) as any).jobsOf(target);
@@ -229,6 +229,34 @@ describe('ImportAiLaneDispatcher', () => {
       expect(await ask({ [deferred]: ['delayed', 2] })).toBe('alive');
       expect(await ask({ 'otro-id': ['waiting', 2] })).toBe('alive');
       expect(await ask({}, { 'otro-id': ['delayed', 1] })).toBe('none');
+    });
+
+    it('u5-29: con «Reanudar ahora» solo cuenta el job que movió la importación, no la programada que sigue en la cola', async () => {
+      const deferred = `import-ai-resume-${PUBLIC_A}-p1`;
+      const resumed = (by: string, ai: Parameters<typeof queueOf>[0]) =>
+        new ImportAiLaneDispatcher(fakePrisma(runs) as any, queueOf(ai) as any, queueOf({}) as any).jobsOf({ ...target, resumed_by: by });
+      expect(await resumed(now, { [deferred]: ['delayed', 2] })).toBe('none');
+      expect(await resumed(now, { [deferred]: ['completed', 2] })).toBe('none');
+      expect(await resumed(now, { [deferred]: ['delayed', 2], [now]: ['active', 2] })).toBe('alive');
+      expect(await resumed(now, { [deferred]: ['delayed', 2], [now]: ['failed', 2] })).toBe('finished');
+      // Its data may still say the earlier revision: it is the owner anyway.
+      expect(await resumed(deferred, { [deferred]: ['delayed', 1] })).toBe('alive');
+      expect(await resumed(deferred, { [now]: ['waiting', 2] })).toBe('alive');
+      expect(await resumed(deferred, { [now]: ['waiting', 1] })).toBe('none');
+    });
+
+    it('u5-29: si la lectura terminó y su entrega ya no existe, falta la entrega, no otra lectura', async () => {
+      const done = { data: { revision: 2 }, returnvalue: { outcome: 'read' }, getState: async () => 'completed' };
+      const lane = (job: Row) =>
+        new ImportAiLaneDispatcher(
+          fakePrisma(runs) as any,
+          { getJob: async (id: string) => (id === reading ? job : undefined), getJobs: async () => [] } as any,
+          queueOf({}) as any,
+        ).jobsOf(target);
+      expect(await lane(done)).toBe('after_ai');
+      expect(await lane({ ...done, returnvalue: { outcome: 'paused' } })).toBe('finished');
+      expect(await lane({ ...done, getState: async () => 'failed' })).toBe('finished');
+      expect(await lane({ ...done, data: { revision: 1 } })).toBe('none');
     });
   });
 

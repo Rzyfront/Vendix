@@ -47,6 +47,7 @@ import {
 import {
   ImportAiLaneDispatcher,
   type ImportAiLaneActor,
+  type ImportAiLiveJobs,
 } from './import-ai-lane.dispatcher';
 import { IMPORT_ANALYZE_AI_LOCK_DURATION_MS, importAiAcceptedMark } from './import-analyze-ai.types';
 
@@ -906,14 +907,16 @@ export class AiPauseService implements ImportAiReadPause {
    * preview ({@link recoverReread}) and is not counted here.
    *
    * Every change closes the running stage and reaches the author's open
-   * screen. When BullMQ cannot be read nothing is decided. Each run is
-   * handled in `runIsolated` with ITS store.
+   * screen. When BullMQ cannot be read nothing is decided; its lists are read
+   * at most once per sweep. Each run is handled in `runIsolated` with ITS
+   * store.
    */
   async sweepOrphans(now: Date = new Date()): Promise<{ queued: number; asked: number; failed: number; flagged: number }> {
     const done = { queued: 0, asked: 0, failed: 0, flagged: 0 };
     const cutoff = new Date(now.getTime() - IMPORT_AI_ORPHAN_SILENCE_MS);
+    const live = this.dispatcher.liveJobs();
     for await (const run of this.silentRuns({ status: 'analyzing' }, cutoff)) {
-      const outcome = await this.isolated(run, () => this.recover(run, cutoff, now));
+      const outcome = await this.isolated(run, () => this.recover(run, cutoff, now, live));
       if (outcome) done[outcome] += 1;
     }
     const overdue = {
@@ -944,11 +947,13 @@ export class AiPauseService implements ImportAiReadPause {
     run: PauseRunRow,
     cutoff: Date,
     now: Date,
+    live: ImportAiLiveJobs,
   ): Promise<'queued' | 'asked' | 'failed' | null> {
     if (await this.recoverReread(run, cutoff)) return null;
     const consent = hasRegisteredAiConsent(run.ai_consent) ? run.ai_consent : null;
-    const resumed = consent !== null && resumeMarkOf(run) !== null;
-    const jobs = await this.dispatcher.jobsOf({ ...run, accepted_at: consent?.accepted_at ?? null, resumed });
+    const resumed_by = (consent && resumeMarkOf(run)?.job_id) ?? null;
+    const resumed = resumed_by !== null;
+    const jobs = await this.dispatcher.jobsOf({ ...run, accepted_at: consent?.accepted_at ?? null, resumed_by }, live);
     if (jobs === 'alive') return null;
     const sources = await this.sourcesOf(run);
     const inFlight = batchesInFlight(sources);
@@ -1028,7 +1033,12 @@ export class AiPauseService implements ImportAiReadPause {
     return sources.filter((s) => (s.pages_pending ?? []).length > 0 && !unreadable.has(s.id));
   }
 
-  /** `analyzing → needs_input/ai_consent` with only the estimate of the pages left (§7.2 E2e). */
+  /**
+   * `analyzing → needs_input/ai_consent` with only the estimate of the pages
+   * left (§7.2 E2e). What the dead reader had written of a page goes in the
+   * same transaction: whatever the person answers («Seguir sin IA», a range
+   * without that page), half a page is never loaded (u5-29).
+   */
   private async askForRest(
     run: PauseRunRow,
     consent: ImportAiConsent,
@@ -1045,7 +1055,48 @@ export class AiPauseService implements ImportAiReadPause {
       ai_usage: json(usageWithOrphans(run.ai_usage, sources)),
       ai_resume_job_id: null,
       stage_progress: json(markRunningWaiting(stagesOf(run))),
-    });
+    }, (tx) => this.dropHalfRead(run, sources, tx));
+  }
+
+  /**
+   * Rows that batches left `in_flight` wrote (`staged_from`: after which row
+   * of each table), as the reader does when it asks them again. A table only
+   * they opened goes whole, so nobody is asked about an empty one. The batch
+   * forgets `staged_from`: from now on the person may add rows there.
+   */
+  private async dropHalfRead(run: PauseRunRow, sources: readonly PauseSourceRow[], tx: Prisma.TransactionClient): Promise<void> {
+    const mine = { run_id: run.id, store_id: run.store_id };
+    for (const source of sources) {
+      const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
+      const halves = batchesInFlight([source]).filter((b) => b.staged_from?.length);
+      if (!halves.length) continue;
+      for (const half of halves) {
+        // Another part of the same photo or text is already saved there.
+        const shared = batches.some((b) => b.status === 'saved' && b.pages.some((p) => half.pages.includes(p)));
+        for (const { table_key, after } of half.staged_from ?? []) {
+          const table = await tx.import_tables.findFirst({
+            where: { ...mine, source_id: source.id, table_key },
+            select: { id: true },
+          });
+          if (!table) continue;
+          await tx.import_staging_rows.deleteMany({ where: { ...mine, table_id: table.id, row_number: { gt: after } } });
+          if (after > 0) continue;
+          if (shared) {
+            await tx.import_tables.updateMany({ where: { ...mine, id: table.id }, data: { column_map: json([]) } });
+            continue;
+          }
+          await tx.import_decisions.deleteMany({ where: { ...mine, table_id: table.id } });
+          await tx.import_tables.deleteMany({ where: { ...mine, id: table.id } });
+        }
+      }
+      const kept = batches.map((batch) => {
+        if (!halves.includes(batch)) return batch;
+        const rest = { ...batch };
+        delete rest.staged_from;
+        return rest;
+      });
+      await tx.import_sources.updateMany({ where: { ...mine, id: source.id }, data: { ai_batches: json(kept) } });
+    }
   }
 
   /**
@@ -1061,12 +1112,16 @@ export class AiPauseService implements ImportAiReadPause {
     return true;
   }
 
-  /** Compare-and-set out of `analyzing`; with `cutoff`, only if the run is still silent. */
+  /**
+   * Compare-and-set out of `analyzing`; with `cutoff`, only if the run is
+   * still silent. `also`: what changes with it, all or nothing.
+   */
   private async leaveAnalyzing(
     run: PauseRunRow,
     cutoff: Date | null,
     to: ImportRunPosition,
     data: Prisma.import_runsUpdateManyMutationInput,
+    also?: (tx: Prisma.TransactionClient) => Promise<void>,
   ): Promise<boolean> {
     const check = checkImportRunTransition({ status: 'analyzing' }, to, {
       pages_done: 0,
@@ -1074,7 +1129,7 @@ export class AiPauseService implements ImportAiReadPause {
       failure_code: to.status === 'failed' ? 'analysis_infra' : null,
     });
     if (!check.ok) throw new Error(`Transición fuera del contrato: analyzing → ${to.status} (${check.rejection})`);
-    const moved = await this.prisma.import_runs.updateMany({
+    const move: Prisma.import_runsUpdateManyArgs = {
       where: {
         id: run.id,
         store_id: run.store_id,
@@ -1084,7 +1139,14 @@ export class AiPauseService implements ImportAiReadPause {
         ...(cutoff ? { updated_at: { lt: cutoff } } : {}),
       },
       data: { ...data, status: to.status, needs_input_reason: to.needs_input_reason ?? null },
-    });
+    };
+    const moved = also
+      ? await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+          const left = await tx.import_runs.updateMany(move);
+          if ((left?.count ?? 0) > 0) await also(tx);
+          return left;
+        })
+      : await this.prisma.import_runs.updateMany(move);
     if ((moved?.count ?? 0) === 0) return false;
     this.logger.warn(`[AiPause] run=${run.public_id} had no reader → ${to.status}/${to.needs_input_reason ?? '-'}`);
     await this.afterMove(run, { status: 'analyzing' }, to);
