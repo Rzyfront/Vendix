@@ -461,6 +461,7 @@ jobs:
             src/domains/store/bulk-import/handlers/memberships-bulk-import.handler.spec.ts
             src/domains/store/bulk-import/handlers/menu-items-bulk-import.handler.spec.ts
             src/domains/store/accounting/journal-entries/journal-entries.import-entries.spec.ts
+            src/domains/store/accounting/journal-entries/journal-entries.import-entries-options.spec.ts
             src/domains/store/accounting/chart-of-accounts/chart-of-accounts.import-for-entity.spec.ts
             src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts
           )
@@ -1025,6 +1026,19 @@ jobs:
           src/domains/store/imports/ingest/import-source-remove.service.spec.ts
           src/domains/store/imports/split/import-split.service.spec.ts
           src/domains/store/imports/split/import-split.load.postgres.spec.ts
+          src/domains/store/imports/adapters/rooms/rooms.import-target.spec.ts
+          src/domains/store/imports/extract/xml-ubl-derive/import-received-xml.service.spec.ts
+          src/domains/store/imports/adapters/serials-images/serials-images.postgres.spec.ts
+          src/domains/store/imports/adapters/serials-images/serial-numbers.import-target.spec.ts
+          src/domains/store/imports/adapters/serials-images/product-images-zip.import-target.spec.ts
+          src/domains/store/imports/adapters/crm-segments/crm-segment-members.import-target.spec.ts
+          src/domains/store/imports/adapters/crm-segments/crm-segment-members.runner.postgres.spec.ts
+          src/domains/store/imports/adapters/crm-segments/crm-segment-members.review.postgres.spec.ts
+          src/domains/store/imports/ingest/duplicate-file.check.spec.ts
+          src/domains/store/imports/match/import-existing-choice.postgres.spec.ts
+          src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts
+          src/domains/store/imports/adapters/restaurant-import-targets.postgres.spec.ts
+          src/domains/store/imports/adapters/interrupted-import-targets.postgres.spec.ts
       # QUI-1261: validar la factura de una orden numera y guarda desde varias
       # conexiones; solo con el trigger real se ve si se espera a sí misma.
       - name: Jest — numeración de facturas de orden contra Postgres
