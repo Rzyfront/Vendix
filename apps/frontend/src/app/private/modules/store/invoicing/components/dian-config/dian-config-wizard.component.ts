@@ -33,6 +33,7 @@ import {
 import { nitDvValidator } from '../../../../../../shared/utils/nit.util';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { pollAsyncJob } from '../../../../../../core/utils/async-job-poll.util';
 import {
   DianAuditLog,
@@ -73,6 +74,8 @@ import {
 import {
   DIAN_CONFIGURATION_TYPES,
   DIAN_CONFIGURATION_TYPE_LABELS,
+  DianEnablementInheritancePanelComponent,
+  INHERITANCE_CONFIGURATION_TYPES,
   defaultDocumentTypeFor,
   requirementsFor,
   type DianConfigurationType,
@@ -277,6 +280,7 @@ interface PersistedTestResult {
     SelectorComponent,
     StepsLineComponent,
     DianTechnicalResponseComponent,
+    DianEnablementInheritancePanelComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
   ],
@@ -289,6 +293,16 @@ interface PersistedTestResult {
         [clickable]="false"
         [size]="configurationTypeLocked() ? 'sm' : 'md'"
       ></app-steps-line>
+
+      <!-- Visible en todos los pasos hasta heredar: guardar credenciales avanza solo. -->
+      @if (inheritanceTarget(); as target) {
+        <app-dian-enablement-inheritance-panel
+          [configId]="target.id"
+          [refreshKey]="target.key"
+          [disabled]="mutating()"
+          (inherited)="refreshConfig()"
+        ></app-dian-enablement-inheritance-panel>
+      }
 
       <!-- ═══ Step 1: Credentials ═══ -->
       @if (activeStep() === 0) {
@@ -1659,6 +1673,14 @@ export class DianConfigWizardComponent {
       'invoicing',
   );
 
+  /** Configuración guardada de documento soporte o nómina que aún puede heredar. */
+  readonly inheritanceTarget = computed(() => {
+    const cfg = this.selectedConfig();
+    if (!cfg || this.testSetPassed()) return null;
+    if (!INHERITANCE_CONFIGURATION_TYPES.includes(this.effectiveConfigurationType())) return null;
+    return { id: cfg.id, key: `${cfg.nit}|${cfg.software_id}` };
+  });
+
   readonly configurationTypeLabel = computed(
     () =>
       DIAN_CONFIGURATION_TYPE_LABELS[this.effectiveConfigurationType()] ??
@@ -2591,7 +2613,7 @@ export class DianConfigWizardComponent {
       });
   }
 
-  private refreshConfig(): void {
+  refreshConfig(): void {
     const cfg = this.selectedConfig();
     if (!cfg) return;
     this.invoicingService
@@ -2841,6 +2863,13 @@ export class DianConfigWizardComponent {
               'El envío excedió el tiempo de espera. Consulta el estado del set antes de reenviar.',
             );
             this.checkTestSetStatus(true);
+            return;
+          }
+          // No salió ningún lote: se avisa y se repone el resultado guardado,
+          // sin preguntarle nada a la DIAN.
+          if (parseApiError(err).errorCode === 'DIAN_TEST_SET_ALREADY_APPROVED') {
+            this.toast.warning(extractApiErrorMessage(err));
+            this.loadTestResults(cfg.id);
             return;
           }
           // 409 = a batch is already in flight for this config. Surface the real

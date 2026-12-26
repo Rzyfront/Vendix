@@ -72,6 +72,7 @@ import {
   TestSetZipCounts,
   TestSetZipVerdict,
 } from './test-set-zip-aggregate.util';
+import { assertTestSetNotInheritable } from './enablement-source.util';
 import {
   buildNotePhaseView,
   canWriteEnablementStatus,
@@ -584,6 +585,10 @@ export class DianTestService {
     options: { smoke?: boolean; validate_only?: boolean } = {},
   ): Promise<{ job_id: string }> {
     const config = await this.getConfigById(config_id);
+    // Antes que los requisitos: si se puede heredar, no hay que pedir Test Set ID.
+    if (!options.validate_only && !options.smoke) {
+      await assertTestSetNotInheritable(this.prisma, config);
+    }
     // F5-R7: missing requirements answer the list; nothing is queued.
     assertTestSetRequirements(config, options);
 
@@ -853,6 +858,8 @@ export class DianTestService {
     const diagnostic = options.smoke === true || options.validate_only === true;
     const started_at = Date.now();
     const config = await this.getConfigById(config_id);
+    // Copia de la guarda de `enqueueTestSet`: la cola se puede alimentar directo.
+    if (!diagnostic) await assertTestSetNotInheritable(this.prisma, config);
     // F5-R7: the queue can be fed without `enqueueTestSet`, so the worker
     // repeats the guard BEFORE reserving numbering or calling the DIAN.
     assertTestSetRequirements(config, options);

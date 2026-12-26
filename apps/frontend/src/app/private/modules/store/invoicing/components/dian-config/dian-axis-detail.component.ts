@@ -35,7 +35,9 @@ import {
   DIAN_CONFIGURATION_TYPE_LABELS,
   DIAN_ENABLEMENT_STATUS_LABELS,
   DIAN_ENVIRONMENT_LABELS,
+  INHERITANCE_CONFIGURATION_TYPES,
   DianCertificatePanelComponent,
+  DianEnablementInheritancePanelComponent,
   DianNumberingRangePanelComponent,
   DianResolutionFormComponent,
   DianTestSetPanelComponent,
@@ -102,6 +104,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     IconComponent,
     DianCertificatePanelComponent,
     DianTestSetPanelComponent,
+    DianEnablementInheritancePanelComponent,
     DianNumberingRangePanelComponent,
     DianResolutionFormComponent,
     DianSetupGuideComponent,
@@ -332,6 +335,14 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
             [expectedNit]="config()?.nit ?? null"
             (uploaded)="reload()"
           ></app-dian-certificate-panel>
+
+          <!-- Heredar va antes del set: si se puede heredar, no hay que enviarlo. -->
+          @if (offersInheritance()) {
+            <app-dian-enablement-inheritance-panel
+              [configId]="id"
+              (inherited)="reload()"
+            ></app-dian-enablement-inheritance-panel>
+          }
 
           <!-- Set de pruebas -->
           <app-dian-test-set-panel
@@ -572,6 +583,11 @@ export class DianAxisDetailComponent {
   });
 
   readonly configId = computed(() => this.axis()?.config_id ?? null);
+
+  /** La factura de venta hereda desde su asistente de activación. */
+  readonly offersInheritance = computed(() =>
+    INHERITANCE_CONFIGURATION_TYPES.includes(this.configurationType() ?? 'invoicing'),
+  );
 
   readonly summary = computed(() => summarizeReadiness(this.axis()?.readiness));
 
