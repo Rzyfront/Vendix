@@ -445,7 +445,7 @@ function build(sold: Sale = SIMPLE) {
             { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: typed('iva') },
             { account_code: '243605', description: 'INC', debit_amount: 0, credit_amount: typed('inc') },
             { account_code: '414505', description: 'Flete', debit_amount: 0, credit_amount: sale.shipping_amount ?? 0 },
-            { account_code: '238005', description: 'Propina', debit_amount: 0, credit_amount: sale.tip_amount },
+            { account_code: '238005', description: 'Propina por pagar', debit_amount: 0, credit_amount: sale.tip_amount },
           ].filter((line) => line.debit_amount || line.credit_amount),
         });
       }
@@ -465,7 +465,7 @@ function build(sold: Sale = SIMPLE) {
       post({
         source_type: 'invoice.validated', source_id: list('invoices')[0].id, description: 'Factura',
         lines: [
-          { account_code: '130505', description: 'Accounts Receivable', debit_amount: rest, credit_amount: 0 },
+          { account_code: '130505', description: 'Accounts Receivable', debit_amount: (cents(rest) - cents(sale.tip_amount)) / 100, credit_amount: 0 },
           { account_code: '413505', description: 'Ingreso', debit_amount: 0, credit_amount: (cents(sale.subtotal_amount) - cents(sale.discount_amount)) / 100 },
           { account_code: '240802', description: 'IVA', debit_amount: 0, credit_amount: typed('iva') },
           { account_code: '243605', description: 'INC', debit_amount: 0, credit_amount: typed('inc') },
@@ -1112,6 +1112,46 @@ describe('QUI-1397 — devolución directa de un pago en línea', () => {
       if (at === 2) await h.creditNote();
       expect(h.balance()).toEqual({});
     });
+
+    // La nota va con cada respuesta posible; lo que ya se volvió a pagar no cuenta como devuelto.
+    describe.each([['sin respuesta', undefined], ['incluida', true], ['separada', false]])(
+      'devuelto el pago anterior a la factura y vuelto a cobrar, nota crédito total (%s)',
+      (_n, is_included) => {
+        const answers = is_included === undefined ? [] : [{ refund_id: 900, is_included }];
+        it.each([
+          ['un cobro', SIMPLE, [59500], [59500], [59500]],
+          ['dos cobros', SIMPLE, [59500], [59500], [20000, 39500]],
+          ['otro reparto', SIMPLE, [30000], [40000, 49000], [30000]],
+          ['con propina', { ...SIMPLE, tip: 5000 }, [62000], [62000], [62000]],
+          ['con propina y saldo por pagar', { ...SIMPLE, tip: 5000 }, [62000], [20000], [62000]],
+        ] as [string, Sale, number[], number[], number[]][])('%s: resta toda la venta y devolver todo cierra en cero', async (_c, sold, before, after, again) => {
+          const h = build(sold);
+          await h.chargeAroundInvoice(before, after);
+          const booked = h.balance();
+          await h.directOf(99);
+          h.rows('payments')[0].state = 'refunded';
+          const next = 99 + before.length + after.length;
+          for (const [index, amount] of again.entries()) await h.pay(amount, next + index);
+          expect(h.balance()).toEqual(booked);
+          await h.creditNote(undefined, answers);
+          const noted = h.balance();
+          expect([noted.venta, noted.iva]).toEqual([undefined, undefined]);
+          expect(noted.banco).toBe(booked.banco);
+          await settle(h, h.rows('payments').slice(1).map((row) => row.id));
+          expect(h.balance()).toEqual({});
+        });
+
+        it('repagada solo en parte: la nota resta lo que queda de la venta', async () => {
+          const h = build();
+          await h.chargeAroundInvoice([59500], [59500]);
+          await h.directOf(99);
+          await h.pay(20000, 101);
+          await h.creditNote(undefined, answers);
+          const { banco, venta, iva } = h.balance();
+          expect([banco, venta, iva]).toEqual([79500, undefined, undefined]);
+        });
+      },
+    );
 
     // Factura de contado sin cobrar, de la que solo se pagaron 100.000: los 19.000 nunca entraron.
     it.each([[[100000]], [[20000, 80000]], [[80000, 20000]], [[30000, 30000, 40000]]])(
