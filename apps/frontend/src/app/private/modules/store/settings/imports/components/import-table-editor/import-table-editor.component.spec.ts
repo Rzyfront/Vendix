@@ -4,22 +4,26 @@ import { provideRouter } from '@angular/router';
 
 import {
   importColumnsFixture,
+  importRepeatedFixture,
   importReviewProviders,
   importRowFixture,
   importRowsFixture,
+  useImportChoices,
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewRow } from '../../services/review.api';
 import { ImportTableEditorComponent } from './import-table-editor.component';
 import { IMPORT_WIDE_SCREEN, type ImportCellsEdit } from './table-editor-model';
 
-/** Como lo usará u6-18: una elección por fila repetida y otra para todas. */
+/** Como lo usa Revisar: una elección por fila repetida y otra para todas. */
 @Component({
   standalone: true,
   imports: [ImportTableEditorComponent],
   template: `
     <app-import-table-editor [page]="page" [tableColumns]="columns" target="products" label="Productos">
       <p choiceForAll>Para todos</p>
-      <ng-template #rowChoice let-row><button type="button">Elegir {{ row.row_number }}</button></ng-template>
+      <ng-template #rowChoice let-row><button type="button" aria-pressed="false" tabindex="-1">Elegir {{ row.row_number }}</button
+        ><button type="button" aria-pressed="true" tabindex="-1">Dejar {{ row.row_number }}</button></ng-template
+      >
     </app-import-table-editor>
   `,
 })
@@ -27,7 +31,7 @@ class ChoiceHostComponent {
   readonly columns = importColumnsFixture();
   readonly page = importRowsFixture([
     importRowFixture(2),
-    importRowFixture(3, { action: 'skip', status: 'warning', match: { by: 'sku', value: 'CR-1', existing_id: 9 } }),
+    importRepeatedFixture(3),
   ]);
 }
 
@@ -217,21 +221,65 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  it('«Qué hacer» recibe la elección por fila repetida y la de todas, en la cuadrícula y en el teléfono', () => {
-    for (const isWide of [true, false]) {
+  describe('elegir qué hacer con los repetidos (u6-18, §18.4.3)', () => {
+    useImportChoices();
+    const host = (isWide: boolean): HTMLElement => {
       wide.set(isWide);
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
         providers: [provideRouter([]), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
       });
-      const host = TestBed.createComponent(ChoiceHostComponent);
-      host.detectChanges();
-      const el: HTMLElement = host.nativeElement;
-      expect(el.textContent).toContain('Para todos');
-      expect(el.textContent).toContain('Elegir 3');
-      expect(el.textContent).not.toContain('Elegir 2');
-      expect(el.querySelector('[data-testid="match-choice"]')).toBeNull();
-    }
+      const created = TestBed.createComponent(ChoiceHostComponent);
+      document.body.appendChild(created.nativeElement);
+      created.detectChanges();
+      return created.nativeElement;
+    };
+
+    it('recibe la elección por fila repetida y la de todas, en la cuadrícula y en el teléfono', () => {
+      for (const isWide of [true, false]) {
+        const el = host(isWide);
+        expect(el.textContent).toContain('Para todos');
+        expect(el.textContent).toContain('Elegir 3');
+        expect(el.textContent).not.toContain('Elegir 2');
+        expect(el.querySelector('[data-testid="match-choice"]')).toBeNull();
+        // En el teléfono la elección vive dentro de la tarjeta de su fila.
+        if (!isWide) expect(el.querySelector('[role="listitem"][data-row="Productos!3"]')!.textContent).toContain('Elegir 3');
+      }
+    });
+
+    it('teclado: Enter entra a la opción marcada, izquierda y derecha las recorren, Esc vuelve y abajo sigue', () => {
+      const el = host(true);
+      const choice = el.querySelector<HTMLElement>('[data-row="Productos!3"] [data-choice]')!;
+      const key = (name: string): void => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+      };
+      choice.focus();
+      key('Enter');
+      expect(document.activeElement!.textContent).toContain('Dejar 3');
+      key('ArrowLeft');
+      expect(document.activeElement!.textContent).toContain('Elegir 3');
+      key('ArrowRight');
+      key('ArrowRight');
+      expect(document.activeElement!.textContent).toContain('Dejar 3');
+      key('Escape');
+      expect(document.activeElement).toBe(choice);
+      key('Enter');
+      key('ArrowUp');
+      expect((document.activeElement as HTMLElement).dataset['r']).toBe('1');
+    });
+
+    it('el estado de la fila dice la opción elegida', () => {
+      const badge = (row: ImportReviewRow): string => {
+        TestBed.resetTestingModule();
+        return show([row]).querySelector('[data-choice] app-badge')!.textContent!.trim();
+      };
+      expect(badge(importRepeatedFixture(2, { action: 'update', existing_choice: 'update' }))).toBe('Se actualiza');
+      expect(badge(importRepeatedFixture(2, { action: 'update', existing_choice: 'replace' }))).toBe('Se reemplaza');
+      expect(badge(importRepeatedFixture(2, { action: 'error', status: 'error', existing_choice: 'create_separate' }))).toBe('Falta un código propio');
+      expect(badge(importRepeatedFixture(2, { action: 'update', existing_choice: 'update', match: { by: 'document', other_store: true } }))).toBe(
+        'Se agrega a tu tienda',
+      );
+    });
   });
 
   it('en el teléfono: «Ver N campos más» también cuando se puede corregir; una fila excluida solo se lee', async () => {

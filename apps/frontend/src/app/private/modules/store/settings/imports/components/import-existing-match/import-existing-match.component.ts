@@ -6,6 +6,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import type { ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
 import type { ImportReviewField, ImportReviewRow } from '../../services/review.api';
+import { importChoosable, importRowChoices } from './existing-choice';
 
 /** Page of the record a row matched, by module. */
 const RECORD_ROUTES: Partial<Record<ImportTargetKey, (id: number) => string>> = {
@@ -21,8 +22,9 @@ const RECORD_ROUTES: Partial<Record<ImportTargetKey, (id: number) => string>> = 
  * it matched and what the file brings different. A customer of another store
  * of the organization says only that: no name, no values, no link.
  *
- * «Qué hacer» is a fixed text in the basic delivery; `choice` takes its place
- * when the person can choose (u6-18).
+ * `choice` is what the person does with the row (§18.4.3): its options follow
+ * the reason, and the changes are the ones of the option chosen. While the
+ * phase does not let choose, a fixed text says the row stays as it is.
  */
 @Component({
   selector: 'app-import-existing-match',
@@ -50,28 +52,38 @@ const RECORD_ROUTES: Partial<Record<ImportTargetKey, (id: number) => string>> = 
         @if (known()) {
           @if (changes().length > 0) {
             <div data-testid="match-changes">
-              <p>{{ copy.changesTitle }}</p>
+              <p>{{ changing() ? copy.changingTitle : copy.changesTitle }}</p>
               <ul>
-                @for (change of changes(); track change.field) {
-                  <li>
+                @for (change of changes(); track $index) {
+                  <li [attr.data-cleared]="change.cleared ? '' : null">
+                    @if (change.stock) {
+                      <app-icon name="alert-triangle" [size]="12" class="mr-1 inline-block text-warning" aria-hidden="true" />
+                    }
                     <span class="font-semibold">{{ change.label }}: </span>
                     <span class="sr-only">{{ copy.beforeLabel }} </span>
                     <span class="line-through">{{ change.before }}</span>
                     <span aria-hidden="true"> → </span>
-                    <span class="sr-only">, {{ copy.afterLabel }} </span>
-                    <span class="text-text-primary">{{ change.after }}</span>
+                    <span class="sr-only">, {{ changing() ? copy.changedLabel : copy.afterLabel }} </span>
+                    @if (change.cleared) {
+                      <span class="rounded-md bg-warning/10 px-1 font-semibold text-text-primary">{{ copy.cleared }}</span>
+                    } @else {
+                      <span class="text-text-primary">{{ change.after }}</span>
+                    }
+                    @if (change.stock) {
+                      <span> · {{ copy.changesStock }}</span>
+                    }
                   </li>
                 }
               </ul>
             </div>
-          } @else if (compared()) {
+          } @else if (compared() && !changing()) {
             <p data-testid="match-changes">{{ copy.noChanges }}</p>
           }
-          @if (choice(); as template) {
-            <ng-container [ngTemplateOutlet]="template" [ngTemplateOutletContext]="{ $implicit: row() }" />
-          } @else {
-            <p data-testid="match-choice">{{ copy.keep }}</p>
-          }
+        }
+        @if (choosing(); as template) {
+          <ng-container [ngTemplateOutlet]="template" [ngTemplateOutletContext]="{ $implicit: row() }" />
+        } @else if (known() && !row().excluded) {
+          <p data-testid="match-choice">{{ copy.keep }}</p>
         }
       </div>
     }
@@ -97,10 +109,13 @@ export class ImportExistingMatchComponent {
   readonly reason = computed<string | null>(() => {
     const match = this.match();
     if (!match) return null;
-    if (match.other_store) return this.copy.otherStore;
-    if (match.by === 'name' && match.label && !match.same_file_row) return this.copy.possible(match.label);
-    // The server says it whole: what matched, the archived record, the other row of the file.
+    // The server says it whole: what matched, the archived record, the other row of the file, what is chosen.
     const said = this.row().issues.find((issue) => /^(Ya existe|Posible repetido)/.test(issue.message))?.message;
+    if (said && this.changing()) return said;
+    if (match.other_store) return this.copy.otherStore;
+    if (match.by === 'name' && match.label && !match.same_file_row) {
+      return importChoosable(this.target()) ? this.copy.possibleShort(match.label) : this.copy.possible(match.label);
+    }
     if (said) return said;
     return this.copy.exists(this.copy.by[match.by ?? 'name'], match.value ?? '');
   });
@@ -120,14 +135,24 @@ export class ImportExistingMatchComponent {
     return { route: route(id), label: match?.label ? this.copy.open(match.label) : this.copy.openRecord };
   });
 
+  /** The record it repeats is updated or replaced. */
+  readonly changing = computed(() => this.row().action === 'update');
+
+  /** The options, when this row has something to choose. */
+  readonly choosing = computed(() => (importRowChoices(this.row(), this.target()).length > 0 ? this.choice() : null));
+
   readonly compared = computed(() => this.row().changes !== undefined);
 
   readonly changes = computed(() =>
-    (this.row().changes ?? []).map((change) => ({
-      field: change.field,
-      label: this.fields().find((field) => field.key === change.field)?.label ?? change.field,
-      before: change.before || this.copy.empty,
-      after: change.after || this.copy.empty,
-    })),
+    (this.row().changes ?? []).map((change) => {
+      const label = this.fields().find((field) => field.key === change.field)?.label ?? change.field;
+      return {
+        label: change.location ? this.copy.inLocation(label, change.location) : label,
+        before: change.before || this.copy.empty,
+        after: change.after || this.copy.empty,
+        cleared: this.changing() && !change.after,
+        stock: !!change.high_impact,
+      };
+    }),
   );
 }

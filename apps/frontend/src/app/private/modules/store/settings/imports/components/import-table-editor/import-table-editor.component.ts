@@ -45,8 +45,8 @@ interface EditingCell {
  * the tab order from 1024 px on, one card per row below. Paged by the server;
  * every edit goes out and the counts come back from there.
  *
- * u6-18 puts the choice of each repeated row in `<ng-template #rowChoice let-row>`
- * and the one for all of them in `[choiceForAll]`, above the rows.
+ * The choice of each repeated row comes in `<ng-template #rowChoice let-row>`
+ * and the one for all of them in `[choiceForAll]`, above the rows (u6-18).
  *
  * u5-03 adds the confidence of a cell next to its `note` (`table-editor-model.ts`)
  * and the page of the document beside the grid (`review-step.component.ts`).
@@ -476,6 +476,20 @@ export class ImportTableEditorComponent {
     return true;
   }
 
+  /** Opens the cell of a field to write it; `false` when the table has no such column. */
+  editField(rowRef: string, field: string): boolean {
+    const r = this.lines().findIndex((line) => line.row.row_ref === rowRef);
+    const c = this.lines()[r]?.cells.findIndex((cell) => cell.column.field === field) ?? -1;
+    if (c < 0) return false;
+    const line = this.lines()[r];
+    if (!this.wide()) this.openForm(line);
+    else {
+      this.wanted.set({ r: r + 1, c: c + 1 });
+      this.startEdit(line, line.cells[c]);
+    }
+    return true;
+  }
+
   onFocusIn(event: FocusEvent): void {
     this.focusInside = true;
     const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-r]');
@@ -514,6 +528,7 @@ export class ImportTableEditorComponent {
       return;
     }
     if (event.altKey || event.metaKey) return;
+    if (this.moveInsideChoice(event)) return;
     const { r, c } = this.active();
     const lastRow = this.lines().length;
     const lastCol = this.colCount() - 1;
@@ -543,12 +558,26 @@ export class ImportTableEditorComponent {
       event.preventDefault();
       this.startEdit(line, cell);
     } else if (target.matches('[data-choice]')) {
-      const link = target.querySelector<HTMLElement>('a, button');
+      const link = target.querySelector<HTMLElement>('[aria-pressed="true"]') ?? target.querySelector<HTMLElement>('a, button');
       if (link) {
         event.preventDefault();
         link.focus();
       }
     }
+  }
+
+  /** Inside «Qué hacer»: left and right go through its options and Esc goes back to the cell. */
+  private moveInsideChoice(event: KeyboardEvent): boolean {
+    const current = (event.target as HTMLElement).closest<HTMLElement>('[data-choice] a, [data-choice] button');
+    if (!current || !['Escape', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return false;
+    event.preventDefault();
+    if (event.key === 'Escape') {
+      this.focusActive();
+      return true;
+    }
+    const options = Array.from(current.closest('[data-choice]')?.querySelectorAll<HTMLElement>('a, button') ?? []);
+    options[options.indexOf(current) + (event.key === 'ArrowRight' ? 1 : -1)]?.focus();
+    return true;
   }
 
   private focusActive(): void {

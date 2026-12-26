@@ -2,6 +2,7 @@ import { type Provider, signal } from '@angular/core';
 
 import { AuthFacade } from '../../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../../core/store/store-settings/store-settings.facade';
+import { IMPORT_ENABLED_SCOPE, IMPORT_EXISTING_CHOICES } from '../../../../../../../../shared/constants/import-decisions';
 import type { ImportDecisionView } from '../../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { importThousands } from '../../../constants/copy/common';
@@ -39,6 +40,27 @@ export const importReviewProviders = (
     },
   },
 ];
+
+/** The phase that lets choose what to do with the repeated rows (u6-29), only for the cases of a `describe`. */
+export function useImportChoices(): void {
+  const scope = IMPORT_ENABLED_SCOPE as { existing_choices: readonly string[] };
+  const before = scope.existing_choices;
+  beforeEach(() => (scope.existing_choices = [...IMPORT_EXISTING_CHOICES]));
+  afterEach(() => (scope.existing_choices = before));
+}
+
+/** A row that repeats a product by its SKU, still without choosing. */
+export const importRepeatedFixture = (n: number, patch: Partial<ImportReviewRow> = {}): ImportReviewRow =>
+  importRowFixture(n, {
+    action: 'skip',
+    status: 'warning',
+    match: { by: 'sku', value: `SKU-${n}`, existing_id: 100 + n, label: `Producto ${n}` },
+    issues: [{ field: 'sku', code: 'existing_record', message: `Ya existe: mismo SKU SKU-${n}. No se carga y el registro queda igual.`, severity: 'warning' }],
+    existing_choice: 'keep',
+    existing_choices: [...IMPORT_EXISTING_CHOICES],
+    changes: [{ field: 'base_price', before: '900', after: '1000' }],
+    ...patch,
+  });
 
 export const importCountsFixture = (patch: Partial<ImportReviewTable['counts']>): ImportReviewTable['counts'] => ({
   total: 0,

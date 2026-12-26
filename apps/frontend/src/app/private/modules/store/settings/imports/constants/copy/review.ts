@@ -1,13 +1,18 @@
 import type {
   ImportDecisionView,
+  ImportRowChoice,
   ImportUnsupportedKind,
   MovementKind,
 } from '../../../../../../../shared/constants/imports-contract';
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../../shared/constants/import-decisions';
 import { importThousands } from './common';
 
 /** Texts of «Revisar» (ODD §14.4, §14.5, §14.9 «Entrega básica»). */
 
 const plural = (n: number, one: string, many: string): string => `${importThousands(n)} ${n === 1 ? one : many}`;
+
+/** The phase lets the person choose what to do with the repeated ones; before, they are only shown. */
+export const importChoicesOn = (): boolean => IMPORT_ENABLED_SCOPE.existing_choices.some((choice) => choice !== 'keep');
 
 export const IMPORT_REVIEW_COPY = {
   title: 'Revisa lo que encontramos',
@@ -42,11 +47,15 @@ export const IMPORT_REVIEW_COPY = {
   summaryLabel: 'Resumen de lo que encontramos',
   summary: {
     create: 'Se crean',
+    update: 'Se actualizan',
+    replace: 'Se reemplazan',
     existing: 'Ya existen',
     possible: 'Posibles repetidos',
     other_store: 'En otra tienda',
     left_out: 'Quedan por fuera',
   },
+  /** Under the repeated ones once the person chooses what to do with them. */
+  keptHint: 'se dejan como están',
   otherStoreSummary: (n: number): string => `${plural(n, 'ya existe', 'ya existen')} en otra tienda`,
   leftOutParts: (parts: { errors: number; excluded: number; skipped: number; leftOut: number; outOfScope: number }): string =>
     [
@@ -77,6 +86,11 @@ export const IMPORT_REVIEW_COPY = {
     n === 1
       ? `Se registrará 1 asiento por ${total}: ${debit} contra ${credit}`
       : `Se registrarán ${importThousands(n)} asientos, uno por producto o variante, por ${total} en total: ${debit} contra ${credit}`,
+  /** Counts of products the store already had: what is over and what is missing post to different accounts. */
+  stockCountEntries: (kind: 'surplus' | 'shrinkage', n: number, total: string, debit: string, credit: string): string =>
+    `Productos que ya tienes: ${n === 1 ? 'se registrará 1 asiento' : `se registrarán ${importThousands(n)} asientos`} por las unidades que ${
+      kind === 'surplus' ? 'se suman' : 'se restan'
+    }, por ${total}: ${debit} contra ${credit}`,
   stockWithoutCost: (n: number): string =>
     `${plural(n, 'fila de inventario no trae costo', 'filas de inventario no traen costo')}. Sin costo no se registra asiento`,
   stockWithoutLocation: (n: number): string =>
@@ -180,6 +194,7 @@ export const IMPORT_REVIEW_COPY = {
     warning: 'Con dudas',
     create: 'Nuevos',
     update: 'Se actualizan',
+    changed: 'Se actualizan o reemplazan',
     existing: 'Ya existen',
     possible: 'Posibles repetidos',
     other_store: 'En otra tienda',
@@ -205,7 +220,7 @@ export const IMPORT_REVIEW_COPY = {
   fixRow: (name: string): string => `Corregir ${name}`,
   moreFields: (n: number): string => `Ver ${plural(n, 'campo más', 'campos más')}`,
   editCell: (header: string, row: number): string => `${header}, fila ${row}`,
-  gridHelp: 'Muévete con las flechas. Enter corrige la celda y Esc cancela. Alt y flecha abajo va al siguiente pendiente',
+  gridHelp: 'Muévete con las flechas. Enter corrige la celda y Esc cancela. En «Qué hacer», Enter entra a las opciones, izquierda y derecha las recorren y Esc vuelve. Alt y flecha abajo va al siguiente pendiente',
   saveRow: 'Guardar cambios',
   emptyCell: 'Sin dato',
   derived: { sku: 'Usamos el código de barras como SKU', code: 'Usamos el NIT como código del proveedor' } as Readonly<
@@ -215,6 +230,9 @@ export const IMPORT_REVIEW_COPY = {
   status: {
     create: 'Se crea',
     update: 'Se actualiza',
+    replace: 'Se reemplaza',
+    link: 'Se agrega a tu tienda',
+    needs_key: 'Falta un código propio',
     error: 'Con error',
     excluded: 'Excluida',
     skip: 'No se carga',
@@ -234,9 +252,15 @@ export const IMPORT_REVIEW_COPY = {
 
   // Repeated rows
   match: {
-    otherStore: 'Ya existe en otra tienda de tu organización. Podrás agregarlo a esta tienda en la próxima versión',
+    get otherStore(): string {
+      return importChoicesOn()
+        ? 'Ya existe en otra tienda de tu organización'
+        : 'Ya existe en otra tienda de tu organización. Podrás agregarlo a esta tienda en la próxima versión';
+    },
     exists: (by: string, value: string): string => `Ya existe: mismo ${by} ${value}`.trim(),
     possible: (name: string): string => `Posible repetido: se llama igual que ${name}. Si es otro, escríbele su código o documento`,
+    /** With the choices beside it, what to do is said by them. */
+    possibleShort: (name: string): string => `Posible repetido: se llama igual que ${name}`,
     by: {
       sku: 'SKU',
       barcode: 'código de barras',
@@ -249,12 +273,60 @@ export const IMPORT_REVIEW_COPY = {
     open: (name: string): string => `Ver ${name}`,
     openHint: 'se abre en otra pestaña',
     openRecord: 'Ver el registro',
-    keep: 'Se deja como está. Pronto podrás actualizarlo o reemplazarlo',
+    get keep(): string {
+      return importChoicesOn() ? 'Se deja como está' : 'Se deja como está. Pronto podrás actualizarlo o reemplazarlo';
+    },
     changesTitle: 'Tu archivo trae distinto:',
+    changingTitle: 'Lo que cambia:',
     noChanges: 'Tu archivo trae los mismos datos',
     empty: 'vacío',
     beforeLabel: 'Hoy:',
     afterLabel: 'En tu archivo:',
+    changedLabel: 'Queda:',
+    cleared: 'se borra',
+    inLocation: (field: string, location: string): string => `${field} en ${location}`,
+    changesStock: 'cambia tu inventario',
+  },
+
+  // What to do with the repeated ones (§18.4.3)
+  choice: {
+    labels: {
+      update: 'Actualizar',
+      replace: 'Reemplazar',
+      create_separate: 'Crear aparte',
+      keep: 'Dejar como está',
+    } satisfies Record<ImportRowChoice, string>,
+    /** Of a customer of another store only the link is added. */
+    link: 'Agregar a esta tienda',
+    ofRow: (row: number): string => `Qué hacer con la fila ${row}`,
+    allTitle: 'Para todos los repetidos',
+    allHelp:
+      '«Actualizar» cambia solo lo que trae tu archivo. «Reemplazar» también borra lo que venga vacío. «Crear aparte» pide un código o documento nuevo en cada fila',
+    groups: {
+      existing: (n: number): string => `${plural(n, 'ya existe', 'ya existen')}: mismo código o documento`,
+      possible: (n: number): string => `${plural(n, 'posible repetido', 'posibles repetidos')}: solo se llaman igual`,
+      other_store: (n: number): string => `${plural(n, 'cliente', 'clientes')} de otra tienda de tu organización`,
+    },
+    now: (n: { update: number; replace: number; create_separate: number; keep: number; pending: number }, link: boolean): string =>
+      [
+        n.update && (link ? plural(n.update, 'se agrega', 'se agregan') : plural(n.update, 'se actualiza', 'se actualizan')),
+        n.replace && plural(n.replace, 'se reemplaza', 'se reemplazan'),
+        n.create_separate && plural(n.create_separate, 'espera un código propio', 'esperan un código propio'),
+        n.keep && plural(n.keep, 'se deja como está', 'se dejan como están'),
+        n.pending && `${importThousands(n.pending)} por corregir`,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    writeKey: (field: string): string => `Escribir ${field}`,
+    noKeyColumn: (field: string): string =>
+      `Tu archivo no trae la columna «${field}». Elige otra opción, o agrégala y sube el archivo otra vez`,
+    savedRow: (row: number, choice: string, together: number): string =>
+      `Guardado: fila ${row}: ${choice}${together > 0 ? `. También en ${plural(together, 'fila más', 'filas más')} del mismo producto` : ''}`,
+    savedAll: (n: number, choice: string): string => `Guardado: ${plural(n, 'fila', 'filas')}: ${choice}`,
+    left: (n: number): string =>
+      n === 1
+        ? '1 fila no admite esa opción y queda como estaba: repite otra fila de tu archivo'
+        : `${importThousands(n)} filas no admiten esa opción y quedan como estaban: repiten otras filas de tu archivo`,
   },
 
   // Bar
@@ -318,6 +390,12 @@ export function importOptionLabel(decision: Pick<ImportDecisionView, 'kind' | 'o
   return decision.options.find((option) => option.value === value)?.label ?? value;
 }
 
+/** What each answer of the approval card does; the server only sends its name. */
+export const IMPORT_APPROVAL_HINTS: Readonly<Record<string, string>> = {
+  request: 'La carga espera a que los aprueben y sigue sola',
+  exclude: 'Ese inventario queda como está; lo demás se carga',
+};
+
 /** What a card is about: its title when open and its name once decided. */
 export interface ImportDecisionText {
   title: string;
@@ -347,6 +425,11 @@ export function importDecisionText(
       };
     case 'reactivate_inactive':
       return { title: 'Hay registros que estaban desactivados. ¿Qué hacemos con ellos?', name: 'Desactivados' };
+    case 'approval':
+      return {
+        title: typeof decision.details?.['message'] === 'string' ? (decision.details['message'] as string) : 'Esta tienda exige aprobación para ajustes de inventario',
+        name: 'Aprobación de ajustes',
+      };
     case 'price_change':
       return { title: 'Hay precios que cambian más de la mitad', name: 'Cambios de precio' };
     case 'column':
