@@ -35,6 +35,8 @@ export type ImportOutcomeCounts = Record<ImportRowOutcome, number>;
 export interface ImportStoredTableTally extends ImportTableTally {
   /** Of `created_without_stock`, how many by reason (`variants_without_quantity`…). */
   stock_reasons: Record<string, number>;
+  /** The same of `updated_without_stock`; missing = none. Apart, so nobody adds them to the created ones. */
+  updated_stock_reasons?: Record<string, number>;
 }
 
 export interface ImportRunTally extends Omit<ImportRunTallyView, 'tables'> {

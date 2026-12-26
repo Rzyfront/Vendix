@@ -306,6 +306,21 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
         ['7', 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.', 'Creado sin inventario'],
       ]);
 
+      // One of them changed a product the store had: its reason goes apart (u6-34).
+      const setOutcome = async (outcome: string) => {
+        await h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = '${outcome}' WHERE run_id = $1 AND row_number = 7`, run.id);
+        await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      };
+      const [seven] = await h.tx.import_staging_rows.findMany({ where: { run_id: run.id, store_id: h.a.store_id, row_number: 7 } });
+      // The preview had already left its own notice, without the reason.
+      const preview = { code: 'stock_not_loaded', field: 'stock_quantity', message: 'Su inventario no cambia', severity: 'warning' };
+      await h.tx.import_staging_rows.updateMany({ where: { id: seven.id, store_id: h.a.store_id }, data: { errors: [preview, ...(seven.errors as any[])] } });
+      await setOutcome('updated');
+      const reason = { code: 'variants_without_quantity', count: 1, text: 'El producto tiene variantes y la cantidad del archivo no dice de cuál es.' };
+      const shown = (await viewOf(h, h.a, run.id)).count.tally!.tables[0];
+      expect(shown).toMatchObject({ created_without_stock: 1, updated_without_stock: 1, stock_reasons: [reason], updated_stock_reasons: [reason] });
+      await setOutcome('created');
+
       // Closed again once the staging was purged: the reasons it knew stay.
       await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE run_id = $1`, run.id);
       await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });

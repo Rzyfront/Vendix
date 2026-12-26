@@ -112,6 +112,12 @@ export function remainingMark(mark: ImportPageMark | null, rows: readonly { id: 
   return { ...rest, missing, keyless, ...(updates.length > 0 ? { updates, originals } : {}) };
 }
 
+/** The stored mark without the values of the records: the ids and the times stay, they say what is left to recognise. */
+export function withoutOriginals(value: unknown): Record<string, unknown> {
+  const { originals: _originals, ...rest } = (value ?? {}) as Record<string, unknown>;
+  return rest;
+}
+
 // ─── Adoption ───────────────────────────────────────────────────────────────
 
 /** Records an interrupted page may have left. */
@@ -137,6 +143,21 @@ export type AdoptedRows = Map<number, ApplyRowResult | null>;
 export interface ImportAdoptionHook {
   adoptCreated(rows: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows>;
 }
+
+/** Rows of an interrupted page that change a record the store had. */
+export type InterruptedUpdates = readonly { row: ImportMatchRow; record_id: number }[];
+
+/**
+ * Hook of the targets that can say whether a cut page changed a record
+ * (u6-34): the answer `applyPage` would have given, `null` = it changed but
+ * is not what the row says, no answer = it is as the page found it.
+ */
+export interface ImportUpdateAdoptionHook {
+  adoptUpdated(rows: InterruptedUpdates, originals: ImportOriginals, ctx: ApplyCtx): Promise<AdoptedRows>;
+}
+
+const hasUpdateAdoptionHook = (handler: unknown): handler is ImportUpdateAdoptionHook =>
+  typeof (handler as Partial<ImportUpdateAdoptionHook> | null)?.adoptUpdated === 'function';
 
 export type ImportAdoptingHandler = ImportExistingHooks & ImportAdoptionHook & { key: ImportTargetKey };
 
@@ -260,6 +281,33 @@ export async function reconcileInterrupted(
     const answer = answers.get(row.id);
     if (answer) out.adopted.set(row.id, answer);
     else if (answer === null) reject([row]);
+  }
+  return out;
+}
+
+/**
+ * What the interrupted attempts of a page left in the records its `rows`
+ * change, for who closes or undoes the run. «Continuar» does not ask: it
+ * writes them again and the originals of the mark give their `before`. A row
+ * in neither set was not written; without the originals nobody can tell.
+ */
+export async function reconcileUpdated(
+  handler: unknown,
+  rows: readonly ImportMatchRow[],
+  mark: ImportPageMark,
+  ctx: ApplyCtx,
+): Promise<ReconciledRows> {
+  const out: ReconciledRows = { adopted: new Map(), rejected: new Set() };
+  const updates = rows.filter((row) => mark.updates?.includes(row.id) && !isMarked(mark, row.id));
+  if (updates.length === 0) return out;
+  const known = updates.flatMap((row) => (row.existing_id ? [{ row, record_id: Number(row.existing_id) }] : []));
+  const answers: AdoptedRows = hasUpdateAdoptionHook(handler)
+    ? await handler.adoptUpdated(known, mark.originals ?? {}, ctx)
+    : new Map(updates.map((row) => [row.id, null]));
+  for (const row of updates) {
+    const answer = answers.get(row.id);
+    if (answer) out.adopted.set(row.id, answer);
+    else if (answer === null) out.rejected.add(row.id);
   }
   return out;
 }

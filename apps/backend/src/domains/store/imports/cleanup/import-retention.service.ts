@@ -14,6 +14,7 @@ import { classifierPayloadSha256 } from '../classify/payload-builder';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { IMPORT_LIMITS, IMPORT_ORIGINAL_MAX_AGE_HOURS, IMPORT_PERSONAL_DATA_MAX_DAYS } from '../contracts/import-decisions';
 import type { ClassifierPayload } from '../contracts/import-target-handler.types';
+import { withoutOriginals } from '../match/import-interrupted';
 import { ImportRunControlService } from '../runs/import-run-control.service';
 import {
   IMPORT_CLEANUP_ITEM_CHUNK,
@@ -70,6 +71,8 @@ interface RetentionTable extends ImportArchiveTable {
   is_payroll: boolean;
   decided_by: unknown;
   classifier_payload: unknown;
+  page_mark: unknown;
+  status: string;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -145,6 +148,8 @@ const END_SQL = Prisma.sql`COALESCE(r."completed_at", GREATEST(r."applied_at", r
  * - `classifier_payload`, `document_header`, the headers of `column_map` and
  *   the name in `locator` go at `min(undo_until, created_at + 7 d)`. Only the
  *   sha256 of the payload stays, in `audit_logs.metadata`.
+ * - `page_mark` of a cut page nobody continued: what its records said goes
+ *   with the data of the items, after the close recognised the page (u6-34).
  * - A run that never loaded: at once when `cancelled` or `expired`, at
  *   `expires_at` (72 h at most) when its analysis failed, and 7 days later
  *   when its load wrote nothing or handed its lines to an assistant.
@@ -244,6 +249,8 @@ export class ImportRetentionService {
       stage === 'headers'
         ? table
         : Prisma.sql`(${table}
+          OR EXISTS (SELECT 1 FROM "import_tables" m
+            WHERE m."run_id" = r."id" AND m."store_id" = r."store_id" AND m."page_mark" -> 'originals' IS NOT NULL)
           OR jsonb_path_exists(r."error_detail", '$.**.message')
           OR jsonb_path_exists(r."stage_progress", '$.**.message'))`;
     return Prisma.sql`${this.dueSql(stage, now)} AND ${left}`;
@@ -411,6 +418,8 @@ export class ImportRetentionService {
           column_map: true,
           decided_by: true,
           classifier_payload: true,
+          page_mark: true,
+          status: true,
         },
         orderBy: { id: 'asc' },
       })) as RetentionTable[];
@@ -431,6 +440,7 @@ export class ImportRetentionService {
             locator: anonymousImportLocator(table.table_key, table.locator, table.is_manual),
             column_map: json(column_map),
             decided_by: json({ ...(isRecord(table.decided_by) ? table.decided_by : {}), retention: stage }),
+            ...(this.losesOriginals(table, stage) ? { page_mark: json(withoutOriginals(table.page_mark)) } : {}),
             ...(this.losesPayroll(table, column_map, own) ? { is_payroll: true } : {}),
           },
         });
@@ -438,6 +448,16 @@ export class ImportRetentionService {
       if (stage === 'purged') await this.dropMessages(tx, run);
       return tables.length;
     });
+  }
+
+  /**
+   * The mark of a cut page keeps what its records said (NIT, email, phone,
+   * bank account…). Like the `before` of the items, it stays while the run can
+   * still be continued, closed or undone, and goes at the end; at once in a
+   * table that failed, which nobody recognises any more. The ids stay.
+   */
+  private losesOriginals({ page_mark, status }: RetentionTable, stage: ImportRetentionStage): boolean {
+    return isRecord(page_mark) && 'originals' in page_mark && (stage === 'purged' || status === 'failed');
   }
 
   /**

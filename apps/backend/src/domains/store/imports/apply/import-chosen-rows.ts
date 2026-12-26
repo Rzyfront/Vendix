@@ -147,8 +147,11 @@ export async function writeChosenRows<P extends ChosenUnitPlan>(
 ): Promise<ImportApplyRowResult[]> {
   const out: ImportApplyRowResult[] = [];
   const deadline = ctx.options?.deadline ?? Date.now() + DEFAULT_BUDGET_MS;
+  // Two loads over the same records take them in the same order, whatever the one of each file.
+  const recordOf = (unit: readonly ImportChosenRow[]): number => unit.find((row) => row.existing_id)?.existing_id ?? 0;
+  const ordered = [...units].sort((a, b) => recordOf(a) - recordOf(b));
   const inRun = await updatedByRun(ctx, writer.entity, units.flatMap((unit) => unit.flatMap((row) => row.existing_id ?? [])));
-  for (const unit of units) {
+  for (const unit of ordered) {
     const record = unit.find((row) => row.existing_id)?.existing_id ?? null;
     const results = await writeSavedUnit(unit, ctx, writer.entity, () => writeUnit(unit, writer, record !== null && inRun.has(record)), deadline);
     if (record !== null && results.some((r) => r.status === 'updated')) inRun.add(record);
@@ -194,7 +197,9 @@ async function updatedByRun(ctx: ApplyCtx, entity: string, ids: readonly number[
 
 /**
  * Units of a count whose stock is no longer the one the preview showed: the
- * person approved going from that number, not from another one.
+ * person approved going from that number, not from another one. The levels
+ * stay locked until the page ends, so a sale waits and takes its units from
+ * the counted ones; always by id, and before their product, like a sale does.
  */
 export async function movedStock(ctx: ApplyCtx, counts: readonly { row_id: number; stock: ImportShownStock }[]): Promise<Set<number>> {
   if (counts.length === 0) return new Set();
@@ -203,7 +208,12 @@ export async function movedStock(ctx: ApplyCtx, counts: readonly { row_id: numbe
     ctx.tx as never,
     importScopedSql`SELECT s."product_id", s."product_variant_id" AS variant_id, s."location_id", s."quantity_on_hand" AS quantity
       FROM "stock_levels" s JOIN "products" p ON p."id" = s."product_id"
-      WHERE ${tenantSql(store, 'p')} AND s."product_id" = ANY(${[...new Set(counts.map(({ stock }) => stock.product_id))]}::int[])`,
+      WHERE ${tenantSql(store, 'p')} AND (s."product_id", COALESCE(s."product_variant_id", 0), s."location_id") IN (
+        SELECT * FROM unnest(
+          ${counts.map(({ stock }) => stock.product_id)}::int[],
+          ${counts.map(({ stock }) => stock.variant_id ?? 0)}::int[],
+          ${counts.map(({ stock }) => stock.location_id)}::int[]))
+      ORDER BY s."id" FOR UPDATE OF s`,
   );
   const key = (product: unknown, variant: unknown, location: unknown): string => `${product}:${variant ?? ''}:${location}`;
   const onHand = new Map(found.map((s) => [key(s.product_id, s.variant_id, s.location_id), Number(s.quantity)]));
