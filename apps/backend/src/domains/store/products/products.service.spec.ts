@@ -219,6 +219,7 @@ describe('ProductsService', () => {
   const mockStockLevelManager = {
     updateStock: jest.fn(),
     initializeStockLevelsForProduct: jest.fn(),
+    enforceStockLevelsMode: jest.fn(),
   };
 
   const mockEventEmitter = {
@@ -2390,6 +2391,183 @@ describe('ProductsService', () => {
         iva_excluded: false,
         fiscal_category_code: 'HUEVOS',
       });
+    });
+  });
+
+  // Mismo recorrido que el editor: lee el detalle, cambia algo y reenvía todo.
+  describe('cuenta de ingreso, venta suelta y producción: abrir, editar y guardar', () => {
+    let row: any;
+    let variants: any[];
+
+    beforeEach(() => {
+      variants = [];
+      row = {
+        id: 9,
+        store_id: 1,
+        name: 'Gaseosa',
+        slug: 'gaseosa',
+        sku: 'GAS',
+        base_price: 100,
+        state: ProductState.ACTIVE,
+        account_code: '413550',
+        has_multiple_price_tiers: true,
+        offer_loose_unit: false,
+        is_batch_produced: true,
+        production_site: 'plant',
+        production_plant_id: 4,
+        is_eligible_for_home_service: true,
+        stock_levels: [],
+        product_images: [],
+        product_categories: [],
+        product_tax_assignments: [],
+      };
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      mockPrismaService.product_tax_assignments.findMany.mockResolvedValue([]);
+      mockPrismaService.tax_categories.findMany.mockResolvedValue([]);
+      mockPrismaService.stock_reservations.findFirst.mockResolvedValue(null);
+      mockPrismaService.manufacturing_plants.findFirst.mockResolvedValue({ id: 4 });
+      mockPrismaService.products.findFirst.mockImplementation(async () => ({
+        ...row,
+        product_variants: variants.map((v) => ({ ...v })),
+        _count: { product_variants: variants.length, product_images: 0, reviews: 0 },
+      }));
+      mockPrismaService.products.update.mockImplementation(async ({ data }: any) => {
+        row = { ...row, ...data };
+        return row;
+      });
+      mockPrismaService.product_variants.findMany.mockImplementation(async () =>
+        variants.map((v) => ({ ...v })),
+      );
+      mockPrismaService.product_variants.count.mockImplementation(async () => variants.length);
+      mockVariantService.updateVariant.mockImplementation(async (id: number, data: any) => {
+        variants = variants.map((v) => (v.id === id ? { ...v, ...data } : v));
+        return variants.find((v) => v.id === id);
+      });
+      mockPrismaService.$transaction.mockImplementation((callback) =>
+        callback(mockPrismaService),
+      );
+    });
+
+    afterEach(() => {
+      mockPrismaService.product_variants.findMany.mockReset();
+      mockPrismaService.product_variants.count.mockReset();
+      mockVariantService.updateVariant.mockReset();
+    });
+
+    /** Lo que el editor arma con el detalle (`patchForm` + `sendProduct`). */
+    const openEditor = async () => {
+      const detail: any = await service.findOne(9);
+      return {
+        account_code: detail.account_code || null,
+        has_multiple_price_tiers: !!detail.has_multiple_price_tiers,
+        offer_loose_unit: detail.has_multiple_price_tiers
+          ? detail.offer_loose_unit !== false
+          : true,
+        is_batch_produced: !!detail.is_batch_produced,
+        production_site: detail.production_site || null,
+        production_plant_id:
+          detail.production_site === 'plant' ? (detail.production_plant_id ?? null) : null,
+        is_eligible_for_home_service: !!detail.is_eligible_for_home_service,
+        variants: detail.product_variants.map((v: any) => ({
+          id: v.id,
+          sku: v.sku,
+          account_code: v.account_code || null,
+        })),
+      };
+    };
+    const save = (dto: any) => service.update(9, dto as UpdateProductDto);
+
+    it('cambiar solo el precio conserva todos los datos', async () => {
+      const form = await openEditor();
+      await save({ ...form, base_price: 150 });
+
+      expect(row).toMatchObject({
+        base_price: 150,
+        account_code: '413550',
+        offer_loose_unit: false,
+        production_site: 'plant',
+        production_plant_id: 4,
+        is_eligible_for_home_service: true,
+      });
+      expect(await openEditor()).toEqual(form);
+    });
+
+    it('vaciar la cuenta o el sitio a propósito sí los quita', async () => {
+      await save({
+        ...(await openEditor()),
+        account_code: null,
+        production_site: 'kitchen',
+        production_plant_id: null,
+        offer_loose_unit: true,
+        is_eligible_for_home_service: false,
+      });
+
+      expect(await openEditor()).toMatchObject({
+        account_code: null,
+        production_site: 'kitchen',
+        production_plant_id: null,
+        offer_loose_unit: true,
+        is_eligible_for_home_service: false,
+      });
+    });
+
+    it('lo que estaba vacío o apagado no se enciende solo', async () => {
+      Object.assign(row, {
+        account_code: null,
+        production_site: null,
+        production_plant_id: null,
+        is_batch_produced: false,
+        is_eligible_for_home_service: false,
+      });
+      await save({ ...(await openEditor()), base_price: 150 });
+
+      expect(row).toMatchObject({
+        account_code: null,
+        production_site: null,
+        production_plant_id: null,
+        offer_loose_unit: false,
+        is_eligible_for_home_service: false,
+      });
+    });
+
+    it('cada variante conserva su cuenta y solo se quita la que se vacía', async () => {
+      Object.assign(row, { has_multiple_price_tiers: false, offer_loose_unit: true });
+      variants = [
+        { id: 21, product_id: 9, sku: 'GAS-1', account_code: '413505', stock_quantity: 0 },
+        { id: 22, product_id: 9, sku: 'GAS-2', account_code: '413510', stock_quantity: 0 },
+      ];
+      const codes = () => variants.map((v) => v.account_code);
+
+      await save({ ...(await openEditor()), base_price: 150 });
+      expect(codes()).toEqual(['413505', '413510']);
+
+      const form = await openEditor();
+      form.variants[1].account_code = null;
+      await save(form);
+      expect(codes()).toEqual(['413505', null]);
+    });
+
+    it('una cuenta vieja que ya no existe se reenvía como ya guardada y deja editar', async () => {
+      // La regla real vive en AutoEntryService: exime el código ya guardado.
+      mockAutoEntryService.validateProductAccountCodes.mockImplementation(
+        async (_org: number, codes: any[], options: any) => {
+          if (codes.some((c) => c && !options.already_stored.includes(c))) {
+            throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_001);
+          }
+        },
+      );
+      try {
+        await save({ ...(await openEditor()), base_price: 150 });
+        expect(row).toMatchObject({ base_price: 150, account_code: '413550' });
+
+        await expect(
+          save({ ...(await openEditor()), account_code: '999999' }),
+        ).rejects.toThrow(VendixHttpException);
+        expect(row.account_code).toBe('413550');
+      } finally {
+        mockAutoEntryService.validateProductAccountCodes.mockReset();
+        mockAutoEntryService.validateProductAccountCodes.mockResolvedValue(undefined);
+      }
     });
   });
 
