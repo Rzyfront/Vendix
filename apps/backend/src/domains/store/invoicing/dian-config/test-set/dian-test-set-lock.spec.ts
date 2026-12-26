@@ -64,6 +64,8 @@ function build(
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     organizations: { findFirst: jest.fn().mockResolvedValue(null) },
+    // Zona horaria de la tienda: sin fila, usa la de Colombia.
+    store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     withoutScope: () => ({
       invoices: { count: jest.fn().mockResolvedValue(0) },
       accounting_entities: {
