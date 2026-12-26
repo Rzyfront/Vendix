@@ -337,6 +337,148 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
     expect(await total_of(2)).toBe(200);
   });
 
+  /**
+   * I17 — como encargado de despacho de una tienda que vende por peso o por
+   * docena, quiero que la remisión valga lo mismo que la orden. La cantidad va
+   * en gramos o piezas y el precio por kilo o docena.
+   */
+  describe('productos por peso, volumen, docena o par (I17)', () => {
+    const cheese = { id: 21, product_id: 1, quantity: 500, unit_price: 20000, total_price: 10000, price_unit_quantity: 1000 };
+    const eggs = { id: 22, product_id: 2, quantity: 24, unit_price: 6000, total_price: 12000, price_unit_quantity: 12 };
+    const boxes = { id: 23, product_id: 3, quantity: 2, unit_price: 15000, total_price: 30000, stock_units_consumed: 12 };
+    const rice = { id: 24, product_id: 4, quantity: 1, unit_price: 5000, total_price: 5000 };
+    const shirt = {
+      id: 25, product_id: 5, product_variant_id: 9, quantity: 1, unit_price: 5982.35, total_price: 5982.35,
+      order_item_taxes: [{ tax_name: 'IVA', tax_rate: 0.19, tax_amount: 1136.65, is_inclusive: true }],
+    };
+    const cents = (value: unknown) => Math.round(Number(value) * 100);
+
+    /** Remisiones seguidas de la misma orden: cada una ve las anteriores. */
+    const dispatch = async (
+      order: Record<string, unknown>,
+      splits: Array<Array<[id: number, units: number]>>,
+      before: any[] = [],
+    ) => {
+      const sent = [...before];
+      const notes: any[] = [];
+      for (const split of splits) {
+        prismaMock.orders.findFirst.mockResolvedValue({ ...orderWith([]), ...order });
+        prismaMock.dispatch_notes.findMany.mockResolvedValue([...sent]);
+        txCreate.mockClear();
+        await service.createFromOrder(ORDER_ID, {
+          items: split.map(([order_item_id, dispatched_quantity]) => ({
+            order_item_id, dispatched_quantity, location_id: LOCATION_ID,
+          })),
+        } as any);
+        const data = txCreate.mock.calls[0][0].data;
+        notes.push(data);
+        sent.push({ dispatch_note_items: data.dispatch_note_items.create });
+      }
+      return notes;
+    };
+
+    it('orden de $64.119: la remisión con 20 huevos vale $62.119 y la de los otros 4, $2.000', async () => {
+      const order = { order_items: [cheese, eggs, boxes, rice, shirt] };
+      const [first, second] = await dispatch(order, [
+        [[21, 500], [22, 20], [23, 2], [24, 1], [25, 1]],
+        [[22, 4]],
+      ]);
+      expect(
+        first.dispatch_note_items.create.map((l: any) => [l.dispatched_quantity, l.unit_price, l.total_price]),
+      ).toEqual([
+        [500, 20000, 10000],
+        [20, 6000, 10000],
+        [2, 15000, 30000],
+        [1, 5000, 5000],
+        [1, 5982.35, 7119],
+      ]);
+      expect(first).toMatchObject({ subtotal_amount: 60982.35, tax_amount: 1136.65, grand_total: 62119 });
+      expect(second.grand_total).toBe(2000);
+    });
+
+    it('sin elegir cantidades despacha toda la línea por su valor en la orden', async () => {
+      prismaMock.orders.findFirst.mockResolvedValue(orderWith([cheese, eggs]));
+      await service.createFromOrder(ORDER_ID, { items: [] } as any);
+      expect(txCreate.mock.calls[0][0].data.grand_total).toBe(22000);
+    });
+
+    // [caso, línea, impuesto de la línea, descuento de la orden, partes]
+    it.each([
+      ['docena con precio que no divide', { quantity: 12, unit_price: 5555.55, total_price: 5555.55, price_unit_quantity: 12 }, 0, 0, [5, 5, 2]],
+      ['docena con IVA adicional', { quantity: 12, unit_price: 5555.55, total_price: 5555.55, price_unit_quantity: 12 }, 1055.55, 0, [1, 4, 7]],
+      ['docena con IVA y cupón', { quantity: 12, unit_price: 5555.55, total_price: 5555.55, price_unit_quantity: 12 }, 1055.55, 1000, [5, 5, 2]],
+      ['peso con IVA incluido y descuento', { quantity: 750, unit_price: 16806.72, total_price: 12605.04, price_unit_quantity: 1000 }, 2394.96, 333.33, [250, 251, 249]],
+      ['volumen en mililitros', { quantity: 1000, unit_price: 9999.99, total_price: 9999.99, price_unit_quantity: 1000 }, 0, 0, [333, 333, 334]],
+      ['par', { quantity: 7, unit_price: 3333.33, total_price: 11666.66, price_unit_quantity: 2 }, 0, 0.01, [3, 3, 1]],
+    ])('%s: las remisiones parciales suman exactamente la orden', async (_name, line, tax, discount, parts) => {
+      const order_items = [
+        {
+          id: 31, product_id: 1, ...line,
+          order_item_taxes: tax ? [{ tax_name: 'IVA', tax_rate: 0.19, tax_amount: tax }] : [],
+        },
+      ];
+      const notes = await dispatch(
+        { order_items, discount_amount: discount },
+        parts.map((units) => [[31, units]] as Array<[number, number]>),
+      );
+      const total = notes.reduce((sum, note) => sum + cents(note.grand_total), 0);
+      expect(total).toBe(cents(line.total_price) + cents(tax) - cents(discount));
+      for (const note of notes) {
+        const [saved] = note.dispatch_note_items.create;
+        expect(cents(saved.total_price)).toBe(cents(note.grand_total));
+      }
+    });
+
+    it('producto pesado al vender: vale el peso, no una unidad', async () => {
+      const weighed = { id: 41, product_id: 1, quantity: 1, unit_price: 22000, total_price: 29700, weight: 1.35, weight_unit: 'kg' };
+      const [note] = await dispatch({ order_items: [weighed] }, [[[41, 1]]]);
+      expect(note.grand_total).toBe(29700);
+    });
+
+    it('orden vieja sin la unidad guardada: usa la del producto, también en el impuesto por unidad', async () => {
+      const old = {
+        ...cheese, price_unit_quantity: null, tax_amount_item: 3800,
+        products: { product_type: 'physical', price_unit_quantity: 1000 },
+      };
+      const [note] = await dispatch({ order_items: [old] }, [[[21, 250]]]);
+      // 250 g = la mitad de $10.000 + $1.900 de IVA.
+      expect(note).toMatchObject({ subtotal_amount: 5000, tax_amount: 950, grand_total: 5950 });
+    });
+
+    it('se vendió por unidad o por caja y hoy el producto tiene otra unidad: queda como siempre', async () => {
+      const products = { product_type: 'physical', price_unit_quantity: 1000 };
+      const [note] = await dispatch(
+        {
+          order_items: [
+            { ...rice, quantity: 3, total_price: 15000, products },
+            // Total guardado con el impuesto adentro (órdenes editadas de antes).
+            { ...boxes, total_price: 35700, products },
+          ],
+        },
+        [[[24, 3], [23, 1]]],
+      );
+      expect(note.dispatch_note_items.create.map((l: any) => l.total_price)).toEqual([15000, 15000]);
+    });
+
+    it('después de una remisión vieja inflada, la siguiente vale su parte y no compensa', async () => {
+      const inflated = {
+        dispatch_note_items: [
+          { sales_order_item_id: 22, dispatched_quantity: 12, total_price: 72000, discount_amount: 0, tax_amount: 0 },
+        ],
+      };
+      const [note] = await dispatch({ order_items: [eggs] }, [[[22, 12]]], [inflated]);
+      expect(note.grand_total).toBe(6000);
+    });
+
+    it('línea cancelada en parte después de una remisión: la última toma lo que queda', async () => {
+      const [first] = await dispatch({ order_items: [{ ...cheese, quantity: 750, total_price: 15000 }] }, [[[21, 250]]]);
+      const [last] = await dispatch({ order_items: [cheese] }, [[[21, 250]]], [
+        { dispatch_note_items: first.dispatch_note_items.create },
+      ]);
+      expect([first.grand_total, last.grand_total]).toEqual([5000, 5000]);
+    });
+  });
+
   describe('route_assignment existing — aviso al repartidor (QUI-660 r4)', () => {
     const ROUTE_ID = 44;
     const DRIVER_ID = 77;

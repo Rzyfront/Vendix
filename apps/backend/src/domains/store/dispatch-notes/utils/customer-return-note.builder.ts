@@ -17,6 +17,11 @@ export interface CustomerReturnLineInput {
   unit_price?: number | string | Prisma.Decimal | null;
   discount_amount?: number | string | Prisma.Decimal | null;
   tax_amount?: number | string | Prisma.Decimal | null;
+  /**
+   * Valor de la línea antes de descuento e impuesto, cuando el precio no es el
+   * de la unidad devuelta (peso, volumen, docena). Sin él, precio × cantidad.
+   */
+  line_base?: number;
   lot_serial?: string | null;
   /** Order line the unit was sold on (package factor, sale value). */
   sales_order_item_id?: number | null;
@@ -45,6 +50,9 @@ export interface CustomerReturnNoteInput {
   lines: ReadonlyArray<CustomerReturnLineInput>;
 }
 
+const lineBase = (item: CustomerReturnLineInput): number =>
+  item.line_base ?? Number(item.unit_price || 0) * item.dispatched_quantity;
+
 /**
  * Pure data mapping of a customer-return dispatch note (inbound,
  * subtype customer_return). Shared by `DispatchNotesService.createReturn` and
@@ -56,10 +64,7 @@ export function buildCustomerReturnNoteData(
   input: CustomerReturnNoteInput,
 ): Prisma.dispatch_notesUncheckedCreateInput {
   const items = input.lines;
-  const subtotal = items.reduce(
-    (sum, item) => sum + Number(item.unit_price || 0) * item.dispatched_quantity,
-    0,
-  );
+  const subtotal = items.reduce((sum, item) => sum + lineBase(item), 0);
   const total_discount = items.reduce(
     (sum, item) => sum + Number(item.discount_amount || 0),
     0,
@@ -104,7 +109,7 @@ export function buildCustomerReturnNoteData(
         discount_amount: item.discount_amount || 0,
         tax_amount: item.tax_amount || 0,
         total_price:
-          Number(item.unit_price || 0) * item.dispatched_quantity -
+          lineBase(item) -
           Number(item.discount_amount || 0) +
           Number(item.tax_amount || 0),
         lot_serial: item.lot_serial,

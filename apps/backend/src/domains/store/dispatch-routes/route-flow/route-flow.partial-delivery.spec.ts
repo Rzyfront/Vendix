@@ -555,6 +555,61 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       );
     });
 
+    describe('sold by dozen or weight (I17)', () => {
+      const settleEggs = async (line: object, collected_amount: number) => {
+        prismaMock.orders.findFirst.mockResolvedValue({ remaining_balance: 64119 });
+        prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+          buildStop({
+            dispatch_note: buildNote({
+              grand_total: new Prisma.Decimal(62119),
+              dispatch_note_items: [
+                {
+                  id: 11, product_id: 71, product_variant_id: null, location_id: 3, sales_order_item_id: 22,
+                  ordered_quantity: 24, dispatched_quantity: 20, unit_price: 6000,
+                  discount_amount: 0, tax_amount: 0, total_price: 10000, ...line,
+                },
+                {
+                  id: 12, product_id: 72, product_variant_id: null, location_id: 3,
+                  ordered_quantity: 1, dispatched_quantity: 1, unit_price: 52119,
+                  discount_amount: 0, tax_amount: 0, total_price: 52119,
+                },
+              ],
+            }),
+          }),
+        );
+        await settle({
+          ...partialDto({ partial_collection_mode: 'delivered_only', collected_amount }),
+          partial_items: [
+            { dispatch_note_item_id: 11, undelivered_quantity: 10, reason: 'rejected_by_customer', disposition: 'restock' },
+          ],
+        });
+        const data = prismaMock.dispatch_notes.create.mock.calls.at(-1)[0].data;
+        return { header: data, line: data.dispatch_note_items.create[0] };
+      };
+
+      it('10 of 20 eggs back are worth 5.000 and 62.119 − 5.000 is collected', async () => {
+        const { header, line } = await settleEggs({}, 57119);
+        expect(line).toMatchObject({ dispatched_quantity: 10, unit_price: 6000, total_price: 5000 });
+        expect(line).not.toHaveProperty('line_base');
+        expect(header).toMatchObject({ subtotal_amount: 5000, grand_total: 5000 });
+      });
+
+      it('with tax and discount the return is worth exactly what stops being collected', async () => {
+        // 10.000 − 333,33 + 1.836,67 = 11.503,34; half = 5.751,67.
+        const { header, line } = await settleEggs(
+          { discount_amount: 333.33, tax_amount: 1836.67, total_price: 11503.34 },
+          62119 - 5751.67,
+        );
+        expect(line.total_price).toBeCloseTo(5751.67, 6);
+        expect(header.grand_total).toBeCloseTo(5751.67, 6);
+      });
+
+      it('an old inflated remisión settles exactly as before', async () => {
+        const { header } = await settleEggs({ total_price: 120000 }, 2119);
+        expect(header).toMatchObject({ subtotal_amount: 60000, grand_total: 60000 });
+      });
+    });
+
     it("'delivered_only' rejects collecting the whole order", async () => {
       await expect(
         settle(

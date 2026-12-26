@@ -147,6 +147,7 @@ src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.receive.s
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.void.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
+src/domains/store/dispatch-notes/dispatch-notes.service.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
 src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
@@ -373,6 +374,7 @@ src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts
 src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
 src/domains/store/tables/utils/table-order.util.spec.ts
+src/domains/store/taxes/utils/final-price.util.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
