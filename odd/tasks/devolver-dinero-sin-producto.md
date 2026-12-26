@@ -43,3 +43,5 @@ sin que el cliente devuelva el producto, para que no quede debiendo una plata qu
 - 2026-12-25: un pago después de un descuento, con propina o envío, asienta lo que de verdad falta: se
   reproduce lo que asentó cada cobro sobre el pedido antes de rebajarlo (`saleAfterDiscounts`).
   Cartera respeta el acuerdo de pago y no da por vencido lo que vence hoy.
+- 2026-12-25: si se pierde la respuesta y lo pagado cambió, la ventana avisa y pide elegir otra vez. Un
+  pago devuelto entero no impide devolver los demás. Cartera y Vex muestran lo devuelto de cada abono.
