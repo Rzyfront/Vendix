@@ -244,15 +244,29 @@ const STOCK_MOVEMENTS: ReadonlySet<MovementKind> = new Set([
 /** Target of the rows a page derives (`stockRows`, §5.4). */
 const STOCK_TARGET: ImportTargetKey = 'inventory_adjustments';
 
-/** Savepoints of the derived stock, inside the page transaction. */
+/** Savepoint of each part of the derived stock, inside the page transaction. */
 const STOCK_SAVEPOINT = 'import_apply_stock';
-const STOCK_ROW_SAVEPOINT = 'import_apply_stock_row';
+
+/**
+ * Rows of a page that also writes the stock of its «Cantidad» (u6-33).
+ * Measured with 100 (u6-qa1, D5): on a loaded machine saving the products
+ * took up to 8.2 s and their stock up to 4.8 s in the pages that did fit;
+ * together, the 13 s of `STOCK_BUDGET_MS`. Half the rows leave half of the
+ * page for a server twice as slow.
+ */
+const STOCK_PAGE_ROWS = 50;
+
+/** Products of the first part of a page, before knowing how fast the server writes. */
+const STOCK_FIRST_PART = 8;
 
 /** Retries, for the whole page, of rows whose stock met a deadlock (Postgres takes 1 s to see each one). */
 const STOCK_DEADLOCK_RETRIES = 2;
 
 /** Longest wait for a product another operation holds; above the 1 s Postgres takes to see a deadlock. */
 const STOCK_LOCK_WAIT_MS = 2_000;
+
+/** The same while looking for which product is busy: that one waits the whole time later, alone. */
+const STOCK_LOCK_PROBE_MS = 250;
 
 /** The same for the repeated records the person chose to change: what is left goes to their stock. */
 const CHOSEN_ROWS_BUDGET_MS = IMPORT_LIMITS.tx.applyPage.timeout - 5_000;
@@ -276,8 +290,14 @@ const STOCK_BUSY: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
   message: 'otra operación estaba usando el producto en ese momento',
 };
 
-/** Same reason, for the rows the page had no time left to try. */
-const STOCK_NO_TIME = 'no alcanzó el tiempo para cargar su cantidad';
+/** And when the page had no time left for it, tried or not. */
+const STOCK_NO_TIME: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
+  reason: 'stock_no_time',
+  message: 'no alcanzó el tiempo para cargar su cantidad',
+};
+
+/** How the try of a part of the stock ended; `rejected` = the target threw over its data. */
+type StockAttempt = 'written' | 'busy' | 'deadlock' | 'no_time' | 'rejected';
 
 /** A quantity column of the table writes stock. */
 const writesColumnStock = (table: ImportApplyTableRow): boolean =>
@@ -379,8 +399,9 @@ interface LoadState {
  * - **Order** (§5.4): `registry.loadOrder` over the targets of the run
  *   (`dependsOn` + catalogue order), then tables by id; `apply_order` and
  *   `atomicity` are fixed on the first start.
- * - **Atomicity** (D9, §5.3.4): pages of up to 100 rows (fewer when the
- *   target declares `maxRowsPerPage`), always whole groups (`group_key`), in
+ * - **Atomicity** (D9, §5.3.4): pages of up to 100 rows (50 when the table
+ *   also writes the stock of its «Cantidad»; fewer when the target declares
+ *   `maxRowsPerPage`), always whole groups (`group_key`), in
  *   one transaction each, with
  *   the business write, `import_run_items`, `import_run_effects`, the cursor
  *   and the counters inside; accounting targets (`IMPORT_ALL_OR_NOTHING_TARGETS`)
@@ -388,7 +409,7 @@ interface LoadState {
  * - **Catalogue and stock of a Products table** (§5.4, u6-25): the
  *   categories and brands of a page are created and committed before it
  *   (`prepareReferences`); its «Cantidad» is loaded inside the page
- *   transaction by the stock target (`stockRows`), in a savepoint: a stock
+ *   transaction by the stock target (`stockRows`), in savepoints: a stock
  *   that cannot be loaded leaves the product and a notice on its row.
  * - **Locks** (C5): every key of every store the run writes, at start, all
  *   or nothing; renewed each page; released by compare-and-delete when the
@@ -1152,7 +1173,8 @@ export class ImportApplyRunner {
     state: LoadState,
   ): Promise<ImportApplyGroupPage | null> {
     const own = plan.handler?.maxRowsPerPage ?? IMPORT_LIMITS.applyPageSize;
-    const size = Math.max(1, Math.min(own, IMPORT_LIMITS.applyPageSize));
+    const most = plan.handler?.stockRows && writesColumnStock(plan.table) ? STOCK_PAGE_ROWS : IMPORT_LIMITS.applyPageSize;
+    const size = Math.max(1, Math.min(own, most));
     return this.repo.pageGroups(db, state.run.store_id, state.run.id, plan.table.id, cursor.last_row_id, size);
   }
 
@@ -1933,16 +1955,26 @@ export class ImportApplyRunner {
   }
 
   /**
-   * Writes the derived rows in a savepoint. When the target throws over its
-   * data, or a deadlock with a sale undoes them, they are written again one by
-   * one so only the row that fails loses its stock. A deadlock never stops the
-   * page: its products are already committed by their writer and would be left
-   * without items. Retrying does not always win (the sale may be waiting for
-   * this whole transaction, not for the savepoint), so a row that stays busy
-   * keeps its product and gets the notice. No lock is waited for more than
-   * `STOCK_LOCK_WAIT_MS`, and no query starts when its wait could go past
-   * `deadline`, however many short waits came before: the rows left get the
-   * notice too. Any other database failure stops the page.
+   * Writes the derived rows in parts, each one in its savepoint, so what is
+   * already written stays whatever happens to the rest (u6-33):
+   *
+   * - A part that does not go in is halved, down to one product: only the one
+   *   that fails loses its stock. Rows of the same SKU go together, because
+   *   the target tells a repeated one inside a call.
+   * - The first part is small and says how fast the server is. From there on
+   *   a part is written only when it should take up to half of the time left;
+   *   a bigger one is halved before trying it.
+   * - A busy product is looked for with short waits and tried again at the
+   *   end, so it does not take the time of the others. A deadlock with a sale
+   *   never stops the page: its products are already committed by their writer
+   *   and would be left without items. Retrying does not always win (the sale
+   *   may be waiting for this whole transaction, not for the savepoint).
+   *
+   * No lock is waited for more than `STOCK_LOCK_WAIT_MS`, and no query starts
+   * when its wait could go past `deadline`. What stays out keeps its product
+   * and gets the notice: `stock_busy` when another operation held it,
+   * `stock_no_time` when the page ran out of time. Any other database failure
+   * stops the page.
    */
   private async applyStock(
     tx: ImportApplyDb,
@@ -1951,54 +1983,99 @@ export class ImportApplyRunner {
     ctx: ImportApplyPageCtx,
     deadline: number,
   ): Promise<Map<number, ImportApplyRowResult>> {
-    let retries = 0;
-    const notLoaded = (part: ImportStagingRow[], message: string): ImportApplyRowResult[] =>
-      part.map((row) => ({ row_id: BigInt(row.id), status: 'error', error: { code: STOCK_BUSY.reason, message } }));
-    const attempt = async (part: ImportStagingRow[], savepoint: string): Promise<ImportApplyRowResult[] | null> => {
+    const out = new Map<number, ImportApplyRowResult>();
+    const left = (): number => deadline - this.clock.now();
+    const leaveOut = (part: ImportStagingRow[][], { reason, message }: typeof STOCK_BUSY): void => {
+      for (const row of part.flat()) out.set(row.id, { row_id: BigInt(row.id), status: 'error', error: { code: reason, message } });
+    };
+    /** Time and rows of the parts already written: the pace of the server. */
+    let spent = 0;
+    let loaded = 0;
+    const attempt = async (part: ImportStagingRow[][], longestWait: number, share: number): Promise<StockAttempt> => {
+      const started = this.clock.now();
       // Half of what is left to wait, half to start queries.
-      const wait = Math.min(STOCK_LOCK_WAIT_MS, Math.floor((deadline - this.clock.now()) / 2));
-      if (wait <= 0) return notLoaded(part, STOCK_NO_TIME);
-      const timed = { ...ctx, tx: this.untilInstant(tx, deadline - wait) };
-      await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
+      const wait = Math.min(longestWait, Math.floor(left() / 2));
+      if (wait <= 0) return 'no_time';
+      const time = { until: Math.min(deadline - wait, started + share), over: false };
+      const batch = part.flat();
+      await tx.$executeRawUnsafe(`SAVEPOINT ${STOCK_SAVEPOINT}`);
       try {
         // Undone with the savepoint; put back before keeping it.
         await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = ${wait}`);
-        const results = (await handlerCall(() => handler.applyPage(part, timed))) as ImportApplyRowResult[];
+        const results = (await handlerCall(() => handler.applyPage(batch, { ...ctx, tx: this.untilInstant(tx, time) }))) as ImportApplyRowResult[];
         await tx.$executeRawUnsafe('SET LOCAL lock_timeout TO DEFAULT');
-        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
-        return results;
+        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${STOCK_SAVEPOINT}`);
+        for (const result of results) out.set(Number(result.row_id), result);
+        spent += this.clock.now() - started;
+        loaded += batch.length;
+        return 'written';
       } catch (error) {
         const deadlock = isDeadlock(error);
         const busy = deadlock || isLockTimeout(error);
-        if (!busy && !(error instanceof ImportHandlerPageError) && !isImportApprovalRequiredError(error)) throw error;
-        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        this.logger.warn(`[ImportApply] run=${ctx.run_public_id} stock of ${part.length} row(s): ${(error as Error)?.message}`);
-        if (!busy || part.length > 1) return null;
-        if (deadlock && retries < STOCK_DEADLOCK_RETRIES) {
-          retries += 1;
-          return attempt(part, savepoint);
-        }
-        return notLoaded(part, STOCK_BUSY.message);
+        if (!time.over && !busy && !(error instanceof ImportHandlerPageError) && !isImportApprovalRequiredError(error)) throw error;
+        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${STOCK_SAVEPOINT}`);
+        this.logger.warn(`[ImportApply] run=${ctx.run_public_id} stock of ${batch.length} row(s): ${(error as Error)?.message}`);
+        if (time.over) return 'no_time';
+        return deadlock ? 'deadlock' : busy ? 'busy' : 'rejected';
       }
     };
-    const out = new Map<number, ImportApplyRowResult>();
-    const collect = (results: ImportApplyRowResult[] | null) => {
-      for (const result of results ?? []) out.set(Number(result.row_id), result);
-    };
-    const all = await attempt(rows, STOCK_SAVEPOINT);
-    if (all || rows.length === 1) {
-      collect(all);
-      return out;
+
+    const bySku = new Map<unknown, ImportStagingRow[]>();
+    for (const row of rows) bySku.set(row.data.sku, [...(bySku.get(row.data.sku) ?? []), row]);
+    const queue: ImportStagingRow[][][] = [[...bySku.values()]];
+    const held: ImportStagingRow[][][] = [];
+    let longestWait = STOCK_LOCK_WAIT_MS;
+    for (let part = queue.shift(); part; part = queue.shift()) {
+      const pace = loaded > 0 ? spent / loaded : null;
+      const needs = (pace ?? 0) * part.flat().length;
+      const alone = part.length === 1;
+      const tooBig = pace === null ? part.length > STOCK_FIRST_PART : needs > left() / 2;
+      let ended: StockAttempt | 'halve' = 'halve';
+      if (alone ? needs > left() : left() <= 0) ended = 'no_time';
+      else if (alone) ended = await attempt(part, longestWait, left());
+      else if (!tooBig) ended = await attempt(part, longestWait, left() / (pace === null ? 4 : 2));
+      if (ended === 'written') continue;
+      if (ended === 'busy' || ended === 'deadlock') longestWait = STOCK_LOCK_PROBE_MS;
+      if (!alone) {
+        const half = Math.ceil(part.length / 2);
+        if (left() > 0) queue.unshift(part.slice(0, half), part.slice(half));
+        else leaveOut(part, STOCK_NO_TIME);
+      } else if (ended === 'busy' || ended === 'deadlock') {
+        held.push(part);
+      } else if (ended !== 'rejected') {
+        leaveOut(part, STOCK_NO_TIME);
+      }
     }
-    for (const row of rows) collect(await attempt([row], STOCK_ROW_SAVEPOINT));
+    let retries = 0;
+    for (const part of held) {
+      let ended = await attempt(part, STOCK_LOCK_WAIT_MS, left());
+      for (; ended === 'deadlock' && retries < STOCK_DEADLOCK_RETRIES; retries += 1) ended = await attempt(part, STOCK_LOCK_WAIT_MS, left());
+      // Another operation did hold it, also when there was no time to insist.
+      if (ended !== 'written' && ended !== 'rejected') leaveOut(part, STOCK_BUSY);
+    }
     return out;
   }
 
-  /** `tx` that starts no query after `instant`: it fails as a wait for a lock does. */
-  private untilInstant(tx: ImportApplyDb, instant: number): ImportApplyDb {
+  /**
+   * `tx` that starts no query after `time.until`: it throws and says so in
+   * `time.over`. The target can still undo its own savepoint, so a wait for a
+   * lock that ends past that instant keeps its own error.
+   */
+  private untilInstant(tx: ImportApplyDb, time: { until: number; over: boolean }): ImportApplyDb {
+    const check = (): void => {
+      if (this.clock.now() <= time.until) return;
+      time.over = true;
+      throw new Error('no time left in the page for this stock');
+    };
     return new Proxy(tx, {
       get: (target, key) => {
-        if (this.clock.now() > instant) throw new Error('lock timeout: no time left in the page for more stock');
+        if (key === '$executeRawUnsafe') {
+          return (query: string, ...values: unknown[]) => {
+            if (!query.startsWith('ROLLBACK TO SAVEPOINT')) check();
+            return target.$executeRawUnsafe(query, ...values);
+          };
+        }
+        check();
         const value: unknown = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
       },
