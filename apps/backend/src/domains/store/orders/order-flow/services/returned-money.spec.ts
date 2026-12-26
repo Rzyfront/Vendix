@@ -1008,6 +1008,61 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
     expect(h.rows('refunds')[0]).toMatchObject({ order_effect: 'discount', order_discount_amount: 50000 });
   });
 
+  describe('a crédito, pago en línea de 100.000 del que solo cabían 50.000', () => {
+    const withSurplus = async () => {
+      const h = build({ ...SALE, credit: true });
+      await h.pay({ amount: 50000 });
+      await h.pay({ amount: 50000, method: 'stripe' });
+      Object.assign(h.rows('payments')[1], {
+        amount: 100000,
+        gateway_response: {
+          ...h.rows('payments')[1].gateway_response, reconciliation_required: true, applied_amount: 50000,
+        },
+      });
+      return h;
+    };
+    const says = (h: Harness, total: number, owed: number) => {
+      expect(h.order()).toMatchObject({ state: 'finished', grand_total: total, remaining_balance: owed });
+      expect(h.rows('accounts_receivable')[0].balance).toBe(owed);
+      expect(h.rows('order_installments').reduce((sum, row) => sum + Number(row.remaining_balance), 0)).toBe(owed);
+      const books = h.balance();
+      expect(books.cartera ?? 0).toBe(owed);
+      expect(-cents(books.venta) - cents(books.iva)).toBe(cents(total));
+      h.adds();
+    };
+
+    // El sobrante sale solo cuando la pasarela devuelve todo lo que el pago aportó a la venta.
+    it.each([
+      ['original_payment', 20000, 20000],
+      ['original_payment', 50000, 100000],
+      ['cash', 20000, null],
+      ['cash', 50000, null],
+      ['bank_transfer', 20000, null],
+    ] as [string, number, number | null][])(
+      'por %s se devuelven %d: pedido, cartera, cuotas y contabilidad dicen lo mismo',
+      async (refund_method, amount, sent) => {
+        for (const effect of ['owed', 'discount'] as Effect[]) {
+          const h = await withSurplus();
+          await h.refund(amount, effect, { payment_id: 101, refund_method });
+          expect(h.processor.refundPayment.mock.calls.map(([, value]) => value)).toEqual(sent ? [sent] : []);
+          says(h, effect === 'owed' ? 100000 : 100000 - amount, effect === 'owed' ? amount : 0);
+          if (effect === 'discount') continue;
+          await h.pay({ amount, method: 'stripe' });
+          says(h, 100000, 0);
+        }
+      },
+    );
+
+    it('se devuelve en dos partes, y una deuda anterior se deja como descuento', async () => {
+      const h = await withSurplus();
+      await h.refund(20000, 'owed', { payment_id: 101 });
+      await h.refund(30000, 'discount', { payment_id: 101, refund_method: 'cash' });
+      says(h, 70000, 20000);
+      await h.mark();
+      says(h, 50000, 0);
+    });
+  });
+
   it('la pasarela rechaza o no confirma: el pedido no cambia', async () => {
     for (const status of ['failed', 'pending']) {
       const h = build();

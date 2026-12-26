@@ -517,7 +517,9 @@ export class ReturnedMoneyService {
     const { PaymentsService: token } = await import('../../../payments/payments.service');
     const service = this.moduleRef.get<PaymentsService>(token, { strict: false });
     if (!service) throw new InternalServerErrorException('PaymentsService no disponible');
-    const surplus = toCents(creditUnappliedAmount(payment));
+    // El sobrante solo sale con el pago completo (`surplusReturned`), nunca con una parte.
+    const surplus =
+      toCents(dto.amount) === saleMoneyCents(payment) ? toCents(creditUnappliedAmount(payment)) : 0;
     const { success, message } = await service.refundPayment(
       payment.transaction_id!,
       {

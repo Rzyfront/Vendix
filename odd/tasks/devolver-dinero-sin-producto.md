@@ -51,3 +51,6 @@ sin que el cliente devuelva el producto, para que no quede debiendo una plata qu
 - 2026-12-25: después de un descuento, lo que falta por devolver de un producto se reparte entre las
   unidades que quedan, con impuesto o sin él; antes, sin impuesto se rechazaba la devolución. La ventana
   avisa si el saldo no entró a la billetera, si la salida no está en la caja, o si el descuento ya no cabía.
+- 2026-12-26: a crédito, devolver una parte de un pago en línea que entró con sobrante ya no arrastra ese
+  sobrante. Antes contabilidad no volvía a subir la cartera y el descuento no bajaba el total, también
+  al devolver en efectivo o por transferencia. El sobrante sigue aparte, a favor del cliente.
