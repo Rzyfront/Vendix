@@ -542,7 +542,8 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
     async function account(po: Order) {
       const rows = await db.accounts_payable.findMany({
         where: { source_type: 'purchase_order', source_id: po.id },
-        include: { ap_payments: { orderBy: { id: 'asc' } } },
+        // Por monto: los abonos previos se copian sin un orden garantizado.
+        include: { ap_payments: { orderBy: { amount: 'asc' } } },
       });
       expect(rows).toHaveLength(1);
       const [ap] = rows;
@@ -598,7 +599,7 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
           debt: 120_000,
           paid: 80_000,
           balance: 40_000,
-          payments: [50_000, 20_000, 10_000],
+          payments: [10_000, 20_000, 50_000],
         });
         expect(cash()).toEqual([50_000, 20_000, 10_000]);
       });
@@ -663,9 +664,12 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
       await receive(po, [2]);
       const [notice] = received();
       await Promise.all([deliver(notice), pay(po, 20_000)]);
-      const { payments, ...state } = await account(po);
-      expect(state).toMatchObject({ debt: 120_000, paid: 70_000, balance: 50_000 });
-      expect([...payments].sort()).toEqual([20_000, 50_000]);
+      expect(await account(po)).toMatchObject({
+        debt: 120_000,
+        paid: 70_000,
+        balance: 50_000,
+        payments: [20_000, 50_000],
+      });
     });
 
     it.each([
