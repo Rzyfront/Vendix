@@ -21,6 +21,7 @@ import {
   importFileSize,
   importThousands,
 } from '../../constants/copy/common';
+import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
 import { IMPORTS_BASE_ROUTE } from '../../constants/import-return';
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
 import {
@@ -31,7 +32,7 @@ import {
 } from '../../constants/import-templates';
 import { ImportRunApi } from '../../services/import-run.api';
 import { isForeignImport } from '../../state/import-run-screen';
-import { type ImportLocalFile, ImportRunStore, importFormatOf } from '../../state/import-run.store';
+import { type ImportLocalFile, ImportRunStore, importFormatOf, importRowLimited } from '../../state/import-run.store';
 import { ImportPasteTextModalComponent } from './paste-text-modal.component';
 
 /** One line of the file list: a stored file or one still local. */
@@ -240,6 +241,7 @@ const shortDate = (iso: string): string => {
                   <a
                     class="ml-6 mt-1 inline-flex min-h-8 items-center gap-1 rounded text-xs font-medium text-text-primary underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                     [routerLink]="[importsRoute, open.public_id]"
+                    [queryParams]="{ return: store.returnTo() ?? undefined }"
                   >
                     {{ copy.openImport(open.number) }}
                   </a>
@@ -262,6 +264,12 @@ const shortDate = (iso: string): string => {
               {{ rowLimitText(limit) }}
               @if (canEdit()) {
                 <div bannerActions class="mt-2 flex flex-wrap gap-2">
+                  @if (limit.can_split) {
+                    <app-button variant="outline" size="sm" [loading]="store.busy() === 'split'" (clicked)="store.split()">
+                      <app-icon slot="icon" name="scissors" [size]="14" />
+                      {{ splitTitle }}
+                    </app-button>
+                  }
                   <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
                     {{ copy.removeSourceFile }}
                   </app-button>
@@ -321,6 +329,7 @@ export class NewImportComponent {
   private readonly templateMenu = viewChild(DropdownComponent);
 
   readonly copy = IMPORT_UPLOAD_COPY;
+  readonly splitTitle = IMPORT_REVIEW_COPY.splitTitle;
   readonly importsRoute = IMPORTS_BASE_ROUTE;
   readonly templates = importEnabledTemplates();
   readonly examples = IMPORT_UPLOAD_COPY.examples
@@ -341,9 +350,13 @@ export class NewImportComponent {
   readonly directTemplate = computed(() => importTemplateFor(this.hint()));
   readonly showTemplateMenu = computed(() => this.hint() === null);
 
-  readonly noticeSources = computed(() =>
-    (this.store.view()?.sources ?? []).filter((source) => !!source.row_limit || !!source.duplicate_of),
-  );
+  readonly noticeSources = computed(() => {
+    const limited = importRowLimited(this.store.view());
+    // An import already divided in 2 has no row cap left to solve.
+    return (this.store.view()?.sources ?? [])
+      .map((source) => (source.row_limit && !limited.includes(source) ? { ...source, row_limit: undefined } : source))
+      .filter((source) => !!source.row_limit || !!source.duplicate_of);
+  });
 
   readonly lines = computed<UploadLine[]>(() => {
     const view = this.store.view();

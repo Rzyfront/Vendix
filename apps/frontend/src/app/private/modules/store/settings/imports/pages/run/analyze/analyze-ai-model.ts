@@ -134,8 +134,11 @@ export interface ImportAiButton {
   variant: 'ai' | 'primary' | 'outline';
 }
 
-/** Pages read with AI so far, over those plus the ones still waiting. */
+/** Pages read with AI so far, over all of them: the ones that could not be read count too, like in «página 21 de 40». */
 export function aiReadCount(sources: readonly ImportSourceView[]): { done: number; total: number } {
   const done = sources.reduce((sum, source) => sum + (source.pages_done ?? 0), 0);
-  return { done, total: done + sources.reduce((sum, source) => sum + source.pages_unread.length, 0) };
+  return {
+    done,
+    total: done + sources.reduce((sum, source) => sum + source.pages_unread.length + source.pages_failed_ai.length, 0),
+  };
 }
