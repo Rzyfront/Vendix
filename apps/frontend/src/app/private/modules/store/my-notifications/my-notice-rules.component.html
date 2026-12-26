@@ -73,8 +73,9 @@
               }
             </div>
             <div class="flex flex-wrap items-end gap-2">
+              <!-- Sin ancho fijo: la hora mide según la letra y el «a. m.» de cada equipo. -->
               <app-input
-                class="w-32"
+                class="min-w-32"
                 label="Desde"
                 type="time"
                 size="sm"
@@ -82,7 +83,7 @@
                 (ngModelChange)="edit({ start: $event })"
               />
               <app-input
-                class="w-32"
+                class="min-w-32"
                 label="Hasta"
                 type="time"
                 size="sm"
