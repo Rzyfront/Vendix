@@ -1092,9 +1092,10 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       );
       const w = build({ handlers: [products, told] });
       const other = { key: 'imports.notice.remembered', params: { date: '2026-12-04' } };
-      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], { ...OPENING, decided_by: { notices: [other] } });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      w.db.rows('import_tables', { id: tableId })[0].decided_by = { notices: [other] };
       const notices = async () => {
-        await asUser(AUTHOR, async () => w.validation.validateTable((await w.access.reload(run)) as any, tableId));
+        await asUser(AUTHOR, async () => w.validation.revalidateTable((await w.access.reload(run)) as any, tableId));
         return (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).tables[0].notices;
       };
       expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '1.000' } }]);

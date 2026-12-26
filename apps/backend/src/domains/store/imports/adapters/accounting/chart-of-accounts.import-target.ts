@@ -2877,6 +2877,8 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
    * Lines on a created account that keep it alive: any line except those of
    * an entry of this run whose effect was already compensated (and of its
    * compensating entry) — «un asiento vivo del mismo run que la use» blocks.
+   * One this undo has not reached yet is not decided: it goes before its
+   * accounts, which are probed again in their own transaction.
    */
   private async linesOn(
     tx: Db,
@@ -2895,6 +2897,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
             WHERE f."run_id" = ${probe.run.run_id} AND f."store_id" = ${probe.run.store_id}
               AND f."kind" = 'accounting_entry' AND f."compensated_by_ref_id" IS NOT NULL
               AND (f."ref_id" = l."entry_id" OR f."compensated_by_ref_id" = l."entry_id"))
+          AND NOT ${probe.ownEntryStillToFall(Prisma.sql`l."entry_id"`)}
         ORDER BY l."account_id", l."entry_id"`,
     );
     return new Map(found.map((r) => [toId(r.account_id), toId(r.entry_id)]));

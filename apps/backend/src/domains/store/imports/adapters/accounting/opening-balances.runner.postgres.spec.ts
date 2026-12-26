@@ -849,6 +849,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     const store = await createStore();
     const before = await load(store, OWN_CHART, {}, { puc_intermediate: 'create' });
     await undo(store, before);
+    expect(await statusOf(before)).toBe('reverted');
     const codes = ['110598', '310598'];
     const states = async () => (await db().chart_of_accounts.findMany({ where: { accounting_entity_id: store.entity, code: { in: codes } }, orderBy: { code: 'asc' } })).map((a: any) => a.is_active);
     expect(await states()).toEqual([false, false]);
