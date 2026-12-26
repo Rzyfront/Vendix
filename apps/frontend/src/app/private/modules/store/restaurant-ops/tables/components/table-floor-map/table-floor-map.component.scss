@@ -363,7 +363,7 @@ app-table-floor-search {
   min-height: 36px;
   margin-top: auto;
   // Espacio del botón de acciones (QUI-1389).
-  padding-right: 50px;
+  padding-right: 52px;
 }
 
 .account {
@@ -395,37 +395,51 @@ app-table-floor-search {
 // QUI-1389 — botón «⋯» de acciones, abajo a la derecha
 // ------------------------------------------------------------------
 .cell-actions {
-  --touch: -10px;
+  // Cuánto crece el área de toque: hacia dentro de la mesa y hacia sus bordes.
+  --touch: -8px;
+  --touch-edge: -4px;
+  --edge: color-mix(in srgb, var(--cell-ink) 70%, var(--color-surface, #fff));
   position: absolute;
-  right: 16px;
-  bottom: 16px;
+  right: 10px;
+  bottom: 10px;
   z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 36px;
+  width: 50px;
+  height: 43px;
   min-height: 0;
   padding: 0;
   border: 0;
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--cell-button);
+  // El borde va por dentro: no cambia la medida ni el área de toque.
+  box-shadow: inset 0 0 0 1px var(--edge), var(--shadow-md);
   color: var(--cell-ink);
   cursor: pointer;
   touch-action: manipulation;
+  transition: transform 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 
   // El área de toque es mayor que lo que se ve; crece hacia dentro de la mesa.
   &::after {
     content: '';
     position: absolute;
-    inset: var(--touch) -10px -10px var(--touch);
+    inset: calc(var(--touch) - 1px) var(--touch-edge) var(--touch-edge) var(--touch);
   }
 
   &:hover,
-  &.is-open { background: color-mix(in srgb, var(--cell-color) 30%, var(--color-surface, #fff)); }
+  &.is-open {
+    background: color-mix(in srgb, var(--cell-color) 42%, var(--color-surface, #fff));
+    box-shadow: inset 0 0 0 2px var(--cell-ink), var(--shadow-lg);
+  }
   &:focus-visible {
-    outline: 2px solid var(--color-ring, #3b82f6);
-    outline-offset: 1px;
+    outline: 3px solid var(--cell-ink);
+    outline-offset: 2px;
+  }
+  &:active {
+    background: color-mix(in srgb, var(--cell-color) 52%, var(--color-surface, #fff));
+    box-shadow: inset 0 0 0 2px var(--cell-ink), var(--shadow-2xs);
+    transform: scale(0.94);
   }
 }
 
@@ -478,14 +492,14 @@ app-table-floor-search {
 .floor-layer[data-detail='mid'] {
   .cell-strip { font-size: 17px; line-height: 21px; }
   .cell-info { --info-room: 162px; padding: 15px 14px 15px 26px; }
-  .cell-actions { right: 14px; bottom: 14px; width: 46px; height: 40px; }
+  .cell-actions { --touch: -7px; right: 8px; bottom: 8px; width: 55px; height: 48px; }
   .table-name { font-size: 18.5px; line-height: 22px; }
   .status { font-size: min(19.5px, calc(138px / (var(--len, 1) * 0.53))); line-height: 23px; }
   .status-rest { font-size: 18px; line-height: 21px; }
   .headline { --headline-max: 34px; margin: 8px 0 5px; }
   .headline[data-kind='word'] { --headline-max: 28px; }
   .notes { --note-max: 17.8px; line-height: 22px; }
-  .cell-footer { min-height: 40px; padding-right: 53px; }
+  .cell-footer { min-height: 40px; padding-right: 56px; }
   .customer { font-size: 18px; line-height: 21px; }
   .crew { font-size: 17px; line-height: 20px; }
   .action { padding: 0 12px; font-size: 17px; line-height: 39px; }
@@ -523,7 +537,7 @@ app-table-floor-search {
   .cell-footer:not(:has(.is-action)) { display: none; }
   .action { font-size: 23px; line-height: 44px; }
   // En la esquina, fuera de los datos, y con más área de toque.
-  .cell-actions { --touch: -22px; right: 10px; bottom: 10px; width: 48px; height: 36px; border-radius: 16px; }
+  .cell-actions { --touch: -18px; --touch-edge: -6px; right: 6px; bottom: 6px; width: 57px; height: 43px; border-radius: 20px; }
 
   // «Libre» y «Por limpiar» repiten el estado: de lejos basta con uno.
   .table-cell:is([data-tone='available'], [data-tone='cleaning']) .headline { display: none; }
@@ -605,6 +619,8 @@ app-table-floor-search {
 @media (prefers-reduced-motion: reduce) {
   .table-cell { transition: none; }
   .table-cell:hover { transform: none; }
+  .cell-actions { transition: none; }
+  .cell-actions:active { transform: none; }
   // Sin parpadeo, pero la mesa que llamó queda resaltada en dorado fijo.
   .table-cell.is-calling { animation: none; }
 }

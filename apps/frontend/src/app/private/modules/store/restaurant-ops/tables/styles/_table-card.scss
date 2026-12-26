@@ -65,7 +65,7 @@
   --cell-strip-text: #fff;
   --cell-strip-shade: color-mix(in srgb, var(--cell-deep) 55%, transparent);
   --cell-fade: color-mix(in srgb, var(--cell-glow) 38%, var(--color-surface, #fff));
-  --cell-button: color-mix(in srgb, var(--cell-color) 14%, var(--color-surface, #fff));
+  --cell-button: color-mix(in srgb, var(--cell-color) 24%, var(--color-surface, #fff));
   --cell-shadow:
     0 21px 39px -18px color-mix(in srgb, var(--cell-color) 62%, transparent),
     0 1px 5px rgba(15, 23, 42, 0.08);
@@ -92,7 +92,7 @@
   --cell-ink-icon: var(--cell-glow);
   --cell-soft-text: color-mix(in srgb, var(--color-text-primary) 84%, transparent);
   --cell-fade: color-mix(in srgb, var(--cell-color) 26%, var(--color-surface));
-  --cell-button: color-mix(in srgb, var(--cell-color) 24%, var(--color-surface));
+  --cell-button: color-mix(in srgb, var(--cell-color) 34%, var(--color-surface));
   --cell-shadow:
     0 0 0 1px color-mix(in srgb, var(--cell-glow) 26%, transparent),
     0 21px 39px -18px color-mix(in srgb, var(--cell-color) 48%, transparent),
