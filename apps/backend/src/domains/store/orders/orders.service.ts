@@ -6514,16 +6514,15 @@ export class OrdersService {
           this.grossOfPlannedLines(plannedEditorLines) - promotionDiscount,
         );
         const cartItems = dto.items
-          .filter((item) => item.product_id)
-          .map((item) => ({
+          .map((item, index) => ({ item, line: plannedEditorLines[index] }))
+          .filter(({ item }) => item.product_id)
+          .map(({ item, line }) => ({
             product_id: item.product_id as number,
             category_id: null,
             category_ids:
               editorCategoryMap.get(Number(item.product_id)) ?? null,
-            line_total: roundMoney(
-              Number(item.final_unit_price ?? item.unit_price ?? 0) *
-                Number(item.quantity || 0),
-            ),
+            // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
+            line_total: this.grossOfPlannedLines([line]),
           }));
         const validation = await this.couponsService.validate(
           {

@@ -1504,6 +1504,24 @@ describe('PaymentsService', () => {
       expect(res.discount_amount).toBe(9);
     });
 
+    // QUI-1435: un cupón de un producto descuenta sobre lo que vale su línea.
+    it.each([
+      ['500 g de $20.000/kg', { quantity: 500, weight: 0.5, final_unit_price: 20000 }, [], 10000],
+      ['3.000 mm de $5.000/m', { quantity: 3000, price_unit_quantity: 1000, final_unit_price: 5000 }, [], 15000],
+      ['caja ya resuelta por el servidor', { quantity: 2, final_unit_price: 6000 }, [60000], 60000],
+    ])('cupón de producto: %s', async (_name, line, resolved, expected) => {
+      (couponsService.validate as jest.Mock).mockResolvedValue({ coupon_id: 42, code: 'P', discount_amount: 1 });
+      await (service as any).calculatePosCouponDiscount(
+        { coupon_code: 'P', items: [{ product_id: 10, ...line }] },
+        expected,
+        0,
+        null,
+        resolved,
+      );
+      const sent = (couponsService.validate as jest.Mock).mock.calls.at(-1)[0];
+      expect(sent.items[0].line_total).toBe(expected);
+    });
+
     it('rethrows the coupon validation error (no silent swallow — QUI-783)', async () => {
       // QUI-783 — silently swallowing the coupon validation error made the
       // backend charge the full subtotal even though the UI showed a

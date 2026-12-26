@@ -4976,6 +4976,12 @@ export class PaymentsService {
      * aplicado: se cotiza igual y nunca bloquea el cobro.
      */
     existingOrderId: number | null = null,
+    /**
+     * Bruto pre-descuento de cada línea de `dto.items`, ya resuelto por el
+     * servidor (peso, docena, caja, adiciones). `null` en una línea = sin
+     * ubicar: cae al precio declarado.
+     */
+    lineGross: ReadonlyArray<number | null> = [],
   ): Promise<{
     coupon_id: number | null;
     coupon_code: string | null;
@@ -5038,8 +5044,9 @@ export class PaymentsService {
         this.roundMoney(productsSubtotalGross - promotionsDiscount),
       );
       const cartItems = (dto.items || [])
-        .filter((item) => item.product_id)
-        .map((item) => {
+        .map((item, index) => ({ item, resolved: lineGross[index] ?? null }))
+        .filter(({ item }) => item.product_id)
+        .map(({ item, resolved }) => {
           // F-017 — el cupón se evalúa contra el BRUTO, la cifra que el
           // cliente ve en pantalla y sobre la que se le prometió el
           // descuento. `final_unit_price` YA es bruto; el fallback tenía que
@@ -5052,17 +5059,24 @@ export class PaymentsService {
           const unitGross =
             declaredGross ??
             Number(item.unit_price || 0) + Number(item.tax_amount_item || 0);
-          // El multiplicador se deja EXACTAMENTE como estaba (`quantity`), a
-          // propósito: que aquí no sea `resolvePriceUnits` como en el total
-          // de la línea es un defecto anterior y de otra familia (QUI-648,
-          // escala de unidad de precio). Arreglarlo de paso movería el umbral
-          // del cupón para los productos con escala sin que nadie lo haya
-          // revisado, y F-017 sólo decide bruto-contra-neto.
+          // V12 — un cupón de producto o categoría descuenta sobre lo que vale
+          // la línea, no sobre `precio del kilo × gramos`: con eso, un 10 %
+          // sobre 500 g regalaba la venta entera.
           return {
             product_id: item.product_id as number,
             category_id: item.category_id,
             category_ids: item.category_ids,
-            line_total: this.roundMoney(unitGross * Number(item.quantity || 0)),
+            line_total:
+              resolved ??
+              this.roundMoney(
+                unitGross *
+                  (Number(item.weight || 0) > 0
+                    ? Number(item.weight)
+                    : resolvePriceUnits(
+                        Number(item.quantity || 0),
+                        item.price_unit_quantity,
+                      )),
+              ),
           };
         });
 
@@ -5290,6 +5304,23 @@ export class PaymentsService {
       used.add(index);
       return index;
     });
+  }
+
+  /**
+   * Bruto PRE-descuento de una línea: construida en memoria
+   * (`order_item_taxes.create`, aún sin descuento) o ya persistida.
+   */
+  private posLineGross(item: any): number {
+    const planned = item.order_item_taxes?.create;
+    const tax = Array.isArray(planned)
+      ? planned.reduce(
+          (sum: number, t: any) => sum + Number(t.tax_amount || 0),
+          0,
+        )
+      : Array.isArray(item.order_item_taxes)
+        ? this.resolvePreDiscountLineTax(item, item.order_item_taxes)
+        : Number(item.tax_amount_item || 0) * this.posLineMultiplier(item);
+    return this.roundMoney(Number(item.total_price || 0) + tax);
   }
 
   /** Multiplicador de precio de una línea POS (1 si es pesable). */
@@ -7158,6 +7189,7 @@ export class PaymentsService {
       newSubtotalGross,
       promotionQuote.total_discount,
       session.order_id ?? null,
+      newItems.map((item) => this.posLineGross(item)),
     );
     const totalGrossDiscount = this.roundMoney(
       promotionQuote.total_discount + couponInfo.discount_amount,
@@ -8565,11 +8597,20 @@ export class PaymentsService {
           dto,
           existingOrder?.id ?? null,
         );
+        const adoptedLineOf = existingOrder
+          ? this.matchDtoItemsToPersistedLines(items, adoptedItems)
+          : null;
         const couponInfo = await this.calculatePosCouponDiscount(
           dto,
           calculatedSubtotalGross,
           promotionQuote.total_discount,
           existingOrder?.id ?? null,
+          items.map((_, index) => {
+            const row = adoptedLineOf
+              ? adoptedItems[adoptedLineOf[index] ?? -1]
+              : orderItems[index];
+            return row ? this.posLineGross(row) : null;
+          }),
         );
 
         const totalGrossDiscount = this.roundMoney(
@@ -8587,9 +8628,6 @@ export class PaymentsService {
         // F1: la promoción de producto/categoría/escala va sólo a sus líneas.
         // Venta nueva: `orderItems[i]` es `dto.items[i]`. Orden adoptada: el
         // motor cotizó `dto.items` y el retax corre sobre las persistidas.
-        const adoptedLineOf = existingOrder
-          ? this.matchDtoItemsToPersistedLines(items, adoptedItems)
-          : null;
         const discountSplit = this.buildPosDiscountSplit(
           promotionQuote,
           couponInfo.discount_amount,

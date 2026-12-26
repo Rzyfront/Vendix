@@ -2668,6 +2668,22 @@ describe('PromotionEngineService - auditoría y días de la semana', () => {
         discount_amount: 60,
       });
     });
+
+    it('la vista previa cotiza una caja por caja, igual que el cobro', async () => {
+      prisma.promotions.findMany.mockImplementation(async ({ where }: any) =>
+        JSON.stringify(where).includes('"in":[800]')
+          ? [buildPromotion({ id: 800, code: 'MARTES20', is_auto_apply: false, value: 20 })]
+          : [],
+      );
+      prisma.products.findMany.mockResolvedValue([{ id: 1, price_unit_quantity: 12 }]);
+      const preview = await service.previewPromotionCode(800, {
+        items: [{
+          product_id: 1, line_total: 30000, quantity: 1, unit_price: 30000,
+          applied_price_tier_id: 7, stock_units_consumed: 12,
+        }],
+      });
+      expect(preview.discount_amount).toBe(6000);
+    });
   });
 
   describe('conteo de usos', () => {

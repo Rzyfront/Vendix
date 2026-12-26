@@ -423,6 +423,8 @@ export class PromotionEngineService {
     promotionId: number,
     dto: {
       customer_id?: number;
+      /** Orden guardada que se edita: su propio uso no cuenta. */
+      order_id?: number;
       items?: Array<{
         product_id?: number;
         category_id?: number;
@@ -430,6 +432,8 @@ export class PromotionEngineService {
         line_total: number;
         quantity?: number;
         unit_price?: number;
+        applied_price_tier_id?: number;
+        stock_units_consumed?: number;
       }>;
     },
   ) {
@@ -448,10 +452,16 @@ export class PromotionEngineService {
           category_ids: item.category_ids ?? null,
           unit_price: unitPrice,
           quantity,
+          applied_price_tier_id: item.applied_price_tier_id ?? null,
+          stock_units_consumed: item.stock_units_consumed ?? null,
         };
       });
     const { code_discount, applied } = await this.quoteWithPromotionCode(
-      { items, customer_id: dto.customer_id ?? null },
+      {
+        items,
+        customer_id: dto.customer_id ?? null,
+        exclude_order_id: dto.order_id ?? null,
+      },
       promotionId,
     );
     return {

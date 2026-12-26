@@ -141,6 +141,7 @@ src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.t
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
@@ -365,6 +366,7 @@ src/domains/store/products/tax-review/product-tax-match.util.spec.ts
 src/domains/store/products/tax-review/product-tax-review.service.spec.ts
 src/domains/store/products/tax-review/product-taxes.controller.spec.ts
 src/domains/store/promotions/open-order-promotion.service.spec.ts
+src/domains/store/promotions/promotion-engine/promotion-engine.service.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
