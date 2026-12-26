@@ -25,6 +25,8 @@ export interface RefundToSplit {
   payment_is_cash: boolean | null;
   /** Left by cancelling the sale, even if the sale was reactivated later. */
   from_cancellation?: boolean;
+  /** Money given back without products from one card-terminal payment: all by it. */
+  from_card_terminal?: boolean;
 }
 
 export interface RefundSplit {
@@ -99,7 +101,10 @@ export function splitRefund(
     cash = refund.payment_is_cash ? money : 0;
   } else if (!notInCash.length) {
     cash = refund.payment_is_cash === false ? 0 : money;
-  } else if (refund.payment_is_cash === false && refund.from_cancellation) {
+  } else if (
+    refund.from_card_terminal ||
+    (refund.payment_is_cash === false && refund.from_cancellation)
+  ) {
     // Cancelling a paid order leaves one refund per method, each with its own.
     cash = 0;
   } else {

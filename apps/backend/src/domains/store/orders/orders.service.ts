@@ -2356,6 +2356,7 @@ export class OrdersService {
         refunds: {
           select: {
             ...COMPLETED_REFUNDS_NET_SELECT.select,
+            order_effect_at: true,
             // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
             refund_method: true,
             withholding_reversed: true,

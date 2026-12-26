@@ -221,6 +221,9 @@ export class ReturnedMoneyService {
       closed = await this.refundFlow.manuallyResolveRefund(
         orderId, refund!.id, 'completed', dto.reason, user.id,
         `DINERO-${refund!.id}`, channel as RefundPayoutChannel,
+        // El datáfono comparte canal con la billetera, pero el dinero vuelve por el
+        // datáfono: no deja saldo a favor, igual que «Procesar Reembolso».
+        dto.refund_method === 'original_payment' && type === 'voucher',
       );
     } catch (error) {
       // Nada salió: la reserva se libera. Si ya se completó, no toca nada.

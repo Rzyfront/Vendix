@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { RefundCoverageService } from '../../orders/order-flow/services/refund-coverage.service';
 import { applyFiscalNcCoverage } from './refund-section-coverage.util';
-import { print_format_type_enum, type orders } from '@prisma/client';
+import { print_format_type_enum, type orders, type refunds } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -101,6 +101,32 @@ function isPrintedPayment(
   return (
     payment?.state === 'partially_refunded' &&
     !['refunded', 'cancelled'].includes(orderState ?? '')
+  );
+}
+
+/**
+ * Lo que vale hoy un crédito. El descuento de una devolución (QUI-1397) baja
+ * `grand_total`, pero no `total_with_interest`. Si fue antes de pasar la venta a
+ * crédito (de nacer sus cuotas) ya viene restado y no se resta otra vez; tampoco
+ * baja de `grand_total`. Espejo de `creditTotalToday` del frontend.
+ */
+function creditTotalToday(
+  order: Pick<orders, 'grand_total' | 'total_with_interest'>,
+  refunds: ReadonlyArray<Pick<refunds, 'state' | 'order_discount_amount' | 'order_effect_at'>>,
+  creditSince: Date | undefined,
+): number {
+  const financed = Number(order.total_with_interest ?? order.grand_total ?? 0);
+  const discounted = refunds
+    .filter(
+      (refund) =>
+        refund.state === 'completed' &&
+        !(creditSince && refund.order_effect_at && refund.order_effect_at < creditSince),
+    )
+    .reduce((sum, refund) => sum + toCents(refund.order_discount_amount), 0);
+  if (!discounted) return financed;
+  return Math.max(
+    fromCents(toCents(financed) - discounted),
+    Number(order.grand_total ?? 0),
   );
 }
 
@@ -324,7 +350,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // QUI-979: sección Crédito (total/abonado/saldo + historial + cuotas
     // pendientes), ADITIVA en `custom_variables` con el mismo contrato: sin
     // crédito, el modelo sale byte-idéntico. Nunca lanza: ver el método.
-    await this.attachCreditSection(storeId, order, model, tz);
+    await this.attachCreditSection(storeId, order, model, tz, refundRowsRead);
     // S7 (abono general): ABONO/SALDO de una venta de contado abonada,
     // ADITIVA en `custom_variables` con el mismo contrato. Nunca lanza.
     this.attachPartialPaymentSection(order, model);
@@ -535,6 +561,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         shipping_refund: true,
         order_effect: true,
         order_discount_amount: true,
+        order_effect_at: true,
         withholding_reversed: true,
         refund_method: true,
         reason: true,
@@ -864,7 +891,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * el papel): la presencia del dato ES el gate, igual que `refunds`.
    *
    * Fuentes (todas del lado orden, el que el POS mantiene en cada carril):
-   * - `orders`: obligación (`total_with_interest ?? grand_total`) y saldo
+   * - `orders`: obligación (`total_with_interest ?? grand_total`, menos
+   *   lo que una devolución dejó como descuento: `creditTotalToday`) y saldo
    *   vivo (`remaining_balance`). El abonado es DERIVADO (`total − saldo`)
    *   para que las tres cifras cuadren siempre en el papel, incluso con
    *   condonaciones (que bajan el saldo sin pago).
@@ -884,6 +912,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     order: OrderBalanceFields,
     model: StandardPrintDataModel,
     tz: string,
+    refundRows: ReturnType<PosSaleTicketDataProvider['loadRefundRows']>,
   ): Promise<void> {
     try {
       // Gate de formato: `payment_form === '2'` es crédito en todo el
@@ -893,16 +922,6 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       if (order.payment_form !== '2' || order.state === 'cancelled') {
         return;
       }
-
-      const total = Number(
-        order.total_with_interest ?? order.grand_total ?? 0,
-      );
-      const balance = Math.max(Number(order.remaining_balance ?? 0), 0);
-      // Derivado, no sumado: condonaciones y redondeos ya viven en el saldo.
-      const paidTotal = Math.max(
-        Math.round((total - balance) * 100) / 100,
-        0,
-      );
 
       const orderId = order.id;
       const [installments, posPayments, arRows] = await Promise.all([
@@ -945,6 +964,18 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           select: { id: true },
         }),
       ]);
+      // Si no se pueden leer las devoluciones, la sección sale con el total guardado.
+      const total = creditTotalToday(
+        order,
+        await refundRows.catch(() => []),
+        installments[0]?.created_at,
+      );
+      const balance = Math.max(Number(order.remaining_balance ?? 0), 0);
+      // Derivado, no sumado: condonaciones y redondeos ya viven en el saldo.
+      const paidTotal = Math.max(
+        Math.round((total - balance) * 100) / 100,
+        0,
+      );
       // Las `cancelled` no cuentan ni en X ni en Y: solo existen tras la
       // anulación de la orden, y la orden anulada ya retornó arriba. Si
       // alguna sobreviviera, excluirla mantiene «X de Y» significativo.

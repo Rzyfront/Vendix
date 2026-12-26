@@ -39,6 +39,29 @@ export function refundedOutOfTotal(refunds: Refunds): number {
   return round2(out);
 }
 
+/**
+ * Lo que vale hoy un crédito. El descuento de una devolución baja `grand_total`, pero no el
+ * total financiado. Si fue antes de pasar la venta a crédito (de nacer sus cuotas) ya viene
+ * restado y no se resta otra vez; tampoco baja de `grandTotal`. Lo usan el detalle y el
+ * tiquete; espejo de `creditTotalToday` del backend.
+ */
+export function creditTotalToday(
+  financed: number,
+  grandTotal: number,
+  refunds: ReadonlyArray<Pick<RefundRecord, 'state' | 'order_discount_amount' | 'order_effect_at'>>,
+  creditSince: string | null | undefined,
+): number {
+  const since = Date.parse(creditSince ?? '');
+  const discounted = refunds
+    // Sin alguna de las dos fechas la comparación es falsa: el descuento sí se resta.
+    .filter(
+      (refund) =>
+        refund.state === 'completed' && !(Date.parse(refund.order_effect_at ?? '') < since),
+    )
+    .reduce((sum, refund) => sum + (Number(refund.order_discount_amount) || 0), 0);
+  return discounted ? Math.max(round2(financed - discounted), grandTotal) : financed;
+}
+
 /** El total antes de devolver: con él, Total − Reembolsado = Neto siempre suma. */
 export function orderSoldTotal(grandTotal: number, refunds: Refunds): number {
   return round2(grandTotal + refundedOutOfTotal(refunds));

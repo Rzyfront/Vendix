@@ -4977,7 +4977,10 @@ export class RefundFlowService {
     userId: number,
     payoutReference?: string,
     payoutChannel?: RefundPayoutChannel,
+    /** Salió por el datáfono del cobro: se guarda como «Pago original» y no va a la billetera. */
+    byCardTerminal = false,
   ) {
+    const payoutMethod = byCardTerminal ? 'original_payment' : payoutChannel;
     const trimmedNotes =
       typeof resolutionNotes === 'string' ? resolutionNotes.trim() : '';
     if (!trimmedNotes) {
@@ -5219,7 +5222,7 @@ export class RefundFlowService {
       updated_at: new Date(),
       ...(targetState === 'completed' ? {
         refund_transaction_id: reference,
-        refund_method: payoutChannel!,
+        refund_method: payoutMethod!,
       } : {}),
       ...(movesPendingStock ? {
         gateway_response: {
@@ -5313,7 +5316,7 @@ export class RefundFlowService {
             target_state: targetState,
             resolution_notes: trimmedNotes,
             payout_reference: targetState === 'completed' ? reference : null,
-            payout_channel: targetState === 'completed' ? payoutChannel : null,
+            payout_channel: targetState === 'completed' ? payoutMethod : null,
           },
         });
         if (targetState === 'completed') {
@@ -5556,7 +5559,7 @@ export class RefundFlowService {
           shipping: fiscal.shipping,
           is_full_refund: isFullRefund,
           user_id: userId,
-          refund_method: payoutChannel!,
+          refund_method: payoutMethod!,
           effective_channel: effectiveChannel!,
           accounting_delivery: 'manual_durable',
           ...(manualTipAmount > 0 ? { tip_amount: manualTipAmount } : {}),
@@ -5583,7 +5586,11 @@ export class RefundFlowService {
 
       // Paso 5 — wallet vía el mismo `creditForRefund` durable del paso 4.
       // Non-blocking como en el ordinario: el refund ya está committed.
-      if (payoutChannel === RefundPayoutChannel.STORE_CREDIT && order.customer_id) {
+      if (
+        payoutChannel === RefundPayoutChannel.STORE_CREDIT &&
+        !byCardTerminal &&
+        order.customer_id
+      ) {
         try {
           await this.walletService.creditForRefund(
             order.customer_id,

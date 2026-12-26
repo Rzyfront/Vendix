@@ -214,6 +214,64 @@ describe('OrderTicketService — sección Crédito (QUI-979)', () => {
     expect(printed(10000, [])).toEqual([10000]);
   });
 
+  describe('descuento por devolución (D21)', () => {
+    const back = (over: any = {}) => ({
+      state: 'completed', amount: '20000', order_effect: 'discount',
+      order_discount_amount: '20000', refund_items: [], ...over,
+    });
+    const figures = (order: any, refunds?: any[]) => {
+      const { total, paid_total, balance } = service.toTicketData(baseOrder({ ...order, refunds })).credit!;
+      return [total, paid_total, balance];
+    };
+    const discounted = { grand_total: 80000, total_paid: 20000, remaining_balance: 60000 };
+
+    it('total 80.000, abonado 20.000, saldo 60.000', () => {
+      expect(figures(discounted, [back()])).toEqual([80000, 20000, 60000]);
+    });
+
+    it('con intereses, solo baja el descuento', () => {
+      expect(
+        figures({ ...discounted, total_with_interest: 110000, remaining_balance: 70000 }, [back()]),
+      ).toEqual([90000, 20000, 70000]);
+    });
+
+    it('no se resta dos veces: sin total financiado aparte o descontado antes del crédito', () => {
+      for (const total_with_interest of [null, 80000]) {
+        expect(figures({ ...discounted, total_with_interest }, [back()])).toEqual([80000, 20000, 60000]);
+      }
+    });
+
+    it('con intereses, el descuento de antes del crédito ya venía restado y el de después sí baja', () => {
+      const order_installments = [installment({ created_at: '2026-08-27T14:15:00.000Z' })];
+      const before = back({ order_effect_at: '2026-08-27T14:00:00.000Z' });
+      const after = back({ order_discount_amount: '10000', order_effect_at: '2026-08-28T09:00:00.000Z' });
+      const sale = { grand_total: 80000, total_with_interest: 88000, total_paid: 0, remaining_balance: 88000, order_installments };
+      expect(figures(sale, [before])).toEqual([88000, 0, 88000]);
+      expect(
+        figures({ ...sale, grand_total: 70000, remaining_balance: 68000 }, [before, after]),
+      ).toEqual([78000, 10000, 68000]);
+      // La impresión masiva no trae las cuotas, solo la fecha.
+      expect(
+        figures({ ...sale, order_installments: undefined, credit_since: '2026-08-27T14:15:00.000Z' }, [before]),
+      ).toEqual([88000, 0, 88000]);
+    });
+
+    it('sin descuento completado sale igual que antes, también con cuota condonada', () => {
+      const forgiven = { total_with_interest: 110000, remaining_balance: 60000 };
+      const owed = back({ order_effect: 'owed', order_discount_amount: 0 });
+      for (const refunds of [undefined, [], [owed, back({ state: 'processing' })]]) {
+        expect(figures(forgiven, refunds)).toEqual([110000, 50000, 60000]);
+      }
+    });
+
+    it('venta de contado con abono: sin sección Crédito', () => {
+      const ticket = service.toTicketData(
+        baseOrder({ ...discounted, payment_form: '1', refunds: [back()] as any }),
+      );
+      expect('credit' in ticket).toBe(false);
+    });
+  });
+
   it('crédito libre: totales + historial, sin calendario ni nota de cuotas', () => {
     const ticket = service.toTicketData(
       baseOrder({

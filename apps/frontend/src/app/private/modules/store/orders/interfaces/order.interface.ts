@@ -269,6 +269,8 @@ export interface Order {
   remaining_balance?: number;
   total_with_interest?: number;
   order_installments?: OrderInstallment[];
+  /** Cuándo nacieron las cuotas; solo lo trae la impresión masiva, que no envía el plan. */
+  credit_since?: string | null;
   billing_address_id?: number;
   shipping_address_id?: number;
   internal_notes?: string;
@@ -307,6 +309,8 @@ export interface Order {
     order_effect?: string | null;
     /** QUI-1397 — parte de la devolución que quedó como descuento: ya salió del total. */
     order_discount_amount?: number | string | null;
+    /** Cuándo quedó como descuento. */
+    order_effect_at?: string | null;
     refund_items?: {
       refund_amount: number | string | null;
       order_items?: { cancelled_at?: string | null } | null;
@@ -1761,6 +1765,8 @@ export interface RefundRecord {
   order_effect?: 'owed' | 'discount' | null;
   /** Parte que bajó el valor del pedido. */
   order_discount_amount?: number | string | null;
+  /** Cuándo quedó como descuento. */
+  order_effect_at?: string | null;
   order_effect_reason?: string | null;
   gateway_response?: {
     /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */

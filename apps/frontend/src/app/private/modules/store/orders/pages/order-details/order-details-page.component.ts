@@ -291,6 +291,7 @@ import {
   type RefundNoteState,
 } from './refund-note-mapping.util';
 import {
+  creditTotalToday,
   orderNetTotal,
   orderSoldTotal,
   refundedOutOfTotal,
@@ -3768,10 +3769,22 @@ export class OrderDetailsPageComponent {
     () => this.isCreditOrder() && this.order()?.credit_type === 'free',
   );
 
+  /** Lo financiado al vender a crédito: no baja con las devoluciones. */
+  private readonly creditFinanced = computed(() => {
+    const order = this.order();
+    return Number(order?.total_with_interest) || Number(order?.grand_total) || 0;
+  });
+
   readonly creditTotal = computed(() => {
     const order = this.order();
     if (!order) return 0;
-    return Number(order.total_with_interest || order.grand_total) || 0;
+    // Las devoluciones que trae la orden, como el tiquete: llegan con su total.
+    return creditTotalToday(
+      this.creditFinanced(),
+      Number(order.grand_total) || 0,
+      order.refunds ?? this.orderRefunds(),
+      order.order_installments?.[0]?.created_at,
+    );
   });
 
   readonly totalPaid = computed(() => Number(this.order()?.total_paid) || 0);
@@ -3829,8 +3842,10 @@ export class OrderDetailsPageComponent {
   });
 
   readonly effectiveInterestPercent = computed(() => {
-    const principal = Number(this.order()?.grand_total) || 0;
-    if (principal <= 0 || this.totalInterestAmount() <= 0) return 0;
+    const grandTotal = Number(this.order()?.grand_total) || 0;
+    if (grandTotal <= 0 || this.totalInterestAmount() <= 0) return 0;
+    // El interés se fijó sobre la venta de entonces: un descuento posterior no sube el porcentaje.
+    const principal = grandTotal + this.creditFinanced() - this.creditTotal();
     return Math.round((this.totalInterestAmount() / principal) * 10000) / 100;
   });
 

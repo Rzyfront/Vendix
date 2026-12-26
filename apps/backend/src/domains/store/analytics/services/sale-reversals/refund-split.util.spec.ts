@@ -61,6 +61,16 @@ describe('QUI-1378 · reparto de una devolución entre efectivo y otros medios',
     expect(splitRefund(leg, sale([CASH, CARD]), [])).toMatchObject({ other: 0, paid_by: ['Efectivo'] });
   });
 
+  it('devolver solo dinero del pago con datáfono de una venta mixta no cuenta como efectivo', () => {
+    const own = refund({
+      amount: 20000, payment_id: 2, payment_method: 'Tarjeta', payment_is_cash: false,
+      from_card_terminal: true,
+    });
+    expect(splitRefund(own, sale([CASH, CARD]), [])).toEqual({
+      other: 20000, cash: 0, unrecorded: 0, paid_by: ['Tarjeta'],
+    });
+  });
+
   it('un abono de Cartera se devuelve entero por el medio con que se recibió', () => {
     const abono: SalePayment = { id: null, at: at('11:00'), amount: 40000, method: 'Transferencia', is_cash: false };
     const leg = refund({

@@ -13,6 +13,7 @@ import { canCancel, getUnpaidBalanceForFinish } from '../order-action-policy.uti
 import { OrderFlowService } from '../order-flow.service';
 import { RefundCalculationService } from './refund-calculation.service';
 import { RefundFlowService } from './refund-flow.service';
+import { ReturnDecisionService } from './return-decision.service';
 import { ReturnedMoneyService } from './returned-money.service';
 
 /**
@@ -458,7 +459,7 @@ function build(sold: Sale = SALE) {
   }
 
   return {
-    total, order, invoice, pay, problems, service, flow, gateway, processor, emitter, answer, wallet, cash_register, autoEntry, settled,
+    prisma, total, order, invoice, pay, problems, service, flow, gateway, processor, emitter, answer, wallet, sessions, cash_register, autoEntry, settled,
     calculation: new RefundCalculationService(prisma),
     rows: (name: string) => list(name),
     snapshot,
@@ -593,6 +594,119 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       expect(h.wallet.creditForRefund).toHaveBeenCalledWith(CUSTOMER, 20000, expect.anything());
       expect(h.seen()).toEqual({ total: 80000, paid: 80000, owed: 0 });
     });
+
+    describe('pago con datáfono, por «Pago original»', () => {
+      const entryOf = (h: Harness, id: number) =>
+        h.rows('accounting_entries').find((e) => e.source_type === 'refund.completed' && e.source_id === id)!
+          .accounting_entry_lines.filter((line: any) => line.credit_amount > 0)
+          .map((line: any) => [line.account.code, line.credit_amount]);
+      const nonCash = (h: Harness) =>
+        (h.flow as any).recordNonCashRefundMovements.mock.calls.flatMap(([row]: any) => row.tramos);
+
+      it.each([
+        ['una parte, como descuento', 20000, 'discount'],
+        ['una parte, lo sigue debiendo', 20000, 'owed'],
+        ['todo, como descuento', 100000, 'discount'],
+      ] as [string, number, Effect][])('%s: sale por el datáfono y no suma saldo a favor', async (_name, amount, effect) => {
+        const h = build();
+        await h.pay({ amount: 100000, method: 'voucher' });
+        const result: any = await h.refund(amount, effect);
+        expect(h.wallet.creditForRefund).not.toHaveBeenCalled();
+        expect(result.wallet_credited).toBeUndefined();
+        expect(h.rows('refunds')[0]).toMatchObject({
+          state: 'completed', refund_method: 'original_payment', payment_id: 100, amount,
+        });
+        expect(nonCash(h)).toEqual([{ payment_id: 100, amount, method: 'voucher' }]);
+        expect(h.cash_register).toEqual([]);
+        // El mismo canal y la misma cuenta que «Procesar Reembolso» de ese pago.
+        expect(h.emitter.emit).toHaveBeenCalledWith('refund.completed', expect.objectContaining({
+          amount, refund_method: 'original_payment', effective_channel: 'store_credit',
+        }));
+        expect(entryOf(h, 900)).toEqual([['280505', amount]]);
+      });
+
+      it('«Procesar Reembolso» → «Una parte»: igual, sale por el datáfono y no suma saldo a favor', async () => {
+        const h = build();
+        await h.pay({ amount: 100000, method: 'voucher' });
+        const decisions = new ReturnDecisionService(
+          h.prisma, h.flow, h.service,
+          ...([{}, {}, {}, {}, {}, {}, {}, h.emitter] as unknown as [any, any, any, any, any, any, any, any]),
+        ) as any;
+        // Registrar los productos no mueve dinero: aquí solo importa lo que sale.
+        jest.spyOn(decisions, 'record').mockResolvedValue(1);
+        jest.spyOn(decisions, 'isRecorded').mockResolvedValue(false);
+        jest.spyOn(decisions, 'linkPartialRefund').mockResolvedValue(undefined);
+        const result = jest.spyOn(decisions, 'result').mockResolvedValue({});
+        await decisions.decide(ORDER, {
+          request_key: 'k', reason: 'Llegó dañado',
+          lines: [{ order_item_id: 11, quantity: 1, decision: 'partial_refund', inventory_action: 'no_return' }],
+          partial: { amount: 5000, order_effect: 'discount', refund_method: 'original_payment' },
+        }, USER);
+        await h.settled();
+        expect(result).toHaveBeenCalledWith(ORDER, expect.anything(), false, null);
+        expect(h.rows('refunds')).toEqual([
+          expect.objectContaining({ state: 'completed', amount: 5000, refund_method: 'original_payment' }),
+        ]);
+        expect(nonCash(h)).toEqual([{ payment_id: 100, amount: 5000, method: 'voucher' }]);
+        expect(h.wallet.creditForRefund).not.toHaveBeenCalled();
+      });
+
+      it('sin cliente: no queda anotada como saldo a favor de nadie', async () => {
+        const h = build();
+        h.order().customer_id = null;
+        await h.pay({ amount: 100000, method: 'voucher' });
+        await h.refund(20000, 'discount');
+        expect(h.wallet.creditForRefund).not.toHaveBeenCalled();
+        expect(h.rows('refunds')[0]).toMatchObject({ state: 'completed', refund_method: 'original_payment' });
+      });
+
+      it('«Saldo a favor» elegido a propósito sí lo suma, una vez', async () => {
+        const h = build();
+        await h.pay({ amount: 100000, method: 'voucher' });
+        await h.refund(20000, 'discount', { refund_method: 'store_credit' });
+        expect(h.wallet.creditForRefund).toHaveBeenCalledTimes(1);
+        expect(h.rows('refunds')[0].refund_method).toBe('store_credit');
+      });
+
+      it('venta mixta: cada parte vuelve por su medio, sin duplicar', async () => {
+        const h = build();
+        await h.pay({ amount: 30000 });
+        await h.pay({ amount: 40000, method: 'voucher' });
+        await h.pay({ amount: 30000, method: 'wallet' });
+        await h.refund(10000, 'discount', { payment_id: 101 });
+        expect(h.wallet.creditForRefund).not.toHaveBeenCalled();
+        await h.refund(5000, 'discount', { payment_id: 100 });
+        await h.refund(7000, 'discount', { payment_id: 102 });
+        expect(h.cash_register).toEqual([5000]);
+        expect(nonCash(h)).toEqual([
+          { payment_id: 101, amount: 10000, method: 'voucher' },
+          { payment_id: 102, amount: 7000, method: 'wallet' },
+        ]);
+        expect(h.wallet.creditForRefund).toHaveBeenCalledTimes(1);
+        expect(h.wallet.creditForRefund).toHaveBeenCalledWith(CUSTOMER, 7000, expect.anything());
+        expect(h.rows('refunds').map((row) => row.refund_method)).toEqual([
+          'original_payment', 'cash', 'store_credit',
+        ]);
+      });
+    });
+
+    it('«Pago original» de un pago con billetera vuelve al saldo una sola vez', async () => {
+      const h = build();
+      await h.pay({ amount: 100000, method: 'wallet' });
+      await h.refund(20000, 'discount');
+      expect(h.wallet.creditForRefund).toHaveBeenCalledTimes(1);
+      expect(h.wallet.creditForRefund).toHaveBeenCalledWith(CUSTOMER, 20000, expect.anything());
+    });
+
+    it.each([['cash', 'cash'], ['cash_on_delivery', 'cash'], ['bank_transfer', 'bank_transfer'], ['card', 'gateway']])(
+      '«Pago original» en %s sigue saliendo por %s, sin saldo a favor', async (method, saved) => {
+        const h = build();
+        await h.pay({ amount: 100000, method });
+        await h.refund(20000, 'discount');
+        expect(h.rows('refunds')[0]).toMatchObject({ state: 'completed', refund_method: saved });
+        expect(h.sessions.assertSessionForSales).toHaveBeenCalledTimes(saved === 'cash' ? 2 : 0);
+        expect(h.wallet.creditForRefund).not.toHaveBeenCalled();
+      });
 
     it('los reportes no la cuentan también como devolución de productos', async () => {
       const h = build();
