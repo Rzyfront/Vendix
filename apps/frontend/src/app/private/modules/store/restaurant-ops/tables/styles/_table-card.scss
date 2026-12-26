@@ -1,0 +1,116 @@
+// El aspecto de una mesa (T98): colores por estado, franja y número. Lo usan el
+// plano (`table-floor-map`) y las tarjetas (`table-tile`): un cambio aquí llega
+// a los dos.
+
+// Familias de color, según `data-tone`.
+@mixin tones {
+  --cell-color: var(--color-error);
+  --cell-glow: #fb7185;
+  --cell-deep: #991b1b;
+
+  &[data-tone='available'] {
+    --cell-color: var(--color-success);
+    --cell-glow: #4ade80;
+    --cell-deep: #166534;
+  }
+  &[data-tone='reserved'] {
+    --cell-color: var(--color-warning);
+    --cell-glow: #fdba74;
+    --cell-deep: #9a3412;
+  }
+  &[data-tone='cleaning'] {
+    --cell-color: rgb(var(--color-muted-rgb));
+    --cell-glow: #cbd5e1;
+    --cell-deep: #334155;
+  }
+  &[data-tone='deliver'] {
+    --cell-color: var(--color-purple-500, #a855f7);
+    --cell-glow: #c084fc;
+    --cell-deep: #6b21a8;
+  }
+  &[data-tone='charge'] {
+    --cell-color: var(--color-info);
+    --cell-glow: #60a5fa;
+    --cell-deep: #1e40af;
+  }
+  &[data-tone='paid'] {
+    --cell-color: #14b8a6;
+    --cell-glow: #5eead4;
+    --cell-deep: #115e59;
+  }
+  // El gris azulado de «Ocupadas», más oscuro que el de limpieza.
+  &[data-tone='credit'] {
+    --cell-color: var(--color-text-secondary);
+    --cell-glow: #94a3b8;
+    --cell-deep: #1e293b;
+  }
+  // El llamado al mesero manda sobre el color del estado.
+  &.is-calling {
+    --cell-color: #eab308;
+    --cell-glow: #fde047;
+    --cell-deep: #854d0e;
+  }
+}
+
+// Lo que sale de esos tres tonos: textos, franja y sombra.
+@mixin ramp {
+  --cell-text: var(--color-text-primary);
+  --cell-soft-text: color-mix(in srgb, var(--color-text-primary) 72%, var(--color-surface));
+  --cell-ink: var(--cell-deep);
+  --cell-ink-icon: var(--cell-color);
+  // Franja: arriba, el color del estado; donde va el texto pequeño, el mismo
+  // tono oscurecido lo justo para que la letra blanca se lea.
+  --cell-strip-top: color-mix(in srgb, var(--cell-color) 60%, var(--cell-deep));
+  --cell-strip: color-mix(in srgb, var(--cell-color) 30%, var(--cell-deep));
+  --cell-strip-text: #fff;
+  --cell-strip-shade: color-mix(in srgb, var(--cell-deep) 55%, transparent);
+  --cell-fade: color-mix(in srgb, var(--cell-glow) 38%, var(--color-surface, #fff));
+  --cell-button: color-mix(in srgb, var(--cell-color) 14%, var(--color-surface, #fff));
+  --cell-shadow:
+    0 21px 39px -18px color-mix(in srgb, var(--cell-color) 62%, transparent),
+    0 1px 5px rgba(15, 23, 42, 0.08);
+}
+
+// Franja legible con cualquier tema. Va después de las demás propiedades.
+@mixin legible-strip {
+  @supports (color: oklch(from red min(l, 0.53) c h)) {
+    // Con cualquier tema: solo baja la claridad, y solo si hace falta.
+    --cell-strip-top: oklch(from var(--cell-color) min(l, 0.64) c h);
+    --cell-strip: oklch(from var(--cell-color) min(l, 0.53) c h);
+
+    // El naranja oscurecido se vuelve café: un poco más de rojo lo deja naranja.
+    &[data-tone='reserved'] {
+      --cell-strip-top: oklch(from var(--cell-color) min(l, 0.66) max(c, 0.17) calc(h - 6));
+      --cell-strip: oklch(from var(--cell-color) min(l, 0.55) max(c, 0.18) calc(h - 14));
+    }
+  }
+}
+
+// La misma idea sobre fondo oscuro.
+@mixin ramp-dark {
+  --cell-ink: color-mix(in srgb, var(--cell-glow) 78%, #fff);
+  --cell-ink-icon: var(--cell-glow);
+  --cell-soft-text: color-mix(in srgb, var(--color-text-primary) 84%, transparent);
+  --cell-fade: color-mix(in srgb, var(--cell-color) 26%, var(--color-surface));
+  --cell-button: color-mix(in srgb, var(--cell-color) 24%, var(--color-surface));
+  --cell-shadow:
+    0 0 0 1px color-mix(in srgb, var(--cell-glow) 26%, transparent),
+    0 21px 39px -18px color-mix(in srgb, var(--cell-color) 48%, transparent),
+    0 1px 5px rgba(0, 0, 0, 0.4);
+}
+
+// Sólido a la izquierda, bajo el número, y se funde hacia los datos.
+@mixin surface($solid, $fade, $clear) {
+  background:
+    linear-gradient(98deg, transparent $solid, var(--cell-fade) $fade, var(--color-surface, #fff) $clear),
+    linear-gradient(var(--cell-strip-top) 14%, var(--cell-strip) 48%);
+}
+
+// Pide `--number-max`, `--number-room` y `--units` (`floorLabelOf`).
+@mixin number {
+  font-size: min(var(--number-max), calc(var(--number-room) / var(--units, 1)));
+  font-weight: 850;
+  letter-spacing: -0.05em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
