@@ -1285,20 +1285,15 @@ describe('TableFloorMapComponent información y movimiento', () => {
       expect(moved).not.toHaveBeenCalled();
     });
 
-    it('un plano grande abre legible desde la primera mesa; «Encuadrar» las muestra todas', () => {
+    it('un plano grande abre con todas las mesas a la vista', () => {
       fixture.componentRef.setInput(
         'tables',
         Array.from({ length: 100 }, (_, i) => table(i + 1, (i % 10) * 174, Math.floor(i / 10) * 140)),
       );
       fixture.detectChanges();
-      expect(map().zoom()).toBe(0.6);
       const view = viewport().getBoundingClientRect();
       const inside = (r: DOMRect) =>
         r.left >= view.left && r.top >= view.top && r.right <= view.right && r.bottom <= view.bottom;
-      expect(inside(box(tiles()[0]))).toBeTrue();
-      reduceMotion(true);
-      map().resetView();
-      fixture.detectChanges();
       expect(tiles().every((tile) => inside(box(tile)))).toBeTrue();
     });
   });
@@ -2110,18 +2105,8 @@ describe('TableFloorMapComponent información y movimiento', () => {
   });
 });
 
-// T97 — la mesa se ve cerca de 30 % más grande y el plano nunca abre de lejos.
+// T137 — el plano abre como lo deja «Encuadrar»: todas las mesas a la vista y centradas.
 describe('TableFloorMapComponent al abrir', () => {
-  /** Medidas de antes: mesa de 216 × 172, factor 1,44, abría entre 60 % y 100 %. */
-  const before = (places: Array<[number, number]>, width: number, height: number) => {
-    const span = (axis: 0 | 1, card: number) => {
-      const at = places.map((place) => place[axis] * 1.44);
-      return Math.max(...at) - Math.min(...at) + card;
-    };
-    const fit = Math.min((width - 40) / span(0, 216), (height - 92) / span(1, 172));
-    const zoom = Math.max(0.6, Math.min(1, fit));
-    return { width: 216 * zoom, height: 172 * zoom, fits: fit >= 0.6 };
-  };
   const PLACES: Record<string, (i: number, columns: number) => [number | null, number | null]> = {
     'ubicadas a mano': (i, columns) => [13 + (i % columns) * 190 + (i % 3) * 5, 7 + Math.floor(i / columns) * 155],
     'sin ubicar': () => [null, null],
@@ -2142,42 +2127,221 @@ describe('TableFloorMapComponent al abrir', () => {
     }).compileComponents();
   });
 
-  for (const [name, placeOf] of Object.entries(PLACES)) {
-    for (const count of [4, 40, 168]) {
-      it(`${count} mesas ${name}: abre cerca, más grande que antes y sin montar una mesa sobre otra`, () => {
-        for (const [width, height] of [[360, 420], [390, 520], [768, 720], [1280, 560], [1920, 800]]) {
-          const fixture = TestBed.createComponent(TableFloorMapComponent);
-          const host = fixture.nativeElement as HTMLElement;
-          host.style.cssText = `display:block;position:fixed;top:0;left:0;width:${width}px;max-width:none;--floor-map-height:${height}px`;
-          const saved = Array.from({ length: count }, (_, i) => table(i + 1, ...placeOf(i, count === 4 ? 2 : 12)));
-          fixture.componentRef.setInput('tables', saved);
-          fixture.detectChanges();
-          const map = fixture.componentInstance;
-          const at = `${width} px`;
-          expect(host.querySelector('.floor-viewport')!.clientWidth).toBe(width);
-          expect(['mid', 'full']).withContext(at).toContain(map.detail());
-          expect(map.zoom()).withContext(at).toBeGreaterThanOrEqual(0.6);
+  /** Ancho y alto del plano en celular, tableta y computador. */
+  const SCREENS = [[390, 572], [820, 908], [1440, 628], [1920, 808]] as const;
+  const viewOf = (map: TableFloorMapComponent) => ({ x: map.panX(), y: map.panY(), zoom: map.zoom() });
+  const mount = (tables: Table[], [width, height]: readonly [number, number], editable = false) => {
+    const fixture = TestBed.createComponent(TableFloorMapComponent);
+    const host = fixture.nativeElement as HTMLElement;
+    host.style.cssText = `display:block;position:fixed;top:0;left:0;width:${width}px;max-width:none;--floor-map-height:${height}px`;
+    fixture.componentRef.setInput('editable', editable);
+    fixture.componentRef.setInput('tables', tables);
+    fixture.detectChanges();
+    const map = fixture.componentInstance;
+    return {
+      fixture,
+      host,
+      map,
+      show: (next: Table[]) => {
+        fixture.componentRef.setInput('tables', next);
+        fixture.detectChanges();
+      },
+      /** Lo que de verdad está pintado. */
+      painted: () => {
+        const m = new DOMMatrix(getComputedStyle(host.querySelector('.floor-layer')!).transform);
+        return { x: m.e, y: m.f, zoom: m.a };
+      },
+      /** La vista en la que «Encuadrar» deja estas mesas en este tamaño. */
+      framed: () => {
+        const { clientWidth, clientHeight } = host.querySelector('.floor-viewport')!;
+        const other = mount(map.tables(), [clientWidth, clientHeight], editable);
+        other.map.zoom.set(2);
+        other.map.panX.set(-500);
+        other.map.resetView();
+        const view = viewOf(other.map);
+        other.fixture.destroy();
+        // Crear otro plano saca este de la página.
+        document.body.appendChild(host);
+        return view;
+      },
+    };
+  };
+  const grid = (count: number, columns = 6) =>
+    Array.from({ length: count }, (_, i) => table(i + 1, (i % columns) * 174, Math.floor(i / columns) * 140));
+  /** El aviso de tamaño llega después de dibujar. */
+  const resized = () => new Promise<void>((done) => setTimeout(done, 60));
+  const expectView = (actual: ReturnType<typeof viewOf>, expected: ReturnType<typeof viewOf>, at = '') => {
+    expect(actual.x).withContext(`x ${at}`).toBeCloseTo(expected.x, 1);
+    expect(actual.y).withContext(`y ${at}`).toBeCloseTo(expected.y, 1);
+    expect(actual.zoom).withContext(`acercamiento ${at}`).toBeCloseTo(expected.zoom, 4);
+  };
 
-          const old = before(map.cells().map(({ x, y }) => [x, y]), width, height);
-          const boxes = Array.from(host.querySelectorAll('.table-cell')).map((tile) => tile.getBoundingClientRect());
-          for (const side of ['width', 'height'] as const) {
-            const growth = boxes[0][side] / old[side];
-            expect(growth).withContext(`${side}, ${at}`).toBeGreaterThanOrEqual(old.fits ? 0.99 : 1.2);
-            expect(growth).withContext(`${side}, ${at}`).toBeLessThanOrEqual(1.4);
+  for (const [name, placeOf] of Object.entries(PLACES)) {
+    for (const count of [1, 4, 30, 168]) {
+      it(`${count} mesas ${name}: abre igual que «Encuadrar», sin animación y sin montar una mesa sobre otra`, () => {
+        const columns = count === 4 ? 2 : count === 30 ? 6 : 12;
+        const saved = Array.from({ length: count }, (_, i) => table(i + 1, ...placeOf(i, columns)));
+        for (const screen of SCREENS) {
+          for (const editable of [false, true]) {
+            const at = `${screen[0]} px${editable ? ', al editar' : ''}`;
+            const { fixture, host, map, painted, framed } = mount(saved, screen, editable);
+            const opened = viewOf(map);
+            const area = host.querySelector('.floor-viewport')!.getBoundingClientRect();
+            expect(area.width).toBe(screen[0]);
+            expect(map.isMoving()).withContext(at).toBeFalse();
+            expectView(painted(), opened, `pintado, ${at}`);
+            const boxes = Array.from(host.querySelectorAll('.table-cell')).map((tile) => tile.getBoundingClientRect());
+            const left = Math.min(...boxes.map((b) => b.left));
+            const right = Math.max(...boxes.map((b) => b.right));
+            const top = Math.min(...boxes.map((b) => b.top));
+            const bottom = Math.max(...boxes.map((b) => b.bottom));
+            // Con 168 mesas el alejamiento máximo puede no alcanzar: ahí abre donde llega «Encuadrar».
+            if (count < 168) {
+              expect(left).withContext(at).toBeGreaterThanOrEqual(area.left);
+              expect(top).withContext(at).toBeGreaterThanOrEqual(area.top);
+              expect(right).withContext(at).toBeLessThanOrEqual(area.right);
+              expect(bottom).withContext(at).toBeLessThanOrEqual(area.bottom);
+              expect(left - area.left).withContext(at).toBeCloseTo(area.right - right, 0);
+              // Arriba se deja el lugar del buscador y los controles.
+              expect(top - area.top - 72).withContext(at).toBeCloseTo(area.bottom - bottom - 20, 0);
+            }
+            const overlaps = boxes.some((a, i) =>
+              boxes.slice(i + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom),
+            );
+            expect(overlaps).withContext(at).toBeFalse();
+            expectView(opened, framed(), at);
+            // Lo guardado no cambia por dibujarlo más grande.
+            for (const { table: row, x, y } of map.cells()) {
+              if (row.pos_x !== null) expect([x, y]).toEqual([row.pos_x!, row.pos_y!]);
+            }
+            fixture.destroy();
           }
-          const overlaps = boxes.some((a, i) =>
-            boxes.slice(i + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom),
-          );
-          expect(overlaps).withContext(at).toBeFalse();
-          // Lo guardado no cambia por dibujarlo más grande.
-          for (const { table: row, x, y } of map.cells()) {
-            if (row.pos_x !== null) expect([x, y]).toEqual([row.pos_x!, row.pos_y!]);
-          }
-          fixture.destroy();
         }
       });
     }
   }
+
+  it('168 mesas en un salón ancho se ven todas en tableta y computador', () => {
+    for (const screen of SCREENS.slice(1)) {
+      const { fixture, host } = mount(grid(168, 14), screen);
+      const area = host.querySelector('.floor-viewport')!.getBoundingClientRect();
+      const inside = Array.from(host.querySelectorAll('.table-cell')).every((tile) => {
+        const b = tile.getBoundingClientRect();
+        return b.left >= area.left && b.right <= area.right && b.top >= area.top && b.bottom <= area.bottom;
+      });
+      expect(inside).withContext(`${screen[0]} px`).toBeTrue();
+      fixture.destroy();
+    }
+  });
+
+  it('si las mesas llegan después, o llegan más, siguen todas a la vista sin animación', () => {
+    const { fixture, map, show, framed } = mount([], [820, 600]);
+    for (const count of [4, 30, 1]) {
+      show(grid(count));
+      expect(map.isMoving()).toBeFalse();
+      expectView(viewOf(map), framed(), `${count} mesas`);
+    }
+    // «Mis mesas» sin ninguna, y luego se abre una.
+    show([]);
+    map.refit();
+    show(grid(4));
+    expectView(viewOf(map), framed(), 'tras quedar vacío');
+    fixture.destroy();
+  });
+
+  it('al cambiar el tamaño se vuelve a encuadrar solo si nadie ha movido el mapa', async () => {
+    const { fixture, host, map, framed } = mount(grid(30), [1440, 628]);
+    await resized();
+    for (const [width, height] of [[390, 572], [1920, 808], [820, 908]]) {
+      host.style.width = `${width}px`;
+      host.style.setProperty('--floor-map-height', `${height}px`);
+      await resized();
+      expectView(viewOf(map), framed(), `${width} px`);
+    }
+    map.zoomIn();
+    const chosen = viewOf(map);
+    host.style.width = '1000px';
+    await resized();
+    expect(viewOf(map)).toEqual(chosen);
+    fixture.destroy();
+  });
+
+  it('oculto en otra pestaña no se encuadra; al mostrarse, sí', async () => {
+    const { fixture, host, map, framed, show } = mount([], [820, 600]);
+    host.style.display = 'none';
+    show(grid(30));
+    // Más que los reintentos por cuadro.
+    await new Promise((done) => setTimeout(done, 250));
+    host.style.display = 'block';
+    await resized();
+    expectView(viewOf(map), framed());
+    fixture.destroy();
+  });
+
+  it('al volver a una pestaña encuadra de una vez, sin mostrar la vista anterior', () => {
+    const { fixture, map, painted, framed } = mount(grid(30), [820, 600]);
+    map.zoomIn();
+    map.refit();
+    fixture.detectChanges();
+    expect(map.isMoving()).toBeFalse();
+    expectView(painted(), framed());
+    fixture.destroy();
+  });
+
+  it('con el mapa movido o acercado, los avisos en vivo no lo cambian', () => {
+    const { fixture, host, map, show } = mount(grid(30), [820, 600]);
+    const area = host.querySelector('.floor-viewport') as HTMLElement;
+    const drag = () => {
+      const fire = (type: string, x: number) =>
+        area.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: 300 }));
+      spyOn(Element.prototype, 'setPointerCapture');
+      fire('pointerdown', 300);
+      fire('pointermove', 340);
+      fire('pointercancel', 340);
+    };
+    const wheel = () => area.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: 400, clientY: 300, cancelable: true }));
+    for (const move of [drag, wheel]) {
+      map.refit();
+      const whole = viewOf(map);
+      move();
+      const chosen = viewOf(map);
+      expect(chosen).not.toEqual(whole);
+      show(grid(30).map((t) => ({ ...t, status: 'occupied' as const })));
+      expect(viewOf(map)).toEqual(chosen);
+      // Tampoco si aparece una mesa nueva.
+      show(grid(31));
+      expect(viewOf(map)).toEqual(chosen);
+      show(grid(30));
+    }
+    fixture.destroy();
+  });
+
+  it('al editar, acomodar una mesa no mueve el mapa; cancelar «Alinear» deja todas a la vista', () => {
+    const { fixture, host, map, show } = mount(grid(4, 2), [820, 600], true);
+    spyOn(Element.prototype, 'setPointerCapture');
+    const whole = viewOf(map);
+    show([table(1, 0, 0), table(2, 180, 20), table(3, 90, 200)]);
+    const uneven = viewOf(map);
+    expect(uneven).not.toEqual(whole);
+    map.previewAlign();
+    fixture.detectChanges();
+    map.cancelAlign();
+    fixture.detectChanges();
+    expectView(viewOf(map), uneven);
+
+    const tile = host.querySelectorAll('.table-cell')[2];
+    const fire = (type: string, y: number) =>
+      tile.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: 0, clientY: y }));
+    fire('pointerdown', 0);
+    fire('pointermove', 400);
+    fire('pointerup', 400);
+    const { x, y } = map.cells()[2];
+    expect(y).toBeGreaterThan(200);
+    // La página devuelve la mesa ya guardada en su lugar nuevo.
+    show([table(1, 0, 0), table(2, 180, 20), table(3, x, y)]);
+    expect(viewOf(map)).toEqual(uneven);
+    fixture.destroy();
+  });
 
   describe('barra del buscador, gemela del control de acercamiento', () => {
     const root = document.documentElement;

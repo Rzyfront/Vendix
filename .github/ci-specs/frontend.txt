@@ -538,6 +538,7 @@
 **/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.actions.spec.ts
 **/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts
 **/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts
+**/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.floor.spec.ts
 **/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.positions.spec.ts
 **/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts
 **/restaurant-ops/tables/services/tables-floor-read.service.spec.ts

@@ -33,17 +33,13 @@ const SEND_METHODS = [
   'sendVerificationEmail',
   'sendPasswordResetEmail',
   'sendWelcomeEmail',
-  'sendOnboardingEmail',
   'sendInvitationEmail',
 ] as const;
-/** Public methods of `EmailService` that never send (configuration and diagnostics). */
+/** Public methods of `EmailService` that never send (configuration). */
 const NON_SEND_METHODS = [
   'onModuleInit',
-  'switchProvider',
-  'getConfig',
   'getProviderName',
   'isConfigured',
-  'testConnection',
 ] as const;
 /**
  * QUI-1279: sends with the store's own account (SMTP, Resend, SendGrid). They
@@ -202,7 +198,6 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'jobs/email-notifications.processor.ts', member: '*', calls: 1, reason: 'Correos de suscripción de Vendix a la tienda' },
   { file: 'jobs/payment-confirmed-email.job.ts', member: '*', calls: 1, reason: 'Pago de suscripción de Vendix' },
   { file: 'common/incidents/platform-incident.service.ts', member: '*', calls: 1, reason: 'Incidentes de la plataforma' },
-  { file: 'email/email.controller.ts', member: '*', calls: 4, reason: 'Diagnóstico de plantillas del sistema' },
   { file: 'vendix-whatsapp/links/vendix-whatsapp-links.service.ts', member: 'mail', calls: 1, reason: 'Seguridad de la cuenta: celular conectado o desconectado del personal (QUI-1380)' },
   { file: 'domains/store/mcp/connections/mcp-connections.service.ts', member: 'notify', calls: 1, reason: 'Seguridad de la cuenta: llave de IA externa creada, a la misma persona del personal que la creó (QUI-1385)' },
 ];

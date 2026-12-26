@@ -46,7 +46,6 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
       sendVerificationEmail: jest.fn().mockResolvedValue({ ...SENT }),
       sendPasswordResetEmail: jest.fn().mockResolvedValue({ ...SENT }),
       sendWelcomeEmail: jest.fn().mockResolvedValue({ ...SENT }),
-      sendOnboardingEmail: jest.fn().mockResolvedValue({ ...SENT }),
       sendInvitationEmail: jest.fn().mockResolvedValue({ ...SENT }),
     };
   }
@@ -504,7 +503,7 @@ describe('EmailService — outbound email log (QUI-1198)', () => {
   });
 });
 
-describe('EmailService — getConfig', () => {
+describe('EmailService — configuración del proveedor', () => {
   const env = process.env;
 
   beforeEach(() => {
@@ -515,7 +514,9 @@ describe('EmailService — getConfig', () => {
     process.env = env;
   });
 
-  it('resume cómo salen los correos y el proveedor recibe su configuración completa', () => {
+  it('el correo sale por el proveedor configurado, con su configuración completa', async () => {
+    const sendMail = jest.fn().mockResolvedValue({ messageId: 'm1' });
+    jest.mocked(createTransport).mockReturnValueOnce({ sendMail } as never);
     const fixed: Record<string, string> = {
       EMAIL_PROVIDER: 'ses',
       SMTP_PORT: '2587',
@@ -524,23 +525,21 @@ describe('EmailService — getConfig', () => {
     const config = { get: (key: string) => fixed[key] ?? `valor-${key}` };
     const service = new EmailService(config as never);
 
-    const summary = service.getConfig();
-    expect(summary).toEqual({
-      provider: 'ses',
-      apiKey: '***HIDDEN***',
-      domain: 'valor-EMAIL_DOMAIN',
-      fromEmail: 'valor-EMAIL_FROM',
-      fromName: 'valor-EMAIL_FROM_NAME',
-      smtp: { host: 'valor-SMTP_HOST', port: 2587, secure: true },
-      sesConfigurationSet: 'valor-SES_CONFIGURATION_SET',
-    });
-
     const [transport] = jest.mocked(createTransport).mock.calls[0] as unknown as [
-      { auth: Record<string, string> },
+      { host: string; port: number; secure: boolean; auth: Record<string, string> },
     ];
+    expect(transport).toMatchObject({ host: 'valor-SMTP_HOST', port: 2587, secure: true });
     expect(Object.values(transport.auth)).toEqual([
       expect.stringMatching(/^valor-/),
       expect.stringMatching(/^valor-/),
     ]);
+
+    const result = await service.sendVerificationEmail('a@x.co', 'token-1', 'Ana');
+    expect(result.success).toBe(true);
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(sendMail.mock.calls[0][0]).toMatchObject({
+      to: 'a@x.co',
+      html: expect.stringContaining('token-1'),
+    });
   });
 });

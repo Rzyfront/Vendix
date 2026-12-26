@@ -49,8 +49,8 @@ import {
   ACCOUNT_CHARGED_ADD_REASON,
   ACCOUNT_PAID_REASON,
   buildTableAccountActions,
-  TableAccountAction,
   TableAccountActionId,
+  TableAccountState,
 } from '../utils/table-actions.util';
 
 /** Ventana que junta las relecturas de la cuenta por avisos en vivo. */
@@ -436,25 +436,27 @@ export abstract class TableAccountActions {
     });
   });
 
+  /** Lo que decide qué se puede hacer con la cuenta. */
+  protected readonly accountState = computed<TableAccountState>(() => ({
+    checkoutEnabled: this.checkoutEnabled(),
+    canChargeToRoom: this.canChargeToRoom(),
+    hasItems: this.items().length > 0,
+    canPrint: this.canPrintTicket(),
+    pendingFire: this.pendingPreparedItems().length,
+    split: this.hasFinancialSplit(),
+    settled: this.isAccountSettled(),
+    paidReason: this.accountPaidReason,
+    pendingBalance: this.pendingBalance(),
+    addItemsBlockedReason: this.addItemsBlockedReason(),
+    hasCustomer: !!this.customer() || !!this.customerAlias()?.trim(),
+  }));
+
   /**
    * QUI-1389 — acciones de la cuenta abierta con sus condiciones. La pantalla de
-   * la cuenta muestra una parte en «Opciones»; el plano y «Ocupadas», todas.
+   * la cuenta muestra una parte en «Opciones»; el plano y «Ocupadas», solo las
+   * que se pueden hacer (`buildTableMenuActions`).
    */
-  readonly accountActions = computed<TableAccountAction[]>(() =>
-    buildTableAccountActions({
-      checkoutEnabled: this.checkoutEnabled(),
-      canChargeToRoom: this.canChargeToRoom(),
-      hasItems: this.items().length > 0,
-      canPrint: this.canPrintTicket(),
-      pendingFire: this.pendingPreparedItems().length,
-      split: this.hasFinancialSplit(),
-      settled: this.isAccountSettled(),
-      paidReason: this.accountPaidReason,
-      pendingBalance: this.pendingBalance(),
-      addItemsBlockedReason: this.addItemsBlockedReason(),
-      hasCustomer: !!this.customer() || !!this.customerAlias()?.trim(),
-    }),
-  );
+  readonly accountActions = computed(() => buildTableAccountActions(this.accountState()));
 
   constructor() {
     // Merge KDS SSE ticket events into the live kitchen-state map, scoped
