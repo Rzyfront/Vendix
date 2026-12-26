@@ -36,7 +36,11 @@ import {
 } from '../utils/gateway-refund-claim.util';
 import { knownWompiTransactionId, saveWompiTransactionId } from '../utils/wompi-transaction-id.util';
 import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
-import { addReturnedChargeToBalance, creditAbonoRefund } from '../utils/order-balance-sync.util';
+import {
+  addReturnedChargeToBalance,
+  creditAbonoRefund,
+  moneyLeftInPaymentsCents,
+} from '../utils/order-balance-sync.util';
 import {
   type OrderEffect,
   applyOrderEffect,
@@ -1751,21 +1755,6 @@ export class PaymentGatewayService {
       });
     }
 
-    const totalPaid = order.payments
-      .filter((p: any) => p.state === 'succeeded' || p.state === 'captured')
-      .reduce((sum: number, p: any) => sum + Number(p.amount), 0);
-
-    // `refunds` no tiene columna `status`: el estado vive en `state`
-    // (`refunds_state_enum`) y el éxito terminal es `completed`. Filtrar por
-    // `r.status === 'succeeded'` dejaba `totalRefunded` siempre en 0 y la orden
-    // nunca pasaba a `refunded` por el carril de pasarela.
-    const totalRefunded = order.refunds
-      .filter((r) => r.state === refunds_state_enum.completed)
-      .reduce((sum: number, r) => sum + Number(r.amount), 0);
-
-    // En centavos: la suma decimal deja residuos y la orden devuelta completa no se cerraba.
-    const netAmount = toCents(totalPaid) - toCents(totalRefunded);
-
     // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
     // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto
     // sí se cierra, para que cancelar la venta después no lo devuelva otra vez.
@@ -1791,7 +1780,8 @@ export class PaymentGatewayService {
     // QUI-1361 — devolver lo abonado no saca de «Cancelada» a un crédito.
     const returnedAll = chosen
       ? chosen === 'discount' && (await leavesNothing(db, orderId, refund!.id))
-      : netAmount <= 0 && totalRefunded > 0;
+      : moneyLeftInPaymentsCents(order) <= 0 &&
+        order.refunds.some((r) => r.state === refunds_state_enum.completed && Number(r.amount) > 0);
     if (returnedAll && order.state !== 'refunded' &&
         !isCancelledCreditSale(order)) {
       const previousState = order.state;

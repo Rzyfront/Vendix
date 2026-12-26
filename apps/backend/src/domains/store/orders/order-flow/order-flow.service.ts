@@ -209,6 +209,7 @@ import {
 import { deriveDeliveryType } from '../../shipping/shipping-derivation.util';
 import { ShippingTaxService } from '../../shipping/services/shipping-tax.service';
 import { ShippingCalculatorService } from '../../shipping/shipping-calculator.service';
+import { shippingQuoteItemsOf } from '../../shipping/shipping-quote-items.util';
 import {
   EMPTY_SHIPPING_TAX,
   prorateShippingTaxRefundCents,
@@ -5841,6 +5842,7 @@ export class OrderFlowService {
             quantity: true,
             total_price: true,
             weight: true,
+            cancelled_at: true,
             order_item_taxes: { select: { tax_amount: true } },
             products: { select: { weight: true, product_type: true } },
           },
@@ -5876,27 +5878,7 @@ export class OrderFlowService {
     }
     if (!address?.country_code) return null;
 
-    const items = (order.order_items ?? [])
-      .filter((it: any) => typeof it?.product_id === 'number')
-      .map((it: any) => {
-        const line_tax = (it.order_item_taxes ?? []).reduce(
-          (sum: number, t: any) => sum + Number(t.tax_amount || 0),
-          0,
-        );
-        const quantity = Number(it.quantity || 0);
-        return {
-          product_id: it.product_id as number,
-          quantity,
-          // Bruto de la línea (base + impuesto), como el checkout.
-          price: Number(it.total_price || 0) + line_tax,
-          weight: it.weight
-            ? Number(it.weight)
-            : it.products?.weight
-              ? Number(it.products.weight) * quantity
-              : undefined,
-          product_type: it.products?.product_type || undefined,
-        };
-      });
+    const items = shippingQuoteItemsOf(order.order_items);
 
     try {
       return await this.shippingCalculatorService.quoteRateGross(
@@ -10161,6 +10143,8 @@ export class OrderFlowService {
         },
       });
 
+      const replacedPromiseIds = await this.voidCodPromisesInTx(tx, order.id);
+
       if (isCreditOrder && order.credit_type === 'installments') {
         await this.allocateCreditPaymentToInstallments(
           tx,
@@ -10193,6 +10177,12 @@ export class OrderFlowService {
           correlation_key: input.correlationKey,
           dispatch_note_id: input.dispatchNoteId,
           stop_id: input.stopId ?? null,
+          ...(replacedPromiseIds.length
+            ? {
+                payment_origin: 'cash_on_delivery',
+                original_pending_payment_ids: replacedPromiseIds,
+              }
+            : {}),
         },
       });
       return { paymentId: payment.id, applied, withholdingApplied, newRemaining, sale };
@@ -10370,6 +10360,30 @@ export class OrderFlowService {
   }
 
   /**
+   * El recaudo reemplaza la promesa contra entrega de la orden, como en
+   * `payOrder`: el pago `pending` queda `cancelled` en la MISMA transacción.
+   * Devuelve los que anuló; vacío si no había o ya se habían reemplazado.
+   */
+  private async voidCodPromisesInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+  ): Promise<number[]> {
+    const promises = await tx.payments.findMany({
+      where: {
+        order_id: orderId,
+        state: 'pending',
+        store_payment_method: {
+          system_payment_method: { processing_mode: 'ON_DELIVERY' },
+        },
+      },
+      select: { id: true },
+    });
+    const ids = promises.map((payment) => payment.id);
+    await this.voidSettlementPendingMarkers(ids, tx);
+    return ids;
+  }
+
+  /**
    * Medio de pago de la tienda que corresponde al código de la parada
    * (`cash`/`transfer`/`card`), para que el recaudo salga en los reportes por
    * medio de pago. Sin coincidencia queda sin asignar, como siempre.
@@ -10439,6 +10453,8 @@ export class OrderFlowService {
       where: { id: order.id, store_id: input.storeId },
       data: { remaining_balance: newRemaining, updated_at: new Date() },
     });
+    // Un abono ya cubría lo entregado: no habrá recaudo que reemplace la promesa.
+    if (newRemaining === 0) await this.voidCodPromisesInTx(tx, order.id);
     await this.orderHistoryService?.record(tx, {
       orderId: order.id,
       storeId: input.storeId,
@@ -15680,9 +15696,12 @@ export class OrderFlowService {
    * los tramos no-efectivo no la traen para que el lector ("primer pago con
    * recibido") nunca tome el recibido de una tarjeta.
    */
-  private async voidSettlementPendingMarkers(paymentIds: number[]): Promise<void> {
+  private async voidSettlementPendingMarkers(
+    paymentIds: number[],
+    client: Pick<Prisma.TransactionClient, 'payments'> = this.prisma as any,
+  ): Promise<void> {
     if (paymentIds.length === 0) return;
-    await this.prisma.payments.updateMany({
+    await client.payments.updateMany({
       where: { id: { in: paymentIds }, state: 'pending' },
       data: { state: 'cancelled', updated_at: new Date() },
     });

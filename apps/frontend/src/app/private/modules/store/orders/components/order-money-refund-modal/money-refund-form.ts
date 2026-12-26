@@ -20,6 +20,8 @@ export interface MoneyRefundSource {
     orderId: string,
     dto: { amount: number; payment_id: number },
   ) => Observable<MoneyRefundPreview>;
+  /** Lo pagado según el servidor, cada vez que se lee. */
+  onPaidRead?: (paid: number) => void;
 }
 
 /**
@@ -124,6 +126,7 @@ export class MoneyRefundForm {
       .subscribe({
         next: (options) => {
           this.options.set(options);
+          this.source.onPaidRead?.(options.now.paid);
           const kept = options.payments.some((row) => row.id === this.paymentId());
           if (!kept) this.selectPayment(options.payments[0]?.id ?? null);
           else this.schedulePreview(0);
@@ -189,6 +192,7 @@ export class MoneyRefundForm {
           next: (preview) => {
             this.preview.set(preview);
             this.isPreviewing.set(false);
+            this.source.onPaidRead?.(preview.now.paid);
             const chosen = this.orderEffect();
             if (chosen && this.blockedEffect(chosen)) this.orderEffect.set(null);
           },

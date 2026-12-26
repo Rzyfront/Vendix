@@ -92,6 +92,18 @@ function bankTransferPayment(amount: number): NonNullable<OrderActionSnapshot['p
 }
 
 describe('order-action-policy — canPay (B1b)', () => {
+  it.each(['delivered', 'finished'])(
+    'entrega parcial en ruta («%s»): cobrado lo entregado y condonado el resto, no ofrece cobrar $0',
+    (state) => {
+      const routed = { state, grand_total: 100, payments: [directPayment(60)] };
+      expect(canPay(order({ ...routed, remaining_balance: 0 }))).toEqual({
+        enabled: false,
+        reason: ALREADY_PAID,
+      });
+      expect(canPay(order({ ...routed, remaining_balance: 40 }))).toEqual({ enabled: true });
+    },
+  );
+
   it.each(['draft', 'created', 'pending_payment', 'shipped', 'delivered', 'finished'])(
     'enables pay on unpaid %s',
     (state) => {

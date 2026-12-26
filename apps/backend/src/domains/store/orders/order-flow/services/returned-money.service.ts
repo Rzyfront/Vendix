@@ -376,7 +376,10 @@ export class ReturnedMoneyService {
     const held = payments
       .filter((row) => RECEIVED.includes(row.state) && belongsToSale(row))
       .reduce((sum, row) => sum + saleMoneyCents(row), 0);
-    const inOrder = held - refunds.reduce((sum, row) => sum + cash(row), 0);
+    // Un pago devuelto entero ya no está en `payments`: lo suyo no se resta de los demás.
+    const inOrder = held - refunds
+      .filter((row) => row.payment_id == null || payments.some(({ id }) => id === row.payment_id))
+      .reduce((sum, row) => sum + cash(row), 0);
     const own = refunds
       .filter((row) => row.payment_id === payment.id)
       .reduce((sum, row) => sum + cash(row), 0);

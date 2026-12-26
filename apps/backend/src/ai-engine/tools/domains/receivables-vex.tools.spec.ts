@@ -3,6 +3,7 @@ import { Workbook } from 'exceljs';
 import { AuditService } from '../../../common/audit/audit.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { ArAgingService } from '../../../domains/store/accounts-receivable/services/ar-aging.service';
+import { buildAgingBreakdown } from '../../../domains/store/accounts-receivable/utils/aging-breakdown.util';
 import {
   buildPaymentAgreementSchedule,
   PaymentAgreementService,
@@ -156,6 +157,7 @@ function listRow(r: ReturnType<typeof arRows>[number]) {
               amount: r.paid_amount,
               payment_method: 'cash',
               reference: 'RC-9',
+              ...(r.id === 12 ? { given_back_amount: 20000 } : {}),
             },
           ]
         : [],
@@ -453,7 +455,7 @@ describe('get_customer_statement · estado de cuenta', () => {
         days_overdue: 45,
         age_range: '31 a 60 días',
         balance: 250000,
-        payments: [{ amount: 50000, method: 'cash', reference: 'RC-9' }],
+        payments: [{ amount: 50000, returned_amount: 20000, method: 'cash', reference: 'RC-9' }],
         agreements: [
           { number: 'AGR-2026-0003', state: 'Activo', installments: 3 },
         ],
@@ -551,6 +553,7 @@ describe('export_receivables_report · exportación sin tarjeta', () => {
         total: 1,
         record_count: 1,
         top_customers: [],
+        ...buildAgingBreakdown([]),
       });
       const answer = await read(registry, 'export_receivables_report');
       expect(answer.error).toMatch(/no cuadra con el reporte de la pantalla/);

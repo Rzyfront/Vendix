@@ -127,6 +127,40 @@ export function creditOrderBalanceDue(
   return fromCents(Math.max(toCents(order.grand_total) - creditSettledCents(payments), 0));
 }
 
+interface ReturnableMoney {
+  payments: ReadonlyArray<{ id: number; state: string; amount: unknown }>;
+  refunds: ReadonlyArray<{ payment_id: number | null; state: string; amount: unknown }>;
+}
+
+const returnedOfPaymentCents = (order: ReturnableMoney, payment_id: number | null): number =>
+  order.refunds
+    .filter((row) => row.payment_id === payment_id && row.state === 'completed')
+    .reduce((sum, row) => sum + toCents(row.amount), 0);
+
+/**
+ * QUI-1397 — dinero de los pagos de la orden que sigue en la tienda; en cero o menos,
+ * todo se devolvió. La misma cuenta si la pasarela confirma o si se cierra a mano.
+ * Un pago devuelto en parte cuenta entero: lo devuelto se resta aparte. Uno devuelto
+ * del todo ya no tiene dinero: cuenta lo mismo que sus reembolsos.
+ */
+export function moneyLeftInPaymentsCents(order: ReturnableMoney): number {
+  const paid = order.payments.reduce((sum, payment) => {
+    if (['succeeded', 'captured', 'partially_refunded'].includes(payment.state)) {
+      return sum + toCents(payment.amount);
+    }
+    return payment.state === 'refunded' ? sum + returnedOfPaymentCents(order, payment.id) : sum;
+  }, 0);
+  return order.refunds
+    .filter((row) => row.state === 'completed')
+    .reduce((left, row) => left - toCents(row.amount), paid);
+}
+
+/** ¿Sus reembolsos completados ya devolvieron todo este pago? */
+export function isPaymentReturned(order: ReturnableMoney, payment_id: number | null): boolean {
+  const payment = order.payments.find((row) => row.id === payment_id);
+  return !!payment && returnedOfPaymentCents(order, payment_id) >= toCents(payment.amount) - 1;
+}
+
 /**
  * QUI-1361 — a refund that returns an abono of a credit sale that still owes: the
  * sale stays active («Reembolsada» takes no more abonos). `null`: any other refund.
@@ -149,11 +183,7 @@ export async function creditAbonoRefund(
   if (order.payment_form !== '2' || ['cancelled', 'refunded'].includes(order.state)) return null;
   const due = creditOrderBalanceDue(await withCreditReceivable(client, order), order.payments);
   if (due <= 0.01) return null;
-  const payment = order.payments.find((row) => row.id === refund.payment_id);
-  const returnedCents = order.refunds
-    .filter((row) => row.payment_id === refund.payment_id && row.state === 'completed')
-    .reduce((sum, row) => sum + toCents(row.amount), 0);
-  return { paymentReturned: !!payment && returnedCents >= toCents(payment.amount) - 1 };
+  return { paymentReturned: isPaymentReturned(order, refund.payment_id) };
 }
 
 /**

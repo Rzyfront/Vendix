@@ -109,6 +109,15 @@ describe('Cartera de la tienda: cuenta cancelada', () => {
     expect(text).not.toMatch(/Registrar (Pago|Cobro)/);
   });
 
+  it('un abono devuelto en parte dice cuánto se devolvió; los demás no cambian (QUI-1397)', async () => {
+    const abono = { id: 1, accounts_receivable_id: 1, amount: 50000, payment_date: '2026-12-24' };
+    const text = await openDetail(
+      receivable('partial', { ar_payments: [{ ...abono, given_back_amount: 20000 }, { ...abono, id: 2 }] }),
+    );
+    expect(text.match(/Devuelto/g)?.length).toBe(1);
+    expect(text).toMatch(/Devuelto:\s*20000/);
+  });
+
   it('el detalle de una vencida sigue ofreciendo cobrar y castigar', async () => {
     const text = await openDetail(receivable('overdue', { balance: 11900 }));
     expect(text).toContain('Vencida');

@@ -500,6 +500,114 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     });
   });
 
+  describe('la orden traía un pago contra entrega pendiente', () => {
+    const promise = async (trip: Trip, amount: number) => {
+      const system = await db.system_payment_methods.upsert({
+        where: { name: `contra-entrega-${run}` },
+        update: {},
+        create: {
+          name: `contra-entrega-${run}`,
+          display_name: 'Contra entrega',
+          type: 'cash',
+          provider: 'internal',
+          processing_mode: 'ON_DELIVERY',
+        },
+      });
+      const method = await db.store_payment_methods.create({
+        data: {
+          store_id: trip.store_id,
+          system_payment_method_id: system.id,
+          display_name: 'Contra entrega',
+          state: 'enabled',
+        },
+      });
+      await db.payments.create({
+        data: {
+          order_id: trip.order_id,
+          store_payment_method_id: method.id,
+          amount,
+          currency: 'COP',
+          state: 'pending',
+        },
+      });
+    };
+    /** Pagos por estado, sin contar el orden en que se crearon. */
+    const byState = async (trip: Trip) =>
+      (await db.payments.findMany({ where: { order_id: trip.order_id } }))
+        .map((p) => `${p.state} ${Number(p.amount)}`)
+        .sort();
+    const canCharge = async (trip: Trip) =>
+      (await asStaff(trip.store_id, () => orderFlow.getAvailableActions(trip.order_id)) as any[])
+        .find((action) => action.code === 'pay')?.enabled ?? false;
+
+    it('entrega completa: queda un solo pago, el recibido', async () => {
+      const trip = await openRoute();
+      await promise(trip, 5000);
+      await settle(trip, { result: 'delivered', collected_amount: 5000, payment_method: 'cash' });
+      await close(trip, 5000);
+      expect(await byState(trip)).toEqual(['cancelled 5000', 'succeeded 5000']);
+      expect(await outcome(trip)).toMatchObject({
+        order: 'finished', debt: 0, on_hand: 995, reserved: 0, cash: [['cash', 5000]], variance: 0,
+      });
+      expect(await canCharge(trip)).toBe(false);
+      const [entry] = await db.order_events.findMany({
+        where: { order_id: trip.order_id, event_type: 'payment_registered' },
+      });
+      expect(entry.payload).toMatchObject({ payment_origin: 'cash_on_delivery' });
+    });
+
+    it('entrega parcial con recaudo combinado: se reemplaza una sola vez', async () => {
+      const trip = await openRoute();
+      await promise(trip, 5000);
+      await settle(trip, { ...partial(trip), payment_breakdown: { cash: 2000, transfer: 1000 } });
+      await close(trip, 2000);
+      expect(await byState(trip)).toEqual(['cancelled 5000', 'succeeded 1000', 'succeeded 2000']);
+      expect(await outcome(trip)).toMatchObject({
+        order: 'finished', debt: 0, on_hand: 997,
+        cash: [['cash', 2000], ['transfer', 1000]], variance: 0,
+      });
+      expect(await canCharge(trip)).toBe(false);
+    });
+
+    it('con abono previo: el abono se conserva y se reemplaza solo la promesa', async () => {
+      const trip = await openRoute({ advance: 2000 });
+      await promise(trip, 3000);
+      await settle(trip, { result: 'delivered', collected_amount: 3000, payment_method: 'cash' });
+      await close(trip, 3000);
+      expect(await byState(trip)).toEqual(['cancelled 3000', 'succeeded 2000', 'succeeded 3000']);
+      expect(await outcome(trip)).toMatchObject({ order: 'finished', debt: 0, cash: [['cash', 3000]] });
+    });
+
+    it('el abono ya cubría lo entregado: no hay recaudo y tampoco queda pendiente', async () => {
+      const trip = await openRoute({ advance: 3000 });
+      await promise(trip, 2000);
+      await settle(trip, { ...partial(trip), collected_amount: 0, payment_method: undefined });
+      await close(trip, 0);
+      expect(await byState(trip)).toEqual(['cancelled 2000', 'succeeded 3000']);
+      expect(await outcome(trip)).toMatchObject({ debt: 0, on_hand: 997, cash: [] });
+      expect(await canCharge(trip)).toBe(false);
+    });
+
+    it('venta a crédito con recaudo en la ruta: baja la cartera lo recibido', async () => {
+      const trip = await openRoute();
+      await db.orders.update({ where: { id: trip.order_id }, data: { payment_form: '2' } });
+      await promise(trip, 5000);
+      await settle(trip, { result: 'delivered', collected_amount: 5000, payment_method: 'cash' });
+      await close(trip, 5000);
+      expect(await byState(trip)).toEqual(['cancelled 5000', 'succeeded 5000']);
+      expect(await outcome(trip)).toMatchObject({ debt: 0, cash: [['cash', 5000]] });
+    });
+
+    it('rechazada: nadie pagó, la promesa sigue pendiente', async () => {
+      const trip = await openRoute();
+      await promise(trip, 5000);
+      await settle(trip, { result: 'rejected', collected_amount: 0, reason: 'No estaba' });
+      await close(trip, 0);
+      expect(await byState(trip)).toEqual(['pending 5000']);
+      expect(await outcome(trip)).toMatchObject({ debt: 5000, on_hand: 1000, cash: [] });
+    });
+  });
+
   it('recaudo combinado de una entrega parcial: un pago por medio y vuelven 2 unidades', async () => {
     const trip = await openRoute();
     await settle(trip, { ...partial(trip), payment_breakdown: { cash: 2000, transfer: 1000 } });

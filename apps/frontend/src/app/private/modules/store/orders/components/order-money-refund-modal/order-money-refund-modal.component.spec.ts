@@ -195,6 +195,71 @@ describe('OrderMoneyRefundModalComponent — QUI-1397', () => {
     expect(outcomes).toEqual([]);
   });
 
+  describe('si se pierde la respuesta', () => {
+    const lost = () => Object.assign(new Error('Sin conexión'), { cause: { status: 0 } });
+    const refused = () => Object.assign(new Error('El pedido cambió'), { cause: { status: 409 } });
+    const after = { total: 100000, paid: 80000, balance: 20000 };
+    const ready = () => {
+      const modal = open();
+      type('20000');
+      modal.method.set('cash');
+      modal.orderEffect.set('owed');
+      modal.reason.set('Demora');
+      return modal;
+    };
+    const send = (modal: OrderMoneyRefundModalComponent, error: Error) => {
+      api.refundMoney.and.returnValue(throwError(() => error));
+      modal.submit();
+      jasmine.clock().tick(1);
+      fixture.detectChanges();
+    };
+    const optionsPaid = () =>
+      api.getMoneyRefundOptions.and.returnValue(of({ ...OPTIONS, now: after }));
+    const previewPaid = () =>
+      api.previewMoneyRefund.and.returnValue(of({ ...PREVIEW, now: after }));
+
+    it('y el dinero sí salió, avisa y otro clic no devuelve otra vez', () => {
+      const modal = ready();
+      optionsPaid();
+      previewPaid();
+      send(modal, lost());
+      expect(modal.submitError()).toContain('pudo haberse hecho');
+      expect(modal.submitError()).toContain('$ 100000 a $ 80000');
+      expect(modal.orderEffect()).toBeNull();
+      modal.submit();
+      expect(api.refundMoney).toHaveBeenCalledTimes(1);
+    });
+
+    it('también si el cambio solo se ve al calcular los valores', () => {
+      const modal = ready();
+      previewPaid();
+      send(modal, lost());
+      expect(modal.submitError()).toContain('pudo haberse hecho');
+      expect(modal.canSubmit()).toBeFalse();
+    });
+
+    it('y el primer intento termina antes que el segundo, avisa al rechazarse el segundo', () => {
+      const modal = ready();
+      send(modal, lost());
+      expect(modal.submitError()).toBe('Sin conexión');
+      expect(modal.canSubmit()).toBeTrue();
+      optionsPaid();
+      previewPaid();
+      send(modal, refused());
+      expect(modal.submitError()).toContain('pudo haberse hecho');
+      expect(modal.canSubmit()).toBeFalse();
+    });
+
+    it('un rechazo claro no dice que pudo haberse hecho', () => {
+      const modal = ready();
+      optionsPaid();
+      previewPaid();
+      send(modal, refused());
+      expect(modal.submitError()).toBe('El pedido cambió');
+      expect(modal.orderEffect()).toBe('owed');
+    });
+  });
+
   it('dejar como descuento una devolución anterior solo pide el motivo', () => {
     const modal = open({ refund_id: 9, amount: 20000 });
     expect(api.getMoneyRefundOptions).not.toHaveBeenCalled();
