@@ -2032,6 +2032,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Vendix todavía no puede enviar el set de pruebas de este tipo de documento. No se envió nada a la DIAN ni se gastó numeración.',
   DIAN_TEST_SET_012:
     'El set de pruebas solo usa numeración de pruebas del mismo tipo de documento. No se envió nada a la DIAN ni se gastó numeración; elige la numeración de pruebas que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_001:
+    'El set de documento soporte necesita al menos un documento, y no puede exigir más aceptados que enviados. Escribe las cantidades que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_002:
+    'El set de documento soporte se envía completo; la prueba de un solo documento es solo para facturas.',
+  DIAN_SUPPORT_SET_003:
+    'Las notas de ajuste esperan a que la DIAN acepte sus documentos soporte. Consulta el resultado e inténtalo de nuevo.',
+  DIAN_SUPPORT_SET_004:
+    'Revisa la numeración de pruebas: copia la resolución, el prefijo, el rango y las fechas que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_005:
+    'El identificador del set de pruebas es el de otro documento electrónico. Copia el del set de documento soporte que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_006:
+    'Esta numeración es solo de pruebas y no sirve para documentos reales. Registra la numeración real que autorizó la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
   DISPATCH_NOTE_VOID_RETURN_CREDITED:

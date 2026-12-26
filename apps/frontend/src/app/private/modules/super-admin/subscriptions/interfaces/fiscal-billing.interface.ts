@@ -319,6 +319,8 @@ export interface PlatformResolution {
   valid_from: string | null;
   valid_to: string | null;
   is_active: boolean;
+  /** Numeración de pruebas: nunca numera documentos reales. */
+  is_test_numbering?: boolean;
   /** ISO; no nulo = archivada (solo lectura, oculta por defecto). */
   archived_at?: string | null;
   archived_by_user_id?: number | null;

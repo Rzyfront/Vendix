@@ -38,6 +38,7 @@ import {
   DianCertificatePanelComponent,
   DianNumberingRangePanelComponent,
   DianResolutionFormComponent,
+  DianSupportTestSetPanelComponent,
   DianTestSetPanelComponent,
   findNoteSeriesConflicts,
   isNoteSeriesType,
@@ -101,6 +102,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     ConfirmationModalComponent,
     IconComponent,
     DianCertificatePanelComponent,
+    DianSupportTestSetPanelComponent,
     DianTestSetPanelComponent,
     DianNumberingRangePanelComponent,
     DianResolutionFormComponent,
@@ -334,14 +336,22 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
           ></app-dian-certificate-panel>
 
           <!-- Set de pruebas -->
-          <app-dian-test-set-panel
-            [configId]="id"
-            [configurationType]="configurationType() ?? 'invoicing'"
-            [enablementStatus]="axis()?.enablement_status ?? null"
-            [resolutions]="resolutions()"
-            [lastResult]="lastTestResult()"
-            (changed)="reload()"
-          ></app-dian-test-set-panel>
+          @if (configurationType() === 'support_document') {
+            <app-dian-support-test-set-panel [configId]="id" (changed)="reload()">
+              <app-button nextStep size="sm" variant="outline" (clicked)="openCreate()">
+                Registrar numeración real
+              </app-button>
+            </app-dian-support-test-set-panel>
+          } @else {
+            <app-dian-test-set-panel
+              [configId]="id"
+              [configurationType]="configurationType() ?? 'invoicing'"
+              [enablementStatus]="axis()?.enablement_status ?? null"
+              [resolutions]="resolutions()"
+              [lastResult]="lastTestResult()"
+              (changed)="reload()"
+            ></app-dian-test-set-panel>
+          }
 
           <!--
             Numeración registrada en la DIAN.
@@ -432,12 +442,16 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                             resolution.range_to
                           }}
                         </span>
-                        <app-badge
-                          [variant]="resolution.is_active ? 'success' : 'neutral'"
-                          size="xs"
-                        >
-                          {{ resolution.is_active ? 'Activa' : 'Inactiva' }}
-                        </app-badge>
+                        @if (resolution.is_test_numbering) {
+                          <app-badge variant="warning" size="xs">Pruebas</app-badge>
+                        } @else {
+                          <app-badge
+                            [variant]="resolution.is_active ? 'success' : 'neutral'"
+                            size="xs"
+                          >
+                            {{ resolution.is_active ? 'Activa' : 'Inactiva' }}
+                          </app-badge>
+                        }
                         <app-badge variant="neutral" badgeStyle="outline" size="xs">
                           {{ documentLabel(resolution) }}
                         </app-badge>
@@ -467,19 +481,21 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                         <app-icon slot="icon" name="edit" [size]="14"></app-icon>
                         Editar
                       </app-button>
-                      <app-button
-                        size="sm"
-                        [variant]="resolution.is_active ? 'outline-danger' : 'outline'"
-                        customClasses="w-full sm:w-auto"
-                        (clicked)="pendingToggle.set(resolution)"
-                      >
-                        <app-icon
-                          slot="icon"
-                          [name]="resolution.is_active ? 'toggle-left' : 'toggle-right'"
-                          [size]="14"
-                        ></app-icon>
-                        {{ resolution.is_active ? 'Desactivar' : 'Activar' }}
-                      </app-button>
+                      @if (!resolution.is_test_numbering) {
+                        <app-button
+                          size="sm"
+                          [variant]="resolution.is_active ? 'outline-danger' : 'outline'"
+                          customClasses="w-full sm:w-auto"
+                          (clicked)="pendingToggle.set(resolution)"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="resolution.is_active ? 'toggle-left' : 'toggle-right'"
+                            [size]="14"
+                          ></app-icon>
+                          {{ resolution.is_active ? 'Desactivar' : 'Activar' }}
+                        </app-button>
+                      }
                     </div>
                   </div>
                 }

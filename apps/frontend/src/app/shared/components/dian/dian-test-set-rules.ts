@@ -14,6 +14,7 @@ export interface TestSetNumberingRow {
   resolution_number?: string | null;
   range_from: number;
   range_to: number;
+  is_test_numbering?: boolean;
 }
 
 interface DianTestSetRule {
@@ -32,6 +33,12 @@ const DIAN_TEST_SET_RULES: Partial<
   invoicing: {
     numberingDocumentType: 'sales_invoice',
     isTestNumbering: isWithinHabilitationRange,
+  },
+  support_document: {
+    numberingDocumentType: 'support_document',
+    // Cada empresa recibe su rango de pruebas en el portal: decide la marca.
+    isTestNumbering: (row) =>
+      row.is_test_numbering === true || isWithinHabilitationRange(row),
   },
 };
 

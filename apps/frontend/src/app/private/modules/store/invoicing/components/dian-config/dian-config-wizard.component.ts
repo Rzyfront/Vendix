@@ -73,6 +73,7 @@ import {
 import {
   DIAN_CONFIGURATION_TYPES,
   DIAN_CONFIGURATION_TYPE_LABELS,
+  DianSupportTestSetPanelComponent,
   defaultDocumentTypeFor,
   requirementsFor,
   testSetBlockedReason,
@@ -280,6 +281,7 @@ interface PersistedTestResult {
     SelectorComponent,
     StepsLineComponent,
     DianTechnicalResponseComponent,
+    DianSupportTestSetPanelComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
   ],
@@ -287,7 +289,7 @@ interface PersistedTestResult {
     <div class="space-y-4">
       <!-- Stepper Navigation -->
       <app-steps-line
-        [steps]="stepsConfig"
+        [steps]="visibleSteps()"
         [currentStep]="activeStep()"
         [clickable]="false"
         [size]="configurationTypeLocked() ? 'sm' : 'md'"
@@ -912,7 +914,7 @@ interface PersistedTestResult {
           }
           @if (selectedConfig()) {
             <div class="space-y-4">
-              <div class="space-y-3 mb-4">
+              <div class="space-y-3 mb-4" [class.hidden]="isSupportSet()">
                 @if (testSetPassed()) {
                   <p role="status" class="text-sm text-text-secondary">La DIAN ya aprobó el set de pruebas de esta configuración: no hay que volver a enviarlo.</p>
                 } @else if (testSetBlocked(); as reason) {
@@ -952,6 +954,7 @@ interface PersistedTestResult {
                 </app-button>
                 <app-button
                   variant="primary"
+                  [class.hidden]="isSupportSet()"
                   (clicked)="runTestSet()"
                   [disabled]="mutating() || testSetPassed() || !!testSetBlocked() || !testNumberingId() || resolutionsLoading() || !!resolutionsError() || testSetState() === 'pending' || testSetState() === 'passed'"
                   [loading]="runningTestSet()"
@@ -999,6 +1002,16 @@ interface PersistedTestResult {
                     }
                   </div>
                 </div>
+              }
+              @if (isSupportSet()) {
+                <app-dian-support-test-set-panel
+                  [configId]="selectedConfig()!.id"
+                  (changed)="refreshConfig()"
+                >
+                  <app-button nextStep variant="outline" size="sm" (clicked)="goToProduction()">
+                    Ir al paso de producción
+                  </app-button>
+                </app-dian-support-test-set-panel>
               }
               <!-- ══ Lote descartado ══
                    Sin esto, tras recargar no quedaba rastro del descarte y la
@@ -1338,10 +1351,14 @@ interface PersistedTestResult {
                   <app-icon slot="icon" name="arrow-left" [size]="14"></app-icon>
                   Anterior
                 </app-button>
-                <app-button variant="primary" size="sm" [disabled]="mutating()" (clicked)="activeStep.set(4)">
-                  Registros
-                  <app-icon slot="icon" name="arrow-right" [size]="14"></app-icon>
-                </app-button>
+                @if (showHistory()) {
+                  <app-button variant="primary" size="sm" [disabled]="mutating()" (clicked)="activeStep.set(4)">
+                    Registros
+                    <app-icon slot="icon" name="arrow-right" [size]="14"></app-icon>
+                  </app-button>
+                } @else {
+                  <app-button variant="primary" size="sm" [disabled]="mutating()" (clicked)="finish()">Finalizar</app-button>
+                }
               </div>
             </div>
           }
@@ -1462,6 +1479,8 @@ export class DianConfigWizardComponent {
    * no lo activa y conserva el alta completa.
    */
   readonly redirectSalesInvoice = input<boolean>(false);
+  /** El rail de organización no publica el historial de operaciones. */
+  readonly showHistory = input<boolean>(true);
 
   readonly saved = output<DianConfig>();
   readonly cancelled = output<void>();
@@ -1491,6 +1510,10 @@ export class DianConfigWizardComponent {
   /** Por qué este tipo todavía no tiene set en Vendix; `null` si lo tiene. */
   readonly testSetBlocked = computed(() =>
     testSetBlockedReason(this.effectiveConfigurationType()),
+  );
+  /** El set de documento soporte tiene su propio panel. */
+  readonly isSupportSet = computed(
+    () => this.effectiveConfigurationType() === 'support_document',
   );
   /** Solo numeraciones de pruebas del documento de esta configuración. */
   readonly testNumberings = computed(() =>
@@ -1624,6 +1647,10 @@ export class DianConfigWizardComponent {
     { label: 'Prueba' },
     { label: 'Registros' },
   ];
+
+  readonly visibleSteps = computed(() =>
+    this.showHistory() ? this.stepsConfig : this.stepsConfig.slice(0, 4),
+  );
 
   readonly nitTypeOptions: SelectorOption[] = [
     { value: 'NIT', label: 'NIT' },
@@ -2411,6 +2438,13 @@ export class DianConfigWizardComponent {
    * healthy pending batch looked like "nothing happened".
    */
   private loadTestResults(configId: number): void {
+    // El panel de documento soporte lee y consulta su propio resultado.
+    // `untracked`: un effect llama aquí y no debe depender del tipo elegido.
+    if (untracked(() => this.isSupportSet())) {
+      this.testSetResult.set(null);
+      this.persistedTestResult.set(null);
+      return;
+    }
     this.loadingTestSet.set(true);
     this.invoicingService
       .getDianTestResults(configId)
@@ -2614,7 +2648,7 @@ export class DianConfigWizardComponent {
       });
   }
 
-  private refreshConfig(): void {
+  refreshConfig(): void {
     const cfg = this.selectedConfig();
     if (!cfg) return;
     this.invoicingService

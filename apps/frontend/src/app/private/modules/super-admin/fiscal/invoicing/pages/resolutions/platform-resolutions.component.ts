@@ -211,7 +211,7 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
     return this.store.resolutions().map((r) => ({
       ...r,
       in_use: !r.archived_at && isResolutionInUse(r, inUse),
-      state_label: r.archived_at ? 'Archivada' : r.is_active ? 'Activa' : 'Inactiva',
+      state_label: r.archived_at ? 'Archivada' : r.is_test_numbering ? 'Pruebas' : r.is_active ? 'Activa' : 'Inactiva',
     }));
   });
 
@@ -263,7 +263,8 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
           false: 'secondary',
         },
       },
-      badgeTransform: (v) => (v ? 'Activa' : 'Inactiva'),
+      transform: (v, item?: PlatformResolution) =>
+        item?.is_test_numbering ? 'Pruebas' : v ? 'Activa' : 'Inactiva',
     },
     {
       // Aparece solo en filas archivadas (con «Ver archivadas» encendido).
@@ -284,6 +285,7 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
       colorMap: {
         Activa: 'success',
         Inactiva: 'secondary',
+        Pruebas: 'warning',
         Archivada: 'secondary',
       },
     },
@@ -312,7 +314,8 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
     {
       label: 'Alternar estado',
       icon: 'power',
-      show: (item: PlatformResolution) => !item.archived_at,
+      show: (item: PlatformResolution) =>
+        !item.archived_at && !item.is_test_numbering,
       action: (item: PlatformResolution) => this.toggleActive(item),
     },
     {
