@@ -699,13 +699,16 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
         discount: { total: 80000, paid: 80000, balance: 0 },
         discount_blocked_reason: null,
       };
-      const build = (effects: object = EFFECTS) =>
+      const build = (
+        effects: object = EFFECTS,
+        saved: object | null = { state: 'completed', amount: 20000, order_effect: 'discount' },
+      ) =>
         buildTools({
           paymentsService: {
             getPaymentStatus: jest.fn().mockResolvedValue(STATUS),
             getRefundOrderEffects: jest.fn().mockResolvedValue(effects),
             refundPayment: jest.fn().mockResolvedValue({ data: { status: 'succeeded' } }),
-            getSavedRefund: jest.fn().mockResolvedValue({ state: 'completed', amount: 20000 }),
+            getSavedRefund: jest.fn().mockResolvedValue(saved),
           },
         });
       const ARGS = { payment_id: 'TX-100', amount: 20000 };
@@ -739,6 +742,25 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
         expect(deps.paymentsService.refundPayment.mock.calls[0][1]).toMatchObject({
           amount: 20000, order_effect: 'discount',
         });
+      });
+
+      it('si el descuento ya no cupo al cerrar, dice que el cliente lo sigue debiendo', async () => {
+        const { tools } = build(EFFECTS, { state: 'completed', amount: 20000, order_effect: 'owed' });
+        const answer = JSON.parse(
+          await getTool(tools, 'refund_payment').handler!({ ...ARGS, order_effect: 'discount' }, CONTEXT),
+        );
+        expect(answer.pedido).toBe('El cliente lo sigue debiendo');
+        expect(answer.aviso).toContain('el descuento ya no cabe');
+        expect(JSON.stringify(answer)).not.toContain('Queda como descuento');
+      });
+
+      it('sin poder leer lo guardado no afirma cómo quedó el pedido', async () => {
+        const { tools } = build(EFFECTS, null);
+        const answer = JSON.parse(
+          await getTool(tools, 'refund_payment').handler!({ ...ARGS, order_effect: 'discount' }, CONTEXT),
+        );
+        expect(answer.verificado).toBe(false);
+        expect(answer.pedido).toBeUndefined();
       });
 
       it('un descuento que no cabe se dice antes de mover dinero', async () => {

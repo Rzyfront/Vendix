@@ -1032,6 +1032,7 @@ describe('PaymentsService', () => {
         state: 'completed',
         amount: 100000,
         withholding_reversed: 2500,
+        order_effect: 'owed',
         orders: { order_number: 'ORD-40', store_id: 1 },
       });
       jest
@@ -1043,10 +1044,15 @@ describe('PaymentsService', () => {
         id: 3,
         state: 'completed',
         amount: 97500,
+        order_effect: 'owed',
         order_number: 'ORD-40',
       });
       expect(findFirst).toHaveBeenLastCalledWith(
-        expect.objectContaining({ where: { payment_id: 9 }, orderBy: { id: 'desc' } }),
+        expect.objectContaining({
+          where: { payment_id: 9 },
+          orderBy: { id: 'desc' },
+          select: expect.objectContaining({ order_effect: true }),
+        }),
       );
       expect(gateway).not.toHaveBeenCalled();
     });

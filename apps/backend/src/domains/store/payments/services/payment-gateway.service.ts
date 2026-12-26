@@ -39,6 +39,7 @@ import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-close
 import {
   addReturnedChargeToBalance,
   creditAbonoRefund,
+  isPaymentReturned,
   moneyLeftInPaymentsCents,
 } from '../utils/order-balance-sync.util';
 import {
@@ -1705,6 +1706,9 @@ export class PaymentGatewayService {
 
     if (!order) return;
 
+    // QUI-1397 — lo que la persona eligió para el pedido. `null`: nadie eligió.
+    const order_effect = order.refunds.find((row) => row.id === refund?.id)?.order_effect ?? null;
+
     // `refund_created` SIEMPRE que el carril de pasarela crea la fila de
     // `refunds`, en cualquier estado inicial (incluido `processing` cuando la
     // pasarela responde `pending`). Shape espejo de
@@ -1724,6 +1728,7 @@ export class PaymentGatewayService {
           refund_method: 'original_payment',
           initial_state: refund.state,
           payout_channel: 'gateway',
+          ...(order_effect ? { order_effect } : {}),
         },
       });
     }
@@ -1755,23 +1760,21 @@ export class PaymentGatewayService {
       });
     }
 
-    // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
-    // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto
-    // sí se cierra, para que cancelar la venta después no lo devuelva otra vez.
-    // QUI-1397 — lo que la persona eligió para el pedido. Sin elegir, lo de siempre.
-    const chosen =
-      refund?.state === refunds_state_enum.completed
-        ? order.refunds.find((row) => row.id === refund.id)?.order_effect
-        : null;
+    // Sin elegir, lo de siempre.
+    const chosen = refund?.state === refunds_state_enum.completed ? order_effect : null;
     if (refund?.state === refunds_state_enum.completed) {
+      // El pago devuelto entero se cierra, de contado o a crédito, como al cerrar a mano:
+      // cancelar la venta después no lo devuelve otra vez y la factura no lo cuenta.
+      if (isPaymentReturned(order, refund.payment_id)) {
+        await db.payments.update({
+          where: { id: refund.payment_id! },
+          data: { state: 'refunded', updated_at: new Date() },
+        });
+      }
+      // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
+      // recibe abonos y su saldo quedaría sin forma de cobrarse.
       const abono = await creditAbonoRefund(db, order, refund);
       if (abono) {
-        if (abono.paymentReturned) {
-          await db.payments.update({
-            where: { id: refund.payment_id! },
-            data: { state: 'refunded', updated_at: new Date() },
-          });
-        }
         if (chosen) await addReturnedChargeToBalance(db, order, refund.id);
         return;
       }

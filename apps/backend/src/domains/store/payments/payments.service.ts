@@ -853,6 +853,7 @@ export class PaymentsService {
         state: true,
         amount: true,
         withholding_reversed: true,
+        order_effect: true,
         orders: { select: { order_number: true, store_id: true } },
       },
     });
@@ -866,6 +867,8 @@ export class PaymentsService {
         Math.round(
           (Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) * 100,
         ) / 100,
+      // Lo que quedó: un descuento que ya no cupo al cerrar se guarda como deuda.
+      order_effect: refund.order_effect,
       order_number: refund.orders.order_number,
     };
   }
