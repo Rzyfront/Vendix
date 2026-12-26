@@ -248,6 +248,43 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(flat(el().querySelector('app-scrollable-tabs'))).toContain('Clientes');
     });
 
+    it('un formato sugerido se ve en «Columnas» y entre las decisiones tomadas, sin contar', async () => {
+      const format = resolved({
+        kind: 'format', column: '0', chosen: 'dmy', suggested: 'dmy',
+        options: [{ value: 'dmy', label: 'Día/mes/año' }, { value: 'mdy', label: 'Mes/día/año' }],
+      });
+      await open({ decisions: [format] });
+      expect(text('[data-testid="counters"]')).toContain('0 decisiones');
+      await press(byText('1 decisión tomada por Vendix'));
+      expect(byText('Cambiar')).toBeDefined();
+      await press(byText('Columnas'));
+      await answerReads();
+      expect(dialog('app-import-column-mapper').textContent).toContain('Día/mes/año');
+    });
+
+    it('en Stock, «Qué hacer» y la tarjeta son la misma decisión: nada elegido hasta responder, y al responder cambia', async () => {
+      const movement = importDecisionFixture({
+        kind: 'movement', impact: 'high', status: 'open',
+        options: [{ value: 'initial_stock', label: 'initial_stock' }, { value: 'stock_count', label: 'stock_count' }],
+      });
+      const stock = importTableFixture({ target: 'inventory_adjustments', movement: 'initial_stock' });
+      const whatToDo = (): HTMLSelectElement =>
+        Array.from(el().querySelectorAll('app-selector')).find((node) => flat(node).includes('Qué hacer'))!.querySelector('select')!;
+      await open({ status: 'needs_input', can_confirm: false, tables: [stock], decisions: [movement] });
+      expect(whatToDo().selectedOptions[0]?.text.trim() ?? '').not.toContain('Stock inicial');
+
+      el().querySelector<HTMLInputElement>('app-import-decision-card input[value="stock_count"]')!.click();
+      fixture.detectChanges();
+      await press(byText('Guardar decisión'));
+      const saved = await accept('PATCH', '/decisions/90', {
+        status: 'ready', can_confirm: true,
+        tables: [{ ...stock, movement: 'stock_count' }],
+        decisions: [{ ...movement, status: 'resolved', chosen: 'stock_count', chosen_by: 'user' }],
+      });
+      expect(saved.request.body).toEqual({ revision: 5, value: 'stock_count' });
+      expect(whatToDo().selectedOptions[0].text).toContain('Conteo');
+    });
+
     it('PUC y desactivados llegan abiertas y sin marcar', async () => {
       const options = [{ value: 'seed', label: 'Sembrar' }, { value: 'exclude', label: 'exclude' }];
       await open({
