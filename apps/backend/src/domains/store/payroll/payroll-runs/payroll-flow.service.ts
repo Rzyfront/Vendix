@@ -25,6 +25,12 @@ import {
 } from '../../workflows/gates/approval-gate';
 import { AuditResource, AuditService } from '../../../../common/audit/audit.service';
 import { voidEntryWithReversal } from '../../accounting/journal-entries/journal-entry-flow.service';
+import { closedMonthOfPendingEntry } from '../../accounting/auto-entries/closed-month-warning.util';
+import { ensureFiscalMonthPeriodInTx } from '../../accounting/fiscal-periods/fiscal-period-lifecycle.service';
+import {
+  localDateString,
+  resolveStoreTimezoneOrDefault,
+} from '../../../../common/utils/store-timezone.util';
 
 type PayrollStatus =
   | 'draft'
@@ -923,12 +929,25 @@ export class PayrollFlowService {
     );
 
     const booked = await this.getPayrollRun(id);
+    // QUI-1419: la causación va en el mes del período; si ya se cerró, se avisa.
+    const closed_month = await closedMonthOfPendingEntry(this.prisma, {
+      organization_id: updated.organization_id,
+      source_type: 'payroll.approved',
+      source_id: id,
+    });
+    const accounting_warnings = [
+      ...(withholdings_booked ? [] : [PAYROLL_WITHHOLDINGS_PENDING_WARNING]),
+      ...(closed_month
+        ? [
+            `La nómina quedó aprobada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+              `Si se puede, reabre ese mes y pídele a Vex que reintente el asiento, o pide a tu contador que registre el gasto en un mes abierto.`,
+          ]
+        : []),
+    ];
     return {
       ...booked,
       can_transmit,
-      ...(!withholdings_booked && {
-        accounting_warnings: [PAYROLL_WITHHOLDINGS_PENDING_WARNING],
-      }),
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
 
@@ -1313,6 +1332,42 @@ export class PayrollFlowService {
   }
 
   /**
+   * QUI-1419: la causación queda en el mes del período, así que su reversa va el
+   * mismo día para que ese mes quede en cero. Si ya se cerró, va hoy y el mes
+   * cerrado no cambia (misma regla de «Anular» un asiento, P-FQ6.2 B).
+   */
+  private async accrualReversalPlacement(
+    tx: Prisma.TransactionClient,
+    entry: {
+      organization_id: number;
+      accounting_entity_id: number;
+      fiscal_period_id: number;
+      entry_date: Date;
+      fiscal_period: { status: string };
+    },
+    store_id: number | null,
+  ): Promise<{ fiscal_period_id: number; entry_date: Date }> {
+    const { organization_id, accounting_entity_id, fiscal_period_id, entry_date } = entry;
+    if (entry.fiscal_period.status === 'open') return { fiscal_period_id, entry_date };
+
+    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, store_id);
+    const today = new Date(localDateString(new Date(), timezone));
+    const period = await ensureFiscalMonthPeriodInTx(tx, {
+      organization_id,
+      accounting_entity_id,
+      year: today.getUTCFullYear(),
+      month: today.getUTCMonth() + 1,
+    });
+    if (period.status !== 'open') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_REVERT_001,
+        'El mes de esta nómina y el mes actual están cerrados en Contabilidad. Reabre uno de los dos y vuelve a revertir.',
+      );
+    }
+    return { fiscal_period_id: period.id, entry_date: today };
+  }
+
+  /**
    * FQ3 r2 · P2-2: «Revertir aprobación». Undoes an approval made by mistake
    * while the run is still «Aprobada», unpaid and never transmitted to DIAN:
    * voids the accrual entry with a reversal entry (shared journal-entry
@@ -1386,19 +1441,35 @@ export class PayrollFlowService {
               source_id: run.id,
               status: { not: 'voided' },
             },
-        include: { accounting_entry_lines: true },
+        include: {
+          accounting_entry_lines: true,
+          fiscal_period: { select: { status: true } },
+        },
       });
       let reversal: { id: number; entry_number: string } | null = null;
       if (entry && entry.status === 'posted') {
-        const voided = await voidEntryWithReversal(tx, entry, {
-          organization_id: run.organization_id,
-          user_id: context.user_id,
-        });
+        const voided = await voidEntryWithReversal(
+          tx,
+          entry,
+          { organization_id: run.organization_id, user_id: context.user_id },
+          await this.accrualReversalPlacement(tx, entry, run.store_id),
+        );
         reversal = {
           id: voided.reversal_entry.id,
           entry_number: voided.reversal_entry.entry_number,
         };
       }
+
+      // QUI-1419: una causación que esperaba en la bandeja ya no corresponde.
+      await tx.accounting_entry_failures.updateMany({
+        where: {
+          organization_id: run.organization_id,
+          source_type: 'payroll.approved',
+          source_id: run.id,
+          resolved_at: null,
+        },
+        data: { resolved_at: new Date() },
+      });
 
       const deleted =
         withholding_ids.length > 0

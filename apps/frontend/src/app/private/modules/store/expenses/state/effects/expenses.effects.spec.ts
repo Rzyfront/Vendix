@@ -67,6 +67,20 @@ describe('ExpensesEffects — toasts (QUI-360)', () => {
     expect(toast.success).toHaveBeenCalledOnceWith('Gasto aprobado');
   });
 
+  it('QUI-1419: con el mes cerrado avisa que el asiento quedó pendiente', () => {
+    runSuccessToast(
+      ExpensesActions.approveExpenseSuccess({
+        expense: { id: 1, accounting_warnings: ['noviembre de 2026 está cerrado'] } as any,
+      }),
+    );
+    expect(toast.success).toHaveBeenCalledOnceWith('Gasto aprobado');
+    expect(toast.warning).toHaveBeenCalledOnceWith(
+      'noviembre de 2026 está cerrado',
+      'Revisa la contabilidad',
+      12000,
+    );
+  });
+
   it('avisa éxito al eliminar', () => {
     runSuccessToast(ExpensesActions.deleteExpenseSuccess({ id: 1 }));
     expect(toast.success).toHaveBeenCalledOnceWith('Gasto eliminado');

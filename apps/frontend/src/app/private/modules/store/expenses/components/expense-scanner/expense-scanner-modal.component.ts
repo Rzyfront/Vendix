@@ -16,6 +16,7 @@ import {
   describeExpenseError,
   expenseNotApprovedMessage,
   expenseSavedMessage,
+  warnPendingEntry,
 } from '../../utils/expense-feedback.util';
 import {
   ModalComponent,
@@ -1108,7 +1109,8 @@ export class ExpenseScannerModalComponent {
               .approveExpense(expenseId, { ownGateNotice: true })
               .pipe(takeUntilDestroyed(this.destroyRef))
               .subscribe({
-                next: () => {
+                next: approved => {
+                  warnPendingEntry(this.toastService, approved.data);
                   if (targetState === 'paid') {
                     this.expensesService
                       .payExpense(expenseId)

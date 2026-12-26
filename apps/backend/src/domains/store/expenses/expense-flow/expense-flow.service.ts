@@ -15,6 +15,7 @@ import {
   peekApproval,
 } from '../../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from '../expense-approval-gate';
+import { closedMonthOfPendingEntry } from '../../accounting/auto-entries/closed-month-warning.util';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 
 type ExpenseState =
@@ -147,14 +148,22 @@ export class ExpenseFlowService {
 
     this.logger.log(`Expense #${id} approved by user #${context.user_id}`);
 
-    // Emit event for Accounting AutoEntryService to create automatic journal entries
-    this.event_emitter.emit('expense.approved', {
-      expense_id: updated.id,
-      organization_id: context.organization_id,
-      store_id: context.store_id,
-      amount: updated.amount,
-      category_id: updated.category_id,
-    });
+    // Emit event for Accounting AutoEntryService to create automatic journal entries.
+    // QUI-1419: se espera el asiento para poder avisar si su mes está cerrado.
+    try {
+      await this.event_emitter.emitAsync('expense.approved', {
+        expense_id: updated.id,
+        organization_id: context.organization_id,
+        store_id: context.store_id,
+        amount: updated.amount,
+        category_id: updated.category_id,
+        expense_date: updated.expense_date,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Expense #${id}: a listener of its approval failed: ${(error as Error).message}`,
+      );
+    }
     // Bug 5 — evento cross-domain adicional para invalidación de cache del
     // dashboard. NO reemplaza a expense.approved; ambos coexisten (listener
     // contable y listener de analytics escuchan eventos distintos).
@@ -165,7 +174,22 @@ export class ExpenseFlowService {
       new_state: updated.state,
     });
 
-    return updated;
+    const closed_month = context.organization_id
+      ? await closedMonthOfPendingEntry(this.prisma, {
+          organization_id: context.organization_id,
+          source_type: 'expense.approved',
+          source_id: updated.id,
+        })
+      : null;
+    return {
+      ...updated,
+      ...(closed_month && {
+        accounting_warnings: [
+          `El gasto quedó aprobado, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+            `Si se puede, reabre ese mes y pídele a Vex que reintente el asiento, o cancela el gasto y regístralo con una fecha de un mes abierto.`,
+        ],
+      }),
+    };
   }
 
   async reject(id: number, reason?: string) {
@@ -234,6 +258,7 @@ export class ExpenseFlowService {
       organization_id: context.organization_id,
       store_id: context.store_id,
       amount: updated.amount,
+      paid_at: updated.paid_at,
     });
     // Bug 5 — invalidación de cache del dashboard.
     this.event_emitter.emit('expense.state_changed', {
@@ -268,6 +293,7 @@ export class ExpenseFlowService {
         organization_id: context.organization_id,
         store_id: context.store_id,
         amount: updated.amount,
+        expense_date: updated.expense_date,
       });
     }
     // Bug 5 — invalidación de cache del dashboard (cubre refund también).
@@ -307,6 +333,7 @@ export class ExpenseFlowService {
       organization_id: context.organization_id,
       store_id: context.store_id,
       amount: updated.amount,
+      refunded_at: updated.refunded_at,
     });
 
     return updated;

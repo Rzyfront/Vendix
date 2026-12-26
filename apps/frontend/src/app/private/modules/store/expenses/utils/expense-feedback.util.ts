@@ -2,6 +2,8 @@ import {
   isPresentableApiMessage,
   parseApiError,
 } from '../../../../../core/utils/parse-api-error';
+import type { ToastService } from '../../../../../shared/components/toast/toast.service';
+import type { Expense } from '../interfaces/expense.interface';
 
 export type ExpenseTargetState = 'pending' | 'approved' | 'paid';
 
@@ -31,6 +33,16 @@ export function describeExpenseError(error: unknown): string {
     .map(({ prefix, text }) => prefix + text);
 
   return messages.length ? [...new Set(messages)].join(' ') : userMessage;
+}
+
+/** El gasto se aprobó, pero su asiento quedó pendiente (mes cerrado). */
+export function warnPendingEntry(
+  toast: Pick<ToastService, 'warning'>,
+  expense: Pick<Expense, 'accounting_warnings'> | undefined,
+): void {
+  for (const warning of expense?.accounting_warnings ?? []) {
+    toast.warning(warning, 'Revisa la contabilidad', 12000);
+  }
 }
 
 /** Aviso único cuando el gasto se guardó pero no quedó aprobado. */

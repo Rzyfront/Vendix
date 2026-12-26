@@ -26,6 +26,7 @@ import {
   describeExpenseError,
   expenseNotApprovedMessage,
   expenseSavedMessage,
+  warnPendingEntry,
 } from '../../utils/expense-feedback.util';
 import { ExpenseCategoryQuickCreateComponent } from '../expense-category-quick-create.component';
 import { ExpenseReceiptCardComponent } from '../expense-receipt/expense-receipt-card.component';
@@ -457,7 +458,8 @@ export class ExpenseCreateComponent {
 
           // Approve first (required for both 'approved' and 'paid')
           this.expensesService.approveExpense(expenseId, { ownGateNotice: true }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-            next: () => {
+            next: (approved) => {
+              warnPendingEntry(this.toastService, approved.data);
               if (targetState === 'paid') {
                 this.expensesService.payExpense(expenseId).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
                   next: () => this.finishSubmit('paid'),

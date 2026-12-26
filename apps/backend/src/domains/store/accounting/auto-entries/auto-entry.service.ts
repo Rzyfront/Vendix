@@ -712,6 +712,17 @@ export function suspenseNoticeType(source_type: string, key: string): string {
   return `${full.slice(0, 41)}~${createHash('sha1').update(full).digest('hex').slice(0, 8)}`;
 }
 
+/**
+ * QUI-1419: día de una fecha guardada sin hora (`expense_date`, `period_end`).
+ * No se convierte a la zona de la tienda: eso la correría al día anterior.
+ */
+export function dateOnlyEntryDate(date?: Date | null): Date | undefined {
+  if (!date) return undefined;
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+  );
+}
+
 export interface AutoEntryEventData {
   /** Replanned under a per-account lock, including retry-queue replay. */
   financial_account_id?: number;
@@ -4370,9 +4381,11 @@ export class AutoEntryService {
     return tz ?? AutoEntryService.DEFAULT_TIMEZONE;
   }
 
-  private async resolveEntryDate(store_id?: number): Promise<Date> {
+  private async resolveEntryDate(
+    store_id?: number,
+    now: Date = new Date(),
+  ): Promise<Date> {
     const timezone = await this.resolveStoreTimezone(store_id);
-    const now = new Date();
     try {
       const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: timezone,
@@ -4391,6 +4404,14 @@ export class AutoEntryService {
       // Zona horaria inválida: no dejamos el asiento sin fecha.
       return now;
     }
+  }
+
+  /** QUI-1419: día del asiento para un instante (`paid_at`), en hora de la tienda. */
+  private async instantEntryDate(
+    instant: Date | null | undefined,
+    store_id?: number,
+  ): Promise<Date | undefined> {
+    return instant ? this.resolveEntryDate(store_id, instant) : undefined;
   }
 
   /**
@@ -9579,6 +9600,8 @@ export class AutoEntryService {
     store_id?: number;
     amount: number;
     user_id?: number;
+    /** QUI-1419: fecha del gasto (solo día); sin ella, el asiento queda con la de hoy. */
+    expense_date?: Date | null;
     /** r8 H3: what `expense_id` identifies (default: an `expenses` row). */
     expense_kind?: ExpenseEventKind;
     /**
@@ -9665,6 +9688,7 @@ export class AutoEntryService {
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: dateOnlyEntryDate(data.expense_date),
       description: `Expense approved #${data.expense_id}`,
       lines,
       user_id: data.user_id,
@@ -9763,6 +9787,8 @@ export class AutoEntryService {
     store_id?: number;
     amount: number;
     user_id?: number;
+    /** QUI-1419: momento en que se pagó. */
+    paid_at?: Date | null;
     /** Snapshot del proveedor/acreedor. Ver onExpenseApproved. */
     supplier?: { id: number; name?: string; tax_id?: string };
     expense_kind?: ExpenseEventKind;
@@ -9801,6 +9827,7 @@ export class AutoEntryService {
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.paid_at, data.store_id),
       description: `Expense paid #${data.expense_id}`,
       lines,
       user_id: data.user_id,
@@ -10293,6 +10320,7 @@ export class AutoEntryService {
               accounting_entry_id: true,
               accounting_entity_id: true,
               payroll_number: true,
+              period_end: true,
             },
           });
           const existing_id =
@@ -10352,6 +10380,8 @@ export class AutoEntryService {
               data.accounting_entity_id ??
               run?.accounting_entity_id ??
               undefined,
+            // QUI-1419: la causación es del último día del período pagado.
+            entry_date: dateOnlyEntryDate(run?.period_end),
             description: `Nómina - Causación ${run?.payroll_number ?? 'del período'}`,
             lines,
             user_id: data.user_id,
@@ -10420,6 +10450,7 @@ export class AutoEntryService {
     const result = { created: 0, failed: 0, errors: [] as string[] };
 
     // 1) Causación (idempotente por run_id): asegura que exista antes del pago.
+    let accrual_error: Error | undefined;
     try {
       await this.postPayrollAccrual({
         payroll_run_id: data.payroll_run_id,
@@ -10428,6 +10459,7 @@ export class AutoEntryService {
         user_id: data.user_id,
       });
     } catch (err) {
+      accrual_error = err as Error;
       result.errors.push(`Causación: ${(err as Error).message}`);
       this.logger.error(
         `Payroll paid #${data.payroll_run_id}: fallo asegurando causación: ${(err as Error).message}`,
@@ -10443,6 +10475,7 @@ export class AutoEntryService {
           accounting_entity_id: true,
           payroll_number: true,
           accounting_entry_id: true,
+          payment_date: true,
         },
       });
       // Guarda: no drenar pasivos si la causación no quedó posteada. En el
@@ -10457,7 +10490,13 @@ export class AutoEntryService {
           data.payroll_run_id,
           this.prisma.withoutScope(),
         ));
-      if (!accrual_entry_id) {
+      // QUI-1419: con el mes de la causación cerrado, ambos asientos esperan en
+      // la bandeja: el pago se arma igual y se guarda sin contabilizar.
+      const waits_for_accrual =
+        !accrual_entry_id &&
+        accrual_error instanceof VendixHttpException &&
+        accrual_error.errorCode === ErrorCodes.FISCAL_PERIOD_CLOSED.code;
+      if (!accrual_entry_id && !waits_for_accrual) {
         const msg =
           `Payroll paid #${data.payroll_run_id}: causación ausente; ` +
           `se omite el asiento de pago para no drenar pasivos sin causación`;
@@ -10518,16 +10557,28 @@ export class AutoEntryService {
         ),
       );
 
-      await this.createAutoEntry({
+      const event_data: AutoEntryEventData = {
         source_type: 'payroll.paid',
         source_id: data.payroll_run_id,
         organization_id: data.organization_id,
         store_id: data.store_id,
         accounting_entity_id: run?.accounting_entity_id ?? undefined,
+        entry_date: await this.instantEntryDate(run?.payment_date, data.store_id),
         description: `Nómina - Pago ${run?.payroll_number ?? 'del período'}`,
         lines,
         user_id: data.user_id,
-      });
+      };
+      if (waits_for_accrual) {
+        const error = new VendixHttpException(
+          ErrorCodes.FISCAL_PERIOD_CLOSED,
+          `FISCAL_PERIOD_CLOSED: el pago espera la causación de la nómina ` +
+            `${run?.payroll_number ?? data.payroll_run_id}, cuyo mes está cerrado. ` +
+            `Reabre el mes, reintenta primero la causación y después este pago.`,
+        );
+        await this.entry_failure_service.recordFailure(event_data, error);
+        throw error;
+      }
+      await this.createAutoEntry(event_data);
       result.created++;
     } catch (err) {
       result.failed++;
@@ -15725,6 +15776,8 @@ export class AutoEntryService {
     store_id?: number;
     amount: number;
     user_id?: number;
+    /** QUI-1419: momento en que devolvieron el dinero. */
+    refunded_at?: Date | null;
   }) {
     const category_account_code = await this.expenseCategoryAccountCode(data);
     const lines: (AutoEntryLine | null)[] = await Promise.all([
@@ -15782,6 +15835,7 @@ export class AutoEntryService {
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.refunded_at, data.store_id),
       description: `Reintegro gasto #${data.expense_id}`,
       lines,
       user_id: data.user_id,
@@ -16097,6 +16151,35 @@ export class AutoEntryService {
     return [];
   }
 
+  /**
+   * QUI-1419: anular deshace la aprobación en el día en que quedó, para que el
+   * gasto no sobre en un mes y falte en otro. Si ese mes ya se cerró, la
+   * anulación va con la fecha de hoy y el mes cerrado no cambia. Sin asiento de
+   * aprobación (quedó en la bandeja), lleva la fecha que aquel tendría.
+   */
+  private async expenseCancellationDate(data: {
+    expense_id: number;
+    organization_id: number;
+    expense_date?: Date | null;
+  }): Promise<Date | undefined> {
+    const approval = await this.prisma
+      .withoutScope()
+      .accounting_entries.findFirst({
+        where: {
+          organization_id: data.organization_id,
+          source_type: 'expense.approved',
+          source_id: data.expense_id,
+          status: 'posted',
+        },
+        orderBy: { id: 'desc' },
+        select: { entry_date: true, fiscal_period: { select: { status: true } } },
+      });
+    if (!approval) return dateOnlyEntryDate(data.expense_date);
+    return approval.fiscal_period?.status === 'open'
+      ? approval.entry_date
+      : undefined;
+  }
+
   async onExpenseCancelled(data: {
     expense_id: number;
     organization_id: number;
@@ -16106,6 +16189,8 @@ export class AutoEntryService {
     expense_kind?: ExpenseEventKind;
     /** Documento soporte ya pagado: también se reversa su pago. */
     support_document_paid?: boolean;
+    /** QUI-1419: fecha del gasto (solo día). */
+    expense_date?: Date | null;
   }) {
     if (data.expense_kind === 'vendor_support_document') {
       return this.onSupportDocumentVoided(data);
@@ -16147,6 +16232,7 @@ export class AutoEntryService {
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.expenseCancellationDate(data),
       description: `Cancelación gasto #${data.expense_id}`,
       lines,
       user_id: data.user_id,

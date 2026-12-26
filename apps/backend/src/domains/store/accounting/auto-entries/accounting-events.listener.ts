@@ -693,6 +693,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_date?: Date | null;
     expense_kind?: ExpenseEventKind;
     support_document?: SupportDocumentAmounts;
   }) {
@@ -714,6 +715,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_date: event.expense_date,
         expense_kind: event.expense_kind,
         support_document: event.support_document,
       });
@@ -758,6 +760,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    paid_at?: Date | null;
     expense_kind?: ExpenseEventKind;
   }) {
     try {
@@ -775,6 +778,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        paid_at: event.paid_at,
         expense_kind: event.expense_kind,
       });
       this.logger.log(
@@ -3135,6 +3139,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    refunded_at?: Date | null;
   }) {
     try {
       if (
@@ -3151,6 +3156,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        refunded_at: event.refunded_at,
       });
       this.logger.log(
         `Auto-entry created for expense.refunded #${event.expense_id}`,
@@ -3170,6 +3176,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_date?: Date | null;
     expense_kind?: ExpenseEventKind;
     support_document_paid?: boolean;
   }) {
@@ -3188,6 +3195,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_date: event.expense_date,
         expense_kind: event.expense_kind,
         support_document_paid: event.support_document_paid,
       });

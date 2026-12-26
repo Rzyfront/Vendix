@@ -99,6 +99,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
           }),
         ),
       },
+      accounting_entry_failures: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       payroll_items: {
         update: jest.fn().mockResolvedValue({}),
         // FQ3 r2 · P2-5: no other run of the period holds these employees.
@@ -845,6 +846,8 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       store_id: 2,
       accounting_entity_id: 77,
       fiscal_period_id: 4,
+      entry_date: new Date('2026-11-30T00:00:00.000Z'),
+      fiscal_period: { status: 'open' },
       total_debit: 1200,
       total_credit: 1200,
       accounting_entry_lines: [
@@ -921,6 +924,41 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         }),
         50,
       );
+    });
+
+    it('QUI-1419: the reversal goes on the day of the accrual, and an accrual waiting in the tray is dropped', async () => {
+      const run = bookedRun();
+      const { service, prisma } = createService(run, null, undefined, null);
+      prisma.accounting_entries.findFirst.mockResolvedValue(accrualEntry);
+      await RequestContextService.run(ctx, () => service.revertApproval(run.id));
+      expect(prisma.accounting_entries.create.mock.calls[0][0].data).toMatchObject({
+        fiscal_period_id: 4,
+        entry_date: accrualEntry.entry_date,
+      });
+      expect(prisma.accounting_entry_failures.updateMany).toHaveBeenCalledWith({
+        where: { organization_id: 1, source_type: 'payroll.approved', source_id: 50, resolved_at: null },
+        data: { resolved_at: expect.any(Date) },
+      });
+    });
+
+    it('QUI-1419: with that month closed, the reversal goes today in the open month', async () => {
+      const run = bookedRun();
+      const { service, prisma } = createService(run, null, undefined, null);
+      prisma.accounting_entries.findFirst.mockResolvedValue({
+        ...accrualEntry,
+        organization_id: 1,
+        fiscal_period: { status: 'closed' },
+      });
+      prisma.fiscal_periods = { findFirst: jest.fn().mockResolvedValue({ id: 5, status: 'open' }) };
+      await RequestContextService.run(ctx, () => service.revertApproval(run.id));
+      const { data } = prisma.accounting_entries.create.mock.calls[0][0];
+      expect(data.fiscal_period_id).toBe(5);
+      expect(data.entry_date.getTime()).toBeGreaterThan(accrualEntry.entry_date.getTime());
+
+      prisma.fiscal_periods.findFirst.mockResolvedValue({ id: 5, status: 'closed' });
+      await expect(
+        RequestContextService.run(ctx, () => service.revertApproval(run.id)),
+      ).rejects.toMatchObject({ errorCode: 'PAYROLL_REVERT_001' });
     });
 
     it('after reverting, approving again books the expense and the withholding once more (no stale marker)', async () => {
