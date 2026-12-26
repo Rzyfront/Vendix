@@ -12,11 +12,12 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 
 import { StoreSettingsFacade } from '../../../../../../../../core/store/store-settings/store-settings.facade';
 import { AlertBannerComponent } from '../../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
+import { ConfirmationModalComponent } from '../../../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { EmptyStateComponent } from '../../../../../../../../shared/components/empty-state/empty-state.component';
 import { ExpandableCardComponent } from '../../../../../../../../shared/components/expandable-card/expandable-card.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
@@ -33,8 +34,11 @@ import { importMovementEnabled } from '../../../../../../../../shared/constants/
 import {
   IMPORT_TARGET_KEYS,
   IMPORT_TARGET_MOVEMENTS,
+  type ImportAiBatchReason,
   type ImportDecisionView,
   type ImportRowChoice,
+  type ImportRunActionId,
+  type ImportSourceView,
   type ImportTargetKey,
   importTargetEnabled,
   isImportMovementKind,
@@ -42,11 +46,16 @@ import {
 } from '../../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { formatStoreDate, formatStoreDateTime } from '../../../../../../../../shared/utils/date.util';
+import { ImportAiUsageChipComponent } from '../../../components/import-ai-usage-chip/import-ai-usage-chip.component';
 import { ImportColumnMapperComponent, type ImportColumnChoice } from '../../../components/import-column-mapper/import-column-mapper.component';
 import {
   ImportDecisionCardComponent,
   type ImportDecisionAnswer,
 } from '../../../components/import-decision-card/import-decision-card.component';
+import {
+  ImportDocumentHeaderComponent,
+  importMissingHeader,
+} from '../../../components/import-document-header/import-document-header.component';
 import { importChoosable } from '../../../components/import-existing-match/existing-choice';
 import {
   ImportChoiceForAllComponent,
@@ -56,25 +65,67 @@ import { importChoiceLabel } from '../../../components/import-existing-match/imp
 import { ImportRowChoiceComponent } from '../../../components/import-existing-match/import-row-choice.component';
 import { ImportFilesPanelComponent } from '../../../components/import-files-panel/import-files-panel.component';
 import { ImportFilterPillsComponent } from '../../../components/import-filter-pills/import-filter-pills.component';
+import {
+  ImportManualEntryComponent,
+  type ImportManualPage,
+  type ImportManualStart,
+  importUnreadPages,
+} from '../../../components/import-manual-entry/import-manual-entry.component';
+import { ImportPagePhotoComponent } from '../../../components/import-manual-entry/import-page-photo.component';
+import {
+  type ImportPageReader,
+  ImportPageViewerComponent,
+} from '../../../components/import-page-viewer/import-page-viewer.component';
+import {
+  ImportRelationModalComponent,
+  type ImportRelationChange,
+} from '../../../components/import-relations-map/import-relation-modal.component';
+import { ImportRelationsMapComponent } from '../../../components/import-relations-map/import-relations-map.component';
+import {
+  ImportRereadConfirmComponent,
+  type ImportRereadKind,
+} from '../../../components/import-reread-confirm/import-reread-confirm.component';
 import { ImportTableEditorComponent } from '../../../components/import-table-editor/import-table-editor.component';
-import { IMPORT_WIDE_SCREEN, type ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
-import { IMPORT_TARGET_LABELS, IMPORT_UPLOAD_COPY, importThousands } from '../../../constants/copy/common';
+import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN, type ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
+import { IMPORT_ACTION_LABELS, IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, IMPORT_UPLOAD_COPY, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
-import { IMPORT_MOVEMENT_LABELS, IMPORT_REVIEW_COPY, importChoicesOn, importOptionLabel } from '../../../constants/copy/review';
+import {
+  IMPORT_AI_PAGE_REASONS,
+  IMPORT_MOVEMENT_LABELS,
+  IMPORT_REVIEW_COPY,
+  importChoicesOn,
+  importOptionLabel,
+  importPageList,
+} from '../../../constants/copy/review';
+import { IMPORTS_BASE_ROUTE } from '../../../constants/import-return';
 import { IMPORT_TARGET_ICONS } from '../../../constants/import-target-icons';
-import type { ImportMissingPermission, ImportReviewRow } from '../../../services/review.api';
-import { ImportRunStore } from '../../../state/import-run.store';
+import type {
+  ImportHeaderChange,
+  ImportLayoutOp,
+  ImportMissingPermission,
+  ImportRereadPreview,
+  ImportRereadScope,
+  ImportReviewField,
+  ImportReviewRow,
+} from '../../../services/review.api';
+import { ImportRunStore, importRowLimited } from '../../../state/import-run.store';
+import { importAiOn } from '../analyze/analyze-ai-model';
 import { ImportBulkValueModalComponent } from './bulk-value-modal.component';
 import {
   importColumnHeader,
   importDecisionTextOf,
   importDetectedText,
+  importEmptyManual,
+  importHasPages,
   importIsActionDecision,
   importIsColumnDecision,
   importModulesAcrossFiles,
   importPendingAnalysis,
   importReviewSummary,
+  importRowPage,
+  importTableLoads,
   importTableName,
+  importTablePage,
   importTableStaysOut,
   importTruncatedText,
 } from './review-model';
@@ -103,20 +154,35 @@ interface PendingColumns {
 interface ActionCard {
   id: string;
   title: string;
-  canRetry: boolean;
+  kind: ImportDecisionView['kind'];
+  /** File that is corrected or reduced. */
+  source_id: number | null;
   runs: { public_id: string; number: number; rows: number }[];
 }
 
+/** One group of pages of a file with the same problem. */
+interface PageProblem {
+  key: string;
+  text: string;
+  source_id: number;
+  pages: number[];
+}
+
+/** Reading again with AI, waiting for the person to accept it. */
+interface RereadAsk {
+  kind: ImportRereadKind;
+  scope: ImportRereadScope;
+  preview: ImportRereadPreview;
+}
+
 /**
- * Screen «Revisar» for Excel and CSV (ODD §14.4, §14.5, §18.4): what each
- * file brings, what is pending, and the rows with the repeated ones in sight.
+ * Screen «Revisar» (ODD §14.4, §14.5, §18.4): what each file brings, how it is
+ * related, what is pending, and the rows with their original document beside.
  * Zones follow the fixed order of §14.4 and an empty one is not painted.
  *
- * Where others join: u5-03 puts the document header above «Módulo», the page
- * viewer beside the table and «Dividir» in the files; the choices for the
- * repeated rows, one by one and for all, are projected into
- * `app-import-table-editor` (§18.4.3); u5-04a listens to `confirmRequested`,
- * emitted once nothing blocks the primary.
+ * The choices for the repeated rows, one by one and for all, are projected
+ * into `app-import-table-editor` (§18.4.3); the shell listens to
+ * `confirmRequested`, emitted once nothing blocks the primary.
  */
 @Component({
   selector: 'app-import-review-step',
@@ -124,15 +190,24 @@ interface ActionCard {
   imports: [
     AlertBannerComponent,
     ButtonComponent,
+    ConfirmationModalComponent,
     EmptyStateComponent,
     ExpandableCardComponent,
     IconComponent,
+    ImportAiUsageChipComponent,
     ImportBulkValueModalComponent,
     ImportChoiceForAllComponent,
     ImportColumnMapperComponent,
     ImportDecisionCardComponent,
+    ImportDocumentHeaderComponent,
     ImportFilesPanelComponent,
     ImportFilterPillsComponent,
+    ImportManualEntryComponent,
+    ImportPagePhotoComponent,
+    ImportPageViewerComponent,
+    ImportRelationModalComponent,
+    ImportRelationsMapComponent,
+    ImportRereadConfirmComponent,
     ImportRowChoiceComponent,
     ImportTableEditorComponent,
     RouterLink,
@@ -148,8 +223,20 @@ interface ActionCard {
       <header class="flex flex-wrap items-center justify-between gap-2">
         <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">
           {{ copy.title }}
+          @if (part(); as split) {
+            <span class="text-sm font-normal text-text-secondary" data-testid="part"> · {{ split.label }}</span>
+          }
         </h1>
         <div class="flex flex-wrap items-center gap-2">
+          @if (part()?.sibling; as sibling) {
+            <a
+              class="text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+              data-testid="sibling"
+              [routerLink]="[importsRoute, sibling.public_id]"
+              [queryParams]="returnParams()"
+              >{{ copy.siblingPart(sibling.part, sibling.number) }}</a
+            >
+          }
           @if (!expiresSoon()) {
             <p class="text-xs text-text-secondary" data-testid="expires">{{ copy.savedUntil(expiresText()) }}</p>
           }
@@ -229,11 +316,134 @@ interface ActionCard {
         <div tabindex="-1" class="focus:outline-none" data-pending="subscription">
           <app-alert-banner tone="token" variant="danger" icon="lock">
             {{ copy.subscriptionState }}
-            <div bannerActions class="mt-2">
+            <div bannerActions class="mt-2 flex flex-wrap items-center gap-3">
               <a class="text-xs font-semibold underline underline-offset-2" routerLink="/admin/subscription">{{
                 copy.goToSubscription
               }}</a>
+              @if (offers('skip_ai')) {
+                <app-button variant="outline" size="sm" [loading]="run.busy() === 'ai'" (clicked)="skipAi()">{{
+                  actionLabels.skip_ai
+                }}</app-button>
+              }
             </div>
+          </app-alert-banner>
+        </div>
+      }
+      @if (blockedByPart()) {
+        <div tabindex="-1" class="focus:outline-none" data-pending="split">
+          <app-alert-banner tone="token" variant="info" icon="layers">
+            {{ copy.partOrder }}
+            @if (part()?.sibling; as sibling) {
+              <div bannerActions class="mt-2">
+                <a
+                  class="text-xs font-semibold underline underline-offset-2"
+                  [routerLink]="[importsRoute, sibling.public_id]"
+                  [queryParams]="returnParams()"
+                  >{{ copy.goToPart1 }}</a
+                >
+              </div>
+            }
+          </app-alert-banner>
+        </div>
+      }
+      @if (aiUnavailable()) {
+        <div tabindex="-1" class="focus:outline-none" data-pending="ai_unavailable">
+          <app-alert-banner tone="token" variant="info" icon="sparkles" [heading]="copy.aiUnavailable">
+            {{ copy.aiUnavailableHelp }}
+            @if (!review.readOnly()) {
+              <div bannerActions class="mt-2 flex flex-wrap gap-2">
+                @if (offers('manual_entry')) {
+                  <app-button variant="outline" size="sm" (clicked)="writeByHand(unread())">
+                    <app-icon slot="icon" name="pencil" [size]="14" />
+                    {{ copy.writeByHand }}
+                  </app-button>
+                }
+                @if (offers('skip_ai')) {
+                  <app-button variant="outline" size="sm" [loading]="run.busy() === 'ai'" (clicked)="skipAi()">{{
+                    actionLabels.skip_ai
+                  }}</app-button>
+                }
+              </div>
+            }
+          </app-alert-banner>
+        </div>
+      } @else if (withoutAi().length > 0) {
+        <div class="flex flex-wrap items-center gap-2 text-sm text-text-primary" data-testid="without-ai">
+          <app-icon name="info" [size]="14" aria-hidden="true" />
+          <span class="min-w-0">{{ copy.withoutAi }}</span>
+          @if (!review.readOnly()) {
+            <app-button variant="outline" size="sm" (clicked)="writeByHand(withoutAi())">
+              <app-icon slot="icon" name="pencil" [size]="14" />
+              {{ copy.writeByHand }}
+            </app-button>
+          }
+        </div>
+      }
+      @if (failedPages().length > 0) {
+        <div tabindex="-1" class="focus:outline-none" data-pending="failed_ai">
+          <app-alert-banner tone="token" variant="warning" icon="alert-triangle">
+            <ul class="flex flex-col gap-1">
+              @for (problem of failedPages(); track problem.key) {
+                <li>{{ problem.text }}</li>
+              }
+            </ul>
+            @if (!review.readOnly()) {
+              <div bannerActions class="mt-2 flex flex-wrap gap-2">
+                @if (offers('retry_pages')) {
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [loading]="asking() === 'retry'"
+                    (clicked)="askReread('retry', { selector: 'failed_ai' })"
+                  >
+                    <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                    {{ actionLabels.retry_pages }}
+                  </app-button>
+                }
+                @if (offers('exclude_pages')) {
+                  <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="excludeFailed()">
+                    <app-icon slot="icon" name="eye-off" [size]="14" />
+                    {{ actionLabels.exclude_pages }}
+                  </app-button>
+                }
+                @if (offers('manual_entry')) {
+                  <app-button variant="outline" size="sm" (clicked)="writeByHand(failedManual())">
+                    <app-icon slot="icon" name="pencil" [size]="14" />
+                    {{ actionLabels.manual_entry }}
+                  </app-button>
+                }
+              </div>
+            }
+          </app-alert-banner>
+        </div>
+      }
+      @for (problem of rereadFailed(); track problem.key) {
+        <p class="flex items-start gap-1.5 text-sm text-text-primary" data-testid="reread-failed">
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" aria-hidden="true" />
+          {{ problem.text }}
+        </p>
+      }
+      @for (empty of emptyManual(); track empty.table_id) {
+        <div tabindex="-1" class="focus:outline-none" [attr.data-pending]="'manual:' + empty.table_id">
+          <app-alert-banner tone="token" variant="warning" icon="alert-triangle">
+            {{ empty.text }}
+            @if (!review.readOnly()) {
+              <div bannerActions class="mt-2 flex flex-wrap gap-2">
+                <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="writeEmpty(empty.table_id)">
+                  <app-icon slot="icon" name="pencil" [size]="14" />
+                  {{ copy.writeIt }}
+                </app-button>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  [loading]="review.saving()"
+                  (clicked)="excludePage(empty.source_id, empty.page)"
+                >
+                  <app-icon slot="icon" name="eye-off" [size]="14" />
+                  {{ copy.excludeOnePage }}
+                </app-button>
+              </div>
+            }
           </app-alert-banner>
         </div>
       }
@@ -281,7 +491,23 @@ interface ActionCard {
         (filesAdded)="run.addFiles($event)"
         (removeSource)="run.removeSource($event)"
         (removeLocal)="run.removeFile($event)"
+        [divided]="!!review.view()?.split || rowLimitCard()"
+        [splitting]="run.busy() === 'split'"
+        [registering]="review.registering()"
         (importSheet)="review.setTarget($event.table_id, $event.target)"
+        (split)="run.split()"
+        (fileCorrected)="run.addFiles([$event.file], $event.source_id)"
+        (writeByHand)="writeByHand(pagesOf($event))"
+        (registerDocument)="review.registerDocument($event)"
+      />
+
+      <!-- 4 · What was found and how it is related -->
+      <app-import-relations-map
+        [tables]="review.tables()"
+        [relations]="review.view()?.relations ?? []"
+        [readOnly]="review.readOnly()"
+        (openTable)="showTable($event)"
+        (relate)="openRelations()"
       />
 
       @if (allOut()) {
@@ -315,13 +541,51 @@ interface ActionCard {
                 <span>{{ card.title }}</span>
               </h3>
               @for (other of card.runs; track other.public_id) {
-                <a
-                  class="w-fit text-xs font-semibold text-primary-on-tint underline underline-offset-2"
-                  [routerLink]="['/admin/settings/imports', other.public_id]"
-                  >{{ copy.openImport(other.number) }} · {{ copy.rowsRead(other.rows) }}</a
-                >
+                <div class="flex flex-wrap items-center gap-2">
+                  <a
+                    class="w-fit text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+                    [routerLink]="[importsRoute, other.public_id]"
+                    [queryParams]="returnParams()"
+                    >{{ copy.openImport(other.number) }} · {{ copy.rowsRead(other.rows) }}</a
+                  >
+                  @if (!review.readOnly()) {
+                    <app-button
+                      variant="outline-danger"
+                      size="sm"
+                      [ariaLabel]="copy.discardOtherOf(other.number)"
+                      (clicked)="discarding.set(other)"
+                      >{{ copy.discardOther }}</app-button
+                    >
+                  }
+                </div>
               }
-              @if (card.canRetry && !review.readOnly()) {
+              @if (card.kind === 'fiscal_not_ready') {
+                <a
+                  class="inline-flex w-fit items-center gap-1 rounded-md text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+                  target="_blank"
+                  rel="noopener"
+                  routerLink="/admin/accounting"
+                >
+                  {{ copy.goToAccounting }}
+                  <span class="sr-only">, {{ copy.match.openHint }}</span>
+                  <app-icon name="external-link" [size]="12" aria-hidden="true" />
+                </a>
+              }
+              @if (card.kind === 'row_limit' && !review.readOnly()) {
+                <div class="flex flex-wrap gap-2">
+                  @if (card.source_id !== null) {
+                    <app-button variant="outline" size="sm" (clicked)="files()?.pickCorrected(card.source_id)">
+                      <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                      {{ copy.uploadReduced }}
+                    </app-button>
+                  }
+                  <app-button variant="ghost" size="sm" (clicked)="run.discardOpen.set(true)">
+                    <app-icon slot="icon" name="trash-2" [size]="14" />
+                    {{ discardLabel }}
+                  </app-button>
+                </div>
+              }
+              @if (card.kind !== 'row_limit' && !review.readOnly()) {
                 <div>
                   <app-button
                     variant="outline"
@@ -342,6 +606,7 @@ interface ActionCard {
               [busy]="review.saving()"
               [readOnly]="review.readOnly()"
               (answer)="onDecide(card.decision, $event)"
+              (correctFile)="correctFileOf(card.decision)"
             />
           }
           @for (group of pendingColumns(); track group.table_id) {
@@ -392,6 +657,7 @@ interface ActionCard {
                     [title]="line.text.title"
                     [busy]="review.saving()"
                     (answer)="onDecide(line.decision, $event)"
+                    (correctFile)="correctFileOf(line.decision)"
                   />
                 } @else {
                   <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-text-primary">
@@ -440,6 +706,19 @@ interface ActionCard {
             </p>
           }
 
+          <!-- 8 · Data of the document -->
+          @if (hasDocument()) {
+            <app-import-document-header
+              tabindex="-1"
+              class="focus:outline-none"
+              [attr.data-pending]="'header:' + table.table_id"
+              [table]="table"
+              [busy]="review.saving()"
+              [readOnly]="review.readOnly()"
+              (saved)="saveHeader(table.table_id, $event)"
+            />
+          }
+
           <!-- 9 · Bar of the table -->
           <div class="flex flex-wrap items-end gap-2">
             @for (key of [table.table_id + ':' + review.refused()]; track key) {
@@ -468,8 +747,26 @@ interface ActionCard {
             }
             @if (table.target) {
               <app-button variant="outline" size="sm" (clicked)="openColumns(table.table_id, null)">
-                <app-icon slot="icon" name="columns" [size]="14" />
+                <app-icon slot="icon" name="columns-2" [size]="14" />
                 {{ copy.columns }}
+              </app-button>
+            }
+            @if (tableRelated()) {
+              <app-button variant="outline" size="sm" (clicked)="openRelations()">
+                <app-icon slot="icon" name="link" [size]="14" />
+                {{ copy.relations.list }}
+              </app-button>
+            }
+            @if (viewSource() && !viewerOpen()) {
+              <app-button variant="outline" size="sm" data-viewer (clicked)="openViewer()">
+                <app-icon slot="icon" name="eye" [size]="14" />
+                {{ copy.viewer.open }}
+              </app-button>
+            }
+            @if (table.handoff_url && primary().kind !== 'assistant' && !review.readOnly()) {
+              <app-button variant="outline" size="sm" (clicked)="handOff(table.handoff_url)">
+                <app-icon slot="icon" name="arrow-right" [size]="14" />
+                {{ handOffLabel(table.handoff_url) }}
               </app-button>
             }
           </div>
@@ -504,7 +801,38 @@ interface ActionCard {
                   class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-error/25 bg-error/5 p-2 text-xs text-text-primary"
                 >
                   <span class="min-w-0">{{ copy.errorGroup(group.count, group.message) }}</span>
-                  @if (group.column !== null || group.field === null) {
+                  @if (group.account) {
+                    <span class="flex flex-wrap gap-2">
+                      @if (group.column !== null) {
+                        <app-button variant="outline" size="sm" (clicked)="askValue(group)">
+                          <app-icon slot="icon" name="pencil" [size]="14" />
+                          {{ copy.accountMissing }}
+                        </app-button>
+                      }
+                      @if (canCreateAccount) {
+                        <app-button
+                          variant="outline"
+                          size="sm"
+                          [loading]="review.saving()"
+                          (clicked)="createAccount(group)"
+                        >
+                          <app-icon slot="icon" name="plus" [size]="14" />
+                          {{ copy.createInChart }}
+                        </app-button>
+                      } @else {
+                        <a
+                          class="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+                          target="_blank"
+                          rel="noopener"
+                          routerLink="/admin/accounting/chart-of-accounts"
+                        >
+                          {{ copy.createInChart }}
+                          <span class="sr-only">, {{ copy.match.openHint }}</span>
+                          <app-icon name="external-link" [size]="12" aria-hidden="true" />
+                        </a>
+                      }
+                    </span>
+                  } @else if (group.column !== null || group.field === null) {
                     <span class="flex flex-wrap gap-2">
                       @if (group.column !== null) {
                         <app-button variant="outline" size="sm" (clicked)="askValue(group)">
@@ -537,55 +865,86 @@ interface ActionCard {
               </div>
             </app-alert-banner>
           }
-          @if (review.rows(); as page) {
-            @if (page.rows.length > 0 && review.columns()) {
-              <app-import-table-editor
-                [page]="page"
-                [tableColumns]="review.columns()"
-                [target]="table.target"
-                [label]="tableName()"
-                [undecided]="undecided()"
-                [busy]="review.saving() || review.rowsLoading()"
-                [readOnly]="review.readOnly()"
-                (cellsEdited)="onCells($event)"
-                (excludedChange)="onExcluded($event)"
-                (pageChange)="review.setPage($event)"
-                (openColumns)="openColumns(table.table_id, $event)"
-                (nextPending)="nextPending()"
-              >
-                @if (choosable() && !review.readOnly()) {
-                  <app-import-choice-for-all
-                    choiceForAll
-                    [table]="table"
-                    [busy]="review.saving()"
-                    (chosen)="onChoiceForAll($event)"
-                  />
-                }
-                <ng-template #rowChoice let-row>
-                  <app-import-row-choice
-                    [row]="row"
+          <div [class]="viewerOpen() && panel() ? 'grid grid-cols-3 items-start gap-3' : ''">
+            <div [class]="viewerOpen() && panel() ? 'col-span-2 min-w-0' : ''">
+              @if (review.rows(); as page) {
+                @if ((page.rows.length > 0 || table.extracted_by === 'manual') && review.columns()) {
+                  <app-import-table-editor
+                    [page]="page"
+                    [tableColumns]="review.columns()"
                     [target]="table.target"
-                    [columns]="review.columns()"
+                    [label]="tableName()"
+                    [undecided]="undecided()"
+                    [busy]="review.saving() || review.rowsLoading()"
                     [readOnly]="review.readOnly()"
-                    [inGrid]="wide()"
-                    (chosen)="onRowChoice(row, $event)"
-                    (writeKey)="editor()?.editField(row.row_ref, $event)"
-                  />
-                </ng-template>
-              </app-import-table-editor>
-              @if (ignoredColumns() > 0) {
-                <p class="text-xs text-text-secondary" data-testid="ignored-columns">
-                  {{ copy.ignoredColumns(ignoredColumns()) }}
-                </p>
+                    (cellsEdited)="onCells($event)"
+                    (excludedChange)="onExcluded($event)"
+                    (pageChange)="review.setPage($event)"
+                    (openColumns)="openColumns(table.table_id, $event)"
+                    [manual]="table.extracted_by === 'manual'"
+                    (addRow)="addRow(table.table_id)"
+                    (removeRow)="review.removeRow(table.table_id, $event)"
+                    (rowFocused)="lookAt($event)"
+                    (nextPending)="nextPending()"
+                  >
+                    @if (table.extracted_by === 'manual' && viewSource(); as source) {
+                      <ng-template #rowPhoto>
+                        <app-import-page-photo [source]="source" [page]="tablePage()" [reader]="reader" />
+                      </ng-template>
+                    }
+                    @if (choosable() && !review.readOnly()) {
+                      <app-import-choice-for-all
+                        choiceForAll
+                        [table]="table"
+                        [busy]="review.saving()"
+                        (chosen)="onChoiceForAll($event)"
+                      />
+                    }
+                    <ng-template #rowChoice let-row>
+                      <app-import-row-choice
+                        [row]="row"
+                        [target]="table.target"
+                        [columns]="review.columns()"
+                        [readOnly]="review.readOnly()"
+                        [inGrid]="wide()"
+                        (chosen)="onRowChoice(row, $event)"
+                        (writeKey)="editor()?.editField(row.row_ref, $event)"
+                      />
+                    </ng-template>
+                  </app-import-table-editor>
+                  @if (ignoredColumns() > 0) {
+                    <p class="text-xs text-text-secondary" data-testid="ignored-columns">
+                      {{ copy.ignoredColumns(ignoredColumns()) }}
+                    </p>
+                  }
+                } @else if (page.rows.length === 0) {
+                  <p class="py-6 text-center text-sm text-text-secondary">
+                    {{ review.filter() === 'all' ? copy.noRowsAtAll : copy.noRows }}
+                  </p>
+                }
+              } @else if (table.target && !review.rowsFailed()) {
+                <div class="h-40 w-full rounded-2xl bg-text-secondary/10 motion-safe:animate-pulse" aria-hidden="true"></div>
               }
-            } @else if (page.rows.length === 0) {
-              <p class="py-6 text-center text-sm text-text-secondary">
-                {{ review.filter() === 'all' ? copy.noRowsAtAll : copy.noRows }}
-              </p>
+            </div>
+            @if (viewSource(); as source) {
+              <app-import-page-viewer
+                [isOpen]="viewerOpen()"
+                [page]="viewerPage()"
+                [source]="source"
+                [reader]="reader"
+                [extractedBy]="table.extracted_by"
+                [row]="lookedValues()"
+                [canImprove]="canImprove()"
+                [busy]="review.saving() || asking() === 'improve'"
+                [readOnly]="review.readOnly()"
+                (isOpenChange)="onViewer($event)"
+                (pageChange)="viewerPage.set($event)"
+                (exclude)="excludePage(source.source_id, $event)"
+                (writeByHand)="writeByHand([{ source, page: $event }])"
+                (improve)="askReread('improve', { pages: [{ source_id: source.source_id, n: $event }] })"
+              />
             }
-          } @else if (table.target && !review.rowsFailed()) {
-            <div class="h-40 w-full rounded-2xl bg-text-secondary/10 motion-safe:animate-pulse" aria-hidden="true"></div>
-          }
+          </div>
         </section>
       }
 
@@ -598,9 +957,22 @@ interface ActionCard {
           role="group"
           [attr.aria-label]="copy.barLabel"
         >
-          <p class="text-xs text-text-secondary" aria-live="polite" data-testid="counters">
-            {{ copy.counters(summary().errors, decisionCount()) }}
-          </p>
+          <div class="flex flex-wrap items-center gap-2">
+            <p class="flex flex-wrap items-center gap-1 text-xs text-text-secondary" aria-live="polite" data-testid="counters">
+              @if (summary().errors > 0) {
+                <app-icon name="alert-circle" [size]="12" class="text-error" aria-hidden="true" />
+              }
+              <span>{{ copy.errorsCount(summary().errors) }}</span>
+              <span aria-hidden="true"> · </span>
+              @if (decisionCount() > 0) {
+                <app-icon name="help-circle" [size]="12" aria-hidden="true" />
+              }
+              <span>{{ copy.decisionsCount(decisionCount()) }}</span>
+            </p>
+            @if (aiRun(); as view) {
+              <app-import-ai-usage-chip [run]="view" (topupPurchased)="run.refresh()" />
+            }
+          </div>
           <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             @if (blockers().length > 0 || summary().errors > 0) {
               <app-button variant="ghost" size="sm" (clicked)="nextPending()">
@@ -615,8 +987,10 @@ interface ActionCard {
               [loading]="run.busy() === 'analyze'"
               data-testid="primary"
               (clicked)="onPrimary()"
-              >{{ primary().label }}</app-button
             >
+              <app-icon slot="icon" [name]="primaryIcons[primary().kind]" [size]="16" />
+              {{ primary().label }}
+            </app-button>
           </div>
         </div>
       }
@@ -630,15 +1004,61 @@ interface ActionCard {
       [busy]="review.saving()"
       [readOnly]="review.readOnly()"
       [resetKey]="review.refused()"
+      [rows]="review.rows()?.rows ?? []"
+      [canImprove]="canImprove() && review.table()?.extracted_by !== 'manual'"
+      (adjust)="adjust($event)"
+      (undoSplit)="undoSplit($event)"
+      (improve)="improveTable()"
       (fieldChange)="onColumn($event)"
       (decide)="review.decide($event.decision, $event.answer.value, $event.answer.typed)"
     />
     <app-import-bulk-value-modal
       [(isOpen)]="valueOpen"
       [field]="valueGroup()?.label ?? ''"
+      [spec]="valueField()"
       [count]="valueGroup()?.count ?? null"
       (applied)="applyValue($event)"
     />
+    <app-import-relation-modal
+      [(isOpen)]="relationsOpen"
+      [table]="review.table()"
+      [tables]="review.tables()"
+      [columns]="review.allColumns()"
+      [relations]="review.view()?.relations ?? []"
+      [busy]="review.saving()"
+      [readOnly]="review.readOnly()"
+      (saved)="saveRelation($event)"
+    />
+    <app-import-manual-entry
+      [(isOpen)]="manualOpen"
+      [pages]="manualPages()"
+      [modules]="moduleOptions"
+      [reader]="reader"
+      [busy]="review.saving()"
+      (started)="startManual($event)"
+    />
+    @if (reread(); as ask) {
+      <app-import-reread-confirm
+        [preview]="ask.preview"
+        [kind]="ask.kind"
+        [available]="review.view()?.ai_consent?.available ?? null"
+        (confirmed)="confirmReread(ask)"
+        (closed)="reread.set(null)"
+      />
+    }
+    @if (discarding(); as other) {
+      <app-confirmation-modal
+        [isOpen]="true"
+        [title]="copy.discardOtherOf(other.number)"
+        [message]="discardMessage"
+        [confirmText]="copy.discardOther"
+        [cancelText]="copy.cancel"
+        confirmVariant="danger"
+        (confirm)="discardOther(other)"
+        (cancel)="discarding.set(null)"
+        (dismissed)="discarding.set(null)"
+      />
+    }
   `,
 })
 export class ReviewStepComponent {
@@ -649,14 +1069,23 @@ export class ReviewStepComponent {
   private readonly toast = inject(ToastService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
+  private readonly router = inject(Router);
   readonly editor = viewChild(ImportTableEditorComponent);
+  readonly files = viewChild(ImportFilesPanelComponent);
   readonly wide = inject(IMPORT_WIDE_SCREEN);
+  readonly panel = inject(IMPORT_PANEL_SCREEN);
 
   /** Nothing blocks the primary: whoever confirms (u5-04a) takes it from here. */
   readonly confirmRequested = output<'load' | 'save_only'>();
 
   readonly copy = IMPORT_REVIEW_COPY;
   readonly targetLabels = IMPORT_TARGET_LABELS;
+  readonly actionLabels = IMPORT_ACTION_LABELS;
+  readonly discardLabel = IMPORT_COMMON_COPY.discard;
+  readonly discardMessage = IMPORT_COMMON_COPY.discardConfirmMessage;
+  readonly importsRoute = IMPORTS_BASE_ROUTE;
+  readonly canCreateAccount = importTargetEnabled('chart_of_accounts');
+  readonly primaryIcons = { analyze: 'arrow-right', save: 'save', load: 'upload', assistant: 'arrow-right' } as const;
   readonly thousands = importThousands;
   readonly panelId = 'import-review-table';
 
@@ -732,7 +1161,9 @@ export class ReviewStepComponent {
   });
   /** Nothing loads: the file is only kept, and the server asks for no required column nor account. */
   readonly saveOnly = computed(() => this.review.view()?.confirm_mode === 'save_only');
-  readonly nothingToLoad = computed(() => this.saveOnly() && this.pendingAnalysis().length === 0);
+  readonly nothingToLoad = computed(
+    () => this.saveOnly() && this.pendingAnalysis().length === 0 && this.primary().kind !== 'assistant',
+  );
   readonly nothingText = computed(() => {
     const sum = this.summary();
     return this.copy.nothingToLoad(
@@ -796,8 +1227,70 @@ export class ReviewStepComponent {
         : this.copy.noPermission(IMPORT_TARGET_LABELS[missing.target]),
     })),
   );
-  private readonly rowLimits = computed(() => (this.review.view()?.sources ?? []).filter((source) => !!source.row_limit));
-  private readonly pendingAnalysis = computed(() => importPendingAnalysis(this.review.view()?.sources ?? []));
+  private readonly rowLimits = computed(() => importRowLimited(this.review.view()));
+  private readonly pendingAnalysis = computed(() =>
+    importPendingAnalysis(this.review.view()?.sources ?? [], !!this.review.view()?.split),
+  );
+
+  // ─── Parts, pages and AI ──────────────────────────────────────────────────
+
+  readonly part = computed(() => {
+    const split = this.review.view()?.split;
+    if (!split) return null;
+    return {
+      label: this.copy.part(split.part, split.total),
+      sibling: split.siblings.find((sibling) => sibling.part !== split.part) ?? null,
+    };
+  });
+  readonly blockedByPart = computed(() => !!this.review.view()?.split?.blocked_by_part);
+  /** The list the person came from goes with them to the other import. */
+  readonly returnParams = computed(() => ({ return: this.run.returnTo() ?? undefined }));
+
+  readonly aiUnavailable = computed(() => this.review.view()?.needs_input_reason === 'ai_unavailable');
+  readonly unread = computed(() => importUnreadPages(this.review.view()?.sources ?? []));
+  /** «Seguir sin IA» takes the pages out of the wait; they can still be written in this visit. */
+  private readonly skipped = signal<readonly { source_id: number; page: number }[]>([]);
+  readonly withoutAi = computed<ImportManualPage[]>(() => {
+    const view = this.review.view();
+    if (!view || view.ai_plan_enabled || !this.withPages()) return [];
+    const done = new Set(
+      view.tables.filter((table) => table.extracted_by === 'manual').map((table) => `${table.source_id}:${importTablePage(table)}`),
+    );
+    const skipped = this.skipped().flatMap(({ source_id, page }) => {
+      const source = view.sources.find((entry) => entry.source_id === source_id);
+      return source && !source.pages_unread.includes(page) ? [{ source, page }] : [];
+    });
+    return [...this.unread(), ...skipped].filter(({ source, page }) => !done.has(`${source.source_id}:${page}`));
+  });
+  private readonly withPages = computed(() => (this.review.view()?.sources ?? []).some((source) => importHasPages(source)));
+
+  readonly failedPages = computed(() => this.problems('pages_failed_ai', this.copy.failedPages));
+  readonly rereadFailed = computed(() => this.problems('pages_reread_failed', this.copy.rereadFailed));
+  readonly failedManual = computed<ImportManualPage[]>(() =>
+    (this.review.view()?.sources ?? []).flatMap((source) => source.pages_failed_ai.map(({ page }) => ({ source, page }))),
+  );
+  readonly emptyManual = computed(() =>
+    this.review
+      .tables()
+      .filter(importEmptyManual)
+      .map((table) => {
+        const page = importTablePage(table) ?? 1;
+        const file = this.sourceOf(table.source_id)?.file_name ?? '';
+        return {
+          table_id: table.table_id,
+          source_id: table.source_id,
+          page,
+          text: this.copy.emptyManual(importPageList([page]), file),
+        };
+      }),
+  );
+
+  /** The AI line: only while the importer uses AI and this import has something to say (D21). */
+  readonly aiRun = computed(() => {
+    const view = this.review.view();
+    if (!view || !importAiOn()) return null;
+    return view.counters.ai_tokens > 0 || !!view.ai_consent || !!view.classifier_estimate || this.withPages() ? view : null;
+  });
 
   // ─── Decisions ────────────────────────────────────────────────────────────
 
@@ -808,20 +1301,28 @@ export class ReviewStepComponent {
   });
   private readonly open = computed(() => this.decisions().filter((decision) => decision.status === 'open'));
 
+  /** The file could not be divided: its card has the ways out, instead of the notice in «Archivos». */
+  readonly rowLimitCard = computed(
+    () =>
+      this.open().some((decision) => decision.kind === 'row_limit') &&
+      this.rowLimits().every((source) => !source.row_limit?.can_split),
+  );
+
   readonly openCards = computed(() =>
     this.open()
       .filter((decision) => !importIsActionDecision(decision) && !importIsColumnDecision(decision))
       .map((decision) => ({ decision, text: this.textOf(decision) })),
   );
 
-  /** `row_limit` has its own notice with «Quitar archivo» in «Archivos» while a file carries it. */
+  /** `row_limit` has its own notice in «Archivos» while the file can be divided. */
   readonly actionCards = computed<ActionCard[]>(() =>
     this.open()
-      .filter((decision) => importIsActionDecision(decision) && !(decision.kind === 'row_limit' && this.rowLimits().length > 0))
+      .filter((decision) => importIsActionDecision(decision) && (decision.kind !== 'row_limit' || this.rowLimitCard()))
       .map((decision) => ({
         id: decision.id,
         title: this.textOf(decision).title,
-        canRetry: decision.kind === 'staging_capacity',
+        kind: decision.kind,
+        source_id: this.rowLimits()[0]?.source_id ?? this.review.view()?.sources[0]?.source_id ?? null,
         runs: Array.isArray(decision.details?.['runs']) ? (decision.details['runs'] as ActionCard['runs']) : [],
       })),
   );
@@ -879,6 +1380,7 @@ export class ReviewStepComponent {
 
   // ─── Table ────────────────────────────────────────────────────────────────
 
+  private readonly tableId = computed(() => this.review.table()?.table_id ?? null);
   readonly tableName = computed(() => {
     const table = this.review.table();
     return table ? importTableName(table, this.review.view()?.sources ?? []) : '';
@@ -976,10 +1478,58 @@ export class ReviewStepComponent {
       ).length,
   );
 
+  // ─── Document of the table ────────────────────────────────────────────────
+
+  readonly hasDocument = computed(() => {
+    const table = this.review.table();
+    const check = table?.document_check;
+    return (
+      (table?.document_header?.fields.length ?? 0) > 0 ||
+      (check?.header_doubts.length ?? 0) > 0 ||
+      check?.total?.balanced === false ||
+      check?.debit_credit?.balanced === false
+    );
+  });
+  /** The file of the open table, when it has pages to look at. */
+  readonly viewSource = computed(() => {
+    const source = this.sourceOf(this.review.table()?.source_id);
+    return importHasPages(source) ? (source ?? null) : null;
+  });
+  readonly tablePage = computed(() => {
+    const table = this.review.table();
+    const first = this.review.rows()?.rows.map((row) => importRowPage(row.row_ref)).find((page) => page !== null);
+    return (table && importTablePage(table)) ?? first ?? 1;
+  });
+  readonly reader: ImportPageReader = (source, page) => this.review.page(source, page);
+  readonly viewerOpen = signal(false);
+  readonly viewerPage = signal(1);
+  private readonly looked = signal<ImportReviewRow | null>(null);
+  readonly lookedValues = computed(() => (this.looked()?.cells ?? []).map((cell) => cell.value));
+  readonly canImprove = computed(
+    () => !!this.review.view()?.ai_plan_enabled && importAiOn() && !!this.viewSource() && !this.aiUnavailable(),
+  );
+  readonly tableRelated = computed(() =>
+    (this.review.view()?.relations ?? []).some((relation) => relation.from_table_id === this.review.table()?.table_id),
+  );
+
+  readonly relationsOpen = signal(false);
+  readonly manualOpen = signal(false);
+  readonly manualPages = signal<readonly ImportManualPage[]>([]);
+  /** A row just added: it is written as soon as its page arrives. */
+  private readonly wantedRow = signal<string | null>(null);
+  /** Data that go into a row just added. */
+  private prefill: Readonly<Record<string, string>> | null = null;
+  readonly reread = signal<RereadAsk | null>(null);
+  readonly asking = signal<ImportRereadKind | null>(null);
+  readonly discarding = signal<ActionCard['runs'][number] | null>(null);
+
   readonly columnsOpen = signal(false);
   readonly focusColumn = signal<string | null>(null);
   readonly valueOpen = signal(false);
   readonly valueGroup = signal<ImportErrorGroup | null>(null);
+  readonly valueField = computed<ImportReviewField | null>(
+    () => this.review.columns()?.fields.find((field) => field.key === this.valueGroup()?.field) ?? null,
+  );
 
   /** «Siguiente pendiente» asked for a row to fix and its page is still coming. */
   private readonly wantsError = signal(false);
@@ -989,6 +1539,34 @@ export class ReviewStepComponent {
       if (!this.wantsError() || !this.review.rowsCurrent()) return;
       untracked(() => this.wantsError.set(false));
       this.afterRender(() => this.editor()?.focusFirstError());
+    });
+    // Written by hand from «Analizando»: the table goes on here.
+    effect(() => {
+      const manual = this.run.manualTable();
+      if (!manual || !this.review.tables().some((table) => table.table_id === manual.table_id)) return;
+      untracked(() => {
+        this.run.manualTable.set(null);
+        this.review.openTable(manual.table_id);
+        this.wantedRow.set(manual.row_ref);
+      });
+    });
+    effect(() => {
+      const wanted = this.wantedRow();
+      const row = wanted && this.review.rows()?.rows.find((entry) => entry.row_ref === wanted);
+      if (!row || !this.review.columns()) return;
+      untracked(() => {
+        this.wantedRow.set(null);
+        this.fillRow(row);
+      });
+      this.afterRender(() => this.editor()?.writeRow(row.row_ref));
+    });
+    // Another table is another document: the page on screen is the one it was read from.
+    effect(() => {
+      if (!this.tableId()) return;
+      untracked(() => {
+        this.looked.set(null);
+        this.viewerPage.set(this.tablePage());
+      });
     });
   }
 
@@ -1002,7 +1580,10 @@ export class ReviewStepComponent {
     return [
       ...(this.review.conflict() ? [{ key: 'conflict' }] : []),
       ...(this.subscriptionOff() ? [{ key: 'subscription' }] : []),
-      ...this.rowLimits().map((source) => ({ key: `row_limit:${source.source_id}` })),
+      ...(this.blockedByPart() ? [{ key: 'split' }] : []),
+      ...(this.aiUnavailable() ? [{ key: 'ai_unavailable' }] : []),
+      ...(this.failedPages().length > 0 ? [{ key: 'failed_ai' }] : []),
+      ...(this.rowLimitCard() ? [] : this.rowLimits().map((source) => ({ key: `row_limit:${source.source_id}` }))),
       ...(this.pendingAnalysis().length > 0 ? [{ key: 'analysis' }] : []),
       ...this.permissions().map((entry) => ({ key: entry.key })),
       ...(this.stockBlock() ? [{ key: 'stock' }] : []),
@@ -1013,12 +1594,31 @@ export class ReviewStepComponent {
         .tables()
         .filter((table) => !this.saveOnly() && (columns[table.table_id]?.required_missing.length ?? 0) > 0)
         .map((table) => ({ key: `required:${table.table_id}`, table_id: table.table_id })),
+      ...this.review
+        .tables()
+        .filter((table) => importTableLoads(table) && importMissingHeader(table).length > 0)
+        .map((table) => ({ key: `header:${table.table_id}`, table_id: table.table_id })),
+      ...this.emptyManual()
+        .filter((empty) => !this.warned().has(empty.table_id))
+        .map((empty) => ({ key: `manual:${empty.table_id}` })),
     ];
   });
 
-  readonly primary = computed<{ kind: 'analyze' | 'save' | 'load'; label: string }>(() => {
+  /** Empty tables the person was already taken to: loading without them is then their choice. */
+  private readonly warned = signal<ReadonlySet<string>>(new Set<string>());
+
+  /** Lines for an assistant and nothing else to load (§5.3). */
+  private readonly handOffUrl = computed(() => {
+    const tables = this.review.tables();
+    if (tables.some((table) => importTableLoads(table))) return null;
+    return tables.find((table) => table.delivery === 'assistant' && !!table.handoff_url)?.handoff_url ?? null;
+  });
+
+  readonly primary = computed<{ kind: 'analyze' | 'save' | 'load' | 'assistant'; label: string }>(() => {
     const waiting = this.pendingAnalysis().length;
     if (waiting > 0 && this.rowLimits().length === 0) return { kind: 'analyze', label: IMPORT_UPLOAD_COPY.analyze(waiting) };
+    const handOff = this.handOffUrl();
+    if (handOff) return { kind: 'assistant', label: this.handOffLabel(handOff) };
     if (this.saveOnly()) return { kind: 'save', label: this.copy.saveFile };
     return { kind: 'load', label: this.copy.load(this.summary().create + this.summary().update + this.summary().replace) };
   });
@@ -1031,8 +1631,16 @@ export class ReviewStepComponent {
       await this.run.analyze();
       return;
     }
+    const handOff = this.handOffUrl();
+    if (handOff && this.primary().kind === 'assistant') {
+      this.handOff(handOff);
+      return;
+    }
     const [first] = this.blockers();
     if (first) {
+      if (first.key.startsWith('manual:')) {
+        this.warned.update((warned) => new Set([...warned, first.key.slice('manual:'.length)]));
+      }
       this.lastPending = { key: first.key, index: 0 };
       this.goTo(first);
       return;
@@ -1068,6 +1676,11 @@ export class ReviewStepComponent {
 
   private focusPending(key: string): void {
     const zone = this.find('data-pending', key);
+    if (key.startsWith('header:')) {
+      const empty = zone?.querySelector<HTMLElement>('[data-header] input:placeholder-shown, [data-header] [aria-invalid="true"]');
+      (empty ?? zone)?.focus();
+      return;
+    }
     const target = zone?.matches('app-import-decision-card') ? zone.querySelector<HTMLElement>('h3') : zone;
     target?.scrollIntoView({ block: 'center' });
     target?.focus({ preventScroll: true });
@@ -1163,6 +1776,11 @@ export class ReviewStepComponent {
     const table = this.review.table();
     const group = this.valueGroup();
     if (!table || !group?.column) return;
+    if (group.account) {
+      // One account for the rows that bring this code, not for every missing one.
+      for (const row of group.account.rows) void this.review.editRow(table.table_id, row, { [group.column]: value });
+      return;
+    }
     void this.review.editRows(table.table_id, {
       filter: { error_code: group.code, column: group.column },
       set: { column: group.column, value },
@@ -1178,7 +1796,236 @@ export class ReviewStepComponent {
     });
   }
 
+  // ─── Relations, document and pages ────────────────────────────────────────
+
+  showTable(tableId: string): void {
+    this.review.openTable(tableId);
+    this.afterRender(() => {
+      const panel = this.host.nativeElement.querySelector<HTMLElement>(`#${this.panelId}`);
+      panel?.scrollIntoView({ block: 'start' });
+    });
+  }
+
+  openRelations(): void {
+    this.relationsOpen.set(true);
+  }
+
+  async saveRelation(change: ImportRelationChange): Promise<void> {
+    const { table_id, ...relation } = change;
+    if (!(await this.review.setRelation(table_id, relation))) return;
+    this.relationsOpen.set(false);
+    this.review.announcement.set(this.copy.relations.saved);
+  }
+
+  async saveHeader(tableId: string, fields: Record<string, ImportHeaderChange>): Promise<void> {
+    if (await this.review.setHeader(tableId, fields)) this.review.announcement.set(this.copy.document.saved);
+  }
+
+  adjust(op: ImportLayoutOp): void {
+    const table = this.review.table();
+    if (table) void this.review.adjust(table.table_id, op);
+  }
+
+  undoSplit(column: number): void {
+    const table = this.review.table();
+    if (table) void this.review.undoSplit(table.table_id, column);
+  }
+
+  openViewer(): void {
+    this.viewerPage.set(this.pageOfLooked() ?? this.tablePage());
+    this.viewerOpen.set(true);
+    if (this.panel()) this.afterRender(() => this.host.nativeElement.querySelector<HTMLElement>('app-import-page-viewer h2')?.focus());
+  }
+
+  onViewer(open: boolean): void {
+    this.viewerOpen.set(open);
+    if (!open && this.panel()) {
+      this.afterRender(() => this.host.nativeElement.querySelector<HTMLElement>('[data-viewer] button')?.focus());
+    }
+  }
+
+  /** The original follows the row being looked at. */
+  lookAt(row: ImportReviewRow): void {
+    this.looked.set(row);
+    const page = this.pageOfLooked();
+    if (page !== null) this.viewerPage.set(page);
+  }
+
+  offers(action: ImportRunActionId): boolean {
+    return !this.review.readOnly() && !!this.review.view()?.available_actions.includes(action);
+  }
+
+  async skipAi(): Promise<void> {
+    const waiting = this.unread().map(({ source, page }) => ({ source_id: source.source_id, page }));
+    if (await this.run.readWithAi({ mode: 'skip' })) this.skipped.set(waiting);
+  }
+
+  pagesOf({ source_id, pages }: { source_id: number; pages: readonly number[] }): ImportManualPage[] {
+    const source = this.sourceOf(source_id);
+    return source ? pages.map((page) => ({ source, page })) : [];
+  }
+
+  /** A page with its table goes on there; without one, the person says first what it has. */
+  writeByHand(pages: readonly ImportManualPage[]): void {
+    if (pages.length === 0) return;
+    if (pages.length === 1) {
+      const [{ source, page }] = pages;
+      const table = this.review
+        .tables()
+        .find(
+          (entry) => entry.extracted_by === 'manual' && entry.source_id === source.source_id && importTablePage(entry) === page,
+        );
+      if (table) {
+        void this.writeEmpty(table.table_id);
+        return;
+      }
+    }
+    this.manualPages.set(pages);
+    this.manualOpen.set(true);
+  }
+
+  async startManual(page: ImportManualStart): Promise<void> {
+    const created = await this.review.createTable(page);
+    if (!created) return;
+    this.manualOpen.set(false);
+    if (!this.panel()) this.viewerOpen.set(false);
+    else this.viewerOpen.set(!!this.viewSource());
+    this.wantedRow.set(created.row_ref);
+  }
+
+  async writeEmpty(tableId: string): Promise<void> {
+    if (!this.panel()) this.viewerOpen.set(false);
+    this.review.openTable(tableId);
+    await this.addRow(tableId);
+  }
+
+  async addRow(tableId: string): Promise<void> {
+    this.wantedRow.set(await this.review.addRow(tableId));
+  }
+
+  async excludePage(sourceId: number, page: number): Promise<void> {
+    const removed = await this.review.excludePages(sourceId, [page]);
+    if (removed === null) return;
+    this.review.announcement.set(this.copy.viewer.excluded(removed));
+    this.toast.info(this.copy.viewer.excluded(removed));
+  }
+
+  async excludeFailed(): Promise<void> {
+    for (const source of this.review.view()?.sources ?? []) {
+      const pages = source.pages_failed_ai.map(({ page }) => page);
+      if (pages.length > 0 && (await this.review.excludePages(source.source_id, pages)) === null) return;
+    }
+  }
+
+  /** The call that spends nothing; its answer opens the one confirmation. */
+  async askReread(kind: ImportRereadKind, scope: ImportRereadScope): Promise<void> {
+    if (this.asking()) return;
+    this.asking.set(kind);
+    const answer = await this.review.previewReread(scope);
+    this.asking.set(null);
+    if ('refused' in answer) {
+      this.toast.info(answer.refused);
+      return;
+    }
+    this.columnsOpen.set(false);
+    if (!this.panel()) this.viewerOpen.set(false);
+    this.reread.set({ kind, scope, preview: answer.preview });
+  }
+
+  confirmReread(ask: RereadAsk): void {
+    this.reread.set(null);
+    void this.review.confirmReread(ask.scope);
+  }
+
+  /** «Mejorar con IA» of the whole table: all its pages in one call. */
+  async improveTable(): Promise<void> {
+    const table = this.review.table();
+    if (!table || this.asking()) return;
+    const pages = await this.review.tablePages(table.table_id, this.tablePage());
+    await this.askReread('improve', { pages: pages.map((n) => ({ source_id: table.source_id, n })) });
+  }
+
+  correctFileOf(decision: ImportDecisionView): void {
+    const table = this.review.view()?.tables.find((entry) => entry.table_id === decision.table_id);
+    const source = table?.source_id ?? this.review.view()?.sources[0]?.source_id;
+    if (source !== undefined) this.files()?.pickCorrected(source);
+  }
+
+  async discardOther(other: ActionCard['runs'][number]): Promise<void> {
+    this.discarding.set(null);
+    if (await this.run.discardOther(other.public_id)) this.toast.info(this.copy.discardedOther(other.number));
+  }
+
+  /** «Crear en el PUC»: a table of the chart with the code and the name the row brings. */
+  async createAccount(group: ImportErrorGroup): Promise<void> {
+    if (!group.account) return;
+    const { code, name } = group.account;
+    const table = this.review.table();
+    const known = this.review.tables().find((entry) => entry.target === 'chart_of_accounts' && entry.extracted_by === 'manual');
+    this.prefill = { code, ...(name ? { name } : {}) };
+    if (known) {
+      this.review.openTable(known.table_id);
+      await this.addRow(known.table_id);
+      return;
+    }
+    const created = await this.review.createTable({
+      target_key: 'chart_of_accounts',
+      movement: 'chart_upsert',
+      source_id: table?.source_id,
+    });
+    if (created) this.wantedRow.set(created.row_ref);
+    else this.prefill = null;
+  }
+
+  handOffLabel(url: string): string {
+    return url.includes('dispatch') ? this.copy.toDispatch : this.copy.toPurchase;
+  }
+
+  /** The assistant takes the lines: nothing is written here. */
+  handOff(url: string): void {
+    if (url.startsWith('/admin/')) void this.router.navigateByUrl(url);
+  }
+
   // ─── Internals ────────────────────────────────────────────────────────────
+
+  private fillRow(row: ImportReviewRow): void {
+    const table = this.review.table();
+    const values = this.prefill;
+    this.prefill = null;
+    if (!table || !values) return;
+    const cells = Object.fromEntries(
+      (this.review.columns()?.columns ?? [])
+        .filter((column) => column.field !== null && column.field in values)
+        .map((column) => [column.column, values[column.field as string]]),
+    );
+    if (Object.keys(cells).length > 0) void this.review.editRow(table.table_id, row, cells);
+  }
+
+  private pageOfLooked(): number | null {
+    const row = this.looked();
+    return row ? importRowPage(row.row_ref) : null;
+  }
+
+  private sourceOf(sourceId: number | undefined): ImportSourceView | undefined {
+    return this.review.view()?.sources.find((source) => source.source_id === sourceId);
+  }
+
+  /** One line per file and reason. */
+  private problems(
+    list: 'pages_failed_ai' | 'pages_reread_failed',
+    say: (pages: string, file: string) => string,
+  ): PageProblem[] {
+    return (this.review.view()?.sources ?? []).flatMap((source) => {
+      const byReason = new Map<ImportAiBatchReason, number[]>();
+      for (const { page, code } of source[list] ?? []) byReason.set(code, [...(byReason.get(code) ?? []), page]);
+      return [...byReason].map(([code, pages]) => ({
+        key: `${source.source_id}:${code}`,
+        text: `${say(importPageList(pages), source.file_name)}. ${IMPORT_AI_PAGE_REASONS[code] ?? IMPORT_AI_PAGE_REASONS.provider_error}`,
+        source_id: source.source_id,
+        pages,
+      }));
+    });
+  }
 
   private textOf(decision: ImportDecisionView): { title: string; name: string } {
     const view = this.review.view();
