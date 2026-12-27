@@ -434,7 +434,7 @@ export class ImportRunViewService {
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
       const received_rows = received.get(t.id.toString());
-      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, xmlUnclosed) };
+      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
     const stockEntry = await this.stockEntryOf(run, tables);

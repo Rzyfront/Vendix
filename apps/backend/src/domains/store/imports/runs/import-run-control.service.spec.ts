@@ -7,6 +7,7 @@ import {
   type HarnessStore,
   type TwoStoreHarness,
 } from '../../../../../test/imports/two-store.harness';
+import { SETTLED_PAYROLL } from '../classify/cascade/signatures';
 import { bulkJobLockKey } from '../../bulk-uploads/bulk-upload-job.types';
 import { importCancelKey, importLockValue } from '../contracts/imports-contract';
 import { IMPORT_LIMITS, importUndoUntil } from '../contracts/import-decisions';
@@ -654,7 +655,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       };
       expect(await both()).toEqual(['ok', 'ok']);
       // It had payroll: from either of them it asks for its permission.
-      await h.tx.import_tables.updateMany({ where: parentTable, data: { unsupported_kind: 'payroll_history' } });
+      await h.tx.import_tables.updateMany({ where: parentTable, data: { unsupported_kind: SETTLED_PAYROLL.kind } });
       expect(await both()).toEqual([403, 403]);
       // Nobody read a table of it: what it holds is not known.
       await h.tx.import_tables.updateMany({ where: parentTable, data: { unsupported_kind: null, is_manual: true, table_key: 'm1' } });

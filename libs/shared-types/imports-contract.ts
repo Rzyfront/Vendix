@@ -1688,9 +1688,16 @@ export interface ImportAiBatch {
   /**
    * u4-02: while `in_flight`, where each staged table of the batch was before
    * writing it, so an orphan's half-written rows are dropped on resume.
-   * Removed once the batch is `saved`.
+   * Removed once the batch is `saved`. `opened`: the table did not exist
+   * before it (u6-23), so without the batch it goes whole.
+   *
+   * A reread batch (`mode: 'reread'`) also carries `asked` next to it while it
+   * is read, internal of the reader and its rescue (`ImportRereadBatch`,
+   * `analysis/import-reread-rescue.service.ts`): the call in the air, to count
+   * its estimate if its answer is lost, or `null` when the last one failed
+   * without charge. Never in a closed batch, never in a view.
    */
-  staged_from?: { table_key: string; after: number }[];
+  staged_from?: { table_key: string; after: number; opened?: boolean }[];
 }
 
 /** A batch replaced by its halves (see {@link ImportAiBatch.split}): not an exclusion. */

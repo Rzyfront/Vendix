@@ -8,6 +8,7 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 
 import { randomUUID } from 'node:crypto';
 import { Reflector } from '@nestjs/core';
+import { SETTLED_PAYROLL } from '../../classify/cascade/signatures';
 import { AiConsentService, IMPORT_AI_PROVIDER_NOTE_IMAGES } from '../../ai/ai-consent.service';
 import { ImportAiController } from '../../ai/import-ai.controller';
 import { ImportAiCostEstimator } from '../../ai/import-ai-cost-estimator';
@@ -691,7 +692,7 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       };
 
       it('nómina: 403 sin el permiso, 200 con él', async () => {
-        const { w, ask } = open({ unsupported_kind: 'payroll_history' });
+        const { w, ask } = open({ unsupported_kind: SETTLED_PAYROLL.kind });
         expect(await ask(READER)).toMatchObject({ code: 'SYS_FORBIDDEN_001', status: 403 });
         expect(w.s3.getPresignedUrl).not.toHaveBeenCalled();
         expect(await ask(READER, PAYROLL)).toMatchObject({ code: 'OK' });

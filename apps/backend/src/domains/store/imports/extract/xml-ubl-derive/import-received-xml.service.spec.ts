@@ -308,7 +308,7 @@ describe('ImportReceivedXmlService · registrar', () => {
       const run = w.stored();
       const table = w.rowOf('import_tables', w.xmlTable.id);
       const unclosed = onlyReceivedXmlLeft([table], [{ id: w.source.id, pages_failed_ai: null, pages_pending: [] }], []);
-      return receivedXmlView(table, run, { is_author: true, permissions: [RECEIVE] }, unclosed).received_document;
+      return receivedXmlView(table, run, { is_author: true, permissions: [RECEIVE] }, undefined, unclosed).received_document;
     };
     expect(action()).toMatchObject({ status: 'registered', action: 'retry' });
     await w.register();

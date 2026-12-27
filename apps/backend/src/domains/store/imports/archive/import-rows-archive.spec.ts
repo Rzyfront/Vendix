@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { SETTLED_PAYROLL } from '../classify/cascade/signatures';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { importAiBatchDedupId } from '../contracts/imports-contract';
 import { ARCHIVE_FILE as FILE, T0, buildArchiveWorld as build, hours, refused, uuid } from './import-archive.world-spec';
@@ -207,7 +208,7 @@ describe('Quién las ve y cuándo se borran (u6-23)', () => {
   it('otra tienda no las ve; con nómina piden el mismo permiso que el original', async () => {
     const { w, run, source } = await kept();
     await refused(w.rowsOf(run, source, undefined, { organization_id: 2, store_id: 5, user_id: 11 }), 404, 'IMPORT_RUN_NOT_FOUND');
-    w.mem.tables.import_tables[0].unsupported_kind = 'payroll_history';
+    w.mem.tables.import_tables[0].unsupported_kind = SETTLED_PAYROLL.kind;
     await refused(w.rowsOf(run, source), 403);
     await expect(w.rowsOf(run, source, ['store:imports:read', 'store:payroll:runs:read'])).resolves.toHaveLength(1);
   });

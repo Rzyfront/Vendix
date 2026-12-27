@@ -63,9 +63,9 @@ export function receivedXmlView(
   table: { target_key: string | null; decided_by: unknown },
   run: { status: string },
   viewer: { is_author: boolean; permissions: readonly string[]; is_super_admin?: boolean },
+  now = Date.now(),
   /** The import is still in review with nothing left but closing it (`onlyReceivedXmlLeft`). */
   unclosed = false,
-  now = Date.now(),
 ): { received_document?: ReceivedXmlView } {
   if (table.target_key !== 'received_documents_xml') return {};
   const delivery = receivedXmlDeliveryOf(table);
