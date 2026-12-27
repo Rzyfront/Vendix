@@ -1,0 +1,171 @@
+<div class="space-y-4">
+  @if (showTemplates()) {
+    <section class="station-section" aria-labelledby="quick-template-title">
+      <div>
+        <h4 id="quick-template-title" class="station-section__title">¿Qué vas a configurar?</h4>
+        <p class="station-section__hint">Elige lo más parecido y ajusta lo que quieras. Es opcional.</p>
+      </div>
+      <div class="quick-templates">
+        @for (item of templates; track item.id) {
+          <button type="button" class="quick-choice quick-choice--template" [class.quick-choice--on]="template()?.id === item.id" [attr.aria-pressed]="template()?.id === item.id" (click)="pickTemplate(item)">
+            <app-icon [name]="item.icon" [size]="18" />
+            <span class="quick-choice__label">{{ item.label }}</span>
+          </button>
+        }
+      </div>
+    </section>
+  }
+
+  <section class="station-section" aria-labelledby="quick-arrival-title">
+    <h4 id="quick-arrival-title" class="station-section__title">1. ¿Se reserva o llegan sin reserva?</h4>
+    <div class="quick-choices">
+      @for (choice of arrivalChoices; track choice.label) {
+        <button type="button" class="quick-choice" [class.quick-choice--on]="offer().enabled === choice.value" [attr.aria-pressed]="offer().enabled === choice.value" (click)="patchOffer({ enabled: choice.value })">
+          <span class="quick-choice__label">{{ choice.label }}</span>
+          <span class="quick-choice__hint">{{ choice.hint }}</span>
+        </button>
+      }
+    </div>
+    @if (offer().enabled && equalOptions().length > 1) {
+      <app-selector
+        label="¿Tienes otra estación igual?"
+        [options]="equalOptions()"
+        [ngModel]="equalValue()"
+        (ngModelChange)="setEqual($event)"
+        helpText="Las iguales se muestran como una sola opción y comparten precio y condiciones. Lo que cambies en una cambia en todas."
+      />
+    }
+  </section>
+
+  @if (offer().enabled !== null) {
+    <section class="station-section" aria-labelledby="quick-charge-title">
+      <h4 id="quick-charge-title" class="station-section__title">2. ¿Cómo se cobra el uso de la estación?</h4>
+      <div class="quick-choices">
+        @for (choice of chargeChoices; track choice.value) {
+          <button type="button" class="quick-choice" [disabled]="rules().inherits_type_rules && choice.value !== 'none' && choice.value !== rental().pricing_mode" [class.quick-choice--on]="charge() === choice.value" [attr.aria-pressed]="charge() === choice.value" (click)="setCharge(choice.value)">
+            <span class="quick-choice__label">{{ choice.label }}</span>
+            <span class="quick-choice__hint">{{ choice.hint }}</span>
+          </button>
+        }
+      </div>
+      @if (charge() !== 'none') {
+        <div class="station-section__grid">
+          <app-input
+            label="Precio"
+            [currency]="true"
+            [ngModel]="rental().rental_block_price"
+            (ngModelChange)="setPrice($event)"
+            [placeholder]="'Ej. ' + (template()?.priceExample ?? 20000)"
+            [required]="true"
+          />
+          @if (charge() === 'time') {
+            <app-selector label="Se cobra" [options]="timeBlockOptions()" [ngModel]="rental().rental_block_minutes" (ngModelChange)="setBlock($event)" />
+          }
+        </div>
+      }
+    </section>
+  }
+
+  @if (offer().enabled) {
+    <section class="station-section" aria-labelledby="quick-money-title">
+      <h4 id="quick-money-title" class="station-section__title">3. ¿Pides dinero para reservar?</h4>
+      @if (rules().inherits_type_rules) {
+        <p class="station-section__hint">Esta estación usa las reglas de su tipo. Para cambiar esta respuesta solo aquí, apágalas en «Opciones avanzadas».</p>
+      }
+      <div class="quick-choices">
+        @for (choice of moneyChoices(); track choice.value) {
+          <button type="button" class="quick-choice" [disabled]="rules().inherits_type_rules" [class.quick-choice--on]="money() === choice.value" [attr.aria-pressed]="money() === choice.value" (click)="setMoney(choice.value)">
+            <span class="quick-choice__label">{{ choice.label }}</span>
+            <span class="quick-choice__hint">{{ choice.hint }}</span>
+          </button>
+        }
+      </div>
+      @if (partialFromDeposit()) {
+        <p class="station-section__hint">El abono sale del anticipo definido en «Opciones avanzadas».</p>
+      } @else if (money() === 'partial') {
+        <div class="station-section__grid">
+          <app-selector label="El abono es" [options]="partialOptions" [disabled]="rules().inherits_type_rules" [ngModel]="partialMode()" (ngModelChange)="setPartialBasis($event)" />
+          @if (partialMode() === 'percent') {
+            <app-input label="Porcentaje (%)" type="number" min="1" max="99" [disabled]="rules().inherits_type_rules" [ngModel]="rental().booking_prepay_percent" (ngModelChange)="setPartial($event)" placeholder="Ej. 50" />
+          } @else {
+            <app-input label="Valor del abono" [currency]="true" [disabled]="rules().inherits_type_rules" [ngModel]="rental().booking_prepay_amount" (ngModelChange)="setPartial($event)" placeholder="Ej. 30000" />
+          }
+        </div>
+      }
+      @if (money() === 'consumable' && rules().deposit_amount_mode === 'fixed') {
+        <app-input label="¿Cuánto paga por adelantado?" [currency]="true" [disabled]="rules().inherits_type_rules" [ngModel]="rules().deposit_amount" (ngModelChange)="setConsumable($event)" [placeholder]="'Ej. ' + (template()?.priceExample ?? 200000)" />
+      }
+    </section>
+
+    <section class="station-section" aria-labelledby="quick-public-title">
+      <div>
+        <h4 id="quick-public-title" class="station-section__title">Lo que ve el cliente</h4>
+        <p class="station-section__hint">El servicio se crea y se actualiza solo. No tienes que ir a Productos.</p>
+      </div>
+      <div class="station-section__grid">
+        <app-input label="Nombre para el cliente" [ngModel]="offer().name" (ngModelChange)="patchOffer({ name: $event ?? '' })" [placeholder]="stationName() || 'El mismo de la estación'" [maxlength]="120" helperText="Vacío: el nombre de la estación." />
+        <app-input label="Duración (minutos)" type="number" min="1" [ngModel]="offer().durationMinutes" (ngModelChange)="setDuration($event)" placeholder="Ej. 60" [helperText]="'La reserva dura ' + minutesLabel(preview().minutes) + '.'" />
+      </div>
+      <app-textarea label="Descripción (opcional)" [rows]="2" [ngModel]="offer().description" (ngModelChange)="patchOffer({ description: $event ?? '' })" placeholder="Ej. Mesa profesional con tacos y bolas incluidos." />
+      <div class="flex flex-wrap items-center gap-2">
+        <app-button variant="outline" size="sm" (clicked)="photoModalOpen.set(true)">
+          <app-icon name="image" [size]="14" slot="icon" /> {{ offer().imageUrl ? 'Cambiar foto' : 'Agregar foto' }}
+        </app-button>
+        @if (offer().imageUrl) {
+          <app-button variant="ghost" size="sm" (clicked)="removePhoto()">Quitar foto</app-button>
+        }
+      </div>
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <span class="text-xs font-bold text-[var(--color-text-primary)]">Reservar por internet</span>
+          <p class="station-section__hint">Apagado, solo tu equipo la reserva desde la agenda o el punto de venta.</p>
+        </div>
+        <app-toggle [checked]="offer().online" ariaLabel="Permitir reservar por internet" (changed)="patchOffer({ online: $event })" />
+      </div>
+    </section>
+
+    <section class="quick-preview" aria-labelledby="quick-preview-title" aria-live="polite">
+      <h4 id="quick-preview-title" class="station-section__hint">Así lo verá tu cliente</h4>
+      <div class="flex gap-3">
+        <div class="quick-preview__photo">
+          @if (shownImage(); as image) {
+            <img [src]="image" alt="" />
+          } @else {
+            <app-icon name="image" [size]="20" />
+          }
+        </div>
+        <div class="min-w-0">
+          <p class="font-bold text-sm text-[var(--color-text-primary)] break-words">{{ shownName() }}</p>
+          <p class="text-xs text-[var(--color-text-secondary)]">
+            {{ minutesLabel(preview().minutes) }} · {{ preview().total > 0 ? formatMoney(preview().total) : 'Sin costo por el espacio' }}
+          </p>
+          @if (offer().description.trim()) {
+            <p class="text-xs text-[var(--color-text-secondary)] break-words mt-1">{{ offer().description }}</p>
+          }
+        </div>
+      </div>
+      <dl class="quick-preview__money">
+        <div>
+          <dt>Paga al reservar</dt>
+          <dd>{{ preview().now > 0 ? formatMoney(preview().now) : 'Nada' }}</dd>
+        </div>
+        @if (preview().money === 'consumable') {
+          <div>
+            <dt>Para gastar en el local</dt>
+            <dd>{{ formatMoney(preview().now) }}</dd>
+          </div>
+        } @else if (preview().total > 0) {
+          <div>
+            <dt>Paga en el local</dt>
+            <dd>{{ preview().later > 0 ? formatMoney(preview().later) : 'Nada más' }}</dd>
+          </div>
+        }
+      </dl>
+      @if (taxIsAdded() && preview().total > 0) {
+        <p class="station-section__hint">A estos valores se les suma el impuesto que elegiste.</p>
+      }
+    </section>
+  }
+</div>
+
+<app-image-source-modal [(isOpen)]="photoModalOpen" [singleImage]="true" headerTitle="Foto de la estación" (imagesAdded)="setPhoto($event)" />

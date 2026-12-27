@@ -288,6 +288,34 @@ export interface SessionCharge {
   lines: SessionChargeLine[];
 }
 
+/** QUI-1413: the service a bookable station keeps up to date by itself. */
+export interface StationBookingService {
+  /** false = hidden: the station is not offered for booking now. */
+  enabled: boolean;
+  product_id: number;
+  slug: string;
+  name: string;
+  description: string | null;
+  image_url: string | null;
+  base_price: number | string;
+  duration_minutes: number | null;
+  online: boolean;
+  state: string;
+  /** Other stations that sell this same service. */
+  group_stations: Array<{ id: number; name: string; status: string }>;
+}
+
+/** `booking_offer` of the station create/update. */
+export interface StationBookingOfferInput {
+  enabled: boolean;
+  name?: string | null;
+  description?: string | null;
+  image_url?: string | null;
+  duration_minutes?: number;
+  online?: boolean;
+  join_station_id?: number | null;
+}
+
 export interface ServiceStation {
   id: number;
   name: string;
@@ -339,6 +367,10 @@ export interface ServiceStation {
   /** Present when the station is occupied; the page falls back to the sessions list when absent. */
   active_session?: StationActiveSession | null;
   next_reservation?: StationNextReservation | null;
+  is_bookable?: boolean;
+  booking_product_id?: number | null;
+  /** QUI-1413: null while the station never had its own service. */
+  booking_service?: StationBookingService | null;
   public_id: string | null;
   qr_status: 'ready' | 'unavailable';
   services: Array<{ product_id: number; product: { id: number; name: string; base_price?: number | string; service_duration_minutes: number | null; booking_mode?: 'provider_required' | 'free_booking' | null } | null }>;
@@ -478,11 +510,11 @@ export class ServiceStationsService {
       .pipe(map((response) => this.unwrap(response)));
   }
 
-  create(body: { name: string; capacity: number; station_type?: StationType; track_time?: boolean; service_optional?: boolean; provider_optional?: boolean; target_minutes?: number | null; intake_template_id?: number | null; rental_tax_category_id?: number | null; rental_tax_is_inclusive?: boolean } & Partial<StationRules> & Partial<StationRentalRules>): Observable<ServiceStation> {
+  create(body: { booking_offer?: StationBookingOfferInput; name: string; capacity: number; station_type?: StationType; track_time?: boolean; service_optional?: boolean; provider_optional?: boolean; target_minutes?: number | null; intake_template_id?: number | null; rental_tax_category_id?: number | null; rental_tax_is_inclusive?: boolean } & Partial<StationRules> & Partial<StationRentalRules>): Observable<ServiceStation> {
     return this.http.post<{ data?: ServiceStation } | ServiceStation>(this.base, body).pipe(map((r) => this.unwrap(r)));
   }
 
-  update(id: number, body: Partial<Pick<ServiceStation, 'name' | 'capacity' | 'status' | 'station_type' | 'track_time' | 'service_optional' | 'provider_optional' | 'target_minutes' | 'intake_template_id' | 'rental_tax_category_id' | 'rental_tax_is_inclusive'>> & Partial<StationRules> & Partial<StationRentalRules>): Observable<ServiceStation> {
+  update(id: number, body: { booking_offer?: StationBookingOfferInput } & Partial<Pick<ServiceStation, 'name' | 'capacity' | 'status' | 'station_type' | 'track_time' | 'service_optional' | 'provider_optional' | 'target_minutes' | 'intake_template_id' | 'rental_tax_category_id' | 'rental_tax_is_inclusive'>> & Partial<StationRules> & Partial<StationRentalRules>): Observable<ServiceStation> {
     return this.http.patch<{ data?: ServiceStation } | ServiceStation>(`${this.base}/${id}`, body).pipe(map((r) => this.unwrap(r)));
   }
 

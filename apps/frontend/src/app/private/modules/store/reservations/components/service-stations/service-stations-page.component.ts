@@ -9,6 +9,7 @@ import { Actions } from '@ngrx/effects';
 import { debounceTime, distinctUntilChanged, firstValueFrom, interval, Subject } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import {
+  AlertBannerComponent,
   BadgeComponent,
   ButtonComponent,
   CardComponent,
@@ -96,6 +97,17 @@ import {
   stationRentalPayload,
   stationRentalSummary,
 } from './station-rental-form/station-rental-form.component';
+import { StationQuickSetupComponent } from './station-quick-setup/station-quick-setup.component';
+import {
+  EMPTY_OFFER,
+  minutesLabel,
+  offerError,
+  offerFrom,
+  offerPayload,
+  offerPreview,
+  StationBusinessTemplate,
+  StationOfferForm,
+} from './station-quick-setup/station-quick-setup.util';
 import { StationRateWindowsComponent } from './station-rate-windows/station-rate-windows.component';
 import { WeeklyScheduleEditorComponent } from '../schedule-management/weekly-schedule-editor/weekly-schedule-editor.component';
 import { OpenSessionDepositActionComponent } from './open-session-deposit/open-session-deposit-action.component';
@@ -302,6 +314,8 @@ export type StatusFilterId = 'all' | 'occupied' | 'free' | 'paused';
   selector: 'app-service-stations-page',
   standalone: true,
   imports: [
+    AlertBannerComponent,
+    StationQuickSetupComponent,
     CommonModule,
     CurrencyPipe,
     FormsModule,
@@ -377,6 +391,34 @@ export class ServiceStationsPageComponent implements OnInit {
   readonly editRules = signal(DEFAULT_STATION_RULES);
   readonly newRental = signal(DEFAULT_RENTAL_RULES);
   readonly editRental = signal(DEFAULT_RENTAL_RULES);
+  // QUI-1413: how each station is booked; its service is created and updated from here.
+  readonly newOffer = signal<StationOfferForm>(EMPTY_OFFER);
+  readonly editOffer = signal<StationOfferForm>(EMPTY_OFFER);
+  /** An existing station that is about to be offered for booking: the owner sees what changes first. */
+  readonly startsBooking = computed(() => this.editOffer().enabled === true && !this.selectedStation()?.booking_service?.enabled);
+  readonly startBookingChanges = computed<string[]>(() => {
+    const station = this.selectedStation();
+    if (!station) return [];
+    const preview = offerPreview(this.editOffer(), this.editRental(), this.editRules());
+    const name = this.editOffer().name.trim() || this.editName().trim();
+    const price = preview.total > 0 ? this.currencyService.format(preview.total) : 'sin costo por el espacio';
+    const others = (station.services ?? [])
+      .filter((item) => item.product && item.product_id !== station.booking_product_id)
+      .map((item) => item.product!.name);
+    return [
+      `Tus clientes podrán reservar «${name}» (${minutesLabel(preview.minutes)}, ${price}).`,
+      'Las reservas que ya existen conservan su servicio, su precio y sus condiciones.',
+      ...(others.length
+        ? [`Sus servicios de hoy siguen igual: ${others.join(', ')}. Si alguno era solo para reservar esta estación, ocúltalo en Productos para no ofrecerla dos veces.`]
+        : []),
+      'Si la estación no tiene horario, toma el de la tienda.',
+    ];
+  });
+  /** Services the store links by hand: the ones that belong to a station are managed by it. */
+  readonly linkableServices = computed(() => {
+    const own = new Set(this.stations().map((station) => station.booking_product_id));
+    return this.services().filter((service) => !own.has(service.id));
+  });
   readonly newRulesTaxOptions = computed(() =>
     this.buildTaxSelectorOptions(this.newRules().reservation_fee_tax_category_id),
   );
@@ -944,7 +986,8 @@ export class ServiceStationsPageComponent implements OnInit {
   }
 
   loadData(): void {
-    this.loadStations();
+    // `?estacion=` (from the service in Productos) opens that station.
+    this.loadStations(Number(this.router.parseUrl(this.router.url).queryParams['estacion']) || undefined);
     this.loadActiveSessions();
     this.loadCatalogs();
   }
@@ -1473,6 +1516,7 @@ export class ServiceStationsPageComponent implements OnInit {
     this.newTaxIsInclusive.set(true);
     this.newRules.set(DEFAULT_STATION_RULES);
     this.newRental.set(DEFAULT_RENTAL_RULES);
+    this.newOffer.set(EMPTY_OFFER);
     this.loadIntakeTemplates();
     this.loadTaxOptions();
     this.showCreateModal.set(true);
@@ -1537,17 +1581,20 @@ export class ServiceStationsPageComponent implements OnInit {
       return;
     }
     const templateId = Number(this.newIntakeTemplateId()) || 0;
-    if (!templateId) {
+    if (this.newOffer().enabled === false && !templateId) {
       this.toastService.error('Elige la plantilla de la estación (o diséñala con el botón de arriba).');
       return;
     }
-    const rulesError = stationRulesError(this.newRules()) ?? stationRentalError(this.newRental());
+    const rulesError =
+      offerError(this.newOffer(), this.newRental(), this.newRules()) ?? stationRulesError(this.newRules()) ?? stationRentalError(this.newRental());
     if (rulesError) {
       this.toastService.error(rulesError);
       return;
     }
+    const bookingOffer = offerPayload(this.newOffer());
     this.saving.set(true);
     this.stationsApi.create({
+      ...(bookingOffer ? { booking_offer: bookingOffer } : {}),
       name,
       capacity: 1,
       // Sin tipo elegido, el backend usa el de su plantilla (carro, moto, barbería…).
@@ -1556,7 +1603,7 @@ export class ServiceStationsPageComponent implements OnInit {
       service_optional: this.newServiceOptional(),
       provider_optional: this.newProviderOptional(),
       target_minutes: this.newTrackTime() ? this.positiveMinutes(this.newTargetMinutes()) : null,
-      intake_template_id: templateId,
+      intake_template_id: templateId || null,
       rental_tax_category_id: this.newTaxCategoryId(),
       rental_tax_is_inclusive: this.newTaxIsInclusive(),
       ...stationRulesPayload(this.newRules()),
@@ -1565,7 +1612,7 @@ export class ServiceStationsPageComponent implements OnInit {
       next: (station) => {
         this.saving.set(false);
         this.showCreateModal.set(false);
-        this.toastService.success('Estación creada con éxito.');
+        this.toastService.success(bookingOffer ? 'Estación creada: ya se puede reservar.' : 'Estación creada con éxito.');
         this.loadStations(station.id);
       },
       error: (error: unknown) => {
@@ -2155,6 +2202,7 @@ export class ServiceStationsPageComponent implements OnInit {
     this.editTaxIsInclusive.set(station.rental_tax_is_inclusive !== false);
     this.editRules.set(stationRulesFrom(station));
     this.editRental.set(stationRentalFrom(station));
+    this.editOffer.set(offerFrom(station));
     this.loadIntakeTemplates();
     this.loadTaxOptions();
     this.selectedConfigTab.set('details');
@@ -2163,7 +2211,13 @@ export class ServiceStationsPageComponent implements OnInit {
     this.showConfigModal.set(true);
   }
 
-  saveStationDetails(): void {
+  /** The kind of business also fills what the template knows of the station; the rest stays as it was. */
+  onBusinessTemplate(template: StationBusinessTemplate): void {
+    this.newStationType.set(template.stationType);
+    if (!this.newName().trim()) this.newName.set(template.nameExample);
+  }
+
+  async saveStationDetails(): Promise<void> {
     const station = this.selectedStation();
     if (!station) return;
     const name = this.editName().trim();
@@ -2171,13 +2225,25 @@ export class ServiceStationsPageComponent implements OnInit {
       this.toastService.error('El nombre es obligatorio.');
       return;
     }
-    const rulesError = stationRulesError(this.editRules()) ?? stationRentalError(this.editRental());
+    const rulesError =
+      offerError(this.editOffer(), this.editRental(), this.editRules()) ?? stationRulesError(this.editRules()) ?? stationRentalError(this.editRental());
     if (rulesError) {
       this.toastService.error(rulesError);
       return;
     }
+    const bookingOffer = offerPayload(this.editOffer(), offerFrom(station));
+    if (this.startsBooking()) {
+      const accepted = await this.dialogService.confirm({
+        title: 'Empezar a recibir reservas',
+        message: this.startBookingChanges().join('\n\n'),
+        confirmText: 'Sí, empezar',
+        cancelText: 'Todavía no',
+      });
+      if (!accepted) return;
+    }
     this.runSave(
       this.stationsApi.update(station.id, {
+        ...(bookingOffer ? { booking_offer: bookingOffer } : {}),
         name,
         capacity: 1,
         // Only sent when the person changed it, so older stations keep their derived type.

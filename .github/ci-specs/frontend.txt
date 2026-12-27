@@ -564,6 +564,7 @@
 **/service-stations/checkin-draft.util.spec.ts
 **/service-stations/session-page/service-session-page.component.spec.ts
 **/service-stations/session-page/utils/session-pre-bill.util.spec.ts
+**/service-stations/station-quick-setup/station-quick-setup.util.spec.ts
 **/session-items-panel/session-items-panel.component.spec.ts
 **/session-page/components/session-cancel-modal/session-cancel-modal.reason-chips.spec.ts
 **/settings/center/**/*.spec.ts
