@@ -15,6 +15,7 @@ import {
   PAYMENT_MAILBOX_PREFIX,
   ResolvedAssistantSettings,
   SUPPORTED_BANKS,
+  signerPending,
 } from '../payment-validation.types';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
 import { lastDigits } from './payment-matching.service';
@@ -123,7 +124,12 @@ export class PaymentAssistantSettingsService {
             : null,
         rotated_at: toIso(row?.mailbox_rotated_at),
       },
-      supported_banks: SUPPORTED_BANKS.map((b) => ({ key: b.key, name: b.name, status: b.status })),
+      supported_banks: SUPPORTED_BANKS.map((b) => ({
+        key: b.key,
+        name: b.name,
+        status: b.status,
+        ...(signerPending(b) ? { review_only: true } : {}),
+      })),
       // QUI-1197 F4 (H13): la IA es opcional y viene apagada; el saldo se consulta aparte (`assistant/ai-usage`).
       ai: { available: true, enabled: s.ai_enabled },
       mode_options: [

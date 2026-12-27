@@ -49,7 +49,7 @@ describe('StorePurchaseOrderDetailComponent — acción «Generar documento sopo
     documents: [],
   });
 
-  const build = (support: () => unknown) => {
+  const build = (support: () => unknown, order: object = {}, payments: object[] = []) => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -62,7 +62,8 @@ describe('StorePurchaseOrderDetailComponent — acción «Generar documento sopo
           provide: PurchaseOrdersService,
           useValue: emptyService<PurchaseOrdersService>({
             getPurchaseOrderById: () =>
-              of({ data: { id: PO_ID, status: 'received', purchase_order_items: [] } }),
+              of({ data: { id: PO_ID, status: 'received', purchase_order_items: [], ...order } }),
+            getPurchaseOrderPayments: () => of({ data: payments }),
           }),
         },
         { provide: DispatchNotesService, useValue: emptyService<DispatchNotesService>() },
@@ -84,6 +85,23 @@ describe('StorePurchaseOrderDetailComponent — acción «Generar documento sopo
 
   const hasSupportAction = (c: StorePurchaseOrderDetailComponent) =>
     c.headerActions().some((a) => a.id === 'support-doc' && a.label === 'Generar documento soporte');
+
+  it('QUI-1421: lo castigado no queda como saldo ni ofrece «Pagar»', () => {
+    const detail = (written_off_amount: number) => {
+      TestBed.resetTestingModule();
+      return build(
+        () => of({ success: true, data: context() }),
+        { total_amount: 120000, written_off_amount },
+        [{ id: 1, amount: '60000' }],
+      );
+    };
+    const pending = detail(0);
+    expect(pending.remaining()).toBe(60000);
+    expect(pending.canRegisterPayment()).toBeTrue();
+    const forgiven = detail(60000);
+    expect(forgiven.remaining()).toBe(0);
+    expect(forgiven.canRegisterPayment()).toBeFalse();
+  });
 
   it('aparece en una OC recibida SIN factura de compra adjunta', () => {
     const c = build(() => of({ success: true, data: context() }));

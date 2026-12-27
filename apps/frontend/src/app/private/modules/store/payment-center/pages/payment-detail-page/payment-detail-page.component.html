@@ -165,6 +165,9 @@
                 @if (n.payer_name) {
                   <p class="text-text-secondary text-xs">Pagador: {{ n.payer_name }}</p>
                 }
+                @if (n.payer_bank) {
+                  <p class="text-text-secondary text-xs">Pagó desde {{ n.payer_bank }}</p>
+                }
                 @if (n.destination_account_last4) {
                   <p class="text-text-secondary text-xs">Cuenta ···{{ n.destination_account_last4 }}</p>
                 }

@@ -26,6 +26,20 @@ describe('AssistantGuideComponent (QUI-1197 F3 guía)', () => {
     expect(text(f)).toContain('pagos-abc@in.vendix.com');
   });
 
+  it('Nequi explains the registered mail and the single account, and both mail guides include its sender', () => {
+    const f = setup();
+    f.componentInstance.select('nequi');
+    f.detectChanges();
+    expect(text(f)).toContain('Remitente autorizado');
+    expect(text(f)).toContain('más de una cuenta Nequi');
+    for (const tab of ['gmail', 'outlook']) {
+      f.componentInstance.select(tab);
+      f.detectChanges();
+      expect(text(f)).toContain('notificaciones@nequi.com.co');
+      expect(text(f)).toContain('notificacionesbancolombia.com');
+    }
+  });
+
   it('Outlook asks to redirect, warns against forwarding and tests with a new transfer', () => {
     const f = setup();
     f.componentInstance.select('outlook');

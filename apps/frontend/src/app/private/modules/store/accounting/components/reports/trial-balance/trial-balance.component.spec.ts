@@ -44,6 +44,7 @@ class IconStub {
 class SelectorStub {
   readonly options = input<unknown[]>([]);
   readonly placeholder = input('');
+  readonly value = input<string | number | null>(null);
   readonly valueChange = output<string | number | null>();
 }
 

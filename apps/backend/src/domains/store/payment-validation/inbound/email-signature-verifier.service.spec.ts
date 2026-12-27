@@ -2,6 +2,7 @@ import {
   EmailSignatureVerifierService,
   TRUSTED_ARC_SEALERS,
   type EmailTxtResolver,
+  type VerifyOptions,
 } from './email-signature-verifier.service';
 import { canonBody, canonHeader } from './email-headers.util';
 import { SUPPORTED_BANKS } from '../payment-validation.types';
@@ -44,7 +45,7 @@ const base = (from = `Bancolombia <alertas@${BANK}>`) =>
   );
 const sign = (msg: string, extra: Partial<Parameters<typeof dkimSign>[1]> = {}) =>
   dkimSign(msg, { d: BANK, s: 'sel', key: bankKey, ...extra });
-const run = (msg: string, opts = ALLOWED) => verifier.verify(Buffer.from(msg, 'latin1'), opts);
+const run = (msg: string, opts: VerifyOptions = ALLOWED) => verifier.verify(Buffer.from(msg, 'latin1'), opts);
 
 describe('canonicalization (RFC 6376 section 3.4.5 vectors)', () => {
   it('relaxed header', () => {
@@ -308,5 +309,50 @@ describe('Aviso real de Bancolombia: lo firma an.notificacionesbancolombia.com',
       verified: false,
       reason: 'arc_no_bank_dkim_pass',
     });
+  });
+});
+
+/** QUI-1450: Nequi never says the account, so the signed `To` has to prove it. Invented signing domain. */
+describe('signed recipient and paired From domains', () => {
+  const SIGNER = 'correo.firma.example';
+  const signerKey = rsaKey();
+  const opts = { allowed_domains: [SIGNER], from_domains: ['nequi.com.co'], read_recipient: true };
+  const raw = readFixture('nequi-a-breb.eml').toString('latin1').replace(/\r?\n/g, '\r\n');
+  const full = ['from', 'to', 'subject', 'date', 'message-id'];
+  const byBank = (msg: string, h = full) => dkimSign(msg, { d: SIGNER, s: 'n1', key: signerKey, h });
+  const results = `mx.google.com; dkim=pass header.i=@${SIGNER} header.s=n1`;
+  // A trailing line breaks the DKIM body hash, as a forwarder that rewrites the mail does.
+  const seal = (msg: string, h: string[]) =>
+    arcSeal(`${msg}added\r\n`, { i: 1, d: 'google.com', s: 'arc-20160816', key: googleKey, cv: 'none', results, h });
+
+  beforeAll(() => {
+    records[`n1._domainkey.${SIGNER}`] = signerKey.txt;
+  });
+
+  it('DKIM: returns To only when the signature covers it', async () => {
+    expect(await run(byBank(raw), opts)).toMatchObject({ method: 'dkim', verified: true, signed_recipient: 'owner@gmail.com' });
+    expect(await run(byBank(raw, ['from', 'subject']), opts)).toMatchObject({ verified: true, signed_recipient: null });
+  });
+
+  it('several recipients or a second To prove nothing', async () => {
+    const two = raw.replace('To: <owner@gmail.com>', 'To: <owner@gmail.com>, <otra@gmail.com>');
+    expect(await run(byBank(two), opts)).toMatchObject({ verified: true, signed_recipient: null });
+    expect(await run(`To: <otra@gmail.com>\r\n${byBank(raw)}`, opts)).toMatchObject({ verified: true, signed_recipient: null });
+  });
+
+  it('ARC: the seal is not enough, the bank signature must cover To too', async () => {
+    const h = [...full, 'dkim-signature'];
+    expect(await run(seal(byBank(raw), h), opts)).toMatchObject({ method: 'arc', verified: true, signed_recipient: 'owner@gmail.com' });
+    expect(await run(seal(byBank(raw, ['from', 'subject']), h), opts)).toMatchObject({ method: 'arc', verified: true, signed_recipient: null });
+    expect(await run(seal(byBank(raw), full), opts)).toMatchObject({ method: 'arc', verified: true, signed_recipient: null });
+    expect(await run(seal(raw, h), opts)).toMatchObject({ method: 'arc', verified: true, signed_recipient: null });
+  });
+
+  it('without the paired From domain the alignment rule still applies', async () => {
+    expect(await run(byBank(raw), { allowed_domains: [SIGNER] })).toMatchObject({ verified: false, reason: 'dkim_not_aligned' });
+  });
+
+  it('a bank without a confirmed signing domain (Nequi today) is never trusted', async () => {
+    expect(await run(byBank(raw), { ...opts, allowed_domains: [] })).toMatchObject({ verified: false, reason: 'no_allowed_domains' });
   });
 });

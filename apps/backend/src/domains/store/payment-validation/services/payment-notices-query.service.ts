@@ -26,6 +26,7 @@ const NOTICE_SELECT = {
   occurred_at: true,
   destination_account_last4: true,
   payer_name: true,
+  payer_bank: true,
   reference: true,
   parse_status: true,
   signature_method: true,
@@ -157,6 +158,7 @@ export class PaymentNoticesQueryService {
       occurred_at: toIso(r.occurred_at),
       destination_account_last4: r.destination_account_last4 ?? null,
       payer_name: r.payer_name ?? null,
+      payer_bank: r.payer_bank ?? null,
       reference: r.reference ?? null,
       parse_status: r.parse_status,
       // Formato desconocido, o leído con IA (H2 r1): solo sugerencia, nunca valida solo.

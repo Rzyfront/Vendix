@@ -1,5 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentAssistantSettingsService } from './payment-assistant-settings.service';
+import { SUPPORTED_BANKS } from '../payment-validation.types';
 
 const STORE_ID = 7;
 const ORG_ID = 1;
@@ -98,6 +99,13 @@ describe('PaymentAssistantSettingsService', () => {
       ]);
       expect(out.auto).toBeNull();
       expect(out.supported_banks).toEqual(expect.arrayContaining([{ key: 'bancolombia', name: 'Bancolombia', status: 'active' }]));
+      expect(out.supported_banks).toContainEqual({
+        key: 'nequi',
+        name: 'Nequi',
+        status: 'active',
+        // Desaparece sola al confirmar el dominio que firma sus avisos (QUI-1450).
+        ...(SUPPORTED_BANKS.find((b) => b.key === 'nequi')!.sender_domains.length ? {} : { review_only: true }),
+      });
       expect(JSON.stringify(out.supported_banks)).not.toContain('sender_domains');
       expect(settingsDb.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: STORE_ID } }));
     });
