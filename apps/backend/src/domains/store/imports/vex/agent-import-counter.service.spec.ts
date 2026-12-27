@@ -88,6 +88,28 @@ describe('AgentImportCounterService', () => {
     }
   });
 
+  it('una reserva vencida, soltada cuando a la ventana nueva le quedan 30 minutos, no le descuenta', async () => {
+    const { redis, counter } = setup();
+    const DAY = AGENT_IMPORT_ROWS_TTL_SECONDS * 1000;
+    const start = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const taken = await counter.reserve(1, 77, 300);
+      redis.expire(KEY);
+      now.mockReturnValue(start + DAY + 60_000);
+      const later = await counter.reserve(1, 77, 200);
+      // Last half hour of the second window: the person confirms the old import.
+      now.mockReturnValue(start + 2 * DAY + 60_000 - 30 * 60_000);
+      await counter.settle(taken.ok ? taken.reservation : null, 0);
+      expect(await counter.used(1, 77)).toBe(200);
+      // The one of this window still gives its rows back.
+      await counter.settle(later.ok ? later.reservation : null, 150);
+      expect(await counter.used(1, 77)).toBe(150);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('con Redis caído no se carga nada, y consultar no rompe', async () => {
     const { redis, counter } = setup();
     redis.down = true;
@@ -149,6 +171,10 @@ const REDIS_URL = process.env.IMPORT_APPLY_REDIS_URL;
     const mine = taken.ok ? taken.reservation! : null;
     expect(mine!.until! - Date.now()).toBeGreaterThan((AGENT_IMPORT_ROWS_TTL_SECONDS - 60) * 1000);
     await counter.settle({ key, reserved: 300, until: Date.now() - 60_000 }, 0);
+    expect(await counter.used(store, 77)).toBe(200);
+    // Neither in the last half hour of the new one.
+    await redis.pexpire(key, 30 * 60_000);
+    await counter.settle({ key, reserved: 300, until: Date.now() - 23 * 3_600_000 }, 0);
     expect(await counter.used(store, 77)).toBe(200);
     await counter.settle(mine, 150);
     expect(await counter.used(store, 77)).toBe(150);
