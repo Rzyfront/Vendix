@@ -1,4 +1,8 @@
-import { declaredEntityIds, entityIdFilter } from './declared-entities.util';
+import {
+  declaredEntityIds,
+  entityIdFilter,
+  undocumentedSaleDeclaredElsewhere,
+} from './declared-entities.util';
 
 /**
  * QUI-1451 — la declaración de la organización incluye las facturas y notas que
@@ -59,6 +63,59 @@ describe('declaredEntityIds', () => {
       period_start: { lte: PERIOD.period_end },
       period_end: { gte: PERIOD.period_start },
     });
+  });
+});
+
+describe('undocumentedSaleDeclaredElsewhere', () => {
+  const BEFORE = new Date('2027-02-05T15:00:00Z');
+  const AFTER = new Date('2027-02-20T15:00:00Z');
+  const change = (previous_value: string, new_value: string, day: string) => ({
+    previous_value,
+    new_value,
+    changed_at: new Date(`2027-02-${day}T05:00:00Z`),
+  });
+  const BOOKS = [
+    { id: 20, store_id: null },
+    { id: 10, store_id: 1 },
+  ];
+  const read = (accounting_entity_id: number, declared: number[], changes: object[]) => {
+    const { client } = setup(declared);
+    return undocumentedSaleDeclaredElsewhere(
+      {
+        ...client,
+        accounting_entities: {
+          ...client.accounting_entities,
+          findMany: jest.fn(async ({ where }: any) =>
+            where.id?.in ? BOOKS.filter((book) => where.id.in.includes(book.id)) : ENTITIES,
+          ),
+        },
+        fiscal_scope_audit_log: { findMany: async () => changes },
+      } as any,
+      { organization_id: 1, accounting_entity_id, declaration_type: 'vat', ...PERIOD },
+    );
+  };
+  const up = change('STORE', 'ORGANIZATION', '10');
+
+  it('la organización no repite lo que la tienda ya declaró antes del cambio', async () => {
+    const declared = await read(20, [10], [up]);
+    expect(declared(1, BEFORE)).toBe(true);
+    // Lo posterior es de la organización, y otra tienda no ha declarado.
+    expect(declared(1, AFTER)).toBe(false);
+    expect(declared(2, BEFORE)).toBe(false);
+  });
+
+  it('de vuelta, la tienda no repite lo que declaró la organización', async () => {
+    const declared = await read(10, [20], [
+      change('STORE', 'ORGANIZATION', '01'),
+      change('ORGANIZATION', 'STORE', '10'),
+    ]);
+    expect(declared(1, BEFORE)).toBe(true);
+    expect(declared(1, AFTER)).toBe(false);
+  });
+
+  it('sin declaración presentada, o sin cambio de modo, se declara todo', async () => {
+    expect((await read(20, [], [up]))(1, BEFORE)).toBe(false);
+    expect((await read(20, [10], []))(1, BEFORE)).toBe(false);
   });
 });
 

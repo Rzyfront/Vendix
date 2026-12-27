@@ -11,9 +11,13 @@ import {
   lodgingReservationEntityId,
   orderCollectionEntityId,
   orderSaleEntityId,
+  payableBalance,
   payableEntityId,
+  dispatchNoteEntityId,
   postedOriginEntityId,
-  purchaseOrderPayableEntityId,
+  previousProvisionBook,
+  purchaseOrderPayableByBook,
+  supplierAdvanceByBook,
   serviceDepositEntityId,
   walletSpendByBook,
 } from './origin-entity.util';
@@ -5096,6 +5100,17 @@ export class AutoEntryService {
       'wallet.carried_in': 'adjustment',
       'lodging.carried_out': 'adjustment',
       'lodging.carried_in': 'adjustment',
+      // Prestaciones de un empleado, anticipo a proveedor y deuda de una compra.
+      'settlement.carried_out': 'adjustment',
+      'settlement.carried_in': 'adjustment',
+      'supplier_advance.carried_out': 'adjustment',
+      'supplier_advance.carried_in': 'adjustment',
+      'purchase_payment.carried_out': 'adjustment',
+      'purchase_payment.carried_in': 'adjustment',
+      'ap_payment.carried_out': 'adjustment',
+      'ap_payment.carried_in': 'adjustment',
+      'ap_write_off.carried_out': 'adjustment',
+      'ap_write_off.carried_in': 'adjustment',
       'lodging.folio_payment': 'auto_payment',
       'lodging.folio_settlement': 'auto_invoice',
       'lodging.folio_sale': 'auto_invoice',
@@ -8045,11 +8060,7 @@ export class AutoEntryService {
     }
   }
 
-  /**
-   * Pasa un anticipo (2805) de un libro a otro de la misma empresa, contra las
-   * cuentas entre vinculados: DR 2805 / CR por pagar donde estaba; DR por cobrar
-   * / CR 2805 donde se usa.
-   */
+  /** Pasa un anticipo de un cliente (2805) de un libro a otro ({@link carryBetweenBooks}). */
   private async carryAdvance(data: {
     organization_id: number;
     store_id: number;
@@ -8062,46 +8073,104 @@ export class AutoEntryService {
     customer?: AutoEntryThirdParty;
     user_id?: number;
   }): Promise<void> {
-    const { organization_id, store_id, amount } = data;
-    if (data.from_entity_id === data.to_entity_id || !(amount > 0)) return;
-    const line = (key: string, description: string, debit: number, credit: number, customer?: AutoEntryThirdParty) =>
-      this.resolveAccountLine(organization_id, key, description, debit, credit, store_id, customer);
-    const base = {
-      source_id: data.source_id,
-      organization_id,
-      store_id,
-      user_id: data.user_id,
+    await this.carryBetweenBooks({
+      ...data,
+      concept: 'Anticipo del cliente',
+      balances: [
+        {
+          key: 'wallet.debit.customer_advance',
+          label: 'Anticipo',
+          amount: data.amount,
+          third_party: data.customer,
+        },
+      ],
+    });
+  }
+
+  /**
+   * Pasa saldos de un libro a otro de la misma empresa, contra las cuentas entre
+   * vinculados, para que lo que los usa los encuentre en su propio libro.
+   * - Un pasivo (anticipo de cliente, prestaciones, proveedores): DR pasivo / CR
+   *   por pagar donde estaba; DR por cobrar / CR pasivo donde se usa.
+   * - Un activo (`asset`: anticipo a proveedor): DR por cobrar / CR activo donde
+   *   estaba; DR activo / CR por pagar donde se usa.
+   */
+  private async carryBetweenBooks(data: {
+    organization_id: number;
+    store_id?: number;
+    from_entity_id: number;
+    /** Tienda del libro de donde sale; por defecto, la del documento. */
+    from_store_id?: number;
+    to_entity_id: number;
+    source: string;
+    source_id: number;
+    reference: string;
+    concept: string;
+    asset?: boolean;
+    balances: Array<{
+      key: string;
+      label: string;
+      amount: number;
+      third_party?: AutoEntryThirdParty;
+    }>;
+    user_id?: number;
+  }): Promise<void> {
+    const { organization_id, store_id, reference, concept } = data;
+    const balances = data.balances.filter((balance) => balance.amount > 0);
+    if (data.from_entity_id === data.to_entity_id || balances.length === 0) return;
+    const total =
+      Math.round(balances.reduce((sum, balance) => sum + balance.amount, 0) * 100) / 100;
+    const leg = async (out: boolean): Promise<AutoEntryEventData> => {
+      const leg_store_id = out ? (data.from_store_id ?? store_id) : store_id;
+      // El saldo sale por el lado contrario al suyo y entra por el suyo.
+      const debits_balance = out !== !!data.asset;
+      const line = (
+        key: string,
+        description: string,
+        amount: number,
+        debit: boolean,
+        third_party?: AutoEntryThirdParty,
+      ) =>
+        this.resolveAccountLine(
+          organization_id,
+          key,
+          description,
+          debit ? amount : 0,
+          debit ? 0 : amount,
+          leg_store_id,
+          third_party,
+        );
+      const own = balances.map(({ key, label, amount, third_party }) =>
+        line(
+          key,
+          `${label} ${out ? 'trasladado' : 'recibido'} - ${reference}`,
+          amount,
+          debits_balance,
+          third_party,
+        ),
+      );
+      const between = debits_balance
+        ? line('intercompany_transfer.received.payable', `Por pagar entre libros de la empresa - ${reference}`, total, false)
+        : line('intercompany_transfer.shipped.receivable', `Por cobrar entre libros de la empresa - ${reference}`, total, true);
+      return {
+        source_type: `${data.source}.${out ? 'carried_out' : 'carried_in'}`,
+        source_id: data.source_id,
+        organization_id,
+        store_id: leg_store_id,
+        accounting_entity_id: out ? data.from_entity_id : data.to_entity_id,
+        description: `${concept} ${out ? 'trasladado a' : 'recibido de'} otro libro de la empresa - ${reference}`,
+        lines: await Promise.all(debits_balance ? [...own, between] : [between, ...own]),
+        user_id: data.user_id,
+      };
     };
-    const legs: AutoEntryEventData[] = [
-      {
-        ...base,
-        source_type: `${data.source}.carried_out`,
-        accounting_entity_id: data.from_entity_id,
-        description: `Anticipo del cliente trasladado a otro libro de la empresa - ${data.reference}`,
-        lines: await Promise.all([
-          line('wallet.debit.customer_advance', `Anticipo trasladado - ${data.reference}`, amount, 0, data.customer),
-          line('intercompany_transfer.received.payable', `Por pagar entre libros de la empresa - ${data.reference}`, 0, amount),
-        ]),
-      },
-      {
-        ...base,
-        source_type: `${data.source}.carried_in`,
-        accounting_entity_id: data.to_entity_id,
-        description: `Anticipo del cliente recibido de otro libro de la empresa - ${data.reference}`,
-        lines: await Promise.all([
-          line('intercompany_transfer.shipped.receivable', `Por cobrar entre libros de la empresa - ${data.reference}`, amount, 0),
-          line('wallet.debit.customer_advance', `Anticipo recibido - ${data.reference}`, 0, amount, data.customer),
-        ]),
-      },
-    ];
     // Cada lado se registra por separado. Si uno falla queda en la bandeja y no
     // detiene el asiento del documento, que es el que mueve la plata.
-    for (const leg of legs) {
+    for (const event of [await leg(true), await leg(false)]) {
       try {
-        await this.createAutoEntry(leg);
+        await this.createAutoEntry(event);
       } catch (error) {
         this.logger.error(
-          `Could not post ${leg.source_type}#${leg.source_id}: ${(error as Error).message}`,
+          `Could not post ${event.source_type}#${event.source_id}: ${(error as Error).message}`,
         );
       }
     }
@@ -11244,11 +11313,17 @@ export class AutoEntryService {
       ]);
     }
 
+    // QUI-1451 — se deshace en el libro donde quedó la remisión o su compra.
+    const accounting_entity_id = await dispatchNoteEntityId(
+      this.prisma.withoutScope(),
+      data,
+    );
     return this.createAutoEntry({
       source_type: 'dispatch_note.void',
       source_id: data.dispatch_note_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Remisión anulada ${data.dispatch_number} — reversa (${data.direction}/${data.subtype})`,
       lines,
       user_id: data.user_id,
@@ -13157,7 +13232,12 @@ export class AutoEntryService {
     // El anticipo aún no salda ninguna deuda: va a la entidad vigente.
     const payable_entity_id = data.is_advance
       ? undefined
-      : await purchaseOrderPayableEntityId(this.prisma.withoutScope(), data);
+      : await this.purchasePayableBook({
+          ...data,
+          source: 'purchase_payment',
+          source_id: data.payment_id ?? data.purchase_order_id,
+          supplier: supplier_third_party,
+        });
     return this.createAutoEntry({
       source_type: data.is_advance
         ? 'purchase_order.advance_payment'
@@ -13259,16 +13339,167 @@ export class AutoEntryService {
       ),
     ]);
 
+    const accounting_entity_id = await this.carrySupplierAdvance(
+      { ...data, amount },
+      supplier_third_party,
+    );
     return this.createAutoEntry({
       source_type: 'purchase_order.advance_reclass',
       source_id: data.reception_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
-      accounting_entity_id: data.accounting_entity_id,
+      accounting_entity_id,
       description: `Reclasificación anticipo → CxP OC #${data.purchase_order_id} (recepción #${data.reception_id})`,
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /**
+   * QUI-1451 — el anticipo se cruza en el libro de la recepción, donde nació la
+   * deuda. La parte pagada en otro libro (antes de un cambio de modo) se pasa
+   * primero a ese. Devuelve el libro del cruce.
+   */
+  private async carrySupplierAdvance(
+    data: {
+      purchase_order_id: number;
+      reception_id: number;
+      organization_id: number;
+      store_id?: number;
+      accounting_entity_id?: number;
+      amount: number;
+      user_id?: number;
+    },
+    supplier?: AutoEntryThirdParty,
+  ): Promise<number | undefined> {
+    const { organization_id, store_id, purchase_order_id, reception_id } = data;
+    const db = this.prisma.withoutScope();
+    if (!(await hasPreviousBooks(db, organization_id))) return data.accounting_entity_id;
+    const to_entity_id =
+      (await postedOriginEntityId(db, organization_id, [
+        { source_type: 'purchase_order.received', ids: [reception_id] },
+      ])) ??
+      data.accounting_entity_id ??
+      (await this.entryAccountingEntityId(organization_id, store_id));
+    if (to_entity_id == null) return undefined;
+    let left = data.amount;
+    const books = await supplierAdvanceByBook(db, {
+      organization_id,
+      purchase_order_id,
+      reception_id,
+    });
+    for (const book of books) {
+      if (book.entity_id === to_entity_id) continue;
+      const amount = Math.round(Math.min(book.amount, left) * 100) / 100;
+      if (!(amount > 0)) continue;
+      left -= amount;
+      await this.carryBetweenBooks({
+        organization_id,
+        store_id,
+        from_entity_id: book.entity_id,
+        from_store_id: book.store_id ?? undefined,
+        to_entity_id,
+        source: 'supplier_advance',
+        source_id: reception_id,
+        reference: `compra #${purchase_order_id}`,
+        concept: 'Anticipo a proveedor',
+        asset: true,
+        balances: [
+          {
+            key: 'purchase_order.payment.supplier_advance',
+            label: 'Anticipo a proveedor',
+            amount,
+            third_party: supplier,
+          },
+        ],
+        user_id: data.user_id,
+      });
+    }
+    return to_entity_id;
+  }
+
+  /**
+   * QUI-1451 — libro donde se salda una orden de compra: el más antiguo que
+   * todavía deba. Si se recibió una parte en cada libro y lo pagado pasa de lo que
+   * debe ese, el resto de la deuda se trae del otro: ninguno queda debiendo lo que
+   * ya se pagó. `undefined`: el vigente.
+   */
+  private async purchasePayableBook(data: {
+    purchase_order_id: number;
+    organization_id: number;
+    store_id?: number;
+    amount: number;
+    source: 'purchase_payment' | 'ap_payment' | 'ap_write_off';
+    source_id: number;
+    supplier?: AutoEntryThirdParty;
+    user_id?: number;
+  }): Promise<number | undefined> {
+    const { organization_id, purchase_order_id, store_id } = data;
+    const books = await purchaseOrderPayableByBook(this.prisma.withoutScope(), {
+      organization_id,
+      purchase_order_id,
+      settling: { source: data.source, id: data.source_id },
+    });
+    const target = books.find((book) => book.owed > 0) ?? books[books.length - 1];
+    if (!target) return undefined;
+    let left = data.amount - Math.max(0, target.owed);
+    for (const book of books) {
+      if (book === target) continue;
+      const amount = Math.round(Math.min(book.owed, left) * 100) / 100;
+      if (!(amount > 0)) continue;
+      left -= amount;
+      await this.carryBetweenBooks({
+        organization_id,
+        store_id,
+        from_entity_id: book.entity_id,
+        from_store_id: book.store_id ?? undefined,
+        to_entity_id: target.entity_id,
+        source: data.source,
+        source_id: data.source_id,
+        reference: `compra #${purchase_order_id}`,
+        concept: 'Saldo con el proveedor',
+        balances: [
+          {
+            key: 'purchase_order.received.accounts_payable',
+            label: 'Saldo con el proveedor',
+            amount,
+            third_party: data.supplier,
+          },
+        ],
+        user_id: data.user_id,
+      });
+    }
+    return target.entity_id;
+  }
+
+  /** Libro donde se salda una cuenta por pagar, sea de una compra o de otro origen. */
+  private async payableBook(
+    data: {
+      ap_id: number;
+      organization_id: number;
+      store_id: number;
+      amount: number;
+      user_id?: number;
+    },
+    source: 'ap_payment' | 'ap_write_off',
+    source_id: number,
+    supplier?: AutoEntryThirdParty,
+  ): Promise<number | undefined> {
+    const db = this.prisma.withoutScope();
+    const { organization_id, ap_id } = data;
+    const payable = await db.accounts_payable.findFirst({
+      where: { id: ap_id, organization_id },
+      select: { source_type: true, source_id: true },
+    });
+    return payable?.source_type === 'purchase_order' && payable.source_id
+      ? this.purchasePayableBook({
+          ...data,
+          purchase_order_id: payable.source_id,
+          source,
+          source_id,
+          supplier,
+        })
+      : payableEntityId(db, { organization_id, ap_id });
   }
 
   /**
@@ -15184,19 +15415,10 @@ export class AutoEntryService {
       });
       if (!accounts.length) return Number.POSITIVE_INFINITY;
 
-      const agg = await base.accounting_entry_lines.aggregate({
-        where: {
-          account_id: { in: accounts.map((a) => a.id) },
-          entry: {
-            accounting_entity_id: entity.id,
-            status: 'posted',
-          },
-        },
-        _sum: { credit_amount: true, debit_amount: true },
+      return await payableBalance(base, {
+        accounting_entity_id: entity.id,
+        account_ids: accounts.map((a) => a.id),
       });
-      const credit = Number(agg._sum.credit_amount ?? 0);
-      const debit = Number(agg._sum.debit_amount ?? 0);
-      return credit - debit;
     } catch (err) {
       this.logger.warn(
         `No se pudo leer el saldo de provisión para '${mapping_key}' ` +
@@ -15205,6 +15427,68 @@ export class AutoEntryService {
       );
       return Number.POSITIVE_INFINITY;
     }
+  }
+
+  /**
+   * QUI-1451 — prestaciones que el empleado ya tenía provisionadas en el libro que
+   * dejó de ser el vigente. Ese gasto ya se registró allá: la liquidación usa
+   * primero esa parte y solo lleva a gasto lo que de verdad falte. Del libro de la
+   * organización solo cuenta lo de la tienda del empleado (más lo que no dice de
+   * qué tienda es). Vacío si la organización nunca cambió de modo.
+   */
+  private async previousProvisions(data: {
+    settlement_id: number;
+    organization_id: number;
+    store_id?: number;
+    accounting_entity_id?: number;
+  }): Promise<{
+    from_entity_id: number;
+    from_store_id: number | undefined;
+    to_entity_id: number;
+    available: (mapping_key: string) => Promise<number>;
+  } | null> {
+    const { organization_id, settlement_id } = data;
+    const db = this.prisma.withoutScope();
+    if (!(await hasPreviousBooks(db, organization_id))) return null;
+    const to_entity_id =
+      data.accounting_entity_id ??
+      (await this.entryAccountingEntityId(organization_id, data.store_id));
+    if (to_entity_id == null) return null;
+    const book = await previousProvisionBook(db, {
+      organization_id,
+      settlement_id,
+      store_id: data.store_id,
+      accounting_entity_id: to_entity_id,
+    });
+    if (!book) return null;
+    return {
+      from_entity_id: book.entity_id,
+      from_store_id: book.store_id,
+      to_entity_id,
+      available: async (mapping_key) => {
+        const mapping = await this.account_mapping_service.resolveForPreviousBook(
+          organization_id,
+          mapping_key,
+          book.of_organization ? null : book.store_id,
+        );
+        if (!mapping?.account_code) return 0;
+        const accounts = await db.chart_of_accounts.findMany({
+          where: {
+            organization_id,
+            // Misma familia que `getProvisionAvailableBalance`.
+            code: { in: [...new Set([mapping.account_code, mapping.account_code.slice(0, 4)])] },
+            OR: [{ accounting_entity_id: book.entity_id }, { accounting_entity_id: null }],
+          },
+          select: { id: true },
+        });
+        if (!accounts.length) return 0;
+        return payableBalance(db, {
+          accounting_entity_id: book.entity_id,
+          account_ids: accounts.map((account) => account.id),
+          ...(book.of_organization && { store_id: book.store_id }),
+        });
+      },
+    };
   }
 
   /**
@@ -15292,11 +15576,26 @@ export class AutoEntryService {
       },
     ];
 
+    const previous = await this.previousProvisions(data);
+    const carried: Array<{ key: string; label: string; amount: number }> = [];
+
     for (const spec of provision_specs) {
       if (!(spec.amount > 0)) continue;
       total_accrued += spec.amount;
 
-      const available = await this.getProvisionAvailableBalance(
+      const from_previous = previous
+        ? Math.round(
+            Math.min(spec.amount, Math.max(0, await previous.available(spec.key))) * 100,
+          ) / 100
+        : 0;
+      if (from_previous > 0) {
+        carried.push({
+          key: spec.key,
+          label: `Saldo de ${spec.label.toLowerCase()}`,
+          amount: from_previous,
+        });
+      }
+      const own = await this.getProvisionAvailableBalance(
         data.organization_id,
         spec.key,
         data.store_id,
@@ -15305,7 +15604,7 @@ export class AutoEntryService {
       // Capa el drenaje al saldo disponible (a centavos, para no generar líneas
       // de polvo); el remanente es el exceso a gasto 5105. drain+excess===amount.
       const drain =
-        Math.round(Math.min(spec.amount, Math.max(0, available)) * 100) / 100;
+        Math.round(Math.min(spec.amount, from_previous + Math.max(0, own)) * 100) / 100;
       const excess = Math.round((spec.amount - drain) * 100) / 100;
 
       if (drain > 0) {
@@ -15388,6 +15687,22 @@ export class AutoEntryService {
           data.store_id,
         ),
       );
+    }
+
+    if (previous) {
+      await this.carryBetweenBooks({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        from_entity_id: previous.from_entity_id,
+        from_store_id: previous.from_store_id,
+        to_entity_id: previous.to_entity_id,
+        source: 'settlement',
+        source_id: data.settlement_id,
+        reference: data.settlement_number,
+        concept: 'Saldo de prestaciones',
+        balances: carried,
+        user_id: data.user_id,
+      });
     }
 
     return this.createAutoEntry({
@@ -15505,11 +15820,18 @@ export class AutoEntryService {
       );
     }
 
+    // QUI-1451 — se paga en el libro donde se causó.
+    const accounting_entity_id = await postedOriginEntityId(
+      this.prisma.withoutScope(),
+      data.organization_id,
+      [{ source_type: 'settlement.approved', ids: [data.settlement_id] }],
+    );
     return this.createAutoEntry({
       source_type: 'settlement.paid',
       source_id: data.settlement_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Liquidación pagada ${data.settlement_number} - ${data.employee_name}`,
       lines,
       user_id: data.user_id,
@@ -16262,9 +16584,11 @@ export class AutoEntryService {
       );
     }
 
-    const accounting_entity_id = await payableEntityId(
-      this.prisma.withoutScope(),
+    const accounting_entity_id = await this.payableBook(
       data,
+      'ap_payment',
+      data.ap_payment_id ?? data.ap_id,
+      supplier_third_party,
     );
     return this.createAutoEntry({
       source_type: 'ap_payment',
@@ -16383,9 +16707,11 @@ export class AutoEntryService {
       ),
     ]);
 
-    const accounting_entity_id = await payableEntityId(
-      this.prisma.withoutScope(),
+    const accounting_entity_id = await this.payableBook(
       data,
+      'ap_write_off',
+      data.ap_id,
+      supplier_third_party,
     );
     return this.createAutoEntry({
       source_type: 'ap_write_off',

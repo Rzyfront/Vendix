@@ -157,7 +157,27 @@ const LINKS = {
   organization_invoices: '/admin/invoicing/invoices',
   organization_numbering: '/admin/invoicing/resolutions',
   organization_chart: '/admin/accounting/chart-of-accounts',
+  organization_purchases: '/admin/purchase-orders',
 };
+
+export const OPEN_SUPPLIER_ADVANCES_NOTICE =
+  'Revisar los anticipos a proveedores que todavía no se han cruzado con su compra. Al recibir la mercancía se descuentan solos de lo que le debes al proveedor, aunque los hayas pagado antes del cambio. Si una compra ya no va a llegar, registra la devolución del dinero con tu contador.';
+
+/** ¿Hay compras pagadas por adelantado que aún no se cruzan con su recepción? */
+export async function hasOpenSupplierAdvances(
+  client: any,
+  organization_id: number,
+): Promise<boolean> {
+  const total = async (source_type: string): Promise<number> => {
+    const { _sum } = await client.accounting_entries.aggregate({
+      where: { organization_id, status: 'posted', source_type },
+      _sum: { total_debit: true },
+    });
+    return Math.round(Number(_sum.total_debit ?? 0) * 100);
+  };
+  const paid = await total('purchase_order.advance_payment');
+  return paid > 0 && paid > (await total('purchase_order.advance_reclass'));
+}
 
 const isLive = (config: any): boolean =>
   config.enablement_status === 'enabled' && config.environment === 'production';
@@ -798,6 +818,13 @@ export async function planFiscalScopeTransfer(
         link: null,
       },
     );
+  }
+
+  if (await hasOpenSupplierAdvances(client, organization_id)) {
+    missing.push({
+      message: OPEN_SUPPLIER_ADVANCES_NOTICE,
+      link: LINKS.organization_purchases,
+    });
   }
 
   const moved_usable = resolutions_to_move.filter((m) => isUsable(m.row, now));

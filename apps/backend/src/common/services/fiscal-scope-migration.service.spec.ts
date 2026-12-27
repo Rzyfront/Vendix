@@ -12,7 +12,10 @@ describe('FiscalScopeMigrationService', () => {
     invoice_resolutions: { findMany: jest.fn().mockResolvedValue([]) },
     dian_configurations: { findMany: jest.fn().mockResolvedValue([]) },
     chart_of_accounts: { findFirst: jest.fn().mockResolvedValue(null) },
-    accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+    accounting_entries: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      aggregate: jest.fn().mockResolvedValue({ _sum: { total_debit: null } }),
+    },
     document_reception_email_inboxes: { findFirst: jest.fn().mockResolvedValue(null) },
     document_reception_connections: { findFirst: jest.fn().mockResolvedValue(null) },
     received_buyer_event_enablements: { findFirst: jest.fn().mockResolvedValue(null) },

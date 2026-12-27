@@ -172,6 +172,7 @@ type PayableReader = EntriesReader &
     Prisma.TransactionClient,
     | 'accounts_payable'
     | 'ap_payments'
+    | 'dispatch_notes'
     | 'purchase_order_payments'
     | 'purchase_order_receptions'
     | 'purchase_vat_contributions'
@@ -209,6 +210,143 @@ export async function payableEntityId(
     : undefined;
 }
 
+export interface BookBalance {
+  entity_id: number;
+  store_id: number | null;
+  amount: number;
+}
+
+/** Suma (o resta) el valor de los asientos por libro, del más antiguo al más nuevo. */
+async function totalsByBook(
+  db: EntriesReader,
+  organization_id: number,
+  origins: Array<PostedOrigin & { sign: 1 | -1 }>,
+): Promise<BookBalance[]> {
+  const sources = origins.filter((origin) => origin.ids.length > 0);
+  if (sources.length === 0) return [];
+  const entries = await db.accounting_entries.findMany({
+    where: {
+      organization_id,
+      status: 'posted',
+      accounting_entity_id: { not: null },
+      OR: sources.map(({ source_type, ids }) => ({
+        source_type: Array.isArray(source_type) ? { in: source_type } : source_type,
+        source_id: { in: ids },
+      })),
+    },
+    orderBy: { id: 'asc' },
+    select: {
+      accounting_entity_id: true,
+      store_id: true,
+      source_type: true,
+      source_id: true,
+      total_debit: true,
+    },
+  });
+  const books = new Map<number, BookBalance>();
+  for (const entry of entries) {
+    const origin = sources.find(
+      ({ source_type, ids }) =>
+        [source_type].flat().includes(entry.source_type!) && ids.includes(entry.source_id!),
+    );
+    if (!origin) continue;
+    const entity_id = entry.accounting_entity_id!;
+    const book = books.get(entity_id) ?? { entity_id, store_id: entry.store_id, amount: 0 };
+    const cents = Math.round(book.amount * 100) +
+      origin.sign * Math.round(Number(entry.total_debit) * 100);
+    book.amount = cents / 100;
+    books.set(entity_id, book);
+  }
+  return [...books.values()];
+}
+
+/** Lo que cada libro le debe al proveedor por una orden de compra. */
+export async function purchaseOrderPayableByBook(
+  db: PayableReader,
+  params: {
+    organization_id: number;
+    purchase_order_id: number;
+    /** El pago o castigo que se está registrando: si se repite, no se cuenta a sí mismo. */
+    settling?: { source: 'purchase_payment' | 'ap_payment' | 'ap_write_off'; id: number };
+  },
+): Promise<Array<{ entity_id: number; store_id: number | null; owed: number }>> {
+  const { organization_id, purchase_order_id } = params;
+  const select = { id: true };
+  const receptions = await db.purchase_order_receptions.findMany({
+    where: { purchase_order_id },
+    select,
+  });
+  const reception_ids = receptions.map((reception) => reception.id);
+  const received = await totalsByBook(db, organization_id, [
+    { source_type: 'purchase_order.received', ids: reception_ids, sign: 1 },
+  ]);
+  // Un solo libro: no hay nada que repartir.
+  if (received.length <= 1) {
+    return received.map(({ entity_id, store_id }) => ({
+      entity_id,
+      store_id,
+      owed: Number.POSITIVE_INFINITY,
+    }));
+  }
+  const [contributions, payments, ap_payments, payables, notes] = await Promise.all([
+    db.purchase_vat_contributions.findMany({
+      where: { organization_id, purchase_order_id },
+      select,
+    }),
+    db.purchase_order_payments.findMany({ where: { purchase_order_id }, select }),
+    db.ap_payments.findMany({
+      where: {
+        accounts_payable: {
+          organization_id,
+          source_type: 'purchase_order',
+          source_id: purchase_order_id,
+        },
+      },
+      select,
+    }),
+    db.accounts_payable.findMany({
+      where: { organization_id, source_type: 'purchase_order', source_id: purchase_order_id },
+      select,
+    }),
+    db.dispatch_notes.findMany({ where: { purchase_order_id }, select }),
+  ]);
+  const idsOf = (rows: { id: number }[], source?: string) =>
+    rows
+      .map((row) => row.id)
+      .filter((id) => source == null || source !== params.settling?.source || id !== params.settling?.id);
+  // En todos estos asientos la línea de proveedores vale el total del asiento.
+  const owed = await totalsByBook(db, organization_id, [
+    { source_type: 'purchase_order.received', ids: reception_ids, sign: 1 },
+    { source_type: 'purchase_vat_contribution', ids: idsOf(contributions), sign: 1 },
+    { source_type: 'purchase_payment.carried_in', ids: idsOf(payments, 'purchase_payment'), sign: 1 },
+    { source_type: 'ap_payment.carried_in', ids: idsOf(ap_payments, 'ap_payment'), sign: 1 },
+    { source_type: 'ap_write_off.carried_in', ids: idsOf(payables, 'ap_write_off'), sign: 1 },
+    {
+      source_type: ['purchase_order.payment', 'purchase_payment.carried_out'],
+      ids: idsOf(payments, 'purchase_payment'),
+      sign: -1,
+    },
+    {
+      source_type: ['ap_payment', 'ap_payment.carried_out'],
+      ids: idsOf(ap_payments, 'ap_payment'),
+      sign: -1,
+    },
+    {
+      source_type: ['ap_write_off', 'ap_write_off.carried_out'],
+      ids: idsOf(payables, 'ap_write_off'),
+      sign: -1,
+    },
+    { source_type: 'purchase_order.advance_reclass', ids: reception_ids, sign: -1 },
+    { source_type: 'dispatch_note.void', ids: idsOf(notes), sign: -1 },
+  ]);
+  const balance = new Map(owed.map((book) => [book.entity_id, book.amount]));
+  return received.map(({ entity_id, store_id }) => ({
+    entity_id,
+    store_id,
+    owed: balance.get(entity_id) ?? 0,
+  }));
+}
+
 /**
  * Entidad donde está la deuda de una orden de compra: la de sus recepciones. Si
  * se recibió una parte antes del cambio y otra después, la más antigua que
@@ -218,75 +356,160 @@ export async function purchaseOrderPayableEntityId(
   db: PayableReader,
   params: { organization_id: number; purchase_order_id: number },
 ): Promise<number | undefined> {
-  const { organization_id, purchase_order_id } = params;
-  const receptions = await db.purchase_order_receptions.findMany({
-    where: { purchase_order_id },
-    select: { id: true },
-  });
-  const reception_ids = receptions.map((reception) => reception.id);
-  if (reception_ids.length === 0) return undefined;
-  const entriesOf = (origins: Prisma.accounting_entriesWhereInput[]) =>
-    db.accounting_entries.findMany({
-      where: {
-        organization_id,
-        status: 'posted',
-        accounting_entity_id: { not: null },
-        OR: origins,
-      },
-      orderBy: { id: 'asc' },
-      select: { accounting_entity_id: true, total_debit: true },
-    });
-  const received = await entriesOf([
-    { source_type: 'purchase_order.received', source_id: { in: reception_ids } },
-  ]);
-  const entities = [...new Set(received.map((entry) => entry.accounting_entity_id!))];
-  if (entities.length <= 1) return entities[0];
+  const books = await purchaseOrderPayableByBook(db, params);
+  return (books.find((book) => book.owed > 0) ?? books[books.length - 1])?.entity_id;
+}
 
-  const [contributions, payments, ap_payments] = await Promise.all([
-    db.purchase_vat_contributions.findMany({
-      where: { organization_id, purchase_order_id },
-      select: { id: true },
-    }),
+/** Lo que cada libro tiene pagado por adelantado de una orden de compra, sin cruzar. */
+export async function supplierAdvanceByBook(
+  db: PayableReader,
+  params: {
+    organization_id: number;
+    purchase_order_id: number;
+    /** La que se está cruzando: si se repite el evento, sus asientos no cuentan. */
+    reception_id: number;
+  },
+): Promise<BookBalance[]> {
+  const { organization_id, purchase_order_id, reception_id } = params;
+  const [payments, receptions] = await Promise.all([
     db.purchase_order_payments.findMany({
       where: { purchase_order_id },
       select: { id: true },
     }),
-    db.ap_payments.findMany({
-      where: {
-        accounts_payable: {
-          organization_id,
-          source_type: 'purchase_order',
-          source_id: purchase_order_id,
-        },
-      },
+    db.purchase_order_receptions.findMany({
+      where: { purchase_order_id, id: { not: reception_id } },
       select: { id: true },
     }),
   ]);
-  const idsOf = (rows: { id: number }[]) => ({ in: rows.map((row) => row.id) });
-  const [taxes, settled] = await Promise.all([
-    entriesOf([
-      { source_type: 'purchase_vat_contribution', source_id: idsOf(contributions) },
-    ]),
-    entriesOf([
-      { source_type: 'purchase_order.payment', source_id: idsOf(payments) },
-      { source_type: 'ap_payment', source_id: idsOf(ap_payments) },
-      {
-        source_type: 'purchase_order.advance_reclass',
-        source_id: { in: reception_ids },
-      },
-    ]),
+  const reception_ids = receptions.map((row) => row.id);
+  return totalsByBook(db, organization_id, [
+    {
+      source_type: 'purchase_order.advance_payment',
+      ids: payments.map((row) => row.id),
+      sign: 1,
+    },
+    { source_type: 'supplier_advance.carried_in', ids: reception_ids, sign: 1 },
+    {
+      source_type: ['supplier_advance.carried_out', 'purchase_order.advance_reclass'],
+      ids: reception_ids,
+      sign: -1,
+    },
   ]);
-  // En todos estos asientos la línea de proveedores vale el total del asiento.
-  const cents = (rows: typeof received, entity: number) =>
-    rows
-      .filter((row) => row.accounting_entity_id === entity)
-      .reduce((sum, row) => sum + Math.round(Number(row.total_debit) * 100), 0);
+}
+
+/**
+ * Libro donde se deshace una remisión: el de su propio asiento o, si entró por una
+ * orden de compra, el de esa recepción.
+ */
+export async function dispatchNoteEntityId(
+  db: PayableReader,
+  params: { organization_id: number; dispatch_note_id: number },
+): Promise<number | undefined> {
+  const { organization_id, dispatch_note_id } = params;
+  const own = await postedOriginEntityId(db, organization_id, [
+    {
+      source_type: ['dispatch_note.received', 'dispatch_note.delivered'],
+      ids: [dispatch_note_id],
+    },
+  ]);
+  if (own != null) return own;
+  const note = await db.dispatch_notes.findUnique({
+    where: { id: dispatch_note_id },
+    select: { purchase_order_id: true },
+  });
+  if (note?.purchase_order_id == null) return undefined;
+  const { purchase_order_id } = note;
+  // La recepción lleva la marca de su remisión.
+  const receptions = await db.purchase_order_receptions.findMany({
+    where: { purchase_order_id, notes: { contains: `[DN-RCP#${dispatch_note_id}]` } },
+    select: { id: true },
+  });
   return (
-    entities.find(
-      (entity) =>
-        cents(received, entity) + cents(taxes, entity) > cents(settled, entity),
-    ) ?? entities[entities.length - 1]
+    (await postedOriginEntityId(db, organization_id, [
+      { source_type: 'purchase_order.received', ids: receptions.map((row) => row.id) },
+    ])) ?? purchaseOrderPayableEntityId(db, { organization_id, purchase_order_id })
   );
+}
+
+/** Saldo por pagar (crédito − débito) de unas cuentas en un libro. */
+export async function payableBalance(
+  db: Pick<Prisma.TransactionClient, 'accounting_entry_lines'>,
+  params: {
+    accounting_entity_id: number;
+    account_ids: number[];
+    /** Solo lo de esa tienda, más lo que no dice de qué tienda es. */
+    store_id?: number;
+  },
+): Promise<number> {
+  const { accounting_entity_id, account_ids, store_id } = params;
+  const { _sum } = await db.accounting_entry_lines.aggregate({
+    where: {
+      account_id: { in: account_ids },
+      entry: { accounting_entity_id, status: 'posted' },
+      ...(store_id != null && {
+        OR: [
+          { store_id },
+          { store_id: null, entry: { OR: [{ store_id }, { store_id: null }] } },
+        ],
+      }),
+    },
+    _sum: { credit_amount: true, debit_amount: true },
+  });
+  return Number(_sum.credit_amount ?? 0) - Number(_sum.debit_amount ?? 0);
+}
+
+/**
+ * El otro libro donde un empleado puede tener prestaciones: el de su tienda si se
+ * liquida en la organización, o el de la organización si se liquida en su tienda.
+ */
+export async function previousProvisionBook(
+  db: Pick<Prisma.TransactionClient, 'accounting_entities' | 'payroll_settlements'>,
+  params: {
+    organization_id: number;
+    settlement_id: number;
+    store_id?: number;
+    accounting_entity_id: number;
+  },
+): Promise<{ entity_id: number; store_id: number; of_organization: boolean } | null> {
+  const { organization_id, accounting_entity_id } = params;
+  const [current, settlement] = await Promise.all([
+    db.accounting_entities.findFirst({
+      where: { id: accounting_entity_id, organization_id },
+      select: { store_id: true },
+    }),
+    db.payroll_settlements.findFirst({
+      where: { id: params.settlement_id, organization_id },
+      select: {
+        employee: {
+          select: {
+            employee_stores: {
+              orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+              take: 1,
+              select: { store_id: true },
+            },
+          },
+        },
+      },
+    }),
+  ]);
+  if (!current) return null;
+  const store_id =
+    current.store_id ??
+    settlement?.employee.employee_stores[0]?.store_id ??
+    params.store_id;
+  if (store_id == null) return null;
+  const of_organization = current.store_id != null;
+  const book = await db.accounting_entities.findFirst({
+    where: {
+      organization_id,
+      is_active: true,
+      ...(of_organization
+        ? { store_id: null, fiscal_scope: 'ORGANIZATION' as const }
+        : { store_id, fiscal_scope: 'STORE' as const }),
+    },
+    select: { id: true },
+  });
+  return book ? { entity_id: book.id, store_id, of_organization } : null;
 }
 
 /**

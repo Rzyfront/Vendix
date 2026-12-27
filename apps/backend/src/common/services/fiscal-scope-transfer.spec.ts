@@ -74,6 +74,8 @@ function plan(
     buyer_events?: boolean;
     /** Las tiendas ya tienen contabilidad registrada. */
     books?: boolean;
+    /** Anticipos a proveedores: lo pagado y lo que ya se cruzó. */
+    advances?: { paid: number; crossed: number };
   },
   options = {},
 ) {
@@ -129,6 +131,14 @@ function plan(
     },
     accounting_entries: {
       findFirst: jest.fn(async () => (input.books ? { id: 1 } : null)),
+      aggregate: jest.fn(async ({ where }: any) => ({
+        _sum: {
+          total_debit:
+            input.advances?.[
+              where.source_type === 'purchase_order.advance_payment' ? 'paid' : 'crossed'
+            ] ?? null,
+        },
+      })),
     },
     document_reception_email_inboxes: {
       findFirst: jest.fn(async () => (input.inbox ? { id: 1 } : null)),
@@ -278,6 +288,22 @@ describe('planFiscalScopeTransfer (QUI-1451)', () => {
       resolutions: [resolution(7, 1, 'NOR')],
     });
     expect(result.warnings.join(' ')).toContain('Volver después');
+  });
+
+  it.each([
+    [{ paid: 500, crossed: 200 }, true],
+    [{ paid: 500, crossed: 500 }, false],
+  ])('anticipos a proveedores %j: avisa solo si falta cruzar alguno', async (advances, warns) => {
+    const result = await plan({
+      stores: [store(1, 'Norte', NIT)],
+      configs: [config(5, 1, NIT)],
+      advances,
+    });
+    expect(result.summary.missing).toEqual(
+      warns
+        ? [{ message: expect.stringContaining('anticipos a proveedores'), link: '/admin/purchase-orders' }]
+        : [],
+    );
   });
 
   it('una tienda de demostración con el NIT de Vendix no se mezcla', async () => {

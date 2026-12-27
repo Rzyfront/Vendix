@@ -36,7 +36,11 @@ import { FiscalAuditService } from './fiscal-audit.service';
 import { FiscalRulesService } from './fiscal-rules.service';
 import { PlatformOrgService } from '@common/services/platform-org.service';
 import { LOCKED_DECLARATION_STATUSES } from './fiscal-declaration-status.util';
-import { declaredEntityIds, entityIdFilter } from './declared-entities.util';
+import {
+  declaredEntityIds,
+  entityIdFilter,
+  undocumentedSaleDeclaredElsewhere,
+} from './declared-entities.util';
 import { loadPlatformSupportDocuments } from './platform-support-documents.util';
 import {
   BLOCKED_FORMAT_NOTICE,
@@ -1615,6 +1619,18 @@ export class TaxDeclarationDraftService {
       { completed_at: null, placed_at: periodRange },
       { completed_at: null, placed_at: null, created_at: periodRange },
     ];
+    // QUI-1451 — lo que ya declaró la otra entidad del NIT antes de un cambio de
+    // modo no se repite: cada movimiento es de quien llevaba los libros ese día.
+    const declaredElsewhere = await undocumentedSaleDeclaredElsewhere(
+      this.prisma.withoutScope(),
+      {
+        organization_id: context.organization_id,
+        accounting_entity_id: context.accounting_entity_id,
+        declaration_type: 'vat',
+        period_start: period.period_start,
+        period_end: period.period_end,
+      },
+    );
     const undocumentedOrders = await this.prisma.orders.findMany({
       where: {
         ...orderWhere,
@@ -1623,6 +1639,7 @@ export class TaxDeclarationDraftService {
       },
       select: {
         id: true,
+        store_id: true,
         order_number: true,
         completed_at: true,
         placed_at: true,
@@ -1643,6 +1660,7 @@ export class TaxDeclarationDraftService {
       orderBy: { id: 'asc' },
     });
     for (const order of undocumentedOrders) {
+      if (declaredElsewhere(order.store_id, resolveSaleDocumentDate(order))) continue;
       const { tax: orderTax, base: orderBase } = this.saleVat(order);
       if (orderTax.isZero()) continue;
       generated = generated.plus(orderTax);
@@ -1671,8 +1689,10 @@ export class TaxDeclarationDraftService {
       },
       select: {
         ...REFUND_TAXES,
+        processed_at: true,
         orders: {
           select: {
+            store_id: true,
             order_items: { select: SALE_LINE_TAXES },
             order_number: true,
             ...SALE_SHIPPING,
@@ -1691,9 +1711,16 @@ export class TaxDeclarationDraftService {
     const saleLeftOutOfPeriod = (order: (typeof undocumentedRefunds)[number]['orders']) => {
       if ((RECOGNIZED_ORDER_STATES as readonly string[]).includes(order.state)) return false;
       const saleDate = resolveSaleDocumentDate(order);
-      return saleDate != null && saleDate >= periodRange.gte && saleDate < periodRange.lt;
+      return (
+        saleDate != null &&
+        saleDate >= periodRange.gte &&
+        saleDate < periodRange.lt &&
+        // Its VAT was declared by the other entity: the return does subtract.
+        !declaredElsewhere(order.store_id, saleDate)
+      );
     };
     for (const refund of undocumentedRefunds) {
+      if (declaredElsewhere(refund.orders.store_id, refund.processed_at)) continue;
       if (saleLeftOutOfPeriod(refund.orders) || wasNeverRecognized(refund.orders)) continue;
       const { tax: refundTax, base: refundBase } = this.refundVat(refund);
       if (refundTax.isZero()) continue;
@@ -1732,6 +1759,10 @@ export class TaxDeclarationDraftService {
         order_id: true,
         orders: {
           select: {
+            store_id: true,
+            completed_at: true,
+            placed_at: true,
+            created_at: true,
             order_number: true,
             order_items: { select: SALE_LINE_TAXES },
             ...SALE_SHIPPING,
@@ -1743,6 +1774,7 @@ export class TaxDeclarationDraftService {
     });
     for (const refund of refundsElsewhere) {
       if (wasNeverRecognized(refund.orders)) continue;
+      if (declaredElsewhere(refund.orders.store_id, resolveSaleDocumentDate(refund.orders))) continue;
       const { tax: saleTax, base: saleBase } = this.refundVat(refund);
       if (saleTax.isZero()) continue;
       generated = generated.plus(saleTax);
@@ -1778,6 +1810,7 @@ export class TaxDeclarationDraftService {
         gateway_response: true,
         orders: {
           select: {
+            store_id: true,
             order_number: true,
             customer_alias: true,
             completed_at: true,
@@ -1794,8 +1827,10 @@ export class TaxDeclarationDraftService {
       const soldAt = resolveSaleDocumentDate(discount.orders);
       const givenAt = discount.order_effect_at;
       if (!soldAt || !givenAt || givenAt < soldAt || wasNeverRecognized(discount.orders)) continue;
-      const soldHere = inPeriod(soldAt);
-      if (soldHere === inPeriod(givenAt)) continue;
+      const { store_id } = discount.orders;
+      const soldHere = inPeriod(soldAt) && !declaredElsewhere(store_id, soldAt);
+      const givenHere = inPeriod(givenAt) && !declaredElsewhere(store_id, givenAt);
+      if (soldHere === givenHere) continue;
       const { tax, base } = this.vatOf(readDiscountedTaxes(discount.gateway_response));
       if (tax.isZero()) continue;
       const sign = soldHere ? 1 : -1;
@@ -1826,6 +1861,10 @@ export class TaxDeclarationDraftService {
       },
       select: {
         id: true,
+        store_id: true,
+        completed_at: true,
+        placed_at: true,
+        created_at: true,
         order_number: true,
         customer_alias: true,
         grand_total: true,
@@ -1835,6 +1874,7 @@ export class TaxDeclarationDraftService {
       orderBy: { id: 'asc' },
     });
     for (const order of refundedWithShipping) {
+      if (declaredElsewhere(order.store_id, resolveSaleDocumentDate(order))) continue;
       // What stayed as a discount already left `grand_total`.
       const returned = order.refunds.reduce(
         (sum, row) => sum + toCents(row.amount) - toCents(row.order_discount_amount),
@@ -1891,6 +1931,7 @@ export class TaxDeclarationDraftService {
       },
       select: {
         id: true,
+        store_id: true,
         order_number: true,
         customer_alias: true,
         completed_at: true,
@@ -1951,7 +1992,9 @@ export class TaxDeclarationDraftService {
           description: `Venta ${sold}, cancelada en un período posterior`,
         });
       }
-      const here = movements.filter(({ at }) => at >= periodRange.gte && at < periodRange.lt);
+      const here = movements.filter(
+        ({ at }) => inPeriod(at) && !declaredElsewhere(order.store_id, at),
+      );
       const net = here.reduce((sum, row) => sum.plus(row.tax.mul(row.sign)), new Prisma.Decimal(0));
       if (net.isZero()) continue;
       for (const row of here) {

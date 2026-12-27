@@ -27,6 +27,8 @@ import { assertNotPlatformOrganizationScopeChange } from './platform-org-scope.g
 import type { OrganizationOperatingScope } from './operating-scope.service';
 import {
   applyFiscalScopeTransfer,
+  hasOpenSupplierAdvances,
+  OPEN_SUPPLIER_ADVANCES_NOTICE,
   type FiscalScopeTransferOptions,
   type FiscalScopeTransferPlan,
   type FiscalScopeTransferSummary,
@@ -162,6 +164,9 @@ export class FiscalScopeMigrationService {
       await this.collectUpBlockers(organization_id, baseClient, preview, options);
     } else {
       await this.collectDownBlockers(organization_id, baseClient, preview);
+      if (await hasOpenSupplierAdvances(baseClient, organization_id)) {
+        preview.warnings.push(OPEN_SUPPLIER_ADVANCES_NOTICE);
+      }
     }
 
     preview.can_apply = preview.blockers.length === 0;

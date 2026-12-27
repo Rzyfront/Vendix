@@ -575,6 +575,297 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
     });
   });
 
+  // ── Lo que se le debe a otros: empleados y proveedores ─────────────────────
+
+  const SEVERANCE = '251005';
+  const SALARIES = '250505';
+  const SUPPLIERS = '220505';
+  const SUPPLIER_ADVANCE = '133005';
+  const SHORTFALL = '510595';
+
+  /** Cambia de modo y devuelve en qué libro nace lo viejo y en cuál se salda. */
+  const SENSES = [
+    ['de la tienda a la organización', false],
+    ['de vuelta a la tienda', true],
+  ] as const;
+  async function twoBooks(back: boolean) {
+    const shop = await company();
+    if (!back) {
+      return {
+        shop,
+        old_book: async () => shop.store_book,
+        switchMode: () => unify(shop),
+      };
+    }
+    const organization_book = await unify(shop);
+    return {
+      shop,
+      old_book: async () => organization_book,
+      switchMode: async () => {
+        await separate(shop);
+        return shop.store_book;
+      },
+    };
+  }
+
+  describe.each(SENSES)('prestaciones de un empleado, %s', (_name, back) => {
+    async function employee(shop: Company) {
+      const person = await db.employees.create({
+        data: {
+          organization_id: shop.organization_id,
+          employee_code: `E-${++sequence}`,
+          first_name: 'Eva',
+          last_name: 'Prueba',
+          document_type: 'CC',
+          document_number: String(1000 + sequence),
+          hire_date: new Date('2026-01-01'),
+          contract_type: 'indefinite',
+          base_salary: 2_000_000,
+          employee_stores: { create: { store_id: shop.store_id, is_primary: true } },
+        },
+      });
+      return person.id;
+    }
+    /** Lo que dejó la nómina del mes: el gasto y la deuda de cesantías. */
+    const accrue = (shop: Company, book: number, amount: number, source_id: number) =>
+      as(
+        shop,
+        () =>
+          service.createAutoEntry({
+            source_type: 'payroll_item',
+            source_id,
+            organization_id: shop.organization_id,
+            store_id: shop.store_id,
+            accounting_entity_id: book,
+            description: 'Nómina',
+            lines: [
+              { account_code: SHORTFALL, description: 'Gasto', debit_amount: amount, credit_amount: 0 },
+              { account_code: SEVERANCE, description: 'Cesantías', debit_amount: 0, credit_amount: amount },
+            ],
+          }),
+        shop.store_id,
+      );
+
+    it('usa primero lo provisionado antes: el gasto queda una sola vez y no queda deuda', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const employee_id = await employee(shop);
+      const from = await old_book();
+      await accrue(shop, from, 5_000_000, 1);
+      const to = await switchMode();
+      await accrue(shop, to, 300_000, 2);
+
+      const settlement = await db.payroll_settlements.create({
+        data: {
+          organization_id: shop.organization_id,
+          store_id: shop.store_id,
+          accounting_entity_id: to,
+          employee_id,
+          settlement_number: `LIQ-${sequence}`,
+          termination_date: new Date(),
+          termination_reason: 'voluntary_resignation',
+          hire_date: new Date('2026-01-01'),
+          days_worked: 300,
+          base_salary: 2_000_000,
+          contract_type: 'indefinite',
+        },
+      });
+      const event = {
+        settlement_id: settlement.id,
+        settlement_number: settlement.settlement_number,
+        organization_id: shop.organization_id,
+        store_id: shop.store_id,
+        employee_name: 'Eva Prueba',
+        severance: 5_500_000,
+        severance_interest: 0,
+        bonus: 0,
+        vacation: 0,
+        pending_salary: 0,
+        indemnification: 0,
+      };
+      const approve = () =>
+        as(
+          shop,
+          () => service.onSettlementApproved({ ...event, accounting_entity_id: to }),
+          shop.store_id,
+        );
+      await approve();
+      // Repetir el evento no traslada ni registra nada más.
+      await approve();
+
+      expect(await balances(from, [SEVERANCE, PAYABLE])).toEqual([0, -5_000_000]);
+      expect(await balances(to, [SEVERANCE, RECEIVABLE, SALARIES])).toEqual([
+        0, 5_000_000, -5_500_000,
+      ]);
+      // 5.000.000 + 300.000 de las nóminas y solo 200.000 que de verdad faltaban.
+      expect((await balance(from, SHORTFALL)) + (await balance(to, SHORTFALL))).toBe(5_500_000);
+
+      await as(
+        shop,
+        () =>
+          service.onSettlementPaid({
+            ...event,
+            health_deduction: 0,
+            pension_deduction: 0,
+            net_settlement: 5_500_000,
+          }),
+        shop.store_id,
+      );
+      expect(await balance(to, SALARIES)).toBe(0);
+      expect(await pending(shop)).toEqual([]);
+    });
+  });
+
+  describe.each(SENSES)('proveedores, %s', (_name, back) => {
+    async function purchase(shop: Company) {
+      const supplier = await db.suppliers.create({
+        data: {
+          organization_id: shop.organization_id,
+          name: 'Proveedor inventado',
+          code: `P-${++sequence}`,
+        },
+      });
+      const location = await db.inventory_locations.create({
+        data: {
+          organization_id: shop.organization_id,
+          store_id: shop.store_id,
+          name: 'Bodega',
+          code: `B-${sequence}`,
+        },
+      });
+      const order = await db.purchase_orders.create({
+        data: {
+          organization_id: shop.organization_id,
+          supplier_id: supplier.id,
+          location_id: location.id,
+          order_number: `OC-${run}-${sequence}`,
+          order_date: new Date(),
+          created_by_user_id: shop.user_id,
+        },
+      });
+      const base = {
+        purchase_order_id: order.id,
+        organization_id: shop.organization_id,
+        store_id: shop.store_id,
+      };
+      const post = <T>(fn: () => Promise<T>) => as(shop, fn, shop.store_id);
+      return {
+        order,
+        receive: async (total_amount: number, notes?: string) => {
+          const { id } = await db.purchase_order_receptions.create({
+            data: { purchase_order_id: order.id, notes },
+          });
+          await post(() =>
+            service.onPurchaseOrderReceived({ ...base, reception_id: id, total_amount }),
+          );
+          return id;
+        },
+        pay: async (amount: number, is_advance = false) => {
+          const { id } = await db.purchase_order_payments.create({
+            data: {
+              purchase_order_id: order.id,
+              amount,
+              payment_method: 'cash',
+              payment_date: new Date(),
+              created_by_user_id: shop.user_id,
+            },
+          });
+          await post(() =>
+            service.onPurchaseOrderPayment({
+              ...base,
+              payment_id: id,
+              amount,
+              payment_method: 'cash',
+              is_advance,
+            }),
+          );
+        },
+        cross: (reception_id: number, amount: number) =>
+          post(() => service.onPurchaseOrderAdvanceReclass({ ...base, reception_id, amount })),
+      };
+    }
+
+    it('un anticipo pagado antes se cruza con la mercancía recibida después', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { pay, receive, cross } = await purchase(shop);
+      const from = await old_book();
+      await pay(100_000, true);
+      const to = await switchMode();
+      await pay(20_000, true);
+
+      const first = await receive(80_000);
+      await cross(first, 80_000);
+      await cross(first, 80_000);
+      expect(await balances(from, [SUPPLIER_ADVANCE])).toEqual([20_000]);
+      const second = await receive(40_000);
+      await cross(second, 40_000);
+
+      expect(await balances(from, [SUPPLIER_ADVANCE, SUPPLIERS, RECEIVABLE])).toEqual([
+        0, 0, 100_000,
+      ]);
+      expect(await balances(to, [SUPPLIER_ADVANCE, SUPPLIERS, PAYABLE])).toEqual([
+        0, 0, -100_000,
+      ]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it('un solo pago de lo recibido en los dos libros no deja a ninguno debiendo', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { pay, receive } = await purchase(shop);
+      const from = await old_book();
+      await receive(50_000);
+      const to = await switchMode();
+      await receive(70_000);
+
+      await pay(90_000);
+      expect(await balance(from, SUPPLIERS)).toBe(0);
+      expect(await balance(to, SUPPLIERS)).toBe(-30_000);
+      await pay(30_000);
+      expect(await balances(from, [SUPPLIERS])).toEqual([0]);
+      expect(await balances(to, [SUPPLIERS])).toEqual([0]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it.each([
+      ['suelta', false],
+      ['de una orden de compra', true],
+    ])('anular una remisión %s recibida antes borra su deuda donde quedó', async (_kind, linked) => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { order, receive } = await purchase(shop);
+      const from = await old_book();
+      const note = await db.dispatch_notes.create({
+        data: {
+          store_id: shop.store_id,
+          dispatch_number: `R-${++sequence}`,
+          direction: 'inbound',
+          subtype: 'purchase_receipt',
+          purchase_order_id: linked ? order.id : null,
+        },
+      });
+      const event = {
+        dispatch_note_id: note.id,
+        dispatch_number: note.dispatch_number,
+        organization_id: shop.organization_id,
+        store_id: shop.store_id,
+        subtype: 'purchase_receipt',
+        total_cost: 60_000,
+      };
+      if (linked) await receive(60_000, `[DN-RCP#${note.id}]`);
+      else await as(shop, () => service.onDispatchNoteReceived(event), shop.store_id);
+      expect(await balance(from, SUPPLIERS)).toBe(-60_000);
+      const to = await switchMode();
+      if (linked) await receive(10_000);
+
+      await as(
+        shop,
+        () => service.onDispatchNoteVoided({ ...event, direction: 'inbound' }),
+        shop.store_id,
+      );
+      expect(await balance(from, SUPPLIERS)).toBe(0);
+      expect(await balance(to, SUPPLIERS)).toBe(linked ? -10_000 : 0);
+      expect(await pending(shop)).toEqual([]);
+    });
+  });
+
   describe('IVA de un bimestre partido por el cambio', () => {
     /** Una factura con su asiento: IVA generado, o descontable si es de compra. */
     async function document(

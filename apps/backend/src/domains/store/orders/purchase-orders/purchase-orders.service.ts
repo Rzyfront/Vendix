@@ -7817,6 +7817,9 @@ export class PurchaseOrdersService {
     // reclasifica contra el anticipo (que fue caja real).
     try {
       if (batch_amount > 0) {
+        // QUI-1451 — sin scope: el anticipo pudo pagarse en el libro anterior a un
+        // cambio de modo fiscal, y el cliente con scope solo ve el vigente.
+        const ledger = this.prisma.withoutScope();
         // Débitos realmente posteados a 133005 por pagos anticipados de esta OC.
         const paymentIds = (
           await this.prisma.purchase_order_payments.findMany({
@@ -7827,8 +7830,9 @@ export class PurchaseOrdersService {
 
         let advanceDebits = 0;
         if (paymentIds.length > 0) {
-          const advanceEntries = await this.prisma.accounting_entries.findMany({
+          const advanceEntries = await ledger.accounting_entries.findMany({
             where: {
+              organization_id: result.updated_po.organization_id,
               source_type: 'purchase_order.advance_payment',
               source_id: { in: paymentIds },
             },
@@ -7851,8 +7855,9 @@ export class PurchaseOrdersService {
 
         let alreadyReclassified = 0;
         if (receptionIds.length > 0) {
-          const reclassEntries = await this.prisma.accounting_entries.findMany({
+          const reclassEntries = await ledger.accounting_entries.findMany({
             where: {
+              organization_id: result.updated_po.organization_id,
               source_type: 'purchase_order.advance_reclass',
               source_id: { in: receptionIds },
             },

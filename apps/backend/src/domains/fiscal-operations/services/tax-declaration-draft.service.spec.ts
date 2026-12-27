@@ -16,7 +16,7 @@ const platformOrg = {
  * entidad comparte el NIT. NIT inventados.
  */
 const unscopedClient = (
-  entities: Array<{ id: number; tax_id: string }> = [],
+  entities: Array<{ id: number; tax_id: string; store_id?: number | null }> = [],
   drafts: Array<{
     accounting_entity_id: number;
     declaration_type: string;
@@ -24,6 +24,7 @@ const unscopedClient = (
     period_start: Date;
     period_end: Date;
   }> = [],
+  changes: Array<{ previous_value: string; new_value: string; changed_at: Date }> = [],
 ) => {
   const rows = entities.map((entity) => ({
     ...entity,
@@ -36,9 +37,14 @@ const unscopedClient = (
         async ({ where }: any) => rows.find((row) => row.id === where.id) ?? null,
       ),
       findMany: jest.fn(async ({ where }: any) =>
-        rows.filter((row) => row.organization_id === where.organization_id),
+        rows.filter(
+          (row) =>
+            row.organization_id === where.organization_id &&
+            (!where.id?.in || where.id.in.includes(row.id)),
+        ),
       ),
     },
+    fiscal_scope_audit_log: { findMany: jest.fn(async () => changes) },
     tax_declaration_drafts: {
       findMany: jest.fn(async ({ where }: any) =>
         drafts.filter(
@@ -1607,6 +1613,61 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
 
       expect(preview.source_snapshot.counted_invoice_ids).toEqual([77]);
       expect(preview.totals.generated_tax_amount).toBe(100);
+    });
+
+    it('ventas sin documento: no repite las que la tienda declaró antes del cambio ni sus devoluciones', async () => {
+      const { service, prisma } = createService();
+      prisma.withoutScope.mockReturnValue(
+        unscopedClient(
+          [
+            { id: 77, tax_id: '900111222', store_id: null },
+            { id: 78, tax_id: '900111222', store_id: 2 },
+          ],
+          [{ accounting_entity_id: 78, declaration_type: 'vat', status: 'submitted', ...march }],
+          [
+            {
+              previous_value: 'STORE',
+              new_value: 'ORGANIZATION',
+              changed_at: new Date('2026-03-10T05:00:00.000Z'),
+            },
+          ],
+        ),
+      );
+      prisma.invoices.findMany.mockResolvedValue([]);
+      const order = (id: number, store_id: number, day: string, tax: number) => ({
+        id,
+        store_id,
+        order_number: `POS-${id}`,
+        state: 'finished',
+        completed_at: new Date(`2026-03-${day}T15:00:00.000Z`),
+        order_items: [
+          { id, order_item_taxes: [{ id, tax_type: 'iva', tax_rate: 0.19, tax_amount: tax }] },
+        ],
+        refunds: [],
+      });
+      const before = order(1, 2, '05', 1000);
+      prisma.orders.findMany.mockImplementation(async ({ where }: any) =>
+        where.AND || where.state === 'refunded'
+          ? []
+          : [before, order(2, 2, '20', 100), order(3, 5, '05', 10)],
+      );
+      const refund = (id: number, day: string, tax: number) => ({
+        id,
+        processed_at: new Date(`2026-03-${day}T15:00:00.000Z`),
+        tax_refund: tax,
+        subtotal_refund: tax / 0.19,
+        refund_items: [],
+        orders: before,
+      });
+      prisma.refunds.findMany.mockResolvedValueOnce([refund(8, '07', 500), refund(9, '25', 30)]);
+
+      const preview: any = await service.preview(orgContext, vat);
+
+      // 100 y 10 son de la organización o de otra tienda; −30 se devolvió después.
+      expect(preview.totals.generated_tax_amount).toBe(80);
+      expect(
+        preview.lines.map((line: any) => [line.source_type, line.source_id]),
+      ).toEqual([['order', 2], ['order', 3], ['refund', 9]]);
     });
 
     it.each([
