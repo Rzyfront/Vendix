@@ -76,8 +76,9 @@ import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-coll
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
+import { readDeliveredCancelGate } from '../orders/order-flow/utils/delivered-cancel-gate.util';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { LINE_CHARGED_TEXT } from '../tables/utils/table-line-remove-block.util';
+import { LINE_CHARGED_TEXT, LINE_PARTLY_PAID_TEXT } from '../tables/utils/table-line-remove-block.util';
 import { isServedLine, PRODUCED_VOID_REASON, removeBlockedReason, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
@@ -2569,13 +2570,18 @@ export class ServiceSessionsService {
           (order.payments ?? []).some(
             (payment) => SETTLED_PAYMENT_STATES.has(payment.state) && !isDepositAdvancePayment(payment.transaction_id),
           )));
+    // QUI-1440: a delivered line is cancelled while the account still has a balance.
+    const deliveredCancel = order ? await readDeliveredCancelGate(this.prisma, order) : null;
+    const partlyPaid = accountCharged && deliveredCancel === 'available';
     const normalizedOrder = order
       ? (({ users, payments, refunds: _refunds, ...orderData }) => ({
           ...orderData,
+          delivered_cancel: deliveredCancel,
           order_items: orderData.order_items.map((line) => {
             const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
             // The trash shows the API's own reason (same function `removeItem` throws).
-            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced, accountCharged), is_main_service: line.id === mainServiceLineId };
+            const blocked = removeBlockedReason(line, produced, accountCharged);
+            return { ...line, produced, remove_blocked_reason: partlyPaid && blocked === LINE_CHARGED_TEXT ? LINE_PARTLY_PAID_TEXT : blocked, is_main_service: line.id === mainServiceLineId };
           }),
           payments: payments?.map((payment) => ({
             id: payment.id,

@@ -337,6 +337,13 @@ export class OrderItemChangesService {
         const reserveWarnings: InsufficientStockItem[] = [];
         // --- Quitar: soft-cancel reutilizando el núcleo de OrderFlow -------
         const cancelEffects: OrderItemCancelEffects[] = [];
+        if (plan.removes.length > 0) {
+          await this.orderFlowService.assertMayCancelReopenedDelivery?.(
+            tx,
+            requestedOrderId,
+            plan.removes.map((r) => r.order_item_id),
+          );
+        }
         for (const r of plan.removes) {
           cancelEffects.push(
             await this.orderFlowService.cancelOrderItemInTx(tx, {

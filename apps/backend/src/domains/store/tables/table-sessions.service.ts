@@ -81,6 +81,10 @@ import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-p
 import { RETAINED_TOLERANCE, isEmptiedOrder, retainedMoney } from '../orders/shared/emptied-order.util';
 import { canReassignOrderToTable } from '../orders/shared/order-table-reassignment-policy.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import {
+  readDeliveredCancelGate,
+  type DeliveredCancelGate,
+} from '../orders/order-flow/utils/delivered-cancel-gate.util';
 import { assertCreditSaleTakesPayments } from '../orders/order-flow/credit-sale-closed.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../orders/utils/service-budget-cap.util';
 import {
@@ -216,6 +220,8 @@ export interface TableSessionView {
     is_mixed_order: boolean;
     /** QUI-1210 — algún pago liquidado en la orden (booleano, sin montos: la lee cocina). */
     has_settled_payment: boolean;
+    /** QUI-1440 — lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
+    delivered_cancel?: DeliveredCancelGate;
     /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
     balance_due?: number;
     /** QUI-1333 r4 — solo las promociones con monto > 0 (bloquean la cancelación parcial). */
@@ -1559,7 +1565,7 @@ export class TableSessionsService {
    * `OrderSseService` lo reenvía al SSE de la tienda como `order.list_updated`.
    * Siempre después del commit.
    */
-  private announceAccountItemsChanged(storeId: number, orderId: number): void {
+  announceAccountItemsChanged(storeId: number, orderId: number): void {
     this.eventEmitter.emit(ORDER_ITEMS_CHANGED_EVENT, {
       store_id: storeId,
       order_id: orderId,
@@ -1760,49 +1766,7 @@ export class TableSessionsService {
               return;
             }
           }
-          const before = await tx.orders.findFirst({
-            where: { id: orderId },
-            select: {
-              grand_total: true,
-              shipping_cost: true,
-              tip_amount: true,
-              remaining_balance: true,
-              payment_form: true,
-            },
-          });
-          if (!before) return;
-          const repriced = await promotion.repriceInTx(tx, orderId);
-          const grandTotal =
-            Math.round(
-              (repriced.items_total +
-                Number(before.shipping_cost ?? 0) +
-                Number(before.tip_amount ?? 0)) *
-                100,
-            ) / 100;
-          const delta = grandTotal - Number(before.grand_total ?? 0);
-          await tx.orders.update({
-            where: { id: orderId },
-            data: {
-              tax_amount: new Prisma.Decimal(repriced.tax_amount),
-              discount_amount: new Prisma.Decimal(repriced.discount_amount),
-              grand_total: new Prisma.Decimal(grandTotal),
-              // El saldo sigue al total vivo (el de crédito es del plan).
-              ...(before.payment_form !== '2' &&
-              before.remaining_balance != null
-                ? {
-                    remaining_balance: new Prisma.Decimal(
-                      Math.max(
-                        0,
-                        Math.round(
-                          (Number(before.remaining_balance) + delta) * 100,
-                        ) / 100,
-                      ),
-                    ),
-                  }
-                : {}),
-              updated_at: new Date(),
-            },
-          });
+          await this.repriceAccountInTx(tx, orderId);
           if (opts.fromPayments) await syncOrderBalanceFromPayments(tx, orderId);
         },
         { timeout: 20_000, maxWait: 5_000 },
@@ -1812,6 +1776,59 @@ export class TableSessionsService {
         `No se pudo recotizar la promo de la cuenta order=${orderId}: ${(error as Error).message}`,
       );
     }
+  }
+
+  /**
+   * Recotiza la promo de la cuenta con las líneas vivas y deja la cabecera al
+   * día. Quien llama tiene la orden bloqueada (QUI-1440: también la cancelación
+   * de un producto entregado, antes de calcular el sobrante).
+   */
+  async repriceAccountInTx(tx: any, orderId: number): Promise<void> {
+    const promotion = this.openOrderPromotion;
+    if (!promotion) return;
+    const before = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        grand_total: true,
+        shipping_cost: true,
+        tip_amount: true,
+        remaining_balance: true,
+        payment_form: true,
+      },
+    });
+    if (!before) return;
+    const repriced = await promotion.repriceInTx(tx, orderId);
+    const grandTotal =
+      Math.round(
+        (repriced.items_total +
+          Number(before.shipping_cost ?? 0) +
+          Number(before.tip_amount ?? 0)) *
+          100,
+      ) / 100;
+    const delta = grandTotal - Number(before.grand_total ?? 0);
+    await tx.orders.update({
+      where: { id: orderId },
+      data: {
+        tax_amount: new Prisma.Decimal(repriced.tax_amount),
+        discount_amount: new Prisma.Decimal(repriced.discount_amount),
+        grand_total: new Prisma.Decimal(grandTotal),
+        // El saldo sigue al total vivo (el de crédito es del plan).
+        ...(before.payment_form !== '2' &&
+        before.remaining_balance != null
+          ? {
+              remaining_balance: new Prisma.Decimal(
+                Math.max(
+                  0,
+                  Math.round(
+                    (Number(before.remaining_balance) + delta) * 100,
+                  ) / 100,
+                ),
+              ),
+            }
+          : {}),
+        updated_at: new Date(),
+      },
+    });
   }
 
   /**
@@ -3640,6 +3657,7 @@ export class TableSessionsService {
             payments: {
               select: {
                 id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+                transaction_id: true,
               },
             },
             refunds: COMPLETED_REFUNDS_NET_SELECT,
@@ -3798,7 +3816,7 @@ export class TableSessionsService {
     >();
     const forStaff = !!order && !this.isKitchenRole();
     // QUI-1396 — lecturas independientes entre sí, en un solo viaje.
-    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId] =
+    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId, deliveredCancel] =
       await Promise.all([
         forStaff
           ? this.resolveLineRatesByProductId(order.order_items)
@@ -3806,6 +3824,7 @@ export class TableSessionsService {
         forStaff ? this.loadPromotionLabels(order) : new Map<number, string>(),
         forStaff ? withCreditReceivable(this.prisma, order) : null,
         this.signLineImages(signImages ? (order?.order_items ?? []) : []),
+        forStaff ? readDeliveredCancelGate(this.prisma, order) : null,
       ]);
     if (forStaff) {
       for (const it of order.order_items) {
@@ -3899,6 +3918,7 @@ export class TableSessionsService {
               order.order_items.some((it) => !it.is_takeaway),
             // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
             has_settled_payment: hasSettledLinePayment(order.payments),
+            ...(deliveredCancel ? { delivered_cancel: deliveredCancel } : {}),
             // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
             ...(!creditOrder
               ? {}

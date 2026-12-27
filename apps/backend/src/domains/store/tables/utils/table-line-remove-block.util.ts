@@ -5,6 +5,8 @@
  */
 export const LINE_FIRED_OR_DELIVERED_TEXT = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
 export const LINE_CHARGED_TEXT = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
+/** QUI-1440: hay un pago parcial y todavía queda saldo: no se reembolsa, se cancela. */
+export const LINE_PARTLY_PAID_TEXT = 'La cuenta tiene un pago parcial: cancélalo desde el detalle de la orden';
 
 export interface TableLineRemoveFacts {
   delivered_at?: Date | string | null;

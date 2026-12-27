@@ -1,6 +1,7 @@
 import {
   IsEnum,
   IsInt,
+  IsNumber,
   IsOptional,
   Max,
   Min,
@@ -89,4 +90,19 @@ export type CancelDeliveredDestination = 'restock' | 'waste';
 export class CancelDeliveredOrderItemDto extends CancelOrderItemDto {
   @IsEnum(['restock', 'waste'])
   destination!: CancelDeliveredDestination;
+
+  /**
+   * QUI-1440 — si lo pagado supera el nuevo total, qué se hace con el sobrante:
+   * devolverlo (efectivo o transferencia) o dejarlo a favor del cliente
+   * (billetera). Sin esto, el servidor responde `ORD_ITEM_CANCEL_SURPLUS_001`.
+   */
+  @IsOptional()
+  @IsEnum(['cash', 'bank_transfer', 'store_credit'])
+  surplus_method?: 'cash' | 'bank_transfer' | 'store_credit';
+
+  /** Sobrante que vio la persona: si cambió, se vuelve a preguntar. */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  surplus_amount?: number;
 }

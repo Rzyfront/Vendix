@@ -62,5 +62,14 @@ export async function hasLiveDepositAdvance(
   orderId: number,
   knownPayments?: KnownPayments,
 ): Promise<boolean> {
-  return (await liveAdvanceIds(prisma, await advancePaymentIds(prisma, orderId, knownPayments))).length > 0;
+  return (await liveDepositAdvanceIds(prisma, orderId, knownPayments)).length > 0;
+}
+
+/** QUI-1440 — payments that are a deposit advance still held by the ledger: they do not charge the products yet. */
+export async function liveDepositAdvanceIds(
+  prisma: GuardPrisma,
+  orderId: number,
+  knownPayments?: KnownPayments,
+): Promise<number[]> {
+  return liveAdvanceIds(prisma, await advancePaymentIds(prisma, orderId, knownPayments));
 }

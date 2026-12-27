@@ -1457,7 +1457,7 @@ export class SaleReversalsAnalyticsService {
       false,
       kitchen,
       event.created_at,
-      false,
+      payload['delivered'] === true,
       payload['kitchen_ready'] === true,
       line?.prepared ?? false,
     );

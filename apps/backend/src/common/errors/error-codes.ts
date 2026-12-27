@@ -10806,6 +10806,21 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
   },
+  // QUI-1440 — lo pagado supera el total que quedaría: la persona elige qué
+  // pasa con el sobrante (`details.surplus`) y vuelve a confirmar.
+  ORD_ITEM_CANCEL_SURPLUS_001: {
+    code: 'ORD_ITEM_CANCEL_SURPLUS_001',
+    httpStatus: 409,
+    devMessage:
+      'Al cancelar queda un sobrante: elige si se devuelve o queda a favor del cliente.',
+  },
+  // QUI-1440 — un producto que ya se entregó lo cancela quien tiene el permiso,
+  // aunque su entrega se haya deshecho en cocina.
+  ORD_ITEM_CANCEL_DELIVERED_PERM_001: {
+    code: 'ORD_ITEM_CANCEL_DELIVERED_PERM_001',
+    httpStatus: 403,
+    devMessage: 'Este producto ya se había entregado: lo cancela un encargado.',
+  },
   // QUI-1210 — el saldo, las cuotas y la CxC de un crédito no siguen al total
   // recalculado: con un abono, el ítem no se cancela.
   ORD_ITEM_CANCEL_CREDIT_PAID_001: {

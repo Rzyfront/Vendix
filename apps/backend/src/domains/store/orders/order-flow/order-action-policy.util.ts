@@ -1218,6 +1218,10 @@ export interface OrderItemActionSnapshot {
   /** Whether the order has ANY settled payment — mirrors
    * `cancelOrderItem`'s `TABLE_SESSION_ITEM_NOT_REMOVABLE` guard. */
   orderHasSettledPayment?: boolean;
+  /** QUI-1440 — resolved with `ordinaryCharge`: `false` = the account still has a
+   * balance, so a delivered line is cancelled despite deposits or partial
+   * payments. Unresolved means `true` (any payment blocks). */
+  orderChargedInFull?: boolean;
   /** QUI-1210 — resolved by the caller: cancelling this line would leave the
    * net paid amount above the order total that remains. Only an order-detail
    * cancel tolerates a partial payment, and only while this is `false`.
@@ -1334,6 +1338,26 @@ export function orderOverpaidAfterRemoving(
   return netPaid.toNumber() > remaining + 0.01;
 }
 
+/**
+ * QUI-1440 — lo que ya se cobró de los productos. Un anticipo de reserva o de
+ * estación sin aplicar (`liveAdvanceIds`) sigue siendo del cliente: no los paga.
+ * `charged_in_full` = lo que sale se devuelve con Reembolso, no se cancela.
+ */
+export function ordinaryCharge(
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'payments' | 'refunds'>,
+  liveAdvanceIds: ReadonlyArray<number> = [],
+): { paid: number; charged_in_full: boolean } {
+  const live = new Set(liveAdvanceIds);
+  const payments = (order.payments ?? []).filter((p) => p.id == null || !live.has(p.id));
+  const paid = getPaidTowardSale(toSettlementSnapshot({ ...order, payments })).toNumber();
+  return {
+    paid,
+    charged_in_full:
+      order.grand_total == null ||
+      (hasSettledPayment({ payments }) && paid >= Number(order.grand_total) - 0.01),
+  };
+}
+
 /** `reverse_delivered` (item) — mirrors
  * `OrderFlowService.cancelDeliveredOrderItem`. */
 export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderActionResult {
@@ -1346,7 +1370,7 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
   if (item.creditSaleWithAbono) {
     return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
   }
-  if (item.orderHasSettledPayment) {
+  if (item.orderHasSettledPayment && item.orderChargedInFull !== false) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_PAID_001' };
   }
   if (item.invoiceLocked) {

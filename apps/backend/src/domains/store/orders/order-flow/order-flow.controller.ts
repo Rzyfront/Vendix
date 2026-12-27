@@ -441,6 +441,13 @@ export class OrderFlowController {
       orderItemId,
       dto.reason,
       dto.destination,
+      {
+        quantity: dto.quantity,
+        expectedQuantity: dto.expected_quantity,
+        ...(dto.surplus_method && dto.surplus_amount != null
+          ? { surplus: { method: dto.surplus_method, amount: dto.surplus_amount } }
+          : {}),
+      },
     );
     return this.responseService.success(
       order,

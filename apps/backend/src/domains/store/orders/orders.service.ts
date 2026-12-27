@@ -163,6 +163,7 @@ import {
   isPreDeliveryRefundState,
   isCreditSaleWithAbono,
   orderOverpaidAfterRemoving,
+  ordinaryCharge,
   canReactivateAsRole,
   canFastTrack,
   canCreditPayment,
@@ -180,7 +181,7 @@ import {
   canFinishZeroTotalOrder,
   OrderActionSnapshot,
 } from './order-flow/order-action-policy.util';
-import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.util';
+import { liveDepositAdvanceIds } from './order-flow/utils/deposit-advance-guard.util';
 import { findZeroTotalDraftOwner } from './order-flow/utils/zero-total-draft-owner.util';
 import {
   computeOrderPendingBalance,
@@ -2620,7 +2621,7 @@ export class OrdersService {
       ratesByProductId,
       promotionLabels,
       invoiceFacts,
-      hasLiveAdvance,
+      liveAdvanceIds,
       emptiedReads,
       uncredited_invoices,
       sellerIsActive,
@@ -2640,8 +2641,8 @@ export class OrdersService {
       canSeePrices ? this.loadOrderPromotionLabels(order) : null,
       this.loadOrderInvoiceFacts(order),
       REFUNDABLE_ORDER_STATES.includes(order.state)
-        ? hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
-        : false,
+        ? liveDepositAdvanceIds(this.prisma, id, order.payments ?? [])
+        : [],
       isEmptiedOrder(order) ? this.loadEmptiedOrderFacts(order) : null,
       // La confirmación de «Cancelar» avisa cuánto falta por acreditar.
       isEmptiedOrder(order)
@@ -2794,6 +2795,7 @@ export class OrdersService {
     // include added above) — no extra queries.
     const refundInvoiceLocked =
       isPreDeliveryRefundState(order.state) && invoiceFacts.invoiceLocked;
+    const hasLiveAdvance = liveAdvanceIds.length > 0;
     const links = readOrderLinks(order.order_events);
     // QUI-1311 — solo los leen las dos salidas de una orden sin ítems activos.
     // QUI-1341 — una venta reemplazada por otra no se reactiva.
@@ -2810,6 +2812,9 @@ export class OrdersService {
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
     );
+    // QUI-1440 — con saldo por pagar, lo entregado se cancela; si no, se reembolsa.
+    const orderChargedInFull =
+      orderHasSettledPayment && ordinaryCharge(order as any, liveAdvanceIds).charged_in_full;
     // Same statuses `assertOrderNotInvoiceLocked` rejects on.
     const invoiceLocked = ['validated', 'sent', 'accepted', 'rejected'].includes(
       activeTitularInvoice?.status ?? '',
@@ -2829,6 +2834,7 @@ export class OrdersService {
         cancelled_at: item.cancelled_at,
         latestKitchenStatus: item.kitchen_ticket_items?.[0]?.status,
         orderHasSettledPayment,
+        orderChargedInFull,
         // QUI-1210 S3.3 — with a partial payment the order detail still
         // cancels the line while what was paid fits in what remains.
         cancelLeavesOrderOverpaid:
