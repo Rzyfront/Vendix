@@ -33,6 +33,7 @@ const agent = (over: Partial<PrintAgent> = {}): PrintAgent => ({
       printer_key: 'EPSON TM-T20',
       connection: 'windows',
       paper_width_mm: 80,
+      dpi: null,
       is_active: true,
       is_available: true,
       status_message: null,
@@ -229,6 +230,25 @@ describe('VendixPrintPage', () => {
     expect(api.updatePrinter).toHaveBeenCalledTimes(2);
     expect(paper().selectedOptions[0].textContent).toBe(saved);
     expect(toast.error).toHaveBeenCalledTimes(2);
+  });
+
+  it('la resolución empieza en automática, se elige y se puede devolver', async () => {
+    api.agents.and.returnValue(of([agent()]));
+    api.updatePrinter.and.returnValue(of({}));
+    await open();
+    const resolution = () =>
+      fixture.debugElement
+        .queryAll(By.directive(SelectorComponent))
+        .map((s) => s.componentInstance as SelectorComponent)
+        .find((s) => s.options().some((o) => o.value === 180))!;
+    expect(resolution().value()).toBe(0);
+    resolution().valueChange.emit(180);
+    resolution().valueChange.emit(0);
+    await settle();
+    expect(api.updatePrinter.calls.allArgs()).toEqual([
+      [7, { dpi: 180 }],
+      [7, { dpi: null }],
+    ]);
   });
 
   it('muestra el estado del equipo e imprime una prueba', async () => {

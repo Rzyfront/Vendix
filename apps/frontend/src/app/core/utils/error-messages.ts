@@ -1067,6 +1067,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El set guardado es anterior al registro de claves por documento. Reenvíalo para poder diagnosticarlo factura por factura.',
   DIAN_TEST_SET_006:
     'El set de pruebas debe emitirse contra una resolución de habilitación. La resolución seleccionada es de producción y sus consecutivos son reales.',
+  DIAN_TEST_SET_ALREADY_APPROVED:
+    'La DIAN ya aprobó este set de pruebas para tu NIT y software, así que no se envió nada. Usa «Heredar habilitación» en la configuración DIAN de la tienda en lugar de repetirlo.',
   // 404 deliberadamente ambiguo en el backend (no existe / expiró / es de otra
   // config): distinguirlos permitiría enumerar los lotes de otros tenants. El
   // copy no promete cuál de los tres es, solo qué hacer.
@@ -2028,6 +2030,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La orden de compra tiene un documento soporte asociado y no se puede eliminar; cancélala si ya no la necesitas.',
   API_V1_XML_NOT_AVAILABLE:
     'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.',
+  DIAN_TEST_SET_011:
+    'Vendix todavía no puede enviar el set de pruebas de este tipo de documento. No se envió nada a la DIAN ni se gastó numeración.',
+  DIAN_TEST_SET_012:
+    'El set de pruebas solo usa numeración de pruebas del mismo tipo de documento. No se envió nada a la DIAN ni se gastó numeración; elige la numeración de pruebas que muestra el portal de la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
   DISPATCH_NOTE_VOID_RETURN_CREDITED:

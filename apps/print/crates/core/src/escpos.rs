@@ -2,7 +2,7 @@
 
 use crate::document::{Document, Item, Kitchen, Ticket};
 use crate::mono::Mono;
-use crate::paper::Roll;
+use crate::paper::Head;
 use serde::{Deserialize, Serialize};
 
 /// Juego de letras. No todas las impresoras económicas traen las mismas tablas:
@@ -74,11 +74,11 @@ struct Builder {
 }
 
 impl Builder {
-    fn new(roll: Roll, charset: Charset) -> Self {
+    fn new(columns: usize, charset: Charset) -> Self {
         let mut b = Self {
             out: Vec::with_capacity(16 * 1024),
             charset,
-            columns: roll.columns(),
+            columns,
         };
         b.raw(&[0x1B, b'@']); // reiniciar
         b.raw(&[0x1C, b'.']); // salir del modo de letras chinas
@@ -167,42 +167,56 @@ fn wrap(text: &str, columns: usize) -> Vec<String> {
     lines
 }
 
+/// Menos letras que estas para el texto y se leería a pedazos.
+const MIN_LABEL: usize = 8;
+
 /// Texto a la izquierda y valor a la derecha, en los renglones que haga falta.
+/// El valor nunca se parte: si no deja lugar para el texto, baja entero.
 fn two_columns(left: &str, right: &str, columns: usize) -> Vec<String> {
-    let room = columns - len(right) - 1;
+    let room = columns.saturating_sub(len(right) + 1);
+    if room < MIN_LABEL {
+        let mut lines = wrap(left, columns);
+        lines.push(format!("{right:>columns$}"));
+        return lines;
+    }
     let mut lines = wrap(left, room);
     let pad = columns - len(&lines[0]) - len(right);
     lines[0] = format!("{}{}{}", lines[0], " ".repeat(pad), right);
     lines
 }
 
-pub fn render(doc: &Document, roll: Roll, charset: Charset, logo: &Mono) -> Result<Vec<u8>, String> {
-    let mut b = Builder::new(roll, charset);
+pub fn render(doc: &Document, head: Head, charset: Charset, logo: &Mono) -> Result<Vec<u8>, String> {
+    let mut b = Builder::new(head.columns(), charset);
     b.align(Align::Center);
     b.image(logo);
     match doc {
-        Document::Ticket(t) => ticket(&mut b, t, roll)?,
-        Document::Kitchen(k) => kitchen(&mut b, k, roll)?,
+        Document::Ticket(t) => ticket(&mut b, t, head)?,
+        Document::Kitchen(k) => kitchen(&mut b, k, head)?,
     }
     Ok(b.finish())
 }
 
-/// Una página ya dibujada (el diseño de Vendix), sin pasar por un controlador.
-pub fn render_image(page: &Mono) -> Vec<u8> {
-    let mut b = Builder::new(Roll::default(), Charset::default());
-    b.image(page);
+/// Una página ya dibujada (el diseño de Vendix) a todo el ancho del papel, sin pasar
+/// por un controlador. Más puntos que los del cabezal se perderían por los lados.
+pub fn render_image(page: &Mono, head: Head) -> Vec<u8> {
+    let mut b = Builder::new(head.columns(), Charset::default());
+    if head.is_narrow() {
+        // Por si el cabezal es más ancho de lo que dice el controlador.
+        b.align(Align::Center);
+    }
+    b.image(&page.crop_center(head.dots));
     b.finish()
 }
 
-fn qr(b: &mut Builder, data: &str, roll: Roll) -> Result<(), String> {
+fn qr(b: &mut Builder, data: &str, head: Head) -> Result<(), String> {
     // Como imagen y no con el comando propio de QR: hay económicas que no lo traen.
-    let img = Mono::qr(data, roll.printable_dots() / 2)?;
+    let img = Mono::qr(data, head.dots / 2)?;
     b.align(Align::Center);
     b.image(&img);
     Ok(())
 }
 
-fn ticket(b: &mut Builder, t: &Ticket, roll: Roll) -> Result<(), String> {
+fn ticket(b: &mut Builder, t: &Ticket, head: Head) -> Result<(), String> {
     let cols = b.columns;
     b.big(true);
     b.bold(true);
@@ -245,7 +259,7 @@ fn ticket(b: &mut Builder, t: &Ticket, roll: Roll) -> Result<(), String> {
         b.big(false);
     }
     b.bold(false);
-    qr(b, t.qr, roll)?;
+    qr(b, t.qr, head)?;
     b.wrapped(t.qr_caption, cols, "");
     b.rule();
     for l in &t.footer {
@@ -265,7 +279,7 @@ fn extras(b: &mut Builder, i: &Item, cols: usize) {
     }
 }
 
-fn kitchen(b: &mut Builder, k: &Kitchen, roll: Roll) -> Result<(), String> {
+fn kitchen(b: &mut Builder, k: &Kitchen, head: Head) -> Result<(), String> {
     let cols = b.columns;
     b.big(true);
     b.bold(true);
@@ -288,13 +302,14 @@ fn kitchen(b: &mut Builder, k: &Kitchen, roll: Roll) -> Result<(), String> {
     }
     b.rule();
     b.wrapped(&format!("Notas: {}", k.notes), cols, "");
-    qr(b, k.qr, roll)
+    qr(b, k.qr, head)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::document::{sample_kitchen, sample_ticket};
+    use crate::paper::Dpi;
 
     fn has(bytes: &[u8], part: &[u8]) -> bool {
         bytes.windows(part.len()).any(|w| w == part)
@@ -336,7 +351,7 @@ mod tests {
     #[test]
     fn starts_clean_and_ends_with_a_cut() {
         let doc = sample_ticket("Prueba 1".into(), "hoy".into());
-        let out = render(&doc, Roll::Mm80, Charset::Pc850, &Mono::blank(8, 8)).unwrap();
+        let out = render(&doc, Head::full(80, Dpi::D203), Charset::Pc850, &Mono::blank(8, 8)).unwrap();
         assert!(out.starts_with(&[0x1B, b'@', 0x1C, b'.', 0x1B, b't', 2]));
         assert!(out.ends_with(&[0x1D, b'V', 66, 0]));
         assert!(has(&out, b"Prueba 1"));
@@ -344,14 +359,91 @@ mod tests {
 
     #[test]
     fn images_travel_in_bands() {
-        let out = render_image(&Mono::blank(576, 300));
+        let out = render_image(&Mono::blank(640, 300), Head::full(80, Dpi::D203));
         assert!(has(&out, &[0x1D, b'v', b'0', 0, 72, 0, 128, 0]));
         assert!(has(&out, &[0x1D, b'v', b'0', 0, 72, 0, 44, 0]));
+        let out = render_image(&Mono::blank(567, 10), Head::full(80, Dpi::D180));
+        assert!(has(&out, &[0x1D, b'v', b'0', 0, 64, 0, 10, 0]));
+    }
+
+    /// Los renglones de texto de un ticket completo, con el alto y ancho de su letra.
+    fn printed_lines(head: Head) -> Vec<(String, usize)> {
+        let Document::Ticket(mut t) = sample_ticket("Prueba 3".into(), "2026-12-26 19:43:11".into()) else {
+            unreachable!()
+        };
+        t.items[0].total = "$9.999.999";
+        t.totals = vec![
+            ("Total de productos con descuento incluido:", "$9.999.999", false),
+            ("Descuento:", "-$9.999.999", false),
+            ("Total:", "$9.999.999", true),
+            ("Método de pago:", "Efectivo", false),
+        ];
+        let mut b = Builder::new(head.columns(), Charset::Pc850);
+        b.out.clear();
+        ticket(&mut b, &t, head).unwrap();
+        let (mut lines, mut text, mut width, mut at) = (Vec::new(), String::new(), 1, 0);
+        while at < b.out.len() {
+            match b.out[at..] {
+                [0x1D, b'v', b'0', _, wl, wh, hl, hh, ..] => {
+                    let n = |l: u8, h: u8| usize::from(l) | usize::from(h) << 8;
+                    assert!(n(wl, wh) * 8 <= head.dots as usize);
+                    at += 8 + n(wl, wh) * n(hl, hh);
+                }
+                [0x1D, b'!', size, ..] => (width, at) = (usize::from(size >> 4) + 1, at + 3),
+                [0x1B, _, _, ..] => at += 3,
+                [b'\n', ..] => {
+                    lines.push((std::mem::take(&mut text), width));
+                    at += 1;
+                }
+                [c, ..] => {
+                    // Basta un signo por letra para contar.
+                    text.push(if c.is_ascii() { c as char } else { '~' });
+                    at += 1;
+                }
+                [] => unreachable!(),
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn a_ticket_fits_every_head_and_never_splits_an_amount() {
+        for (head, columns) in [
+            (Head::full(80, Dpi::D203), 48),
+            (Head::full(80, Dpi::D180), 42),
+            (Head::full(58, Dpi::D203), 32),
+            (Head::full(58, Dpi::D180), 30),
+        ] {
+            assert_eq!(head.columns(), columns);
+            let lines = printed_lines(head);
+            for (text, width) in &lines {
+                assert!(len(text) * width <= columns, "{columns}: {text}");
+            }
+            let rules = lines.iter().filter(|(t, _)| t.starts_with("---"));
+            assert!(rules.clone().count() == 5 && rules.clone().all(|(t, _)| len(t) == columns));
+            // El signo y la cifra van juntos y pegados a la derecha.
+            for value in ["-$9.999.999", "Efectivo"] {
+                assert!(lines.iter().any(|(t, _)| t.ends_with(value) && len(t) == columns));
+            }
+            let amounts: Vec<_> = lines.iter().filter(|(t, _)| t.contains("9.999.999")).collect();
+            assert_eq!(amounts.len(), 4);
+            assert!(
+                amounts
+                    .iter()
+                    .all(|(t, _)| t.ends_with("$9.999.999") && len(t) == columns)
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_that_leaves_no_room_goes_whole_to_its_own_line() {
+        assert_eq!(two_columns("Total:", "$9.999.999", 12), ["Total:", "  $9.999.999"]);
+        assert_eq!(two_columns("Total:", "$9.999.999", 10), ["Total:", "$9.999.999"]);
     }
 
     #[test]
     fn long_text_never_passes_the_edge() {
-        for cols in [32, 48] {
+        for cols in [30, 32, 42, 48] {
             for l in two_columns("Empanada de pollo y champiñón con queso doble", "$13.500", cols) {
                 assert!(len(&l) <= cols, "{l}");
             }
@@ -361,6 +453,6 @@ mod tests {
                     .all(|l| len(l) <= 16)
             );
         }
-        assert!(two_columns("Pan", "$1", 10)[0].ends_with("$1"));
+        assert!(two_columns("Pan", "$1", 12)[0].ends_with("$1"));
     }
 }

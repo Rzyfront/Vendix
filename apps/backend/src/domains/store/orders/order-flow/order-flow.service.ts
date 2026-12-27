@@ -929,8 +929,11 @@ export class OrderFlowService {
     // must not be swallowed by the first ticket's already-recorded audit row.
     const priorDisposition = await tx.audit_logs.findFirst({
       where: {
-        action: 'order_item.prepared_disposition',
+        // `resource` primero: el índice es `[resource, resource_id, created_at]`.
+        // Sin él se recorre toda la auditoría y vence la transacción.
+        resource: AuditResource.ORDERS,
         resource_id: orderId,
+        action: 'order_item.prepared_disposition',
         AND: ticketId != null
           ? [
               { metadata: { path: ['order_item_id'], equals: orderItemId } },
@@ -1107,8 +1110,11 @@ export class OrderFlowService {
   ): Promise<void> {
     const priorDisposition = await tx.audit_logs.findFirst({
       where: {
-        action: 'order_item.prepared_disposition',
+        // `resource` primero: el índice es `[resource, resource_id, created_at]`.
+        // Sin él se recorre toda la auditoría y vence la transacción.
+        resource: AuditResource.ORDERS,
         resource_id: orderId,
+        action: 'order_item.prepared_disposition',
         AND: ticketId != null
           ? [
               { metadata: { path: ['order_item_id'], equals: orderItemId } },

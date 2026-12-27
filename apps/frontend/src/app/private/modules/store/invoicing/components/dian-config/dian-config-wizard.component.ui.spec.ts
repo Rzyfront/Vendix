@@ -139,7 +139,8 @@ describe('DIAN wizard contextual help source guards', () => {
     expect(source).toContain('readonly resolutionsError = signal<string | null>(null)');
     expect(source).toContain('Consultando los requisitos de producción');
     expect(source).toContain('Consultando resoluciones de facturación');
-    expect(source).toContain('No hay resoluciones disponibles para ejecutar el set de pruebas.');
+    // Sin numeración de pruebas se explica cuál falta (QUI-1426).
+    expect(source).toContain('{{ missingTestNumbering() }}');
     expect(source).toContain('(clicked)="loadResolutions()"');
     expect(source).toContain('No se pudieron consultar las resoluciones de facturación.');
   });

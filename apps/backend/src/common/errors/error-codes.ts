@@ -6143,6 +6143,30 @@ export const ErrorCodes = {
       route: '/admin/invoicing/activation',
     },
   },
+  /** Otra configuración con el mismo NIT, software y tipo ya lo aprobó: se hereda. */
+  DIAN_TEST_SET_ALREADY_APPROVED: {
+    code: 'DIAN_TEST_SET_ALREADY_APPROVED',
+    httpStatus: 409,
+    devMessage:
+      'DIAN already approved this test set for the same NIT, software and document type; inherit the enablement instead of sending it',
+  },
+  /** The DIAN configuration type has no test set in Vendix yet (QUI-1426). */
+  DIAN_TEST_SET_011: {
+    code: 'DIAN_TEST_SET_011',
+    httpStatus: 422,
+    devMessage:
+      'There is no test set for this DIAN configuration type; nothing was sent to DIAN',
+  },
+  /**
+   * The numbering is not a TEST range of the document the set sends. Rejected
+   * even when unused: a real consecutive spent on a test is not recoverable.
+   */
+  DIAN_TEST_SET_012: {
+    code: 'DIAN_TEST_SET_012',
+    httpStatus: 422,
+    devMessage:
+      'The numbering resolution is not a test range of the document type this test set sends',
+  },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
     httpStatus: 422,
