@@ -690,12 +690,12 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
 
   .bg-blue-700.text-white,
   .bg-blue-700 .text-white {
-    color: var(--color-surface);
+    color: var(--dark-on-fill);
   }
 }
 
 /* Rótulo blanco sobre un relleno que en oscuro se aclara (QUI-1414). */
-#{$dark} :is(.bg-green-600, .bg-emerald-600, .bg-blue-600, .bg-red-600, .bg-slate-900).text-white {
+#{$dark} :is(.bg-green-600, .bg-emerald-600, .bg-blue-500, .bg-blue-600, .from-blue-600, .bg-red-600, .bg-slate-900).text-white {
   color: var(--dark-on-fill);
 }
 

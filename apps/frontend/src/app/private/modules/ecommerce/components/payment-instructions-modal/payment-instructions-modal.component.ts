@@ -627,15 +627,19 @@ type InstructionField = {
         align-items: center;
         gap: 0.875rem;
         padding: 0.875rem 1rem;
-        background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
-        border: 1px solid #6ee7b7;
+        background: linear-gradient(
+          135deg,
+          var(--dark-tint-success, #ecfdf5) 0%,
+          var(--dark-tint-success, #d1fae5) 100%
+        );
+        border: 1px solid var(--dark-line, #6ee7b7);
         border-radius: 12px;
         animation: pi-success-in 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
       }
 
       .pi-success-check {
         flex-shrink: 0;
-        color: #047857;
+        color: var(--dark-ink-success, #047857);
         width: 32px;
         height: 32px;
       }
@@ -668,12 +672,12 @@ type InstructionField = {
       .pi-success-title {
         font-size: 0.8125rem;
         font-weight: 700;
-        color: #065f46;
+        color: var(--dark-ink-success, #065f46);
       }
 
       .pi-success-file {
         font-size: 0.75rem;
-        color: #047857;
+        color: var(--dark-ink-success, #047857);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -681,7 +685,7 @@ type InstructionField = {
 
       .pi-success-size {
         font-size: 0.6875rem;
-        color: #059669;
+        color: var(--dark-ink-success, #059669);
         opacity: 0.85;
       }
 

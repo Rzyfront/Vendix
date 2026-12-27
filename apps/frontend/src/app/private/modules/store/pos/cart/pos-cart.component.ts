@@ -512,7 +512,7 @@ ${POS_CART_LINE_EXTRAS}                    <!-- Line 2: Base price, discount & b
                     <div class="flex items-center justify-between gap-1 mt-1 text-xs">
                       <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                         <span
-                          class="text-[11px] text-[#5C6672]"
+                          class="text-[11px] text-[color:var(--dark-ink-soft,#5C6672)]"
                           [class]="getOversellDetail(item) ? 'max-w-full truncate leading-tight' : 'leading-none'"
                           data-testid="cart-base-price"
                         >

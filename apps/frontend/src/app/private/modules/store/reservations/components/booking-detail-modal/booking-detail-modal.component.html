@@ -156,8 +156,8 @@
           @if (submission()?.ai_prediagnosis) {
             <div class="mb-3 p-3 rounded-lg" style="background: var(--color-surface-secondary)">
               <div class="flex items-center gap-1.5 mb-2">
-                <app-icon name="brain" [size]="14" color="#7c3aed"></app-icon>
-                <span class="text-xs font-semibold" style="color: #7c3aed">Prediagnóstico IA</span>
+                <app-icon name="brain" [size]="14" class="text-violet-600"></app-icon>
+                <span class="text-xs font-semibold text-violet-600">Prediagnóstico IA</span>
               </div>
               <div class="prose prose-sm text-sm" style="color: var(--color-text)" [innerHTML]="prediagnosisHtml()"></div>
             </div>

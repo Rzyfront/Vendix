@@ -251,6 +251,57 @@ test('ningún campo fija colores que no sigan el tema', () => {
   assert.deepEqual(problems, []);
 });
 
+/** Letra `--dark-*`, clara en oscuro, sobre un fondo claro fijo de su regla o de la que la contiene. */
+function lightInkOnLightPaper(css) {
+  const isLight = (value) => {
+    const rest = withoutVars(value);
+    return (
+      /\bwhite\b/.test(rest) ||
+      (rest.match(/#[0-9a-f]{6}\b|#[0-9a-f]{3}\b/gi) ?? []).some(
+        (hex) => luminance(hex.length === 4 ? hex.replace(/[0-9a-f]/gi, '$&$&') : hex) > 0.5,
+      ) ||
+      [...rest.matchAll(/rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)(?:[\s,/]+([\d.]+))?\s*\)/g)].some(
+        ([, r, g, b, alpha = '1']) => Math.min(+r, +g, +b) > 200 && +alpha > 0.4,
+      )
+    );
+  };
+  const problems = [];
+  postcss.parse(withoutComments(css)).walkDecls('color', (ink) => {
+    if (!/var\(--dark-ink/.test(ink.value)) return;
+    for (let rule = ink.parent; rule?.type === 'rule'; rule = rule.parent) {
+      const fill = rule.nodes.findLast((node) => node.type === 'decl' && /^background(-color)?$/.test(node.prop));
+      if (!fill) continue;
+      if (isLight(fill.value)) problems.push(`${ink.parent.selector} { background: ${fill.value}; color: ${ink.value} }`);
+      return;
+    }
+  });
+  return problems;
+}
+
+test('una letra que se aclara en oscuro no queda sobre un fondo claro fijo', () => {
+  // «Ya pasó», en la agenda: se aclaró la letra y el rótulo siguió casi blanco.
+  const past = (fill) => lightInkOnLightPaper(`.a { background: ${fill}; .b { color: var(--dark-ink-soft, #475569); } }`);
+  assert.equal(past('rgba(241, 245, 249, 0.85)').length, 1);
+  assert.equal(past('#fff').length, 1);
+  assert.equal(past('var(--dark-paper-soft, rgba(241, 245, 249, 0.85))').length, 0);
+  assert.equal(past('rgba(245, 158, 11, 0.1)').length, 0);
+
+  let inks = 0;
+  const problems = walk(APP).flatMap((file) => {
+    if (!/\.(scss|css|ts)$/.test(file) || /\.spec\.ts$/.test(file)) return [];
+    const source = fs.readFileSync(file, 'utf8');
+    const sheets = file.endsWith('.ts')
+      ? [...source.matchAll(/styles:\s*(?:\[\s*)?`((?:\\[\s\S]|[^`\\])*)`/g)].map(([, css]) => css.replace(/\$\{[^}]*\}/g, 'token'))
+      : [source];
+    return sheets.filter((css) => css.includes('--dark-ink')).flatMap((css) => {
+      inks++;
+      return lightInkOnLightPaper(css).map((problem) => `${path.relative(APP, file)}: ${problem}`);
+    });
+  });
+  assert.ok(inks > 20, `solo se revisaron ${inks} hojas`);
+  assert.deepEqual(problems, []);
+});
+
 test('en oscuro, cada tono vale lo mismo que su gemelo rgb', () => {
   // `success-800` apuntaba a `success-200`: letra oscura sobre fondo oscuro.
   let count = 0;

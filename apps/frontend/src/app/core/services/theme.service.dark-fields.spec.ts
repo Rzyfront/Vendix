@@ -243,6 +243,19 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     // Flechas del carrusel e instrucciones de pago.
     ['var(--dark-paper, rgba(255, 255, 255, 0.95))', 'var(--color-text-primary)'],
     ['var(--color-surface)', 'var(--dark-ink-soft, #6b7280)'],
+    // «Ya pasó» sobre el fondo de su propio rótulo y base del producto en el carrito.
+    ['var(--dark-paper-soft, rgba(241, 245, 249, 0.85))', 'var(--dark-ink-soft, #475569)'],
+    ['var(--color-surface)', 'var(--dark-ink-soft, #5C6672)'],
+    // «Sin turno», reprogramar una cita y comprobante cargado.
+    ['var(--dark-tint-error, #fff1f2)', 'var(--dark-ink-error, #be123c)'],
+    ['var(--dark-tint-error, #fef2f2)', 'var(--dark-ink-error, #991b1b)'],
+    ['var(--dark-tint-success, #f0fdf4)', 'var(--dark-ink-success, #166534)'],
+    ['var(--dark-paper-soft, #dcfce7)', 'var(--dark-ink-success, #166534)'],
+    ['var(--dark-tint-warning, #fff7ed)', 'var(--dark-ink-warning, #9a3412)'],
+    ['var(--dark-tint-warning, #fef3c7)', 'var(--dark-ink-warning, #92400e)'],
+    ['var(--dark-tint-success, #d1fae5)', 'var(--dark-ink-success, #047857)'],
+    ['var(--dark-paper-soft, #dbeafe)', 'var(--dark-ink-info, #1e40af)'],
+    ['var(--dark-paper-soft, #ede9fe)', 'var(--dark-ink, #5b21b6)'],
   ];
   // Solo en oscuro: en claro estas pantallas conservan su color de siempre.
   const DARK_LABELS = [
@@ -250,6 +263,8 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     ['rgba(22, 163, 74, 0.1)', 'var(--dark-ink-success, #15803d)'],
     ['rgba(245, 158, 11, 0.15)', 'var(--dark-ink-warning, #b45309)'],
     ['var(--color-surface)', 'var(--dark-ink-warning, #b45309)'],
+    ['rgba(59, 130, 246, 0.12)', 'var(--dark-ink-info, #2563eb)'],
+    ['#22c55e', 'var(--dark-on-fill, #fff)'],
     ['var(--color-background)', 'var(--dark-ink-soft, #6b7280)'],
     ['var(--color-neutral-50)', 'var(--dark-ink-soft, #6b7280)'],
     ['var(--color-neutral-100)', 'var(--dark-ink-soft, #6b7280)'],
@@ -337,6 +352,52 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
 
       for (const button of Array.from(host.children)) {
         expect(contrast(button)).withContext(button.className).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  }
+
+  for (const [preset, brand] of PRESETS.flatMap((p) => BRANDS.map((b) => [p, b] as const))) {
+    it(`${preset} oscuro, marca ${brand}: «Peso», «Crédito», factura y prediagnóstico se leen`, async () => {
+      service.applyMode('dark', false);
+      await service.applyBranding(branding(brand));
+      await service.applyStylePreset(preset);
+      const ratio = (ink: Element, fill: string) =>
+        ColorUtils.contrastRatio(
+          flat(surface(), fill, getComputedStyle(ink).color),
+          flat(surface(), fill),
+        );
+      // La etiqueta del POS lleva la letra en un hijo en la tarjeta, y en sí misma en la lista.
+      host.innerHTML = `
+        <app-pos-product-selection>
+          <div class="bg-blue-700"><span class="text-white">Peso</span></div>
+          <div class="bg-blue-700 text-white"><span>Peso</span></div>
+        </app-pos-product-selection>
+        <span class="bg-blue-500 text-white">Crédito</span>
+        <div class="bg-gradient-to-r from-blue-600 to-blue-700 text-white">
+          <h1>Tienda</h1><p class="text-blue-100">Solicitud</p>
+        </div>
+        <div style="background: var(--color-surface-secondary)">
+          <span class="text-violet-600">Prediagnóstico IA</span>
+        </div>`;
+
+      const [pos, credit, invoice, intake] = Array.from(host.children);
+      const header = stops(invoice);
+      expect(header.length).toBe(2);
+      const pairs: Array<[Element, string]> = [
+        ...Array.from(pos.children).map((tag): [Element, string] => [
+          tag.children[0],
+          getComputedStyle(tag).backgroundColor,
+        ]),
+        [credit, getComputedStyle(credit).backgroundColor],
+        ...Array.from(invoice.children).flatMap((ink) =>
+          header.map((fill): [Element, string] => [ink, fill]),
+        ),
+        [intake.children[0], getComputedStyle(intake).backgroundColor],
+      ];
+      for (const [ink, fill] of pairs) {
+        expect(ratio(ink, fill))
+          .withContext(`${ink.textContent} · ${fill}`)
+          .toBeGreaterThanOrEqual(4.5);
       }
     });
   }
