@@ -80,6 +80,7 @@ import {
   isPresentationLine,
   scannedBarcodeOf,
   resolveLineUnits,
+  resolvePriceUnitQuantity,
   resolvePromotionTierQuantity,
   resolveStockUnitsConsumed,
   WeighedAs,
@@ -87,13 +88,13 @@ import {
 import {
   cartGrossTotal,
   cartLineGross,
-  chargedUnitPrice,
   discountedCartTotals,
   grossBeforeDiscount,
   savedCouponAmount,
   savedOrderTipBase,
   lineTaxBeforeDiscount,
   promotionLineScope,
+  promotionUnitPrice,
   PromotionRules,
 } from '../utils/pos-discount-tax.util';
 import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.util';
@@ -170,6 +171,8 @@ const PRESENTATION_FORBIDDEN_MESSAGE =
   'No tienes permiso para ver los precios de las presentaciones. Pídele a un administrador que lo habilite en tu rol.';
 const COUPON_UNREACHABLE_MESSAGE =
   'No pudimos calcular el descuento del código. Revisa tu conexión e inténtalo de nuevo.';
+const COUPON_FORBIDDEN_MESSAGE =
+  'Tu rol no tiene permiso para calcular cupones. Pídele a un administrador que lo habilite, o quita el cupón para seguir.';
 /** Rechazos del código en sí: un error de red, de sesión o de permiso no lo es. */
 const isCodeRejection = (error: unknown): boolean =>
   /^(CPN|PROMOTION)_/.test(String(parseApiError(error).errorCode ?? ''));
@@ -595,7 +598,11 @@ export class PosCartService {
         this.rejectedSaves += 1;
         if (!isCodeRejection(error)) {
           this.couponFailedFor.set(sale);
-          this.toast.error(COUPON_UNREACHABLE_MESSAGE);
+          this.toast.error(
+            readApiErrorStatus(error) === 403
+              ? COUPON_FORBIDDEN_MESSAGE
+              : COUPON_UNREACHABLE_MESSAGE,
+          );
           return;
         }
         const code = this.cartState().appliedCoupon?.code;
@@ -627,7 +634,7 @@ export class PosCartService {
           category_ids: this.getItemCategoryIds(item),
           line_total: cartLineGross(item),
           quantity: Number(item.quantity || 0),
-          unit_price: chargedUnitPrice(item),
+          unit_price: promotionUnitPrice(item),
           ...(item.applied_price_tier_id != null
             ? { applied_price_tier_id: Number(item.applied_price_tier_id) }
             : {}),
@@ -2028,7 +2035,10 @@ export class PosCartService {
     const unitPrice = Number(item.unit_price ?? 0);
     const quantity = Number(item.quantity ?? 0);
     const totalPrice = Number(item.total_price ?? unitPrice * quantity);
-    const taxAmount = Number(item.tax_amount_item ?? 0) * quantity;
+    // Vendida por peso o medida: el precio guardado es por kilo o por metro.
+    const priceUnitQuantity = resolvePriceUnitQuantity(item.price_unit_quantity);
+    const lineUnits = resolveLineUnits({ quantity, price_unit_quantity: priceUnitQuantity });
+    const taxAmount = Number(item.tax_amount_item ?? 0) * lineUnits;
 
     const cartProduct: Product =
       product ??
@@ -2052,7 +2062,7 @@ export class PosCartService {
       } as Product);
 
     const finalUnitPrice = Number(
-      item.final_unit_price ?? totalPrice / Math.max(quantity, 1),
+      item.final_unit_price ?? totalPrice / (lineUnits || 1),
     );
 
     return {
@@ -2061,8 +2071,9 @@ export class PosCartService {
       quantity,
       unitPrice,
       finalPrice: finalUnitPrice,
-      totalPrice: finalUnitPrice * quantity,
+      totalPrice: finalUnitPrice * lineUnits,
       taxAmount,
+      ...(priceUnitQuantity > 1 ? { price_unit_quantity: priceUnitQuantity } : {}),
       addedAt: new Date(),
       itemType:
         item.item_type === 'custom' || !item.product_id ? 'custom' : 'product',

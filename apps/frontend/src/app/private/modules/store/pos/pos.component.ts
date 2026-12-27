@@ -4640,7 +4640,7 @@ export class PosComponent {
     if (this.pricesInFlight() && !(await this.pricesReady())) {
       return {
         status: 'error',
-        message: 'Un producto no se pudo agregar a la venta. Revísala antes de cobrar.',
+        message: 'No se pudo terminar de calcular la venta. Revisa los productos y el cupón antes de cobrar.',
       };
     }
 

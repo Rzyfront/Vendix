@@ -4263,6 +4263,36 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     expect(summary().total).toBe(127620);
   });
 
+  it('IVA sumado, promoción automática y cupón: el mismo total que registra el servidor ($9.639)', () => {
+    const soap = line(1, 10000, { finalPrice: 11900, totalPrice: 11900, taxAmount: 1900 });
+    soap.product.tax_assignments = [{ tax_categories: { tax_rates: [{ rate: 0.19 }] } }];
+    setItems([soap]);
+    service.applyPromotions([{
+      id: 5, name: 'Jabón', priority: 0, is_auto_apply: true, state: 'active', rule_type: 'flat',
+      type: 'percentage', value: 10, scope: 'product', promotion_products: [{ product_id: 1 }],
+    }]).subscribe();
+    applyTen();
+    expect(lastRequest().cart_subtotal).toBe(10710);
+    // Un código de promoción se cotiza con el mismo precio con IVA.
+    expect(lastRequest().items[0].unit_price).toBe(11900);
+    expect(summary()).toEqual(jasmine.objectContaining({
+      subtotal: 10000, discountAmount: 1900, taxAmount: 1539, total: 9639,
+    }));
+  });
+
+  it('sin permiso para calcular cupones, el aviso dice la causa y no culpa a la conexión', () => {
+    setItems([line(1, 6000)]);
+    applyTen();
+    validateCoupon.and.returnValue(rejection('AUTH_PERM_001', 403));
+    setItems([line(1, 6000), line(2, 11900)]);
+    settle();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    const [message] = toast.error.calls.mostRecent().args;
+    expect(message).toContain('permiso');
+    expect(message).not.toContain('conexión');
+    expect(service.getAppliedCoupon()).not.toBeNull();
+  });
+
   it('un cupón de valor fijo nunca descuenta más que lo que dejan las promociones', () => {
     setItems([line(1, 6000)]);
     validateCoupon.and.returnValue(of({ data: {
@@ -4311,6 +4341,25 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
       expect(service.getCurrentState().appliedCoupon?.code).toBe('DIEZ');
       expect(summary().total).toBe(9000);
       expect(validateCoupon).not.toHaveBeenCalled();
+    });
+
+    it('con un producto por medida (500 g a $20.000 el kilo) abre y recalcula sobre $10.000', () => {
+      service.loadFromOrder({
+        ...order,
+        order_items: [{
+          ...order.order_items[0], quantity: 500, unit_price: 20000, final_unit_price: 20000,
+          price_unit_quantity: 1000,
+        }],
+      }).subscribe();
+      TestBed.tick();
+      const [item] = service.getCurrentState().items;
+      expect(item.totalPrice).toBe(10000);
+      expect(service.getCurrentState().appliedDiscounts[0].amount).toBe(1000);
+      expect(summary().total).toBe(9000);
+      setItems([{ ...item, quantity: 1000, totalPrice: 20000 }], { hasUnsavedChanges: true });
+      settle();
+      expect(lastRequest().cart_subtotal).toBe(20000);
+      expect(summary().total).toBe(18000);
     });
 
     it('al cambiarla pregunta diciendo cuál orden es, y al guardar queda el valor del servidor', () => {

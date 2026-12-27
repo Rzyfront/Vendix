@@ -4799,9 +4799,10 @@ export class PaymentsService {
    * auto-applied promotions. Returns the full quote result including the
    * `order_promotions_snapshot` ready to persist 1 row per applied promotion.
    *
-   * The cart items passed by POS already contain the catalog `final_unit_price`
-   * (tax-inclusive). Promotions in Vendix operate on this same unit price,
-   * matching the legacy behavior in `PromotionEngineService.validatePromotion`.
+   * Promotions are quoted on the tax-inclusive unit price, the same one the
+   * cashier sees and the order editor and the table check use. POS only sends
+   * `final_unit_price` when the cashier edited it, so the caller passes the
+   * price the server resolved for each line (`lineUnitGross`).
    */
   private async calculatePosPromotionQuote(
     dto: CreatePosPaymentDto,
@@ -4823,6 +4824,11 @@ export class PaymentsService {
       items: [],
       lineOffset: 0,
     },
+    /**
+     * QUI-1435 — precio unitario con impuesto de cada línea de `dto.items`, ya
+     * resuelto por el servidor. `null` = sin ubicar: cae al precio declarado.
+     */
+    lineUnitGross: ReadonlyArray<number | null> = [],
   ): Promise<PromotionQuoteResult> {
     const dtoItems: PromotionQuoteItemInput[] = (dto.items || [])
       .map((item, index) => ({ item, index }))
@@ -4834,7 +4840,7 @@ export class PaymentsService {
         category_id: item.category_id ?? null,
         category_ids: item.category_ids ?? null,
         unit_price: Number(
-          item.final_unit_price ?? item.unit_price ?? 0,
+          lineUnitGross[index] ?? item.final_unit_price ?? item.unit_price ?? 0,
         ),
         quantity: Number(item.quantity || 0),
         applied_price_tier_id: item.applied_price_tier_id ?? null,
@@ -5321,6 +5327,13 @@ export class PaymentsService {
         ? this.resolvePreDiscountLineTax(item, item.order_item_taxes)
         : Number(item.tax_amount_item || 0) * this.posLineMultiplier(item);
     return this.roundMoney(Number(item.total_price || 0) + tax);
+  }
+
+  /** Precio unitario con impuesto que guarda la línea; `null` si no lo trae. */
+  private posLineUnitGross(item: any): number | null {
+    return Number(item?.final_unit_price) > 0
+      ? Number(item.final_unit_price)
+      : null;
   }
 
   /** Multiplicador de precio de una línea POS (1 si es pesable). */
@@ -7183,6 +7196,7 @@ export class PaymentsService {
         : dto,
       session.order_id ?? null,
       { items: persistedQuoteItems, lineOffset: existingItems.length },
+      newItems.map((item) => this.posLineUnitGross(item)),
     );
     const couponInfo = await this.calculatePosCouponDiscount(
       dto,
@@ -8593,24 +8607,28 @@ export class PaymentsService {
           calculatedSubtotal + preDiscountTaxAmount,
         );
 
-        const promotionQuote = await this.calculatePosPromotionQuote(
-          dto,
-          existingOrder?.id ?? null,
-        );
         const adoptedLineOf = existingOrder
           ? this.matchDtoItemsToPersistedLines(items, adoptedItems)
           : null;
+        // La línea que se cobra: la guardada en una orden adoptada, o la recién
+        // construida en una venta nueva.
+        const chargedRows = items.map((_, index) =>
+          adoptedLineOf
+            ? adoptedItems[adoptedLineOf[index] ?? -1]
+            : orderItems[index],
+        );
+        const promotionQuote = await this.calculatePosPromotionQuote(
+          dto,
+          existingOrder?.id ?? null,
+          undefined,
+          chargedRows.map((row) => this.posLineUnitGross(row)),
+        );
         const couponInfo = await this.calculatePosCouponDiscount(
           dto,
           calculatedSubtotalGross,
           promotionQuote.total_discount,
           existingOrder?.id ?? null,
-          items.map((_, index) => {
-            const row = adoptedLineOf
-              ? adoptedItems[adoptedLineOf[index] ?? -1]
-              : orderItems[index];
-            return row ? this.posLineGross(row) : null;
-          }),
+          chargedRows.map((row) => (row ? this.posLineGross(row) : null)),
         );
 
         const totalGrossDiscount = this.roundMoney(

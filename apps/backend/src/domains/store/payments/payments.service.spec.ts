@@ -2448,6 +2448,76 @@ describe('PaymentsService', () => {
       expect(client.orders.create.mock.calls[0][0].data.origin_cash_session_id).toBe(73);
     });
 
+    describe('QUI-1435: la promoción se calcula sobre el precio con IVA que ve el cajero', () => {
+      // $10.000 + IVA 19 %. La caja manda la base y omite el precio final.
+      const sold = {
+        product_id: 10, product_name: 'Jabón', quantity: 1,
+        unit_price: 10000, total_price: 11900, tax_amount_item: 1900,
+      };
+      const row = () => ({
+        product_id: 10, product_name: 'Jabón', quantity: 1, unit_price: 10000,
+        final_unit_price: 11900, total_price: 10000, tax_amount_item: 1900,
+      });
+      const tax = { tax_rate: 0.19, tax_amount: 1900, tax_type: 'iva', tax_rate_id: 1, tax_name: 'IVA' };
+      /** Motor: 10 % de lo que RECIBE, como el real. */
+      const tenPercentOff = () =>
+        (promotionEngine.quoteDiscounts as jest.Mock).mockImplementation(async ({ items }: any) => {
+          const amount = Math.round(items[0].unit_price * items[0].quantity * 10) / 100;
+          return {
+            total_discount: amount,
+            applied_promotions: [{ promotion_id: 5, scope: 'product', discount_amount: amount }],
+            items: [{ line_id: items[0].line_id, product_id: 10, promotion_discount: amount }],
+            order_promotions_snapshot: [{ promotion_id: 5, discount_amount: amount }],
+          };
+        });
+
+      it('venta nueva con IVA sumado, promoción del 10 % y cupón del 10 %: cobra $9.639', async () => {
+        const client: any = tx(null);
+        client.orders.create.mockResolvedValue({
+          ...order, id: 42, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+        });
+        jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-42');
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+          ...row(), order_item_taxes: { create: [tax] },
+        });
+        tenPercentOff();
+        (couponsService.validate as jest.Mock).mockImplementation(async ({ code, cart_subtotal }: any) => ({
+          coupon_id: 9, code, discount_amount: Math.round(cart_subtotal * 10) / 100,
+        }));
+
+        await (service as any).createOrUpdateOrderFromPos(
+          client,
+          dto({
+            order_id: undefined, is_draft: true, requires_payment: false,
+            items: [sold], coupon_code: 'DIEZ',
+          }),
+          user,
+        );
+
+        expect((couponsService.validate as jest.Mock).mock.calls.at(-1)[0].cart_subtotal).toBe(10710);
+        expect(client.orders.create.mock.calls[0][0].data).toEqual(expect.objectContaining({
+          subtotal_amount: 10000, discount_amount: 1900, tax_amount: 1539, grand_total: 9639,
+        }));
+      });
+
+      it('orden guardada: al cobrarla usa el precio de su línea y queda en $10.710', async () => {
+        const client: any = tx({ ...order, subtotal_amount: 10000, tax_amount: 1900 });
+        client.order_items.findMany.mockResolvedValue([
+          { ...row(), id: 7, order_item_taxes: [{ ...tax, id: 70 }] },
+        ]);
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue(row());
+        tenPercentOff();
+
+        await (service as any).createOrUpdateOrderFromPos(client, dto({ items: [sold] }), user);
+
+        expect(client.orders.update.mock.calls[0][0].data).toEqual(expect.objectContaining({
+          discount_amount: 1000, tax_amount: 1710, grand_total: 10710,
+        }));
+      });
+    });
+
     it('preserves the existing origin when adopting an order from the editor', async () => {
       const client: any = tx({ ...order, origin_cash_session_id: 29 });
       jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);

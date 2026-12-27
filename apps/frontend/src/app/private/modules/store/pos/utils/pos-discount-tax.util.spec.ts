@@ -52,7 +52,7 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
     ['promoción de un producto con IVA incluido',
       [soap(), cookie(), bread()], [promo(3333, { product_ids: [1] })], [55000, 2800.84, 6767.84]],
     ['promoción de una categoría',
-      [soap(), cookie(), bread()], [promo(2500, { category_ids: [1] })], [55000, 2186.43, 6986.44]],
+      [soap(), cookie(), bread()], [promo(2500, { category_ids: [1] })], [55000, 2181.5, 6981.5]],
     ['promoción de toda la orden',
       [soap(), cookie(), bread()], [promo(5000)], [55000, 4414.13, 6714.13]],
     ['cupón', [soap(), cookie(), bread()], [coupon(5000)], [55000, 4414.13, 6714.13]],
@@ -71,7 +71,7 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
       [promo(4001, { product_ids: [5, 6] })], [41306.72, 3362.19, 7209.45]],
     ['escala por cantidad en porcentaje',
       [bread(), soap(), cookie()], [promo(3500, { product_ids: [1, 3], tier_percentage: 7 })],
-      [55000, 3061.01, 6861.01]],
+      [55000, 3054.1, 6854.1]],
     ['producto que queda gratis', [cookie(), soap()], [promo(5000, { product_ids: [2] })], [35000, 5000, 5700]],
   ];
 

@@ -104,10 +104,10 @@ function toDiscountLine(item: CartItem): DiscountLine {
 
 /**
  * Peso de la línea en el reparto de una promoción: el total con el que la cotiza
- * el servidor, que usa el precio que le manda la caja (`mapCartItemsForPos`).
+ * el servidor.
  */
 function promotionLineWeight(item: CartItem): number {
-  const price = chargedUnitPrice(item);
+  const price = promotionUnitPrice(item);
   const quantity = Number(item.quantity) || 0;
   const byPresentation =
     item.applied_price_tier_id != null ||
@@ -374,13 +374,12 @@ export function cartLineGross(item: CartItem): number {
   return toDiscountLine(item).gross;
 }
 
-/** Precio unitario con el que el cobro manda la línea (`mapCartItemForPos`). */
-export function chargedUnitPrice(item: CartItem): number {
-  return round2(
-    item.isPriceOverridden === true || item.itemType === 'custom'
-      ? item.finalPrice
-      : item.unitPrice - (item.option_delta ?? 0),
-  );
+/**
+ * Precio unitario con el que el servidor cotiza las promociones: con impuesto y
+ * adiciones, el que ve el cajero (`posLineUnitGross` en `payments.service.ts`).
+ */
+export function promotionUnitPrice(item: CartItem): number {
+  return round2(item.finalPrice);
 }
 
 /**
