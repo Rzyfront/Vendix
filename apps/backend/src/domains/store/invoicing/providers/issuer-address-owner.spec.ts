@@ -103,6 +103,7 @@ describe('El emisor DIAN nunca sale de la dirección de un cliente', () => {
         organization_id: 1,
         accounting_entity_id: 5,
         nit: NIT,
+        configuration_type: 'invoicing',
         environment: 'test',
       });
     };
@@ -155,6 +156,7 @@ describe('El emisor DIAN nunca sale de la dirección de un cliente', () => {
             software_id: '0f8fad5b-d9cb-469f-a165-70867728950e',
             enablement_status: 'testing',
             last_test_result: null,
+            configuration_type: 'invoicing',
             environment: 'test',
             operation_mode: 'own_software',
             software_pin_encrypted: 'pin',
@@ -171,7 +173,7 @@ describe('El emisor DIAN nunca sale de la dirección de un cliente', () => {
                   id: 9,
                   organization_id: 1,
                   accounting_entity_id: 5,
-                  document_type: 'invoice',
+                  document_type: 'sales_invoice',
                   resolution_number: '18760000001',
                   prefix: 'SETP',
                   range_from: 990000000,
