@@ -402,6 +402,7 @@ export class TenantDianConsoleStore {
       valid_from: this.asString(row['valid_from']) ?? '',
       valid_to: this.asString(row['valid_to']) ?? '',
       is_active: row['is_active'] === true,
+      is_test_numbering: row['is_test_numbering'] === true,
       technical_key_set: row['technical_key_set'] === true,
       resolution_number: this.asString(row['resolution_number']),
       resolution_date: this.asString(row['resolution_date']),

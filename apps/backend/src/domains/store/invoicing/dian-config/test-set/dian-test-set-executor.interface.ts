@@ -9,12 +9,22 @@ import type {
 import type { DianResponseParserService } from '../../providers/dian-direct/dian-response-parser.service';
 import type { DianSoapClient } from '../../providers/dian-direct/dian-soap.client';
 import type { DianXmlSignerService } from '../../providers/dian-direct/dian-xml-signer.service';
+import type { WsSecurityCredentials } from '../../providers/dian-direct/dian-soap.client';
 import type { DianDocumentKind } from '../../utils/dian-file-naming.util';
+import type {
+  TestSetDocumentRef,
+  TestSetZipAggregate,
+  TestSetZipVerdict,
+} from '../test-set-zip-aggregate.util';
+import type { TestSetPollAttempt } from '../dian-test.service';
+import type { SupportTestSetComposition } from './support-test-set.composition';
 
 export interface DianTestSetRunOptions {
   smoke?: boolean;
   validate_only?: boolean;
   validate_kind?: DianDocumentKind;
+  /** Cantidades del set de documento soporte, escritas desde el portal. */
+  support_composition?: Partial<SupportTestSetComposition>;
 }
 
 /**
@@ -42,6 +52,46 @@ export interface DianTestSetTools {
   technical_key_vault: TechnicalKeyVaultService;
   /** Set de facturas y notas, tal como existía. Solo lo usa su ejecutor. */
   runInvoiceTestSet(run: DianTestSetRun): Promise<unknown>;
+  /** Estructura y totales del XML sin firmar; lanza si la DIAN lo rechazaría. */
+  assertSendable(xml: string): void;
+  buildZip(files: { name: string; content: string }[]): string;
+  /** Reglas de rechazo que vienen dentro de la respuesta cruda de la DIAN. */
+  decodeRejection(
+    raw_response: string | undefined,
+  ): Partial<
+    Pick<TestSetZipVerdict, 'raw_response' | 'rejection_rules' | 'document_key'>
+  >;
+  /** Espera a que la DIAN registre los documentos que las notas referencian. */
+  waitForRegistered(
+    zip_keys: string[],
+    ws_credentials: WsSecurityCredentials | undefined,
+    poll_history: TestSetPollAttempt[],
+    evidence: {
+      dian_configuration_id: number;
+      documents_by_zip_key: Record<string, TestSetDocumentRef>;
+    },
+  ): Promise<{
+    ready: boolean;
+    reason: string;
+    polls: number;
+    verdicts: Record<string, TestSetZipVerdict>;
+  }>;
+  createAuditLog(
+    dian_configuration_id: number,
+    data: {
+      action: string;
+      status: string;
+      error_message?: string | null;
+      duration_ms?: number;
+      document_type?: string | null;
+      document_number?: string | null;
+      cufe?: string | null;
+      request_xml?: string | null;
+      response_xml?: string | null;
+    },
+  ): Promise<void>;
+  /** Historial de activación: la DIAN acaba de aprobar el set. */
+  recordTestSetPassed(): void;
 }
 
 /**
@@ -59,8 +109,34 @@ export interface DianTestSetExecutor {
   isTestNumbering(
     resolution: Pick<
       invoice_resolutions,
-      'resolution_number' | 'prefix' | 'range_from' | 'range_to'
+      | 'resolution_number'
+      | 'prefix'
+      | 'range_from'
+      | 'range_to'
+      | 'is_test_numbering'
     >,
   ): boolean;
+  /** Opciones que este set no admite; corre al encolar y en el worker. */
+  assertOptions?(options: DianTestSetRunOptions): void;
+  /** Datos de la configuración que harían inútil el envío. */
+  assertConfig?(
+    prisma: StorePrismaService,
+    config: dian_configurations,
+    options: DianTestSetRunOptions,
+  ): Promise<void>;
+  /** Criterio propio de aprobación. Sin él, el de facturación. */
+  aggregate?(
+    result: Record<string, any>,
+    zip_keys: string[],
+    verdicts: Record<string, TestSetZipVerdict>,
+  ): TestSetZipAggregate;
+  /** Corta el envío de notas retenidas que la DIAN rechazaría. */
+  assertHeldNotesReady?(config: dian_configurations): void;
+  /** Corta el descarte de un set que ya no se puede repetir. */
+  assertCanDiscard?(config: dian_configurations): void;
+  /** Si el proceso muere con envíos guardados, se siguen consultando. */
+  readonly keepsBatchOnFailure?: boolean;
+  /** De las notas retenidas, las que todavía sirven. Sin él, todas. */
+  sendableHeldNotes?(result: Record<string, any>): { name: string }[];
   run(run: DianTestSetRun, tools: DianTestSetTools): Promise<unknown>;
 }

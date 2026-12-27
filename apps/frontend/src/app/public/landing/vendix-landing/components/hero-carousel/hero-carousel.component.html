@@ -6,7 +6,18 @@
       [class.active]="i === currentSlideIndex()"
       >
       <div class="slide-image-container">
-        <img [src]="slide.image" [alt]="slide.message" class="slide-image" />
+        @if (requested().has(i)) {
+          <img
+            [src]="slide.image"
+            [alt]="slide.message"
+            class="slide-image"
+            width="1920"
+            height="1280"
+            [attr.fetchpriority]="i === 0 ? 'high' : null"
+            decoding="async"
+            (load)="requestNext(i)"
+          />
+        }
         <div class="slide-overlay"></div>
       </div>
       <div class="slide-content">

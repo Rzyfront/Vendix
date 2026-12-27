@@ -18,6 +18,7 @@ import { BadgeComponent } from '../badge/badge.component';
 import { ToastService } from '../toast/toast.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import type { FiscalArea, FiscalSetupRequirement } from '../../../core/models/fiscal-status.model';
+import { VendixWebpPipe } from '../../pipes/vendix-webp.pipe';
 
 const DEFAULT_LOCKED_BADGE = 'ORG';
 const DEFAULT_LOCKED_TOOLTIP = 'Disponible en modo ORGANIZATION';
@@ -223,7 +224,7 @@ export interface MenuItem {
 @Component({
   selector: 'app-sidebar',
   standalone: true,
-  imports: [RouterModule, IconComponent, BadgeComponent],
+  imports: [VendixWebpPipe, RouterModule, IconComponent, BadgeComponent],
   template: `
     <!-- Mobile Backdrop -->
     @if (isMobile() && isMobileOpen()) {
@@ -260,11 +261,14 @@ export interface MenuItem {
       <div class="sidebar-header">
         <div class="logo-container" data-ui-fixed [class.logo-placeholder]="!logoUrl()">
           @if (logoUrl()) {
-            <img
-              [src]="logoUrl()"
-              alt="Store logo"
-              class="w-full h-full object-contain"
-            />
+            <picture class="contents">
+              <source type="image/webp" [attr.srcset]="logoUrl() | vendixWebp" />
+              <img
+                [src]="logoUrl()"
+                alt="Store logo"
+                class="w-full h-full object-contain"
+              />
+            </picture>
           } @else {
             <app-icon
               name="store"

@@ -4,12 +4,13 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
-import { map } from 'rxjs';
+import { Subscription, map } from 'rxjs';
 
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -42,6 +43,7 @@ import {
   DianEnablementInheritancePanelComponent,
   DianNumberingRangePanelComponent,
   DianPayrollEnablementComponent,
+  DianSupportTestSetPanelComponent,
   DianTestSetPanelComponent,
   findNoteSeriesConflicts,
   isNoteSeriesType,
@@ -102,6 +104,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     ConfirmationModalComponent,
     IconComponent,
     DianCertificatePanelComponent,
+    DianSupportTestSetPanelComponent,
     DianTestSetPanelComponent,
     DianEnablementInheritancePanelComponent,
     DianNumberingRangePanelComponent,
@@ -357,19 +360,27 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
           @if (offersInheritance()) {
             <app-dian-enablement-inheritance-panel
               [configId]="id"
-              (inherited)="reload()"
+              (inherited)="onInherited()"
             ></app-dian-enablement-inheritance-panel>
           }
 
           <!-- Set de pruebas -->
-          <app-dian-test-set-panel
-            [configId]="id"
-            [configurationType]="configurationType() ?? 'invoicing'"
-            [enablementStatus]="axis()?.enablement_status ?? null"
-            [resolutions]="resolutions()"
-            [lastResult]="lastTestResult()"
-            (changed)="reload()"
-          ></app-dian-test-set-panel>
+          @if (configurationType() === 'support_document') {
+            <app-dian-support-test-set-panel [configId]="id" (changed)="reload()">
+              <app-button nextStep size="sm" variant="outline" (clicked)="openCreate()">
+                Registrar numeración real
+              </app-button>
+            </app-dian-support-test-set-panel>
+          } @else {
+            <app-dian-test-set-panel
+              [configId]="id"
+              [configurationType]="configurationType() ?? 'invoicing'"
+              [enablementStatus]="axis()?.enablement_status ?? null"
+              [resolutions]="resolutions()"
+              [lastResult]="lastTestResult()"
+              (changed)="reload()"
+            ></app-dian-test-set-panel>
+          }
 
           <!--
             Numeración registrada en la DIAN.
@@ -453,12 +464,16 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                             resolution.range_to
                           }}
                         </span>
-                        <app-badge
-                          [variant]="resolution.is_active ? 'success' : 'neutral'"
-                          size="xs"
-                        >
-                          {{ resolution.is_active ? 'Activa' : 'Inactiva' }}
-                        </app-badge>
+                        @if (resolution.is_test_numbering) {
+                          <app-badge variant="warning" size="xs">Pruebas</app-badge>
+                        } @else {
+                          <app-badge
+                            [variant]="resolution.is_active ? 'success' : 'neutral'"
+                            size="xs"
+                          >
+                            {{ resolution.is_active ? 'Activa' : 'Inactiva' }}
+                          </app-badge>
+                        }
                         <app-badge variant="neutral" badgeStyle="outline" size="xs">
                           {{ documentLabel(resolution) }}
                         </app-badge>
@@ -488,19 +503,21 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                         <app-icon slot="icon" name="edit" [size]="14"></app-icon>
                         Editar
                       </app-button>
-                      <app-button
-                        size="sm"
-                        [variant]="resolution.is_active ? 'outline-danger' : 'outline'"
-                        customClasses="w-full sm:w-auto"
-                        (clicked)="pendingToggle.set(resolution)"
-                      >
-                        <app-icon
-                          slot="icon"
-                          [name]="resolution.is_active ? 'toggle-left' : 'toggle-right'"
-                          [size]="14"
-                        ></app-icon>
-                        {{ resolution.is_active ? 'Desactivar' : 'Activar' }}
-                      </app-button>
+                      @if (!resolution.is_test_numbering) {
+                        <app-button
+                          size="sm"
+                          [variant]="resolution.is_active ? 'outline-danger' : 'outline'"
+                          customClasses="w-full sm:w-auto"
+                          (clicked)="pendingToggle.set(resolution)"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="resolution.is_active ? 'toggle-left' : 'toggle-right'"
+                            [size]="14"
+                          ></app-icon>
+                          {{ resolution.is_active ? 'Desactivar' : 'Activar' }}
+                        </app-button>
+                      }
                     </div>
                   </div>
                 }
@@ -560,6 +577,7 @@ export class DianAxisDetailComponent {
   private readonly actions$ = inject(Actions);
   private readonly store = inject(Store);
   private readonly auth = inject(AuthFacade);
+  private readonly supportSetPanel = viewChild(DianSupportTestSetPanelComponent);
 
   /**
    * El eje viene del path. Se lee por `paramMap` y no del snapshot para que
@@ -575,6 +593,8 @@ export class DianAxisDetailComponent {
     const raw = this.paramType();
     return CONFIGURATION_TYPES.find((type) => type === raw) ?? null;
   });
+
+  private readinessSubscription: Subscription | null = null;
 
   readonly loading = signal(true);
   readonly loadError = signal<string | null>(null);
@@ -685,8 +705,15 @@ export class DianAxisDetailComponent {
     // creyendo que falló dos veces.
   }
 
+  /** El panel del set guarda su propio estado: sin esto seguiría ofreciendo enviarlo. */
+  onInherited(): void {
+    this.reload();
+    this.supportSetPanel()?.reload();
+  }
+
   reload(): void {
     const type = this.configurationType();
+    this.readinessSubscription?.unsubscribe();
     if (!type) {
       this.loading.set(false);
       return;
@@ -695,7 +722,7 @@ export class DianAxisDetailComponent {
     // habilitación. Si no se puede leer, no se ofrece heredar.
     if (type === 'payroll') {
       this.loading.set(false);
-      this.api
+      this.readinessSubscription = this.api
         .getFiscalReadiness()
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
@@ -708,8 +735,12 @@ export class DianAxisDetailComponent {
       return;
     }
 
-    this.loading.set(true);
-    this.api
+    // Con la habilitación ya en pantalla se recarga en silencio: quitarla
+    // destruye los paneles, y con ellos el motivo de un envío que falló y lo que
+    // la persona lleva escrito.
+    const silent = this.axis()?.configuration_type === type;
+    if (!silent) this.loading.set(true);
+    this.readinessSubscription = this.api
       .getFiscalReadiness()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -735,11 +766,15 @@ export class DianAxisDetailComponent {
           this.loadTestResults(configId);
         },
         error: (err: any) => {
-          this.axis.set(null);
-          this.loadError.set(
+          const message =
             extractApiErrorMessage(err) ||
-              'No se pudo leer el estado de esta habilitación.',
-          );
+            'No se pudo leer el estado de esta habilitación.';
+          if (silent) {
+            this.toast.error(message);
+            return;
+          }
+          this.axis.set(null);
+          this.loadError.set(message);
           this.loading.set(false);
         },
       });

@@ -60,7 +60,11 @@ describe('DianAxisDetailComponent — heredar habilitación', () => {
       expect(guide).not.toBeNull();
       return (guide as unknown as { offersInheritance: boolean }).offersInheritance;
     }
-    expect(root.querySelector('app-dian-test-set-panel')).not.toBeNull();
+    expect(root.querySelector(
+        type === 'support_document'
+          ? 'app-dian-support-test-set-panel'
+          : 'app-dian-test-set-panel',
+      )).not.toBeNull();
     return root.querySelector('app-dian-enablement-inheritance-panel') !== null;
   }
 

@@ -81,6 +81,7 @@ export { DianDocumentTypeCardComponent } from './dian-document-type-card/dian-do
 export { DianCertificatePanelComponent } from './dian-certificate-panel/dian-certificate-panel.component';
 export { DianTestSetPanelComponent } from './dian-test-set-panel/dian-test-set-panel.component';
 export { DianPayrollEnablementComponent } from './dian-payroll-enablement/dian-payroll-enablement.component';
+export { DianSupportTestSetPanelComponent } from './dian-support-test-set-panel/dian-support-test-set-panel.component';
 export {
   DianEnablementInheritancePanelComponent,
   INHERITANCE_CONFIGURATION_TYPES,

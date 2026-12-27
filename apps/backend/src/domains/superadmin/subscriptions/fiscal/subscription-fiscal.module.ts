@@ -18,6 +18,8 @@ import { CustomerFiscalIdentityValidator } from '../../../store/invoicing/valida
 import { FiscalDocumentValidator } from '../../../store/invoicing/validators/fiscal-document.validator';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { SubscriptionFiscalController } from './subscription-fiscal.controller';
+import { PlatformSupportTestSetController } from './platform-support-test-set.controller';
+import { SuperadminInvoicingModule } from '../../invoicing/superadmin-invoicing.module';
 import { SubscriptionFiscalListener } from './subscription-fiscal.listener';
 import { SubscriptionFiscalAlertsService } from './subscription-fiscal-alerts.service';
 import { SubscriptionFiscalService } from './subscription-fiscal.service';
@@ -97,9 +99,12 @@ import { PlatformInvoicePaymentsService } from './platform-invoice-payments.serv
     // para `customers/lookup/external` del riel plataforma. Sin ciclo:
     // CustomersModule no importa este módulo.
     CustomersModule,
+    // Configuración del documento soporte de la plataforma.
+    SuperadminInvoicingModule,
   ],
   controllers: [
     SubscriptionFiscalController,
+    PlatformSupportTestSetController,
     // PlatformInvoicingController expone los nuevos paths MvpV1.
     // Aisla las rutas V1 del legacy para minimizar conflictos.
     PlatformInvoicingController,

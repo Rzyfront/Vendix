@@ -30,6 +30,7 @@ import {
   resolveStockUnitsConsumed,
 } from '../utils/line-units.util';
 import { returnedMoneyBlocker } from '../utils/returned-money.util';
+import { savedSaleTotals } from '../utils/saved-sale-totals.util';
 import {
   PaymentMethod,
   PaymentRequest,
@@ -1585,6 +1586,7 @@ export class PosPaymentService {
                 id: orderId,
                 order_number: orderNumber,
                 status: data.order?.state,
+                ...savedSaleTotals(data.order),
               },
               payment: payment
                 ? {
@@ -1647,6 +1649,7 @@ export class PosPaymentService {
           id: orderId,
           order_number: orderNumber,
           status: response?.order?.state,
+          ...savedSaleTotals(response?.order),
         },
         payment: response?.payment,
         message: response?.message ?? 'Pago aplicado a la orden',
@@ -1810,7 +1813,7 @@ export class PosPaymentService {
                 `El cobro digital #${existingId} sigue pendiente con otro medio o importe. Consulta la orden antes de cambiar la propina o volver a cobrar.`,
               ));
             }
-            return of({ order: { state: 'pending_payment' },
+            return of({ order: { state: 'pending_payment', ...savedSaleTotals(order) },
               payment: { id: existingId } } as any);
           }));
         }
@@ -1846,6 +1849,7 @@ export class PosPaymentService {
               id: orderId,
               order_number: cartState.linkedOrderNumber,
               status: reserved?.order?.state,
+              ...savedSaleTotals(reserved?.order),
             },
             payment: payment
               ? { ...payment, paymentMethod: paymentRequest.paymentMethod,
