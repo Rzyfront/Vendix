@@ -254,7 +254,7 @@ class WorkerMedido {
 
   /** Lo último que se supo de la memoria, para cuando ya no se le puede preguntar. */
   ultimos(): Record<string, unknown> {
-    return { cgroup_mib: this.muestras.slice(-8).map((x) => Math.round(x.estadistica)), node_mib: this.eventos.filter((x) => x.t === 'memoria' || x.t === 'limpieza').slice(-12) };
+    return { cgroup_mib: this.muestras.slice(-8).map((x) => Math.round(x.estadistica)), node_mib: this.eventos.filter((x) => x.t === 'memoria' || x.t === 'limpieza').slice(-12), ultimas_lineas: execFileSync('sh', ['-c', `docker logs --tail 400 ${WORKER} 2>&1 | grep -v '^@@' | tail -12`], { encoding: 'utf8' }) };
   }
 
   async arrancar(modelo: string, dist: string): Promise<number> {
