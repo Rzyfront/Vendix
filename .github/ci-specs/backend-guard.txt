@@ -40,6 +40,7 @@ src/domains/auth/auth.service.owner-registration.spec.ts
 src/domains/auth/auth.service.reading-preferences.spec.ts
 src/domains/auth/auth.service.spec.ts
 src/domains/auth/auth.service.start-menu.spec.ts
+src/domains/auth/auth.service.vex-preferences.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
 src/domains/auth/cashier-kitchen-print-mark.spec.ts
 src/domains/auth/fin-accesos-permissions.spec.ts

@@ -28,6 +28,7 @@ import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
 import { toCents, DEPOSIT_NOT_IN_PERSON_METHODS, NOT_IN_PERSON_DEPOSIT_MESSAGE } from '../service-deposits/utils/service-deposit-math';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
 import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from './booking-order-paid.util';
+import { acceptedStationBooking } from '../service-stations/booking-offer/accepted-booking.util';
 import {
   formatMoneyEs,
   STATION_CHARGE_SELECT,
@@ -409,7 +410,17 @@ export class OrderLineBookingsService {
           select: { service_duration_minutes: true },
         })
       : null;
-    endDate = this.longServiceEnd(product, variant?.service_duration_minutes, b, endDate);
+    // QUI-1413: a booking with frozen station terms is moved with the length it was made with.
+    const accepted = excludeBookingId && product.requires_station
+      ? await acceptedStationBooking(tx, { storeId, productId, bookingId: excludeBookingId })
+      : null;
+    if (accepted?.minutes) {
+      const own = durationEnd(b.date!, b.start_time!, accepted.minutes);
+      b.end_time = own.end_time;
+      endDate = own.end_date;
+    } else {
+      endDate = this.longServiceEnd(product, variant?.service_duration_minutes, b, endDate);
+    }
     const { providerId } = await this.requestValidator.resolveProviderAndSlot(tx, {
       storeId,
       productId,

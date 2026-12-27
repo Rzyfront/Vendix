@@ -81,6 +81,8 @@ export interface DispatchNoteItem {
   location_id?: number;
   ordered_quantity: number;
   dispatched_quantity: number;
+  /** Compra sin confirmar: números de serie que lleva (1 docena = 12). */
+  serial_units?: number;
   unit_price?: number;
   discount_amount?: number;
   tax_amount?: number;

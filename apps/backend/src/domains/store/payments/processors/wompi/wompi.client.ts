@@ -166,11 +166,12 @@ export class WompiClient {
 
   async getTransactionsByReference(
     reference: string,
+    timeoutMs?: number,
   ): Promise<{ data: import('./wompi.types').WompiTransactionData[] }> {
     const encoded = encodeURIComponent(reference);
     return this.request<{
       data: import('./wompi.types').WompiTransactionData[];
-    }>('GET', `/transactions/?reference=${encoded}`);
+    }>('GET', `/transactions/?reference=${encoded}`, { timeoutMs });
   }
 
   async voidTransaction(
@@ -227,7 +228,7 @@ export class WompiClient {
 
   // ── Merchant / Acceptance Token ─────────────
 
-  async getAcceptanceTokens(): Promise<{
+  async getAcceptanceTokens(timeoutMs?: number): Promise<{
     acceptance_token: string;
     personal_auth_token: string;
   }> {
@@ -236,6 +237,7 @@ export class WompiClient {
     const response = await this.request<WompiMerchantResponse>(
       'GET',
       `/merchants/${this.config.public_key}`,
+      { timeoutMs },
     );
 
     return {

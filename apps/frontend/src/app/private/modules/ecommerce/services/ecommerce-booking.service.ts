@@ -20,6 +20,8 @@ export interface AvailabilitySlot {
   station_name?: string;
   /** The station requires a deposit or a payment to book (A12): hold + payment page. */
   charges_online?: boolean;
+  /** QUI-1413: nothing is asked to book it: booked right away, paid at the store. */
+  pays_at_store?: boolean;
 }
 
 /** Public price quote of a station rental (`GET rental-quote/:productId`). */
@@ -59,6 +61,8 @@ export interface CreateBookingDto {
   start_time: string;
   end_time: string;
   notes?: string;
+  service_location_type?: 'home' | 'shop';
+  service_address_id?: number;
   /** Only for visitors without a session; the store comes from the domain, never from here. */
   guest?: GuestBookingContact;
 }
