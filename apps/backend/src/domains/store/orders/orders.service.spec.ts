@@ -9219,6 +9219,29 @@ describe('OrdersService', () => {
         }
       });
 
+      it('QUI-1413: la estación pasó a «No se cobra» con la reserva sin pagar: la orden lleva el IVA con que se cotizó', async () => {
+        const spy = contextSpy();
+        try {
+          const taxRowsForCategory = arrangeRental('fixed_price', [
+            { tax_rate_id: 31, name: 'IVA 19% estación', rate: 0.19, tax_type: 'iva', is_inclusive: false },
+          ]);
+          const prisma = mockPrismaService as any;
+          prisma.service_stations.findMany.mockResolvedValue([{ id: 5, rental_tax_category_id: null, rental_tax_is_inclusive: true }]);
+          prisma.service_allocations.findMany.mockResolvedValue([{
+            booking_id: 77,
+            station_id: 5,
+            station_terms: { product_id: 1, rental_pricing_mode: 'station_rate', rules: { rental_tax_category_id: 8, rental_tax_is_inclusive: false } },
+          }]);
+          await service.create(reservationStyleDto(59500, { booking_id: 77 }), { id: 99 });
+          const { header, line } = written();
+          expect(taxRowsForCategory).toHaveBeenCalledWith(null, { tax_category_id: 8, tax_is_inclusive: false, store_id: 1 });
+          expect(line.tax_amount_item).toBe(9500);
+          expect(header.grand_total).toBe(59500);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
       it('producto con estación a precio fijo (fixed_price) sigue gravado con su propio IVA', async () => {
         const spy = contextSpy();
         try {

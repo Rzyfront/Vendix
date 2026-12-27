@@ -28,6 +28,7 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
       getAvailability: of([] as any),
       getRentalQuote: of(null as any),
       holdBooking: of({} as any),
+      createBooking: of({ success: true, data: { id: 9, booking_number: 'R-9', date: '2030-01-15T00:00:00.000Z', start_time: '19:00', end_time: '20:00' } } as any),
     });
     router = jasmine.createSpyObj<Router>('Router', ['navigate', 'navigateByUrl']);
     TestBed.configureTestingModule({
@@ -335,6 +336,57 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(c.onlineCharge()).toEqual(jasmine.objectContaining({ mode: 'consumable', min_amount: 300000, max_amount: null }));
     expect(c.chargeLegend()).toEqual(jasmine.objectContaining({ title: 'Consumo mínimo', amount: 300000 }));
     expect(c.canPayFullRental()).toBeFalse();
+  });
+
+  describe('QUI-1413: estación sin costo de reserva', () => {
+    const billiard = {
+      id: 40, name: 'Billar 1', booking_mode: 'free_booking', requires_station: true, rental_pricing_mode: 'station_rate',
+      service_duration_minutes: 60, service_duration_unit: 'hour', final_price: 20000,
+    };
+    const pick = (c: ReturnType<typeof create>) => {
+      c.selectedDate.set('2030-01-15');
+      c.selectedSlot.set({ date: '2030-01-15', start_time: '19:00', end_time: '20:00', station_id: 3, pays_at_store: true } as any);
+      c.onServiceLocationChange('shop');
+    };
+
+    it('reserva de una vez, sin carrito ni pago, y dice cuánto paga al llegar', () => {
+      const c = create(billiard);
+      bookingService.getRentalQuote.and.returnValue(of({ amount: 20000 } as any));
+      pick(c);
+      TestBed.tick();
+      c.confirmBooking();
+
+      expect(bookingService.createBooking).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ product_id: 40, station_id: 3, date: '2030-01-15', start_time: '19:00', end_time: '20:00', guest: undefined }),
+      );
+      expect(router.navigate).not.toHaveBeenCalled();
+      expect(pendingBookings()).toEqual({});
+      expect(c.bookingResult().date).toBe('2030-01-15');
+      expect(c.payAtStoreAmount()).toBe(20000);
+    });
+
+    it('un visitante sin sesión deja sus datos antes de reservar', () => {
+      const c = create(billiard, { guest: true });
+      pick(c);
+      c.confirmBooking();
+      expect(bookingService.createBooking).not.toHaveBeenCalled();
+
+      c.guestName.set('Ana');
+      c.guestEmail.set('ana@test.co');
+      c.guestPhone.set('3001234567');
+      c.confirmBooking();
+      expect(bookingService.createBooking.calls.mostRecent().args[0].guest).toEqual({ name: 'Ana', email: 'ana@test.co', phone: '3001234567' });
+    });
+
+    it('si la estación ya pide dinero, muestra el motivo y no queda reservada', () => {
+      const c = create(billiard);
+      bookingService.createBooking.and.returnValue(throwError(() => ({ error: { message: 'Este horario ahora pide un pago' } })));
+      pick(c);
+      c.confirmBooking();
+      expect(c.bookingResult()).toBeNull();
+      expect(c.submitting()).toBeFalse();
+      expect(c.errorMessage()).not.toBe('');
+    });
   });
 
   it('QUI-1166 (no regresión): una franja que no cobra para reservar no se cotiza ni manda prepay_amount', () => {

@@ -8372,6 +8372,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'The service duration must be a multiple of the station booking block',
   },
+  // QUI-1413 — the service a station keeps for its bookings is edited only from the station.
+  STATION_PRODUCT_LOCKED_001: {
+    code: 'STATION_PRODUCT_LOCKED_001',
+    httpStatus: 409,
+    devMessage: 'The service belongs to a station and is managed from it',
+  },
   STATION_018: {
     code: 'STATION_018',
     httpStatus: 409,
