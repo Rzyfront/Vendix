@@ -1822,7 +1822,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       const [regularized, accepted] = await Promise.all([regularizing, accepting]);
 
       expect(regularized.withholdings_regularized_now).toBe(true);
-      expect(accepted).toBe(true);
+      expect(accepted).toBeNull(); // nothing left to record
       expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
       expect(state.row.applied_rules).toEqual(
         expect.objectContaining({
@@ -1870,7 +1870,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         (service as any).persistAcceptedRunWithholdings(stale, 'sent'),
       );
 
-      expect(accepted).toBe(true);
+      expect(accepted).toBeNull(); // nothing left to record
       expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
       expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
       expect(prisma.$executeRaw).toHaveBeenCalled();
