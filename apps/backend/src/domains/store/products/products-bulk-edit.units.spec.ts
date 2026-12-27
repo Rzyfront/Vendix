@@ -1,6 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { ProductsBulkEditService } from './products-bulk-edit.service';
 import { ProductsService } from './products.service';
+import { resolveLineUnits } from '../taxes/utils/final-price.util';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 
 /**
@@ -133,6 +134,12 @@ const PIECE = {
   price_unit_quantity: 1,
   sale_uoms: [],
 };
+/** Lo que cobra una venta de `quantity` unidades de inventario. */
+const chargeFor = (product: Row, quantity: number) =>
+  resolveLineUnits({
+    quantity,
+    price_unit_quantity: product.price_unit_quantity,
+  }) * product.base_price;
 const CONVERT = { stock_uom_conversion: 'convert' };
 
 describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
@@ -292,23 +299,69 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
   });
 
   it('inventario kg → g: convierte existencias y costo sin cambiar su valor', async () => {
-    const { saved, tables } = await run(
-      { stock_uom_id: 2 },
+    const { preview, saved, tables } = await run(
+      { stock_uom_id: 2, min_stock_level: 5, reorder_point: 0 },
       { stock_uom_id: 1, ...CONVERT },
       { stock_levels: [level({ quantity_on_hand: 3, quantity_available: 3, cost_per_unit: 8000 })] },
     );
-    expect(saved.cost_price).toBe(8);
+    expect(saved).toMatchObject({ cost_price: 8, min_stock_level: 5000, reorder_point: 0 });
+    // El kilo se sigue cobrando a $12.000: 1.000 g entre una escala de 1.000.
+    expect(chargeFor(saved, 1000)).toBe(12000);
+    expect(preview.changes).toContainEqual({ field: 'price_unit_quantity', current: 1, next: 1000 });
+    expect(preview.changes).toContainEqual({ field: 'min_stock_level', current: 5, next: 5000 });
+    expect(preview.message).toContain('Su precio sigue siendo por Kilogramo: 12.000.');
     expect(tables.stock_levels[0]).toMatchObject({ quantity_on_hand: 3000, cost_per_unit: 8 });
   });
 
   it('inventario g → kg: 250 g no dan entero, 3.000 g sí', async () => {
     const change = { stock_uom_id: 2, ...CONVERT };
-    const grams = { stock_uom_id: 1, cost_price: 8 };
+    const grams = { stock_uom_id: 1, cost_price: 8, price_unit_quantity: 1000, min_stock_level: 500 };
     const bad = await run(grams, change, { stock_levels: [level({ quantity_on_hand: 250 })] });
     expect(bad.preview.message).toContain('solo admite enteros');
     const good = await run(grams, change, { stock_levels: [level({ quantity_on_hand: 3000 })] });
-    expect(good.saved.cost_price).toBe(8000);
+    // 500 g de mínimo suben a 1 kg: en 0 la alerta dejaría de sonar.
+    expect(good.saved).toMatchObject({ cost_price: 8000, min_stock_level: 1 });
+    expect(chargeFor(good.saved, 1)).toBe(12000);
     expect(good.tables.stock_levels[0].quantity_on_hand).toBe(3);
+  });
+
+  it('precio por gramo con inventario g → kg: se rechaza en vez de venderse mil veces más barato', async () => {
+    const change = { stock_uom_id: 2, ...CONVERT };
+    const perGram = { stock_uom_id: 1, base_price: 12, cost_price: 8 };
+    const { preview } = await run(perGram, change);
+    expect(preview).toMatchObject({ status: 'error', message: expect.stringContaining('quedaría mal cobrado') });
+    const onVariant = await run({ ...perGram, base_price: 0 }, change, {
+      product_variants: [{ id: 7, product_id: 1, name: 'Curado', price_override: 15, cost_price: null }],
+    });
+    expect(onVariant.preview.status).toBe('error');
+    // Un insumo sin precio no tiene nada que cobrar mal.
+    const input = await run({ ...perGram, base_price: 0 }, change);
+    expect(input.saved).toMatchObject({ stock_uom_id: 2, price_unit_quantity: 1, cost_price: 8000 });
+  });
+
+  it('producto por peso: el precio es por kilo en cualquiera de las dos direcciones', async () => {
+    const byWeight = { pricing_type: 'weight', price_unit_quantity: 1 };
+    const toGrams = await run({ ...byWeight, stock_uom_id: 2 }, { stock_uom_id: 1 });
+    expect(toGrams.saved.price_unit_quantity).toBe(1000);
+    const toKilos = await run({ ...byWeight, stock_uom_id: 1, cost_price: 8 }, { stock_uom_id: 2 });
+    expect(toKilos.saved).toMatchObject({ price_unit_quantity: 1, cost_price: 8000 });
+    expect(toKilos.preview.message).toContain('sigue siendo por Kilogramo');
+  });
+
+  it('pieza → kg sin elegir unidad de venta: avisa que el precio y los mínimos cambian de unidad', async () => {
+    const { preview, saved } = await run({ min_stock_level: 5 }, { stock_uom_id: 2 });
+    expect(saved).toMatchObject({ price_unit_quantity: 1, min_stock_level: 5 });
+    expect(preview.message).toContain('12.000 por Unidad pasa a ser 12.000 por Kilogramo');
+    expect(preview.message).toContain('Sus mínimos de inventario conservan el número');
+  });
+
+  it('con unidad de venta principal guardada, la escala la sigue fijando ella', async () => {
+    const { saved } = await run(
+      { ...DOZEN, sale_uoms: undefined, stock_uom_id: 4, price_unit_quantity: 1 },
+      { stock_uom_id: 3 },
+      { product_sale_uoms: [{ product_id: 1, uom_id: 4, is_principal: true }] },
+    );
+    expect(saved.price_unit_quantity).toBe(12);
   });
 
   it('un costo escrito en el mismo cambio vale por la unidad elegida; uno ajustado parte del actual', async () => {

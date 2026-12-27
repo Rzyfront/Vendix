@@ -170,6 +170,11 @@
             [searchable]="options().length > 8"
           />
           @if (field().key === 'stock_uom_id') {
+            <p class="mt-2 text-[11px] leading-relaxed text-text-secondary">
+              Entre unidades del mismo tipo (kilos y gramos) el precio no cambia:
+              sigue valiendo por la misma cantidad. La vista previa lo dice en
+              cada producto.
+            </p>
             <app-setting-toggle
               class="mt-3 block"
               formControlName="stock_uom_conversion"
@@ -251,6 +256,7 @@
                 [touched]="true"
                 [catalog]="uomCatalog()"
                 [unset]="saleUnitUnset()"
+                principalHelp="El precio se expresa en esta unidad."
                 (committed)="onSaleUnitCommitted($event)"
               />
               <p class="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-700">

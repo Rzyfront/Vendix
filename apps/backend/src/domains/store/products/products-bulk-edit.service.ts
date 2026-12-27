@@ -884,6 +884,18 @@ export class ProductsBulkEditService {
           effective.payload,
         );
         if (notice) warnings.push(notice);
+      } else if (rehearsal.priceUnit) {
+        const notice = this.stockUnitPriceNotice(
+          product,
+          rehearsal.priceUnit,
+          effective.payload,
+        );
+        if (notice) warnings.push(notice);
+      }
+      if (rehearsal.staleThresholds) {
+        warnings.push(
+          'Sus mínimos de inventario conservan el número y pasan a leerse en la nueva unidad: revísalos.',
+        );
       }
       if (rehearsal.variantCosts.length > 0) {
         warnings.push(this.variantCostNotice(rehearsal.variantCosts));
@@ -2237,12 +2249,16 @@ export class ProductsBulkEditService {
     payload: Record<string, any>;
     convertsStock: boolean;
     variantCosts: Array<{ name: string; current: number; next: number }>;
+    priceUnit: { from: string; to: string; kept: boolean } | null;
+    staleThresholds: boolean;
     failure: { code: string; message: string } | null;
   }> {
     const same = {
       payload,
       convertsStock: false,
       variantCosts: [],
+      priceUnit: null,
+      staleThresholds: false,
       failure: null,
     };
     const needed =
@@ -2262,6 +2278,8 @@ export class ProductsBulkEditService {
         payload: rehearsed.payload as Record<string, any>,
         convertsStock: rehearsed.converts_stock,
         variantCosts: rehearsed.variant_costs ?? [],
+        priceUnit: rehearsed.price_unit ?? null,
+        staleThresholds: rehearsed.stale_thresholds === true,
         failure: null,
       };
     } catch (error) {
@@ -2308,6 +2326,34 @@ export class ProductsBulkEditService {
         ? `El precio no se convierte: ${formatNumber(price)} por ${fromName} pasa a ser ${formatNumber(price)} por ${toName}.`
         : `Se vendía por ${fromName} y pasa a venderse por ${toName}.`;
     return `${own} El precio de oferta, el de sus variantes y sus tarifas fijas tampoco se convierten.`;
+  }
+
+  /**
+   * QUI-1410 — solo cambia la unidad de inventario: dice por qué unidad vale el
+   * precio. Entre unidades del mismo tipo no cambia; de pieza a kg, sí.
+   */
+  private stockUnitPriceNotice(
+    product: ProductRow,
+    unit: { from: string; to: string; kept: boolean },
+    payload: Record<string, any>,
+  ): string | null {
+    const price = Number(payload.base_price ?? product.base_price ?? 0);
+    const notices: string[] = [];
+    if (price > 0) {
+      notices.push(
+        unit.kept
+          ? `Su precio sigue siendo por ${unit.from}: ${formatNumber(price)}.`
+          : payload.base_price === undefined
+            ? `El precio no se convierte: ${formatNumber(price)} por ${unit.from} pasa a ser ${formatNumber(price)} por ${unit.to}. El precio de oferta, el de sus variantes y sus tarifas fijas tampoco se convierten.`
+            : `Su precio pasa a ser por ${unit.to}: ${formatNumber(price)}.`,
+      );
+    }
+    if (product.has_multiple_price_tiers === true) {
+      notices.push(
+        'Si se vende por caja o bulto, revisa cuántas unidades trae: ese número no se convierte.',
+      );
+    }
+    return notices.length > 0 ? notices.join(' ') : null;
   }
 
   /** Antes y después del costo de las variantes; las primeras tres. */

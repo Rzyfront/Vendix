@@ -77,7 +77,9 @@ import {
   derivePurchaseToStockFactor as derivePurchaseToStockFactorShared,
   assertPieceStockNotReinterpreted,
   resolveStockUomChange,
+  resolveStockUomCarry,
   resolveUomCostCarry,
+  type StockUomCarry,
   type UomCostCarry,
 } from './services/product-uom-config.util';
 import {
@@ -201,7 +203,10 @@ import {
 } from './services/product-search-trigram.util';
 import type { SearchRankMeta } from '@common/responses/response.interface';
 import { createHash } from 'node:crypto';
-import { roundUomMoney } from '@common/money-kernel/uom-conversion';
+import {
+  baseUnitCodeFor,
+  roundUomMoney,
+} from '@common/money-kernel/uom-conversion';
 import {
   assertProductTaxComboValid,
   effectiveTaxType,
@@ -236,6 +241,14 @@ export interface BulkUomOptions {
   /** El costo del cambio es un ajuste (+8 %) sobre el actual, no uno escrito. */
   cost_adjusted?: boolean;
 }
+
+/** Mínimos del producto: están en unidades de inventario (QUI-1410). */
+const STOCK_THRESHOLD_FIELDS = [
+  'min_stock_level',
+  'max_stock_level',
+  'reorder_point',
+  'reorder_quantity',
+] as const;
 
 /**
  * B.1 (ADR-02) — campos buscables de `GET /store/products` + `/ids`.
@@ -4869,6 +4882,20 @@ export class ProductsService {
     // QUI-1410 — en bloque nadie revisa el costo de cada producto (el editor sí
     // lo muestra y lo reenvía): lo lleva el servidor a la unidad nueva.
     let costCarry: UomCostCarry | null = null;
+    // Y con el costo van el precio (su escala) y los mínimos de inventario.
+    const stockCarry =
+      bulk && sanitizedDto.stock_uom_id !== undefined
+        ? await resolveStockUomCarry(this.prisma, {
+            existing_stock_uom_id: existingProduct.stock_uom_id,
+            new_stock_uom_id: effectiveStockUomId,
+            existing_scale: existingProduct.price_unit_quantity,
+            pricing_type: existingProduct.pricing_type,
+          })
+        : null;
+    const carriesPrice =
+      stockCarry !== null &&
+      principalScale === null &&
+      sanitizedDto.price_unit_quantity === undefined;
     if (
       bulk &&
       (sale_uoms !== undefined || sanitizedDto.stock_uom_id !== undefined)
@@ -4878,6 +4905,18 @@ export class ProductsService {
         existing_stock_uom_id: existingProduct.stock_uom_id,
         new_stock_uom_id: effectiveStockUomId,
       });
+      if (carriesPrice) {
+        if (
+          stockCarry.price_scale === null &&
+          (await this.hasOwnPrice(id, sanitizedDto, existingProduct))
+        ) {
+          throw new VendixHttpException(
+            ErrorCodes.PROD_VALIDATE_001,
+            `Su precio no vale por un número entero de ${stockCarry.to.code} (por ejemplo, está puesto por gramo) y quedaría mal cobrado. Cambia la unidad y el precio en la ficha del producto.`,
+          );
+        }
+        principalScale = stockCarry.price_scale ?? 1;
+      }
       costCarry = await resolveUomCostCarry(this.prisma, {
         existing_stock_uom_id: existingProduct.stock_uom_id,
         new_stock_uom_id: effectiveStockUomId,
@@ -4897,7 +4936,46 @@ export class ProductsService {
           sanitizedDto.purchase_to_stock_factor,
         )
       : undefined;
-    return { principalScale, pendingUomConversion, derivedFactor, costCarry };
+    const thresholds: Partial<
+      Record<(typeof STOCK_THRESHOLD_FIELDS)[number], number>
+    > = {};
+    const ratio = stockCarry?.stock_ratio;
+    if (ratio != null && ratio !== 1) {
+      for (const field of STOCK_THRESHOLD_FIELDS) {
+        const current = Number(existingProduct[field] ?? 0);
+        // Uno escrito en el mismo cambio ya viene en la unidad nueva.
+        if (sanitizedDto[field] !== undefined || !(current > 0)) continue;
+        // Hacia arriba: 500 g en kilos avisa con 1, no deja de avisar con 0.
+        thresholds[field] = Math.ceil(Number((current * ratio).toFixed(6)));
+      }
+    }
+    return {
+      principalScale,
+      pendingUomConversion,
+      derivedFactor,
+      costCarry,
+      stockCarry,
+      carriesPrice,
+      thresholds,
+    };
+  }
+
+  /** ¿Tiene algún precio que cambiaría de significado? Un insumo no lo tiene. */
+  private async hasOwnPrice(
+    id: number,
+    dto: UpdateProductDto,
+    existing: products,
+  ): Promise<boolean> {
+    if (
+      Number(dto.base_price ?? existing.base_price ?? 0) > 0 ||
+      Number(dto.sale_price ?? existing.sale_price ?? 0) > 0
+    ) {
+      return true;
+    }
+    const pricedVariants = await this.prisma.product_variants.count({
+      where: { product_id: id, price_override: { gt: 0 } },
+    });
+    return pricedVariants > 0;
   }
 
   /**
@@ -4915,6 +4993,10 @@ export class ProductsService {
     converts_stock: boolean;
     /** Costos de variantes que cambian con la unidad de inventario. */
     variant_costs: Array<{ name: string; current: number; next: number }>;
+    /** Por qué unidad vale el precio cuando solo cambia la de inventario. */
+    price_unit: { from: string; to: string; kept: boolean } | null;
+    /** Mínimos que no se pueden convertir (pieza → kg): quedan como están. */
+    stale_thresholds: boolean;
   }> {
     let dto: UpdateProductDto = { ...changes };
     const id = existingProduct.id;
@@ -4967,6 +5049,7 @@ export class ProductsService {
     if (uom.derivedFactor !== undefined) {
       dto.purchase_to_stock_factor = uom.derivedFactor;
     }
+    Object.assign(dto, uom.thresholds);
     const multiplier = uom.costCarry?.multiplier ?? 1;
     if (uom.costCarry?.cost_price !== undefined) {
       dto.cost_price = uom.costCarry.cost_price;
@@ -4991,6 +5074,43 @@ export class ProductsService {
         current: Number(variant.cost_price),
         next: roundUomMoney(Number(variant.cost_price) * multiplier),
       })),
+      price_unit:
+        uom.carriesPrice && uom.stockCarry
+          ? await this.describePriceUnit(uom.stockCarry)
+          : null,
+      stale_thresholds:
+        uom.stockCarry !== null &&
+        uom.stockCarry.stock_ratio === null &&
+        STOCK_THRESHOLD_FIELDS.some(
+          (field) =>
+            changes[field] === undefined &&
+            Number(existingProduct[field] ?? 0) > 0,
+        ),
+    };
+  }
+
+  /** Nombre de la unidad por la que valía el precio y por la que valdrá. */
+  private async describePriceUnit(
+    carry: StockUomCarry,
+  ): Promise<{ from: string; to: string; kept: boolean }> {
+    const { price_unit, to } = carry;
+    const factor = Number(price_unit.factor_to_base);
+    const named =
+      price_unit.dimension === 'count' && factor === 1
+        ? null
+        : await this.prisma.units_of_measure.findFirst({
+            where: {
+              dimension:
+                price_unit.dimension as Prisma.units_of_measureWhereInput['dimension'],
+              factor_to_base: factor,
+            },
+            select: { name: true },
+          });
+    const base = baseUnitCodeFor(price_unit.dimension) ?? price_unit.code;
+    return {
+      from: named?.name ?? (factor === 1 ? 'Unidad' : `${factor} ${base}`),
+      to: to.name ?? to.code,
+      kept: carry.same_price_unit,
     };
   }
 
@@ -5409,6 +5529,8 @@ export class ProductsService {
         pendingUomConversion,
         derivedFactor,
         costCarry,
+        carriesPrice,
+        thresholds,
       } = await this.resolveUomConfig(
         id,
         sanitizedDto,
@@ -5424,6 +5546,7 @@ export class ProductsService {
       if (principalScale !== null) {
         productData.price_unit_quantity = principalScale;
       }
+      Object.assign(productData, thresholds);
       delete (sanitizedDto as any).stock_uom_conversion;
       delete (productData as any).stock_uom_conversion;
 
@@ -5494,7 +5617,12 @@ export class ProductsService {
           // El factor del costo sale de las unidades leídas antes de la
           // transacción: si otro guardado las cambió, aplicarlo dos veces
           // dejaría el costo mil veces mal. Bloquea la fila y compara.
-          if (costMultiplier !== 1) {
+          // El precio y los mínimos se llevan igual.
+          if (
+            costMultiplier !== 1 ||
+            carriesPrice ||
+            Object.keys(thresholds).length > 0
+          ) {
             const locked = await prisma.products.updateMany({
               where: {
                 id,

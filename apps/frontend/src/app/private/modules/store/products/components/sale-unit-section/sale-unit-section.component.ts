@@ -87,6 +87,11 @@ export class SaleUnitSectionComponent {
   /** Nadie ha elegido unidad aún: el selector sale vacío y «Pieza» también se elige. */
   readonly unset = input(false);
 
+  /** Ayuda del selector principal; la edición masiva no convierte el precio. */
+  readonly principalHelp = input(
+    'El precio se expresa en esta unidad. Cambiarla convierte el precio.',
+  );
+
   /** Valores de API tras cada cambio de la persona. */
   readonly committed = output<SaleUnitPayload>();
   /** La unidad principal cambió (ya confirmada): el padre reescala sus precios. */

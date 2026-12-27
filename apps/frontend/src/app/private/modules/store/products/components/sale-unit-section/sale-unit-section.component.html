@@ -17,7 +17,7 @@
       [searchable]="true"
       (valueChange)="onPrincipalChange($event)"
       placeholder="Elige la unidad en que vendes"
-      helpText="El precio se expresa en esta unidad. Cambiarla convierte el precio."
+      [helpText]="principalHelp()"
     ></app-selector>
 
     @if (!isPiece()) {

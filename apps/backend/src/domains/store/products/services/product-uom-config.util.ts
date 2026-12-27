@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ProductState } from '../dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
+  asIntegerRatio,
   integerRatio,
   isBaseUnit,
   roundUomMoney,
@@ -20,6 +21,14 @@ import type { SaleUomRow } from './sale-uoms-sync.util';
  * Reciben el cliente Prisma (scoped o `tx`) para que cada llamador corra las
  * lecturas dentro de su propia transacción.
  */
+
+/** «Pieza» (sin unidad de inventario) es la unidad de conteo. */
+const PIECE_UNIT: UomRef = {
+  code: 'unit',
+  name: 'Pieza',
+  dimension: 'count',
+  factor_to_base: 1,
+};
 
 interface UomCatalogRow extends UomRef {
   id: number;
@@ -384,6 +393,69 @@ export async function assertPieceStockNotReinterpreted(
   throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_001, reason);
 }
 
+/** Qué pasa con el precio y los mínimos al cambiar la unidad de inventario. */
+export interface StockUomCarry {
+  /**
+   * `price_unit_quantity` que deja el precio valiendo por lo mismo que antes;
+   * `null` si no da un entero (precio por gramo con el inventario en kilos).
+   */
+  price_scale: number | null;
+  /** `false`: otra dimensión (pieza → kg); el precio pasa a leerse por la nueva. */
+  same_price_unit: boolean;
+  /** Unidad por la que valía el precio. */
+  price_unit: UomRef;
+  /** Cuántas unidades nuevas hay en una vieja; `null` entre dimensiones. */
+  stock_ratio: number | null;
+  to: UomRef;
+}
+
+/**
+ * QUI-1410 — el precio cubre `price_unit_quantity` unidades de INVENTARIO. Si
+ * el inventario pasa de kg a g y la escala se queda en 1, los $12.000 por kilo
+ * se cobrarían por gramo. Sin una unidad de venta principal que la fije, la
+ * escala se lleva a la unidad nueva. Los productos por peso se cobran siempre
+ * por kg, diga lo que diga su escala guardada.
+ */
+export async function resolveStockUomCarry(
+  prisma: UomCatalogReader,
+  params: {
+    existing_stock_uom_id: number | null | undefined;
+    new_stock_uom_id: number | null | undefined;
+    existing_scale: number | null | undefined;
+    pricing_type: string | null | undefined;
+  },
+): Promise<StockUomCarry | null> {
+  const fromId = params.existing_stock_uom_id ?? null;
+  const toId = params.new_stock_uom_id ?? null;
+  if (Number(fromId) === Number(toId)) return null;
+  const units: UomCatalogRow[] = await prisma.units_of_measure.findMany({
+    where: { id: { in: [fromId, toId].filter((id) => id != null).map(Number) } },
+  });
+  const refOf = (id: number | null): UomRef | undefined =>
+    id == null ? PIECE_UNIT : units.find((u) => u.id === Number(id));
+  const from = refOf(fromId);
+  const to = refOf(toId);
+  if (!from || !to) return null;
+
+  const price_unit: UomRef =
+    params.pricing_type === 'weight'
+      ? { code: 'kg', dimension: 'mass', factor_to_base: 1000 }
+      : {
+          code: from.code,
+          dimension: from.dimension,
+          factor_to_base:
+            Number(from.factor_to_base) * (Number(params.existing_scale) || 1),
+        };
+  const priceRatio = uomRatio(price_unit, to);
+  return {
+    price_scale: priceRatio == null ? 1 : asIntegerRatio(priceRatio),
+    same_price_unit: priceRatio != null,
+    price_unit,
+    stock_ratio: uomRatio(from, to),
+    to,
+  };
+}
+
 /** Qué pasa con el costo de un producto al cambiar sus unidades en bloque. */
 export interface UomCostCarry {
   /** `costo nuevo = costo actual × multiplier` (producto, variantes, existencias). */
@@ -425,9 +497,8 @@ export async function resolveUomCostCarry(
         id: { in: [fromId, toId].filter((id) => id != null).map(Number) },
       },
     });
-    const piece: UomRef = { code: 'unit', dimension: 'count', factor_to_base: 1 };
     const refOf = (id: number | null): UomRef | undefined =>
-      id == null ? piece : units.find((u) => u.id === Number(id));
+      id == null ? PIECE_UNIT : units.find((u) => u.id === Number(id));
     const from = refOf(fromId);
     const to = refOf(toId);
     const ratio = from && to ? uomRatio(to, from) : null;
