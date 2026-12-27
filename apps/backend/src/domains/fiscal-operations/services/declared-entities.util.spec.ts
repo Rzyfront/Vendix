@@ -29,7 +29,7 @@ function setup(declared: number[] = []) {
     },
   };
   const ids = (fiscal_scope: string, accounting_entity_id: number) =>
-    declaredEntityIds(client, {
+    declaredEntityIds(client as any, {
       organization_id: 1,
       accounting_entity_id,
       fiscal_scope,
