@@ -782,7 +782,10 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
         Number((await db().product_variants.findUniqueOrThrow({ where: { id: small.id } })).price_override),
       ];
       expect(await prices()).toEqual([33_000, 33_000]);
-      expect((await preview(who, job)).preview).toMatchObject({ blocked_total: 1 });
+      const { blocked_total, blocked } = (await preview(who, job)).preview;
+      expect({ blocked_total, blocked: blocked.map((b) => [b.locator, b.label, b.revert_reason]) }).toEqual({
+        blocked_total: 1, blocked: [[expect.any(String), expect.stringContaining('XL'), 'used_downstream']],
+      });
       expect(await undo(who, job)).toBe('partially_reverted');
       expect(await prices()).toEqual([30_000, 30_000]);
       const size = await db().product_variants.findFirstOrThrow({ where: { sku: `${sku}-XL` } });
