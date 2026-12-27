@@ -5368,6 +5368,7 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
           where.status ? null : { id: 60, status: 'written_off' },
         ),
       },
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(),
     };
 
@@ -5487,6 +5488,24 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
     expect(order.purchase_order_items[1].receipt_uom_block).toBeNull();
   });
 
+  it('QUI-1422: dice si el documento soporte de la compra ya fue aceptado', async () => {
+    prismaService.purchase_orders.findUnique.mockResolvedValue({
+      id: PO_ID,
+      purchase_order_items: [],
+    });
+    prismaService.invoices.findFirst.mockResolvedValue({ id: 9 });
+
+    const order: any = await service.findOne(PO_ID);
+
+    expect(order.support_document_accepted).toBe(true);
+    // Un borrador, un rechazado o uno anulado todavía no practican nada.
+    expect(prismaService.invoices.findFirst.mock.calls[0][0].where).toEqual({
+      purchase_order_id: PO_ID,
+      invoice_type: 'support_document',
+      status: 'accepted',
+    });
+  });
+
   it('una orden propia sigue devolviéndose igual que antes', async () => {
     const orden = {
       id: PO_ID,
@@ -5506,6 +5525,7 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
       // QUI-1421 — lo castigado, para que la ventana de pago no lo proponga.
       written_off_amount: 60_000,
       payable_written_off: true,
+      support_document_accepted: false,
     });
 
     // El include no cambió: proveedor, ubicación, líneas y el calendario de

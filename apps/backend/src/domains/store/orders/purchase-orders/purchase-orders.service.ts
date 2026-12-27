@@ -4051,8 +4051,19 @@ export class PurchaseOrdersService {
     }
 
     const written_off_amount = await writtenOffForOrder(this.prisma, id);
+    // QUI-1422 — la retención de una compra se practica al aceptarse su
+    // documento soporte: desde ahí «Pagar» ya no avisa que falta.
+    const support_document = await this.prisma.invoices.findFirst({
+      where: {
+        purchase_order_id: id,
+        invoice_type: 'support_document',
+        status: 'accepted',
+      },
+      select: { id: true },
+    });
     return {
       ...order,
+      support_document_accepted: support_document != null,
       purchase_order_items: await this.withReceiptUomBlocks(
         order.purchase_order_items,
       ),

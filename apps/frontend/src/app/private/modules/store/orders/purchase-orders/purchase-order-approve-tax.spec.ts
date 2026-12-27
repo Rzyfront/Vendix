@@ -15,6 +15,7 @@ import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-not
 import { PurchaseOrdersService } from '../../inventory/services/purchase-orders.service';
 import { SuppliersService } from '../../inventory/services/suppliers.service';
 import { SupportDocumentService } from '../../invoicing/services/support-document.service';
+import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { DialogService, ToastService } from '../../../../../shared/components/index';
 import { PurchaseTaxConfirmService } from '../../../../../shared/components/purchase-tax-confirm-modal';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
@@ -84,6 +85,7 @@ describe('Compras — aprobar pasa por el IVA sin confirmar', () => {
         { provide: DispatchNotesService, useValue: empty() },
         { provide: PurchaseOrderPrintService, useValue: empty() },
         { provide: SupportDocumentService, useValue: empty() },
+        { provide: WithholdingTaxService, useValue: empty() },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
         { provide: CurrencyFormatService, useValue: empty({ format: String }) },

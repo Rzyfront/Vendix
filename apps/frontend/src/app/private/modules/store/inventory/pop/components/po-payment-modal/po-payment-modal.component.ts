@@ -166,6 +166,18 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
         </button>
       </div>
 
+      <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
+      @if (showWithholdingNotice()) {
+        <p
+          class="text-xs text-warning mb-3 p-2 rounded-md border border-warning/30 bg-warning-light"
+          role="status"
+          data-testid="po-withholding-notice"
+        >
+          Retención estimada de la compra: <strong>{{ formatCurrency(estimatedWithholding()) }}</strong>. Este pago no la descuenta.
+          Se practica al emitir el «Documento soporte» de la compra. Si el proveedor te da factura, Vendix no la registra: revísala con tu contador.
+        </p>
+      }
+
       <!-- ════════ VISTA: REGISTRAR PAGO (default) ════════ -->
       @if (activeView() === 'pay') {
         <div class="po-payment-grid">
@@ -807,6 +819,9 @@ export class PoPaymentModalComponent {
   readonly presetDate = input<string | null>(null);
   readonly presetScheduleId = input<number | null>(null);
 
+  /** QUI-1422 — retención estimada de la compra sin practicar; 0 = no se avisa. */
+  readonly estimatedWithholding = input<number>(0);
+
   readonly close = output<void>();
   readonly saved = output<unknown>();
 
@@ -1144,6 +1159,13 @@ export class PoPaymentModalComponent {
 
   /** Vista activa: override local del usuario si lo usó, si no el input del padre. */
   readonly activeView = computed<'pay' | 'plan'>(() => this._localView() ?? this.view());
+
+  /** El abono del plan también es un pago; las demás opciones no sacan dinero. */
+  readonly showWithholdingNotice = computed<boolean>(
+    () =>
+      this.estimatedWithholding() > 0 &&
+      (this.activeView() === 'pay' || this.mode() === 'partial'),
+  );
 
   setView(v: 'pay' | 'plan'): void {
     this._localView.set(v);

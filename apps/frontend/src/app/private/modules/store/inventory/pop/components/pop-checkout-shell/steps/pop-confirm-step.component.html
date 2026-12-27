@@ -142,6 +142,11 @@
         <span class="cnf-total-value">{{ line.amount | currency }}</span>
       </div>
     }
+    @if (withholdingLines().length > 0) {
+      <p class="cnf-withholding-review" role="note" data-testid="cnf-withholding-note">
+        Es una estimación: no se descuenta del total ni del pago. Se practica al emitir el «Documento soporte» de la compra. Si el proveedor te da factura, Vendix no la registra: revísala con tu contador.
+      </p>
+    }
     @if (cartState()?.summary?.withholding_missing_purchase) {
       <p class="cnf-withholding-review" role="status">
         La mercancía va sin retención en la fuente: no hay un concepto de «Compras» activo para este proveedor. Revísalo con tu contador.

@@ -153,6 +153,30 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     expect(component.isPlanValid()).toBeTrue();
   });
 
+  it('QUI-1422: avisa la retención sin practicar y no cambia el monto propuesto', () => {
+    const notice = () =>
+      fixture.nativeElement.querySelector('[data-testid="po-withholding-notice"]')
+        ?.textContent ?? '';
+    fixture.componentRef.setInput('view', 'pay');
+    fixture.detectChanges();
+    expect(notice()).toBe('');
+
+    fixture.componentRef.setInput('estimatedWithholding', 107);
+    fixture.detectChanges();
+    expect(notice()).toContain('$107.00');
+    expect(notice()).toContain('Este pago no la descuenta');
+    expect(notice()).toContain('«Documento soporte»');
+    expect(component.amountValue()).toBe(1000);
+    expect(component.isPayValid()).toBeTrue();
+
+    // En el plan solo el abono saca dinero.
+    component.setView('plan');
+    fixture.detectChanges();
+    expect(notice()).toBe('');
+    setMode('partial');
+    expect(notice()).toContain('$107.00');
+  });
+
   function setMode(
     mode: 'immediate' | 'partial' | 'deferred' | 'installments',
   ): void {
