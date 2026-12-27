@@ -63,7 +63,9 @@ zsh scripts/imports-e2e/b1/limpiar.sh carga   # además, el worker y la carpeta 
 | `U515_ESCALA` | 1 es el tamaño real; 0.02, un ensayo que no cuenta como medición |
 | `U515_NODE_MODULES` | Volumen de Docker con `node_modules` de linux-musl. Sin ella usa el del contenedor `vendix_backend`. Para crear uno: `docker run --rm -v vendix_nm:/app/node_modules -v $PWD/package.json:/app/package.json:ro -v $PWD/package-lock.json:/app/package-lock.json:ro -w /app node:20-alpine npm ci` |
 | `U515_DIR` | Carpeta de trabajo (`~/.openclaw/tmp/u515`); debe estar bajo `$HOME` para que Docker la comparta |
-| `U515_SRC` | Otro `src/` para el worker. Así se compararon versiones: `git archive <commit> apps/backend/src \| tar -x -C <carpeta>`; para páginas de 100, esa copia con `STOCK_PAGE_ROWS` (`import-apply.runner.ts`) en 100 |
+| `U515_SRC` | Otro `src/` para el worker. Así se compararon versiones: `git archive <commit> apps/backend/src \| tar -x -C <carpeta>`; para páginas de 100, esa copia con `STOCK_PAGE_ROWS` (`import-apply.runner.ts`) en 100, y para el peor escenario con 2 cargas, con `IMPORT_APPLY_QUEUE_CONCURRENCY` (`import-apply.types.ts`) en 2 |
 | `U515_HEAP`, `U515_ANCHO`, `U515_LATENCIA_MS`, `U515_CLIENTES`, `U515_PROVEEDORES`, `U515_VECES`, `U515_TRAMO_MIN`, `U515_DESHACER_MIN` | Heap del worker, filas del libro ancho de `peor`, espera del modelo simulado, filas por cargar, repeticiones de `ritmo` y corte de cada tramo |
+
+Cada línea de evidencia guarda el commit (o `U515_SRC`), el heap del worker, las cargas a la vez y las filas por página. Si el worker muere, guarda además su última memoria y los asientos manuales medidos hasta ahí.
 
 La carga de 50.000 va por tramos: `cadena`, luego `cadena-seguir` hasta completar y al final `cadena-deshacer`, sobre la misma base.

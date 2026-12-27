@@ -42,6 +42,7 @@ const ESCALA = Number(process.env.U515_ESCALA ?? 1);
 const FASES = (process.env.U515_FASES ?? '').split(',').filter(Boolean);
 const MIB = 1024 * 1024;
 const TOPE_MIB = 2_253; // 2,2 GiB
+const HEAP_MB = Number(process.env.U515_HEAP ?? 2048);
 const HORA = 3_600_000;
 /**
  * Deja un archivo donde el contenedor lo lee. El nombre lleva la huella: la
@@ -67,23 +68,34 @@ const VOLUMEN = ((): string => {
 const git = (...args: string[]): string => execFileSync('git', args, { cwd: BACKEND, encoding: 'utf8' }).trim();
 /** Sobre qué código se midió; `U515_SRC` manda sobre el del árbol. */
 const CODIGO = process.env.U515_SRC ? { src: process.env.U515_SRC } : { commit: git('rev-parse', '--short=10', 'HEAD'), src_con_cambios: git('status', '--porcelain', '--', 'src') !== '' };
+/** Con qué límites se midió: dos corridas del mismo código no se comparan si cambian el heap, las cargas a la vez o la página. */
+const CONFIGURACION = ((): Record<string, number | null> => {
+  const de = (archivo: string, constante: string): number | null => {
+    const texto = fs.readFileSync(path.join(process.env.U515_SRC ?? path.join(BACKEND, 'src'), 'domains/store/imports/apply', archivo), 'utf8');
+    return Number(new RegExp(`const ${constante} = (\\d+)`).exec(texto)?.[1]) || null;
+  };
+  return { heap_worker_mb: HEAP_MB, cargas_a_la_vez: de('import-apply.types.ts', 'IMPORT_APPLY_QUEUE_CONCURRENCY'), filas_por_pagina_con_existencias: de('import-apply.runner.ts', 'STOCK_PAGE_ROWS') };
+})();
 /** Lo que `cadena` deja cargado, para `cadena-seguir` y `cadena-deshacer`; sus archivos quedan en `S3_CADENA`. */
 const CADENA = path.join(DIR, `cadena${ESCALA < 1 ? '-ensayo' : ''}.json`);
 const S3_CADENA = path.join(DIR, `s3-cadena${ESCALA < 1 ? '-ensayo' : ''}`);
 let enMarcha: WorkerMedido | undefined;
+/** Lo medido hasta ahora por la fase en curso: si el worker muere, se anota con la muerte. */
+let aMedias: (() => Record<string, unknown>) | undefined;
 /** Si el worker muere a mitad de una fase, lo anota con su última memoria y la fase falla ahí. */
 const fase = (id: string, fn: () => Promise<void>): void => {
   if (!FASES.includes(id)) return;
   it(id, async () => {
+    aMedias = undefined;
     // `anchos` no levanta el worker: ahí no hay muerte que vigilar.
     await (enMarcha ? Promise.race([fn(), enMarcha.muerte]) : fn()).catch((error) => {
-      if (enMarcha?.muerto) anotar('worker-muerto', { fase: id, motivo: String(error), ...enMarcha.ultimos() });
+      if (enMarcha?.muerto) anotar('worker-muerto', { fase: id, motivo: String(error), ...aMedias?.(), ...enMarcha.ultimos() });
       throw error;
     });
   });
 };
 const anotar = (caso: string, datos: Record<string, unknown>): void => {
-  anotarEvidencia(caso, { a_las: new Date().toISOString(), escala: ESCALA, ...CODIGO, ...datos });
+  anotarEvidencia(caso, { a_las: new Date().toISOString(), escala: ESCALA, ...CODIGO, ...CONFIGURACION, ...datos });
   console.log(`${datos.cumple === false ? '✕ NO CUMPLE EL OBJETIVO' : '·'} ${caso} ${JSON.stringify(datos).slice(0, 1_500)}`);
 };
 
@@ -231,7 +243,7 @@ function compilar(src: string): string {
 
 const MONTAJES = (dist: string): string[] => [
   '--network', RED, '--dns', '127.0.0.1', '--add-host', 'host.docker.internal:host-gateway',
-  '--memory=2560m', '--memory-swap=3072m', '-e', `NODE_OPTIONS=--max-old-space-size=${process.env.U515_HEAP ?? 2048}`,
+  '--memory=2560m', '--memory-swap=3072m', '-e', `NODE_OPTIONS=--max-old-space-size=${HEAP_MB}`,
   '-e', 'NODE_PATH=/app/node_modules', '-e', 'U515_CONTENEDOR=1', '-w', '/app',
   '-v', `${dist}:/app/dist:ro`, '-v', `${VOLUMEN}:/app/node_modules:ro`, '-v', `${CLIENTE}:/cliente:ro`,
   '-v', `${path.join(BACKEND, 'package.json')}:/app/package.json:ro`, '-v', `${DIR}:/u515:ro`,
@@ -1017,9 +1029,18 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const errores: string[] = [];
     const parar = w.marcar();
     let sigue = true;
+    const enVuelo = new Set<number>();
+    const medido = (): Record<string, unknown> => {
+      const orden = [...ms].sort((a, b) => a - b);
+      return { cajas, n: orden.length, p50_ms: orden[orden.length >> 1], max_ms: orden.at(-1), max_rechazado_ms: rechazados_ms.length ? Math.max(...rechazados_ms) : undefined, limite_ms: 2_000, errores: errores.slice(0, 5), n_errores: errores.length };
+    };
+    // Un asiento que seguía esperando cuando el worker murió también cuenta.
+    aMedias = () => ({ mientras: caso, asientos_a_la_vez: { ...medido(), sin_respuesta_ms: [...enVuelo].map((desde) => Math.round(performance.now() - desde)) } });
     const caja = async (): Promise<void> => {
       while (sigue) {
-        const res = await e.llamar('POST', 'store/accounting/journal-entries', { token: t.dueno.token, json: cuerpo });
+        const desde = performance.now();
+        enVuelo.add(desde);
+        const res = await e.llamar('POST', 'store/accounting/journal-entries', { token: t.dueno.token, json: cuerpo }).finally(() => enVuelo.delete(desde));
         if (res.status < 300) ms.push(Math.round(res.ms));
         else rechazados_ms.push(Math.round(res.ms)), errores.push(`${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
         await espera(200);
@@ -1028,8 +1049,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const abiertas = Array.from({ length: cajas }, caja);
     await trabajo().finally(() => (sigue = false));
     await Promise.all(abiertas);
-    ms.sort((a, b) => a - b);
-    return { mientras: caso, asientos_a_la_vez: { cajas, n: ms.length, p50_ms: ms[ms.length >> 1], max_ms: ms.at(-1), max_rechazado_ms: rechazados_ms.length ? Math.max(...rechazados_ms) : undefined, limite_ms: 2_000, errores: errores.slice(0, 5), n_errores: errores.length }, ...parar() };
+    aMedias = undefined;
+    return { mientras: caso, asientos_a_la_vez: medido(), ...parar() };
   }
 
   // Varias tiendas con los mismos libros (contabilidad por organización) cargan a la vez: el candado de la
