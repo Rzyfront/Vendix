@@ -667,17 +667,18 @@ export class PaymentValidationActionsService {
 
   private async scoreClaimed(
     payment: LoadedPayment,
-    notice: LockedNotice,
+    claimed: LockedNotice,
   ): Promise<NoticeCandidate | null> {
-    if (notice.amount == null || !notice.occurred_at) return null;
+    if (claimed.amount == null || !claimed.occurred_at) return null;
     try {
       const settings = await this.matching.getSettings();
+      const [notice] = await this.matching.withProvenAccount([claimed], settings);
       return scoreCandidate({
         payment: { ...payment, destination_account: await this.matching.declaredAccount(payment) },
         notice: {
           id: notice.id,
           amount: Number(notice.amount),
-          occurred_at: notice.occurred_at,
+          occurred_at: claimed.occurred_at,
           payer_name: notice.payer_name,
           reference: notice.reference,
           bank: notice.bank ?? null,

@@ -109,6 +109,31 @@ export class DianSoapClient {
   }
 
   /**
+   * Sends one signed payroll document (or its adjustment note) via
+   * SendNominaSync. Payroll annex V1.0, numeral 9.7: `contentFile` is the only
+   * parameter, there is no `fileName`.
+   */
+  async sendNominaSync(
+    zip_base64: string,
+    environment: 'test' | 'production',
+    credentials?: WsSecurityCredentials,
+  ): Promise<DianSoapResult> {
+    const endpoint = DIAN_ENDPOINTS[environment].url;
+    const soap_action = DIAN_SOAP_ACTIONS.SendNominaSync;
+
+    const soap_body = await this.wrapEnvelope(
+      endpoint,
+      soap_action,
+      `<wcf:SendNominaSync>
+      <wcf:contentFile>${zip_base64}</wcf:contentFile>
+    </wcf:SendNominaSync>`,
+      credentials,
+    );
+
+    return this.executeWithRetry(endpoint, soap_action, soap_body);
+  }
+
+  /**
    * Sends a test set to DIAN via SendTestSetAsync.
    */
   async sendTestSetAsync(

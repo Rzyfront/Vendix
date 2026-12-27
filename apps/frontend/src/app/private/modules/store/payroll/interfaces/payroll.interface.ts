@@ -117,6 +117,8 @@ export interface PayrollItem {
   total_deductions: number;
   total_employer_costs: number;
   net_pay: number;
+  /** Última respuesta de la DIAN para este empleado. */
+  provider_response?: DianItemResult | null;
 }
 
 export interface OvertimeEarningDetail {
@@ -564,8 +566,21 @@ export interface DianStatusView {
 export interface DianItemResult {
   employee_document: string;
   success: boolean;
+  /** 'pending': salió y la DIAN no ha confirmado. 'error': no entró a la DIAN. */
+  dian_status?: DianStatusValue;
   cune?: string;
   message?: string;
+  /** Número y fecha con los que salió: los que cita su nota de ajuste. */
+  document_number?: string;
+  generation_date?: string;
+  /** Última nota aceptada: el documento vigente, que cita la siguiente nota. */
+  last_adjustment?: {
+    cune: string;
+    document_number: string;
+    generation_date: string;
+    /** '1' = reemplaza, '2' = elimina. */
+    adjustment_type: '1' | '2';
+  };
 }
 
 /** Envelope returned by POST runs/:id/send-dian. */
@@ -594,10 +609,13 @@ export interface DianAdjustmentPayload {
 /** Provider adjustment result (mirrors the DIAN provider sendAdjustment). */
 export interface DianAdjustmentProviderResult {
   success: boolean;
+  dian_status?: DianStatusValue;
   tracking_id: string;
   cune?: string;
   xml?: string;
   message?: string;
+  document_number?: string;
+  generation_date?: string;
 }
 
 /** Envelope returned by the send-adjustment endpoint. */

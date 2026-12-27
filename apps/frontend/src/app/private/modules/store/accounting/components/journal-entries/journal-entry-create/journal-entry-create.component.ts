@@ -2,8 +2,9 @@ import { Component, DestroyRef, input, output, inject, signal } from '@angular/c
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DecimalPipe } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, FormArray, Validators } from '@angular/forms';
+import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
-import { Observable, Subject, debounceTime, switchMap, of, catchError, map } from 'rxjs';
+import { Observable, Subject, debounceTime, switchMap, of, catchError, map, take } from 'rxjs';
 import { AccountingService } from '../../../services/accounting.service';
 
 import {
@@ -11,16 +12,22 @@ import {
   CreateJournalEntryDto,
   SourceDocumentOption,
 } from '../../../interfaces/accounting.interface';
-import { createEntry } from '../../../state/actions/accounting.actions';
+import {
+  createEntry,
+  createEntryFailure,
+  createEntrySuccess,
+} from '../../../state/actions/accounting.actions';
 import { selectOpenFiscalPeriods } from '../../../state/selectors/accounting.selectors';
 import {
   AccountSelectComponent,
+  AlertBannerComponent,
   ModalComponent,
   ButtonComponent,
   InputComponent,
   SelectorComponent,
   TextareaComponent,
   IconComponent,
+  ToastService,
 } from '../../../../../../../shared/components/index';
 import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
 // F-225 (ADR-16): mismo kernel de dinero que `pos-cart.service.ts` — ver
@@ -39,6 +46,7 @@ const CONCEPT_REQUIRED = [Validators.required, Validators.pattern(/\S/)];
     DecimalPipe,
     ReactiveFormsModule,
     AccountSelectComponent,
+    AlertBannerComponent,
     ModalComponent,
     ButtonComponent,
     InputComponent,
@@ -51,6 +59,7 @@ const CONCEPT_REQUIRED = [Validators.required, Validators.pattern(/\S/)];
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
+      [canClose]="canClose"
       title="Nuevo Asiento Contable"
       size="xl"
     >
@@ -247,8 +256,16 @@ const CONCEPT_REQUIRED = [Validators.required, Validators.pattern(/\S/)];
       </div>
 
       <div slot="footer">
+        @if (submit_error(); as message) {
+          <app-alert-banner
+            variant="danger"
+            icon="alert-circle"
+            class="px-3 pt-3"
+            data-testid="entry-error"
+          >{{ message }}</app-alert-banner>
+        }
         <div class="flex items-center justify-end gap-3 p-3 bg-[var(--color-surface-secondary)] rounded-b-xl border-t border-border">
-          <app-button variant="outline" (clicked)="onClose()">Cancelar</app-button>
+          <app-button variant="outline" [disabled]="is_submitting()" (clicked)="onClose()">Cancelar</app-button>
           <app-button
             variant="primary"
             (clicked)="onSubmit()"
@@ -270,6 +287,7 @@ export class JournalEntryCreateComponent {
   private store = inject(Store);
   private accountingService = inject(AccountingService);
   private destroyRef = inject(DestroyRef);
+  private toast = inject(ToastService);
 
   // FT1 · RT1.5: origen elegido de la lista (nunca texto libre).
   readonly source_type_options = signal<{ value: string; label: string }[]>([]);
@@ -285,8 +303,13 @@ export class JournalEntryCreateComponent {
   open_periods$: Observable<FiscalPeriod[]> = this.store.select(selectOpenFiscalPeriods);
 
   is_submitting = signal(false);
+  /** Por qué no se guardó; la ventana sigue abierta con lo escrito. */
+  readonly submit_error = signal<string | null>(null);
+  /** Mientras se guarda no se cierra: se perdería lo escrito si falla. */
+  readonly canClose = () => !this.is_submitting();
   fiscal_period_options: { value: any; label: string }[] = [];
 
+  // Solo los tipos que se pueden crear a mano (`EntryTypeEnum` del servidor).
   entry_type_options = [
     { value: 'manual', label: 'Manual' },
     { value: 'adjustment', label: 'Ajuste' },
@@ -339,6 +362,33 @@ export class JournalEntryCreateComponent {
         value: p.id,
         label: p.name,
       }));
+    });
+
+    const actions$ = inject(Actions);
+    actions$
+      .pipe(ofType(createEntrySuccess), takeUntilDestroyed())
+      .subscribe(() => {
+        if (!this.is_submitting()) return;
+        this.is_submitting.set(false);
+        this.onClose();
+      });
+    actions$
+      .pipe(ofType(createEntryFailure), takeUntilDestroyed())
+      .subscribe(({ error }) => {
+        // Respuesta de una ventana anterior: esta no está guardando nada.
+        if (!this.is_submitting()) return;
+        this.is_submitting.set(false);
+        this.submit_error.set(error);
+      });
+    // Si la persona sale de la página mientras se guarda, ya no hay ventana
+    // que muestre el fallo: se avisa con un mensaje emergente.
+    this.destroyRef.onDestroy(() => {
+      if (!this.is_submitting()) return;
+      actions$
+        .pipe(ofType(createEntrySuccess, createEntryFailure), take(1))
+        .subscribe((action) => {
+          if (action.type === createEntryFailure.type) this.toast.error(action.error);
+        });
     });
 
     const today = toLocalDateString();
@@ -443,9 +493,10 @@ export class JournalEntryCreateComponent {
   }
 
   onSubmit(): void {
-    if (this.form.invalid || !this.is_balanced) return;
+    if (this.form.invalid || !this.is_balanced || this.is_submitting()) return;
 
     this.is_submitting.set(true);
+    this.submit_error.set(null);
     const values = this.form.getRawValue();
 
     const dto: CreateJournalEntryDto = {
@@ -468,12 +519,12 @@ export class JournalEntryCreateComponent {
     };
 
     this.store.dispatch(createEntry({ entry: dto }));
-    this.is_submitting.set(false);
-    this.onClose();
   }
 
   onClose(): void {
+    if (this.is_submitting()) return;
     this.isOpenChange.emit(false);
+    this.submit_error.set(null);
     // Reset form with 2 empty lines
     this.form.reset({
       entry_type: 'manual',

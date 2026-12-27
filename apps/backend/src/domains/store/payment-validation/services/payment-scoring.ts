@@ -8,11 +8,12 @@ import {
   ASSISTANT_LIMITS,
   MatchablePayment,
   MatchBand,
+  neverSendsAccount,
   NoticeCandidate,
   ResolvedAssistantSettings,
   ScoreBreakdown,
   ScoreItem,
-  SUPPORTED_BANKS,
+  supportedBank,
   UNTRUSTED_NOTICE_LABEL,
 } from '../payment-validation.types';
 import { findBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
@@ -33,6 +34,8 @@ export interface ScorableNotice {
   trusted: boolean;
   /** Banco del aviso (`bancolombia`): se compara con el de la cuenta y dice qué datos nunca envía. */
   bank?: string | null;
+  /** Banco de quien pagó (Nequi lo dice): solo informa, nunca es diferencia. */
+  payer_bank?: string | null;
   destination_account_last4?: string | null;
 }
 
@@ -247,7 +250,7 @@ export const BANK_NAME_SUGGESTION = 'Escribe el nombre del banco en la cuenta';
 
 /** «Bancolombia no la envía» o «No viene en el aviso»: que falte la referencia es normal. */
 export function missingReferenceNote(noticeBank: string | null | undefined): string {
-  const bank = SUPPORTED_BANKS.find((b) => b.key === noticeBank);
+  const bank = supportedBank(noticeBank);
   return bank?.never_sends?.includes('reference') ? `${bank.name} no la envía` : 'No viene en el aviso';
 }
 
@@ -270,6 +273,11 @@ type Explained = Pick<ScoreItem, 'state' | 'text'>;
 /** La cuenta de destino del aviso contra la que declara el pago. */
 function explainAccount(payment: ScorablePayment, notice: ScorableNotice): Explained {
   const account = payment.destination_account;
+  const byRecipient = neverSendsAccount(notice.bank);
+  if (!notice.destination_account_last4 && byRecipient) {
+    const name = supportedBank(notice.bank)?.name;
+    return { state: 'missing', text: `${name} no dice a qué cuenta llegó el dinero y no pudimos comprobarla: confírmala tú` };
+  }
   if (!notice.destination_account_last4) return { state: 'missing', text: 'El aviso no dice a qué cuenta llegó el dinero' };
   if (!account?.last4) return { state: 'missing', text: 'El pago no tiene registrada la cuenta de destino' };
   if (account.last4 !== notice.destination_account_last4) return { state: 'against', text: 'El dinero llegó a otra cuenta' };
@@ -277,7 +285,9 @@ function explainAccount(payment: ScorablePayment, notice: ScorableNotice): Expla
   if (sameBank === false) {
     return { state: 'against', text: 'El aviso es de un banco distinto al de tu cuenta de destino' };
   }
-  const text = 'El dinero llegó a tu cuenta de destino';
+  const text = byRecipient
+    ? `El aviso llegó al correo registrado y es tu única cuenta ${supportedBank(notice.bank)?.name}`
+    : 'El dinero llegó a tu cuenta de destino';
   return {
     state: 'ok',
     text: notice.bank && sameBank === null ? `${text}. No reconocemos su banco: ${lowerFirst(BANK_NAME_SUGGESTION)}` : text,
@@ -297,7 +307,7 @@ function explainMissingName(customer: string | null, payer: string | null): Expl
   return { state: 'against', text: 'El nombre del aviso es distinto al del cliente: pudo pagar otra persona' };
 }
 
-function buildConclusion(items: ScoreItem[], trusted: boolean, ai: ScoreAiSignals | undefined): string {
+function buildConclusion(items: ScoreItem[], notice: ScorableNotice, ai: ScoreAiSignals | undefined): string {
   const nouns = (state: ScoreItem['state']) =>
     items.filter((item) => item.state === state && ITEM_NOUNS[item.key]).map((item) => ITEM_NOUNS[item.key] as string);
   const has = (key: ScoreItem['key'], state: ScoreItem['state']) =>
@@ -315,7 +325,8 @@ function buildConclusion(items: ScoreItem[], trusted: boolean, ai: ScoreAiSignal
   if (ai?.reused) parts.push('El comprobante ya se usó en otro pago.');
   if (ai?.scheduled) parts.push('El comprobante es de una transferencia programada.');
   if (missing.length) parts.push(`Falta comprobar ${joinWords(missing)}.`);
-  if (!trusted) parts.push('Falta confirmar que el aviso sea del banco.');
+  if (notice.payer_bank) parts.push(`Pagó desde ${notice.payer_bank}.`);
+  if (!notice.trusted) parts.push('Falta confirmar que el aviso sea del banco.');
   else if (ai?.ai_read_notice) parts.push('El aviso lo leyó la IA: revísalo antes de validar.');
   return parts.join(' ');
 }
@@ -393,7 +404,7 @@ function explainScore(input: {
   if (ai?.fraud) add('fraud', { state: 'against', text: 'El comprobante tiene señales de fraude' }, W.fraud_penalty, 0);
 
   return {
-    conclusion: buildConclusion(items, notice.trusted, ai),
+    conclusion: buildConclusion(items, notice, ai),
     items,
     verified_from: BAND_THRESHOLDS.verified,
   };
@@ -492,7 +503,9 @@ export function scoreCandidate(input: {
   // aviso es de otra cuenta u otro banco, lo revisa una persona. «Verificado»
   // habilita la validación en lote, que confirma el pago por su valor completo.
   const differs = !isExactAmount(payment.amount, notice.amount) || account.state === 'against';
-  if (differs && band === 'verified') band = 'review';
+  // QUI-1450: si el banco nunca dice la cuenta y no se comprobó, lo decide una persona.
+  const unproven = neverSendsAccount(notice.bank) && !notice.destination_account_last4;
+  if ((differs || unproven) && band === 'verified') band = 'review';
   if (ai) {
     if ((ai.ai_read_notice || ai.fraud) && band === 'verified') band = 'review';
     if (ai.reused || ai.scheduled) band = 'alert';
@@ -521,6 +534,7 @@ export function scoreCandidate(input: {
       reference_matches: referenceMatches,
     }),
   };
+  if (notice.payer_bank) candidate.payer_bank = notice.payer_bank;
   if (ai) {
     if (aiSignals.length) candidate.ai_signals = aiSignals;
     if (ai.ai_read_notice) {
