@@ -231,6 +231,7 @@ export class DispatchNoteEventsListener {
     purchaseOrderId: number,
     items: Array<{
       id: number;
+      lot_serial: string | null;
       product_id: number;
       product_variant_id: number | null;
       dispatched_quantity: number;
@@ -291,7 +292,7 @@ export class DispatchNoteEventsListener {
 
     // QUI-1424 — los seriales escritos al confirmar son los que entran: sin
     // mandarlos, receive() no los conoce e inventa otros.
-    const serialsByLine = await this.linkedSerialsByLine(items.map((i) => i.id));
+    const serialsByLine = await this.linkedSerialsByLine(items);
 
     const receiveItems: ReceiptNoteItem[] = [];
     for (const item of items) {
@@ -1876,10 +1877,14 @@ export class DispatchNoteEventsListener {
     return links.map((l) => l.serial_number_id);
   }
 
-  /** Seriales enlazados a cada línea de la remisión. */
+  /**
+   * Seriales enlazados a cada línea de la remisión. Confirmar deja en `lot_serial`
+   * los que se escribieron: sin ninguno no se consulta nada.
+   */
   private async linkedSerialsByLine(
-    item_ids: number[],
+    items: Array<{ id: number; lot_serial: string | null }>,
   ): Promise<Map<number, number[]>> {
+    const item_ids = items.filter((i) => i.lot_serial).map((i) => i.id);
     const byLine = new Map<number, number[]>();
     if (!this.serials || item_ids.length === 0) return byLine;
     const links = await this.prisma.sales_document_serials.findMany({
@@ -1905,6 +1910,7 @@ export class DispatchNoteEventsListener {
   private async enterReceiptSerials(
     items: Array<{
       id: number;
+      lot_serial: string | null;
       product_id: number;
       product_variant_id: number | null;
       location_id: number | null;
@@ -1913,7 +1919,7 @@ export class DispatchNoteEventsListener {
     resolveLocationId: (item: { location_id: number | null }) => number | null,
   ): Promise<void> {
     if (!this.serials) return;
-    const serialsByLine = await this.linkedSerialsByLine(items.map((i) => i.id));
+    const serialsByLine = await this.linkedSerialsByLine(items);
     for (const item of items) {
       const ids = serialsByLine.get(item.id);
       const location_id = resolveLocationId(item);
