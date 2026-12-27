@@ -24,6 +24,7 @@ const MODELS = [
   'stores',
   'kds',
   'units_of_measure',
+  'product_sale_uoms',
   'categories',
   'product_categories',
   'brands',
@@ -681,6 +682,10 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       await service.apply(dto([1], changes));
       expect(productsService.update.mock.calls[0][2].expected_values).toEqual({
         cost_price: 600,
+        // El costo se calcula por la unidad en que se vende (QUI-1410).
+        stock_uom_id: null,
+        price_unit_quantity: null,
+        pricing_type: null,
       });
     });
 

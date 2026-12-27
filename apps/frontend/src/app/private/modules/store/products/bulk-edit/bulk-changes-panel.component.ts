@@ -145,6 +145,8 @@ export class BulkChangesPanelComponent {
   readonly uomOptions = input<readonly SelectorOption[]>([]);
   /** Catálogo completo de unidades, para «Unidad de venta». */
   readonly uomCatalog = input<readonly UnitOfMeasure[]>([]);
+  /** Por qué unidad se escribe el costo de lo seleccionado. */
+  readonly costUnitHelp = input<string>('');
   /** Tabla oficial (`optionsRef: 'fiscal-categories'`). */
   readonly fiscalCategoryOptions = input<readonly SelectorOption[]>([]);
   /** Cocina / Planta (`optionsRef: 'production-sites'`). */

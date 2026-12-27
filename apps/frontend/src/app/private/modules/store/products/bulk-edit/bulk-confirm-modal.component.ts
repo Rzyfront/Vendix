@@ -69,6 +69,7 @@ import {
   findBulkEditableField,
 } from './bulk-editable-fields.constant';
 import type {
+  BulkEditFieldDiff,
   BulkEditItemStatus,
   BulkEditPreviewItem,
   BulkEditPreviewResult,
@@ -208,6 +209,22 @@ export class BulkConfirmModalComponent {
         this.describeValue(field, value);
     },
   );
+
+  /** Un lado del diff. El costo se lee por la unidad en que se vende. */
+  readonly formatDiff = computed<
+    (diff: BulkEditFieldDiff, side: 'current' | 'next') => string
+  >(() => {
+    const formatValue = this.formatValue();
+    return (diff, side) => {
+      const cost = diff.per_unit?.[side];
+      if (!cost || cost.amount === null) {
+        return formatValue(diff.field, diff[side]);
+      }
+      // El costo de un gramo suele tener centavos: no se redondean.
+      const decimals = Number.isInteger(cost.amount) ? undefined : 2;
+      return `${this.currencyFormat.format(cost.amount, decimals)} por ${cost.unit}`;
+    };
+  });
 
   constructor() {
     // Al abrirse, dispara el dry-run. Al cerrarse, borra TODO: `app-modal`
@@ -484,6 +501,7 @@ const NULL_VALUE_LABELS: Readonly<Record<string, string>> = {
   booking_slot_capacity: 'Sin límite',
   plan_min_pax: 'Sin mínimo',
   plan_max_pax: 'Sin máximo',
+  purchase_to_stock_factor: 'Sin conversión',
 };
 
 /**

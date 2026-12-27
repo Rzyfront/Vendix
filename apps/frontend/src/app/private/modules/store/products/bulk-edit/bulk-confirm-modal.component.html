@@ -173,11 +173,11 @@
                         {{ describeField(diff.field) }}:
                       </span>
                       <span class="text-text-secondary line-through">
-                        {{ formatValue()(diff.field, diff.current) }}
+                        {{ formatDiff()(diff, 'current') }}
                       </span>
                       <app-icon name="chevron-right" [size]="11" class="text-muted" />
                       <span class="font-semibold text-text-primary">
-                        {{ formatValue()(diff.field, diff.next) }}
+                        {{ formatDiff()(diff, 'next') }}
                       </span>
                     </li>
                   }

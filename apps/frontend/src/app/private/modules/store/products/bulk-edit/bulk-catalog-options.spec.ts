@@ -28,6 +28,7 @@ import {
   buildChangesForm,
   coerceBulkEditValue,
   countChangedConfigurations,
+  describeBulkCostUnit,
   describeOutOfRange,
   extractSaleUnits,
 } from './products-bulk-edit-page.component';
@@ -314,6 +315,51 @@ describe('Edición masiva completa (QUI-1410)', () => {
           { id: 1, name: 'Gramo', is_principal: false },
         ]),
       ).toBe('Kilogramo (principal), Gramo');
+      const cost = {
+        field: 'cost_price', current: 8, next: 9,
+        per_unit: {
+          current: { amount: 8000, unit: 'Kilogramo' },
+          next: { amount: 9000, unit: 'Kilogramo' },
+        },
+      };
+      const side = fixture.componentInstance.formatDiff();
+      expect(side(cost, 'current')).toBe('8000 por Kilogramo');
+      expect(side(cost, 'next')).toBe('9000 por Kilogramo');
+      expect(side({ field: 'stock_uom_id', current: 1, next: 1 }, 'next')).toBe('Gramo (g)');
+    });
+
+    it('el costo dice por qué unidad se escribe, con lo que queda tras el cambio', () => {
+      const unit = (id: number, code: string, name: string, dimension: string, factor_to_base: number) =>
+        ({ id, code, name, dimension, factor_to_base, is_active: true, is_stock_eligible: true }) as never;
+      const catalog = [
+        unit(1, 'g', 'Gramo', 'mass', 1),
+        unit(2, 'kg', 'Kilogramo', 'mass', 1000),
+        unit(3, 'unit', 'Unidad', 'count', 1),
+      ];
+      const piece = { pricing_type: 'unit', stock_uom_id: null, price_unit_quantity: 1 };
+      const kilo = {
+        pricing_type: 'weight', stock_uom_id: 1, price_unit_quantity: 1000,
+        sale_uoms: [{ uom_id: 2, is_principal: true }],
+      };
+      const oldKilo = { pricing_type: 'weight', stock_uom_id: 1, price_unit_quantity: 1 };
+      const kiloStock = { pricing_type: 'unit', stock_uom_id: 2, price_unit_quantity: 1 };
+      const perKilo = 'Escríbelo por Kilogramo, la unidad en que se vende.';
+      const mixed = 'Escríbelo por la unidad en que vendes cada producto.';
+
+      expect(describeBulkCostUnit([kilo, oldKilo], {}, catalog)).toBe(perKilo);
+      expect(describeBulkCostUnit([piece], {}, catalog)).toContain('por Pieza');
+      expect(describeBulkCostUnit([piece, kilo], {}, catalog)).toBe(mixed);
+      expect(describeBulkCostUnit([kilo, undefined], {}, catalog)).toBe(mixed);
+      expect(describeBulkCostUnit([], {}, catalog)).toBe(mixed);
+      expect(describeBulkCostUnit([kiloStock], { stock_uom_id: 1 }, catalog)).toBe(perKilo);
+      expect(describeBulkCostUnit([piece], { stock_uom_id: 2 }, catalog)).toBe(perKilo);
+      expect(
+        describeBulkCostUnit(
+          [piece, kilo],
+          { stock_uom_id: 1, price_unit_quantity: 1000, pricing_type: 'weight', sale_uoms: kilo.sale_uoms } as never,
+          catalog,
+        ),
+      ).toBe(perKilo);
     });
 
     it('los productos que ya tenían el valor se cuentan aparte de los que cambian', () => {

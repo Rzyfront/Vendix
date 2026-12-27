@@ -251,7 +251,7 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
     expect(saved).toMatchObject({ cost_price: 8, stock_uom_id: 1, price_unit_quantity: 1000 });
     expect(tables.product_variants.map((v) => v.cost_price)).toEqual([9, null]);
     expect(tables.stock_levels[0].cost_per_unit).toBe(8);
-    expect(preview.changes).toContainEqual({ field: 'cost_price', current: 8000, next: 8 });
+    expect(preview.changes).toContainEqual(expect.objectContaining({ field: 'cost_price', current: 8000, next: 8 }));
     expect(preview.message).toContain('Curado 9.000 → 9');
     expect(preview.message).toContain('12.000 por Pieza pasa a ser 12.000 por Kilogramo');
   });
@@ -403,7 +403,7 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
     expect(saved).toMatchObject({ cost_price: 8, price_unit_quantity: 1000, base_price: 12000 });
     expect(tables.product_variants[0].cost_price).toBe(9);
     expect(tables.stock_levels[0].cost_per_unit).toBe(8);
-    expect(preview.changes).toContainEqual({ field: 'cost_price', current: 8000, next: 8 });
+    expect(preview.changes).toContainEqual(expect.objectContaining({ field: 'cost_price', current: 8000, next: 8 }));
     expect(preview.message).toContain('12.000 por Unidad pasa a ser 12.000 por Kilogramo');
     expect((await run({}, { ...change, cost_price: 10000 })).saved.cost_price).toBe(10);
 
@@ -505,7 +505,168 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
     const kilos = { stock_uom_id: 2, pricing_type: 'weight' };
     const { preview, saved } = await run(kilos, { stock_uom_id: 1, cost_price: 9000 });
     expect(saved).toMatchObject({ cost_price: 9, price_unit_quantity: 1000 });
-    expect(preview.changes).toContainEqual({ field: 'cost_price', current: 8000, next: 9 });
+    expect(preview.changes).toContainEqual(expect.objectContaining({ field: 'cost_price', current: 8000, next: 9 }));
+  });
+
+  describe('el costo se escribe por la unidad en que se vende, traiga lo que traiga el lote', () => {
+    const kiloSaleUnit = () => ({
+      product_sale_uoms: [
+        { product_id: 1, uom_id: 2, is_principal: true, uom: { name: 'Kilogramo' } },
+      ],
+    });
+    const PRODUCTS: Record<string, { row: Row; extra?: () => Record<string, Row[]> }> = {
+      'por pieza': { row: {} },
+      'por kilo en gramos': { row: inGrams, extra: kiloSaleUnit },
+      'por kilo en kilos': { row: { stock_uom_id: 2, pricing_type: 'weight' } },
+      'peso antiguo con escala 1': { row: { ...inGrams, price_unit_quantity: 1 } },
+      'con variantes': {
+        row: inGrams,
+        extra: () => ({
+          ...kiloSaleUnit(),
+          product_variants: [
+            { id: 7, product_id: 1, name: 'Curado', sku: 'C', cost_price: 9.5 },
+          ],
+        }),
+      },
+    };
+    const CHANGES: Record<string, Row> = {
+      'solo costo': { cost_price: 9000 },
+      'costo con unidad de venta (kg)': { ...KG, cost_price: 9000 },
+      'costo con unidad de inventario (g)': { stock_uom_id: 1, cost_price: 9000 },
+      'costo con tipo de venta (por peso)': { pricing_type: 'weight', cost_price: 9000 },
+      '+8 %': { price_adjustments: { cost_price: { op: 'increase_pct', value: 8 } } },
+      '+$500': { price_adjustments: { cost_price: { op: 'increase_amount', value: 500 } } },
+      '−$500': { price_adjustments: { cost_price: { op: 'decrease_amount', value: 500 } } },
+    };
+    // [producto, cambio, costo guardado (por unidad de inventario), lo que se lee]
+    // Escrito a mano. Los costos de partida son $8.000 por pieza o por kilo.
+    const TABLE: Array<[string, string, number, string]> = [
+      ['por pieza', 'solo costo', 9000, '9000 por Pieza'],
+      ['por pieza', 'costo con unidad de venta (kg)', 9, '9000 por Kilogramo'],
+      ['por pieza', 'costo con unidad de inventario (g)', 9000, '9000 por Gramo'],
+      ['por pieza', 'costo con tipo de venta (por peso)', 9000, '9000 por Kilogramo'],
+      ['por pieza', '+8 %', 8640, '8640 por Pieza'],
+      ['por pieza', '+$500', 8500, '8500 por Pieza'],
+      ['por pieza', '−$500', 7500, '7500 por Pieza'],
+      ['por kilo en gramos', 'solo costo', 9, '9000 por Kilogramo'],
+      ['por kilo en gramos', 'costo con unidad de venta (kg)', 9, '9000 por Kilogramo'],
+      ['por kilo en gramos', 'costo con unidad de inventario (g)', 9, '9000 por Kilogramo'],
+      ['por kilo en gramos', 'costo con tipo de venta (por peso)', 9, '9000 por Kilogramo'],
+      ['por kilo en gramos', '+8 %', 8.64, '8640 por Kilogramo'],
+      ['por kilo en gramos', '+$500', 8.5, '8500 por Kilogramo'],
+      ['por kilo en gramos', '−$500', 7.5, '7500 por Kilogramo'],
+      ['por kilo en kilos', 'solo costo', 9000, '9000 por Kilogramo'],
+      ['por kilo en kilos', 'costo con unidad de venta (kg)', 9, '9000 por Kilogramo'],
+      ['por kilo en kilos', 'costo con unidad de inventario (g)', 9, '9000 por Kilogramo'],
+      ['por kilo en kilos', 'costo con tipo de venta (por peso)', 9000, '9000 por Kilogramo'],
+      ['por kilo en kilos', '+8 %', 8640, '8640 por Kilogramo'],
+      ['por kilo en kilos', '+$500', 8500, '8500 por Kilogramo'],
+      ['por kilo en kilos', '−$500', 7500, '7500 por Kilogramo'],
+      ['peso antiguo con escala 1', 'solo costo', 9, '9000 por Kilogramo'],
+      ['peso antiguo con escala 1', 'costo con unidad de venta (kg)', 9, '9000 por Kilogramo'],
+      ['peso antiguo con escala 1', 'costo con unidad de inventario (g)', 9, '9000 por Kilogramo'],
+      ['peso antiguo con escala 1', 'costo con tipo de venta (por peso)', 9, '9000 por Kilogramo'],
+      ['peso antiguo con escala 1', '+8 %', 8.64, '8640 por Kilogramo'],
+      ['peso antiguo con escala 1', '+$500', 8.5, '8500 por Kilogramo'],
+      ['peso antiguo con escala 1', '−$500', 7.5, '7500 por Kilogramo'],
+      ['con variantes', 'solo costo', 9, '9000 por Kilogramo'],
+      ['con variantes', 'costo con unidad de venta (kg)', 9, '9000 por Kilogramo'],
+      ['con variantes', 'costo con unidad de inventario (g)', 9, '9000 por Kilogramo'],
+      ['con variantes', 'costo con tipo de venta (por peso)', 9, '9000 por Kilogramo'],
+      ['con variantes', '+8 %', 8.64, '8640 por Kilogramo'],
+      ['con variantes', '+$500', 8.5, '8500 por Kilogramo'],
+      ['con variantes', '−$500', 7.5, '7500 por Kilogramo'],
+    ];
+
+    it('la tabla cubre todas las combinaciones', () => {
+      const cells = new Set(TABLE.map(([product, change]) => `${product}|${change}`));
+      expect(cells.size).toBe(
+        Object.keys(PRODUCTS).length * Object.keys(CHANGES).length,
+      );
+    });
+
+    it.each(TABLE)('%s · %s → %p (%s)', async (product, change, stored, read) => {
+      const { row, extra } = PRODUCTS[product];
+      // `run` compara además la vista previa con lo guardado.
+      const { preview, saved, tables } = await run(row, CHANGES[change], extra?.());
+      expect(preview.status).not.toBe('error');
+      expect(saved.cost_price).toBe(stored);
+      const diff = preview.changes.find((c) => c.field === 'cost_price');
+      expect(diff?.next).toBe(stored);
+      expect(`${diff?.per_unit?.next.amount} por ${diff?.per_unit?.next.unit}`).toBe(read);
+      // El costo propio de cada variante no se pisa.
+      if (product === 'con variantes') {
+        expect(tables.product_variants[0].cost_price).toBe(9.5);
+      }
+    });
+
+    it('el mismo costo dos veces no cambia nada la segunda', async () => {
+      const again = await run({ ...inGrams, cost_price: 9 }, { cost_price: 9000 });
+      expect(again.preview.changes).toEqual([]);
+      expect(again.saved.cost_price).toBe(9);
+    });
+
+    it('el redondeo también es por la unidad en que se vende', async () => {
+      const { saved } = await run(inGrams, {
+        price_adjustments: {
+          cost_price: { op: 'increase_pct', value: 8, round_to: 100 },
+        },
+      });
+      expect(saved.cost_price).toBe(8.6);
+    });
+
+    it('un monto que se pierde al guardarlo por gramo avisa y no escribe', async () => {
+      const { preview, saved } = await run(inGrams, {
+        price_adjustments: { cost_price: { op: 'increase_amount', value: 1 } },
+      });
+      expect(preview.message).toContain('El ajuste no cambia el costo');
+      expect(saved.cost_price).toBe(8);
+    });
+
+    it('si cambian sus unidades mientras se aplica, el costo no se escribe', async () => {
+      for (const change of [CHANGES['solo costo'], CHANGES['+$500']]) {
+        const { service, tables } = build({ stock_uom_id: 2, pricing_type: 'weight' });
+        const products = (service as any).productsService;
+        products.buildOnlinePurchaseData.mockImplementation(async () => {
+          Object.assign(tables.products[0], { stock_uom_id: 1, price_unit_quantity: 1000 });
+          return null;
+        });
+        const [row] = (await service.apply({ ids: [1], changes: change } as any)).results;
+        expect(row).toMatchObject({ status: 'error', code: 'SYS_CONFLICT_001' });
+        expect(tables.products[0].cost_price).toBe(8000);
+      }
+    });
+
+    it('un servicio de uso interno sí cambia de costo: no es un cambio de unidades', async () => {
+      const { saved } = await run(
+        { product_type: 'service', track_inventory: false, usage_nature: 'internal_use' },
+        { cost_price: 9000 },
+      );
+      expect(saved.cost_price).toBe(9000);
+    });
+  });
+
+  it('un insumo que vuelve a «Pieza» suelta su factor de compra: 10 piezas no entran como 10.000', async () => {
+    const supply = {
+      ...inGrams,
+      pricing_type: 'unit',
+      price_unit_quantity: 1,
+      usage_nature: 'supply',
+      is_ingredient: true,
+      is_sellable: false,
+      purchase_uom_id: 2,
+      purchase_to_stock_factor: 1000,
+    };
+    const { preview, saved } = await run(supply, PIECE);
+    expect(saved).toMatchObject({ stock_uom_id: null, purchase_to_stock_factor: null });
+    expect(preview.changes).toContainEqual({
+      field: 'purchase_to_stock_factor',
+      current: 1000,
+      next: null,
+    });
+    // Sin tocar la unidad de inventario, el factor se queda.
+    const kept = await run(supply, { cost_price: 9 });
+    expect(kept.saved).toMatchObject({ purchase_to_stock_factor: 1000, cost_price: 9 });
   });
 
   it('un apartado creado mientras se aplica: no cambia nada', async () => {

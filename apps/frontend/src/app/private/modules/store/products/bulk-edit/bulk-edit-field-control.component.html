@@ -67,6 +67,13 @@
             />
           </div>
 
+          @if (field().key === 'cost_price' && costUnitHelp() && !priceOpIsPercent()) {
+            <p class="flex items-start gap-1.5 text-[11px] leading-relaxed text-text-secondary">
+              <app-icon name="info" [size]="13" class="mt-0.5 shrink-0 text-primary" />
+              {{ costUnitHelp() }}
+            </p>
+          }
+
           @if (priceOp() === 'set') {
             @if (field().control === 'currency') {
               <app-input

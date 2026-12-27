@@ -78,9 +78,11 @@ import {
   assertPieceStockNotReinterpreted,
   resolveStockUomChange,
   resolveStockUomCarry,
-  resolveUomCostCarry,
+  principalSaleUomId,
+  resolveCostUnits,
+  writtenCostToStock,
   type StockUomCarry,
-  type UomCostCarry,
+  type CostUnits,
 } from './services/product-uom-config.util';
 import {
   applyUsageNatureRules,
@@ -238,7 +240,10 @@ export const MAX_PRODUCT_IDS = 1000;
 
 /** QUI-1410 — cambio de unidades hecho desde la edición masiva. */
 export interface BulkUomOptions {
-  /** El costo del cambio es un ajuste (+8 %) sobre el actual, no uno escrito. */
+  /**
+   * El costo del cambio viene de un ajuste (+8 %, +$500) ya calculado con
+   * `adjustStockCost`: está por unidad de inventario y no se vuelve a dividir.
+   */
   cost_adjusted?: boolean;
 }
 
@@ -4816,9 +4821,12 @@ export class ProductsService {
   ) {
     // QUI-1410 — un servicio no tiene unidad de venta ni de inventario (el
     // editor ni las muestra). En bloque la selección puede mezclar tipos.
+    // El `[]` que el sanitizer pone a un insumo no es un cambio de unidades.
+    const changesUnits =
+      !!sale_uoms?.length || sanitizedDto.stock_uom_id !== undefined;
     if (
       bulk &&
-      (sale_uoms !== undefined || sanitizedDto.stock_uom_id !== undefined) &&
+      changesUnits &&
       (sanitizedDto.product_type ?? existingProduct.product_type) ===
         ProductType.SERVICE
     ) {
@@ -4895,7 +4903,7 @@ export class ProductsService {
     });
     // QUI-1410 — en bloque nadie revisa el costo de cada producto (el editor sí
     // lo muestra y lo reenvía): lo lleva el servidor a la unidad nueva.
-    let costCarry: UomCostCarry | null = null;
+    let costCarry: { units: CostUnits; cost_price?: number } | null = null;
     // Y con el costo van el precio (su escala) y los mínimos de inventario.
     const stockCarry =
       bulk && sanitizedDto.stock_uom_id !== undefined
@@ -4912,10 +4920,7 @@ export class ProductsService {
       stockCarry !== null &&
       principalScale === null &&
       sanitizedDto.price_unit_quantity === undefined;
-    if (
-      bulk &&
-      (sale_uoms !== undefined || sanitizedDto.stock_uom_id !== undefined)
-    ) {
+    if (bulk && changesUnits) {
       await assertPieceStockNotReinterpreted(stockReader, {
         product_id: id,
         existing_stock_uom_id: existingProduct.stock_uom_id,
@@ -4939,41 +4944,57 @@ export class ProductsService {
         }
         principalScale = stockCarry.price_scale ?? 1;
       }
-      // Por peso y sin unidad de venta guardada: el costo, como el precio, es
-      // por kilo. Con una guardada, su escala es la que vale.
-      const existingWeight = existingProduct.pricing_type === 'weight';
-      const newWeight =
-        (sanitizedDto.pricing_type ?? existingProduct.pricing_type) === 'weight';
-      const hasSavedSaleUom =
-        (existingWeight || newWeight) &&
-        (await this.prisma.product_sale_uoms.findFirst({
-          where: { product_id: id },
-          select: { uom_id: true },
-        })) !== null;
-      costCarry = await resolveUomCostCarry(this.prisma, {
-        existing_per_kilo: existingWeight && !hasSavedSaleUom,
-        new_per_kilo:
-          newWeight &&
-          principalScale === null &&
-          (sale_uoms !== undefined || !hasSavedSaleUom),
-        existing_stock_uom_id: existingProduct.stock_uom_id,
-        new_stock_uom_id: effectiveStockUomId,
-        existing_scale: existingProduct.price_unit_quantity,
-        new_scale:
-          principalScale ??
-          sanitizedDto.price_unit_quantity ??
-          existingProduct.price_unit_quantity,
-        requested_cost: sanitizedDto.cost_price,
-        cost_adjusted: bulk.cost_adjusted,
-      });
     }
-    const derivedFactor = uomFkTouched
-      ? await this.derivePurchaseToStockFactor(
-          effectiveStockUomId,
-          effectivePurchaseUomId,
-          sanitizedDto.purchase_to_stock_factor,
-        )
-      : undefined;
+    // El costo, escrito o heredado, siempre por la misma regla: también cuando
+    // el lote no trae unidades.
+    if (bulk && (changesUnits || sanitizedDto.cost_price !== undefined)) {
+      const [catalog, savedSaleUoms] = await Promise.all([
+        this.prisma.units_of_measure.findMany({
+          select: { id: true, code: true, name: true, dimension: true, factor_to_base: true },
+        }),
+        this.prisma.product_sale_uoms.findMany({
+          where: { product_id: id },
+          select: { uom_id: true, is_principal: true },
+        }),
+      ]);
+      const units = resolveCostUnits(
+        catalog,
+        {
+          stock_uom_id: existingProduct.stock_uom_id,
+          price_unit_quantity: existingProduct.price_unit_quantity,
+          pricing_type: existingProduct.pricing_type,
+          principal_uom_id: principalSaleUomId(savedSaleUoms),
+        },
+        { ...sanitizedDto, sale_uoms },
+      );
+      const requested = sanitizedDto.cost_price;
+      costCarry = {
+        units,
+        ...(requested != null && {
+          cost_price: bulk.cost_adjusted
+            ? Number(requested)
+            : writtenCostToStock(Number(requested), units),
+        }),
+      };
+    }
+    // Sin unidad de inventario no hay a qué convertir la compra: con el factor
+    // viejo, 10 piezas de un insumo que se contaba en gramos entrarían como
+    // 10.000.
+    const dropsPurchaseFactor =
+      !!bulk &&
+      sanitizedDto.stock_uom_id === null &&
+      existingProduct.stock_uom_id != null &&
+      existingProduct.purchase_to_stock_factor != null &&
+      sanitizedDto.purchase_to_stock_factor === undefined;
+    const derivedFactor: number | null | undefined = dropsPurchaseFactor
+      ? null
+      : uomFkTouched
+        ? await this.derivePurchaseToStockFactor(
+            effectiveStockUomId,
+            effectivePurchaseUomId,
+            sanitizedDto.purchase_to_stock_factor,
+          )
+        : undefined;
     const thresholds: Partial<
       Record<(typeof STOCK_THRESHOLD_FIELDS)[number], number>
     > = {};
@@ -5052,6 +5073,8 @@ export class ProductsService {
   ): Promise<{
     payload: UpdateProductDto;
     converts_stock: boolean;
+    /** Por qué unidad se lee el costo, antes y después. */
+    cost_units: CostUnits | null;
     /** Costos de variantes que cambian con la unidad de inventario. */
     variant_costs: Array<{ name: string; current: number; next: number }>;
     /** Por qué unidad vale el precio cuando solo cambia la de inventario. */
@@ -5090,6 +5113,8 @@ export class ProductsService {
     });
     if (iva_excluded !== undefined) dto.iva_excluded = iva_excluded;
     if (dto.is_recurring === false) dto.recurrence_interval_days = null;
+    // Como `update()`: un insumo que no se vende no tiene unidades de venta.
+    dto = this.sanitizeIngredientPayload(dto);
 
     const uom = await this.resolveUomConfig(
       id,
@@ -5110,10 +5135,11 @@ export class ProductsService {
       dto.price_unit_quantity = uom.principalScale;
     }
     if (uom.derivedFactor !== undefined) {
-      dto.purchase_to_stock_factor = uom.derivedFactor;
+      // `null` lo vacía (columna opcional); el DTO solo declara números.
+      dto.purchase_to_stock_factor = uom.derivedFactor as number;
     }
     Object.assign(dto, uom.thresholds);
-    const multiplier = uom.costCarry?.multiplier ?? 1;
+    const multiplier = uom.costCarry?.units.multiplier ?? 1;
     if (uom.costCarry?.cost_price !== undefined) {
       dto.cost_price = uom.costCarry.cost_price;
     } else if (multiplier !== 1 && existingProduct.cost_price != null) {
@@ -5132,6 +5158,7 @@ export class ProductsService {
     return {
       payload: dto,
       converts_stock: uom.pendingUomConversion !== null,
+      cost_units: uom.costCarry?.units ?? null,
       variant_costs: variants.map((variant) => ({
         name: variant.name || variant.sku,
         current: Number(variant.cost_price),
@@ -5219,8 +5246,9 @@ export class ProductsService {
        */
       tax_change?: ProductTaxChangeOptions;
       /**
-       * QUI-1410 — cambio de unidades en bloque: lleva el costo a la unidad
-       * nueva y rechaza las piezas que pasarían a leerse como gramos.
+       * QUI-1410 — cambio de costo o de unidades en bloque: el costo escrito
+       * vale por la unidad en que se vende, el guardado se lleva a la unidad
+       * nueva y se rechazan las piezas que pasarían a leerse como gramos.
        */
       bulk_uom?: BulkUomOptions;
     },
@@ -5608,7 +5636,7 @@ export class ProductsService {
       if (costCarry?.cost_price !== undefined) {
         productData.cost_price = costCarry.cost_price;
       }
-      const costMultiplier = costCarry?.multiplier ?? 1;
+      const costMultiplier = costCarry?.units.multiplier ?? 1;
       // La principal fija la escala del precio (PR #1062, error 1).
       if (principalScale !== null) {
         productData.price_unit_quantity = principalScale;
@@ -5687,6 +5715,7 @@ export class ProductsService {
           // El precio y los mínimos se llevan igual.
           if (
             costMultiplier !== 1 ||
+            costCarry?.cost_price !== undefined ||
             carriesPrice ||
             Object.keys(thresholds).length > 0
           ) {
@@ -5696,6 +5725,7 @@ export class ProductsService {
                 store_id: existingProduct.store_id,
                 stock_uom_id: existingProduct.stock_uom_id,
                 price_unit_quantity: existingProduct.price_unit_quantity,
+                pricing_type: existingProduct.pricing_type,
               },
               data: { updated_at: new Date() },
             });

@@ -63,6 +63,13 @@ import {
   type BulkAdjustablePriceField,
   type PriceAdjustmentInstruction,
 } from './services/bulk-price-adjustment.util';
+import {
+  adjustStockCost,
+  principalSaleUomId,
+  resolveCostUnits,
+  stockCostToSale,
+  type CostUnits,
+} from './services/product-uom-config.util';
 import { Prisma, type products } from '@prisma/client';
 import { formatNumber } from '../documents/templates/template-tokens';
 import { assertProductSaleValid } from './services/product-sale.util';
@@ -316,7 +323,7 @@ const PLAN_FIELDS = [
 
 /**
  * QUI-1410 — campos cuyo resultado depende de otras reglas de `update()`
- * (estación, plan, producción, IVA, unidades, noches de hotel). Si el lote trae
+ * (estación, plan, producción, IVA, unidades, costo, noches de hotel). Si el lote trae
  * alguno, la vista previa ensaya la fila con `rehearseConfigUpdate()`.
  */
 const REHEARSED_FIELDS = [
@@ -339,6 +346,7 @@ const REHEARSED_FIELDS = [
   'purchase_uom_id',
   'price_unit_quantity',
   'sale_uoms',
+  'cost_price',
   ...PLAN_FIELDS,
 ] as const;
 
@@ -535,6 +543,7 @@ export class ProductsBulkEditService {
     // --- Clasificación ----------------------------------------------------
     const tierChangedIds = new Set<number>();
     const saleUoms = await this.loadSaleUomState(dto.changes, editableIds);
+    const costUnits = await this.loadAdjustCostUnits(dto.changes, products);
     const classify = async (id: number): Promise<BulkEditPreviewItemDto> => {
       const product = productById.get(id);
 
@@ -561,7 +570,11 @@ export class ProductsBulkEditService {
       // inyectan ANTES de las neutralizaciones (insumo puro / naturaleza) para
       // que el preview anuncie lo mismo que `update()` persistirá.
       const adjustPlan = bulkAdjust
-        ? this.planPriceAdjustments(bulkAdjust, product)
+        ? this.planPriceAdjustments(
+            bulkAdjust,
+            product,
+            costUnits.get(product.id),
+          )
         : null;
       const productBatch = adjustPlan
         ? this.withAdjustedValues(batch, adjustPlan.values)
@@ -612,6 +625,7 @@ export class ProductsBulkEditService {
         payload: rehearsal.payload,
       };
       const changes = this.buildDiff(product, effective.payload);
+      this.describeCostDiff(changes, rehearsal.costUnits);
 
       if (saleUoms) {
         const current = saleUoms.current.get(product.id) ?? [];
@@ -982,6 +996,8 @@ export class ProductsBulkEditService {
         track_inventory: true,
         stock_uom_id: true,
         purchase_uom_id: true,
+        price_unit_quantity: true,
+        pricing_type: true,
         // Tarifas: mismo cálculo de neutralización y flag que el preview.
         store_id: true,
         usage_nature: true,
@@ -1083,6 +1099,7 @@ export class ProductsBulkEditService {
       dto.changes.brand_action,
     );
     const bulkAdjust = this.resolveBulkAdjustments(dto.changes);
+    const costUnits = await this.loadAdjustCostUnits(dto.changes, rows);
     const hasRelationalActions =
       !!bulkTiers || !!bulkCategories || !!bulkBrand || !!bulkAdjust;
 
@@ -1192,6 +1209,7 @@ export class ProductsBulkEditService {
           const plan = this.planPriceAdjustments(
             bulkAdjust,
             row as unknown as ProductRow,
+            costUnits.get(id),
           );
           if (plan.error) {
             throw new VendixHttpException(
@@ -1209,6 +1227,12 @@ export class ProductsBulkEditService {
             // simultáneo de la oferta haga fallar la fila en vez de validarla
             // con valores viejos.
             const guardedFields = new Set<string>(adjustedFields);
+            // El costo se calculó por la unidad en que se vende.
+            if (costAdjusted) {
+              guardedFields.add('stock_uom_id');
+              guardedFields.add('price_unit_quantity');
+              guardedFields.add('pricing_type');
+            }
             if (
               guardedFields.has('base_price') ||
               guardedFields.has('sale_price')
@@ -1284,9 +1308,11 @@ export class ProductsBulkEditService {
               productPayload.fiscal_category_code !== undefined) && {
               tax_change: { via: 'manual' as const, batch_id: taxBatchId },
             }),
-            // QUI-1410 — el costo sigue a la unidad de inventario.
+            // QUI-1410 — el costo, solo o con unidades, se entiende por la
+            // unidad en que se vende y sigue a la de inventario.
             ...((productPayload.sale_uoms !== undefined ||
-              productPayload.stock_uom_id !== undefined) && {
+              productPayload.stock_uom_id !== undefined ||
+              productPayload.cost_price !== undefined) && {
               bulk_uom: { cost_adjusted: costAdjusted },
             }),
           },
@@ -2258,6 +2284,7 @@ export class ProductsBulkEditService {
   ): Promise<{
     payload: Record<string, any>;
     convertsStock: boolean;
+    costUnits: CostUnits | null;
     variantCosts: Array<{ name: string; current: number; next: number }>;
     priceUnit: { from: string; to: string; kept: boolean } | null;
     staleThresholds: boolean;
@@ -2267,6 +2294,7 @@ export class ProductsBulkEditService {
     const same = {
       payload,
       convertsStock: false,
+      costUnits: null,
       variantCosts: [],
       priceUnit: null,
       staleThresholds: false,
@@ -2289,6 +2317,7 @@ export class ProductsBulkEditService {
       return {
         payload: rehearsed.payload as Record<string, any>,
         convertsStock: rehearsed.converts_stock,
+        costUnits: rehearsed.cost_units ?? null,
         variantCosts: rehearsed.variant_costs ?? [],
         priceUnit: rehearsed.price_unit ?? null,
         staleThresholds: rehearsed.stale_thresholds === true,
@@ -2362,6 +2391,73 @@ export class ProductsBulkEditService {
       );
     }
     return notices.length > 0 ? notices.join(' ') : null;
+  }
+
+  /**
+   * QUI-1410 — unidades con que se lee el costo de cada producto, para los
+   * ajustes relativos. Misma regla (`resolveCostUnits`) que `update()`.
+   */
+  private async loadAdjustCostUnits(
+    changes: BulkEditableChangesDto,
+    products: Array<{
+      id: number;
+      stock_uom_id?: number | null;
+      price_unit_quantity?: number | null;
+      pricing_type?: string | null;
+    }>,
+  ): Promise<Map<number, CostUnits>> {
+    if (!changes.price_adjustments?.cost_price || products.length === 0) {
+      return new Map();
+    }
+    const [catalog, saleUoms] = await Promise.all([
+      this.prisma.units_of_measure.findMany({
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          dimension: true,
+          factor_to_base: true,
+        },
+      }),
+      this.prisma.product_sale_uoms.findMany({
+        where: { product_id: { in: products.map((product) => product.id) } },
+        select: { product_id: true, uom_id: true, is_principal: true },
+      }),
+    ]);
+    return new Map(
+      products.map((product) => [
+        product.id,
+        resolveCostUnits(
+          catalog,
+          {
+            stock_uom_id: product.stock_uom_id,
+            price_unit_quantity: product.price_unit_quantity,
+            pricing_type: product.pricing_type,
+            principal_uom_id: principalSaleUomId(
+              saleUoms.filter((row) => row.product_id === product.id),
+            ),
+          },
+          changes,
+        ),
+      ]),
+    );
+  }
+
+  /** El costo, además de como se guarda, por la unidad en que se vende. */
+  private describeCostDiff(
+    changes: BulkEditFieldDiffDto[],
+    units: CostUnits | null,
+  ): void {
+    const diff = changes.find((change) => change.field === 'cost_price');
+    if (!diff || !units) return;
+    const read = (value: unknown, unit: CostUnits['current']) => ({
+      amount: value == null ? null : stockCostToSale(Number(value), unit),
+      unit: unit.name,
+    });
+    diff.per_unit = {
+      current: read(diff.current, units.current),
+      next: read(diff.next, units.next),
+    };
   }
 
   /** Antes y después del costo de las variantes; las primeras tres. */
@@ -3208,11 +3304,13 @@ export class ProductsBulkEditService {
    * Valor final de cada ajuste para UNA fila, calculado con Decimal contra el
    * valor actual. Campo vacío (null) ⇒ no se ajusta y se avisa; resultado
    * negativo ⇒ piso en 0 y aviso; resultado fuera del tope de la columna ⇒
-   * error de la fila.
+   * error de la fila. El costo se ajusta por la unidad en que se vende
+   * (QUI-1410) y sale como se guarda, por unidad de inventario.
    */
   private planPriceAdjustments(
     adjustments: BulkAdjustments,
     product: ProductRow,
+    costUnits: CostUnits | undefined,
   ): ProductAdjustmentPlan {
     const values: Record<string, number> = {};
     const warnings: string[] = [];
@@ -3223,12 +3321,15 @@ export class ProductsBulkEditService {
         warnings.push(`El producto no tiene ${label}: no se ajusta.`);
         continue;
       }
-      const current =
+      const stored =
         typeof raw === 'object' ? String(raw) : (raw as number | string);
-      const { next, clamped, roundedToZero, zeroed } = applyPriceAdjustment(
-        current,
-        instruction,
-      );
+      const costAdjustment =
+        field === 'cost_price' && costUnits
+          ? adjustStockCost(stored, instruction, costUnits)
+          : null;
+      const current = costAdjustment?.unadjusted ?? stored;
+      const { next, clamped, roundedToZero, zeroed } =
+        costAdjustment ?? applyPriceAdjustment(stored, instruction);
       // Un porcentaje sobre 0 da 0: la fila avisa que el ajuste pedido no
       // cambia nada (preview y apply comparten este plan).
       if (

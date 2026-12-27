@@ -124,6 +124,8 @@ export class BulkEditFieldControlComponent {
   readonly dynamicOptions = input<readonly SelectorOption[]>([]);
   /** Catálogo completo de unidades, para «Unidad de venta». */
   readonly uomCatalog = input<readonly UnitOfMeasure[]>([]);
+  /** Por qué unidad se escribe el costo; solo lo pinta «Precio de Costo». */
+  readonly costUnitHelp = input<string>('');
   /** Catálogo completo de categorías de impuestos para chips interactivos. */
   readonly taxCategories = input<readonly TaxCategory[]>([]);
   /** `true` cuando el catálogo de tarifas ya respondió (estado vacío). */

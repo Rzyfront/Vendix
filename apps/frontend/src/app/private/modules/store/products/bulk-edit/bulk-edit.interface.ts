@@ -308,6 +308,11 @@ export interface BulkEditFieldDiff {
   field: string;
   current: unknown;
   next: unknown;
+  /** Solo en `cost_price`: el costo por la unidad en que se vende (QUI-1410). */
+  per_unit?: {
+    current: { amount: number | null; unit: string };
+    next: { amount: number | null; unit: string };
+  };
 }
 
 /**

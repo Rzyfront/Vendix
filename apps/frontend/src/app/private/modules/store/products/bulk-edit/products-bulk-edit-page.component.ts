@@ -87,7 +87,11 @@ import {
   type Product,
   type TaxCategory,
 } from '../interfaces';
-import type { SaleUnitPayload } from '../utils/sale-unit-form.util';
+import {
+  fromProduct,
+  type SaleUnitPayload,
+  type SaleUnitProductLike,
+} from '../utils/sale-unit-form.util';
 import { productionSiteOptions } from '../../../../../shared/utils/production-site.util';
 import { StoreOfficialFiscalService } from '../../../../../shared/official-fiscal/store-official-fiscal.service';
 import {
@@ -441,6 +445,16 @@ export class ProductsBulkEditPageComponent {
     extractSaleUnits(payload, value['stock_uom_conversion']);
 
     return payload as BulkEditableChanges;
+  });
+
+  /** QUI-1410 — por qué unidad se escribe el costo de lo seleccionado. */
+  readonly costUnitHelp = computed<string>(() => {
+    const cache = this.productCache();
+    return describeBulkCostUnit(
+      this.selectedIdList().map((id) => cache.get(id)),
+      this.changes(),
+      this.uomCatalog(),
+    );
   });
 
   readonly changedFieldKeys = computed<string[]>(() =>
@@ -1497,6 +1511,54 @@ export function extractSaleUnits(
   if (convertStock === true && payload['stock_uom_id'] !== undefined) {
     payload['stock_uom_conversion'] = 'convert';
   }
+}
+
+/**
+ * QUI-1410 — el costo se escribe por la unidad en que se vende, como en la
+ * ficha. Cuenta la unidad que QUEDA con los cambios. Con unidades distintas, o
+ * con productos cuya ficha aún no carga, no se nombra ninguna. Solo es el
+ * texto: la conversión la hace el servidor.
+ */
+export function describeBulkCostUnit(
+  products: readonly (SaleUnitProductLike | undefined)[],
+  changes: BulkEditableChanges,
+  catalog: readonly UnitOfMeasure[],
+): string {
+  const mixed = 'Escríbelo por la unidad en que vendes cada producto.';
+  if (products.length === 0 || catalog.length === 0) return mixed;
+
+  const nameOf = (product: SaleUnitProductLike): string => {
+    const id = fromProduct(product, catalog).principalUomId;
+    return catalog.find((unit) => Number(unit.id) === Number(id))?.name ?? 'Pieza';
+  };
+  const dimensionOf = (id: number | null | undefined): string =>
+    catalog.find((unit) => Number(unit.id) === Number(id))?.dimension ?? 'count';
+
+  const names = new Set<string>();
+  for (const product of products) {
+    if (!product) return mixed;
+    const next: SaleUnitProductLike = {
+      ...product,
+      pricing_type: changes.pricing_type ?? product.pricing_type,
+      sale_uoms: changes.sale_uoms ?? product.sale_uoms,
+      price_unit_quantity:
+        changes.price_unit_quantity ?? product.price_unit_quantity,
+    };
+    // Entre kilos y gramos se sigue vendiendo por lo mismo; de pieza a peso no.
+    if (
+      changes.stock_uom_id !== undefined &&
+      (changes.sale_uoms ||
+        dimensionOf(changes.stock_uom_id) !== dimensionOf(product.stock_uom_id))
+    ) {
+      next.stock_uom_id = changes.stock_uom_id;
+      next.price_unit_quantity = changes.price_unit_quantity ?? 1;
+    }
+    names.add(nameOf(next));
+  }
+  const [name] = names;
+  return names.size === 1
+    ? `Escríbelo por ${name}, la unidad en que se vende.`
+    : mixed;
 }
 
 /** Opciones nuevas (QUI-1410) que no tienen «vacío = limpiar». */
