@@ -112,8 +112,8 @@ const MARKED: [string, object, boolean, Reach, string, string | undefined][] = [
   ['customers/bulk/jobs', { customers: [] }, false, [BulkUploadJobsService, 'enqueue'], 'file', 'customers'],
   ['customers/ai-import/async', {}, true, [AiScanJobService, 'enqueue'], 'file', 'customers'],
   ['memberships/bulk-scan/async', {}, true, [AiScanJobService, 'enqueue'], 'file', 'memberships'],
-  ['products/bulk-images/upload', {}, true, [ProductsBulkImageService, 'processImageZip'], 'unsupported', 'product_images_zip'],
-  ['products/bulk-images/upload-session', { session_id: 's' }, false, [ProductsBulkImageService, 'processImageZipFromSession'], 'unsupported', 'product_images_zip'],
+  ['products/bulk-images/upload', {}, true, [ProductsBulkImageService, 'processImageZip'], 'file', 'product_images_zip'],
+  ['products/bulk-images/upload-session', { session_id: 's' }, false, [ProductsBulkImageService, 'processImageZipFromSession'], 'file', 'product_images_zip'],
   ['customers/ai-import/commit', { customers: [] }, false, [CustomerAiImportService, 'commit'], 'ai_rows', 'customers'],
   ['memberships/bulk-scan/commit', { members: [] }, false, [MemberBulkScannerService, 'commitRoster'], 'ai_rows', 'memberships'],
 ];
@@ -261,10 +261,6 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
       expect({ status: screen.status < 300, body: screen.body }).toMatchObject({ status: true, body: { success: true } });
       expect(spy(reach)).toHaveBeenCalledTimes(1);
       expect(w.redis.values.size).toBe(0);
-    });
-
-    it('el ZIP de imágenes dice que aún no se importa aquí', async () => {
-      expect((await post('products/bulk-images/upload-session', { session_id: 's' }, false, VEX(77))).body.message).toMatch(/: aún no se importa aquí$/);
     });
 
     it('leer con IA y deshacer: 409, sin gastar saldo ni tocar datos, también si se aprobó la tarjeta', async () => {
@@ -424,6 +420,21 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
         'PATCH store/imports/:public_id/decisions/:decision_id', 'POST store/imports/:public_id/confirm',
       ]);
       expect(routes.some((route) => route.startsWith('GET '))).toBe(true);
+    });
+  });
+
+  describe('con O5 abierto y un módulo todavía diferido', () => {
+    useImportScope(undefined, []);
+
+    it('el ZIP de imágenes termina en «aún no se importa aquí», en la ruta y en la tarjeta', async () => {
+      const agent = await post('products/bulk-images/upload-session', { session_id: 's' }, false, VEX(77));
+      expect(agent.status).toBe(409);
+      expect(agent.body).toMatchObject({ message: 'Imágenes de productos: aún no se importa aquí', details: { reason: 'unsupported' } });
+      expect(await card('store/products/bulk-images/upload', {}, { attachment_id: 'att_41' })).toMatchObject({
+        token: null, message: expect.stringContaining('Imágenes de productos: aún no se importa aquí'),
+      });
+      // A module that does load keeps the ordinary reason.
+      expect((await post('customers/bulk/upload', { customers: [] }, false, VEX(77))).body.details.reason).toBe('file');
     });
   });
 

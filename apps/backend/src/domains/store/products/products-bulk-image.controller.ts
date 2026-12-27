@@ -133,7 +133,7 @@ export class ProductsBulkImageController {
       'Aplicar la carga masiva de imágenes ya revisada en una sesión de análisis',
   })
   @Post('upload-session')
-  @AgentImportGuard('file', { reason: 'unsupported', context: 'product_images_zip' })
+  @AgentImportGuard('file', { context: 'product_images_zip' })
   @Permissions('store:products:create')
   async uploadFromSession(@Body() body: BulkImageUploadSessionDto) {
     const context = RequestContextService.getContext();
@@ -205,7 +205,7 @@ export class ProductsBulkImageController {
       'Subir imágenes de productos en lote',
   })
   @Post('upload')
-  @AgentImportGuard('file', { reason: 'unsupported', context: 'product_images_zip' })
+  @AgentImportGuard('file', { context: 'product_images_zip' })
   @Permissions('store:products:create')
   @UseInterceptors(FileInterceptor('file'))
   async uploadImages(

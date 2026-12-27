@@ -1,7 +1,7 @@
 import { applyDecorators, SetMetadata, UseGuards, type CanActivate, type ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
-import type { ImportAgentGuardMark, ImportTargetKey } from '../contracts/imports-contract';
+import { importTargetEnabled, type ImportAgentGuardMark, type ImportTargetKey } from '../contracts/imports-contract';
 import { agentCallerOf, type ImportAgentCaller } from './agent-caller';
 import { buildImportHandoffUrl, importHandoffFrom } from './import-handoff-url';
 import { importHandoffMessage, importVexEnabled, type ImportVexHandoffReason } from './import-vex-rules';
@@ -46,6 +46,8 @@ export function agentClosedReason(meta: AgentImportGuardMeta | undefined): Impor
   if (!meta || meta.mark === 'pass') return null;
   const closed = CLOSED_MARKS[meta.mark];
   if (!closed || (meta.mark !== 'importer_only' && !importVexEnabled())) return null;
+  // A file of a module the importer does not load yet: the link says so (§10.3).
+  if (meta.mark === 'file' && meta.context && !importTargetEnabled(meta.context)) return 'unsupported';
   return meta.reason ?? closed;
 }
 
