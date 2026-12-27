@@ -801,7 +801,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
                       title="Ver o modificar cupón aplicado"
                     >
                       <app-icon name="ticket" [size]="11"></app-icon>
-                      <span class="truncate">{{ couponChecking() ? 'Recalculando cupón…' : 'Cupón: ' + coupon.coupon_code }}</span>
+                      <span class="truncate">{{ couponChecking() ? 'Recalculando cupón…' : (couponOutdated() ? 'Cupón sin recalcular: ' : 'Cupón: ') + coupon.coupon_code }}</span>
                     </button>
                   } @else {
                     <button
@@ -2120,6 +2120,7 @@ export class PosCartModalComponent {
   readonly couponCode = signal('');
   readonly couponLoading = signal(false);
   readonly couponChecking = this.cartService.couponChecking;
+  readonly couponOutdated = this.cartService.couponOutdated;
   private couponRequest?: Subscription;
 
   // ─── Imprimir ticket (QUI-1324) ───────────────────────────────────────
@@ -2996,6 +2997,8 @@ export class PosCartModalComponent {
       return;
     }
     if (this.ticketPrinting()) return;
+    // El papel no puede salir con el descuento de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     this.ticketPrinting.set(true);
     try {
       await this.ticketPrint.printTicket(currentState);

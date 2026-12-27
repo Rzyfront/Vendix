@@ -388,7 +388,7 @@ export const POS_CART_COUPON = `                @if (!isQuotationMode() && !isLa
                       title="Ver o modificar cupón aplicado"
                     >
                       <app-icon name="ticket" [size]="11" class="text-primary shrink-0"></app-icon>
-                      <span class="truncate">{{ couponChecking() ? 'Recalculando cupón…' : 'Cupón: ' + coupon.coupon_code }}</span>
+                      <span class="truncate">{{ couponChecking() ? 'Recalculando cupón…' : (couponOutdated() ? 'Cupón sin recalcular: ' : 'Cupón: ') + coupon.coupon_code }}</span>
                     </button>
                   } @else {
                     <button

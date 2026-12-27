@@ -869,6 +869,7 @@ protected cartService = inject(PosCartService);
   readonly couponCode = signal('');
   readonly couponLoading = signal(false);
   readonly couponChecking = this.cartService.couponChecking;
+  readonly couponOutdated = this.cartService.couponOutdated;
   private couponRequest?: Subscription;
 
   /**
@@ -1964,6 +1965,8 @@ protected cartService = inject(PosCartService);
       return;
     }
     if (this.ticketPrinting()) return;
+    // El papel no puede salir con el descuento de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     this.ticketPrinting.set(true);
     try {
       await this.ticketPrint.printTicket(currentState);

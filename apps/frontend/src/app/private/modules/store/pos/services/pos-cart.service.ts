@@ -262,6 +262,11 @@ export class PosCartService {
     const sale = this.couponSale();
     return sale !== null && sale !== this.couponQuotedFor() && sale !== this.couponFailedFor();
   });
+  /** No se pudo recalcular: el descuento que se ve no es el de esta venta. */
+  readonly couponOutdated = computed(() => {
+    const sale = this.couponSale();
+    return sale !== null && sale === this.couponFailedFor();
+  });
 
   constructor(
     private productService: PosProductService,
@@ -641,15 +646,21 @@ export class PosCartService {
     };
   }
 
+  /** El carrito trae otro descuento: lo calculado antes ya no dice nada de él. */
+  private forgetCouponQuote(): void {
+    this.couponQuotedFor.set(null);
+    this.couponFailedFor.set(null);
+  }
+
   /**
-   * `true` si el descuento del código no es el de esta venta: no se cobra. Si
-   * antes falló, lo vuelve a pedir.
+   * `true` si el descuento del código no es el de esta venta: no se cobra ni se
+   * imprime. Si antes falló, lo vuelve a pedir.
    */
   couponBlocksCharge(): boolean {
-    const failed = this.couponSale() !== null && this.couponSale() === this.couponFailedFor();
+    const failed = this.couponOutdated();
     if (failed) this.couponFailedFor.set(null);
     if (!failed && !this.couponChecking()) return false;
-    this.toast.info('Estamos recalculando el descuento. Intenta cobrar de nuevo en un momento.');
+    this.toast.info('Estamos recalculando el descuento. Intenta de nuevo en un momento.');
     return true;
   }
 
@@ -1346,16 +1357,63 @@ export class PosCartService {
     order?: { subtotal_amount?: unknown; discount_amount?: unknown; tax_amount?: unknown },
   ): CartState {
     const code = state.appliedDiscounts.find((d) => this.isCodeDiscount(d));
-    if (!code) return state;
+    const coupon = state.appliedCoupon;
+    if (!code && !coupon?.id) return state;
     const others = state.appliedDiscounts.filter((d) => d !== code);
     const amount = savedCouponAmount(order, state.items, others);
-    if (amount === undefined || !differsByAtLeastCents(amount, code.amount, 1)) return state;
-    const appliedDiscounts = state.appliedDiscounts.map((d) => (d === code ? { ...d, amount } : d));
+    if (amount === undefined || !differsByAtLeastCents(amount, code?.amount ?? 0, 1)) return state;
+    const appliedDiscounts = code
+      ? state.appliedDiscounts.map((d) => (d === code ? { ...d, amount } : d))
+      : [...others, this.savedCouponDiscount(coupon!, amount)];
     return {
       ...state,
       appliedDiscounts,
       summary: this.calculateSummary(state.items, appliedDiscounts),
     };
+  }
+
+  /** El cupón de una orden guardada como descuento del carrito. */
+  private savedCouponDiscount(
+    coupon: NonNullable<CartState['appliedCoupon']>,
+    amount: number,
+  ): CartDiscount {
+    return {
+      id: 'COUPON_' + coupon.id,
+      type: coupon.discount_type === 'PERCENTAGE' ? 'percentage' : 'fixed',
+      value: coupon.discount_value,
+      description: `Cupón ${coupon.code}`,
+      amount,
+      coupon_id: coupon.id,
+      coupon_code: coupon.code,
+    };
+  }
+
+  /**
+   * Guardar las líneas deja la orden sin descuento en el servidor. El código que
+   * el cajero tiene puesto (o el que ya quitó) manda sobre el de la orden, y
+   * queda sin guardar para que se recalcule sobre las líneas nuevas.
+   */
+  private withCurrentCoupon(fresh: CartState, current: CartState): CartState {
+    const coupon = current.appliedCoupon;
+    // Sin código no hay cómo recalcularlo: queda lo que respondió el servidor.
+    if (coupon ? !coupon.code : !fresh.appliedCoupon) return fresh;
+    const code = current.appliedDiscounts.filter((d) => this.isCodeDiscount(d));
+    // La promoción por código ya guardada vuelve también como promoción de la orden.
+    const repeated = new Set(code.map((d) => d.code_promotion_id).filter((id) => id != null));
+    const appliedDiscounts = [
+      ...fresh.appliedDiscounts.filter(
+        (d) =>
+          !this.isCodeDiscount(d) &&
+          !(d.promotion_id != null && repeated.has(d.promotion_id)),
+      ),
+      ...code,
+    ];
+    return this.withUnsavedChanges({
+      ...fresh,
+      appliedCoupon: coupon,
+      appliedDiscounts,
+      summary: this.calculateSummary(fresh.items, appliedDiscounts),
+    });
   }
 
   /**
@@ -1391,7 +1449,7 @@ export class PosCartService {
    *    {@link buildShippingContextFromOrder}.
    */
   loadFromOrder(order: any): Observable<CartState> {
-    return this.hydrateOrderState(order, true);
+    return this.hydrateOrderState(order, true).pipe(tap(() => this.forgetCouponQuote()));
   }
 
   private hydrateOrderState(order: any, commit: boolean): Observable<CartState> {
@@ -1711,15 +1769,7 @@ export class PosCartService {
     const appliedCoupon = this.mapOrderCouponsToAppliedCoupon(order);
     const couponAmount = appliedCoupon ? savedCouponAmount(order, cartItems, discounts) : 0;
     if (appliedCoupon && couponAmount) {
-      discounts.push({
-        id: 'COUPON_' + appliedCoupon.id,
-        type: appliedCoupon.discount_type === 'PERCENTAGE' ? 'percentage' : 'fixed',
-        value: appliedCoupon.discount_value,
-        description: `Cupón ${appliedCoupon.code}`,
-        amount: couponAmount,
-        coupon_id: appliedCoupon.id,
-        coupon_code: appliedCoupon.code,
-      });
+      discounts.push(this.savedCouponDiscount(appliedCoupon, couponAmount));
     }
 
     return {
@@ -2127,6 +2177,7 @@ export class PosCartService {
       })),
       tap((newState) => {
         this.cartState.set(newState);
+        this.forgetCouponQuote();
         this.loading.set(false);
       }),
       catchError((err) => {
@@ -2311,13 +2362,14 @@ export class PosCartService {
         const customerPending =
           (Number(current.customer?.id) || 0) !== (Number(fresh.customer?.id) || 0);
         const next = {
-          ...fresh,
+          ...this.withCurrentCoupon(fresh, current),
           customer: current.customer,
           ...(customerPending ? { hasUnsavedChanges: true } : {}),
           notes: current.notes,
           internalNotes: current.internalNotes,
         };
         this.cartState.set(next);
+        this.forgetCouponQuote();
         return next;
       }),
       catchError((err) => {

@@ -748,9 +748,11 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
   let toast: { warning: jasmine.Spy; error: jasmine.Spy };
   let cartState: WritableSignal<CartState>;
   let coupon: Subject<unknown>;
+  let couponBlocked: boolean;
 
   beforeEach(async () => {
     coupon = new Subject<unknown>();
+    couponBlocked = false;
     const summary = { subtotal: 7200, taxAmount: 0, discountAmount: 0, total: 7200, itemCount: 1, totalItems: 12 };
     cartState = signal<CartState>({
       items: [docenaLine(12)],
@@ -779,6 +781,8 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
           getOversellDetailForItem: () => null,
           getAppliedCoupon: () => null,
           couponChecking: signal(false),
+          couponOutdated: signal(false),
+          couponBlocksCharge: () => couponBlocked,
           applyCode: () => coupon,
         }),
       ),
@@ -805,6 +809,13 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
     await fixture.whenStable();
 
     expect(printTicket).toHaveBeenCalledOnceWith(cartState());
+    expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+
+  it('QUI-1435: con el cupón sin recalcular no imprime el descuento viejo', async () => {
+    couponBlocked = true;
+    await fixture.componentInstance.printTicket();
+    expect(printTicket).not.toHaveBeenCalled();
     expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
   });
 

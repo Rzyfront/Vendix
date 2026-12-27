@@ -4057,6 +4057,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
 describe('PosCartService — el cupón sigue a la venta (V12)', () => {
   let service: PosCartService;
   let validateCoupon: jasmine.Spy;
+  let posApi: { validateCoupon: jasmine.Spy; updateOrderItems: jasmine.Spy; getOrderById: jasmine.Spy };
   let toast: { error: jasmine.Spy; warning: jasmine.Spy; info: jasmine.Spy };
 
   const line = (id: number, price: number, extra: object = {}): any => ({
@@ -4095,14 +4096,19 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date());
     validateCoupon = jasmine.createSpy('validateCoupon').and.callFake(tenPercent);
+    posApi = {
+      validateCoupon,
+      updateOrderItems: jasmine.createSpy('updateOrderItems'),
+      getOrderById: jasmine.createSpy('getOrderById'),
+    };
     toast = jasmine.createSpyObj('toast', ['error', 'warning', 'info', 'success']);
     TestBed.configureTestingModule({
       providers: [
         PosCartService,
         { provide: PosProductService, useValue: {} },
-        { provide: PosApiService, useValue: { validateCoupon } },
-        { provide: PosSaleUnitService, useValue: {} },
-        { provide: PriceResolverService, useValue: {} },
+        { provide: PosApiService, useValue: posApi },
+        { provide: PosSaleUnitService, useValue: { configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }) } },
+        PriceResolverService,
         { provide: PriceTierCacheService, useValue: {} },
         { provide: WithholdingTaxService, useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) } },
         { provide: CurrencyFormatService, useValue: {} },
@@ -4219,6 +4225,7 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     settle();
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(service.couponChecking()).toBeFalse();
+    expect(service.couponOutdated()).toBeTrue();
     expect(service.getAppliedCoupon()).not.toBeNull();
 
     validateCoupon.and.callFake(tenPercent);
@@ -4315,6 +4322,144 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
       service.markSaved({ subtotal_amount: 20000, discount_amount: 2000.01, tax_amount: 0 });
       expect(summary().total).toBe(17999.99);
       expect(service.couponChecking()).toBeFalse();
+    });
+
+    it('m1: repetir la misma edición tras volver a abrirla la calcula otra vez', () => {
+      const edit = () => {
+        const [item] = service.getCurrentState().items;
+        setItems([{ ...item, quantity: 2, totalPrice: 20000 }], { hasUnsavedChanges: true });
+        settle();
+      };
+      edit();
+      expect(summary().total).toBe(18000);
+      service.loadFromOrder(order).subscribe();
+      TestBed.tick();
+      expect(summary().total).toBe(9000);
+      edit();
+      expect(summary().total).toBe(18000);
+      expect(validateCoupon).toHaveBeenCalledTimes(2);
+    });
+
+    describe('M1: agregar, quitar y cambiar el precio guardan las líneas al instante', () => {
+      const catalog = (id: number): any => ({
+        id: String(id), name: `P${id}`, sku: `S${id}`, price: 10000, final_price: 10000, stock: 50,
+        track_inventory: false, isActive: true, has_variants: false, product_variants: [],
+        tax_assignments: [], product_type: 'physical', allow_pos_price_override: true,
+      });
+      const add = () => service.addToCart({ product: catalog(2), quantity: 1 } as any).subscribe();
+      const removeLine = (id: number) =>
+        service.removeFromCart(
+          service.getCurrentState().items.find((item) => Number(item.product.id) === id)!.id,
+        ).subscribe();
+      const then = () => {
+        TestBed.tick();
+        settle();
+      };
+
+      beforeEach(() => {
+        // El servidor: cambia las líneas, deja el descuento en 0 y conserva el cupón.
+        let rows: any[] = [];
+        posApi.updateOrderItems.and.callFake((_id: number, items: any[]) => {
+          rows = items.map((item, index) => {
+            const price = Number(item.final_unit_price ?? item.unit_price);
+            return {
+              id: 100 + index, product_id: item.product_id, product_name: `P${item.product_id}`,
+              quantity: item.quantity, unit_price: price, final_unit_price: price,
+              total_price: price * item.quantity, tax_amount_item: 0, products: catalog(item.product_id),
+            };
+          });
+          return of({ id: 500 });
+        });
+        posApi.getOrderById.and.callFake(() => of({ data: {
+          ...order, discount_amount: 0, order_items: rows,
+          subtotal_amount: rows.reduce((total, row) => total + row.total_price, 0),
+        } }));
+      });
+
+      it('agregar conserva el cupón, no deja cobrar mientras recalcula y pide lo que se registra', () => {
+        add();
+        TestBed.tick();
+        expect(posApi.updateOrderItems).toHaveBeenCalledTimes(1);
+        expect(service.couponBlocksCharge()).toBeTrue();
+        settle();
+        expect(summary().total).toBe(18000);
+        expect(lastRequest().order_id).toBe(500);
+        service.markSaved({ subtotal_amount: 20000, discount_amount: 2000, tax_amount: 0 });
+        TestBed.tick();
+        expect(summary().total).toBe(18000);
+        expect(service.couponBlocksCharge()).toBeFalse();
+      });
+
+      it('quitar un producto recalcula el cupón', () => {
+        add();
+        then();
+        removeLine(2);
+        then();
+        expect(posApi.updateOrderItems).toHaveBeenCalledTimes(2);
+        expect(summary().total).toBe(9000);
+      });
+
+      it('cambiar un precio recalcula el cupón', () => {
+        const [item] = service.getCurrentState().items;
+        service.updateCartItemPrice({ itemId: item.id, finalPrice: 5000, reason: 'Convenio' }).subscribe();
+        then();
+        expect(posApi.updateOrderItems).toHaveBeenCalledTimes(1);
+        expect(summary().total).toBe(4500);
+      });
+
+      it('si deja de cumplir, se quita con aviso', () => {
+        add();
+        then();
+        validateCoupon.and.returnValue(rejection('CPN_MIN_001'));
+        removeLine(2);
+        then();
+        expect(service.getAppliedCoupon()).toBeNull();
+        expect(summary().total).toBe(10000);
+        expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.any(String), 'Se quitó el código DIEZ');
+      });
+
+      it('un cupón puesto y todavía sin guardar no se pierde', () => {
+        service.loadFromOrder({ ...order, discount_amount: 0, coupon_uses: [] }).subscribe();
+        TestBed.tick();
+        expect(service.getAppliedCoupon()).toBeNull();
+        applyTen();
+        posApi.getOrderById.and.callFake(() => of({ data: {
+          ...order, coupon_uses: [], discount_amount: 0, subtotal_amount: 20000,
+          order_items: [1, 2].map((id) => ({
+            ...order.order_items[0], id: 100 + id, product_id: id, products: catalog(id),
+          })),
+        } }));
+        add();
+        then();
+        expect(service.getAppliedCoupon()?.coupon_code).toBe('DIEZ');
+        expect(summary().total).toBe(18000);
+      });
+
+      it('un cupón que el cajero quitó no vuelve', () => {
+        service.removeCoupon().subscribe();
+        add();
+        then();
+        expect(service.getAppliedCoupon()).toBeNull();
+        expect(service.getCurrentState().hasUnsavedChanges).toBeTrue();
+        expect(summary().total).toBe(20000);
+      });
+
+      it('sin cupón, la orden sigue guardada', () => {
+        const plain = { ...order, discount_amount: 0, coupon_uses: [] };
+        service.loadFromOrder(plain).subscribe();
+        posApi.getOrderById.and.returnValue(of({ data: plain }));
+        add();
+        then();
+        expect(service.getCurrentState().hasUnsavedChanges).toBeFalsy();
+        expect(validateCoupon).not.toHaveBeenCalled();
+      });
+    });
+
+    it('al guardar agrega el descuento del cupón si la pantalla no lo tenía', () => {
+      service.loadFromOrder({ ...order, discount_amount: 0 }).subscribe();
+      expect(summary().total).toBe(10000);
+      service.markSaved({ subtotal_amount: 10000, discount_amount: 1000, tax_amount: 0 });
+      expect(summary().total).toBe(9000);
     });
   });
 });

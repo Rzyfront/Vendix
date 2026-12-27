@@ -144,17 +144,19 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
   let toastWarning: jasmine.Spy;
   let state: { items: unknown[]; linkedOrderId: number | null };
   let coupon: Subject<unknown>;
+  let couponBlocked: boolean;
 
   beforeEach(() => {
     state = { items: [{ id: 'l1', itemType: 'custom', product: {} }], linkedOrderId: null };
     coupon = new Subject<unknown>();
+    couponBlocked = false;
     printTicket = jasmine.createSpy('printTicket').and.resolveTo();
     toastError = jasmine.createSpy('error');
     toastWarning = jasmine.createSpy('warning');
     TestBed.configureTestingModule({
       imports: [PosCartModalComponent],
       providers: [
-        { provide: PosCartService, useValue: loose({ getCurrentState: () => state, applyCode: () => coupon }) },
+        { provide: PosCartService, useValue: loose({ getCurrentState: () => state, applyCode: () => coupon, couponBlocksCharge: () => couponBlocked }) },
         { provide: ToastService, useValue: loose({ error: toastError, warning: toastWarning }) },
         { provide: DialogService, useValue: loose({}) },
         {
@@ -178,6 +180,13 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
   it('imprime el ticket del carrito actual (mismo servicio que el carrito lateral)', async () => {
     await component.printTicket();
     expect(printTicket).toHaveBeenCalledOnceWith(state as never);
+    expect(component.ticketPrinting()).toBeFalse();
+  });
+
+  it('QUI-1435: con el cupón sin recalcular no imprime el descuento viejo', async () => {
+    couponBlocked = true;
+    await component.printTicket();
+    expect(printTicket).not.toHaveBeenCalled();
     expect(component.ticketPrinting()).toBeFalse();
   });
 
