@@ -216,6 +216,7 @@
 **/fiscal-operations/components/fiscal-calendar-change-dialog.component.spec.ts
 **/fiscal-operations/components/fiscal-dashboard.component.spec.ts
 **/fiscal-operations/components/fiscal-identity-panel.component.spec.ts
+**/fiscal-operations/components/store-rnt-card.component.spec.ts
 **/fiscal-operations/fiscal-core-shell.component.spec.ts
 **/fiscal-operations/fiscal-operations-org-amounts.component.spec.ts
 **/fiscal-operations/fiscal-operations.component.spec.ts
@@ -284,6 +285,7 @@
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
+**/orders/components/order-dispatch-flow/order-dispatch-flow.component.spec.ts
 **/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts
 **/orders/components/order-money-refund-modal/order-money-refund-modal.component.spec.ts
 **/orders/components/order-payment-modal/order-payment-modal.component.spec.ts
@@ -329,6 +331,7 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
+**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-discount-rows.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
@@ -632,6 +635,7 @@
 **/settings/general/components/notice-recipients/notice-recipients.component.spec.ts
 **/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
+**/settings/general/pages/hospitality-settings.page.spec.ts
 **/settings/imports/**/*.spec.ts
 **/settings/payments/payments-settings.component.spec.ts
 **/settings/print-formats/components/print-sections-editor/print-sections-editor.component.spec.ts

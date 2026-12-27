@@ -86,6 +86,7 @@
           [sortable]="true"
           [rowClass]="rowClassFn"
           (sort)="onSort($event)"
+          [rowFocusable]="true"
           (rowClick)="handleViewOrder($event.id)"
         ></app-table>
       </div>
@@ -210,6 +211,7 @@
           [sortable]="true"
           [rowClass]="rowClassFn"
           (sort)="onSort($event)"
+          [rowFocusable]="true"
           (rowClick)="handleViewOrder($event.id)"
         ></app-responsive-data-view>
 

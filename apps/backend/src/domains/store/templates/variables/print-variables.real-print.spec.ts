@@ -35,6 +35,7 @@
  */
 import { buildPrintVariableCatalog } from './print-variables.catalog';
 import { PrintTemplateCompilerService } from '../../print-formats/services/print-template-compiler.service';
+import { RNT_PRINT_FORMATS, withStoreRnt } from '../../print-formats/lib/print-rnt';
 import type { IDocumentDataProvider } from '../../print-formats/interfaces/document-data-provider.interface';
 import type { StandardPrintDataModel } from '../../print-formats/interfaces/standard-print-data.model';
 import { KitchenTicketDataProvider } from '../../print-formats/providers/kitchen-ticket.provider';
@@ -889,6 +890,10 @@ describe('variables de impresión vs papel real (QUI-1199 r6 H1/H8)', () => {
   beforeAll(async () => {
     for (const [format, factory] of Object.entries(FORMATS)) {
       const built = await factory();
+      // QUI-1441 — the gateway adds the store's RNT to these formats, not the provider.
+      if (RNT_PRINT_FORMATS.has(format)) {
+        built.documents = built.documents.map((document) => withStoreRnt(document, '12345'));
+      }
       cases.set(format, built);
       for (const variable of catalogVariables(format, built.provider)) {
         if (variable.collection || variable.kind === 'list') continue;

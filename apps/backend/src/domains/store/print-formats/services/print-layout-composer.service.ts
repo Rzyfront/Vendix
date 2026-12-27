@@ -903,6 +903,7 @@ export class PrintLayoutComposerService {
 
     const nitVal = mode === 'tokenized' ? '<span class="vendix-token-pill" data-token="store.tax_id">&#123;&#123; store.tax_id &#125;&#125;</span>' : `${nitLabel}: ${this.compiler.escapeHtml(store.tax_id || '')}`;
     const nit = isNitActive && (store.tax_id || mode === 'tokenized') ? `<div class="store-nit" data-element-id="f_nit" data-section-id="sec_header" data-token="store.tax_id">${nitVal}</div>` : '';
+    const rnt = this.renderStoreRnt(section, store, mode);
 
     // Num. 12 art. 11 Res. DIAN 000165/2023 — «cuando corresponda». Sin ninguna
     // de las cuatro calidades, `store.fiscal_qualities` llega `undefined` y el
@@ -925,7 +926,7 @@ export class PrintLayoutComposerService {
     const extraHeader = this.renderExtraSectionFields(section, data, mode, [
       'f_logo', 'store.logo_url', 'f_name', 'store.name', 'store_name',
       'f_legal', 'store.legal_name', 'store_legal_name',
-      'f_nit', 'store.tax_id', 'store_tax_id',
+      'f_nit', 'store.tax_id', 'store_tax_id', 'f_rnt', 'store.rnt',
       'f_regime', 'store.fiscal_qualities', 'store.tax_regime', 'store_regime',
       'f_addr', 'store.address', 'store_address',
       'f_phone', 'store.phone', 'store_phone',
@@ -936,7 +937,7 @@ export class PrintLayoutComposerService {
         ${logo}
         ${name}
         ${legalName}
-        ${nit}
+        ${nit}${rnt}
         ${regime}
         ${addr}
         ${phone}
@@ -944,6 +945,20 @@ export class PrintLayoutComposerService {
         ${companyBlock}
       </div>
     `;
+  }
+
+  /**
+   * QUI-1441 — «RNT 12345» bajo el NIT. Sin RNT no emite nada, tampoco en el
+   * editor: la tienda que no lo tiene no ve ningún cambio.
+   */
+  private renderStoreRnt(section: any, store: any, mode: 'dummy' | 'tokenized'): string {
+    if (!store.rnt || !this.isFieldActive(section, 'f_rnt')) return '';
+    const label = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_rnt', 'RNT'));
+    const value =
+      mode === 'tokenized'
+        ? '<span class="vendix-token-pill" data-token="store.rnt">&#123;&#123; store.rnt &#125;&#125;</span>'
+        : `${label} ${this.compiler.escapeHtml(store.rnt)}`;
+    return `<div class="store-rnt" data-element-id="f_rnt" data-section-id="sec_header" data-token="store.rnt">${value}</div>`;
   }
 
   private renderFiscalHeaderSection(
@@ -991,6 +1006,7 @@ export class PrintLayoutComposerService {
 
     const nitVal = mode === 'tokenized' ? '<span class="vendix-token-pill" data-token="store.tax_id">&#123;&#123; store.tax_id &#125;&#125;</span>' : `${nitLabel}: ${this.compiler.escapeHtml(store.tax_id || '')}`;
     const nit = isNitActive && (store.tax_id || mode === 'tokenized') ? `<div class="store-nit" data-element-id="f_nit" data-section-id="sec_header" data-token="store.tax_id">${nitVal}</div>` : '';
+    const rnt = this.renderStoreRnt(section, store, mode);
 
     // Num. 12 art. 11 Res. DIAN 000165/2023 — «cuando corresponda». Sin ninguna
     // de las cuatro calidades, `store.fiscal_qualities` llega `undefined` y el
@@ -1065,7 +1081,7 @@ export class PrintLayoutComposerService {
     const extraFiscalHeader = this.renderExtraSectionFields(section, data, mode, [
       'f_logo', 'store.logo_url',
       'f_name', 'store.name', 'store_name', 'f_legal', 'store.legal_name',
-      'f_nit', 'store.tax_id', 'f_regime', 'store.fiscal_qualities', 'store.tax_regime',
+      'f_nit', 'store.tax_id', 'f_rnt', 'store.rnt', 'f_regime', 'store.fiscal_qualities', 'store.tax_regime',
       'f_addr', 'store.address', 'f_phone', 'store.phone',
     ]);
 
@@ -1075,7 +1091,7 @@ export class PrintLayoutComposerService {
           ${logo}
           ${name}
           ${legalName}
-          ${nit}
+          ${nit}${rnt}
           ${regime}
           ${addr}
           ${phone}
@@ -1097,7 +1113,7 @@ export class PrintLayoutComposerService {
           ${logo}
           ${name}
           ${legalName}
-          ${nit}
+          ${nit}${rnt}
           ${regime}
           ${addr}
           ${phone}
