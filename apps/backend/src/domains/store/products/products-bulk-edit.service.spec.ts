@@ -499,7 +499,7 @@ describe('ProductsBulkEditService', () => {
       );
 
       expect(result.items[0].status).toBe('warning');
-      expect(result.items[0].message).toContain('Insumo puro');
+      expect(result.items[0].message).toContain('Insumo que no se vende');
       // Las neutralizaciones del sanitizer son cambios reales: deben verse.
       const diffByField = new Map(
         result.items[0].changes.map((change) => [change.field, change]),

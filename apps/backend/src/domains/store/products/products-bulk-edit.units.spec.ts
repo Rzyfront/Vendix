@@ -697,4 +697,116 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
     expect(row).toMatchObject({ status: 'error', message: expect.stringContaining('Vuelve a previsualizar') });
     expect(tables.products[0].cost_price).toBe(8);
   });
+
+  describe('«¿Para qué es este producto?» en grupo', () => {
+    const SUPPLY = {
+      usage_nature: 'supply',
+      is_ingredient: true,
+      is_sellable: false,
+      is_combo: false,
+      base_price: 0,
+      sale_price: 0,
+      is_on_sale: false,
+      is_featured: false,
+      available_for_ecommerce: false,
+      allow_pos_price_override: false,
+      has_multiple_price_tiers: false,
+    };
+    const SALE = {
+      ...SUPPLY,
+      usage_nature: 'sale',
+      is_ingredient: false,
+      is_sellable: true,
+      base_price: 12000,
+    };
+    const PUBLISH = { usage_nature: 'sale', available_for_ecommerce: true };
+    const inKg = () => ({
+      product_sale_uoms: [
+        { product_id: 1, uom_id: 2, is_principal: true, uom: { name: 'Kilogramo' } },
+      ],
+    });
+    /** Todo lo que la vista previa anuncia es lo que queda guardado. */
+    const runExact = async (product: Row, changes: Row, extra?: Record<string, Row[]>) => {
+      const result = await run(product, changes, extra);
+      for (const { field, next } of result.preview.changes) {
+        if (field === 'sale_uoms') continue;
+        expect({ [field]: result.saved[field] }).toEqual({ [field]: next });
+      }
+      return result;
+    };
+
+    it.each([
+      ['un insumo', {}],
+      // Anterior a esta opción: la lista y la ficha ya lo muestran como Insumo.
+      ['un insumo antiguo', { usage_nature: 'sale' }],
+      ['uno de uso interno', { usage_nature: 'internal_use', is_ingredient: false }],
+    ])('%s pasa a Venta y queda publicado, como dice la vista previa', async (_name, own) => {
+      const { preview, saved } = await runExact({ ...SUPPLY, ...own, base_price: 5000 }, PUBLISH);
+      expect(saved).toMatchObject({
+        usage_nature: 'sale',
+        is_sellable: true,
+        is_ingredient: false,
+        available_for_ecommerce: true,
+      });
+      expect(preview.changes).toContainEqual({
+        field: 'available_for_ecommerce',
+        current: false,
+        next: true,
+      });
+      expect(preview.status).toBe('ok');
+    });
+
+    it('avisa si queda a la venta con precio $0, y no si el lote trae precio', async () => {
+      const free = await runExact(SUPPLY, { usage_nature: 'sale' });
+      expect(free.preview).toMatchObject({
+        status: 'warning',
+        message: expect.stringContaining('precio $0'),
+      });
+      const priced = await runExact(SUPPLY, { usage_nature: 'sale', base_price: 3000 });
+      expect(priced.preview.status).toBe('ok');
+      expect(priced.saved.base_price).toBe(3000);
+    });
+
+    it('la salsa (de venta y también insumo) no promete publicarse y dice por qué', async () => {
+      const { preview, saved } = await runExact({ ...SALE, is_ingredient: true }, PUBLISH);
+      expect(saved).toMatchObject({ is_ingredient: true, available_for_ecommerce: false });
+      expect(preview.changes).toEqual([]);
+      expect(preview.message).toContain('También es insumo');
+    });
+
+    it.each([
+      ['supply', 'physical'],
+      ['internal_use', 'prepared'],
+    ])('un combo que pasa a %s deja de ser combo, como en la ficha', async (usage_nature, type) => {
+      const { preview, saved } = await runExact(
+        { ...SALE, product_type: 'prepared', is_combo: true },
+        { usage_nature },
+      );
+      expect(saved).toMatchObject({ usage_nature, product_type: type, is_combo: false });
+      expect(preview.changes).toContainEqual({ field: 'is_combo', current: true, next: false });
+    });
+
+    it('al pasar a Insumo la vista previa muestra que pierde su unidad de venta', async () => {
+      const { preview, tables } = await runExact(
+        { ...SALE, ...inGrams },
+        { usage_nature: 'supply' },
+        inKg(),
+      );
+      expect(tables.product_sale_uoms).toEqual([]);
+      expect(preview.changes).toContainEqual({
+        field: 'sale_uoms',
+        current: [{ id: 2, name: 'Kilogramo', is_principal: true }],
+        next: null,
+      });
+      expect(preview.message).not.toContain('is_ingredient');
+    });
+
+    it('un insumo no promete unidad de venta, y repetir el cambio es «Ya estaba así»', async () => {
+      const first = await runExact(SUPPLY, KG, { product_sale_uoms: [] });
+      expect(first.preview.changes.map((c) => c.field)).not.toContain('sale_uoms');
+      expect(first.tables.product_sale_uoms).toEqual([]);
+      const again = await runExact({ ...first.saved }, KG, { product_sale_uoms: [] });
+      expect(again.preview).toMatchObject({ status: 'ok', changes: [] });
+    });
+  });
 });

@@ -43,9 +43,11 @@ import {
 import { BrandActionMode } from './dto/bulk-edit-products.dto';
 import {
   applyUsageNatureRules,
+  isNeverSellable,
   isSaleNature,
   USAGE_NATURE_LABELS,
   UsageNature,
+  usageNatureCompanions,
 } from './services/product-usage-nature.util';
 import {
   findProductTaxComboViolation,
@@ -542,7 +544,10 @@ export class ProductsBulkEditService {
 
     // --- Clasificación ----------------------------------------------------
     const tierChangedIds = new Set<number>();
-    const saleUoms = await this.loadSaleUomState(dto.changes, editableIds);
+    const saleUoms = await this.loadSaleUomState(
+      dto.changes,
+      products.filter((product) => product.state !== ProductState.ARCHIVED),
+    );
     const costUnits = await this.loadAdjustCostUnits(dto.changes, products);
     const classify = async (id: number): Promise<BulkEditPreviewItemDto> => {
       const product = productById.get(id);
@@ -626,13 +631,6 @@ export class ProductsBulkEditService {
       };
       const changes = this.buildDiff(product, effective.payload);
       this.describeCostDiff(changes, rehearsal.costUnits);
-
-      if (saleUoms) {
-        const current = saleUoms.current.get(product.id) ?? [];
-        if (JSON.stringify(current) !== JSON.stringify(saleUoms.next)) {
-          changes.push({ field: 'sale_uoms', current, next: saleUoms.next });
-        }
-      }
 
       if (bulkTiers && tierState && tierPlan?.setChanged) {
         const currentIds = tierState.assigned.get(product.id) ?? [];
@@ -765,6 +763,26 @@ export class ProductsBulkEditService {
         Object.keys(adjustPlan?.values ?? {}).length === 0 &&
         Object.keys(tierPlan?.payload ?? {}).length === 0;
 
+      // Un insumo no lleva unidades de venta: `update()` las vacía aunque el
+      // lote pida otras o no las mencione.
+      if (saleUoms && !noOpWrite) {
+        const current = saleUoms.current.get(product.id) ?? [];
+        if (effective.neutralized) {
+          if (current.length > 0) {
+            changes.push({ field: 'sale_uoms', current, next: null });
+          }
+        } else if (
+          saleUoms.requested &&
+          JSON.stringify(current) !== JSON.stringify(saleUoms.requested)
+        ) {
+          changes.push({
+            field: 'sale_uoms',
+            current,
+            next: saleUoms.requested,
+          });
+        }
+      }
+
       // QUI-754 — un ajuste cuyo resultado no cabe en la columna no se aplica.
       // Va ANTES de detectFailure: apply() lanza el desborde antes de llamar a
       // `update()`, así que una fila con dos problemas da el mismo código y
@@ -856,6 +874,8 @@ export class ProductsBulkEditService {
         batch,
         ingredientCapableStores,
         activeRecipeProductIds,
+        { ...dto.changes, ...adjustPlan?.values },
+        changes.length > 0,
       );
 
       if (taxAction && bulkTax) {
@@ -890,13 +910,15 @@ export class ProductsBulkEditService {
         );
       }
 
-      if (saleUoms) {
-        const notice = this.priceUnitNotice(
-          product,
-          saleUoms.current.get(product.id) ?? [],
-          saleUoms.next,
-          effective.payload,
-        );
+      if (saleUoms?.requested) {
+        const notice = effective.neutralized
+          ? null
+          : this.priceUnitNotice(
+              product,
+              saleUoms.current.get(product.id) ?? [],
+              saleUoms.requested,
+              effective.payload,
+            );
         if (notice) warnings.push(notice);
       } else if (rehearsal.priceUnit) {
         const notice = this.stockUnitPriceNotice(
@@ -1001,6 +1023,11 @@ export class ProductsBulkEditService {
         // Tarifas: mismo cálculo de neutralización y flag que el preview.
         store_id: true,
         usage_nature: true,
+        // Lo que acompaña a la naturaleza (`usageNatureCompanions`).
+        is_sellable: true,
+        is_ingredient: true,
+        is_combo: true,
+        product_type: true,
         has_multiple_price_tiers: true,
         state: true,
         // QUI-753/754 — marca actual y valores base de los ajustes relativos.
@@ -1155,6 +1182,12 @@ export class ProductsBulkEditService {
         }
 
         const row = rowById.get(id);
+        if (row) {
+          Object.assign(
+            productPayload,
+            usageNatureCompanions(productPayload, row),
+          );
+        }
 
         // QUI-753 — categorías: MISMO resolvedor que el preview; solo viaja si
         // el conjunto cambia (añadir lo ya asignado no reescribe nada).
@@ -2032,14 +2065,14 @@ export class ProductsBulkEditService {
    */
   private sanitizeIngredientPayload(
     payload: Record<string, any>,
+    existingIsIngredient?: boolean | null,
   ): EffectiveChanges {
     const isPure = !!payload.is_ingredient && payload.is_sellable === false;
     if (!isPure) {
       // Regla del dueño: todo insumo (vendible o no) queda fuera de ecommerce.
-      // Las filas que YA son insumo y el lote no marca como tal las cubre
-      // ProductsService.update() (que lee is_ingredient del producto existente);
-      // aquí solo se refleja el caso del lote que deja is_ingredient=true.
-      if (payload.is_ingredient === true) {
+      // Si el lote no trae `is_ingredient` se hereda el del producto, igual que
+      // `update()`; en el paso de lote todavía no hay producto.
+      if ((payload.is_ingredient ?? existingIsIngredient) === true) {
         return {
           payload: {
             ...payload,
@@ -2138,7 +2171,10 @@ export class ProductsBulkEditService {
     ingredientCapableStores: Map<number, boolean>,
   ): EffectiveChanges {
     const gated = this.enforceIngredientCapability(
-      batch.payload,
+      {
+        ...batch.payload,
+        ...usageNatureCompanions(batch.payload, product),
+      },
       product.store_id,
       ingredientCapableStores,
     );
@@ -2148,6 +2184,7 @@ export class ProductsBulkEditService {
     // re-sanitize. Sin esto el preview anunciaría cambios que el apply no hace.
     const natured = this.sanitizeIngredientPayload(
       applyUsageNatureRules(resanitized.payload, product.usage_nature),
+      product.is_ingredient,
     );
     // El sanitizer de lote ya pudo haber neutralizado precios ANTES del gate, y
     // el gate no revierte esa neutralización: se persiste igual. Se propaga el
@@ -2475,13 +2512,24 @@ export class ProductsBulkEditService {
     return `Costo de sus variantes en la nueva unidad de inventario: ${shown}${rest > 0 ? ` y ${rest} más` : ''}.`;
   }
 
-  /** Unidades de venta actuales y pedidas, con nombre, para el diff. */
+  /**
+   * Unidades de venta actuales y pedidas, con nombre, para el diff. También se
+   * leen sin pedirlas si algún producto puede quedar como insumo: las pierde.
+   */
   private async loadSaleUomState(
     changes: BulkEditableChangesDto,
-    productIds: number[],
-  ): Promise<{ current: Map<number, SaleUomDiff[]>; next: SaleUomDiff[] } | null> {
+    products: ProductRow[],
+  ): Promise<{
+    current: Map<number, SaleUomDiff[]>;
+    requested: SaleUomDiff[] | null;
+  } | null> {
     const requested = changes.sale_uoms;
-    if (!requested || productIds.length === 0) return null;
+    const mayDrop =
+      changes.usage_nature === 'supply' ||
+      changes.is_ingredient === true ||
+      products.some((product) => product.usage_nature === 'supply');
+    if ((!requested && !mayDrop) || products.length === 0) return null;
+    const productIds = products.map((product) => product.id);
     const [rows, catalog] = await Promise.all([
       this.prisma.product_sale_uoms.findMany({
         where: { product_id: { in: productIds } },
@@ -2493,7 +2541,7 @@ export class ProductsBulkEditService {
         },
       }),
       this.prisma.units_of_measure.findMany({
-        where: { id: { in: requested.map((row) => row.uom_id) } },
+        where: { id: { in: (requested ?? []).map((row) => row.uom_id) } },
         select: { id: true, name: true },
       }),
     ]);
@@ -2513,13 +2561,14 @@ export class ProductsBulkEditService {
     for (const list of current.values()) list.sort(byPrincipal);
     return {
       current,
-      next: requested
-        .map((row) => ({
-          id: row.uom_id,
-          name: nameById.get(row.uom_id) ?? `Unidad ${row.uom_id}`,
-          is_principal: row.is_principal === true,
-        }))
-        .sort(byPrincipal),
+      requested:
+        requested
+          ?.map((row) => ({
+            id: row.uom_id,
+            name: nameById.get(row.uom_id) ?? `Unidad ${row.uom_id}`,
+            is_principal: row.is_principal === true,
+          }))
+          .sort(byPrincipal) ?? null,
     };
   }
 
@@ -2614,6 +2663,9 @@ export class ProductsBulkEditService {
     batch: EffectiveChanges,
     ingredientCapableStores: Map<number, boolean>,
     activeRecipeProductIds: Set<number>,
+    /** Lo pedido, antes de neutralizar, con los ajustes ya calculados. */
+    asked: Record<string, any>,
+    hasChanges: boolean,
   ): string[] {
     const warnings: string[] = [];
 
@@ -2643,6 +2695,25 @@ export class ProductsBulkEditService {
       (effective.payload[field] !== undefined
         ? effective.payload[field]
         : product[field]) as T;
+    // Pasar a Insumo dejó el precio en 0; al volver a Venta se vendería gratis.
+    if (
+      isNeverSellable(product) &&
+      isSaleNature(nextNature) &&
+      next('is_sellable') !== false &&
+      !(Number(next('base_price') ?? 0) > 0)
+    ) {
+      warnings.push('Queda a la venta con precio $0: escríbele un precio.');
+    }
+    if (
+      isSaleNature(nextNature) &&
+      !effective.neutralized &&
+      next('is_ingredient') === true &&
+      (asked.available_for_ecommerce === true || asked.is_featured === true)
+    ) {
+      warnings.push(
+        'También es insumo: no se publica ni se destaca en la tienda en línea.',
+      );
+    }
     const requested = (field: string) =>
       batch.payload[field] !== undefined && batch.payload[field] !== null;
     if (
@@ -2685,16 +2756,21 @@ export class ProductsBulkEditService {
       effective.payload.is_ingredient !== true
     ) {
       warnings.push(
-        'Las industrias de esta tienda no admiten insumos: "is_ingredient" se guardará como falso.',
+        'Las industrias de esta tienda no admiten insumos: «Es insumo» quedará apagado.',
       );
     }
 
-    // `sanitizeIngredientPayload()` ya anuló precios y flags de venta.
-    if (effective.neutralized) {
+    // `sanitizeIngredientPayload()` ya anuló precios y flags de venta. Se dice
+    // solo si algo cambia o si el lote pidió venderlo: repetir el mismo cambio
+    // en un insumo es «Ya estaba así».
+    const asksToSell =
+      !!asked.price_tier_action ||
+      Number(asked.base_price ?? 0) > 0 ||
+      Number(asked.sale_price ?? 0) > 0 ||
+      BULK_SALE_FIELDS.some((field) => !!asked[field]);
+    if (effective.neutralized && (hasChanges || asksToSell)) {
       warnings.push(
-        'Insumo puro (is_ingredient + no vendible): se anularán precio base, precio de oferta, "en oferta", ' +
-          'override de precio en POS, tramos de precio (incluidas sus asignaciones), disponibilidad en ecommerce, ' +
-          'destacado y el link de compra online.',
+        'Insumo que no se vende: queda con precio $0, sin oferta, tarifas, unidad de venta ni enlace de compra, y fuera de la tienda en línea.',
       );
     }
 

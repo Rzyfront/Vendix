@@ -494,6 +494,7 @@ export class BulkConfirmModalComponent {
 
 /** Qué significa «vacío» en cada campo de QUI-1410. */
 const NULL_VALUE_LABELS: Readonly<Record<string, string>> = {
+  sale_uoms: 'No se vende',
   fiscal_category_code: 'Sin categoría fiscal',
   production_site: 'Sin definir',
   production_plant_id: 'Planta principal',
