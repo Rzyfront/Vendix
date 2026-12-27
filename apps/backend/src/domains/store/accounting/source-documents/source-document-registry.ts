@@ -295,6 +295,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'bank_reconciliation.rounding': doc('Redondeo de conciliación bancaria', null),
 };
 
+/** `source_type` de un asiento escrito por una persona, sin documento. */
+export const MANUAL_SOURCE_TYPE = 'manual_journal_entry';
+
 /** `source_type` de las reversiones genéricas: `source_id` = asiento original. */
 export const REVERSAL_SOURCE_TYPE = 'reversal';
 

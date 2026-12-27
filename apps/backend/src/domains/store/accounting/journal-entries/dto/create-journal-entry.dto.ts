@@ -16,6 +16,7 @@ import { SOURCE_DOCUMENT_TYPES } from '../../source-documents/source-document-re
 
 export enum EntryTypeEnum {
   MANUAL = 'manual',
+  ADJUSTMENT = 'adjustment',
   AUTO_INVOICE = 'auto_invoice',
   AUTO_PAYMENT = 'auto_payment',
   AUTO_EXPENSE = 'auto_expense',

@@ -6,6 +6,7 @@ import {
   ENTRY_STATUS_LABELS,
   ENTRY_TYPE_LABELS,
   INVOICE_TYPE_LABELS,
+  MANUAL_SOURCE_TYPE,
   REVERSAL_SOURCE_TYPE,
   SOURCE_DOCUMENT_TYPES,
   SourceDocumentRoute,
@@ -411,7 +412,11 @@ export class SourceDocumentResolverService {
         }
       } else if (catalog && !catalog.document_type && catalog.label !== MANUAL_LABEL) {
         described = this.plain('typed', catalog.label, reversal_of_entry_number);
-      } else if (e.entry_type === 'manual' || source.entry_type === 'manual') {
+      } else if (
+        source.source_type === MANUAL_SOURCE_TYPE ||
+        e.entry_type === 'manual' ||
+        source.entry_type === 'manual'
+      ) {
         described = this.plain('manual', MANUAL_LABEL, reversal_of_entry_number);
       } else {
         described = this.plain('without_source', WITHOUT_SOURCE_LABEL, reversal_of_entry_number);
@@ -807,12 +812,14 @@ export class SourceDocumentResolverService {
     };
   }
 
-  /** Asientos manuales sin documento elegido. */
+  /** Asientos manuales sin documento elegido, también los de tipo «Ajuste». */
   manualWhere(): Prisma.accounting_entriesWhereInput {
     return {
-      entry_type: 'manual',
       source_document_type: null,
-      ...this.unresolvedSourceWhere(),
+      OR: [
+        { entry_type: 'manual', ...this.unresolvedSourceWhere() },
+        { source_type: MANUAL_SOURCE_TYPE },
+      ],
     };
   }
 

@@ -22,6 +22,7 @@ import {
   SourceDocumentResolverService,
 } from '../source-documents/source-document-resolver.service';
 import {
+  MANUAL_SOURCE_TYPE,
   SOURCE_DOCUMENT_TYPES,
   SourceDocumentType,
   getSourceTypeEntry,
@@ -260,7 +261,8 @@ type RawReader = Pick<Prisma.TransactionClient, '$queryRaw'>;
 /**
  * §6.3 «Saldo inicial existente»: the single predicate, for the preview and
  * again under `je-opening`, whatever the date. The old way left no mark, so a
- * legacy opening is recognized by its shape: manual, without source, with
+ * legacy opening is recognized by its shape: written by hand (manual without
+ * source, or an adjustment marked `manual_journal_entry`), with
  * lines in classes 1, 2 AND 3 and at least 8 accounts.
  */
 export async function findExistingOpenings(
@@ -288,7 +290,8 @@ export async function findExistingOpenings(
       AND e.accounting_entity_id = ${scope.accounting_entity_id}
       AND e.status <> 'voided'
       AND (e.source_type = ${OPENING_SOURCE_TYPE}
-        OR (e.source_type IS NULL AND e.entry_type = 'manual'))
+        OR (e.source_type IS NULL AND e.entry_type = 'manual')
+        OR (e.source_type = ${MANUAL_SOURCE_TYPE} AND e.entry_type = 'adjustment'))
     GROUP BY e.id
     HAVING e.source_type = ${OPENING_SOURCE_TYPE}
       OR (COUNT(DISTINCT l.account_id) >= ${IMPORT_OPENING_LEGACY_MIN_ACCOUNTS}
@@ -645,11 +648,14 @@ export class JournalEntriesService {
       // QUI-1112 (FQ7): sin documento origen, el asiento es una «Nota de
       // contabilidad» (ajustes, saldos iniciales, cierres) y su soporte es el
       // concepto: nunca queda sin explicación.
-      const is_manual = (dto.entry_type ?? 'manual') === 'manual';
-      if (is_manual && !dto.description?.trim()) {
+      const entry_type = dto.entry_type ?? 'manual';
+      const is_adjustment = entry_type === 'adjustment';
+      if ((entry_type === 'manual' || is_adjustment) && !dto.description?.trim()) {
         throw new VendixHttpException(ErrorCodes.ACC_NOTE_CONCEPT_REQUIRED);
       }
-      return none;
+      // Los ajustes automáticos comparten tipo: la marca dice que este lo
+      // escribió una persona. «Manual» no la necesita y queda como siempre.
+      return is_adjustment ? { ...none, source_type: MANUAL_SOURCE_TYPE } : none;
     }
     const document = await this.source_documents.findDocument(
       this.raw(),
