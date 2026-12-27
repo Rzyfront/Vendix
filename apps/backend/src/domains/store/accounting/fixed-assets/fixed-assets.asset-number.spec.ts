@@ -66,7 +66,7 @@ function build(fiscal_scope: 'STORE' | 'ORGANIZATION', keys = KEYS_AFTER_FIX) {
     },
   };
   const fiscal = { getFiscalScope: jest.fn().mockResolvedValue(fiscal_scope) };
-  const service = new FixedAssetsService(prisma, {} as any, { emit: jest.fn() } as any, fiscal as any);
+  const service = new FixedAssetsService(prisma, {} as any, { emit: jest.fn() } as any, fiscal as any, {} as any);
   const createIn = (store_id: number) =>
     RequestContextService.run(
       { organization_id: ORG, store_id, user_id: 9, app_type: 'STORE_ADMIN' } as any,

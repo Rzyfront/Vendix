@@ -568,9 +568,19 @@ loadAssets(): void {
         month: Number(this.depreciation_month())})
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.is_running_depreciation.set(false);
           this.show_depreciation_dialog.set(false);
+          const retried = Number(res?.data?.entries_retried) || 0;
+          if (retried > 0) {
+            this.toast_service.info(
+              retried === 1
+                ? 'Se envió de nuevo 1 asiento de este mes que no se había registrado.'
+                : `Se enviaron de nuevo ${retried} asientos de este mes que no se habían registrado.`,
+              undefined,
+              5000,
+            );
+          }
           this.loadAssets();
         },
         error: (err) => {

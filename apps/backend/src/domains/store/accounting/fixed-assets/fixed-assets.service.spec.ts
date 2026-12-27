@@ -33,6 +33,7 @@ describe('FixedAssetsService — activos de la organización', () => {
       },
       depreciation_entries: { findMany: jest.fn().mockResolvedValue([]) },
       fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+      withoutScope: () => prisma,
     };
     const emitter = { emit: jest.fn() };
     return {
@@ -43,6 +44,7 @@ describe('FixedAssetsService — activos de la organización', () => {
         {} as any,
         emitter as any,
         { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+        { retryFailedSources: jest.fn().mockResolvedValue(0) } as any,
       ),
     };
   };
@@ -207,6 +209,7 @@ describe('FixedAssetsService — activos de la organización', () => {
         $transaction: jest.fn((fn: any) => fn(tx)),
         withoutScope: () => ({
           stores: { findMany: jest.fn().mockResolvedValue([{ id: 2 }, { id: 3 }]) },
+          depreciation_entries: { findMany: jest.fn().mockResolvedValue([]) },
         }),
       };
       const calculator = { calculateMonthlyAmount: jest.fn(() => 100) };
@@ -223,6 +226,7 @@ describe('FixedAssetsService — activos de la organización', () => {
             getFiscalScope: jest.fn().mockResolvedValue('STORE'),
             findFiscalAccountingEntityId: jest.fn(async ({ store_id }: any) => store_id * 10),
           } as any,
+          { retryFailedSources: jest.fn().mockResolvedValue(0) } as any,
         ),
       };
     };
@@ -502,6 +506,7 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
         }),
       },
     };
+    const saved = jest.fn(async (_query: any) => rows.map(({ id }) => ({ id })));
     const prisma: any = {
       fiscal_periods: { findFirst: jest.fn().mockResolvedValue(closed_period) },
       fixed_assets: {
@@ -520,8 +525,12 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
         ),
       },
       $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),
-      withoutScope: () => ({ stores: { findMany: jest.fn() } }),
+      withoutScope: () => ({
+        stores: { findMany: jest.fn() },
+        depreciation_entries: { findMany: saved },
+      }),
     };
+    const failures = { retryFailedSources: jest.fn().mockResolvedValue(0) };
     const events = { emit: jest.fn() };
     const service = new FixedAssetsService(
       prisma,
@@ -531,12 +540,13 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
         getFiscalScope: jest.fn().mockResolvedValue('STORE'),
         findFiscalAccountingEntityId: jest.fn().mockResolvedValue(20),
       } as any,
+      failures as any,
     );
     const run = (month: number) =>
       RequestContextService.run(ctx, () =>
         service.runMonthlyDepreciation({ year: 2027, month } as any),
       );
-    return { service, prisma, asset, events, rows, tx, run };
+    return { service, prisma, asset, events, failures, saved, rows, tx, run };
   };
 
   it('three months → three depreciation rows and three events, each with its own key', async () => {
@@ -628,6 +638,36 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     expect(rows).toHaveLength(1);
     expect(second.assets_processed).toBe(0);
     expect(events.emit.mock.calls.filter(([name]) => name === 'depreciation.posted')).toHaveLength(1);
+  });
+
+  /** QUI-1401: a close right after the save rejects the entry; the row exists. */
+  it('repeating a month sends its rejected entries back, also when the asset is fully depreciated', async () => {
+    const { asset, events, failures, saved, rows, run } = build();
+    asset.useful_life_months = 1;
+    await run(1);
+    expect(asset.status).toBe('fully_depreciated');
+    failures.retryFailedSources.mockResolvedValue(1);
+
+    const second = await run(1);
+
+    expect(second).toMatchObject({ assets_processed: 0, entries_retried: 1 });
+    expect(failures.retryFailedSources).toHaveBeenLastCalledWith(
+      1, 'depreciation.period', [100], 'http:contabilidad/depreciar',
+    );
+    // Only this store, and never a retired or disposed asset.
+    expect(saved.mock.calls[1][0].where).toMatchObject({
+      period_date: new Date(2027, 0, 1),
+      fixed_asset: { organization_id: 1, store_id: 2, status: { in: ['active', 'fully_depreciated'] } },
+    });
+    expect(rows).toHaveLength(1);
+    expect(events.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('if the queue is down, the depreciation still runs', async () => {
+    const { failures, rows, run } = build();
+    failures.retryFailedSources.mockRejectedValue(new Error('redis'));
+    await expect(run(1)).resolves.toMatchObject({ assets_processed: 1, entries_retried: 0 });
+    expect(rows).toHaveLength(1);
   });
 
   it('a period being closed is rejected too, before any write', async () => {

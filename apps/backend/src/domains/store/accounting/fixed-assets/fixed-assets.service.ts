@@ -9,6 +9,7 @@ import {
   ORGANIZATION_OWNED_LABEL,
   isOrganizationOwnedForStore,
 } from '../../../../common/helpers/store-visibility.helper';
+import { AccountingEntryFailureService } from '../auto-entries/accounting-entry-failure.service';
 import { DepreciationCalculatorService } from './depreciation-calculator.service';
 import {
   DEPRECIATION_TX_TIMEOUT_MS,
@@ -30,6 +31,7 @@ export class FixedAssetsService {
     private readonly calculator: DepreciationCalculatorService,
     private readonly event_emitter: EventEmitter2,
     private readonly fiscal_scope_service: FiscalScopeService,
+    private readonly entry_failures: AccountingEntryFailureService,
   ) {}
 
   private getContext() {
@@ -415,6 +417,12 @@ export class FixedAssetsService {
       },
     });
 
+    const entries_retried = await this.retryRejectedEntries(
+      context.organization_id,
+      request_store_id,
+      period_date,
+    );
+
     const results: Array<{
       asset_id: number;
       asset_number: string;
@@ -576,8 +584,49 @@ export class FixedAssetsService {
       period: `${year}-${String(month).padStart(2, '0')}`,
       assets_processed: results.length,
       total_depreciation: results.reduce((sum, r) => sum + r.amount, 0),
+      entries_retried,
       details: results,
     };
+  }
+
+  /**
+   * QUI-1401: a close that lands right after the depreciation is saved rejects
+   * its journal entry, and nothing retries it. Running the month again, now
+   * open, sends that entry back to the queue; the queue never duplicates it.
+   * A retired or disposed asset is left out: its disposal entry already
+   * settled the whole accumulated value.
+   */
+  private async retryRejectedEntries(
+    organization_id: number | undefined,
+    store_id: number | null,
+    period_date: Date,
+  ): Promise<number> {
+    if (!organization_id) return 0;
+    try {
+      const rows = await this.prisma.withoutScope().depreciation_entries.findMany({
+        where: {
+          period_date,
+          fixed_asset: {
+            organization_id,
+            status: { in: ['active', 'fully_depreciated'] },
+            ...(store_id != null && { store_id }),
+          },
+        },
+        select: { id: true },
+      });
+      return await this.entry_failures.retryFailedSources(
+        organization_id,
+        'depreciation.period',
+        rows.map((row) => row.id),
+        'http:contabilidad/depreciar',
+      );
+    } catch (error) {
+      // The failures stay recorded: the depreciation itself must not stop.
+      this.logger.error(
+        `Could not retry the rejected depreciation entries: ${(error as Error).message}`,
+      );
+      return 0;
+    }
   }
 
   async getAssetReport() {
