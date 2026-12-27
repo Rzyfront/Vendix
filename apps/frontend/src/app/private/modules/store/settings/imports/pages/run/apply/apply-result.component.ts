@@ -209,6 +209,21 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
             </div>
           </section>
         }
+        @if (loadedWithNotice(); as count) {
+          <section
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm"
+            data-testid="loaded-with-notice"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <div class="flex min-w-0 flex-col gap-1">
+              <p class="font-medium text-text-primary">{{ copy.loadedWithNotice(count) }}</p>
+              <p class="text-text-primary">{{ copy.loadedWithNoticeText }}</p>
+              @if (canDownloadErrors()) {
+                <p class="text-text-secondary">{{ copy.loadedWithNoticeFile }}</p>
+              }
+            </div>
+          </section>
+        }
         @if (stockOfExisting() > 0) {
           <p class="flex items-start gap-2 text-sm text-text-primary" data-testid="stock-of-existing">
             <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
@@ -536,6 +551,9 @@ export class ApplyResultComponent {
     };
   });
 
+  /** Rows that did load and left something to check: neither an error nor stock that did not go in. */
+  readonly loadedWithNotice = computed(() => this.view()?.tally?.total.loaded_with_notice ?? 0);
+
   private reasonLines(list: readonly { text: string; count: number }[]): string[] {
     const reasons = new Map<string, number>();
     for (const { text, count } of list) reasons.set(text, (reasons.get(text) ?? 0) + count);
@@ -608,7 +626,8 @@ export class ApplyResultComponent {
     const failed =
       (total?.outcomes.error ?? view?.counters.errors ?? 0) +
       (total?.created_without_stock ?? 0) +
-      (total?.updated_without_stock ?? 0);
+      (total?.updated_without_stock ?? 0) +
+      this.loadedWithNotice();
     return failed > 0 && !this.summaryOnly();
   });
   readonly canDownloadImported = computed(() => {

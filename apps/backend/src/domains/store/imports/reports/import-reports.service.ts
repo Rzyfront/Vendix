@@ -5,11 +5,11 @@ import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import type { FieldSpec, ImportTargetKey } from '../contracts/imports-contract';
-import { TAX_NOT_APPROVED } from '../adapters/products-tax-change';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
+import { LOADED_NOTICES, LOADED_OUTCOMES, isLoadedNotice } from '../outcomes/import-loaded-notices';
 import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
@@ -36,6 +36,7 @@ export interface ImportReportFile {
 interface ReportTable {
   id: bigint;
   source_id: number;
+  table_key: string;
   locator: string | null;
   target_key: string | null;
 }
@@ -55,16 +56,6 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   price_set: 'Precio fijado',
   linked: 'Vinculado',
 };
-
-/**
- * Notices of rows that did load and still leave something to do: a NIT another
- * supplier took during the load (the one «Revisar» showed is already known),
- * and a tax only its approver may change.
- */
-const LOADED_NOTICES = [{ code: 'tax_id_other_supplier', stage: 'apply' }, { code: TAX_NOT_APPROVED.code }] as const;
-
-const isLoadedNotice = (issue: Record<string, unknown>): boolean =>
-  LOADED_NOTICES.some((notice) => Object.entries(notice).every(([key, value]) => issue[key] === value));
 
 /**
  * State of an imported row from the `revert_status` of its items: every item
@@ -266,6 +257,10 @@ export class ImportReportsService {
           orderBy: { id: 'asc' },
           take: IMPORT_REPORT_PAGE_SIZE,
         })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean; action: string | null; status: string }[];
+        const noticed = run.undo_until
+          ? page.filter((row) => Array.isArray(row.errors) && row.errors.some((issue) => isRecord(issue) && isLoadedNotice(issue)))
+          : [];
+        const loaded = await this.loadedRows(run, noticed, tableById);
         for (const staged of page) {
           const table = tableById.get(String(staged.table_id));
           if (!table || !Array.isArray(staged.errors)) continue;
@@ -274,7 +269,7 @@ export class ImportReportsService {
           for (const issue of staged.errors) {
             if (!isRecord(issue)) continue;
             const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
-            const notice = !!run.undo_until && staged.status !== 'error' && !staged.excluded && isLoadedNotice(issue);
+            const notice = loaded.has(staged.id) && isLoadedNotice(issue);
             if (issue.severity === 'warning' && !withoutStock && !notice) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
             const spec = field ? specsByTable.get(String(staged.table_id))?.get(field) : undefined;
@@ -315,6 +310,41 @@ export class ImportReportsService {
     ];
     this.appendNotice(sheets, scope.omittedTargets);
     return this.file(run, sheets, `importacion-${run.number}-errores`, scope.omittedTargets);
+  }
+
+  /**
+   * Of `rows`, the ones this load wrote. What it did not reach, or left as it
+   * was, still carries the notice of «Revisar» and is not one of them. A row
+   * written by hand has no result of its own (it is not of the file): its item says it.
+   */
+  private async loadedRows(
+    run: StagingRunRecord,
+    rows: readonly { id: bigint; table_id: bigint; row_ref: string; row_number: number }[],
+    tables: ReadonlyMap<string, ReportTable>,
+  ): Promise<Set<bigint>> {
+    if (rows.length === 0) return new Set();
+    const [outcomes, items] = (await Promise.all([
+      this.prisma.import_row_outcomes.findMany({
+        where: {
+          run_id: run.id,
+          store_id: run.store_id,
+          outcome: { in: [...LOADED_OUTCOMES] },
+          row_number: { in: [...new Set(rows.map((row) => row.row_number))] },
+        },
+        select: { source_id: true, table_key: true, row_number: true },
+      }),
+      this.prisma.import_run_items.findMany({
+        where: { run_id: run.id, store_id: run.store_id, row_ref: { in: rows.map((row) => row.row_ref) } },
+        select: { table_id: true, row_ref: true },
+      }),
+    ])) as [{ source_id: number; table_key: string; row_number: number }[], { table_id: bigint; row_ref: string | null }[]];
+    const byResult = new Set(outcomes.map((o) => `${o.source_id}:${o.table_key}:${o.row_number}`));
+    const byItem = new Set(items.map((item) => `${item.table_id}:${item.row_ref}`));
+    const wrote = (row: (typeof rows)[number]): boolean => {
+      const table = tables.get(String(row.table_id));
+      return (!!table && byResult.has(`${table.source_id}:${table.table_key}:${row.row_number}`)) || byItem.has(`${row.table_id}:${row.row_ref}`);
+    };
+    return new Set(rows.filter(wrote).map((row) => row.id));
   }
 
   /**
@@ -367,7 +397,7 @@ export class ImportReportsService {
     const granted = ctx.permissions ?? [];
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, store_id: run.store_id },
-      select: { id: true, source_id: true, locator: true, target_key: true },
+      select: { id: true, source_id: true, table_key: true, locator: true, target_key: true },
       orderBy: [{ apply_order: 'asc' }, { id: 'asc' }],
     })) as ReportTable[];
     const allowed: ReportTable[] = [];

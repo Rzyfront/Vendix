@@ -26,6 +26,8 @@ export const TAX_NOT_APPROVED: ImportRowIssue = {
   field: TAX_FIELD,
   code: 'tax_not_approved',
   message: 'El impuesto no cambió: lo aprueba el dueño o el contador',
+  // Only the download shows it: a permission given later asks for a new review.
+  suggestion: 'Si ya puedes aprobar impuestos, vuelve a subir la fila y revísala de nuevo',
   severity: 'warning',
 };
 

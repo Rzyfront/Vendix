@@ -68,6 +68,7 @@ const tallyOf = (...tables: ImportTableTallyView[]): ImportRunTallyView => {
       outcomes: total,
       created_without_stock: tables.reduce((sum, t) => sum + t.created_without_stock, 0),
       updated_without_stock: tables.reduce((sum, t) => sum + (t.updated_without_stock ?? 0), 0),
+      loaded_with_notice: tables.reduce((sum, t) => sum + (t.loaded_with_notice ?? 0), 0),
     },
     uncounted_tables: tables.filter((t) => t.received === null).length,
   };
@@ -276,6 +277,29 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('without-stock')).toBe('');
     });
 
+    it('todo cargó y 1 fila dejó un aviso: se lee y se puede descargar, sin contarla como error', async () => {
+      await open(done({ tally: tallyOf(tableTally(10, { updated: 10 }, { loaded_with_notice: 1 })) }));
+      expect(part('loaded-with-notice')).toContain('1 fila se cargó con un aviso');
+      expect(part('loaded-with-notice')).toContain('«Descargar errores»');
+      expect(stats().at(-1)).toContain('Por corregir0');
+      expect(button('Reintentar filas con error')).toBeUndefined();
+      button('Descargar errores')!.click();
+      http.expectOne(`${RUN}/export/errors`).flush(new Blob(['x']));
+    });
+
+    it('sin avisos, o en una importación de antes sin ese dato: ni texto ni botón; pasados 7 días, se dice sin ofrecer el archivo', async () => {
+      const plain = tallyOf(tableTally(10, { updated: 10 }));
+      delete plain.total.loaded_with_notice;
+      await open(done({ tally: plain }));
+      expect(part('loaded-with-notice')).toBe('');
+      expect(button('Descargar errores')).toBeUndefined();
+      fixture.destroy();
+      await open(done({ detail_level: 'summary', tally: tallyOf(tableTally(10, { updated: 10 }, { loaded_with_notice: 2 })) }));
+      expect(part('loaded-with-notice')).toContain('2 filas se cargaron con un aviso');
+      expect(part('loaded-with-notice')).not.toContain('Descargar errores');
+      expect(button('Descargar errores')).toBeUndefined();
+    });
+
     it('todo repetido: «no había nada nuevo»; con filas excluidas no lo dice', async () => {
       await open(done({ tally: tallyOf(tableTally(41, { existing: 40, discarded: 1 })) }));
       expect(part('subtitle')).toBe('No había nada nuevo: todo ya estaba en tu tienda');
@@ -450,7 +474,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(button('Descargar archivo original')).toBeUndefined();
       // Existencias de productos que creó la importación original.
       expect(part('stock-of-existing')).toContain('3 cantidades son de productos que ya existen');
-      expect(part('stock-of-existing')).toContain('Inventario → Ajustes → Carga con plantilla');
+      expect(part('stock-of-existing')).toContain('vuelve a subirlo y elige «Conteo» en Revisar');
+      expect(part('stock-of-existing')).not.toContain('Carga con plantilla');
     });
 
     it('un archivo que no terminó de subir se dice en el resultado; los demás se pueden descargar', async () => {

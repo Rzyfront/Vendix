@@ -1348,6 +1348,10 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
         expect((await taxOf(only.id)).taxes).toEqual([]);
         // Said once, not twice.
         expect((await stagedCodes(p)).map((found) => found.filter((c) => c === 'tax_not_approved').length)).toEqual([1, 1]);
+        // The result says how many were loaded that way, and offers the download.
+        const updated = await db().import_row_outcomes.count({ where: { run_id: p.run.id, outcome: 'updated' } });
+        expect(updated).toBeGreaterThan(0);
+        expect(await noticedIn(p)).toBe(updated);
         expect(await audits(a)).toEqual([]);
       });
 
@@ -1372,6 +1376,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
           expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
           expect(await taxOf(old.id)).toEqual({ price: 2_000, excluded: false, taxes: [] });
           expect((await stagedCodes(p))[0].filter((c) => c === 'tax_not_approved')).toHaveLength(1);
+          expect(await noticedIn(p)).toBe(1);
           jest.restoreAllMocks();
         }
         expect(await audits(a)).toEqual([]);
@@ -1791,6 +1796,9 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     db().addresses.count({ where: { OR: [{ store_id: store.store_id }, { organization_id: store.organization_id }] } });
   const stagedCodes = async (p: Preview): Promise<string[][]> =>
     (await db().import_staging_rows.findMany({ where: { run_id: p.run.id }, orderBy: { id: 'asc' } })).map((r: any) => (r.errors ?? []).map((i: any) => i.code));
+  /** Loaded rows with a notice, as the result of the import counts them. */
+  const noticedIn = async (p: Preview): Promise<number> =>
+    (await db().import_runs.findUnique({ where: { id: p.run.id }, select: { tally: true } })).tally.total.loaded_with_notice ?? 0;
   const messageOf = (row: StagingRowView, code: string) => row.issues.find((i) => i.code === code)?.message;
 
   it('30 proveedores con Nombre, NIT y Ciudad: entran los 30, sin dirección y cada uno con su aviso', async () => {
@@ -2172,6 +2180,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
     expect((await stagedCodes(p)).map((found) => found.includes('tax_id_other_supplier'))).toEqual([true, false]);
     expect(messageOf((await rowsOf(a, p))[0], 'tax_id_other_supplier')).toContain(owner.name);
+    expect(await noticedIn(p)).toBe(1);
     expect((await photo('suppliers', [one.id]))[0].tax_id).toBe(taken);
   });
 

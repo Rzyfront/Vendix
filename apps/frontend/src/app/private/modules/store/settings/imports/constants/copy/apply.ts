@@ -163,8 +163,13 @@ export const IMPORT_APPLY_COPY = {
   withoutStockReason: (n: number, text: string): string => `${importThousands(n)}: ${text}`,
   stockOfExisting: (n: number): string =>
     n === 1
-      ? '1 cantidad es de un producto que ya existe: su inventario no cambia. Cárgala en Inventario → Ajustes → Carga con plantilla'
-      : `${importThousands(n)} cantidades son de productos que ya existen: su inventario no cambia. Cárgalas en Inventario → Ajustes → Carga con plantilla`,
+      ? '1 cantidad es de un producto que ya existe: su inventario no cambia. Para que quede la de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar'
+      : `${importThousands(n)} cantidades son de productos que ya existen: su inventario no cambia. Para que queden las de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar`,
+
+  // Loaded, with something left to check
+  loadedWithNotice: (n: number): string => plural(n, 'fila se cargó con un aviso', 'filas se cargaron con un aviso'),
+  loadedWithNoticeText: 'Su impuesto no cambió porque lo aprueba el dueño o el contador, o su NIT ya lo tiene otro proveedor',
+  loadedWithNoticeFile: 'Mira cuáles son en «Descargar errores»',
 
   // Entries of the initial stock
   entries: (n: number): string => plural(n, 'asiento registrado', 'asientos registrados'),

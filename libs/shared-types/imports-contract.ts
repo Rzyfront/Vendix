@@ -1852,6 +1852,8 @@ export interface ImportTableTally {
   created_without_stock: number;
   /** The same for the rows that changed or brought back a product the store had; missing = 0. */
   updated_without_stock?: number;
+  /** Loaded, and with something left to check (a tax not approved, a NIT of another supplier); missing = 0. */
+  loaded_with_notice?: number;
   /** Only the rows a retry took from its parent. */
   retry?: true;
 }
@@ -1875,7 +1877,7 @@ export interface ImportTableTallyView extends ImportTableTally {
 export interface ImportRunTallyView {
   tables: ImportTableTallyView[];
   /** Sum of the tables that were counted. */
-  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number };
+  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number; loaded_with_notice?: number };
   /** Tables that say nothing until they are analysed again. */
   uncounted_tables: number;
 }
