@@ -813,6 +813,23 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
       );
     });
 
+    it('un gasto que dice este banco cruza con seguridad y, sin su movimiento, queda pendiente', async () => {
+      world.reconciliation({ statement_balance: -30 });
+      world.expense(1, '2026-11-12', 30, {
+        payment_source: 'bank',
+        bank_account_id: 100,
+      });
+      expect(await findOne()).toMatchObject({
+        can_complete: false,
+        supports: [{ id: 1, required: true, unassigned: false }],
+      });
+      world.line(1, '2026-11-12', 30, 'debit');
+      const { details } = await world.matching.autoMatch(1);
+      expect(details).toMatchObject([{ expense_id: 1 }]);
+      expect(JSON.stringify(details)).not.toContain('no dice de qué banco');
+      expect(await findOne()).toMatchObject({ can_complete: true });
+    });
+
     it('una venta cruzada en otra conciliación abierta sigue pendiente aquí', async () => {
       world.reconciliation({ statement_balance: 100 });
       world.reconciliation({ id: 2, statement_balance: 100 });

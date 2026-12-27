@@ -2241,6 +2241,7 @@ export class StatementReconciliationService {
       description: true,
       paid_at: true,
       expense_date: true,
+      bank_account_id: true,
     } as const;
     const expenses =
       store_id !== policy.store_id
@@ -2267,10 +2268,10 @@ export class StatementReconciliationService {
           description: expense.description ?? '',
           amount: Number(expense.amount),
           type: 'debit' as const,
-          // Uno sin medio de pago no dice de qué cuenta salió: pudo ser efectivo.
-          required: false,
+          // Uno sin banco no dice de qué cuenta salió: pudo ser efectivo.
+          required: expense.bank_account_id != null,
           selectable: true,
-          unassigned: true,
+          unassigned: expense.bank_account_id == null,
         },
         reconciliation,
         isClosed,

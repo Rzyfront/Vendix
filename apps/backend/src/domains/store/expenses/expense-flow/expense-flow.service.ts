@@ -344,8 +344,9 @@ export class ExpenseFlowService {
 
   /**
    * `payment` dice de dónde salió el dinero (QUI-1423). Sin él (un flujo
-   * automático, donde no hay a quién preguntar) el gasto queda sin medio y se
-   * contabiliza con la cuenta configurada, como siempre.
+   * automático, donde no hay a quién preguntar), en la tienda que usa cajas
+   * queda como «otro medio»: va a la cuenta por legalizar y no a Caja, porque
+   * ninguna caja tuvo la salida. Sin cajas se contabiliza como siempre.
    */
   async pay(id: number, payment?: PayExpenseDto) {
     const expense = await this.getExpense(id);
@@ -353,7 +354,15 @@ export class ExpenseFlowService {
 
     this.validateTransition(expense.state, 'paid');
 
-    const source = payment?.payment_source ?? null;
+    const source =
+      payment?.payment_source ??
+      (context.store_id &&
+      (await this.movements.isCashRegisterEnabled(
+        this.prisma,
+        context.store_id,
+      ))
+        ? 'other'
+        : null);
     const bank_account_id =
       source === 'bank'
         ? await this.resolveBankAccount(payment?.bank_account_id)
@@ -456,13 +465,12 @@ export class ExpenseFlowService {
 
     this.validateTransition(expense.state, 'cancelled');
 
-    const updated = await this.prisma.expenses.update({
-      where: { id },
-      data: {
+    // Si alguien lo pagó mientras tanto, gana el pago: su salida ya está en la caja.
+    const updated = await this.prisma.$transaction((tx) =>
+      this.transition(tx, id, expense.state as ExpenseState, {
         state: 'cancelled',
-      },
-      include: EXPENSE_INCLUDE,
-    });
+      }),
+    );
 
     this.logger.log(`Expense #${id} cancelled by user #${context.user_id}`);
 
@@ -529,14 +537,14 @@ export class ExpenseFlowService {
     });
   }
 
-  async refund(id: number, reason: string) {
+  async refund(id: number, reason: string, chosen_session_id?: number) {
     const expense = await this.getExpense(id);
     const context = this.getContext();
 
     this.validateTransition(expense.state, 'refunded');
 
     // QUI-1423: el dinero vuelve a donde salió. Si fue de una caja, entra a la
-    // misma si sigue abierta, o a la que la persona tenga abierta.
+    // misma si sigue abierta, o a la que la persona elija o tenga abierta.
     const cash_out =
       expense.payment_source === 'cash'
         ? await this.prisma.cash_register_movements.findFirst({
@@ -550,7 +558,7 @@ export class ExpenseFlowService {
         : null;
     // Sin salida de caja (la tienda no usaba cajas) no hay nada que devolverle.
     const cash_session_id = cash_out
-      ? await this.resolveCashSession(undefined, cash_out.session_id)
+      ? await this.resolveCashSession(chosen_session_id, cash_out.session_id)
       : null;
 
     const updated = await this.prisma.$transaction(async (tx) => {

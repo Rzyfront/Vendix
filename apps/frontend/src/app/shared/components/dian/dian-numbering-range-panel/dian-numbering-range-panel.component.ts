@@ -648,10 +648,10 @@ type HeaderSelectionState = 'none' | 'some' | 'all';
                 @if (requiresStore()) {
                   <div class="w-full sm:w-64">
                     <app-selector
-                      label="Tienda"
+                      label="Tienda para todas"
+                      helpText="Si vas a repartirlas, elige la tienda en cada una."
                       size="sm"
                       placeholder="Elige la tienda"
-                      [required]="true"
                       [options]="storeOptions()"
                       [value]="storeId()"
                       [disabled]="busy()"
@@ -760,6 +760,26 @@ type HeaderSelectionState = 'none' | 'some' | 'all';
                         }
                         Vigencia {{ validityLabel(range) }}
                       </p>
+                      @if (requiresStore()) {
+                        @if (ownerNames(range); as owners) {
+                          <p class="text-xs text-[var(--color-text-secondary)]">
+                            De {{ owners }}
+                          </p>
+                        } @else if (isRowSelected(range)) {
+                          <div class="w-full sm:w-64">
+                            <app-selector
+                              label="Tienda para esta numeración"
+                              size="sm"
+                              placeholder="Elige la tienda"
+                              [required]="true"
+                              [options]="storeOptions()"
+                              [value]="storeFor(range)"
+                              [disabled]="busy()"
+                              (valueChange)="onRowStoreChange(range, $event)"
+                            ></app-selector>
+                          </div>
+                        }
+                      }
                     </div>
                   </div>
 
@@ -1013,8 +1033,10 @@ export class DianNumberingRangePanelComponent {
     this.stores().map((store) => ({ value: store.id, label: store.name })),
   );
   readonly storeId = signal<number | null>(null);
-  /** Sin tienda elegida no se puede aplicar cuando el modo la exige. */
-  readonly storeReady = computed(() => !this.requiresStore() || this.storeId() !== null);
+  /** QUI-1451 · Tienda elegida fila por fila; gana sobre la general. */
+  private readonly rowStores = signal<ReadonlyMap<string, number>>(new Map());
+  /** Sin tienda para cada fila marcada no se puede aplicar cuando se exige. */
+  readonly storeReady = computed(() => this.batchReady(this.currentBatch()));
 
   // ── Ambiente ────────────────────────────────────────────
   //
@@ -1399,10 +1421,60 @@ export class DianNumberingRangePanelComponent {
     this.storeId.set(Number.isInteger(id) && id > 0 ? id : null);
   }
 
+  onRowStoreChange(range: DianNumberingRange, value: unknown): void {
+    const id = Number(value);
+    const next = new Map(this.rowStores());
+    if (Number.isInteger(id) && id > 0) next.set(this.rowKey(range), id);
+    else next.delete(this.rowKey(range));
+    this.rowStores.set(next);
+  }
+
+  /** Tiendas que ya usan la numeración guardada; `null` si está libre. */
+  ownerNames(range: DianNumberingRange): string | null {
+    return range.local?.stores?.map((store) => store.name).join(', ') || null;
+  }
+
+  /** Su dueña si ya la tiene; si no, la elegida en la fila o la general. */
+  storeFor(range: DianNumberingRange): number | null {
+    return (
+      range.local?.stores?.[0]?.id ??
+      this.rowStores().get(this.rowKey(range)) ??
+      this.storeId()
+    );
+  }
+
+  private batchReady(batch: DianNumberingRange[]): boolean {
+    return (
+      !this.requiresStore() ||
+      batch.every((range) => this.storeFor(range) !== null)
+    );
+  }
+
+  /**
+   * Con una sola tienda para todas viaja una vez; repartidas, cada numeración
+   * lleva la suya y todo entra en la misma petición.
+   */
+  private storesPayload(batch: DianNumberingRange[]): {
+    store_id?: number;
+    per_range: boolean;
+  } {
+    if (!this.requiresStore()) return { per_range: false };
+    const general = this.storeId();
+    // Una guardada sin dueña se asigna solo si viaja con su tienda.
+    const same = batch.every(
+      (range) =>
+        this.storeFor(range) === general && range.local?.stores?.length !== 0,
+    );
+    return same && general !== null
+      ? { store_id: general, per_range: false }
+      : { per_range: true };
+  }
+
   applySelected(batch: DianNumberingRange[]): void {
     this.pendingBatch.set(null);
     const configId = this.configId();
-    if (!configId || this.busy() || !this.storeReady()) return;
+    if (!configId || this.busy() || !this.batchReady(batch)) return;
+    const { store_id, per_range } = this.storesPayload(batch);
 
     const ranges: DianNumberingRangeApplyItem[] = [];
     for (const range of batch) {
@@ -1411,7 +1483,11 @@ export class DianNumberingRangePanelComponent {
       // Se vuelve a comprobar aquí y no sólo al pintar la casilla: entre marcar
       // y confirmar pudo llegar otra consulta.
       if (!resolutionNumber || !prefix) continue;
-      ranges.push({ resolution_number: resolutionNumber, prefix });
+      ranges.push({
+        resolution_number: resolutionNumber,
+        prefix,
+        ...(per_range ? { store_id: this.storeFor(range)! } : {}),
+      });
     }
     if (!ranges.length) return;
 
@@ -1432,7 +1508,7 @@ export class DianNumberingRangePanelComponent {
       .applyNumberingRanges(configId, {
         environment,
         ranges,
-        ...(this.requiresStore() ? { store_id: this.storeId()! } : {}),
+        ...(store_id === undefined ? {} : { store_id }),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -1630,6 +1706,10 @@ export class DianNumberingRangePanelComponent {
           : 'se registra como resolución nueva en Vendix';
         const flag = this.isHabilitation(range) ? ' — PRUEBAS' : '';
         const type = this.documentTypeLabel(range.document_type);
+        const store = this.requiresStore()
+          ? (this.ownerNames(range) ??
+            this.stores().find((s) => s.id === this.storeFor(range))?.name)
+          : null;
         return (
           '• <strong>' +
           this.escapeHtml(range.prefix ?? '') +
@@ -1638,6 +1718,7 @@ export class DianNumberingRangePanelComponent {
           ' → ' +
           this.escapeHtml(target) +
           (type ? ' como <strong>' + this.escapeHtml(type) + '</strong>' : '') +
+          (store ? ' para <strong>' + this.escapeHtml(store) + '</strong>' : '') +
           this.escapeHtml(flag)
         );
       })
