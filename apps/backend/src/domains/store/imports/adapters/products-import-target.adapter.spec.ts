@@ -19,6 +19,7 @@ import {
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { ProductsBulkService } from '../../products/products-bulk.service';
+import { TAX_APPROVE_PERMISSION } from '../../products/tax-review/product-tax-approval';
 import { CostingService } from '../../inventory/shared/services/costing.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
@@ -359,11 +360,14 @@ async function world(h: TwoStoreHarness, store: HarnessStore = h.a): Promise<Wor
     user_id: store.user_id,
     is_super_admin: false,
     is_owner: true,
+    // Whoever may change taxes (u6-29); without it the taxes of a product of the store stay.
+    permissions: [TAX_APPROVE_PERMISSION],
   };
   const as = <T>(fn: () => Promise<T>) => RequestContextService.runIsolated(context as never, fn);
   const all = <T>(sql: Prisma.Sql) => tx.$queryRaw<T[]>(sql);
   const one = async <T>(sql: Prisma.Sql) => (await all<T>(sql))[0];
-  const ctx = (r: HarnessRun = run): ApplyCtx => ({
+  const ctx = (r: HarnessRun = run): ApplyCtx & { options: { granted: 'all'; movement?: undefined } } => ({
+    options: { granted: 'all' },
     tx,
     run_public_id: r.public_id,
     snapshot: {

@@ -16,8 +16,8 @@ export type ImportAiPauseRun = Pick<
 
 /**
  * Pause of the reading because the AI balance ran out (ODD §8.5, §14.4,
- * §14.9): it takes the place of «Leer con IA» in the list of stages. It only
- * offers what the server offers and never resumes without a click.
+ * §14.9), under the list of stages: an alert inside a list is not read well. It
+ * only offers what the server offers and never resumes without a click.
  */
 @Component({
   selector: 'app-import-ai-pause-banner',
@@ -72,8 +72,10 @@ export class AiPauseBannerComponent {
   readonly topup = output<void>();
   /** `true`: when the balance is back. */
   readonly resume = output<boolean>();
-  /** «Continuar con lo leído» and «Escribir a mano»: both leave the rest unread and go to «Revisar». */
+  /** «Continuar con lo leído»: the rest stays unread and the import goes to «Revisar». */
   readonly leave = output<void>();
+  /** «Escribir a mano»: the pages keep waiting; only the ones written leave the wait. */
+  readonly writeByHand = output<void>();
 
   readonly copy = IMPORT_AI_COPY;
   readonly pressed = signal<ImportRunActionId | null>(null);
@@ -136,6 +138,7 @@ export class AiPauseBannerComponent {
     if (id === 'buy_topup') this.topup.emit();
     else if (id === 'resume_now') this.resume.emit(false);
     else if (id === 'resume_at_reset') this.resume.emit(true);
+    else if (id === 'manual_entry') this.writeByHand.emit();
     else this.leave.emit();
   }
 }

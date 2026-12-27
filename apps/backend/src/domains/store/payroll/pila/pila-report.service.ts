@@ -126,7 +126,7 @@ export class PilaReportService {
         status: { notIn: ['draft', 'cancelled'] },
         ...(store_id ? { store_id } : {}),
       }),
-      select: { id: true },
+      select: { id: true, applied_rules: true },
     });
     const run_ids = runs.map((run: { id: number }) => run.id);
 
@@ -141,7 +141,22 @@ export class PilaReportService {
     }
 
     // SMMLV vigente del período: base para topes de IBC y umbral de exoneración.
-    const minimum_wage = await this.resolveMinimumWage(year, store_id);
+    // Cada nómina conserva el mínimo con que se calculó (`applied_rules`): sus
+    // aportes ya guardados no se comparan con uno que cambió después.
+    const year_minimum_wage = await this.resolveMinimumWage(year, store_id);
+    const minimum_wage_by_run = new Map<number, number>(
+      runs.map(
+        (run: { id: number; applied_rules?: unknown }): [number, number] => [
+          run.id,
+          this.num(this.asRecord(run.applied_rules).minimum_wage) ||
+            year_minimum_wage,
+        ],
+      ),
+    );
+    const wage_days_by_employee = new Map<
+      number,
+      { days: number; weighted: number; last: number }
+    >();
 
     // Ubicación laboral por defecto: el establecimiento (la tienda) del run.
     const default_location = await this.resolveEstablishmentLocation(store_id);
@@ -258,6 +273,17 @@ export class PilaReportService {
 
       contribution.ibc = this.round(contribution.ibc + ibc);
       contribution.worked_days += item.worked_days || 0;
+      const wage =
+        minimum_wage_by_run.get(item.payroll_run_id) ?? year_minimum_wage;
+      const wage_days = wage_days_by_employee.get(employee.id) ?? {
+        days: 0,
+        weighted: 0,
+        last: wage,
+      };
+      wage_days.days += item.worked_days || 0;
+      wage_days.weighted += wage * (item.worked_days || 0);
+      wage_days.last = wage;
+      wage_days_by_employee.set(employee.id, wage_days);
       contribution.health_employee = this.round(
         contribution.health_employee + this.num(deductions.health),
       );
@@ -310,6 +336,11 @@ export class PilaReportService {
     // marca de exoneración patronal, aplicados sobre el IBC mensual
     // consolidado por cotizante (unidad legal del tope en PILA).
     for (const contribution of by_employee.values()) {
+      const wage_days = wage_days_by_employee.get(contribution.employee_id)!;
+      const minimum_wage =
+        wage_days.days > 0
+          ? wage_days.weighted / wage_days.days
+          : wage_days.last;
       contribution.ibc = this.clampIbc(
         contribution.ibc,
         contribution.worked_days,

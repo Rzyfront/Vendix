@@ -1474,6 +1474,8 @@ export const IMPORT_DECISION_KINDS = [
   'opening_exists',
   'opening_overlap',
   'auto_entries_overlap',
+  /** Historical entries without a voucher number: how their rows are grouped (§6.5, u3-11). */
+  'journal_grouping',
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',
@@ -1656,6 +1658,8 @@ export type ImportAiBatchStatus = (typeof IMPORT_AI_BATCH_STATUSES)[number];
 export const IMPORT_AI_BATCH_REASONS = [
   'provider_error',
   'invalid_output',
+  /** The page did not fit in one answer: it was cut and charged, and nothing of it could be kept. */
+  'truncated',
   'rate_limited',
   'deferred',
   'skipped',
@@ -1859,6 +1863,8 @@ export interface ImportTableTally {
   created_without_stock: number;
   /** The same for the rows that changed or brought back a product the store had; missing = 0. */
   updated_without_stock?: number;
+  /** Loaded, and with something left to check (a tax not approved, a NIT of another supplier); missing = 0. */
+  loaded_with_notice?: number;
   /** Only the rows a retry took from its parent. */
   retry?: true;
 }
@@ -1872,6 +1878,8 @@ export interface ImportTableTallyView extends ImportTableTally {
   label: string;
   /** Why some products were created without their stock. */
   stock_reasons: { code: string; count: number; text: string }[];
+  /** The same for the ones that were already in the store; missing = none. */
+  updated_stock_reasons?: { code: string; count: number; text: string }[];
   /** Present when the table has no count. */
   notice?: string;
 }
@@ -1880,7 +1888,7 @@ export interface ImportTableTallyView extends ImportTableTally {
 export interface ImportRunTallyView {
   tables: ImportTableTallyView[];
   /** Sum of the tables that were counted. */
-  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number };
+  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number; loaded_with_notice?: number };
   /** Tables that say nothing until they are analysed again. */
   uncounted_tables: number;
 }
@@ -2147,6 +2155,8 @@ export interface ImportSourceView {
   pages_failed_ai: { page: number; code: ImportAiBatchReason }[];
   /** u4-06 (§7.6): pages whose last reread did not work; they keep the rows they had and do not block. */
   pages_reread_failed?: { page: number; code: ImportAiBatchReason }[];
+  /** Pages left out or written by hand: `POST …/pages/reread` refuses them (§7.6). */
+  pages_not_rereadable?: number[];
   status: string;
   /** The kept original (§18.2). `none`: there is no copy; a file only gets one when the load is confirmed. */
   original?: 'kept' | 'deleted' | 'none';
@@ -2323,6 +2333,8 @@ export const IMPORT_REVERT_BLOCK_REASONS = [
   'approval_required',
   /** The code, document or email it had before is of another record now. */
   'key_taken',
+  /** It would give back a tax, and who undoes may not approve it (T37.5). */
+  'tax_not_approved',
 ] as const;
 
 /** Typed reason of a blocked (or already reverted) item (§9.3). */

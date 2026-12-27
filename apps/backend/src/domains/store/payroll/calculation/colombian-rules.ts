@@ -2,6 +2,7 @@ import {
   PayrollRules,
   OvertimeRates,
 } from './interfaces/payroll-rules.interface';
+import { LEGAL_VALUES_2025, LEGAL_VALUES_2026 } from './payroll-legal-values';
 
 /**
  * Legal monthly hours used to derive the ordinary hour value.
@@ -127,8 +128,8 @@ export const COLOMBIAN_PAYROLL_DEFAULTS_2026: PayrollRules = {
   compensation_fund_rate: 0.04,
 
   // Annual values
-  minimum_wage: 1423500,
-  transport_subsidy: 200000,
+  minimum_wage: LEGAL_VALUES_2026.minimum_wage,
+  transport_subsidy: LEGAL_VALUES_2026.transport_subsidy,
 
   // Thresholds
   transport_subsidy_threshold: 2,
@@ -150,17 +151,22 @@ export const COLOMBIAN_PAYROLL_DEFAULTS_2026: PayrollRules = {
   incapacity_general_employer_rate: DEFAULT_INCAPACITY_GENERAL_EMPLOYER_RATE,
 };
 
+/** Payroll defaults for 2025: same rates, figures of that year. */
+export const COLOMBIAN_PAYROLL_DEFAULTS_2025: PayrollRules = {
+  ...COLOMBIAN_PAYROLL_DEFAULTS_2026,
+  minimum_wage: LEGAL_VALUES_2025.minimum_wage,
+  transport_subsidy: LEGAL_VALUES_2025.transport_subsidy,
+};
+
 /**
- * Returns default PayrollRules for a given year.
- * Currently only 2026 is defined; future years can be added here.
- * Falls back to 2026 defaults for unknown years.
+ * Returns default PayrollRules for a given year. A year without its decree
+ * uses the closest one loaded: the latest for the years after it, 2025 for the
+ * years before.
  */
 export function getDefaultPayrollRules(year: number): PayrollRules {
-  const defaults: Record<number, PayrollRules> = {
-    2026: COLOMBIAN_PAYROLL_DEFAULTS_2026,
-  };
-
-  return defaults[year] || COLOMBIAN_PAYROLL_DEFAULTS_2026;
+  return year <= 2025
+    ? COLOMBIAN_PAYROLL_DEFAULTS_2025
+    : COLOMBIAN_PAYROLL_DEFAULTS_2026;
 }
 
 /**

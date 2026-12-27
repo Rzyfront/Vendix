@@ -18,6 +18,7 @@ import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-map
 import type { ProductsBulkService } from '../../products/products-bulk.service';
 import { INITIAL_QUANTITY_NOT_FOR_PREPARED } from '../../products/services/product-kitchen-fields.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
+import { TAX_APPROVE_PERMISSION, canApproveTaxesInContext } from '../../products/tax-review/product-tax-approval';
 import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
 import {
@@ -74,7 +75,7 @@ import {
   type ImportExistingPlan,
 } from '../match/import-existing-choice';
 import { fileRowOf, fileRowsWith, type ImportFileRepeatHooks, type ImportFileRow, type ImportFileScope } from '../match/import-file-repeats';
-import { writeChosenRows } from '../apply/import-chosen-rows';
+import { busyRow, writeChosenRows } from '../apply/import-chosen-rows';
 import type { ImportApplyPageCtx, ImportApplyRowResult } from '../apply/import-apply.types';
 import {
   isLeftOutRow,
@@ -118,6 +119,7 @@ import {
   computeImportAfterHash,
   type BulkImportTargetAdapterConfig,
 } from './bulk-import-target.adapter';
+import { TAX_NOT_APPROVED, bringsIva, loadChangesTaxes, readProductTaxState, recordProductTaxChange, saysTaxNotApproved } from './products-tax-change';
 
 /**
  * Products target of the universal importer (odd/tasks/importador-universal.md
@@ -307,6 +309,8 @@ export const PRODUCT_TRACKED_COLUMNS = [
   'product_type',
   'track_inventory',
   'state',
+  // «Excluido de IVA» goes with the taxes: an IVA in the file ends it.
+  'iva_excluded',
 ] as const;
 
 /** Relation lists of a product the import writes and the undo restores. */
@@ -388,6 +392,8 @@ export interface ProductsApplyRowResult extends ApplyRowResult {
   items?: ProductsImportItem[];
   /** Shown on the row (e.g. what the writer ignored). */
   warnings?: string[];
+  /** Said by the load and not by «Revisar»: stays in the row. */
+  notices?: ImportRowIssue[];
   /**
    * SKU that carries the row's «Cantidad»: the row's own variant, or the
    * product when it has no variants; absent when the row's quantity has no
@@ -929,6 +935,20 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
             validations,
             anchor,
           );
+    const taxes =
+      scope.movement === 'price_update'
+        ? new Map<number, ImportRowIssue>()
+        : await this.taxIssues(
+            validations.flatMap((v) => {
+              const row = rowById.get(v.row_id);
+              const role = tree.roles.get(v.row_id);
+              // A repeated row the person chose to change says it in its own before and after.
+              if (!row || v.action === 'skip' || (role && role.kind !== 'product') || isChosenRow(row)) return [];
+              const product_id = reactivations.get(row.id)?.product_id ?? (scope.movement === 'create' ? null : v.existing_id);
+              return product_id ? [{ row, product_id }] : [];
+            }),
+            anchor,
+          );
     const prices =
       scope.movement === 'price_update'
         ? await this.currentPrices(validations.map((v) => v.existing_id))
@@ -986,6 +1006,8 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       const barcode = barcodeIssues.get(row.id);
       if (barcode) extra.push(barcode);
       extra.push(...(references.get(row.id) ?? []));
+      const tax = taxes.get(row.id);
+      if (tax) extra.push(tax);
       extra.push(...this.rowShapeIssues(row, role?.kind === 'product' ? role.group : undefined));
       if (validation.existing_id == null && scope.movement !== 'price_update') {
         extra.push(...this.untrackedStockIssues(row, role?.kind === 'product' ? role.group : undefined));
@@ -1268,6 +1290,36 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
   }
 
   /**
+   * Rows that change the tax of a product the store has (T37.5): without the
+   * permission the load leaves it as it is, and an IVA ends «Excluido de IVA».
+   */
+  private async taxIssues(
+    changing: readonly { row: ImportStagingRow; product_id: number }[],
+    anchor: StagingAnchor | null,
+  ): Promise<Map<number, ImportRowIssue>> {
+    const out = new Map<number, ImportRowIssue>();
+    const asked = changing.filter(({ row }) => splitNames(row.data.tax_category_names).length > 0);
+    if (!anchor || asked.length === 0) return out;
+    const db = this.prisma.withoutScope() as unknown as Db;
+    const store = (await db.stores.findUnique({ where: { id: anchor.storeId }, select: { organization_id: true } })) as { organization_id: number } | null;
+    const byName = taxesByName(await saleTaxes(db, anchor.storeId, store?.organization_id ?? null));
+    const products = await readProducts(db, anchor.storeId, asked.map(({ product_id }) => product_id));
+    const approves = canApproveTaxesInContext();
+    for (const { row, product_id } of asked) {
+      const sent = splitNames(row.data.tax_category_names).map((name) => byName.get(headerKey(name)));
+      const known = sent.filter((tax): tax is SaleTax => tax !== undefined);
+      // An unknown tax is already the error of the row.
+      if (known.length < sent.length) continue;
+      const { changes, ends_exclusion } = taxesChange(products.get(product_id), known);
+      if (changes && !approves) out.set(row.id, TAX_NOT_APPROVED);
+      else if (ends_exclusion) {
+        out.set(row.id, issue('tax_category_names', 'iva_exclusion_ends', 'El producto está excluido de IVA: con el IVA del archivo deja de estarlo.', 'warning'));
+      }
+    }
+    return out;
+  }
+
+  /**
    * Rows whose SKU has no live product but one archived by an import undo:
    * the load reactivates it instead of creating another (u3-03). A product
    * archived by a person stays archived and the writer creates a new one
@@ -1414,6 +1466,13 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
 
 // ─── Shared reads ────────────────────────────────────────────────────────────
 
+interface SaleTax {
+  id: number;
+  name: string;
+  store_id: number | null;
+  tax_type: string | null;
+}
+
 /**
  * Sales taxes a product row may name: of the store, or of its organization
  * with no store (the taxes screen's rule, `taxes.service.ts`), not archived, without the legacy withholding categories (`salesTaxTypeWhere`,
@@ -1423,7 +1482,7 @@ async function saleTaxes(
   db: Db,
   storeId: number,
   organizationId: number | null,
-): Promise<{ id: number; name: string; store_id: number | null }[]> {
+): Promise<SaleTax[]> {
   return (await db.tax_categories.findMany({
     where: {
       archived_at: null,
@@ -1432,9 +1491,27 @@ async function saleTaxes(
       OR: [{ store_id: storeId }, ...(organizationId !== null ? [{ organization_id: organizationId, store_id: null }] : [])],
       AND: [salesTaxTypeWhere()],
     },
-    select: { id: true, name: true, store_id: true },
+    select: { id: true, name: true, store_id: true, tax_type: true },
     orderBy: { id: 'asc' },
-  })) as { id: number; name: string; store_id: number | null }[];
+  })) as SaleTax[];
+}
+
+/** By `headerKey` of the name: a store tax wins over an organization tax with the same name. */
+function taxesByName(found: readonly SaleTax[]): Map<string, SaleTax> {
+  const out = new Map<string, SaleTax>();
+  for (const t of [...found].sort((a, b) => Number(b.store_id !== null) - Number(a.store_id !== null))) {
+    const key = headerKey(t.name);
+    if (!out.has(key)) out.set(key, t);
+  }
+  return out;
+}
+
+/** What the taxes of a file would change in a product of the store. */
+function taxesChange(current: Record<string, unknown> | undefined, sent: readonly Pick<SaleTax, 'id' | 'tax_type'>[]): { changes: boolean; ends_exclusion: boolean } {
+  const own = ((current?.[TAX_LIST_KEY] as { tax_category_id: number }[] | undefined) ?? []).map((t) => t.tax_category_id);
+  const ids = new Set(sent.map((t) => t.id));
+  const ends_exclusion = current?.iva_excluded === true && bringsIva(sent);
+  return { changes: ends_exclusion || own.length !== ids.size || own.some((id) => !ids.has(id)), ends_exclusion };
 }
 
 /** Ids of categories, brands and products a previous import undo archived. */
@@ -1715,7 +1792,12 @@ export class ProductsImportTargetAdapter
     this.assertTenant(ctx);
     const units = this.unitsOf(chosen, (await this.pageTree(chosen, ctx)).whole);
     const byFirst = new Map(units.map((unit) => [unit.rows[0].id, unit]));
-    const results = await writeChosenRows(units.map((unit) => unit.rows), ctx, this.existing.writer(byFirst, scope, ctx));
+    const busy = await this.existing.claim(units, ctx);
+    const free = units.filter((unit) => !busy.has(unit));
+    const results = [
+      ...[...busy].flatMap((unit) => unit.rows.map(busyRow)),
+      ...(await writeChosenRows(free.map((unit) => unit.rows), ctx, this.existing.writer(byFirst, scope, ctx))),
+    ];
     const written = new Set(results.flatMap((r) => (r.status === 'updated' && (r.items?.length ?? 0) > 0 ? [Number(r.row_id)] : [])));
     const changed = chosen.flatMap((row) => (written.has(row.id) && row.existing_id ? [row.existing_id] : []));
     if (changed.length > 0) this.changedProducts.set(ctx.run_public_id, new Set([...(this.changedProducts.get(ctx.run_public_id) ?? []), ...changed]));
@@ -2518,7 +2600,7 @@ export class ProductsImportTargetAdapter
     const keys = new Set<string>();
     for (const field of fields) {
       if (field === 'category_names' || field === CATEGORY_LIST_KEY) keys.add(CATEGORY_LIST_KEY);
-      else if (field === 'tax_category_names' || field === TAX_LIST_KEY) keys.add(TAX_LIST_KEY);
+      else if (field === 'tax_category_names' || field === TAX_LIST_KEY) for (const key of [TAX_LIST_KEY, 'iva_excluded']) keys.add(key);
       else {
         const column = PRODUCT_FIELD_COLUMN[field] ?? field;
         if ((PRODUCT_TRACKED_COLUMNS as readonly string[]).includes(column)) keys.add(column);
@@ -2548,7 +2630,7 @@ export class ProductsImportTargetAdapter
         outcomes.push(this.blockedOutcome(item, block, facts));
         continue;
       }
-      outcomes.push(await this.revertOne(item, ctx, facts, probe.run.store_id));
+      outcomes.push(await this.revertOne(item, ctx, facts, probe.run.store_id, probe.run.public_id));
     }
     const byId = new Map(outcomes.map((o) => [o.item_id, o]));
     return items.map((item) => byId.get(item.id) as ProductsRevertOutcome);
@@ -2649,6 +2731,7 @@ export class ProductsImportTargetAdapter
       await probe.createdDependents(asCreated(of('categories', 'updated')), { entity_table: CATEGORIES_ENTITY_TABLE, dependents: REACTIVATED_CATEGORY_DEPENDENTS }),
       await probe.createdDependents(asCreated(of('brands', 'updated')), { entity_table: BRANDS_ENTITY_TABLE, dependents: BRAND_DEPENDENTS }),
       await this.changedAfterImport(probed, ctx, storeId, facts),
+      this.taxBlocks(probed, facts),
     );
     const held = new Set(found.map((b) => b.item_id));
     const blocks = mergeLaterActivity(
@@ -2673,6 +2756,19 @@ export class ProductsImportTargetAdapter
       if (block) treeBlocks.push({ item_id: item.id, reason: block.reason, ...(block.ref ? { ref: block.ref } : {}) });
     }
     return { probe, blocks: mergeLaterActivity(blocks, refBlocks, treeBlocks), facts };
+  }
+
+  /**
+   * Giving back a tax also needs whoever approves it (T37.5). Without the
+   * permission the whole product stays, with its variants; the engine keeps
+   * the stock the run loaded on it.
+   */
+  private taxBlocks(items: ImportRunItem[], facts: RevertFacts): LaterActivity[] {
+    if (canApproveTaxesInContext()) return [];
+    const changed = items.filter((item) => item.entity === 'products' && givesBackTax(item));
+    const kept = new Set(changed.map((item) => item.entity_id));
+    const variants = items.filter((item) => item.entity === PROBE_VARIANT_ENTITY && kept.has(facts.variants.get(item.entity_id as number)?.product_id ?? null));
+    return [...changed, ...variants].map((item) => ({ item_id: item.id, reason: 'tax_not_approved' as const }));
   }
 
   /**
@@ -2844,13 +2940,13 @@ export class ProductsImportTargetAdapter
       message_key:
         reason === 'changed_after_import'
           ? PRODUCTS_REVERT_MESSAGE_KEYS.changed_after_import
-          : variant && reason !== 'key_taken'
+          : variant && reason !== 'key_taken' && reason !== 'tax_not_approved'
             ? PRODUCTS_REVERT_MESSAGE_KEYS.variant_used
             : `import_revert.${reason}`,
     };
   }
 
-  private async revertOne(item: ImportRunItem, ctx: RevertCtx, facts: RevertFacts, storeId: number): Promise<ProductsRevertOutcome> {
+  private async revertOne(item: ImportRunItem, ctx: RevertCtx, facts: RevertFacts, storeId: number, runPublicId: string): Promise<ProductsRevertOutcome> {
     const id = item.entity_id as number;
     const store: ImportTenantScope = { store_id: storeId };
     const done = (key: string, extra: Partial<ProductsRevertOutcome> = {}): ProductsRevertOutcome => ({
@@ -2904,7 +3000,16 @@ export class ProductsImportTargetAdapter
       );
       return done(PRODUCTS_REVERT_MESSAGE_KEYS.product_archived);
     }
+    const taxNow = givesBackTax(item) ? await readProductTaxState(ctx.tx, storeId, id) : null;
     await this.restoreProduct(ctx.tx, storeId, id, item.before ?? {});
+    const taxBack = taxNow ? await readProductTaxState(ctx.tx, storeId, id) : null;
+    if (taxNow && taxBack) {
+      await recordProductTaxChange(ctx.tx, { id, store_id: storeId, name: taxBack.name }, taxNow, taxBack, {
+        via: 'revert',
+        batch_id: ctx.revert_public_id,
+        reverts_batch_id: runPublicId,
+      });
+    }
     return done(PRODUCTS_REVERT_MESSAGE_KEYS.product_restored);
   }
 
@@ -3094,14 +3199,7 @@ export class ProductsImportTargetAdapter
 
   private async taxIds(tx: Db, storeId: number, organizationId: number, names: string[]): Promise<Map<string, number>> {
     if (names.length === 0) return new Map();
-    const found = await saleTaxes(tx, storeId, organizationId);
-    const out = new Map<string, number>();
-    // A store tax wins over an organization tax with the same name.
-    for (const t of [...found].sort((a, b) => Number(b.store_id !== null) - Number(a.store_id !== null))) {
-      const key = headerKey(t.name);
-      if (!out.has(key)) out.set(key, t.id);
-    }
-    return out;
+    return new Map([...taxesByName(await saleTaxes(tx, storeId, organizationId))].map(([key, tax]) => [key, tax.id]));
   }
 
   /**
@@ -3215,7 +3313,7 @@ export class ProductsImportTargetAdapter
     movement: MovementKind,
     existing: Record<string, unknown> | undefined,
     ctx: ApplyCtx,
-  ): Promise<{ payload?: Record<string, unknown>; error?: { code: string; field?: string; message: string } }> {
+  ): Promise<{ payload?: Record<string, unknown>; tax_kept?: number[]; error?: { code: string; field?: string; message: string } }> {
     const storeId = ctx.snapshot.store_id;
     const raw = toBulkProductPayload(group.node);
     const payload: Record<string, unknown> = { ...raw };
@@ -3250,6 +3348,7 @@ export class ProductsImportTargetAdapter
     // Taxes first: an unknown tax is the row's real error (step 1 skipped
     // its category and brand for it, see doomedHeads).
     const taxes = splitNames(head.data.tax_category_names);
+    let tax_kept: number[] | undefined;
     if (taxes.length > 0) {
       const byName = await this.taxIds(ctx.tx, storeId, ctx.snapshot.organization_id, taxes);
       const ids: number[] = [];
@@ -3258,7 +3357,9 @@ export class ProductsImportTargetAdapter
         if (id === undefined) return { error: { code: 'tax_not_found', field: 'tax_category_names', message: `El impuesto «${name}» no existe en la tienda.` } };
         ids.push(id);
       }
-      payload.tax_category_ids = [...new Set(ids)];
+      // The one of a product the store has changes only with the permission of the person who loads (T37.5).
+      if (existing && !loadChangesTaxes(ctx, head)) tax_kept = [...new Set(ids)];
+      else payload.tax_category_ids = [...new Set(ids)];
     }
     const brand = text(head.data.brand_name);
     if (brand) {
@@ -3286,7 +3387,7 @@ export class ProductsImportTargetAdapter
       if (!filled(head.data, 'base_price')) payload.base_price = Number(existing.base_price);
       if (!filled(head.data, 'name')) payload.name = existing.name;
     }
-    return { payload };
+    return { payload, ...(tax_kept ? { tax_kept } : {}) };
   }
 
   /** Writes the groups with the writer and builds the row results. */
@@ -3318,6 +3419,7 @@ export class ProductsImportTargetAdapter
     const beforeProducts = await readProducts(ctx.tx, storeId, [...liveBySku.values()]);
     const runItems = await this.runProductItems(ctx, [...liveBySku.values()]);
     const beforeVariants = await readVariants(ctx.tx, storeId, { productIds: [...liveBySku.values()] });
+    const now = new Map(beforeProducts);
     // An earlier attempt of the page may have written them already: the undo gives back what they said before it.
     const originals = (ctx as ApplyCtx & Partial<Pick<ImportApplyPageCtx, 'options'>>).options?.originals;
     if (originals) {
@@ -3331,6 +3433,8 @@ export class ProductsImportTargetAdapter
       for (const [id, values] of Object.entries(kept)) beforeVariants.set(Number(id), values as Record<string, unknown> & { product_id: number });
     }
 
+    /** Head rows whose tax would have changed. */
+    const taxKept = new Set<number>();
     const pending: { group: ProductsPreviewGroup; payload: Record<string, unknown>; existingId: number | null }[] = [];
     const reactivatedHeads: { group: ProductsPreviewGroup; item: RunProductItem; productId: number }[] = [];
     for (const group of groups) {
@@ -3354,6 +3458,10 @@ export class ProductsImportTargetAdapter
         fail(group, prepared.error);
         continue;
       }
+      if (prepared.tax_kept && existingId !== null && !saysTaxNotApproved(head.issues)) {
+        const sent = await ctx.tx.tax_categories.findMany({ where: { id: { in: prepared.tax_kept } }, select: { id: true, tax_type: true } });
+        if (taxesChange(now.get(existingId), sent).changes) taxKept.add(head.id);
+      }
       pending.push({ group, payload: prepared.payload as Record<string, unknown>, existingId });
     }
 
@@ -3374,7 +3482,9 @@ export class ProductsImportTargetAdapter
       let results: { status: string; action?: string; product?: { id?: number } | null; message?: string; error_code?: string }[];
       try {
         // No `initialLoad`, no `allowVariantStock`: the writer never touches stock (§5.3.1).
-        const res = await this.writer.uploadProducts({ products: chunk.map((p) => p.payload) as never }, user);
+        const res = await this.asWhoLoads(ctx, () =>
+          this.writer.uploadProducts({ products: chunk.map((p) => p.payload) as never }, user, { taxBatchId: ctx.run_public_id }),
+        );
         results = res.results;
       } catch (error) {
         const message = errorMessage(error, 'No se pudo registrar el lote de productos');
@@ -3392,7 +3502,7 @@ export class ProductsImportTargetAdapter
         }
         const productId = Number(written.product.id);
         const rowResults = await this.groupResults(group, productId, existingId, rowById, beforeProducts, beforeVariants, movement, ctx, runItems.get(productId));
-        for (const [rowId, result] of rowResults) out.set(rowId, result);
+        for (const [rowId, result] of rowResults) out.set(rowId, taxKept.has(rowId) ? { ...result, notices: [TAX_NOT_APPROVED] } : result);
       }
     }
     // A product prepareReferences reactivated whose row then failed goes back
@@ -3401,6 +3511,18 @@ export class ProductsImportTargetAdapter
       if (out.get(group.head_row_id)?.status === 'error') await this.undoReactivation(ctx, item, productId);
     }
     return out;
+  }
+
+  /**
+   * The writer asks its context whether the person may change taxes, and the
+   * one of a job is an older copy: it gets what the person may do now.
+   */
+  private asWhoLoads<T>(ctx: ApplyCtx, fn: () => Promise<T>): Promise<T> {
+    const current = RequestContextService.asyncLocalStorage.getStore();
+    if (!current) return fn();
+    const permissions = (current.permissions ?? []).filter((name) => name !== TAX_APPROVE_PERMISSION);
+    if (loadChangesTaxes(ctx, {})) permissions.push(TAX_APPROVE_PERMISSION);
+    return RequestContextService.runIsolated({ ...current, permissions }, fn);
   }
 
   /**
@@ -3643,6 +3765,13 @@ interface RunProductItem {
   action: ImportRunItem['action'];
   before: ImportRunItem['before'];
   after: ImportRunItem['after'];
+}
+
+/** Undoing `item` changes the tax of its product: the taxes or «Excluido de IVA» were others before. */
+function givesBackTax(item: Pick<ImportRunItem, 'action' | 'before' | 'after'>): boolean {
+  if (item.action !== 'updated' || !item.before) return false;
+  const keys = [TAX_LIST_KEY, 'iva_excluded'].filter((key) => key in item.before!);
+  return keys.length > 0 && hashOf(pick(item.before, keys)) !== hashOf(pick(item.after ?? {}, keys));
 }
 
 /** Per-call facts of the undo (read once). */

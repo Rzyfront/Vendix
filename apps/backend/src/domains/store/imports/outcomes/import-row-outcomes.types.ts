@@ -24,6 +24,31 @@ export const IMPORT_OUTCOME_CODES = {
   notWritten: 'not_written',
 } as const;
 
+/**
+ * Why the module left a row out of a table that loads whole (D21: nothing is
+ * lost without its reason). The row is `skip` in the staging and `excluded` in
+ * its outcome, and goes in the errors file.
+ */
+export const IMPORT_EXCLUSION_CODES = [
+  'unbalanced',
+  'too_many_lines',
+  'empty_entry',
+  'amount_too_big',
+  'invalid_amount',
+  'invalid_date',
+  'account_missing',
+  'account_not_postable',
+  'period_closed',
+  'period_missing',
+  'declaration_presented',
+  'opening_overlap',
+  'auto_entries_overlap',
+  'excluded_by_decision',
+  'total_row',
+  'zero_balance',
+] as const;
+export type ImportExclusionCode = (typeof IMPORT_EXCLUSION_CODES)[number];
+
 /** Result of a row the writer answered, by staging row id. */
 export interface ImportLoadedRow {
   row_id: number;

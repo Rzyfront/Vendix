@@ -222,6 +222,10 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
 
   const handlerOf = (key: ImportTargetKey) => registry.require(key) as unknown as ImportApplyHandler;
 
+  /** What the person who loads may do now. */
+  let granted: readonly string[] | 'all' = 'all';
+  afterEach(() => void (granted = 'all'));
+
   const execute = (store: SpecStore, job: ImportApplyJobData, tx = new PrismaImportApplyTransactions(prisma), repo = new ImportApplyRepository()) =>
     inStore(store, () =>
       new ImportApplyRunner(
@@ -229,7 +233,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         new ImportApplyLockService(new FakeRedis() as any),
         registry,
         tx,
-        new FixedPermissions('all'),
+        new FixedPermissions(granted),
         new ManualSignals(),
         new SystemImportApplyClock(),
       ).execute(job, JOB),
@@ -1398,6 +1402,24 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         expect((await itemsOf(job)).map((i) => [i.entity_id, i.action, i.before.phone])).toEqual(old.map((s) => [s.id, 'updated', s.phone]));
         expect((await runOf(job)).counters).toMatchObject({ created: 0, updated: 3, errors: 0 });
         expect(await markOf(job)).toEqual([null]);
+      });
+
+      it('«Continuar» without the permission any more: the rows the page may have changed ask for a review, and the undo counts them (u6-29)', async () => {
+        const { job, old, rows } = await cutUpdate(a, 3, 2);
+        granted = ['store:imports:use'];
+        await goOn(a, job);
+        expect((await runOf(job)).counters).toMatchObject({ created: 0, updated: 0, errors: 3 });
+        const { page_mark } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+        const marked = new Set<number>(page_mark.updates);
+        expect(marked.size).toBeGreaterThanOrEqual(2);
+        for (const row of await rowsOf(job)) {
+          const { code } = row.errors.at(-1);
+          expect([row.row_number, code]).toEqual([row.row_number, marked.has(Number(row.id)) ? 'IMPORT_ROW_INTERRUPTED' : 'SYS_FORBIDDEN_001']);
+        }
+        const toCheck = await new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry).toCheck(db(), a.store_id, job.run_id);
+        expect(toCheck).toBe(marked.size);
+        // The two the page changed stay changed: that is what the row asks to check.
+        expect((await suppliersOf(old)).map((s, i) => s.email === rows[i].email)).toEqual([true, true, false]);
       });
 
       it('products: the ones the page changed come out as updated, and the variant it added as created', async () => {

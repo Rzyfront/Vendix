@@ -898,7 +898,10 @@ const CASES: Case[] = [
       build: (read) =>
         createPayrollTools({
           payrollRunsService: { findOne: read },
-          payrollFlowService: { [write]: jest.fn().mockResolvedValue({ id: 5 }) },
+          payrollFlowService: {
+            getLegalValuesNotice: jest.fn().mockResolvedValue({ notice: null }),
+            [write]: jest.fn().mockResolvedValue({ id: 5 }),
+          },
         } as any),
       before: [{ id: 5, status, payroll_items: [] }],
       saved: { id: 5, status: 'calculated', total_net_pay: 777 },

@@ -15,6 +15,7 @@ import { IMPORT_RUN_FINISHED_EVENT } from '../../runs/import-run-events';
 import { importRunMoveFinishes, type ImportRunMove } from '../../runs/import-run-hooks';
 import { ImportRunOutcomesService } from '../../runs/import-run-outcomes.service';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
+import { STAGING_REPLACED_BY_KEY } from '../../staging/staging.types';
 import { ImportDocumentLinesController } from './import-document-lines.controller';
 import { ImportDocumentLinesService } from './import-document-lines.service';
 
@@ -60,7 +61,7 @@ describe('ImportDocumentLinesService · rules (doubles)', () => {
     context: {},
   };
 
-  const build = (opts: { permissions?: string[]; run?: Partial<typeof RUN>; tables?: { id: bigint; status: string; target_key: string | null; decided_by: unknown }[] } = {}) => {
+  const build = (opts: { permissions?: string[]; run?: Partial<typeof RUN>; tables?: { id: bigint; status: string; target_key: string | null; decided_by: unknown; [column: string]: unknown }[]; sources?: { id: number; pages_failed_ai: unknown; pages_pending?: number[]; ai_batches?: unknown }[] } = {}) => {
     const run = { ...RUN, ...opts.run };
     const tables = opts.tables ?? [{ id: 3n, status: 'ready', target_key: 'document_lines', decided_by: null }];
     const db = {
@@ -70,6 +71,7 @@ describe('ImportDocumentLinesService · rules (doubles)', () => {
         ),
         findMany: jest.fn(async () => tables),
       },
+      import_sources: { findMany: jest.fn(async () => opts.sources ?? [{ id: 1, pages_failed_ai: null }]) },
       import_staging_rows: { findMany: jest.fn(async () => []) },
       import_runs: { updateMany: jest.fn(async () => ({ count: 1 })) },
       products: { findMany: jest.fn(async () => []) },
@@ -150,6 +152,40 @@ describe('ImportDocumentLinesService · rules (doubles)', () => {
       expect(await failure(service.lines(RUN.public_id, '3'))).toEqual({ code: ErrorCodes.IMPORT_RUN_STATE_CONFLICT.code, status: 409 });
       expect(db.import_runs.updateMany).not.toHaveBeenCalled();
     }
+  });
+
+  it('hand-off with a page nobody could read → 409 and the run stays open; written by hand or excluded → it goes', async () => {
+    const lines = { id: 3n, status: 'ready', target_key: 'document_lines', decided_by: null, source_id: 1, table_key: 'ai-p1-t1', locator: 'pág. 1', is_manual: false };
+    const byHand = { ...lines, id: 4n, table_key: 'm1', locator: 'pág. 2 · a mano', is_manual: true };
+    const failed = [{ id: 1, pages_failed_ai: [{ page: 2, code: 'provider_error' }] }];
+    // Nobody wrote it, its table was left out, or a corrected file replaced it.
+    for (const tables of [[lines], [lines, { ...byHand, status: 'skipped' }], [lines, { ...byHand, decided_by: { [STAGING_REPLACED_BY_KEY]: 9 } }]]) {
+      const { service, db, hooks } = build({ tables, sources: failed });
+      const error = await service.handOff(RUN.public_id, '3').catch((e: unknown) => e);
+      expect(await failure(Promise.reject(error))).toEqual({ code: ErrorCodes.IMPORT_RUN_STATE_CONFLICT.code, status: 409 });
+      expect(JSON.stringify((error as { getResponse(): unknown }).getResponse())).toContain('Hay páginas que no se pudieron leer');
+      expect(db.import_runs.updateMany).not.toHaveBeenCalled();
+      // The original is deleted by this hook.
+      expect(hooks.afterMove).not.toHaveBeenCalled();
+      expect(db.import_sources.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { run_id: 7, store_id: 11 } }));
+    }
+    await expect(build({ tables: [lines, byHand], sources: failed }).service.handOff(RUN.public_id, '3')).resolves.toMatchObject({ moved: true });
+    // «Excluir página» takes it out of the failed ones.
+    await expect(build({ tables: [lines], sources: [{ id: 1, pages_failed_ai: [] }] }).service.handOff(RUN.public_id, '3')).resolves.toMatchObject({ moved: true });
+  });
+
+  it('hand-off with a photo read by half → 409 and the run stays open; written by hand → it goes (u6-23)', async () => {
+    const lines = { id: 3n, status: 'ready', target_key: 'document_lines', decided_by: null, source_id: 1, table_key: 'ai-p1-t1', locator: 'pág. 1', is_manual: false };
+    const half = [{ id: 1, pages_failed_ai: [], pages_pending: [1], ai_batches: [{ pages: [1], mode: 'strip', status: 'saved' }, { pages: [1], mode: 'strip', status: 'failed' }] }];
+    const { service, db, hooks } = build({ tables: [lines], sources: half });
+    expect(await failure(service.handOff(RUN.public_id, '3'))).toEqual({ code: ErrorCodes.IMPORT_RUN_STATE_CONFLICT.code, status: 409 });
+    expect(db.import_sources.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ select: expect.objectContaining({ pages_pending: true, ai_batches: true }) }),
+    );
+    expect(db.import_runs.updateMany).not.toHaveBeenCalled();
+    expect(hooks.afterMove).not.toHaveBeenCalled();
+    const byHand = { ...lines, table_key: 'm1', locator: 'pág. 1 · a mano', is_manual: true };
+    await expect(build({ tables: [byHand], sources: half }).service.handOff(RUN.public_id, '3')).resolves.toMatchObject({ moved: true });
   });
 
   it('a concurrent hand-off that already closed the run is answered, not failed', async () => {

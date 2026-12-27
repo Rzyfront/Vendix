@@ -224,4 +224,66 @@ describe('InventoryReconciliationService', () => {
       expect(result.difference).toBe(0);
     });
   });
+
+  // C-02: «Anular» deja el original `voided` y su reversión `posted`. Se leen
+  // los dos, como en el balance: el par suma 0.
+  describe('asientos anulados con su reversión', () => {
+    const entry = (id: number, status: string, debit: number, credit: number) => ({ id, status, debit, credit });
+    const reconcile = (entries: ReturnType<typeof entry>[]) => {
+      const { service } = createService({
+        mapping: { resolve: jest.fn().mockResolvedValue({ account_code: '143505' }) },
+        prisma: {
+          chart_of_accounts: {
+            findMany: jest.fn().mockResolvedValue([{ id: 1, code: '143505', name: 'Inventario' }]),
+          },
+          accounting_entries: {
+            findMany: jest.fn(async ({ where }: any) => {
+              const wanted: string[] = where.AND
+                ? where.AND.flatMap((w: any) => w.status?.in ?? [])
+                : (where.status?.in ?? [where.status]);
+              return entries.filter((e) => wanted.includes(e.status)).map(({ id }) => ({ id }));
+            }),
+          },
+          accounting_entry_lines: {
+            findMany: jest.fn(async ({ where }: any) =>
+              entries
+                .filter((e) => where.entry_id.in.includes(e.id))
+                .map((e) => ({
+                  id: e.id,
+                  entry_id: e.id,
+                  account_id: 1,
+                  description: null,
+                  debit_amount: e.debit,
+                  credit_amount: e.credit,
+                  account: { id: 1, code: '143505', name: 'Inventario' },
+                  entry: { id: e.id, entry_number: `AE-${e.id}`, store: null },
+                })),
+            ),
+          },
+        },
+      });
+      return RequestContextService.runIsolated({ organization_id: 3, store_id: 7 } as any, () =>
+        service.getInventoryReconciliation({ fiscal_period_id: 10 } as any),
+      );
+    };
+
+    it('una carga inicial revertida deja el inventario contable en 0, no en negativo', async () => {
+      const result: any = await reconcile([entry(1, 'voided', 100, 0), entry(2, 'posted', 0, 100)]);
+      expect(result.accounting_side.total_balance).toBe(0);
+    });
+
+    it('revertida y restablecida cuenta una sola vez', async () => {
+      const result: any = await reconcile([
+        entry(1, 'voided', 100, 0),
+        entry(2, 'voided', 0, 100),
+        entry(3, 'posted', 100, 0),
+      ]);
+      expect(result.accounting_side.total_balance).toBe(100);
+    });
+
+    it('un borrador nunca cuenta', async () => {
+      const result: any = await reconcile([entry(1, 'posted', 100, 0), entry(2, 'draft', 40, 0)]);
+      expect(result.accounting_side.total_balance).toBe(100);
+    });
+  });
 });

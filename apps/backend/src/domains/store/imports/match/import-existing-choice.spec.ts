@@ -1,5 +1,5 @@
 import type { ImportExistingVerdict } from './import-existing.types';
-import { applyExistingChoice, chosenValue, choicesFor, mappedFields, sameChanges, shownFieldChanges, type ImportShownStock } from './import-existing-choice';
+import { applyExistingChoice, chosenValue, choicesFor, importDefaultMovement, mappedFields, sameChanges, shownFieldChanges, type ImportShownStock } from './import-existing-choice';
 import { decideHomonyms, existingVerdict, possibleVerdict } from './import-existing.core';
 
 /**
@@ -70,7 +70,8 @@ describe('choicesFor', () => {
     expect(choicesFor({ matched_by: 'sku', existing_id: 7 }, ALL)).toEqual([...ALL]);
     expect(choicesFor({ matched_by: 'other_store' }, ALL)).toEqual(['keep', 'update', 'create_separate']);
     expect(choicesFor({ matched_by: 'name', existing_id: null }, ALL)).toEqual(['keep', 'create_separate']);
-    expect(choicesFor({ matched_by: 'sku', existing_id: 7 })).toEqual(['keep']);
+    expect(choicesFor({ matched_by: 'sku', existing_id: 7 }, ['keep'])).toEqual(['keep']);
+    expect(choicesFor({ matched_by: 'sku', existing_id: 7 })).toEqual([...ALL]);
   });
 });
 
@@ -101,5 +102,20 @@ describe('lo que mostró la vista previa', () => {
   it('el conteo se ve como cambio de alto impacto, con su bodega', () => {
     const stock: ImportShownStock = { sku: 'A', product_id: 1, variant_id: null, location_id: 1, location: 'Principal', before: 4, after: 9 };
     expect(shownFieldChanges({ changes: [], stock })).toEqual([{ field: 'stock_quantity', before: '4', after: '9', high_impact: true, location: 'Principal' }]);
+  });
+});
+
+describe('importDefaultMovement (u6-29)', () => {
+  const ALL_MOVEMENTS = ['create', 'update', 'upsert'] as const;
+
+  it('donde se elige cada repetido, la tabla que nadie decidió solo crea', () => {
+    for (const target of ['products', 'customers', 'suppliers']) expect(importDefaultMovement(target, ALL_MOVEMENTS)).toBe('create');
+  });
+
+  it('los demás módulos siguen igual', () => {
+    expect(importDefaultMovement('employees', ALL_MOVEMENTS)).toBe('upsert');
+    expect(importDefaultMovement('price_tier_overrides', ['create', 'update'])).toBe('create');
+    expect(importDefaultMovement('chart_of_accounts', ['chart_upsert'])).toBe('chart_upsert');
+    expect(importDefaultMovement('products', [])).toBeUndefined();
   });
 });

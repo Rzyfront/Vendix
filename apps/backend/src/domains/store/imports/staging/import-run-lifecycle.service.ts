@@ -32,6 +32,7 @@ import {
 import { sha256Hex } from '../../bulk-uploads/bulk-file-fingerprint.util';
 import { ImportDuplicateFileCheck } from '../ingest/duplicate-file.check';
 import { ImportIngestService, type ImportIngestTarget, type ImportStoredObject } from '../ingest/import-ingest.service';
+import { parseImportVexRowReservation, type ImportVexRowReservation } from '../runs/import-run-events';
 import { ImportApplyLauncher } from './import-apply-launcher';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportRunViewService, type StagingMissingPermission } from './import-run-view.service';
@@ -47,6 +48,16 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
 const STOCK_WITHOUT_LOCATION = 'Hay inventario sin bodega. Elige en Revisar a cuál entra antes de cargar.';
+
+/**
+ * Rows an assistant sets aside in its conversation when it confirms (u5-12a,
+ * §10.3): taken right before the run moves, kept in the run, and given back
+ * when the run does not end up queued.
+ */
+export interface ImportConfirmHold {
+  take(): Promise<ImportVexRowReservation | null>;
+  release(reservation: ImportVexRowReservation): Promise<void>;
+}
 
 /** Statuses in which files can be added (before confirming, §7.6). */
 const ADD_FILES_STATUSES: readonly string[] = ['uploaded', 'ready', 'needs_input'];
@@ -97,10 +108,14 @@ export class ImportRunLifecycleService {
    * `imports-archive/` and verified. If that fails, confirming fails: nothing
    * loads and the run stays `ready`. `notices` says when a retry loads
    * without an original (its owner already deleted it).
+   *
+   * `hold` comes only when an assistant confirms: its rows travel in the same
+   * write that queues the run, and the end of the load settles them.
    */
   async confirm(
     publicId: string,
     body: { revision: number; ai_review_ack?: boolean; skip_invalid?: boolean },
+    hold?: ImportConfirmHold,
   ): Promise<{ revision: number; confirmed_revision: number; status: 'queued'; notices?: ImportArchiveNotice[] }> {
     const run = await this.access.authored(publicId);
     if (run.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
@@ -147,29 +162,50 @@ export class ImportRunLifecycleService {
     const notices = await this.archive.secure(run);
     const ctx = this.access.context();
     const context = record(run.context);
-    const moved = await this.prisma.import_runs.updateMany({
-      where: { id: run.id, revision: run.revision, status: 'ready' },
-      data: {
-        status: 'queued',
-        confirmed_revision: run.revision,
-        confirmed_at: new Date(),
-        confirmed_by: ctx.user_id,
-        context: {
-          ...context,
-          confirm: {
-            mode: view.confirm_mode,
-            skip_invalid: body.skip_invalid === true,
-            ai_review_ack: body.ai_review_ack === true,
-            ...(view.stock_entry ? { stock_entry: stockEntrySnapshot(view.stock_entry) } : {}),
-          },
-        } as unknown as Prisma.InputJsonValue,
-      },
-    });
+    // Rows of an attempt that went back to `ready` without writing: given back before asking again.
+    const stale = hold ? parseImportVexRowReservation(run.vex_row_reservation) : null;
+    if (stale && (await this.clearReservation(run))) await hold?.release(stale);
+    const held = (await hold?.take()) ?? null;
+    const giveBack = async () => {
+      if (held) await hold?.release(held);
+    };
+    let moved: { count: number } | undefined;
+    try {
+      moved = await this.prisma.import_runs.updateMany({
+        where: { id: run.id, revision: run.revision, status: 'ready' },
+        data: {
+          status: 'queued',
+          ...(held ? { vex_row_reservation: { ...held } } : {}),
+          confirmed_revision: run.revision,
+          confirmed_at: new Date(),
+          confirmed_by: ctx.user_id,
+          context: {
+            ...context,
+            confirm: {
+              mode: view.confirm_mode,
+              skip_invalid: body.skip_invalid === true,
+              ai_review_ack: body.ai_review_ack === true,
+              ...(view.stock_entry ? { stock_entry: stockEntrySnapshot(view.stock_entry) } : {}),
+            },
+          } as unknown as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error) {
+      await giveBack();
+      throw error;
+    }
     if ((moved?.count ?? 0) === 0) {
+      await giveBack();
       await this.archive.discardIfEnded(run);
       throw await this.conflict(run);
     }
-    await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.revision }, 'confirm');
+    try {
+      await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.revision }, 'confirm');
+    } catch (error) {
+      // Only if it went back to `ready`: a run still `queued` is settled when it ends.
+      if (held && (await this.clearReservation(run))) await giveBack();
+      throw error;
+    }
     return {
       revision: run.revision,
       confirmed_revision: run.revision,
@@ -397,6 +433,15 @@ export class ImportRunLifecycleService {
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────
+
+  /** Takes the reservation out of a run that is back in `ready`; `false` when it is not there to take. */
+  private async clearReservation(run: StagingRunRecord): Promise<boolean> {
+    const cleared = await this.prisma.import_runs.updateMany({
+      where: { id: run.id, revision: run.revision, status: 'ready', vex_row_reservation: { not: Prisma.DbNull } },
+      data: { vex_row_reservation: Prisma.DbNull },
+    });
+    return (cleared?.count ?? 0) > 0;
+  }
 
   private assertRevision(run: StagingRunRecord, revision: unknown): void {
     if (typeof revision !== 'number' || revision !== run.revision) {

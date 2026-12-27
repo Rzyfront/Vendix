@@ -30,6 +30,7 @@ export const IMPORT_REVERT_REASONS: Readonly<Record<RevertBlockReason, string>> 
   approval_required: 'Necesita aprobación antes de deshacerse',
   window_expired: 'Pasaron los 7 días para deshacer',
   key_taken: 'Su código o documento ya lo tiene otro registro',
+  tax_not_approved: 'Cambia su impuesto: lo deshace el dueño o el contador',
   not_found: 'Ya no existe',
   already_reverted: 'Ya se había deshecho',
 };

@@ -2950,8 +2950,8 @@ class RereadJob extends ReadJob {
       if (failed.has(page)) continue;
       try {
         const swap = await this.stagePage(source, entry, page, answers);
-        if (swap) swaps.push(swap);
-        else failed.set(page, 'invalid_output');
+        if (typeof swap === 'string') failed.set(page, swap);
+        else swaps.push(swap);
       } catch (error) {
         if (error instanceof StopReading) {
           await this.discard(swaps.flatMap((s) => s.created));
@@ -3103,7 +3103,7 @@ class RereadJob extends ReadJob {
           const items = splitTruncated(item);
           if (items) return { kind: 'split', items };
           const data = salvageTruncatedJson((error as AiExtractionError).response?.content);
-          return data ? { kind: 'answer', data, truncated: true } : { kind: 'failed', reason: 'invalid_output' };
+          return data ? { kind: 'answer', data, truncated: true } : { kind: 'failed', reason: 'truncated' };
         }
       }
     }
@@ -3149,21 +3149,23 @@ class RereadJob extends ReadJob {
    * Writes the new answer of a page next to its rows, which stay until the
    * whole batch changes places ({@link commitBatch}). What it is about to
    * write is recorded first (`staged_from`): a process that dies here leaves
-   * tables the rescue recognizes and drops. `null`: the answer is worse than
-   * what the page has (no rows, or a cut one) and nothing changes.
+   * tables the rescue recognizes and drops. A reason instead of a swap: the
+   * answer is worse than what the page has (a cut one, or without rows) and
+   * nothing changes.
    */
   private async stagePage(
     source: SourceState,
     entry: ImportAiBatch,
     page: number,
     answers: RereadAnswer[],
-  ): Promise<PageSwap | null> {
+  ): Promise<PageSwap | 'truncated' | 'invalid_output'> {
     const mine = answers.filter((a) => a.item.pages.includes(page));
     const tables = this.tablesOf(page, mine);
     const old = await stagedTablesOfPages(this.d.prisma, this.runRow.id, source.row.id, new Set([page]));
     const hadRows = old.some((t) => t.rows.length > 0);
     const readRows = tables.reduce((sum, t) => sum + t.rows.length, 0);
-    if (hadRows && (readRows === 0 || mine.some((a) => a.truncated))) return null;
+    if (hadRows && mine.some((a) => a.truncated)) return 'truncated';
+    if (hadRows && readRows === 0) return 'invalid_output';
     const header = this.headerOfPage(page, mine);
     // Nothing to put in its place: its data go with the lines read before it.
     if (!tables.length) return { page, tables, old: [], next: [], created: [], kept: [], read: [], header };

@@ -5,6 +5,7 @@
 src/domains/store/imports/accounting/import-stock-entry.check.spec.ts
 src/domains/store/imports/adapters/accounting/chart-of-accounts.import-target.spec.ts
 src/domains/store/imports/adapters/accounting/chart-of-accounts.runner.postgres.spec.ts
+src/domains/store/imports/adapters/accounting/journal-entries.runner.postgres.spec.ts
 src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.import-target.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.review.postgres.spec.ts

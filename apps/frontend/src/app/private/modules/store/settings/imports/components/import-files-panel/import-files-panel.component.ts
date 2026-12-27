@@ -23,6 +23,7 @@ import {
 } from '../../../../../../../shared/components/selector/selector.component';
 import {
   IMPORT_DEFERRED_KINDS,
+  type ImportFormatClass,
   type ImportSourceView,
   type ImportTargetKey,
   isImportTargetKey,
@@ -34,7 +35,7 @@ import {
   IMPORT_UPLOAD_COPY,
   importThousands,
 } from '../../constants/copy/common';
-import { IMPORT_REVIEW_COPY, IMPORT_UNSUPPORTED_LABELS } from '../../constants/copy/review';
+import { IMPORT_REVIEW_COPY, IMPORT_UNSUPPORTED_LABELS, importPageList } from '../../constants/copy/review';
 import {
   importDetectedText,
   importTableName,
@@ -46,6 +47,22 @@ import type { ImportReviewTable } from '../../services/review.api';
 import type { ImportLocalFile } from '../../state/import-run.store';
 import { IMPORT_ACCEPT_ATTRIBUTE } from '../import-dropzone/import-dropzone.component';
 
+/** An electronic document on its way to «Documentos recibidos» (u3-18). */
+interface ReceivedLine {
+  text: string;
+  icon: string;
+  css: string;
+  /** «Registrar en Documentos recibidos» or «Reintentar»; `null` once registered. */
+  action: string | null;
+  busy: boolean;
+}
+
+const FILE_ICONS: Readonly<Partial<Record<ImportFormatClass, string>>> = {
+  sheet: 'file-spreadsheet',
+  image: 'image',
+  zip: 'folder-open',
+};
+
 interface FileTableLine {
   id: string;
   name: string;
@@ -56,6 +73,8 @@ interface FileTableLine {
   out: boolean;
   /** Columns cut off in a sheet without a tab of its own to say it. */
   truncated: string | null;
+  outIcon: string;
+  received: ReceivedLine | null;
   /** «Importar esta hoja». */
   canImport: boolean;
   templateRoute: string | null;
@@ -107,7 +126,13 @@ interface FileTableLine {
           <app-alert-banner tone="token" variant="warning" icon="alert-triangle" [heading]="source.file_name">
             {{ limitText(source) }}
             @if (!readOnly()) {
-              <div bannerActions class="mt-2">
+              <div bannerActions class="mt-2 flex flex-wrap gap-2">
+                @if (source.row_limit?.can_split === null) {
+                  <app-button variant="outline" size="sm" [loading]="splitting()" (clicked)="split.emit()">
+                    <app-icon slot="icon" name="scissors" [size]="14" />
+                    {{ copy.splitTitle }}
+                  </app-button>
+                }
                 <app-button variant="outline" size="sm" (clicked)="removeSource.emit(source.source_id)">
                   {{ upload.removeSourceFile }}
                 </app-button>
@@ -143,6 +168,8 @@ interface FileTableLine {
         </div>
       }
 
+      <p class="sr-only" role="status" data-testid="rejected">{{ rejected() }}</p>
+
       <app-expandable-card [(expanded)]="expanded">
         <span slot="header" class="text-sm text-text-primary">
           {{ copy.filesSummary(sources().length, tables().length) }}
@@ -154,11 +181,24 @@ interface FileTableLine {
           @for (file of files(); track file.source.source_id) {
             <li class="flex flex-col gap-2" [attr.data-source]="file.source.source_id">
               <div class="flex flex-wrap items-center gap-2">
-                <app-icon name="file-spreadsheet" [size]="16" class="text-text-secondary" aria-hidden="true" />
+                <app-icon [name]="file.icon" [size]="16" class="text-text-secondary" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate text-sm font-semibold text-text-primary">{{
                   file.source.file_name
                 }}</span>
                 @if (!readOnly()) {
+                  @if (!file.waiting) {
+                    <app-button
+                      variant="ghost"
+                      size="sm"
+                      data-correct
+                      [ariaLabel]="copy.uploadCorrectedOf(file.source.file_name)"
+                      [disabled]="uploading()"
+                      (clicked)="pickCorrected(file.source.source_id)"
+                    >
+                      <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                      {{ copy.uploadCorrected }}
+                    </app-button>
+                  }
                   <app-button
                     variant="ghost"
                     size="sm"
@@ -175,6 +215,22 @@ interface FileTableLine {
               }
               @if (file.waiting) {
                 <p class="text-xs text-text-secondary">{{ copy.pendingFile }}</p>
+              }
+              @if (file.unread; as unread) {
+                <div class="flex flex-wrap items-center gap-2 text-xs text-text-primary" data-testid="unread">
+                  <app-icon name="alert-triangle" [size]="12" class="text-warning" aria-hidden="true" />
+                  <span>{{ unread }}</span>
+                  @if (!readOnly()) {
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      (clicked)="writeByHand.emit({ source_id: file.source.source_id, pages: file.source.pages_unread })"
+                    >
+                      <app-icon slot="icon" name="pencil" [size]="14" />
+                      {{ copy.writeByHand }}
+                    </app-button>
+                  }
+                </div>
               }
               <ul class="flex flex-col gap-2 pl-4">
                 @for (table of file.tables; track table.id) {
@@ -193,10 +249,27 @@ interface FileTableLine {
                     </div>
                     <p class="flex items-start gap-1.5 text-xs text-text-secondary">
                       @if (table.out) {
-                        <app-icon name="ban" [size]="12" class="mt-0.5 shrink-0" aria-hidden="true" />
+                        <app-icon [name]="table.outIcon" [size]="12" class="mt-0.5 shrink-0" aria-hidden="true" />
                       }
                       <span>{{ table.text }}</span>
                     </p>
+                    @if (table.received; as document) {
+                      <div class="flex flex-wrap items-center gap-2 text-xs text-text-primary" data-testid="received">
+                        <span class="flex min-w-0 items-start gap-1.5" role="status">
+                          <app-icon [name]="document.icon" [size]="12" class="mt-0.5 shrink-0" [class]="document.css" aria-hidden="true" />
+                          {{ document.text }}
+                        </span>
+                        @if (document.action && !readOnly()) {
+                          <app-button
+                            variant="outline"
+                            size="sm"
+                            [loading]="document.busy"
+                            (clicked)="registerDocument.emit(table.id)"
+                            >{{ document.action }}</app-button
+                          >
+                        }
+                      </div>
+                    }
                     @if (table.truncated) {
                       <p class="text-xs text-text-secondary">{{ table.truncated }}</p>
                     }
@@ -243,11 +316,24 @@ interface FileTableLine {
           }
         </ul>
       </app-expandable-card>
+      <input
+        #corrected
+        type="file"
+        [accept]="accept"
+        class="hidden"
+        tabindex="-1"
+        aria-hidden="true"
+        data-corrected
+        (change)="onCorrected()"
+      />
     </section>
   `,
 })
 export class ImportFilesPanelComponent {
   private readonly picker = viewChild<ElementRef<HTMLInputElement>>('picker');
+
+  private readonly corrected = viewChild<ElementRef<HTMLInputElement>>('corrected');
+  private correcting: number | null = null;
 
   readonly sources = input.required<readonly ImportSourceView[]>();
   readonly tables = input.required<readonly ImportReviewTable[]>();
@@ -256,10 +342,20 @@ export class ImportFilesPanelComponent {
   readonly modules = input<SelectorOption[]>([]);
   readonly busy = input(false);
   readonly readOnly = input(false);
+  /** Already divided in 2: there is no row cap left to solve. */
+  readonly divided = input(false);
+  readonly splitting = input(false);
+  /** Table whose document is being registered. */
+  readonly registering = input<string | null>(null);
 
   readonly filesAdded = output<File[]>();
   readonly removeSource = output<number>();
   readonly removeLocal = output<number>();
+  /** «Dividir en 2 importaciones». */
+  readonly split = output<void>();
+  readonly fileCorrected = output<{ source_id: number; file: File }>();
+  readonly writeByHand = output<{ source_id: number; pages: number[] }>();
+  readonly registerDocument = output<string>();
   readonly importSheet = output<{ table_id: string; target: ImportTargetKey }>();
 
   readonly copy = IMPORT_REVIEW_COPY;
@@ -271,15 +367,25 @@ export class ImportFilesPanelComponent {
   readonly choosing = signal<string | null>(null);
 
   readonly uploading = computed(() => this.localFiles().some((file) => file.status === 'uploading'));
-  readonly overLimit = computed(() => this.sources().filter((source) => !!source.row_limit));
+  readonly overLimit = computed(() => (this.divided() ? [] : this.sources().filter((source) => !!source.row_limit)));
   readonly pending = computed(() =>
-    this.sources().filter((source) => source.status === 'pending_analysis' && !source.row_limit),
+    this.sources().filter((source) => source.status === 'pending_analysis' && (this.divided() || !source.row_limit)),
+  );
+  /** What the person has to see in the closed card. */
+  private readonly toSee = computed(
+    () =>
+      this.outCount() +
+      this.sources().filter((source) => source.pages_unread.length > 0).length +
+      this.tables().filter((table) => !!table.received_document).length,
   );
   readonly outCount = computed(() => this.tables().filter(importTableStaysOut).length);
 
   readonly files = computed(() =>
     this.sources().map((source) => ({
       source,
+      icon: FILE_ICONS[source.format] ?? 'file-text',
+      unread:
+        source.pages_unread.length > 0 ? this.copy.pagesUnread(importPageList(source.pages_unread, false)) : null,
       waiting: source.status === 'pending_analysis',
       error: source.error ? (IMPORT_SOURCE_ERROR_COPY[source.error.code] ?? IMPORT_SOURCE_ERROR_FALLBACK) : null,
       tables: this.tables()
@@ -288,11 +394,21 @@ export class ImportFilesPanelComponent {
     })),
   );
 
+  /** Why the last files were not accepted, for who does not see their line. */
+  readonly rejected = signal('');
+
   constructor() {
+    const told = new Set<number>();
+    effect(() => {
+      const fresh = this.localFiles().filter((file) => !!file.error && !told.has(file.id));
+      if (fresh.length === 0) return;
+      fresh.forEach((file) => told.add(file.id));
+      untracked(() => this.rejected.set(fresh.map((file) => `${file.name}: ${file.error}`).join('. ')));
+    });
     let known = 0;
     effect(() => {
-      const out = this.outCount();
-      // Opens for what stays out; closing it is up to the person until something else does.
+      const out = this.toSee();
+      // Opens for what stays out, is not read or is registered apart; closing it is up to the person until something else does.
       if (out > known) untracked(() => this.expanded.set(true));
       known = out;
     });
@@ -311,6 +427,20 @@ export class ImportFilesPanelComponent {
     if (files.length > 0) this.filesAdded.emit(files);
   }
 
+  /** «Subir versión corregida»: also from a card that asks to correct the file. */
+  pickCorrected(sourceId: number): void {
+    this.correcting = sourceId;
+    this.corrected()?.nativeElement.click();
+  }
+
+  onCorrected(): void {
+    const picker = this.corrected()?.nativeElement;
+    const file = picker?.files?.[0];
+    if (picker) picker.value = '';
+    if (file && this.correcting !== null) this.fileCorrected.emit({ source_id: this.correcting, file });
+    this.correcting = null;
+  }
+
   importAs(tableId: string, target: string | number | null): void {
     if (!isImportTargetKey(target)) return;
     this.choosing.set(null);
@@ -326,6 +456,8 @@ export class ImportFilesPanelComponent {
       detected: importTableStaysOut(table) ? null : importDetectedText(table),
       text: this.textOf(table),
       out: importTableStaysOut(table),
+      outIcon: table.deferred_kind ? 'inbox' : 'ban',
+      received: this.receivedOf(table),
       truncated: importTableStaysOut(table) ? importTruncatedText(table) : null,
       // A hidden sheet and a table of totals have nothing to load by hand.
       canImport:
@@ -335,6 +467,30 @@ export class ImportFilesPanelComponent {
         (!!table.left_out || (!!table.ignored_reason && table.ignored_reason !== 'totals')),
       templateRoute: deferred?.route ?? null,
     };
+  }
+
+  private receivedOf(table: ImportReviewTable): ReceivedLine | null {
+    const document = table.received_document;
+    if (!document) return null;
+    const { received } = this.copy;
+    const busy = this.registering() === table.table_id;
+    const line = (text: string, icon: string, css: string, action: string | null = null): ReceivedLine => ({
+      text,
+      icon,
+      css,
+      action,
+      busy,
+    });
+    switch (document.status) {
+      case 'registered':
+        return line(received.registered, 'check-circle', 'text-success');
+      case 'registering':
+        return line(received.registering, 'clock', 'text-text-secondary');
+      case 'failed':
+        return line(received.failed(document.message ?? ''), 'alert-circle', 'text-error', received.retry);
+      default:
+        return line(received.pending, 'file-text', 'text-text-secondary', received.register);
+    }
   }
 
   private textOf(table: ImportReviewTable): string {

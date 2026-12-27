@@ -45,8 +45,11 @@ describe('motivos de una fila (u5-04a)', () => {
     expect(importOutcomeReasonText('existing', 'nothing_to_change')).toContain('lo mismo');
   });
 
-  it('existencia de un producto que ya estaba: dice dónde se carga su cantidad', () => {
-    expect(importStockReasonText('stock_of_existing')).toContain('Inventario → Ajustes');
+  it('existencia de un producto que ya estaba: dice cómo dejar la cantidad del archivo (O2)', () => {
+    for (const text of [importStockReasonText('stock_of_existing'), importOutcomeReasonText('existing', 'stock_of_existing')]) {
+      expect(text).toContain('elige «Conteo» en Revisar');
+      expect(text).not.toContain('Carga con plantilla');
+    }
   });
 
   it('un insumo o un producto de uso interno, y una dirección a medias, dicen qué pasa de verdad (u6-23)', () => {

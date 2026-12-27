@@ -52,3 +52,30 @@ describe('importación reemplazada por otra (u3-10)', () => {
     expect(await replacedBy('completed', [replaced])).toBeUndefined();
   });
 });
+
+/**
+ * Como dueño de una tienda, quiero leer por qué un producto quedó sin su
+ * inventario también en una importación de antes (u6-29).
+ */
+describe('motivos guardados del inventario que no se cargó (u6-29)', () => {
+  it('una importación vieja con «stock_busy» se sigue leyendo; los actualizados van aparte de los creados', async () => {
+    const outcomes = { created: 2, updated: 1 };
+    const table = { table_id: '5', source_id: 1, received: 3, outcomes, created_without_stock: 2, stock_reasons: { stock_busy: 2 } };
+    const prisma = {
+      import_runs: { findMany: jest.fn(async () => []) },
+      import_tables: { findMany: jest.fn(async () => [{ id: 5n, target_key: 'products', locator: 'Hoja1' }]) },
+      import_sources: { findMany: jest.fn(async () => [{ id: 1, file_name: 'lista.xlsx' }]) },
+    };
+    const read = async (patch: Record<string, unknown>) => {
+      const tally = { version: 1, tables: [{ ...table, ...patch }], total: { received: 3, outcomes, created_without_stock: 2 }, uncounted_tables: 0 };
+      const { tally: shown } = await new ImportRowOutcomesService(prisma as any).count({ id: 1, tally, parent_run_id: null, row_count: 3 } as any);
+      return shown!.tables[0];
+    };
+    const text = 'Otra operación estaba usando el producto en ese momento.';
+    const old = await read({});
+    expect(old.stock_reasons).toEqual([{ code: 'stock_busy', count: 2, text }]);
+    expect(old).not.toHaveProperty('updated_stock_reasons');
+    const now = await read({ updated_without_stock: 1, updated_stock_reasons: { stock_busy: 1 } });
+    expect([now.stock_reasons, now.updated_stock_reasons]).toEqual([[{ code: 'stock_busy', count: 2, text }], [{ code: 'stock_busy', count: 1, text }]]);
+  });
+});

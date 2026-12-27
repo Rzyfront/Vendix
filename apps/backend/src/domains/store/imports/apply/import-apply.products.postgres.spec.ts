@@ -659,13 +659,14 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
   });
 
   it('a deadlock while the stock is written is retried: no product is left without its stock', async () => {
-    const rows = products(2);
+    const rows = products(3);
     const service = app.get(InventoryAdjustmentsService, { strict: false });
     const real = service.createAdjustmentInTransaction.bind(service);
     let call = 0;
     jest.spyOn(service, 'createAdjustmentInTransaction').mockImplementation(async (...args: any[]) => {
       call += 1;
-      if (call === 2) {
+      // The first part is one product: this is the second one of a part of two.
+      if (call === 3) {
         await args
           .find((arg) => arg?.$executeRawUnsafe)
           .$executeRawUnsafe(`DO $$ BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END $$`);
@@ -673,10 +674,10 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
       return (real as any)(...args);
     });
     const job = await load(a, rows);
-    expect(call).toBe(4);
+    expect(call).toBe(5);
     expect(await noticesOf(job)).toEqual({});
-    expect(await adjustmentIds(job)).toHaveLength(2);
-    expect(await entriesOf(a, job, 2)).toHaveLength(2);
+    expect(await adjustmentIds(job)).toHaveLength(3);
+    expect(await entriesOf(a, job, 3)).toHaveLength(3);
   });
 
   /**
@@ -830,6 +831,43 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
       expect(new Set(Object.values(notices).map((n) => n.reason))).toEqual(new Set(['stock_no_time']));
       expect(notices[without[0]].message).toBe('Se guardó el producto, pero no su inventario: no alcanzó el tiempo para cargar su cantidad');
       await checkStock(job, rows, without);
+    });
+
+    it('50 rows at 500 ms: almost all the ones that fit go in (u6-29)', async () => {
+      slowStock(500);
+      const rows = products(50);
+      const job = await load(a, rows);
+      const notices = await noticesOf(job);
+      const without = Object.keys(notices).map(Number);
+      // 13 s hold 26.
+      expect(50 - without.length).toBeGreaterThanOrEqual(24);
+      expect(50 - without.length).toBeLessThanOrEqual(26);
+      expect(new Set(Object.values(notices).map((n) => n.reason))).toEqual(new Set(['stock_no_time']));
+      await checkStock(job, rows, without);
+    });
+
+    it('a busy product and others without time in the same page: each one with its reason (u6-29)', async () => {
+      const rows = products(50);
+      let first: number | undefined;
+      slowStock(500, async ({ product_id }) => {
+        first ??= product_id;
+        if (product_id === first) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+      });
+      const job = await createRun(a, rows);
+      // Only a table with its count has reasons in the tally.
+      await db().import_tables.updateMany({
+        where: { run_id: job.run_id },
+        data: { row_ledger: { received: rows.length, first_row: 1, last_row: rows.length, discarded: [] } },
+      });
+      expect(await execute(a, job)).toBe('completed');
+      const notices = await noticesOf(job);
+      expect(notices[1].reason).toBe('stock_busy');
+      const { 1: _busy, ...others } = notices;
+      expect(Object.keys(others).length).toBeGreaterThan(0);
+      expect(new Set(Object.values(others).map((n) => n.reason))).toEqual(new Set(['stock_no_time']));
+      await checkStock(job, rows, Object.keys(notices).map(Number));
+      const { tally } = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+      expect(tally.tables[0].stock_reasons).toEqual({ stock_busy: 1, stock_no_time: Object.keys(others).length });
     });
 
     it('the time ends with a row halfway: it says there was no time, not that the product was busy', async () => {

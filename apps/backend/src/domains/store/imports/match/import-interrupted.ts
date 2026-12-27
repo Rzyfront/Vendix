@@ -76,6 +76,9 @@ export function mergeOriginals(kept: ImportOriginals | undefined, now: ImportOri
 export const isMarked = (mark: ImportPageMark | null, rowId: number): boolean =>
   !!mark && (mark.missing.includes(rowId) || mark.keyless.includes(rowId));
 
+/** Rows whose record the page may have created, or changed in the store. */
+export const markedIds = (mark: ImportPageMark): number[] => [...new Set([...mark.missing, ...mark.keyless, ...(mark.updates ?? [])])];
+
 /** Mark of a new attempt over `rows`; what an earlier attempt marked stays until its page commits. */
 export function nextPageMark(
   previous: ImportPageMark | null,

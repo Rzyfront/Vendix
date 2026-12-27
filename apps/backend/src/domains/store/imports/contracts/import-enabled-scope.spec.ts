@@ -1,3 +1,5 @@
+import * as canonical from '../../../../../../../libs/shared-types/import-decisions';
+import * as screen from '../../../../../../frontend/src/app/shared/constants/import-decisions';
 import {
   IMPORT_ENABLED_SCOPE,
   IMPORT_EXISTING_CHOICES,
@@ -19,18 +21,23 @@ import {
   importTargetEnabled,
 } from './imports-contract';
 
-/** u6-00 · §16.1 and §18.4: the one gate of the importer, with the values of B1. */
-describe('IMPORT_ENABLED_SCOPE (B1)', () => {
-  it('is born with the values of B1', () => {
+/** u6-00 · §16.1 and §18.4: the one gate of the importer, with the values of O2 (u6-29). */
+describe('IMPORT_ENABLED_SCOPE (O2)', () => {
+  it('has the values of O2: the four choices, the undo and «Importar» in inventory adjustments; nothing else', () => {
     expect(IMPORT_ENABLED_SCOPE).toEqual({
       formats: ['xlsx', 'xls', 'csv', 'tsv', 'txt'],
       max_rows: 10_000,
-      launch_targets: ['products', 'customers'],
-      existing_choices: ['keep'],
+      launch_targets: ['products', 'customers', 'inventory_adjustments'],
+      existing_choices: ['keep', 'update', 'replace', 'create_separate'],
       classifier: false,
       free_text: false,
-      undo: false,
+      undo: true,
     });
+  });
+
+  it('says the same in the three mirrors: server, screen and libs', () => {
+    expect(canonical.IMPORT_ENABLED_SCOPE).toEqual(IMPORT_ENABLED_SCOPE);
+    expect(screen.IMPORT_ENABLED_SCOPE).toEqual(IMPORT_ENABLED_SCOPE);
   });
 
   it('is a subset of what the importer knows', () => {
@@ -50,18 +57,16 @@ describe('IMPORT_ENABLED_SCOPE (B1)', () => {
     ]);
   });
 
-  it('only creates: stock is only the initial stock', () => {
+  it('lets change what the store has; with only «keep» it only creates', () => {
     IMPORT_EXISTING_MOVEMENTS.forEach((m) => expect(IMPORT_MOVEMENT_KINDS).toContain(m));
     const on = (target: 'products' | 'customers' | 'suppliers' | 'inventory_adjustments', scope = IMPORT_ENABLED_SCOPE) =>
       IMPORT_TARGET_MOVEMENTS[target].filter((m) => importMovementEnabled(m, scope));
-    expect(on('products')).toEqual(['create']);
-    expect(on('customers')).toEqual(['create']);
-    expect(on('suppliers')).toEqual(['create']);
-    expect(on('inventory_adjustments')).toEqual(['initial_stock']);
-    // O2 opens them with its one line.
-    const o2 = { ...IMPORT_ENABLED_SCOPE, existing_choices: IMPORT_EXISTING_CHOICES };
-    expect(on('products', o2)).toEqual(IMPORT_TARGET_MOVEMENTS.products);
-    expect(on('inventory_adjustments', o2)).toEqual(IMPORT_TARGET_MOVEMENTS.inventory_adjustments);
+    for (const target of ['products', 'customers', 'suppliers', 'inventory_adjustments'] as const) {
+      expect(on(target)).toEqual(IMPORT_TARGET_MOVEMENTS[target]);
+    }
+    const b1 = { ...IMPORT_ENABLED_SCOPE, existing_choices: ['keep'] as const };
+    for (const target of ['products', 'customers', 'suppliers'] as const) expect(on(target, b1)).toEqual(['create']);
+    expect(on('inventory_adjustments', b1)).toEqual(['initial_stock']);
   });
 
   it('knows a format by the extension and names the ones that are off', () => {

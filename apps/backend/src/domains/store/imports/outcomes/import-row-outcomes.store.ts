@@ -5,7 +5,9 @@ import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSq
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../staging/staging.types';
+import { LOADED_NOTICES, LOADED_OUTCOMES } from './import-loaded-notices';
 import {
+  IMPORT_EXCLUSION_CODES,
   IMPORT_OUTCOME_CODES,
   type ImportLoadedRow,
   type ImportOutcomeCounts,
@@ -37,6 +39,9 @@ const EXISTING_CODES: string[] = [
   // Chosen to change, and another row of the file goes instead of it.
   IMPORT_OUTCOME_CODES.duplicateInFile,
 ];
+
+/** Why an `excluded` row stayed out, when its staging says it. */
+const LEFT_OUT_CODES: string[] = [IMPORT_OUTCOME_CODES.duplicateInFile, ...IMPORT_EXCLUSION_CODES];
 
 /** A code of a module as it comes; anything that does not look like one is not kept. */
 const safeCode = (code: Prisma.Sql): Prisma.Sql =>
@@ -132,7 +137,7 @@ export async function saveStagedRows(
           WHERE CASE q.outcome
             WHEN 'error' THEN COALESCE(i.issue ->> 'severity', 'error') <> 'warning'
             WHEN 'existing' THEN i.issue ->> 'code' = ANY(${EXISTING_CODES}::text[])
-            ELSE i.issue ->> 'code' = ${IMPORT_OUTCOME_CODES.duplicateInFile} END
+            ELSE i.issue ->> 'code' = ANY(${LEFT_OUT_CODES}::text[]) END
           ORDER BY i.n DESC LIMIT 1
         ) AS code
         FROM (
@@ -363,6 +368,32 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; outcome: 'c
   );
 }
 
+/** Loaded rows that left something to check, by table. Grouped by row for the same reason as {@link stockReasons}. */
+function loadedNotices(tx: Db, run: Run): Promise<{ table_id: string; n: number }[]> {
+  const store = { store_id: run.store_id };
+  const noticed = Prisma.join(LOADED_NOTICES.map((notice) => Prisma.sql`s."errors" @> ${JSON.stringify([notice])}::jsonb`), ' OR ');
+  return importScopedQueryRaw(
+    tx,
+    importScopedSql`SELECT p.table_id::text AS table_id, COUNT(*)::int AS n
+      FROM (
+        SELECT MAX(x.table_id) AS table_id
+        FROM (
+          SELECT o."source_id", o."table_key", o."row_number", NULL::bigint AS table_id
+          FROM "import_row_outcomes" o
+          WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."outcome" = ANY(${[...LOADED_OUTCOMES]}::text[])
+          UNION ALL
+          SELECT t."source_id", t."table_key", s."row_number", t."id"
+          FROM "import_staging_rows" s
+          JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
+          WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')} AND NOT ${isReplaced} AND (${noticed})
+        ) x
+        GROUP BY x."source_id", x."table_key", x."row_number"
+        HAVING COUNT(*) = 2
+      ) p
+      GROUP BY p.table_id`,
+  );
+}
+
 async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
   const store = { store_id: run.store_id };
   const rows = await importScopedQueryRaw<
@@ -386,6 +417,10 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
         AND (t."row_ledger" IS NOT NULL OR NOT t."is_manual")
       ORDER BY t."id"`,
   );
+  const storedTables = async (): Promise<ImportStoredTableTally[]> => {
+    const stored = await tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { tally: true } });
+    return (stored?.tally as unknown as ImportRunTally | null)?.tables ?? [];
+  };
   const reasons = rows.some((row) => row.no_stock + row.kept_stock > 0) ? await stockReasons(tx, run) : [];
   const tables = new Map<string, ImportStoredTableTally>();
   const total: ImportRunTally['total'] = { received: 0, outcomes: emptyOutcomes(), created_without_stock: 0 };
@@ -424,14 +459,24 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
     (t) => (t.created_without_stock > 0 && Object.keys(t.stock_reasons).length === 0) || (t.updated_without_stock && !t.updated_stock_reasons),
   );
   if (unexplained.length > 0) {
-    const stored = await tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { tally: true } });
-    const kept = new Map(((stored?.tally as unknown as ImportRunTally | null)?.tables ?? []).map((t) => [t.table_id, t]));
+    const kept = new Map((await storedTables()).map((t) => [t.table_id, t]));
     for (const table of unexplained) {
       const earlier = kept.get(table.table_id);
       if (table.created_without_stock > 0 && Object.keys(table.stock_reasons).length === 0) table.stock_reasons = { ...earlier?.stock_reasons };
       if (table.updated_without_stock && !table.updated_stock_reasons && earlier?.updated_stock_reasons) {
         table.updated_stock_reasons = { ...earlier.updated_stock_reasons };
       }
+    }
+  }
+  if (LOADED_OUTCOMES.some((outcome) => total.outcomes[outcome] > 0)) {
+    const noticed = new Map((await loadedNotices(tx, run)).map((row) => [row.table_id, row.n]));
+    const earlier = new Map((await storedTables()).map((t) => [t.table_id, t.loaded_with_notice ?? 0]));
+    for (const table of tables.values()) {
+      // A loaded row never loses its notice: fewer than before means the staging was purged.
+      const count = Math.max(noticed.get(table.table_id) ?? 0, earlier.get(table.table_id) ?? 0);
+      if (count === 0) continue;
+      table.loaded_with_notice = count;
+      total.loaded_with_notice = (total.loaded_with_notice ?? 0) + count;
     }
   }
   const list = [...tables.values()];
