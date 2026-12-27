@@ -111,10 +111,17 @@ fn known(name: &str) -> bool {
     })
 }
 
+/// «Generic / Text Only» de Windows, también en español: no dice qué impresora es.
+fn generic(driver: &str) -> bool {
+    let maker = driver.split_once('/').map(|(maker, _)| maker.trim().to_uppercase());
+    maker.is_some_and(|m| ["GENERIC", "GENÉRICO", "GENÉRICA"].contains(&m.as_str()))
+}
+
 /// El controlador lo dice casi siempre. El nombre lo pone la persona, así que solo
-/// cuenta si además el papel es de rollo.
+/// cuenta si el controlador es genérico y el papel es de rollo: una Star puede
+/// llamarse «POS-80».
 pub fn speaks_escpos(driver: &str, name: &str, paper_mm: u32, page: Option<DriverPage>) -> bool {
-    known(driver) || (known(name) && page.is_some_and(|p| matches_paper(p, paper_mm)))
+    known(driver) || (generic(driver) && known(name) && page.is_some_and(|p| matches_paper(p, paper_mm)))
 }
 
 /// Para el reporte: qué vía se usó y por qué.
@@ -295,9 +302,14 @@ mod tests {
         ] {
             assert!(!speaks_escpos(driver, "Caja", 80, roll), "{driver}");
         }
-        // El nombre solo cuenta con papel de rollo.
-        assert!(speaks_escpos("Generic / Text Only", "POS-80", 80, roll));
-        assert!(!speaks_escpos("HP LaserJet", "POS-80", 80, page(215.9, 279.4)));
+        // El nombre solo cuenta con un controlador genérico y papel de rollo.
+        for driver in ["Generic / Text Only", "Genérico / solo texto"] {
+            assert!(speaks_escpos(driver, "POS-80", 80, roll), "{driver}");
+        }
+        for driver in ["Star TSP100 Cutter (TSP143)", "HP LaserJet", "HP Universal / Generic"] {
+            assert!(!speaks_escpos(driver, "POS-80", 80, roll), "{driver}");
+        }
+        assert!(!speaks_escpos("Generic / Text Only", "POS-80", 80, page(215.9, 279.4)));
         assert!(!speaks_escpos("Generic / Text Only", "POS-80", 80, None));
     }
 
