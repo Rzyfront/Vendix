@@ -114,6 +114,21 @@ export interface DianIssuerData {
    * (its `listName` attribute), never by AdditionalAccountID.
    */
   person_type?: string;
+  /**
+   * QUI-1451 · Dirección de la tienda que vende, cuando una organización factura
+   * con un solo NIT. Va en `cac:PhysicalLocation`; la dirección legal
+   * (`cac:RegistrationAddress`) sigue siendo la de la organización. Ausente ⇒
+   * las dos son la del emisor, como siempre.
+   */
+  physical_address?: {
+    address_line: string;
+    city_code: string;
+    city_name: string;
+    department_code: string;
+    department_name: string;
+    country_code: string;
+    postal_code?: string;
+  };
 }
 
 /**

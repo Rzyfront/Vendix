@@ -63,6 +63,40 @@ describe('DianNumberingRangePanelComponent · tienda al sincronizar', () => {
     expect(body.ranges).toEqual([{ resolution_number: '18764000001', prefix: 'FE' }]);
   });
 
+  it('ORGANIZATION: reparte varias numeraciones entre tiendas en una sola petición', () => {
+    const { cmp, api } = setup({
+      requiresNumberingStore: () => true,
+      loadNumberingStores: () =>
+        of([
+          { id: 11, name: 'Tienda Norte' },
+          { id: 12, name: 'Tienda Sur' },
+        ]),
+    });
+    const range = (prefix: string, resolution_number: string, local: object | null = null) =>
+      ({ prefix, resolution_number, local }) as unknown as DianNumberingRange;
+    const first = range('FE', '18764000001');
+    const second = range('SUR', '18764000002');
+    const owned = range('OES', '18764000003', {
+      stores: [{ id: 13, name: 'Tienda Oeste' }],
+    });
+
+    cmp.onRowStoreChange(first, 11);
+    cmp.applySelected([first, second]);
+    // A la segunda le falta tienda: no se envía nada.
+    expect(api.applyNumberingRanges).not.toHaveBeenCalled();
+
+    cmp.onRowStoreChange(second, 12);
+    expect(cmp.ownerNames(owned)).toBe('Tienda Oeste');
+    cmp.applySelected([first, second, owned]);
+    const body = api.applyNumberingRanges.calls.mostRecent().args[1];
+    expect(body.store_id).toBeUndefined();
+    expect(body.ranges.map((r) => [r.prefix, r.store_id])).toEqual([
+      ['FE', 11],
+      ['SUR', 12],
+      ['OES', 13],
+    ]);
+  });
+
   it('STORE: no pide tienda y la petición no lleva store_id', () => {
     const { cmp, api } = setup({});
     expect(cmp.requiresStore()).toBeFalse();

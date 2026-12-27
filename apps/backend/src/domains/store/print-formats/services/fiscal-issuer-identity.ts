@@ -34,6 +34,10 @@ import {
   tryResolveTenantFiscalIdentity,
 } from '@common/helpers/fiscal-identity.helper';
 import { normalizeFiscalResponsibilityCode } from '@common/constants/fiscal-responsibilities';
+import {
+  formatEstablishmentAddress,
+  resolvePrintedSellingAddress,
+} from '../../invoicing/utils/establishment-address.util';
 
 /**
  * CALIDADES FISCALES IMPRIMIBLES — fuente ÚNICA para toda superficie de papel.
@@ -166,6 +170,14 @@ export function resolveFiscalIssuerForPrint(
   org: any,
   store: any,
   strict: boolean,
+  /**
+   * QUI-1451 · Con un NIT único de la organización, imprime la dirección de la
+   * tienda que vende (la misma que declara el XML). Sin una utilizable queda la
+   * de la organización.
+   */
+  selling_store_address = false,
+  /** Documento ya firmado: manda la dirección que declaró. */
+  signed_xml?: string | null,
 ): FiscalIssuerPrintIdentity {
   const scope: string = org?.fiscal_scope ?? 'STORE';
   const scoped_settings =
@@ -217,8 +229,14 @@ export function resolveFiscalIssuerForPrint(
     ? resolveTenantFiscalIdentity(source)
     : tryResolveTenantFiscalIdentity(source).identity;
 
-  const address_line =
-    identity.fiscal_address && (identity.city || identity.department)
+  const selling =
+    selling_store_address && scope === 'ORGANIZATION'
+      ? resolvePrintedSellingAddress(signed_xml, store?.addresses)
+      : null;
+
+  const address_line = selling
+    ? (formatEstablishmentAddress(selling) ?? undefined)
+    : identity.fiscal_address && (identity.city || identity.department)
       ? [identity.fiscal_address, identity.city, identity.department]
           .filter(Boolean)
           .join(', ')
@@ -234,9 +252,9 @@ export function resolveFiscalIssuerForPrint(
     legal_name: identity.legal_name,
     nit_display,
     trade_name: owner?.name || undefined,
-    fiscal_address: identity.fiscal_address,
-    city: identity.city,
-    department: identity.department,
+    fiscal_address: selling?.address_line ?? identity.fiscal_address,
+    city: selling?.city_name ?? identity.city,
+    department: selling?.department_name ?? identity.department,
     address_line,
     phone: identity.phone,
     email: identity.email || org?.email || undefined,
