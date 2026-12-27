@@ -50,6 +50,7 @@ Account nature by class, common PUC codes used by Vendix and standard entries (i
 ## Entry Date (QUI-1419)
 
 - The accrual goes in the month of its document: expense approval on `expense_date`, payroll accrual on the run's `period_end`. The final settlement still goes on the day it is approved. The payment goes on the day it was paid.
+- Every entry that can wait in the tray carries its own `entry_date`, fixed when the fact happens (`approved_at`, `paid_at`, …). Without it, `postAutoEntry` uses the day of the retry.
 - Closed month: nothing is written in it and the entry is not moved to another month. It waits in the tray (`accounting_entry_failures`) with its own date and the person is warned. The payment waits for its accrual (`ENTRY_WAITS_FOR`).
 - A closed year is never reopened: the way out is a manual entry in an open month.
 

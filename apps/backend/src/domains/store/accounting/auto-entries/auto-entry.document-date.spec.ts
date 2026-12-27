@@ -117,8 +117,14 @@ describe('fecha de los asientos de gastos y nómina', () => {
       const { service, dated } = build({
         approval: { entry_date: day('2026-11-20'), fiscal_period: { status: 'closed' } },
       });
-      await announce(service, 'expense.cancelled', cancelled);
-      expect(dated()).toBeUndefined();
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-16T02:00:00.000Z'));
+      try {
+        await announce(service, 'expense.cancelled', cancelled);
+      } finally {
+        jest.useRealTimers();
+      }
+      // Queda escrita: si espera en la bandeja, no toma la del reintento.
+      expect(dated()).toEqual(day('2026-12-15'));
     });
 
     it('anulado sin asiento de aprobación: la fecha que aquel tendría', async () => {
@@ -189,11 +195,12 @@ describe('fecha de los asientos de gastos y nómina', () => {
       await listener.handleSettlementApproved({
         settlement_id: 80, organization_id: 1, store_id: 3, severance: 1000,
         termination_date: day('2026-11-30'),
+        approved_at: new Date('2026-12-16T02:00:00.000Z'),
       });
       expect(listener.logger.error).not.toHaveBeenCalled();
-      // Sin fecha propia, el asiento toma la de hoy en la zona de la tienda.
+      // Ni el mes del retiro ni el día en UTC: el de la aprobación en la tienda.
       expect(service.createAutoEntry).toHaveBeenCalledTimes(1);
-      expect(dated()).toBeUndefined();
+      expect(dated()).toEqual(day('2026-12-15'));
     });
   });
 });

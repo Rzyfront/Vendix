@@ -15059,6 +15059,8 @@ export class AutoEntryService {
     pending_transport_subsidy?: number;
     indemnification: number;
     user_id?: number;
+    /** QUI-1419: momento en que se aprobó. */
+    approved_at?: Date | null;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
     const desc = (concept: string) =>
@@ -15204,6 +15206,7 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: data.store_id,
       accounting_entity_id: data.accounting_entity_id,
+      entry_date: await this.instantEntryDate(data.approved_at, data.store_id),
       description: `Liquidación causada ${data.settlement_number} - ${data.employee_name}`,
       lines,
       user_id: data.user_id,
@@ -15245,6 +15248,8 @@ export class AutoEntryService {
     pension_deduction: number;
     net_settlement: number;
     user_id?: number;
+    /** QUI-1419: momento en que se pagó. */
+    paid_at?: Date | null;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
     const desc = (concept: string) =>
@@ -15318,6 +15323,7 @@ export class AutoEntryService {
       source_id: data.settlement_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.paid_at, data.store_id),
       description: `Liquidación pagada ${data.settlement_number} - ${data.employee_name}`,
       lines,
       user_id: data.user_id,
@@ -17151,6 +17157,7 @@ export class AutoEntryService {
   private async expenseCancellationDate(data: {
     expense_id: number;
     organization_id: number;
+    store_id?: number;
     expense_date?: Date | null;
   }): Promise<Date | undefined> {
     const approval = await this.prisma
@@ -17168,7 +17175,7 @@ export class AutoEntryService {
     if (!approval) return dateOnlyEntryDate(data.expense_date);
     return approval.fiscal_period?.status === 'open'
       ? approval.entry_date
-      : undefined;
+      : this.resolveEntryDate(data.store_id);
   }
 
   /**

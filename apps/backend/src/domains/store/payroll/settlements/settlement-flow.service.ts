@@ -477,10 +477,11 @@ export class SettlementFlowService {
       throw new VendixHttpException(ErrorCodes.SETTLEMENT_STATUS_002);
     }
 
+    const approved_at = new Date();
     const update_data: any = {
       status: 'approved',
       approved_by_user_id: context.user_id,
-      approved_at: new Date(),
+      approved_at,
     };
 
     if (dto?.notes) {
@@ -517,6 +518,8 @@ export class SettlementFlowService {
       indemnification: Number(settlement.indemnification),
       net_settlement: Number(settlement.net_settlement),
       approved_by: context.user_id,
+      // Su asiento va ese día aunque se contabilice después.
+      approved_at,
     });
 
     this.logger.log(`Settlement #${id} approved by user #${context.user_id}`);
@@ -534,6 +537,7 @@ export class SettlementFlowService {
     const context = this.getContext();
 
     this.validateTransition(settlement.status, 'paid');
+    const paid_at = new Date();
 
     const updated = await this.prisma.$transaction(async (tx: any) => {
       // Update settlement status
@@ -578,6 +582,8 @@ export class SettlementFlowService {
       net_settlement: Number(settlement.net_settlement),
       gross_settlement: Number(settlement.gross_settlement),
       user_id: context.user_id,
+      // Su asiento va ese día aunque espere a la causación.
+      paid_at,
     });
 
     this.logger.log(

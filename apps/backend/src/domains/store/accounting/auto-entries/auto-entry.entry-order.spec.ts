@@ -1,4 +1,5 @@
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { AccountingEventsListener } from './accounting-events.listener';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { AutoEntryService } from './auto-entry.service';
 import { AccountingEntryRetryProcessor } from './processors/accounting-entry-retry.processor';
@@ -30,7 +31,8 @@ describe('orden de los asientos de un mismo documento', () => {
     findFirst: jest.fn(async ({ where }: any) => rows.find((r) => matches(r, where)) ?? null),
     findUnique: jest.fn(async ({ where }: any) => rows.find((r) => r.id === where.id) ?? null),
     create: jest.fn(async ({ data }: any) => {
-      const row = { id: rows.length + 1, resolved_at: null, ...data };
+      // La base guarda el asiento como JSON: las fechas vuelven como texto.
+      const row = { id: rows.length + 1, resolved_at: null, ...JSON.parse(JSON.stringify(data)) };
       rows.push(row);
       return row;
     }),
@@ -82,7 +84,7 @@ describe('orden de los asientos de un mismo documento', () => {
       entry_failure_service: failures,
       errors_in_tray: new WeakSet(),
       store_tz_cache: new Map([[3, 'America/Bogota']]),
-      resolveEntryDate: jest.fn(async (_store: number, at?: Date) => at),
+      getProvisionAvailableBalance: jest.fn().mockResolvedValue(0),
       expenseCategoryAccountCode: jest.fn().mockResolvedValue(null),
       resolveEntityOrMappingLine: jest.fn(async (p: any) => ({
         account_code: p.mapping_key === 'expense.approved.expense' ? 'gasto-tienda' : 'gasto-general',
@@ -96,7 +98,9 @@ describe('orden de los asientos de un mismo documento', () => {
         if (state.closed && event.source_type.endsWith('.approved')) throw new VendixHttpException(ErrorCodes.FISCAL_PERIOD_CLOSED, state.cause);
         const found = entries.find((e) => e.source_type === event.source_type && e.source_id === event.source_id);
         if (found) return found;
-        const entry = { ...event, id: entries.length + 1, status: 'posted', fiscal_period: { status: 'open' }, lines: event.lines.filter(Boolean) };
+        // Como el servicio real: sin fecha propia, toma la del día en que entra.
+        const entry_date = event.entry_date ?? (await service.resolveEntryDate(event.store_id));
+        const entry = { ...event, entry_date, id: entries.length + 1, status: 'posted', fiscal_period: { status: 'open' }, lines: event.lines.filter(Boolean) };
         entries.push(entry);
         return entry;
       }),
@@ -250,5 +254,56 @@ describe('orden de los asientos de un mismo documento', () => {
     k.entries.push({ id: 90, source_type: 'order.completed', source_id: 8, organization_id: ORG, status: 'posted', lines: [] });
     await k.retry(type);
     expect(k.waiting()).toEqual([]);
+  });
+
+  /**
+   * Como contador, quiero que el pago de una liquidación que esperó quede el día en que
+   * salió la plata, para que el banco de cada mes cuadre.
+   */
+  describe('liquidación de retiro: cada asiento conserva su día al reintentarlo', () => {
+    afterEach(() => jest.useRealTimers());
+
+    const SETTLEMENT = {
+      settlement_id: 80, settlement_number: 'LIQ-1', organization_id: ORG, store_id: 3, employee_name: 'Ana Prueba',
+      severance: 1000, severance_interest: 0, bonus: 0, vacation: 0, pending_salary: 0, indemnification: 0,
+      health_deduction: 0, pension_deduction: 0, net_settlement: 1000,
+    };
+    const at = (instant: string) => jest.setSystemTime(new Date(instant));
+    const days = (k: any) =>
+      Object.fromEntries(k.entries.map((e: any) => [e.source_type, e.entry_date.toISOString().slice(0, 10)]));
+
+    /** Aprueba y paga por el oyente real, que copia los datos campo por campo. */
+    async function settle(k: any, approved: string, paid: string) {
+      const listener = Object.create(AccountingEventsListener.prototype);
+      Object.assign(listener, {
+        logger: { log: jest.fn(), error: jest.fn() },
+        auto_entry_service: k.service,
+        isFlowEnabled: jest.fn().mockResolvedValue(true),
+      });
+      at(approved);
+      await listener.handleSettlementApproved({ ...SETTLEMENT, approved_at: new Date() });
+      at(paid);
+      await listener.handleSettlementPaid({ ...SETTLEMENT, paid_at: new Date() });
+    }
+
+    it.each([
+      ['el mismo mes', '2026-12-10T15:00:00.000Z', '2026-12-12T15:00:00.000Z', '2026-12-20T15:00:00.000Z', '2026-12-10', '2026-12-12'],
+      ['otro mes', '2026-12-28T15:00:00.000Z', '2026-12-30T15:00:00.000Z', '2027-01-05T15:00:00.000Z', '2026-12-28', '2026-12-30'],
+      // 9 p. m. del 31 en Colombia ya es 1 de enero en UTC.
+      ['la noche de fin de mes', '2026-12-31T15:00:00.000Z', '2027-01-01T02:00:00.000Z', '2027-01-05T15:00:00.000Z', '2026-12-31', '2026-12-31'],
+    ])('reintento en %s', async (_case, approved, paid, retried, approved_day, paid_day) => {
+      jest.useFakeTimers();
+      const k = build();
+      await settle(k, approved, paid);
+      expect(k.posted()).toEqual([]);
+      expect(k.waiting()).toEqual(['settlement.approved', 'settlement.paid']);
+
+      at(retried);
+      k.state.closed = false;
+      await k.retry('settlement.approved');
+      await k.drain();
+      expect(k.waiting()).toEqual([]);
+      expect(days(k)).toEqual({ 'settlement.approved': approved_day, 'settlement.paid': paid_day });
+    });
   });
 });

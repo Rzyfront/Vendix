@@ -2242,6 +2242,7 @@ export class AccountingEventsListener {
     indemnification?: number;
     net_settlement?: number;
     approved_by?: number;
+    approved_at?: Date | null;
   }) {
     try {
       if (
@@ -2267,6 +2268,7 @@ export class AccountingEventsListener {
         pending_transport_subsidy: Number(event.pending_transport_subsidy || 0),
         indemnification: Number(event.indemnification || 0),
         user_id: event.approved_by,
+        approved_at: event.approved_at,
       });
       this.logger.log(
         `Auto-entry (accrual) created for settlement.approved #${event.settlement_id}`,
@@ -2296,6 +2298,7 @@ export class AccountingEventsListener {
     pension_deduction: number;
     net_settlement: number;
     user_id?: number;
+    paid_at?: Date | null;
   }) {
     try {
       if (
@@ -2322,6 +2325,7 @@ export class AccountingEventsListener {
         pension_deduction: Number(event.pension_deduction),
         net_settlement: Number(event.net_settlement),
         user_id: event.user_id,
+        paid_at: event.paid_at,
       });
       this.logger.log(
         `Auto-entry created for settlement.paid ${event.settlement_number}`,
