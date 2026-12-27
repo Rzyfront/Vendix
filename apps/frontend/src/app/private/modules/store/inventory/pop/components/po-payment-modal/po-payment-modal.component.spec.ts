@@ -773,6 +773,13 @@ describe('PoPaymentModalComponent — pago por cuota (QUI-714)', () => {
     TestBed.configureTestingModule({
       imports: [PoPaymentModalComponent],
       providers: [
+        {
+          provide: WithholdingTaxService,
+          useValue: {
+            getPurchaseNotice: () =>
+              of({ status: 'none', amount: 0, paid_on_document: 0, has_adjustments: false }),
+          },
+        },
         { provide: AiScanJobService, useValue: aiScanJobsStub },
         provideHttpClient(),
         provideHttpClientTesting(),
