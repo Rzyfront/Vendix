@@ -269,7 +269,7 @@ app-modal { --soft: color-mix(in srgb, var(--color-text-primary) 75%, var(--colo
   padding: 0 4px;
   border: 0;
   background: none;
-  color: color-mix(in srgb, #15803d 70%, var(--color-text-primary));
+  color: var(--color-success-700);
   font-size: 1.05rem;
   font-weight: 700;
   cursor: pointer;
