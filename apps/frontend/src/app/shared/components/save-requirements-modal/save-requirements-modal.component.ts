@@ -41,7 +41,7 @@ import { SaveRequirement } from './save-requirements.interface';
         border: 1px solid #fcd34d;
         border-radius: 0.5rem;
         background: var(--color-warning-50, #fffbeb);
-        color: var(--warning-color, #92400e);
+        color: var(--warning-color, var(--dark-ink-warning, #92400e));
       }
       .requirements-banner__body {
         display: flex;
@@ -51,17 +51,17 @@ import { SaveRequirement } from './save-requirements.interface';
       .requirements-banner__body strong {
         display: block;
         font-size: 0.9rem;
-        color: var(--warning-color, #92400e);
+        color: var(--warning-color, var(--dark-ink-warning, #92400e));
       }
       .requirements-banner__body small {
         display: block;
         font-size: 0.8rem;
         line-height: 1.35;
-        color: #78350f;
+        color: var(--dark-ink-warning, #78350f);
       }
       .requirements-banner app-icon {
         flex: 0 0 auto;
-        color: var(--warning-color, #92400e);
+        color: var(--warning-color, var(--dark-ink-warning, #92400e));
       }
       .requirements-list {
         display: grid;
@@ -74,14 +74,14 @@ import { SaveRequirement } from './save-requirements.interface';
         padding: 0.85rem;
         border: 1px solid var(--border-color, #e5e7eb);
         border-radius: 0.5rem;
-        background: var(--surface-color, #ffffff);
+        background: var(--surface-color, var(--dark-paper, #ffffff));
       }
       .requirement-row--blocker {
         border-color: var(--color-destructive, #b91c1c);
         background: color-mix(
           in srgb,
           var(--color-destructive, #b91c1c) 5%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
       }
       .requirement-row__body {
@@ -94,10 +94,10 @@ import { SaveRequirement } from './save-requirements.interface';
       .requirement-row__body strong {
         display: block;
         font-size: 0.95rem;
-        color: var(--text-primary, #0f172a);
+        color: var(--text-primary, var(--dark-ink, #0f172a));
       }
       .requirement-row__reason {
-        color: var(--warning-color, #92400e) !important;
+        color: var(--warning-color, var(--dark-ink-warning, #92400e)) !important;
         font-weight: 600;
         font-size: 0.85rem;
         line-height: 1.25rem;
@@ -115,15 +115,15 @@ import { SaveRequirement } from './save-requirements.interface';
         background: color-mix(
           in srgb,
           var(--warning-color, #f59e0b) 14%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
-        color: var(--warning-color, #92400e);
+        color: var(--warning-color, var(--dark-ink-warning, #92400e));
       }
       .requirement-state--blocker {
         background: color-mix(
           in srgb,
           var(--color-destructive, #b91c1c) 14%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
         color: var(--color-destructive, #b91c1c);
       }

@@ -38,6 +38,29 @@ describe('receipt-serials.util', () => {
     ]);
   });
 
+  it('comprado por docena: pide, reparte y manda 12 seriales por docena', () => {
+    const [line] = cartSerialLines(
+      [{ product: { id: 7, name: 'Taladro' }, quantity: 2 }],
+      [{ product_id: 7, requires_serial_numbers: true, purchase_factor: 12 }],
+      [],
+    );
+    expect(line.quantity).toBe(24);
+
+    const typed = Array.from({ length: 24 }, (_, i) => `S${i}`);
+    const orderItems = [
+      { id: 11, product_id: 7, quantity_ordered: 2, quantity_received: 1, purchase_factor: 12 },
+    ];
+    const allocated = allocateSerialsToOrderItems(orderItems, new Map([['7-0', typed]]));
+    expect(allocated.get(11)).toEqual(typed.slice(12));
+    expect(
+      buildReceiptSerialsBody(
+        [{ id: 101, purchase_order_item_id: 11, dispatched_quantity: 1 }],
+        allocated,
+        orderItems,
+      )?.item_serials[0].serial_numbers,
+    ).toEqual(typed.slice(12));
+  });
+
   it('missingSerialsMessage dice qué producto y cuántos faltan', () => {
     expect(
       missingSerialsMessage([
@@ -71,13 +94,13 @@ describe('receipt-serials.util', () => {
       { id: 103, purchase_order_item_id: 13, dispatched_quantity: 4 },
     ];
     expect(
-      buildReceiptSerialsBody(noteItems, new Map([[11, ['S1']], [12, ['S2', 'SOBRA']]])),
+      buildReceiptSerialsBody(noteItems, new Map([[11, ['S1']], [12, ['S2', 'SOBRA']]]), []),
     ).toEqual({
       item_serials: [
         { dispatch_note_item_id: 101, serial_numbers: ['S1'] },
         { dispatch_note_item_id: 102, serial_numbers: ['S2'] },
       ],
     });
-    expect(buildReceiptSerialsBody(noteItems, new Map())).toBeUndefined();
+    expect(buildReceiptSerialsBody(noteItems, new Map(), [])).toBeUndefined();
   });
 });

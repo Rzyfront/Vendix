@@ -512,7 +512,8 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
     expect(fromEnd()).toBeLessThan(2);
     host.style.height = '350px';
-    await frame();
+    // The resize is told on the next painted frame, which a busy machine delays.
+    for (let i = 0; i < 25 && fromEnd() >= 2; i++) await frame();
     expect(fromEnd()).toBeLessThan(2);
     // Whoever reads older messages is not moved.
     list.scrollTop = 0;

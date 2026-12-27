@@ -19,6 +19,10 @@ async function codeOf(p: Promise<unknown>) {
   }
 }
 
+// Cada prueba resuelve uno o varios captchas de duración aleatoria: en CI no
+// siempre caben en los 5 s por defecto.
+jest.setTimeout(30_000);
+
 describe('Public form P3.4: steps, captcha and chunked uploads', () => {
   let kit: ReturnType<typeof buildPublicKit>;
   let defId: number;

@@ -393,7 +393,7 @@ import { VendixWebpPipe } from '../../pipes/vendix-webp.pipe';
           var(--color-primary) 0%,
           var(--color-primary-dark, var(--color-primary)) 100%
         );
-        color: white;
+        color: var(--dark-on-primary, white);
       }
     `,
   ],

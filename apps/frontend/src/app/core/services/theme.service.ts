@@ -192,6 +192,19 @@ export class ThemeService {
     return this.activeMode === 'dark';
   }
 
+  /**
+   * Las páginas comerciales de Vendix se quedan claras aunque el tema sea oscuro: lo que
+   * se escribe en línea en <html> le gana a la hoja, así que ahí va lo de claro (QUI-1414).
+   */
+  private paintsDark(): boolean {
+    return this.isDarkMode() && !this.document.documentElement.hasAttribute('data-ui-marketing');
+  }
+
+  /** Al entrar o salir de una página comercial, recalcula los colores en línea. */
+  repaintSurface(): void {
+    if (this.isBrowser && this.isDarkMode()) void this.applyStylePreset(this.activePreset);
+  }
+
   private detachSystemListener(): void {
     if (this.mediaQueryList && this.mediaListener) {
       this.mediaQueryList.removeEventListener('change', this.mediaListener);
@@ -226,7 +239,7 @@ export class ThemeService {
     body.style.removeProperty('background-color');
     this.resetThemeOverrides();
 
-    const isDark = this.isDarkMode();
+    const isDark = this.paintsDark();
 
     // 2) Branding del comercio. Los colores de MARCA (primary/secondary/accent)
     //    se pinean inline en ambos modos: el primario siempre sigue al comercio.
@@ -345,10 +358,10 @@ export class ThemeService {
         // equivalente allí quedaría MÁS claro que el primario, es decir más
         // llamativo que la acción principal.
         //   · claro: paso 500 (27% negro) — subordinado al primario, que es el 700.
-        //   · oscuro: 35% negro sobre el primario crudo — se despega del lienzo
+        //   · oscuro: 50% negro sobre el primario crudo — se despega del lienzo
         //     sin acercarse al brillo del primario.
         const monoSecondary = isDark
-          ? ColorUtils.mixColors(basePrimary, '#000000', 0.35)
+          ? ColorUtils.mixColors(basePrimary, '#000000', 0.5)
           : monoScale['500'];
         // Relleno INVERSO: el texto de los botones sólidos sale de
         // `--color-text-on-primary`, clavado a blanco en :root. En claro el
@@ -435,8 +448,8 @@ export class ThemeService {
           // el panel translúcido baja a ~2.96:1 — "No registrado" o el label
           // "CUENTA" se leían lavados. Estos valores recuperan ~4.6:1 sin
           // igualar al texto primario, así que la jerarquía se conserva.
-          '--color-text-muted': isDark ? '#B6C0CF' : '#5C6672',
-          '--color-text-tertiary': isDark ? '#B6C0CF' : '#5C6672',
+          '--color-text-muted': isDark ? '#C3CED9' : '#5C6672',
+          '--color-text-tertiary': isDark ? '#C3CED9' : '#5C6672',
         };
         break;
       }
@@ -491,13 +504,7 @@ export class ThemeService {
 
     const readable = (color: string | null, min: number, backgrounds = surfaces) =>
       color ? ColorUtils.ensureContrast(color, backgrounds, min, text) : undefined;
-    const labelOn = (fill: string | null, label: string) => {
-      if (!fill || ColorUtils.contrastRatio(fill, label) >= 4.5) return label;
-      let best = ColorUtils.pickForeground(fill);
-      // Tonos medios: ni el blanco ni el gris oscuro llegan; el negro puro sí.
-      if (ColorUtils.contrastRatio(fill, best) < 4.5) best = '#000000';
-      return ColorUtils.contrastRatio(fill, best) > ColorUtils.contrastRatio(fill, label) ? best : label;
-    };
+    const labelOn = (fill: string | null, label: string) => (fill ? ColorUtils.labelOn(fill, label) : label);
 
     const textSecondary = readable(inline('--color-text-secondary'), 4.5);
     const textMuted = readable(inline('--color-text-muted'), 4.5);
@@ -524,11 +531,14 @@ export class ThemeService {
   private applyMonocromoScale(): void {
     if (!this.isBrowser) return;
     const root = this.document.documentElement;
-    const primary =
+    const isDark = this.paintsDark();
+    const brand =
       this.currentBranding?.colors?.primary ||
       getComputedStyle(root).getPropertyValue('--color-primary').trim() ||
       '#2ecc71';
-    const isDark = this.isDarkMode();
+    // En oscuro, la misma marca aclarada de la que sale la superficie: con una marca
+    // muy oscura los grises quedaban en 3.3:1 y no se leían (QUI-1414).
+    const primary = isDark ? this.adaptPrimaryForDark(brand) : brand;
     const scale = this.buildMonoScale(primary, isDark);
     // ── Tramo claro COMPRIMIDO, solo en modo claro ──
     // `bg-gray-50/100/200` y `border-gray-200/300` son "un matiz por encima de la
@@ -653,7 +663,7 @@ export class ThemeService {
     // Relación de luminancia tinte↔superficie en el tema base (superficie blanca):
     // #eff6ff→1.04, #dbeafe→1.14, #bfdbfe→1.35.
     const targetRatios: { [shade: string]: number } = { '50': 1.04, '100': 1.14, '200': 1.35 };
-    const isDark = this.isDarkMode();
+    const isDark = this.paintsDark();
     const surfaceL = ColorUtils.relativeLuminance(surface);
     const computed = getComputedStyle(root);
     const out: { [key: string]: string } = {};
@@ -797,16 +807,25 @@ export class ThemeService {
   /**
    * Sube la luminosidad del primario del comercio para modo oscuro conservando su
    * hue. Un primario oscuro (azul marino, vino, verde bosque) sobre superficies
-   * #0F1724 queda ilegible; se garantiza ~4.5:1 contra la superficie oscura sin
-   * cambiar la identidad de marca.
+   * #0F1724 queda ilegible. Se garantiza 7,2:1 contra la superficie oscura, no 4.5:1:
+   * la marca también se escribe sobre su propio tinte y sobre la superficie teñida de
+   * Monocromo, y ahí pierde un tercio (QUI-1414).
    */
   private adaptPrimaryForDark(hex: string): string {
     const hsl = ColorUtils.hexToHsl(hex);
     if (!hsl) return hex;
-    // 62% de luminosidad es el punto donde cualquier hue supera 4.5:1 sobre #0F1724.
-    if (hsl.l >= 62) return hex;
+    const readable = (color: string) => ColorUtils.contrastRatio(color, '#0F1724') >= 7.2;
+    if (hsl.l >= 62 && readable(hex)) return hex;
     // Saturación tope 80%: los colores muy saturados y claros vibran sobre negro.
-    return ColorUtils.hslToHex(hsl.h, Math.min(hsl.s, 80), 62);
+    const saturation = Math.min(hsl.s, 80);
+    // Los verdes y amarillos ya llegan con 62% de luminosidad; azules, rojos y morados no.
+    let lightness = Math.max(hsl.l, 62);
+    let color = ColorUtils.hslToHex(hsl.h, saturation, lightness);
+    while (lightness < 90 && !readable(color)) {
+      lightness += 1;
+      color = ColorUtils.hslToHex(hsl.h, saturation, lightness);
+    }
+    return color;
   }
 
   /** Normaliza un valor de preset (acepta strings/legacy) a un ThemePreset válido. */

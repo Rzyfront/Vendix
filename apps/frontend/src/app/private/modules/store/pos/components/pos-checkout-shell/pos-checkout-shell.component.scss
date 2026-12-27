@@ -449,12 +449,12 @@
 
 .tier-badge {
   background: var(--color-warning-100, #fef3c7);
-  color: #92400e;
+  color: var(--dark-ink-warning, #92400e);
 }
 
 .item-package-badge {
   background: var(--color-info-100, #dbeafe);
-  color: #1d4ed8;
+  color: var(--dark-ink-info, #1d4ed8);
 }
 
 .product-qty {
@@ -582,14 +582,14 @@
   padding: 0.15rem 0.5rem;
   border-radius: 999px;
   background: var(--color-warning-700);
-  color: #fff;
+  color: var(--dark-on-fill, #fff);
 }
 
 /* Reforzado a rojo sólido cuando el operador intenta avanzar con datos
    inválidos (mismo badge "Obligatorio" del sub-paso Cliente). */
 .addr-required-badge--error {
   background: var(--color-error-600);
-  color: #fff;
+  color: var(--dark-on-fill, #fff);
 }
 
 /* ── Cliente (sale type) ─────────────────────────────── */
@@ -774,7 +774,7 @@
   border: none;
   border-radius: 12px;
   background: var(--color-success-700);
-  color: #fff;
+  color: var(--vx-on-success, #fff);
   font-size: 16px;
   font-weight: 700;
   cursor: pointer;
@@ -928,7 +928,7 @@
   min-height: 44px;
   padding: 14px 24px;
   background: var(--color-success-700);
-  color: white;
+  color: var(--vx-on-success, #fff);
   border: none;
   border-radius: 12px;
   font-size: 16px;
@@ -961,7 +961,7 @@
 .spinner {
   width: 20px;
   height: 20px;
-  border: 2px solid white;
+  border: 2px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
   animation: spin 1s linear infinite;

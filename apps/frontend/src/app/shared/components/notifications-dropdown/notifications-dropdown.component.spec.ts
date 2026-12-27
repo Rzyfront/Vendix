@@ -86,6 +86,33 @@ describe('Campana: avisos de la importación (u5-04a, §13.1)', () => {
     expect(router.navigateByUrl).toHaveBeenCalledOnceWith('/admin/settings/imports/run-1');
   });
 
+  it('la depreciación pendiente se lee completa en la campana sin salir de la pantalla (QUI-1401)', () => {
+    items.set([
+      notification('weekly_report', {
+        alert_type: 'depreciation_pending_closed_month',
+        route: '/admin/accounting/fixed-assets',
+      }),
+      { ...notification('new_order'), id: 2 },
+    ]);
+    render();
+    const buttons = root.querySelectorAll<HTMLButtonElement>('.notif-expand');
+    expect(buttons.length).withContext('solo ese aviso').toBe(1);
+    const body = root.querySelector<HTMLElement>('.notif-item-body')!;
+
+    buttons[0].click();
+    render();
+    expect(body.classList).toContain('full');
+    expect(getComputedStyle(body).display).toBe('block');
+    expect(buttons[0].textContent).toContain('Ver menos');
+    expect(router.navigateByUrl).not.toHaveBeenCalled();
+
+    buttons[0].click();
+    render();
+    expect(body.classList).not.toContain('full');
+    body.click();
+    expect(router.navigateByUrl).toHaveBeenCalledOnceWith('/admin/accounting/fixed-assets');
+  });
+
   it('los avisos que ya había siguen igual', () => {
     const before: [string, Record<string, unknown> | undefined, string, string | undefined][] = [
       ['new_order', { order_id: 5 }, 'shopping-cart', '/admin/orders/5'],

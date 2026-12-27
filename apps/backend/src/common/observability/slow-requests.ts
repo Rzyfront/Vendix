@@ -22,6 +22,9 @@ export interface SlowRequest {
   gcMs: number;
   queries: number;
   newConnections: number;
+  /** La consulta que más tardó, sin valores (QUI-1439). */
+  slowestQuery?: string;
+  slowestQueryMs?: number;
   /** Otras peticiones que se estaban atendiendo al terminar esta. */
   concurrent: number;
   /** La conexión se cerró antes de entregar la respuesta. */
@@ -70,6 +73,7 @@ export function requestTimingMiddleware(
     const totalMs = to - timing.startedAt;
     if (totalMs < SLOW_REQUEST_MS || isLive(req, res)) return;
     const route = (req.route as { path?: unknown } | undefined)?.path;
+    const slowest = timing.slowestQuery;
     const item: Stored = {
       from: timing.startedAt,
       to,
@@ -83,6 +87,10 @@ export function requestTimingMiddleware(
         dbMs: Math.round(timing.db.ms),
         queries: timing.queries,
         newConnections: timing.newConnections,
+        ...(slowest && {
+          slowestQuery: slowest.shape,
+          slowestQueryMs: slowest.ms,
+        }),
         concurrent: inFlight - 1,
         aborted,
       },

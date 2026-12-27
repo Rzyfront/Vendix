@@ -121,19 +121,19 @@ import { interval } from 'rxjs';
       }
 
       .status-icon {
-        color: #f97316;
+        color: color-mix(in srgb, #f97316 var(--dark-ink-share, 100%), var(--color-text-primary));
       }
 
       .status-content h3 {
         font-size: 0.875rem;
         font-weight: 700;
-        color: #ea580c;
+        color: var(--dark-ink-warning, #ea580c);
         margin-bottom: 0.25rem;
       }
 
       .status-description {
         font-size: 0.8125rem;
-        color: rgba(234, 88, 12, 0.85);
+        color: var(--dark-ink-warning, rgba(234, 88, 12, 0.85));
         line-height: 1.4;
       }
 
@@ -287,14 +287,14 @@ import { interval } from 'rxjs';
       }
 
       .help-icon {
-        color: #3b82f6;
+        color: var(--dark-ink-info, #3b82f6);
         flex-shrink: 0;
         margin-top: 0.125rem;
       }
 
       .help-text {
         font-size: 0.75rem;
-        color: #2563eb;
+        color: var(--dark-ink-info, #2563eb);
         line-height: 1.5;
       }
 

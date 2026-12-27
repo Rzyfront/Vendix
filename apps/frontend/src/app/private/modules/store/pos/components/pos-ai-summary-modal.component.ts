@@ -255,7 +255,7 @@ import {
         font-size: 14px;
         font-weight: 600;
         background: rgba(var(--color-primary-rgb), 0.1);
-        color: rgb(var(--color-primary-rgb));
+        color: color-mix(in srgb, rgb(var(--color-primary-rgb)) var(--dark-ink-share, 100%), var(--color-text-primary));
         border: 1px solid rgba(var(--color-primary-rgb), 0.2);
         cursor: pointer;
         transition: background-color 0.2s ease;

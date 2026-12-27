@@ -24,7 +24,7 @@ export interface IncentiveProgressData {
         class="gamified-bar rounded-xl p-3 border transition-all duration-300 shadow-xs"
         [ngClass]="
           d.unlocked
-            ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950 dark:bg-emerald-950/30 dark:border-emerald-700/50 dark:text-emerald-200'
+            ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
             : 'bg-gradient-to-r from-amber-500/10 via-primary/10 to-primary/5 border-primary/20 text-text-primary'
         "
         data-testid="gamified-incentive-bar"

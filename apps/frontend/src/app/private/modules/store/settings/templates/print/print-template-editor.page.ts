@@ -70,7 +70,10 @@ import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-change
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession, saveAppliedVexProposal } from '../shared/template-vex-session';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
+import type { TicketLogoSizeChoice } from '../../../../../../core/lib/print-logo-size';
+import { ConfirmationModalComponent } from '../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { PrintPaperPreviewComponent } from './print-paper-preview.component';
+import { TicketLogoSizeComponent, offersTicketLogoSize } from './ticket-logo-size.component';
 import {
   PRINT_TEMPLATE_DESIGN_CHAT_COPY,
   PrintTemplateDesignChatService,
@@ -128,6 +131,7 @@ const NOT_EDITABLE_HERE_NOTE =
   standalone: true,
   imports: [
     ButtonComponent,
+    ConfirmationModalComponent,
     IconComponent,
     TemplateEditTabsComponent,
     PrintAnnexModalComponent,
@@ -142,6 +146,7 @@ const NOT_EDITABLE_HERE_NOTE =
     TemplateVariablesPanelComponent,
     TemplateVexProposalBarComponent,
     TemplateVexHostComponent,
+    TicketLogoSizeComponent,
   ],
   providers: [TemplateVariableTargetRegistry],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -255,6 +260,17 @@ const NOT_EDITABLE_HERE_NOTE =
               </ul>
             </div>
           </div>
+        }
+
+        @if (canEdit() && offersLogoSize() && facade.draftDefinition(); as draft) {
+          <app-ticket-logo-size
+            [definition]="draft"
+            [previewLogo]="facade.previewLogo()"
+            [canApplyToAll]="isFormat()"
+            [busy]="facade.isSaving() || vex.previewing()"
+            (definitionChanged)="onDefinitionChanged($event)"
+            (applyToAll)="logoSizeToApply.set($event)"
+          />
         }
 
         <app-template-edit-tabs
@@ -401,6 +417,15 @@ const NOT_EDITABLE_HERE_NOTE =
     @if (isFormat()) {
       <app-print-library-modal [(isOpen)]="libraryOpen" (applied)="onLibraryApplied()" />
     }
+
+    <app-confirmation-modal
+      [isOpen]="!!logoSizeToApply()"
+      (isOpenChange)="onApplyLogoOpenChange($event)"
+      title="Aplicar a todos mis tickets"
+      [message]="applyLogoMessage()"
+      confirmText="Aplicar a todos"
+      (confirm)="confirmApplyLogo()"
+    />
 
     <app-print-annex-modal
       [(isOpen)]="annexOpen"
@@ -712,7 +737,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   private readonly regions = computed<CanvasRegion[]>(() => {
     const draft = this.facade.draftDefinition();
-    return draft ? definitionToRegions(draft) : [];
+    return draft ? definitionToRegions(draft, this.facade.editorFormatType()) : [];
   });
 
   protected readonly selectedRegion = computed<CanvasRegion | null>(() => {
@@ -788,6 +813,36 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   hasUnsavedChanges(): boolean {
     return this.unsavedChanges();
+  }
+
+  protected readonly offersLogoSize = computed(() =>
+    offersTicketLogoSize(this.facade.editorFormatType(), this.facade.draftDefinition()),
+  );
+
+  /** QUI-1442: the logo size waiting for the person to confirm it for every ticket. */
+  protected readonly logoSizeToApply = signal<TicketLogoSizeChoice | null>(null);
+
+  protected readonly applyLogoMessage = computed(() => {
+    const message =
+      'Todos los tickets que se editan en Plantillas imprimirán el logo a este tamaño, también los que tenían otro. El resto de su diseño no cambia y puedes volver atrás desde el historial de cada uno. No cambian los de texto libre, la comanda ni los comprobantes de plan separé y de reserva.';
+    return this.unsavedChanges() ? `${message} También se guardan los cambios de esta plantilla.` : message;
+  });
+
+  protected onApplyLogoOpenChange(open: boolean): void {
+    if (!open) this.logoSizeToApply.set(null);
+  }
+
+  protected async confirmApplyLogo(): Promise<void> {
+    const choice = this.logoSizeToApply();
+    this.logoSizeToApply.set(null);
+    if (!choice || !this.canEdit()) return;
+    // The editor reopens what is saved: keep what the person changed here first.
+    if (this.unsavedChanges()) {
+      await this.save();
+      if (this.unsavedChanges()) return;
+    }
+    const target = this.target();
+    if ((await this.facade.applyTicketLogoSize(choice)) && target === this.target()) await this.open(target);
   }
 
   /** «Usar otra plantilla» replaced the draft: a Vex proposal made on the old one is stale. */

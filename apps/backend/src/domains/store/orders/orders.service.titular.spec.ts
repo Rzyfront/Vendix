@@ -552,8 +552,13 @@ describe('OrdersService — contrato titular (BE-2)', () => {
       const where = prisma.orders.findMany.mock.calls[0][0].where;
       expect(where.OR).toEqual(
         expect.arrayContaining([
-          { users: { legal_name: { contains: 'Cascada', mode: 'insensitive' } } },
-          { users: { phone: { contains: 'Cascada', mode: 'insensitive' } } },
+          {
+            users: {
+              OR: ['first_name', 'last_name', 'email', 'legal_name', 'phone'].map((field) => ({
+                [field]: { contains: 'Cascada', mode: 'insensitive' },
+              })),
+            },
+          },
         ]),
       );
     });
@@ -571,6 +576,13 @@ describe('OrdersService — contrato titular (BE-2)', () => {
           person_type: true,
         }),
       );
+    });
+
+    it('el detalle no pide la configuración de la pasarela (QUI-1405)', async () => {
+      prisma.orders.findFirst.mockResolvedValue({ ...draftOrder });
+      await service.findOne(924);
+      const { payments } = prisma.orders.findFirst.mock.calls[0][0].include;
+      expect(payments.include.store_payment_method.omit).toEqual({ custom_config: true });
     });
 
     it('proyecta users con identidad fiscal en el detalle', async () => {

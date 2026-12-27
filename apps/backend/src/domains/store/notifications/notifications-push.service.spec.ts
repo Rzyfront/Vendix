@@ -39,6 +39,14 @@ describe('NotificationsPushService.sendToUser', () => {
     );
   });
 
+  it('recorta un texto muy largo: el servicio rechaza mensajes de más de 4 KB (QUI-1401)', async () => {
+    const { service } = build([{ id: 1, endpoint: 'https://push/a', p256dh: 'k', auth: 'a' }]);
+    await service.sendToUser(10, 5, 'weekly_report', 'T', 'FA-1 Depreciación, '.repeat(500));
+    const payload = webpush.sendNotification.mock.calls[0][1];
+    expect(JSON.parse(payload).body).toMatch(/^FA-1 Depreciación, .*…$/);
+    expect(Buffer.byteLength(payload)).toBeLessThan(4000);
+  });
+
   it('sin suscripciones en esa tienda no envía nada', async () => {
     const { service } = build([]);
     await service.sendToUser(10, 5, 'crm_task_due', 'T', 'B');

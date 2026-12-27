@@ -12,6 +12,12 @@ import {
   type ReadingPreferences,
 } from './utils/reading-preferences.util';
 import {
+  VEX_PREFERENCES_CONFIG_KEY,
+  mergeVexPreferences,
+  toStoredVexPreferences,
+  type VexPreferences,
+} from './utils/vex-preferences.util';
+import {
   BANNER_DISMISSALS_CONFIG_KEY,
   BannerDismissalInput,
   BannerDismissalRecord,
@@ -676,7 +682,7 @@ export class AuthService {
     // `panel_hidden` (QUI-1392) en `PUT /auth/panel-order` y
     // `PUT /auth/panel-hidden`; `start_menu` (QUI-1395) en
     // `PUT /auth/settings/start-menu`, y `notice_silence` y `reading`
-    // (QUI-1395), cada una en la suya. El cliente manda aquí su `config`
+    // (QUI-1395) y `vex` (QUI-1446), cada una en la suya. El cliente manda aquí su `config`
     // completo, que puede venir viejo de otra sesión: se
     // ignoran esas llaves y se conservan las del servidor.
     const isObject = config && typeof config === 'object' && !Array.isArray(config);
@@ -702,6 +708,7 @@ export class AuthService {
           START_MENU_CONFIG_KEY,
           NOTICE_SILENCE_CONFIG_KEY,
           READING_CONFIG_KEY,
+          VEX_PREFERENCES_CONFIG_KEY,
         ]) {
           delete nextConfig[key];
           if (stored[key] !== undefined) nextConfig[key] = stored[key];
@@ -770,6 +777,30 @@ export class AuthService {
       });
       return next;
     });
+  }
+
+  /**
+   * QUI-1446 · Guarda cómo ve y oye a Vex quien inició sesión: solo los campos
+   * enviados y sin tocar el resto de su configuración.
+   */
+  async saveVexPreferences(
+    userId: number,
+    changes: Partial<VexPreferences>,
+  ): Promise<VexPreferences> {
+    let next = mergeVexPreferences(undefined, changes);
+    await changeUserConfig(
+      this.prismaService,
+      userId,
+      ({ [VEX_PREFERENCES_CONFIG_KEY]: previous, ...config }) => {
+        next = mergeVexPreferences(previous, changes);
+        const stored = toStoredVexPreferences(next);
+        if (!stored && previous === undefined) return null;
+        return stored
+          ? { ...config, [VEX_PREFERENCES_CONFIG_KEY]: stored }
+          : config;
+      },
+    );
+    return next;
   }
 
   /**

@@ -5,6 +5,7 @@ import { FormsModule } from '@angular/forms';
 
 
 import { AccountingService } from '../../services/accounting.service';
+import { extractApiErrorMessage } from '../../../../../../core/utils';
 import { openDocumentFromQuery } from '../../../../../../shared/utils/open-document-from-query.util';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
@@ -24,7 +25,8 @@ import {
   IconComponent,
   StatsComponent,
   ListSearchBarComponent,
-  SelectorComponent} from '../../../../../../shared/components/index';
+  SelectorComponent,
+  ToastService} from '../../../../../../shared/components/index';
 
 interface AssetStats {
   total: number;
@@ -389,6 +391,7 @@ export class FixedAssetsComponent {
   private destroyRef = inject(DestroyRef);
 private accounting_service = inject(AccountingService);
   private currencyService = inject(CurrencyFormatService);
+  private toast_service = inject(ToastService);
 
   // R4: the organization's assets are labelled and read-only in the store.
   readonly isOrgOwned = isOrganizationOwned;
@@ -565,13 +568,28 @@ loadAssets(): void {
         month: Number(this.depreciation_month())})
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.is_running_depreciation.set(false);
           this.show_depreciation_dialog.set(false);
+          const retried = Number(res?.data?.entries_retried) || 0;
+          if (retried > 0) {
+            this.toast_service.info(
+              retried === 1
+                ? 'Se envió de nuevo 1 asiento de este mes que no se había registrado.'
+                : `Se enviaron de nuevo ${retried} asientos de este mes que no se habían registrado.`,
+              undefined,
+              5000,
+            );
+          }
           this.loadAssets();
         },
-        error: () => {
+        error: (err) => {
           this.is_running_depreciation.set(false);
+          this.toast_service.error(
+            extractApiErrorMessage(err) || 'No se pudo ejecutar la depreciación',
+          );
+          // Some assets may have moved before the month was closed.
+          this.loadAssets();
         }});
   }
 

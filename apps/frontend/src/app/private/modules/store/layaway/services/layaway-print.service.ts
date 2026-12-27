@@ -1,6 +1,8 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { Injectable, inject } from '@angular/core';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
-import { DocumentPrintService } from '../../../../../shared/services/print';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { DocumentPrintService, ROLL_SHEET_STYLES } from '../../../../../shared/services/print';
 import { LayawayPlan, LayawayItem, LayawayInstallment } from '../interfaces/layaway.interface';
 
 /**
@@ -60,14 +62,25 @@ const LAYAWAY_PRINT_STYLES = `
 export class LayawayPrintService {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly documentPrint = inject(DocumentPrintService);
+  private readonly toast = inject(ToastService);
 
   async printLayawayPlan(plan: LayawayPlan): Promise<void> {
-    await this.documentPrint.print({
-      document: 'layaway',
-      body: this.generateBody(plan),
-      title: `Plan Separé ${plan.plan_number}`,
-      styles: LAYAWAY_PRINT_STYLES,
-    });
+    try {
+      await this.documentPrint.print({
+        document: 'layaway',
+        body: this.generateBody(plan),
+        title: `Plan Separé ${plan.plan_number}`,
+        styles: LAYAWAY_PRINT_STYLES,
+        direct: {
+          document: 'layaway',
+          documentId: plan.id,
+          rollStyles: ROLL_SHEET_STYLES,
+        },
+      });
+    } catch (error) {
+      console.error('Error al imprimir:', error);
+      this.toast.error(printFailureMessage(error, 'No se pudo imprimir el plan separé'));
+    }
   }
 
   private generateBody(plan: LayawayPlan): string {

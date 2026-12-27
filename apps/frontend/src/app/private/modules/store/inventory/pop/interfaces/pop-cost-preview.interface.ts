@@ -87,6 +87,8 @@ export interface PopCostPreviewItem extends CostPreviewItem {
   shipping_per_unit?: number;
   /** El producto lleva número de serie: se piden antes de recibir. */
   requires_serial_numbers?: boolean;
+  /** Unidades de existencias por cada una comprada (1 docena = 12). */
+  purchase_factor?: number;
 }
 
 /**
@@ -176,6 +178,8 @@ export interface NewItemConflict {
   product_variant_id?: number;
   /** El producto existente lleva número de serie. */
   requires_serial_numbers?: boolean;
+  /** Unidades de existencias por cada una comprada (1 docena = 12). */
+  purchase_factor?: number;
   duplicate_of_line_index?: number;
 }
 

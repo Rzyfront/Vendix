@@ -39,6 +39,7 @@ import {
 } from '../../dispatch-routes/utils/release-note-stops';
 import { emitCarrierRouteUpdated } from '../../dispatch-routes/utils/carrier-route-guard';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
+import { receiptStockUnits } from '../../orders/purchase-orders/purchase-uom-factor.util';
 import { assertReturnNoteFits } from '../../orders/order-flow/utils/return-decision-limits.util';
 
 /** Espacio del candado por remisión: `pg_try_advisory_xact_lock(KEY, id)`. */
@@ -307,6 +308,9 @@ export class DispatchNoteFlowService {
    *   5. Writes a human-readable `lot_serial` CSV snapshot on the line (already
    *      printed on the remisión PDF) and flips status to `confirmed`.
    *
+   * QUI-1424 — a purchase receipt is an ENTRY: its typed serials are registered
+   * and linked, never reserved, and they become sellable when it is received.
+   *
    * Non-serialized products ignore the serial fields completely (the
    * enforcement service no-ops). When NO line is serialized, the legacy single
    * `dispatch_notes.update` path is taken (no transaction overhead).
@@ -377,8 +381,27 @@ export class DispatchNoteFlowService {
       return updated;
     }
 
+    const isPurchaseReceipt =
+      dispatch_note.direction === 'inbound' &&
+      dispatch_note.subtype === 'purchase_receipt';
+
     // ── Serialized path: enforce + reserve + link + snapshot, all-or-nothing.
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (isPurchaseReceipt) {
+        // Dos toques seguidos: el segundo encuentra la remisión ya confirmada.
+        await this.claimTransition(tx, dispatch_note, 'confirmed');
+        // Repetido entre dos líneas de la misma compra.
+        this.serials.cleanTypedSerials(
+          (dto?.item_serials ?? []).flatMap((s) => s.serial_numbers ?? []),
+        );
+      }
+      const receiptUnits = isPurchaseReceipt
+        ? await receiptStockUnits(
+            tx,
+            dispatch_note.purchase_order_id,
+            dispatch_note.dispatch_note_items,
+          )
+        : null;
       for (const item of dispatch_note.dispatch_note_items) {
         const isSerialized = await this.serialEnforcement.isSerialized(
           item.product_id,
@@ -387,7 +410,10 @@ export class DispatchNoteFlowService {
         if (!isSerialized) continue;
 
         const location_id =
-          item.location_id ?? dispatch_note.dispatch_location_id ?? null;
+          (isPurchaseReceipt ? dispatch_note.to_location_id : null) ??
+          item.location_id ??
+          dispatch_note.dispatch_location_id ??
+          null;
         if (!location_id) {
           // Serialized goods cannot be dispatched without a location: the pool
           // rows are scoped relationally by location, so we cannot resolve or
@@ -397,6 +423,17 @@ export class DispatchNoteFlowService {
             'A dispatch location is required to dispatch serialized products',
             { dispatch_note_item_id: item.id, product_id: item.product_id },
           );
+        }
+
+        if (isPurchaseReceipt) {
+          await this.registerReceiptLineSerials(
+            tx,
+            { ...item, purchase_order_id: dispatch_note.purchase_order_id },
+            location_id,
+            receiptUnits?.get(item.id) ?? item.dispatched_quantity,
+            serialsByItem.get(item.id)?.serial_numbers,
+          );
+          continue;
         }
 
         await this.assignLineSerialsInTx(
@@ -428,8 +465,36 @@ export class DispatchNoteFlowService {
       order_id: updated.order_id,
     });
 
-    this.logger.log(`Dispatch note #${id} confirmed (serials reserved)`);
+    this.logger.log(
+      `Dispatch note #${id} confirmed (serials ${isPurchaseReceipt ? 'registered' : 'reserved'})`,
+    );
     return updated;
+  }
+
+  /** The serials typed for ONE line of a purchase receipt, one per stock unit. */
+  private async registerReceiptLineSerials(
+    tx: Prisma.TransactionClient,
+    item: {
+      id: number;
+      product_id: number;
+      product_variant_id?: number | null;
+      purchase_order_id: number | null;
+    },
+    location_id: number,
+    units: number,
+    serial_numbers: string[] | undefined,
+  ): Promise<void> {
+    const typed = await this.serialEnforcement.requireTypedSerials(
+      item.product_id,
+      units,
+      serial_numbers,
+      tx,
+    );
+    await this.serials.registerReceiptSerials(item, location_id, typed, tx);
+    await tx.dispatch_note_items.update({
+      where: { id: item.id },
+      data: { lot_serial: this.buildLotSerialCsv(typed) },
+    });
   }
 
   /**

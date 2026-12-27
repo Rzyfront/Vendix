@@ -4401,6 +4401,60 @@ describe('CheckoutService - promotions and coupons', () => {
     });
   });
 
+  describe('QUI-1405 — reintentar un pago después de que la tienda cambió de cuenta de Wompi', () => {
+    const REFERENCE = 'vendix_3_50_1';
+    const arrange = (startedAt: string) => {
+      const wompi = { type: 'wompi', provider: 'wompi' };
+      storePrisma.orders.findFirst.mockResolvedValue({ id: 50, customer_id: null, grand_total: 50000, currency: 'COP' });
+      storePrisma.store_payment_methods.findFirst.mockResolvedValue({
+        id: 1, system_payment_method: wompi,
+        custom_config: { public_key: 'b', previous_keys: [{ public_key: 'a', replaced_at: '2026-12-26T09:00:00Z' }] },
+      });
+      storePrisma.payments.findFirst.mockResolvedValue({
+        id: 8, gateway_reference: REFERENCE, created_at: new Date(startedAt),
+        store_payment_method: { system_payment_method: wompi },
+      });
+      storePrisma.payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const lookup = jest.fn(async (): Promise<any> => ({ data: [] }));
+      const client = {
+        generateIntegritySignature: () => 'firma',
+        getAcceptanceTokens: async () => ({ acceptance_token: 'a', personal_auth_token: 'b' }),
+        getTransactionsByReference: lookup,
+      };
+      jest.spyOn(service as any, 'assertOrderAccess').mockResolvedValue(undefined);
+      (service as any).paymentEncryption = { decryptConfig: (config: unknown) => config };
+      (service as any).wompiClientFactory = { getClient: () => client };
+      return lookup;
+    };
+    const prepare = () => service.prepareWompiPayment({ order_id: 50, amount: 50000 });
+    const BEFORE = '2026-12-26T08:00:00Z';
+    const REFUSED = { errorCode: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001' };
+
+    it.each(['PENDING', 'APPROVED'])('con el pago %s en la cuenta anterior no abre otro cobro', async (status) => {
+      arrange(BEFORE).mockResolvedValue({ data: [{ id: 'w', status }] });
+      await expect(prepare()).rejects.toMatchObject(REFUSED);
+    });
+
+    it('si no se puede consultar, tampoco', async () => {
+      arrange(BEFORE).mockRejectedValue(new Error('timeout'));
+      await expect(prepare()).rejects.toMatchObject(REFUSED);
+    });
+
+    it('si no llegó a pagarse, cobra en la cuenta nueva', async () => {
+      arrange(BEFORE).mockResolvedValue({ data: [{ id: 'w', status: 'DECLINED' }] });
+      await expect(prepare()).resolves.toMatchObject({ public_key: 'b', reference: REFERENCE });
+      expect(storePrisma.payments.updateMany).toHaveBeenCalledWith({
+        where: { id: 8, state: 'pending' }, data: { updated_at: expect.any(Date) },
+      });
+    });
+
+    it('un pago iniciado en la cuenta nueva sigue como siempre', async () => {
+      const lookup = arrange('2026-12-26T10:00:00Z');
+      await expect(prepare()).resolves.toMatchObject({ reference: REFERENCE });
+      expect(lookup).not.toHaveBeenCalled();
+    });
+  });
+
   describe('soporte de pago obligatorio — solo transferencia', () => {
     function mockRequirePaymentReceipt(enabled: boolean) {
       storePrisma.store_settings.findUnique.mockResolvedValue({

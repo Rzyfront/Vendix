@@ -13,6 +13,7 @@ import {
   PatchSerialNumberDto,
   SummarySerialNumbersDto,
 } from '../dto/create-inventory-serial-number.dto';
+import { splitSerialLinks } from './receipt-link.util';
 
 /**
  * QUI-431 — Serial-number pool service (rewritten against the real schema).
@@ -290,8 +291,11 @@ export class InventorySerialNumbersService {
    * Populate the pool on a purchase receipt: create N `in_stock` rows for a
    * product/variant at a location.
    *
-   * - Provided `serial_numbers` are used first (trimmed, de-duped, blanks
-   *   dropped).
+   * - `receipt_serial_ids` are the serials already typed when the purchase
+   *   remisión was confirmed: those same rows enter the stock. They must cover
+   *   `qty`: otherwise it is rejected (SERIAL_REQUIRED_001), never filled.
+   * - Provided `serial_numbers` go next (trimmed, blanks dropped). A repeated or
+   *   already registered one is rejected (SERIAL_DUP_001).
    * - If fewer real serials are provided than `qty`, the gap is filled with
    *   UNIQUE auto-generated placeholders so the pool always reaches `qty`
    *   (strict parity with stock_levels.quantity_on_hand for serialized
@@ -310,23 +314,36 @@ export class InventorySerialNumbersService {
     unit_cost: number | undefined,
     qty: number,
     tx?: Prisma.TransactionClient,
+    receipt_serial_ids?: number[],
   ): Promise<any[]> {
     if (qty <= 0) return [];
     const prisma = this.client(tx);
 
-    // Normalize provided serials: trim, drop blanks, de-dupe, cap at qty.
-    const provided = Array.from(
-      new Set(
-        (serial_numbers ?? [])
-          .map((s) => (s ?? '').toString().trim())
-          .filter((s) => s.length > 0),
-      ),
-    ).slice(0, qty);
+    const entered = receipt_serial_ids?.length
+      ? await this.enterStock(
+          receipt_serial_ids,
+          { product_id, product_variant_id, location_id, batch_id, unit_cost },
+          tx,
+        )
+      : 0;
+    // Una remisión con seriales escritos nunca se completa con inventados.
+    if (receipt_serial_ids?.length && entered !== qty) {
+      throw new VendixHttpException(
+        ErrorCodes.SERIAL_REQUIRED_001,
+        `La remisión trae ${entered} número(s) de serie y entran ${qty} unidades. Anúlala y vuelve a recibir la compra con un número de serie por unidad.`,
+        { product_id, provided_count: entered, requested_qty: qty },
+      );
+    }
+    const pending = Math.max(0, qty - entered);
 
-    const serialsToCreate = [...provided];
+    // Normalize provided serials: trim, drop blanks, cap at what is pending.
+    const serialsToCreate = this.cleanTypedSerials(serial_numbers).slice(
+      0,
+      pending,
+    );
 
     // Fill the remainder with unique placeholders to preserve parity.
-    const missing = qty - serialsToCreate.length;
+    const missing = pending - serialsToCreate.length;
     if (missing > 0) {
       const generated = await this.generatePlaceholders(
         product_id,
@@ -339,23 +356,197 @@ export class InventorySerialNumbersService {
 
     const created: any[] = [];
     for (const serial_number of serialsToCreate) {
-      const row = await prisma.inventory_serial_numbers.create({
-        data: {
-          serial_number,
-          product_id,
-          product_variant_id: product_variant_id ?? null,
-          location_id,
-          batch_id: batch_id ?? null,
-          status: serial_status_enum.in_stock,
-          cost:
-            unit_cost !== undefined
-              ? new Prisma.Decimal(unit_cost)
-              : undefined,
-        },
-      });
-      created.push(row);
+      created.push(
+        await this.createUniqueSerial(
+          {
+            serial_number,
+            product_id,
+            product_variant_id,
+            location_id,
+            batch_id,
+            status: serial_status_enum.in_stock,
+            cost: unit_cost,
+          },
+          tx,
+        ),
+      );
     }
     return created;
+  }
+
+  /**
+   * Typed serials, trimmed and without blanks. A repeated one is rejected: each
+   * unit has its own.
+   */
+  cleanTypedSerials(serial_numbers: string[] | undefined): string[] {
+    const typed = (serial_numbers ?? [])
+      .map((s) => (s ?? '').toString().trim())
+      .filter((s) => s.length > 0);
+    const repeated = typed.find((s, index) => typed.indexOf(s) !== index);
+    if (repeated !== undefined) {
+      throw new VendixHttpException(
+        ErrorCodes.SERIAL_DUP_001,
+        `El número de serie «${repeated}» está repetido. Cada unidad lleva uno distinto.`,
+        { serial_number: repeated },
+      );
+    }
+    return typed;
+  }
+
+  /** {@link createSerial}, naming the serial when it already exists. */
+  private async createUniqueSerial(
+    dto: CreateInventorySerialNumberDto,
+    tx?: Prisma.TransactionClient,
+  ): Promise<any> {
+    try {
+      return await this.createSerial(dto, tx);
+    } catch (error: any) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.SERIAL_DUP_001,
+          `El número de serie «${dto.serial_number}» ya está registrado. Revisa que sea el de esta unidad.`,
+          { serial_number: dto.serial_number },
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Purchase remisión confirmed: its typed serials are registered `in_transit`
+   * (not sellable, not reserved) and linked to their line. {@link enterStock}
+   * puts them in stock when the goods are received.
+   */
+  async registerReceiptSerials(
+    line: {
+      id: number;
+      product_id: number;
+      product_variant_id?: number | null;
+      purchase_order_id: number | null;
+    },
+    location_id: number,
+    serial_numbers: string[],
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const leftovers = await this.receiptLeftovers(line, serial_numbers, tx);
+    for (const serial_number of serial_numbers) {
+      const link_id = leftovers.get(serial_number);
+      if (link_id !== undefined) {
+        await tx.sales_document_serials.updateMany({
+          where: { id: link_id },
+          data: { document_item_id: line.id },
+        });
+        continue;
+      }
+      const serial = await this.createUniqueSerial(
+        {
+          serial_number,
+          product_id: line.product_id,
+          product_variant_id: line.product_variant_id ?? undefined,
+          location_id,
+          status: serial_status_enum.in_transit,
+        },
+        tx,
+      );
+      await this.linkToDocument(
+        serial.id,
+        sales_document_item_type_enum.dispatch_note_item,
+        line.id,
+        tx,
+      );
+    }
+  }
+
+  /**
+   * Serials that never entered because a large purchase (received in batches)
+   * stopped halfway. The remisión that receives the rest types them again.
+   * Returns the link of each one by serial number.
+   */
+  private async receiptLeftovers(
+    line: { product_id: number; purchase_order_id: number | null },
+    serial_numbers: string[],
+    tx: Prisma.TransactionClient,
+  ): Promise<Map<string, number>> {
+    if (line.purchase_order_id == null) return new Map();
+    const links = await tx.sales_document_serials.findMany({
+      where: {
+        document_item_type: sales_document_item_type_enum.dispatch_note_item,
+        serial: {
+          serial_number: { in: serial_numbers },
+          product_id: line.product_id,
+          status: serial_status_enum.in_transit,
+        },
+      },
+      select: {
+        id: true,
+        document_item_id: true,
+        serial: { select: { serial_number: true } },
+      },
+    });
+    if (links.length === 0) return new Map();
+    const lines = await tx.dispatch_note_items.findMany({
+      where: {
+        id: { in: links.map((link) => link.document_item_id) },
+        dispatch_note: {
+          purchase_order_id: line.purchase_order_id,
+          status: 'received',
+        },
+      },
+      select: { id: true },
+    });
+    const received = new Set(lines.map((item) => item.id));
+    return new Map(
+      links
+        .filter((link) => received.has(link.document_item_id))
+        .map((link) => [link.serial.serial_number, link.id]),
+    );
+  }
+
+  /**
+   * The goods arrived: the serials typed on their remisión become `in_stock`
+   * where they were received. `reserved` covers remisiones confirmed before
+   * QUI-1424. Returns how many are in stock.
+   */
+  async enterStock(
+    serial_ids: number[],
+    receipt: {
+      product_id: number;
+      product_variant_id?: number;
+      location_id: number;
+      batch_id?: number;
+      unit_cost?: number;
+    },
+    tx?: Prisma.TransactionClient,
+  ): Promise<number> {
+    const { count } = await this.client(
+      tx,
+    ).inventory_serial_numbers.updateMany({
+      where: {
+        id: { in: serial_ids },
+        product_id: receipt.product_id,
+        status: {
+          in: [
+            serial_status_enum.in_transit,
+            serial_status_enum.reserved,
+            serial_status_enum.in_stock,
+          ],
+        },
+      },
+      data: {
+        status: serial_status_enum.in_stock,
+        product_variant_id: receipt.product_variant_id ?? null,
+        location_id: receipt.location_id,
+        batch_id: receipt.batch_id ?? null,
+        ...(receipt.unit_cost !== undefined && {
+          cost: new Prisma.Decimal(receipt.unit_cost),
+        }),
+        updated_at: new Date(),
+      },
+    });
+    return count;
   }
 
   /**
@@ -589,7 +780,7 @@ export class InventorySerialNumbersService {
     if (serial.status !== serial_status_enum.in_stock) {
       throw new VendixHttpException(
         ErrorCodes.SERIAL_DELETE_BLOCKED_409,
-        undefined,
+        `El número de serie «${serial.serial_number}» no se puede eliminar: solo se eliminan los que están «En stock».`,
         { serial_id: id, status: serial.status },
       );
     }
@@ -602,7 +793,7 @@ export class InventorySerialNumbersService {
     if (linkedCount > 0) {
       throw new VendixHttpException(
         ErrorCodes.SERIAL_DELETE_BLOCKED_409,
-        undefined,
+        `El número de serie «${serial.serial_number}» no se puede eliminar: está en una compra o una venta. Si quedó mal escrito, edítalo.`,
         { serial_id: id, linked_documents: linkedCount },
       );
     }
@@ -745,6 +936,9 @@ export class InventorySerialNumbersService {
     quantity = 1,
   ): Promise<any> {
     const prisma = this.client(tx);
+    if (document_item_type === sales_document_item_type_enum.dispatch_note_item) {
+      await this.releaseReceiptLink(serial_id, prisma);
+    }
     try {
       return await prisma.sales_document_serials.create({
         data: {
@@ -766,5 +960,21 @@ export class InventorySerialNumbersService {
       }
       throw error;
     }
+  }
+
+  /**
+   * A serial received with a purchase stays linked to that remisión while it is
+   * in stock. Leaving on another remisión takes its place: otherwise the
+   * anti-double-dispatch guard would block its first sale.
+   */
+  private async releaseReceiptLink(
+    serial_id: number,
+    prisma: any,
+  ): Promise<void> {
+    const { receipt } = await splitSerialLinks(prisma, [serial_id]);
+    if (receipt.length === 0) return;
+    await prisma.sales_document_serials.deleteMany({
+      where: { id: { in: receipt } },
+    });
   }
 }

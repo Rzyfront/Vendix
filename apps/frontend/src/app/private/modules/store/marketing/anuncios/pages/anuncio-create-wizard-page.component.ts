@@ -1263,7 +1263,7 @@ interface SelectedResourcePreview {
         background:
           radial-gradient(
             circle at 35% 25%,
-            rgba(255, 255, 255, 0.9),
+            var(--dark-paper-soft, rgba(255, 255, 255, 0.9)),
             rgba(var(--color-primary-rgb), 0.14) 45%,
             rgba(56, 189, 248, 0.1)
           );

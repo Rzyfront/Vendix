@@ -75,19 +75,19 @@
                         <!-- Status badges & action buttons -->
                         <div class="card-extra-actions">
                             @if (booking.checked_in_at) {
-                                <span class="text-xs px-2 py-0.5 rounded-full" style="background: var(--color-success-100, #dcfce7); color: #166534">
+                                <span class="text-xs px-2 py-0.5 rounded-full" style="background: var(--color-success-100, #dcfce7); color: var(--dark-ink-success, #166534)">
                                     Check-in registrado
                                 </span>
                             }
 
                             @if (booking.confirmation_requested_at && booking.status === 'pending') {
-                                <span class="text-xs px-2 py-0.5 rounded-full" style="background: var(--color-warning-100, #fef3c7); color: #92400e">
+                                <span class="text-xs px-2 py-0.5 rounded-full" style="background: var(--color-warning-100, #fef3c7); color: var(--dark-ink-warning, #92400e)">
                                     Confirmación pendiente
                                 </span>
                             }
 
                             @if (booking.status === 'confirmed' && !booking.checked_in_at && isToday(booking.date)) {
-                                <button class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
+                                <button class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white vx-light-fill"
                                         style="background: #22c55e"
                                         (click)="checkIn(booking.id)">
                                     <app-icon name="map-pin" [size]="14"></app-icon>

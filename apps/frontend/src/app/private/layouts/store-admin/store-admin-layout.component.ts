@@ -191,11 +191,11 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
         aria-live="polite"
         aria-atomic="true"
       >
-        <div class="rounded-2xl border border-dashed border-gray-300 bg-white p-5 dark:border-gray-700 dark:bg-gray-900">
-          <p class="text-sm font-medium text-gray-900 dark:text-gray-100">
+        <div class="rounded-2xl border border-dashed border-gray-300 bg-white p-5">
+          <p class="text-sm font-medium text-gray-900">
             Tu cuenta no tiene módulos habilitados.
           </p>
-          <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+          <p class="mt-2 text-xs text-gray-500">
             Pídele a tu administrador que active los módulos que necesitas.
           </p>
         </div>

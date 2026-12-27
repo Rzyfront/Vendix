@@ -9,6 +9,7 @@ import {
   PriceTierQueryDto,
   UpsertProductPriceTierOverrideDto,
 } from './dto';
+import { assertNotStationProduct } from '../service-stations/booking-offer/station-product-lock.util';
 import { resolvePackSize } from '../products/services/packaging.util';
 import { resolveTierPricingCostAnchor } from '../products/services/tier-margin.util';
 import { assertTiersAllowed } from '../products/services/tiers-variants-exclusive.util';
@@ -405,6 +406,7 @@ export class PriceTiersService {
         store_id: true,
         cost_price: true,
         price_unit_quantity: true,
+        requires_station: true,
       },
     });
     if (!product) {
@@ -412,6 +414,7 @@ export class PriceTiersService {
         ErrorCodes.PRICE_TIER_OVERRIDE_PRODUCT_001,
       );
     }
+    await assertNotStationProduct(this.prisma, product);
 
     // Multi-tarifa ⊕ variantes: habilitar una presentación sobre un producto
     // con variantes queda prohibido en el punto de escritura, no solo en la UI.

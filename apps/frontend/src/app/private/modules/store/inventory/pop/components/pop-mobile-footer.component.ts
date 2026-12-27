@@ -6,15 +6,16 @@ import {
 } from '@angular/core';
 
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { VexFabClearDirective } from '../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { PopCartSummary } from '../services/pop-cart.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
 @Component({
   selector: 'app-pop-mobile-footer',
   standalone: true,
-  imports: [IconComponent],
+  imports: [IconComponent, VexFabClearDirective],
   template: `
-    <div class="pop-mobile-footer">
+    <div class="pop-mobile-footer" appVexFabClear>
       <!-- Row 1: Cart Summary + View Order Button -->
       <div class="summary-row">
         <div class="cart-summary">
@@ -132,7 +133,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
         height: 18px;
         padding: 0 4px;
         background: var(--color-destructive, #ef4444);
-        color: white;
+        color: var(--dark-on-fill, white);
         font-size: 10px;
         font-weight: 700;
         border-radius: 9px;
@@ -259,7 +260,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 
       .receive-btn {
         background: var(--color-success, #22c55e);
-        color: white;
+        color: var(--dark-on-fill, white);
       }
 
       .receive-btn:hover:not(:disabled) {
