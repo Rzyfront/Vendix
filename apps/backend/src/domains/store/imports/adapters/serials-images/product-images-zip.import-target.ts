@@ -1,4 +1,5 @@
-import * as AdmZip from 'adm-zip';
+// La imagen compila con swc: `import * as` no sirve con `new AdmZip()` (ver zip-guard.ts).
+import AdmZip = require('adm-zip');
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-unsafe-assignment -- same import as products-bulk-image.service.ts (sharp 0.35 types are ESM-only)
