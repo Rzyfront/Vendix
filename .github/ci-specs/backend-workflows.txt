@@ -227,6 +227,7 @@ src/domains/store/invoicing/dian-config/dian-numbering-range.service.spec.ts
 src/domains/store/invoicing/dian-config/dian-test.service.inheritable.spec.ts
 src/domains/store/invoicing/dian-config/dian-test.service.issuer-nit-guard.spec.ts
 src/domains/store/invoicing/dian-config/dian-test.service.requirements.spec.ts
+src/domains/store/invoicing/dian-config/same-organization-nit.util.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
@@ -377,9 +378,11 @@ src/domains/store/payroll/pila/pila-report.service.spec.ts
 src/domains/store/payroll/settlements/settlement-calculation.service.spec.ts
 src/domains/store/payroll/settlements/settlement-cases.spec.ts
 src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
+src/domains/store/print-formats/lib/__tests__/kitchen-sheet.spec.ts
 src/domains/store/print-formats/lib/__tests__/roll-table-columns.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
+src/domains/store/print-formats/providers/__tests__/kitchen-ticket.provider.spec.ts
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts

@@ -28,6 +28,11 @@ import { OrganizationPrismaService } from '../../../prisma/services/organization
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
+import {
+  NIT_NOT_SHARED,
+  checkSameNit,
+  type SameNitCheck,
+} from '../invoicing/dian-config/same-organization-nit.util';
 import { lockStoreSettings } from '../../../common/utils/store-settings-lock.util';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import {
@@ -1811,6 +1816,25 @@ export class SettingsService {
    *
    * Canonical endpoint: `PATCH /store/settings/fiscal-data`.
    */
+  /** QUI-1451: aviso temprano de NIT repetido entre tiendas de la organización. */
+  async checkFiscalNit(nit: string): Promise<SameNitCheck> {
+    const context = RequestContextService.getContext();
+    if (!context?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    if (!context.organization_id) {
+      throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
+    }
+    const scope = await this.fiscalScope.requireFiscalScope(context.organization_id);
+    if (scope === 'ORGANIZATION') return NIT_NOT_SHARED;
+    return checkSameNit(this.prisma, {
+      organization_id: context.organization_id,
+      store_id: context.store_id,
+      user_id: context.user_id,
+      nit,
+    });
+  }
+
   async getFiscalData(): Promise<StoreSettings['fiscal_data']> {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;

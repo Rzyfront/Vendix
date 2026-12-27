@@ -148,6 +148,8 @@ export interface PrintSectionDefinition {
   style?: PrintSectionStyle;
   /** QUI-1200 (S3): only in sections with `type: "image"`. */
   image?: PrintImageBlock;
+  /** QUI-1443: the kitchen ticket prints with the new design. The editor only keeps it. */
+  layout?: 'sheet';
 }
 
 /** QUI-1200 (S3) — origin of an «Imagen» block. */
@@ -274,6 +276,8 @@ export interface StorePrintFormatDetail {
   definition: PrintFormatDefinition;
   overrides: Record<string, any> | null;
   available_tokens: PrintTokenDefinition[];
+  /** QUI-1443: the store still prints its previous kitchen ticket and may switch to the new one. */
+  new_design_available?: boolean;
 }
 
 export interface PrintTemplate {
