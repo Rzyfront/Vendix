@@ -2,22 +2,24 @@
 
 > Como dueño de una tienda grande que viene de otro sistema, quiero subir mis 50.000 productos, clientes o saldos y que terminen de cargar, para no partir mis archivos ni quedarme esperando sin saber si algo falló.
 
-**Resultado: `no_cabe`.** Con los límites de producción, el peor escenario mata el worker por memoria. En el código integrado hoy, «Reemplazar» 50.000 saldos lo mata sin otra carga corriendo: tres de tres.
+**Resultado: `no_cabe`.** Con los límites de producción, el peor escenario mata el worker por memoria. En el código integrado hoy, «Reemplazar» 50.000 saldos lo mata sin otra carga corriendo: una corrida con los límites de producción y dos con el heap bajado a 1.536 MB, las tres con el worker muerto.
 
-Cinco objetivos de la ficha no se cumplen y uno no se midió:
+Siete límites no se cumplen y uno no se midió:
 
 | Objetivo | Medido |
 |---|---|
 | Memoria < 2.253 MiB en el peor escenario | Worker muerto con 4 y con 2 cargas a la vez, y otra vez ② con 4 |
 | Cargar 50.000 en 30 min | 38,4 min |
 | Deshacer 50.000 en 30 min | 35,8 min |
+| Ver qué se va a deshacer antes de que el proxy corte (60 s) | **79,4 s** con 50.000 productos: la persona no podría empezar el deshacer |
 | Analizar 50.000 en 3 min | Productos y saldos sí; clientes, 308 s en una corrida y vencido a los 600 s en otra |
 | Otra carga contable espera 5 s o menos por la numeración | 15,4 s |
+| Un asiento manual durante una carga contable espera 2 s o menos y no choca de número | Falló tras 16,4, 21,4 y 24,3 s en las tres corridas en que el worker murió; en la primera ronda, un choque por corrida |
 | **Leer con IA un PDF escaneado de 50 páginas** | **No medido.** Ver abajo |
 
-- Cómo repetirlo: [`README.md`](README.md), «Medición de carga». Evidencia, una línea por medición y con el código medido: [`EVIDENCIA-CARGA.jsonl`](EVIDENCIA-CARGA.jsonl).
+- Cómo repetirlo: [`README.md`](README.md), «Medición de carga». Evidencia, una línea por medición, con el código, el heap del worker y las cargas a la vez: [`EVIDENCIA-CARGA.jsonl`](EVIDENCIA-CARGA.jsonl).
 - **Código medido.** Primera ronda: `7d1d8e44b9` más `0fa95be7bb` (abrir los .xlsx con la imagen). Segunda ronda, marcada con ②: la integración `fdfb335f43`, ya unida en esta rama.
-- **Condiciones.** Worker en `node:20-alpine`, compilado con swc, con 2.560 MiB y heap de 2.048. No es la imagen misma. La API corre aparte y Postgres, Redis, S3 y el modelo de IA son desechables. La máquina es compartida: la misma carga varía de 11,1 a 16,3 s.
+- **Condiciones.** Salvo donde se dice otra cosa: worker en `node:20-alpine`, compilado con swc, con 2.560 MiB y heap de 2.048. No es la imagen misma. La API corre aparte y Postgres, Redis, S3 y el modelo de IA son desechables. La máquina es compartida: la misma carga varía de 11,1 a 16,3 s.
 - **«Sin swap» no se pudo comprobar:** la máquina virtual de Docker no tiene swap, así que un 0 no demuestra nada.
 
 ## Leer con IA: no medido
@@ -36,8 +38,8 @@ El modelo de las pruebas es simulado. Los 309,8 s de la primera ronda son 25 lot
 | Leer 100.000 × 40 lleno, 134 MB | — | **Un libro lleno de ese tamaño no entra:** la guarda de 128 MB lo rechaza |
 | Leer 100.000 × 40 con una celda vacía de cada 8, 120 MB | 451 de 512 en el hilo | Cabe justo. Es el que usan las tres filas siguientes |
 | Dividir ese libro, solo | 2.250 | Sin margen; en otra corrida, después de 50.000 saldos, murió |
-| Peor escenario, con 4 y con 2 cargas | — | Worker muerto las dos veces |
-| Peor escenario, 4 cargas, heap bajado a 1.536 | 2.508 | Terminó en 535,8 s, con 747 de 12.000 productos sin inventario |
+| Peor escenario, con 4 cargas; y con 2, cambiando solo ese número en el código | 2.557 antes de morir con 2; con 4 no quedaron muestras | **Worker muerto las dos veces** |
+| Peor escenario, 4 cargas, heap bajado a 1.536 | 2.508 | Terminó en 535,8 s, pasado del tope: 747 de 12.000 productos sin inventario y cuatro transacciones vencidas (`P2028`) |
 | ② Peor escenario, 4 cargas | 2.555 antes de morir | **Worker muerto por memoria** |
 | «Reemplazar» 50.000 saldos, tres corridas | 2.526, 2.536 y 2.536 | Terminó, pasado del tope |
 | ② «Reemplazar» 50.000 saldos, solo | 2.552 antes de morir | **Worker muerto por memoria.** Antes terminaba |
@@ -54,25 +56,33 @@ La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000
 | Analizar 50.000 saldos | 84,8 y 51,2 s; ② 17,7 y 20 s | 3 min: cumple |
 | Dividir 100.000 filas | 91,1 s con 6 columnas; 117 s con 40 | 3 min: cumple |
 | Cargar 50.000 productos con existencias y asientos | 1.022,7 + 1.083,5 + 199,6 s | 30 min: **no cumple** |
+| Vista previa de deshacerlos, dentro de la petición | **79,4 s**; con 10.000 productos, 13,7 s | 60 s del proxy: **no cumple** con 50.000 |
 | Deshacerlos (100.012 ítems) | 2.147,7 s, sin fallos | 30 min: **no cumple** |
-| 10.000 productos | cargar 479,2 s; deshacer 538,7 s | — |
-| 10.000 filas con variantes | cargar 582,7 s; deshacer 356,2 s | — |
+| 10.000 productos | cargar 479,2 s; deshacer 538,7 s | 30 min: cumple |
+| 10.000 filas con variantes | cargar 582,7 s; deshacer 356,2 s | 30 min: cumple |
 | ② Clientes: 3.000 | cargar 578 s (193 ms por fila) y deshacer 37,7 s. Con 1.000, en la primera ronda, 205 ms por fila. **10.000 y 50.000 no se midieron:** calculados, 32 y 161 min | 30 min: **no cumpliría** |
-| ② 10.000 proveedores | analizar 3,0 s; cargar 35,7 s; deshacer 67,8 s | — |
-| Tarjetas de «Cantidad» y bodega con 50.000 | 26,9 y 21,1 s dentro de la petición | 60 s del proxy: cumple |
-| «Importar» de la parte 2 con 50.000 | 12,9 s | 60 s: cumple |
+| ② 10.000 proveedores | analizar 3,0 s; cargar 35,7 s; deshacer 67,8 s | 3 y 30 min: cumple |
+| Tarjetas de «Cantidad» y bodega con 50.000 | 26,9 y 21,1 s dentro de la petición. «Cantidad» tardó **34,9 s con solo 10.000** en otra corrida | 60 s del proxy: cumple, con poco margen: el tiempo depende más de la máquina que de las filas |
+| «Importar» de la parte 2 con 50.000 | 12,9 s. Solo la petición: esa carga se cancela a los 3 s. Del archivo de 100.000 se cargó y deshizo completa la parte 1 | 60 s: cumple |
 | Contar un archivo de 24 MB en «Analizar» | 4,4 y 4,9 s | 60 s: cumple |
-| Lista de segmentos de 10.000 | editar 1,5 s; deshacer 196,6 s | — |
-| Huella de 10 archivos de 5 MB a la vez | hasta 7,2 s; el proceso de la API, que también es el cliente de la prueba, de 1.239 a 1.627 MiB | — |
-| PDF de 500 páginas sin IA | 5,9 s | — |
+| Lista de segmentos de 10.000: editar una celda | 1,5 s | 60 s: se acepta |
+| Cargarla y deshacerla | 15,2 s y 196,6 s, en segundo plano | 30 min: cumple, pero deshacer tarda 13 veces más que cargar. Ver abajo |
+| Huella de 10 archivos de 5 MB a la vez | hasta 7,2 s; el proceso de la API, que también es el cliente de la prueba, de 1.239 a 1.627 MiB. Un archivo solo, 0,6 s | 60 s: se acepta. No hace falta moverla al análisis: diez subidas a la vez son el máximo de una importación y la memoria extra incluye al cliente |
+| PDF de 500 páginas sin IA | 5,9 s | 3 min: cumple |
 | Factura de 300 líneas | transacción mayor de 1,1 s | 15 s: cumple |
-| ② La misma en 1, 5, 10 y 50 páginas | elegir el módulo de una página: hasta 0,1, 0,2, 0,6 y 2,9 s; editar una celda con 50 páginas, 1,9 s; una sola orden y 300 filas recibidas en el resumen | — |
-| Segunda conexión de `callerTxFiscalContext` | 6 a 27 ms por orden; hasta 48 con 4 facturas a la vez | — |
+| ② La misma en 1, 5, 10 y 50 páginas | elegir el módulo de una página: hasta 0,1, 0,2, 0,6 y 2,9 s; editar una celda con 50 páginas, 1,9 s; una sola orden y 300 filas recibidas en el resumen | 60 s: cumple. Son 1.275 revisiones para 50 páginas (14,4 s en total): conviene revisar solo la página elegida y las que compartan factura |
+| Segunda conexión de `callerTxFiscalContext` | 6 a 27 ms por orden; hasta 48 con 4 facturas a la vez | Se acepta |
 | Dos cargas de saldos a la vez, misma contabilidad | 0 s por la numeración y 2,4 s por la apertura; una queda y la otra se rechaza con aviso | 5 s: cumple |
 | «Reemplazar» saldos con otra tienda cargando y otra deshaciendo | **15,4 s** por la numeración; el deshacer quedó `partial` | 5 s: **no cumple** |
 | Asientos manuales durante «Reemplazar» | el más lento, 458 ms; un 409 por número repetido en cada corrida. ② En las tres corridas en que el worker murió, un asiento manual esperó 16,4, 21,4 y 24,3 s y falló: su transacción tiene 5 s | 2 s: **② no cumple** |
 
+**Productos: qué frena la carga.** No es Postgres. Con 400 productos con existencias (43 ms por fila; los 50.000 dieron 46), cada producto hace **138 consultas** y todas juntas suman 1,5 s dentro de la base, de 17,3 s de carga: el 9 %. El resto se va en el worker y en ir y volver a la base; no se separó cuánto es de cada uno. De esas 138, unas 38 por producto leen datos que no cambian dentro de una página: tienda (8), bodegas (8), entidad contable (7), ajustes (6), organización (5) y usuario (4). Propuesta: leerlos una vez por página, y después agrupar las 12 lecturas de `products` y las escrituras de existencias. Límite de este dato: son 400 filas con el registro de consultas encendido, que también cuesta tiempo.
+
 **Clientes.** Cifrar la clave de cada cliente nuevo ocupó 545 de los 578 s: el 94 % (② medido con un cronómetro sobre `bcrypt.hash`, de costo 12). El ritmo casi no cambia entre 1.000 y 3.000 filas, por eso el cálculo es razonable. Bajar el costo no es gratis: esa clave protege una cuenta. Lo que conviene revisar es si un cliente importado, que no tiene clave propia, necesita una cifrada en ese momento.
+
+**Deshacer segmentos.** Leído en el código, no cronometrado por paso: el deshacer va de a un ítem y cada uno vuelve a contar los miembros del segmento entero (`removeMany` llama a `refreshCount`). Propuesta: quitar los miembros por página y contar una vez al final de cada una.
+
+**Trabajos y mensajes (§12.2).** Ningún trabajo quedó atascado (`stalled`) en las 24 cargas que terminaron y lo registraron, y ningún mensaje del hilo lector pasó de 1.000 filas. En las corridas en que el worker murió esto no se puede afirmar.
 
 **Choque de números en asientos manuales.** Con una caja y sin carga hubo 0 rechazos; con dos cajas y sin carga, entre 34 y 41. El choque ya existía: el asiento manual no toma el candado de numeración. §12.2 pide que no ocurra, así que **no cumple** y necesita dueña.
 
@@ -85,8 +95,19 @@ La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000
 | Cargas a la vez | 4 | 2 hasta volver a medir con u5-18. Bajar el número **no basta**: con 2 también murió, y «Reemplazar» saldos muere solo. El lector por partes de u5-18 no toca ese caso |
 | Análisis a la vez / IA a la vez | 3 / 3 | Sin cambio |
 | Tope descomprimido / heap del hilo | 128 MB / 512 MB | Sin cambio: 120 MB usan 451 |
-| `tx.applyPage` | 15 s | Sin cambio: la mayor de productos fue de 3,7 s |
+| `tx.applyPage` | 15 s | Se deja en 15 s, **pero con 4 cargas a la vez no alcanza**. Ver abajo |
 | `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda de 12 a 18 s |
-| `tx.accountingTable` | 10 min | 2 min: la mayor duró 42 s |
+| `tx.accountingTable` | 10 min | Sin cambio por ahora. La mayor duró 42 s, pero en la primera ronda; en el código integrado ningún «Reemplazar» terminó. Se decide cuando u5-37 lo arregle y se vuelva a medir |
 
-Conviene pasar a segundo plano la respuesta de las tarjetas de «Cantidad» y bodega.
+**`tx.applyPage`, la transacción más larga de cada escenario:**
+
+| Escenario | Más larga | Vencidas (`P2028`) | Productos sin inventario |
+|---|---|---|---|
+| Una carga de 10.000 | 3,7 s | 0 | 0 |
+| Una carga de 50.000, tres tramos | 5,8, 5,8 y 3,7 s | 0 | 0 |
+| Peor escenario, 4 cargas de 3.000 (sin leer el libro ancho) | 14,1 s | 0 | 34 de 12.000 |
+| Peor escenario, 4 cargas, heap de 1.536 | **16,7 s**; una de cada veinte pasó de 10,2 s | **4** | **747 de 12.000** |
+
+Con una carga sobra margen; con cuatro se agota. Antes de los 15 s ya hay otro corte: a los 13 s (`STOCK_BUDGET_MS`) la página deja de escribir existencias, y eso explica que falte inventario también en la corrida sin transacciones vencidas (deducido del código, no aislado). Subir el plazo no es la salida: retendría más tiempo los candados que las otras cargas esperan. La salida es bajar las cargas a la vez y reintentar las filas sin inventario (u5-37). **Con 2 cargas no hay cifra**, porque esa corrida murió: hay que confirmar los 15 s al repetirla.
+
+Conviene pasar a segundo plano, con su avance en pantalla, la **vista previa del deshacer** (primero, porque es la que no cabe) y la respuesta de las tarjetas de «Cantidad» y bodega, si no se logra bajarlas a menos de 20 s (u5-38).
