@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
@@ -8,7 +9,7 @@ import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-
 import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
 import { PrintJob, PrintSummary } from '../../services/vendix-print/vendix-print.models';
 import { DialogService } from '../dialog/dialog.service';
-import { ToastService } from '../toast/toast.service';
+import { ToastOptions, ToastService } from '../toast/toast.service';
 import { PrintIssuesNoticeComponent } from './print-issues-notice.component';
 
 const printer = (id: number, name: string, is_online = true) => ({
@@ -138,7 +139,7 @@ describe('Avisos de falla de Vendix Print', () => {
     await show([job({})]);
     button('Imprimir desde el navegador')!.click();
     await settle();
-    expect(api.takeForBrowser).toHaveBeenCalledOnceWith(1);
+    expect(api.takeForBrowser).toHaveBeenCalledOnceWith(1, jasmine.any(String));
     expect(printGatewayHtml).toHaveBeenCalledOnceWith('<html></html>', 2, {
       sandbox: true,
       detectDialog: false,
@@ -147,11 +148,28 @@ describe('Avisos de falla de Vendix Print', () => {
 
   it('si ya empezó a salir por la impresora, el navegador no la imprime', async () => {
     await show([job({})]);
-    api.takeForBrowser.and.returnValue(throwError(() => new Error('409')));
+    api.takeForBrowser.and.returnValue(throwError(() => new HttpErrorResponse({ status: 409 })));
     button('Imprimir desde el navegador')!.click();
     await settle();
     expect(printGatewayHtml).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('si se pierde la respuesta, «Volver a intentar» pide la misma hoja', async () => {
+    await show([job({})]);
+    let calls = 0;
+    printGatewayHtml.and.callFake(() =>
+      ++calls === 1 ? Promise.reject(new Error('sin red')) : Promise.resolve(),
+    );
+    button('Imprimir desde el navegador')!.click();
+    await settle();
+    const [, options] = toast.error.calls.mostRecent().args as [string, ToastOptions];
+    options.action!.onClick();
+    options.action!.onClick();
+    await settle();
+    const [first, again] = api.takeForBrowser.calls.allArgs().map(([, requestId]) => requestId);
+    expect(again).toBe(first);
+    expect(printGatewayHtml).toHaveBeenCalledTimes(2);
   });
 
   it('una impresión sin confirmar pide mirar la impresora antes de repetir', async () => {

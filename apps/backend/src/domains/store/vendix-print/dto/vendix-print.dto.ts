@@ -180,6 +180,12 @@ export class CreateLocalPrintJobDto {
   order_id?: number;
 }
 
+export class TakePrintJobDto {
+  /** Uno por pulsación: con el mismo se vuelve a entregar la hoja, con otro no. */
+  @IsUUID()
+  request_id!: string;
+}
+
 export class RetryPrintJobDto {
   /** «Usar otra impresora». Ausente = la misma. */
   @IsOptional()

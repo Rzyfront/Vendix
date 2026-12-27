@@ -203,6 +203,11 @@ export interface DirectSheet {
   document: LocalPrintDocument;
   documentId: number | string;
   orderId?: number;
+  /**
+   * The sheet can also be laid out on a roll with this extra CSS: with a ticket
+   * printer it goes out on ticket paper even if its own paper is letter or A4.
+   */
+  rollStyles?: string;
 }
 
 export interface PrintResult {
@@ -524,20 +529,22 @@ export class DocumentPrintService {
       return { documents: 0, pages: 0, copies: 0, format: config.format };
     }
 
-    if (request.direct && config.isRoll) {
+    const roll = this.directRoll(request, config);
+    if (request.direct && roll) {
+      const { rollStyles = '', ...sheet } = request.direct;
       const sent = await this.sendSheet({
-        ...request.direct,
+        ...sheet,
         title: request.title || 'Documento',
-        html: this.buildDocumentHtml(config, this.composeBlocks(bodies, 1), {
+        html: this.buildDocumentHtml(roll, this.composeBlocks(bodies, 1), {
           title: request.title,
-          styles: request.styles,
+          styles: `${request.styles ?? ''}${rollStyles}`,
         }),
         copies,
-        widthMm: config.paperWidthMm,
-        printableWidthMm: config.printableWidthMm,
-        contentWidthMm: config.contentWidthMm,
+        widthMm: roll.paperWidthMm,
+        printableWidthMm: roll.printableWidthMm,
+        contentWidthMm: roll.contentWidthMm,
       });
-      if (sent) return { ...sent, documents: bodies.length, format: config.format };
+      if (sent) return { ...sent, documents: bodies.length, format: roll.format };
     }
 
     const documentHtml = this.buildDocumentHtml(
@@ -554,6 +561,23 @@ export class DocumentPrintService {
       copies,
       format: config.format,
     };
+  }
+
+  /**
+   * Roll a sheet goes to Vendix Print on: its own paper or, if it is a letter/A4
+   * sheet that knows how to fit (`rollStyles`), the one of the store's tickets.
+   * `null` = only the browser can print it.
+   */
+  private directRoll(request: PrintRequest, own: ResolvedPrintConfig): ResolvedPrintConfig | null {
+    if (own.isRoll) return own;
+    if (!request.direct?.rollStyles || request.overrides?.format) return null;
+    const ticket = this.resolveConfig('pos_ticket');
+    return this.resolveConfig(request.document, {
+      format: ticket.isRoll ? ticket.format : 'thermal_80',
+      // The sheet margin (20 mm a side) would eat half of the roll.
+      marginMm: 0,
+      ...(ticket.isRoll && { printableWidthMm: ticket.printableWidthMm }),
+    });
   }
 
   /**
@@ -739,8 +763,8 @@ export class DocumentPrintService {
 
   /**
    * Sends a batch to Vendix Print one by one, in the requested order, and says it
-   * once at the end. The first document without a printer sends the rest to the
-   * browser: they share format and template.
+   * once at the end. Without a printer the rest goes to the browser: they share
+   * format and template. One the server rejected goes there alone.
    */
   private async sendBatchDirect(
     formatType: PrintFormatType,
@@ -753,7 +777,7 @@ export class DocumentPrintService {
     const printedIds: (number | string)[] = [];
     const failedIds: (number | string)[] = [];
     const jobs: PrintJob[] = [];
-    let rest: (number | string)[] = [];
+    const rest: (number | string)[] = [];
     for (const [index, documentId] of documentIds.entries()) {
       try {
         const sent = await this.directPrint.send({
@@ -763,8 +787,12 @@ export class DocumentPrintService {
           silent: true,
         });
         if (!sent) {
-          rest = documentIds.slice(index);
+          rest.push(...documentIds.slice(index));
           break;
+        }
+        if (!sent.jobs.length) {
+          rest.push(documentId);
+          continue;
         }
         jobs.push(...sent.jobs);
         printedIds.push(documentId);
@@ -955,11 +983,17 @@ export class DocumentPrintService {
    * One document of a batch the caller assembles itself (bulk orders): silent, the
    * caller announces the whole batch with `announceDirect`. `null` = browser.
    */
-  sendOneOfBatch(
+  async sendOneOfBatch(
     formatType: PrintFormatType,
     documentId: number | string,
   ): Promise<DirectPrintResult | null> {
-    return this.directPrint.send({ formatType, documentId, automatic: false, silent: true });
+    const sent = await this.directPrint.send({
+      formatType,
+      documentId,
+      automatic: false,
+      silent: true,
+    });
+    return sent?.jobs.length ? sent : null;
   }
 
   /** Warns if a computer of the batch is offline; silent when everything is fine. */

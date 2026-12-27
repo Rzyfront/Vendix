@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../../shared/services/vendix-print/direct-print.service';
 import { NgClass } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal, viewChild } from '@angular/core';
@@ -1436,7 +1437,7 @@ export class ServiceSessionPageComponent {
           fallbackDue: this.accountDue(),
         }),
       )
-      .catch(() => this.toast.error('No se pudo imprimir la precuenta.'));
+      .catch((error: unknown) => this.toast.error(printFailureMessage(error, 'No se pudo imprimir la precuenta.')));
   }
 
   onPaymentSubmitted(submit: PaymentSubmit): void {

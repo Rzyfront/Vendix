@@ -385,15 +385,18 @@ export class PrintJobsService {
 
   /**
    * «Imprimir desde el navegador»: primero se saca de la cola y después se entrega
-   * la hoja. Si la app ya la reclamó, no: saldría dos veces.
+   * la hoja. Si la app ya la reclamó, no: saldría dos veces. La hoja se conserva un
+   * día por si la respuesta se pierde: solo se repite a quien la pidió (`requestId`).
    */
-  async takeForBrowser(id: number): Promise<{ html: string; copies: number }> {
-    const { content_html, copies } = await this.ownJob(id);
+  async takeForBrowser(id: number, requestId: string): Promise<{ html: string; copies: number }> {
+    const { content_html, copies, status, claim_id } = await this.ownJob(id);
     if (content_html === null) {
       throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_STATE_001);
     }
-    await this.decide(id, { status: 'cancelled', claim_id: null, content_html: null });
-    await this.publish(id);
+    if (status !== 'cancelled' || claim_id !== requestId) {
+      await this.decide(id, { status: 'cancelled', claim_id: requestId });
+      await this.publish(id);
+    }
     return { html: content_html, copies };
   }
 
@@ -424,6 +427,8 @@ export class PrintJobsService {
         document_id: true,
         printer_id: true,
         copies: true,
+        status: true,
+        claim_id: true,
         content_html: true,
         content_meta: true,
         created_at: true,

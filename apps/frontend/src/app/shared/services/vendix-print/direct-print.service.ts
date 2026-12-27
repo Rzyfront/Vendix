@@ -33,7 +33,10 @@ export interface DirectPrintRequest {
   notices?: PrintNotice[];
   /** Calla si todo va bien; un equipo desconectado se avisa siempre. */
   quiet?: boolean;
-  /** No avisa nada: quien manda varias avisa una vez al final (`announce`). */
+  /**
+   * Una de varias: no avisa nada, quien las manda avisa al final (`announce`). Si el
+   * servidor rechaza esta, vuelve sin trabajos en vez de `null`: las demás sí van.
+   */
   silent?: boolean;
 }
 
@@ -66,14 +69,18 @@ export class PrintUnansweredError extends Error {
   }
 }
 
+/** Lo que se le dice a la persona: si nadie contestó, que mire la impresora antes de repetir. */
+export const printFailureMessage = (error: unknown, fallback: string): string =>
+  error instanceof PrintUnansweredError ? error.message : fallback;
+
 /** Sin respuesta clara: la hoja pudo quedar en la cola o no. */
-function isUnanswered(error: unknown): boolean {
+export function isUnanswered(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status !== 'number' || status === 0 || status === 502 || status === 504;
 }
 
 /** Corta si nadie contesta y repite una vez; un rechazo del servidor no se repite. */
-const patient = <T>(): MonoTypeOperatorFunction<T> =>
+export const patient = <T>(): MonoTypeOperatorFunction<T> =>
   pipe(
     timeout<T>(SEND_TIMEOUT_MS),
     retry<T>({
@@ -124,7 +131,11 @@ export class DirectPrintService {
           .pipe(patient()),
       ),
     );
-    if (!sent) return null;
+    if (!sent) {
+      return request.silent
+        ? { jobs: [], browserDocuments: [document_id], announced: false }
+        : null;
+    }
     const { jobs, browser_documents } = sent;
     if (format === 'kitchen_ticket' && browser_documents.length > 0) {
       this.live.announceMissingPrinter();
@@ -192,6 +203,9 @@ export class DirectPrintService {
         throw error instanceof PrintUnansweredError ? error : new PrintUnansweredError();
       }
       this.recent.delete(key);
+      console.error('[DirectPrintService] Vendix Print rechazó el envío:', error);
+      // 403: la persona no puede imprimir directo; para ella todo sigue como siempre.
+      if ((error as { status?: unknown }).status !== 403) this.live.announceRejected();
       return null;
     }
   }

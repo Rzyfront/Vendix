@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../../shared/services/vendix-print/direct-print.service';
 import {
   Component,
   computed,
@@ -981,7 +982,7 @@ export class SplitAccountsPanelComponent {
       });
     } catch (error) {
       console.error('Error generating split account ticket:', error);
-      this.toast.error('Error al generar el ticket');
+      this.toast.error(printFailureMessage(error, 'Error al generar el ticket'));
     }
   }
 

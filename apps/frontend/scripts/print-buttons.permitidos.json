@@ -3,9 +3,21 @@
     "veces": 1,
     "motivo": "El cliente imprime su pedido en su propio equipo."
   },
+  "private/modules/store/invoicing/components/invoice-detail/invoice-detail.component.ts": {
+    "veces": 1,
+    "motivo": "Factura electrónica en hoja carta: Vendix Print hoy solo imprime en rollo."
+  },
   "private/modules/store/manufacturing/orders/components/batch-document-viewer/batch-document-viewer.component.ts": {
     "veces": 1,
     "motivo": "Documento de lote en hoja carta."
+  },
+  "private/modules/store/orders/pages/order-details/order-details-page.component.ts": {
+    "veces": 1,
+    "motivo": "Factura electrónica en hoja carta: Vendix Print hoy solo imprime en rollo."
+  },
+  "private/modules/store/orders/purchase-orders/services/purchase-order-print.service.ts": {
+    "veces": 1,
+    "motivo": "Orden de compra en hoja carta: Vendix Print hoy solo imprime en rollo."
   },
   "private/modules/store/pos/components/pos-customer-modal.component.ts": {
     "veces": 1,
@@ -18,6 +30,10 @@
   "private/modules/store/pos/services/pos-ticket.service.ts": {
     "veces": 1,
     "motivo": "Impresión masiva: aquí solo llegan las órdenes que no tienen impresora."
+  },
+  "private/modules/store/quotations/services/quotation-print.service.ts": {
+    "veces": 1,
+    "motivo": "Cotización en hoja carta: Vendix Print hoy solo imprime en rollo."
   },
   "private/modules/store/reservations/components/service-stations/service-stations-page.component.ts": {
     "veces": 1,
@@ -60,7 +76,7 @@
     "motivo": "Es el botón «Imprimir desde el navegador»."
   },
   "shared/services/print/document-print.service.ts": {
-    "veces": 1,
-    "motivo": "El motor: el único punto que abre el cuadro del navegador."
+    "veces": 2,
+    "motivo": "El motor: abre el cuadro del navegador y le pasa las hojas de áreas sin impresora."
   }
 }

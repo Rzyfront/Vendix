@@ -544,6 +544,46 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(printer()).toHaveBeenCalledTimes(1);
     });
 
+    it('un separado en A4 de fábrica sale en el rollo de los tickets si hay impresora', async () => {
+      const sheet = {
+        document: 'layaway' as const,
+        body: '<div class="container">Plan</div>',
+        title: 'Plan 1',
+        styles: '.hoja{}',
+        direct: { document: 'layaway' as const, documentId: 4, rollStyles: '.rollo{}' },
+      };
+      // Sin impresora: el navegador, en su hoja de siempre.
+      const browser = await service.print(sheet);
+      expect(browser.format).toBe('a4');
+      const [html] = printer().calls.mostRecent().args;
+      expect(html).not.toContain('.rollo{}');
+
+      sendLocal.and.resolveTo({ jobs: [job(1)], browserDocuments: [], announced: true });
+      const result = await service.print(sheet);
+      expect(result.format).toBe('thermal_80');
+      const [sent] = sendLocal.calls.mostRecent().args;
+      expect(sent).toEqual(jasmine.objectContaining({ widthMm: 80, contentWidthMm: 72 }));
+      expect(sent.html).toContain('.hoja{}.rollo{}');
+      expect(printer()).toHaveBeenCalledTimes(1);
+    });
+
+    it('en la masiva, una rechazada va al navegador y las demás siguen directo', async () => {
+      gateway.renderDocument.and.returnValue(
+        of({ html: '<html><head></head><body>R2</body></html>', copies: 1 } as never),
+      );
+      sendDirect.and.callFake(({ documentId }) =>
+        Promise.resolve({
+          jobs: documentId === 2 ? [] : [job(Number(documentId))],
+          browserDocuments: [],
+          announced: false,
+        }),
+      );
+      const result = await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3] });
+      expect(result).toEqual({ printedIds: [1, 3, 2], failedIds: [] });
+      expect(gateway.renderDocument).toHaveBeenCalledOnceWith('dispatch_note', 2, 'html');
+      expect(printer()).toHaveBeenCalledTimes(1);
+    });
+
     it('varias seguidas: en orden, directo, y un solo aviso', async () => {
       sendDirect.and.callFake(({ documentId }) =>
         Promise.resolve({ jobs: [job(Number(documentId))], browserDocuments: [], announced: false }),

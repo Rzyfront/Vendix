@@ -2,9 +2,9 @@
 // QUI-1444 — ningún botón de imprimir se salta Vendix Print sin que alguien lo decida.
 //
 // Un documento sale por la impresora de la tienda si pasa por `DocumentPrintService`
-// diciendo qué es (`printViaGateway`, `resolveAndPrint`, `printGatewayBatch`, o
-// `direct` en `print` y `printGatewayHtml`). Lo que abre siempre el cuadro del
-// navegador debe estar en PERMITIDOS, con su motivo.
+// diciendo qué es: `resolveAndPrint`, `printViaGateway` o `printGatewayBatch` con un
+// formato que Vendix Print recibe, o `direct` en `print` y `printGatewayHtml`. Lo que
+// abre siempre el cuadro del navegador debe estar en PERMITIDOS, con su motivo.
 //
 //   node --test apps/frontend/scripts/print-buttons.test.cjs
 const test = require('node:test');
@@ -37,32 +37,64 @@ function callArguments(code, open) {
   return code.slice(open + 1);
 }
 
+/** Los documentos que Vendix Print recibe del servidor: la misma lista que usa la web. */
+const DIRECTOS = new Set(
+  fs
+    .readFileSync(path.join(APP, 'shared/services/vendix-print/direct-print.service.ts'), 'utf8')
+    .match(/DIRECT_FORMATS[^=]*=\s*\[([\s\S]*?)\]/)[1]
+    .match(/\w+(?=')/g),
+);
+
 /** Llamadas que abren el cuadro del navegador sin preguntar por la impresora. */
 function browserPrints(source) {
   const code = withoutComments(source);
   const calls = [];
-  // window.print(), iframe.contentWindow?.print(), view.print()…
-  for (const m of code.matchAll(/\b(?:\w*[wW]indow|\w*[wW]in|\w*[vV]iew|self|globalThis)\s*(?:\?\.|!?\.)\s*print\s*\(\s*\)/g)) {
-    calls.push(m[0]);
+  // Cualquier `algo.print()` sin argumentos: window, un iframe, una ventana en `w`…
+  // `this.print()` es un método de la propia pantalla.
+  for (const m of code.matchAll(/([\w$]+)\s*(?:\)|\])?\s*(?:\?\.|!?\.)\s*print\s*(?:\?\.)?\(\s*\)/g)) {
+    if (m[1] !== 'this') calls.push(m[0]);
   }
-  for (const m of code.matchAll(/\.(printHtmlDocument|printGatewayHtml|print)\s*\(/g)) {
+  // Nombres con los que este archivo tiene a `DocumentPrintService`.
+  const engines = new Set(
+    [...code.matchAll(/([\w$]+)\s*(?::|=\s*(?:this\.)?(?:inject|injector\.get)\s*\()\s*DocumentPrintService\b/g)].map((m) => m[1]),
+  );
+  for (const m of code.matchAll(/([\w$]+)?\s*(?:\?\.|!?\.)\s*(printHtmlDocument|printGatewayHtml|printViaGateway|printGatewayBatch|print)\s*\(/g)) {
     const args = callArguments(code, m.index + m[0].length - 1);
-    if (m[1] === 'print' && !/^\s*\{[\s\S]*\bdocument\s*:/.test(args)) continue;
-    if (!/\bdirect\s*:/.test(args)) calls.push(m[0]);
+    if (m[2] === 'printViaGateway' || m[2] === 'printGatewayBatch') {
+      // Lo que no se puede leer aquí (una variable) también hay que revisarlo.
+      const format = args.match(/\bformatType\s*:\s*['"](\w+)['"]/)?.[1];
+      if (!DIRECTOS.has(format)) calls.push(m[0]);
+      continue;
+    }
+    if (m[2] === 'print') {
+      if (!args.trim()) continue;
+      const isEngine = engines.has(m[1]) || /documentPrint/i.test(m[1] ?? '');
+      if (!isEngine && !/^\s*\{[\s\S]*\bdocument\s*[:,}]/.test(args)) continue;
+    }
+    if (!/\bdirect\s*[:,}]/.test(args)) calls.push(m[0]);
   }
   return calls;
 }
 
 test('reconoce un botón que se salta Vendix Print', () => {
-  assert.equal(browserPrints('iframe.contentWindow?.print();').length, 1);
-  assert.equal(browserPrints('window.print();').length, 1);
-  assert.equal(browserPrints("this.documentPrint.print({ document: 'x', body: f(a) });").length, 1);
-  assert.equal(browserPrints('this.documentPrint.printGatewayHtml(html, 1);').length, 1);
+  const count = (code) => browserPrints(code).length;
+  assert.equal(count('iframe.contentWindow?.print();'), 1);
+  assert.equal(count('window.print();'), 1);
+  assert.equal(count("const w = window.open(''); w.print();"), 1);
+  assert.equal(count('w!.print();'), 1);
+  assert.equal(count("this.documentPrint.print({ document: 'x', body: f(a) });"), 1);
+  assert.equal(count('this.documentPrint.print({ document, body });'), 1);
+  assert.equal(count('documentPrint.print(request);'), 1);
+  assert.equal(count('p = inject(DocumentPrintService); go() { this.p.print(request); }'), 1);
+  assert.equal(count('this.documentPrint.printGatewayHtml(html, 1);'), 1);
+  assert.equal(count("this.documentPrint.printViaGateway({ formatType: 'quotation', documentId: 1 });"), 1);
+  assert.equal(count('this.documentPrint.printViaGateway({ formatType: format, documentId: 1 });'), 1);
+  assert.equal(count("this.documentPrint.printViaGateway({ formatType: 'dispatch_note', documentId: 1 });"), 0);
   assert.equal(
-    browserPrints("this.documentPrint.print({ document: 'x', body: f(a), direct: { document: 'layaway' } });").length,
+    count("this.documentPrint.print({ document: 'x', body: f(a), direct: { document: 'layaway' } });"),
     0,
   );
-  assert.equal(browserPrints('// window.print();\nthis.reportPrint.print(report);').length, 0);
+  assert.equal(count('// window.print();\nthis.reportPrint.print(report);\nthis.print();'), 0);
 });
 
 test('todos los botones de imprimir pasan por la impresora configurada', () => {

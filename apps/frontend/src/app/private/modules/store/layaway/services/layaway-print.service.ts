@@ -1,7 +1,8 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { Injectable, inject } from '@angular/core';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
-import { DocumentPrintService } from '../../../../../shared/services/print';
+import { DocumentPrintService, ROLL_SHEET_STYLES } from '../../../../../shared/services/print';
 import { LayawayPlan, LayawayItem, LayawayInstallment } from '../interfaces/layaway.interface';
 
 /**
@@ -70,11 +71,15 @@ export class LayawayPrintService {
         body: this.generateBody(plan),
         title: `Plan Separé ${plan.plan_number}`,
         styles: LAYAWAY_PRINT_STYLES,
-        direct: { document: 'layaway', documentId: plan.id },
+        direct: {
+          document: 'layaway',
+          documentId: plan.id,
+          rollStyles: ROLL_SHEET_STYLES,
+        },
       });
     } catch (error) {
       console.error('Error al imprimir:', error);
-      this.toast.error('No se pudo imprimir el plan separé');
+      this.toast.error(printFailureMessage(error, 'No se pudo imprimir el plan separé'));
     }
   }
 

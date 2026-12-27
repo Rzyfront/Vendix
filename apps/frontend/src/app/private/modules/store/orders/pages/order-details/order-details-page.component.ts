@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
 import {
   isReplacementNote,
@@ -6637,7 +6638,7 @@ export class OrderDetailsPageComponent {
       );
     } catch (err) {
       console.error('Error printing refund ticket:', err);
-      this.toastService.error('No se pudo imprimir el tiquete del reembolso.');
+      this.toastService.error(printFailureMessage(err, 'No se pudo imprimir el tiquete del reembolso.'));
     } finally {
       this.printingRefundId.set(null);
     }
@@ -6860,7 +6861,7 @@ export class OrderDetailsPageComponent {
       );
     } catch (err) {
       console.error('[QUI-764b] Error al imprimir tiquete de despacho:', err);
-      this.toastService.error('No se pudo imprimir el tiquete de despacho');
+      this.toastService.error(printFailureMessage(err, 'No se pudo imprimir el tiquete de despacho'));
     }
   }
 

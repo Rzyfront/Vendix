@@ -362,17 +362,21 @@ describe('Vendix Print — reglas de destino', () => {
     it('«Imprimir desde el navegador» la saca de la cola y nunca sale dos veces', async () => {
       t.route(STORE, 'pos_sale_ticket', caja);
       const { job } = await local();
-      const take = () => inStore(STORE, () => t.jobs.takeForBrowser(job!.id));
-      expect(await take()).toEqual({ html: '<html><body>1 café</body></html>', copies: 2 });
+      const take = (requestId: string) =>
+        inStore(STORE, () => t.jobs.takeForBrowser(job!.id, requestId));
+      const sheet = { html: '<html><body>1 café</body></html>', copies: 2 };
+      expect(await take('a')).toEqual(sheet);
+      // Se perdió la respuesta: el mismo intento la vuelve a recibir.
+      expect(await take('a')).toEqual(sheet);
       expect(await inStore(STORE, () => t.agentJobs.claim(caja.agent_id))).toEqual([]);
-      await expect(take()).rejects.toMatchObject({ errorCode: 'VENDIX_PRINT_JOB_STATE_001' });
+      await expect(take('b')).rejects.toMatchObject({ errorCode: 'VENDIX_PRINT_JOB_STATE_001' });
     });
 
     it('si la app ya la está imprimiendo, no se entrega al navegador', async () => {
       t.route(STORE, 'pos_sale_ticket', caja);
       const { job } = await local();
       await inStore(STORE, () => t.agentJobs.claim(caja.agent_id));
-      await expect(inStore(STORE, () => t.jobs.takeForBrowser(job!.id))).rejects.toMatchObject({
+      await expect(inStore(STORE, () => t.jobs.takeForBrowser(job!.id, 'a'))).rejects.toMatchObject({
         errorCode: 'VENDIX_PRINT_JOB_STATE_001',
       });
     });

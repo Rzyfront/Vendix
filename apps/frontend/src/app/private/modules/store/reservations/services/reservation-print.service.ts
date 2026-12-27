@@ -1,8 +1,9 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
 import { Injectable, inject } from '@angular/core';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
-import { DocumentPrintService } from '../../../../../shared/services/print';
+import { DocumentPrintService, ROLL_SHEET_STYLES } from '../../../../../shared/services/print';
 import { Booking } from '../interfaces/reservation.interface';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -79,11 +80,15 @@ export class ReservationPrintService {
         body: this.generateReservationBody(booking, plan),
         title: `Comprobante de Reserva ${booking.booking_number}`,
         styles: RESERVATION_PRINT_STYLES,
-        direct: { document: 'reservation', documentId: booking.id },
+        direct: {
+          document: 'reservation',
+          documentId: booking.id,
+          rollStyles: ROLL_SHEET_STYLES,
+        },
       });
     } catch (error) {
       console.error('Error al imprimir:', error);
-      this.toast.error('No se pudo imprimir la reserva');
+      this.toast.error(printFailureMessage(error, 'No se pudo imprimir la reserva'));
     }
   }
 

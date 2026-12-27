@@ -14,6 +14,8 @@ const MAX_BACKOFF_MS = 30_000;
 const SUMMARY_TIMEOUT_MS = 8_000;
 const FIRST_SUMMARY_WAIT_MS = 3_000;
 const RECHECK_MS = 5 * 60_000;
+/** Una impresión de varias hojas rechazadas se explica una sola vez. */
+const REJECTED_AGAIN_MS = 10_000;
 
 /**
  * Estado vivo de Vendix Print en el panel: qué impresoras hay, qué no salió y qué
@@ -47,6 +49,7 @@ export class VendixPrintLiveService {
   private firstLoad: Promise<void> = Promise.resolve();
   private lastCheck = 0;
   private missingPrinterAt = 0;
+  private rejectedAt = 0;
   private watchers = 0;
   /** Cambia al parar o reconectar: lo que llegue de antes se ignora. */
   private generation = 0;
@@ -169,6 +172,18 @@ export class VendixPrintLiveService {
     this.toast.warning(
       'Hay un área sin impresora: su comanda se imprime desde el navegador. Asígnale una en Configuración → Plantillas → Impresoras.',
       'Área sin impresora',
+      6000,
+    );
+  }
+
+  /** Explica por qué se abrió el navegador aunque el documento tiene impresora. */
+  announceRejected(): void {
+    const again = Date.now() - this.rejectedAt < REJECTED_AGAIN_MS;
+    this.rejectedAt = Date.now();
+    if (again) return;
+    this.toast.warning(
+      'Vendix Print no pudo recibir el documento. Imprímelo desde el navegador.',
+      'No salió por la impresora',
       6000,
     );
   }

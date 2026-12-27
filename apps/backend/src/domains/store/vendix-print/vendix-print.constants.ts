@@ -80,6 +80,8 @@ export const JOB_IMAGES_FRESH_MS = 11 * 60 * MINUTE;
 /** Una falla sin resolver se cierra (y se borra el documento) a los 7 días. */
 export const UNRESOLVED_JOB_RETENTION_DAYS = 7;
 export const FINISHED_JOB_RETENTION_DAYS = 30;
+/** Una hoja entregada al navegador se guarda este tiempo por si se perdió la respuesta. */
+export const BROWSER_SHEET_RETENTION_DAYS = 1;
 
 /** Por qué un trabajo falló o pide decisión (`print_jobs.error_code`). */
 export const PRINT_JOB_REASONS = {

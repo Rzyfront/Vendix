@@ -2,7 +2,12 @@ import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { NEVER, defer, of, throwError } from 'rxjs';
 
-import { DirectPrintService, LocalPrintRequest, PrintUnansweredError } from './direct-print.service';
+import {
+  DirectPrintService,
+  LocalPrintRequest,
+  PrintUnansweredError,
+  printFailureMessage,
+} from './direct-print.service';
 import { VendixPrintApiService } from './vendix-print-api.service';
 import { VendixPrintLiveService } from './vendix-print-live.service';
 import { PrintJob } from './vendix-print.models';
@@ -16,7 +21,10 @@ describe('DirectPrintService', () => {
   const TICKET = { formatType: 'pos_sale_ticket', documentId: 81, automatic: false };
   const COMANDA = { formatType: 'kitchen_ticket', documentId: 10, automatic: true };
   let api: { send: jasmine.Spy; sendLocal: jasmine.Spy };
-  let live: Record<'printsDirect' | 'announceSent' | 'announceMissingPrinter', jasmine.Spy>;
+  let live: Record<
+    'printsDirect' | 'announceSent' | 'announceMissingPrinter' | 'announceRejected',
+    jasmine.Spy
+  >;
   let direct: DirectPrintService;
 
   const settle = async () => {
@@ -36,6 +44,7 @@ describe('DirectPrintService', () => {
       printsDirect: jasmine.createSpy('printsDirect').and.resolveTo(true),
       announceSent: jasmine.createSpy('announceSent').and.resolveTo(true),
       announceMissingPrinter: jasmine.createSpy('announceMissingPrinter'),
+      announceRejected: jasmine.createSpy('announceRejected'),
     };
     TestBed.configureTestingModule({
       providers: [
@@ -172,8 +181,26 @@ describe('DirectPrintService', () => {
       api.send.and.returnValue(http(status));
       expect(await direct.send(TICKET)).toBeNull();
       expect(api.send).toHaveBeenCalledTimes(1);
+      // Sin permiso (403) todo sigue como siempre; lo demás se explica.
+      expect(live.announceRejected).toHaveBeenCalledTimes(status === 403 ? 0 : 1);
     });
   }
+
+  it('en una masiva, la rechazada no se confunde con no tener impresora', async () => {
+    api.send.and.returnValue(http(404));
+    expect(await direct.send({ ...TICKET, silent: true })).toEqual({
+      jobs: [],
+      browserDocuments: ['81'],
+      announced: false,
+    });
+    api.send.and.returnValue(of({ jobs: [], browser_documents: ['81'] }));
+    expect(await direct.send({ ...TICKET, silent: true })).toBeNull();
+  });
+
+  it('si nadie contestó, el aviso pide mirar la impresora', () => {
+    expect(printFailureMessage(new PrintUnansweredError(), 'No se pudo')).toContain('Mira la impresora');
+    expect(printFailureMessage(new Error('x'), 'No se pudo')).toBe('No se pudo');
+  });
 
   it('si se corta la respuesta, repite el mismo envío y sale una vez', async () => {
     let calls = 0;

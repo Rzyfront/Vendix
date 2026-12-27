@@ -100,10 +100,15 @@ export class VendixPrintApiService {
       .pipe(map((response) => response.data.job));
   }
 
-  /** La saca de la cola y devuelve la hoja para el navegador. */
-  takeForBrowser(id: number): Observable<{ html: string; copies: number }> {
+  /**
+   * La saca de la cola y devuelve la hoja para el navegador. Con el mismo
+   * `requestId` la vuelve a entregar: sirve si se perdió la respuesta.
+   */
+  takeForBrowser(id: number, requestId: string): Observable<{ html: string; copies: number }> {
     return this.http
-      .post<{ data: { html: string; copies: number } }>(`${this.baseUrl}/jobs/${id}/browser`, {})
+      .post<{ data: { html: string; copies: number } }>(`${this.baseUrl}/jobs/${id}/browser`, {
+        request_id: requestId,
+      })
       .pipe(data());
   }
 

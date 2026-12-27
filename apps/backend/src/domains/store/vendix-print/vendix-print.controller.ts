@@ -24,6 +24,7 @@ import {
   ListPrintJobsQueryDto,
   PrintTestDto,
   RetryPrintJobDto,
+  TakePrintJobDto,
   SavePrintRouteDto,
   UpdatePrintAgentDto,
   UpdatePrintPrinterDto,
@@ -185,8 +186,8 @@ export class VendixPrintController {
   @Post('jobs/:id/browser')
   @HttpCode(200)
   @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
-  async printInBrowser(@Param('id', ParseIntPipe) id: number) {
-    return this.responseService.success(await this.jobs.takeForBrowser(id));
+  async printInBrowser(@Param('id', ParseIntPipe) id: number, @Body() dto: TakePrintJobDto) {
+    return this.responseService.success(await this.jobs.takeForBrowser(id, dto.request_id));
   }
 
   @Post('jobs/:id/retry')

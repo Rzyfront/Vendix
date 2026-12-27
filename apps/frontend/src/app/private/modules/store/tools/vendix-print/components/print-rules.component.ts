@@ -143,7 +143,7 @@ export class PrintRulesComponent {
         {
           title: 'Tickets y facturas del punto de venta',
           icon: 'receipt',
-          hint: 'Salen en la impresora de la caja que cobra. También pre-cuentas, cuentas divididas, reembolsos, plan separé y reservas en papel de rollo.',
+          hint: 'Salen en la impresora de la caja que cobra. También pre-cuentas, cuentas divididas, reembolsos, plan separé y reservas.',
           field: 'cash_register_id',
           formats: ['pos_sale_ticket', 'pos_electronic_invoice'],
         },
@@ -165,7 +165,7 @@ export class PrintRulesComponent {
         {
           title: 'Despacho',
           icon: 'truck',
-          hint: ROLL_ONLY_HINT,
+          hint: `${ROLL_ONLY_HINT} La remisión viene en hoja carta: elige papel de rollo en su plantilla. La guía de ruta sale desde el navegador.`,
           field: 'cash_register_id',
           formats: ['dispatch_ticket', 'dispatch_note'],
         },

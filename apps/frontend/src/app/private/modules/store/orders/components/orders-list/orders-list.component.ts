@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import {Component,
   DestroyRef,
   ElementRef,
@@ -784,9 +785,12 @@ export class OrdersListComponent {
     label: 'Imprimir',
     icon: 'printer',
     action: (order: Order) =>
-      this.printService.printOrder(order).catch(() => {
+      this.printService.printOrder(order).catch((error: unknown) => {
         this.toastService.error(
-          `No se pudo imprimir la orden: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
+          printFailureMessage(
+            error,
+            `No se pudo imprimir la orden: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
+          ),
         );
       }),
     variant: 'info',
