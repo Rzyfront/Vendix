@@ -660,6 +660,10 @@ export interface StoreSettings {
   // Conciliación bancaria nueva (QUI-1330): sin clave = encendida (QUI-1438)
   bank_reconciliation?: BankReconciliationSettings;
 
+  // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
+  // `PUT store/accounts-payable/purchase-due-rule`, no por el PATCH de ajustes.
+  purchases?: PurchasesSettings;
+
   // Secciones existentes
   general: GeneralSettings;
   inventory: InventorySettings;
@@ -670,6 +674,11 @@ export interface StoreSettings {
 
   // Legacy: Mantener por compatibilidad temporal (redundante con branding)
   app?: AppSettings;
+}
+
+export interface PurchasesSettings {
+  due_rule?: 'next_installment' | 'last_installment' | 'days';
+  due_days?: number;
 }
 
 /**

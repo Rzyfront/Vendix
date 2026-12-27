@@ -23,6 +23,7 @@ import {
   rangeCalendarDay,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { AP_OWED_STATUSES } from '../../accounts-payable/utils/ap-due-window.util';
 import {
   PURCHASE_COMMITTED_STATES,
   computeGrowth,
@@ -798,6 +799,8 @@ export class PurchasesAnalyticsService {
         total_amount: true,
         order_date: true,
         payment_due_date: true,
+        payment_due_rule: true,
+        payment_schedules: { select: { id: true }, take: 1 },
         created_at: true,
         supplier_id: true,
         suppliers: {
@@ -819,6 +822,27 @@ export class PurchasesAnalyticsService {
       orderBy: { payment_due_date: 'asc' },
       take: 10000,
     });
+
+    // QUI-1453 — una compra a cuotas con regla vence el día que dice Cuentas por
+    // Pagar. Las demás se miden como siempre.
+    const ruled = orders.filter(
+      (o) =>
+        o.payment_due_rule && !o.payment_due_date && o.payment_schedules.length > 0,
+    );
+    const payableDueDates = new Map<number, Date>(
+      ruled.length === 0
+        ? []
+        : (
+            await this.prisma.accounts_payable.findMany({
+              where: {
+                source_type: 'purchase_order',
+                source_id: { in: ruled.map((o) => o.id) },
+                status: { in: AP_OWED_STATUSES },
+              },
+              select: { source_id: true, due_date: true },
+            })
+          ).map((ap): [number, Date] => [ap.source_id as number, ap.due_date]),
+    );
 
     const supplierBuckets = new Map<number, PayableAgingRow>();
 
@@ -862,14 +886,15 @@ export class PurchasesAnalyticsService {
 
       bucket.total_paid = round2(bucket.total_paid + paidAmount);
 
-      if (order.payment_due_date) {
-        if (!bucket.due_date || order.payment_due_date < bucket.due_date) {
-          bucket.due_date = order.payment_due_date;
+      const dueDate = order.payment_due_date ?? payableDueDates.get(order.id);
+      if (dueDate) {
+        if (!bucket.due_date || dueDate < bucket.due_date) {
+          bucket.due_date = dueDate;
         }
       }
 
       const effectiveDueDate =
-        order.payment_due_date ?? order.order_date ?? order.created_at ?? asOfDate;
+        dueDate ?? order.order_date ?? order.created_at ?? asOfDate;
       const daysOverdue = Math.floor(
         (asOfDate.getTime() - effectiveDueDate.getTime()) / 86400000,
       );
