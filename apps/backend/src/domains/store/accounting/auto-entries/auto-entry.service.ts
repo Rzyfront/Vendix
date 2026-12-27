@@ -10075,6 +10075,7 @@ export class AutoEntryService {
 
   /** `true` si los anticipos de esa tienda se asientan solos. */
   async booksEmployeeAdvances(data: {
+    advance_id: number;
     organization_id: number;
     store_id?: number;
   }): Promise<boolean> {
@@ -10086,6 +10087,7 @@ export class AutoEntryService {
       )) &&
       (await this.autoAccountingAllowed({
         source_type: 'employee_advance.delivered',
+        source_id: data.advance_id,
         organization_id: data.organization_id,
         store_id: data.store_id,
         description: '',
