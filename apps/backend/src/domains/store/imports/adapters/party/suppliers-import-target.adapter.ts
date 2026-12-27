@@ -12,6 +12,7 @@ import type {
   ImportRunEffect,
   ImportRunItem,
   ImportStagingRow,
+  LaterActivity,
 } from '../../contracts/imports-contract';
 import {
   changeOf,
@@ -57,6 +58,7 @@ import {
   profileSynonyms,
   recomputeValidation,
 } from './party-import-target.adapter';
+import { changedAddresses, supplierAddressOf } from './party-written-address';
 
 const syn = profileSynonyms('suppliers');
 
@@ -223,9 +225,11 @@ const alphanumeric = (value: string): string =>
  * - Undo: a created supplier is archived (`state = archived`, same as
  *   «Eliminar») unless a document of the organization uses it; an updated one
  *   gets its previous values back while nobody changed it after the import.
- *   The address is edited in place by the legacy writer and is not restored; a
- *   chosen row («Actualizar», «Reemplazar») gives the supplier another one, so
- *   the previous one comes back.
+ *   The address of the row is always another record the supplier points to,
+ *   in a table that updates («Crear y actualizar», «Actualizar») as in a
+ *   chosen row: the previous one comes back whole and the new one is taken
+ *   away while nothing else uses it. Somebody edited the new one: the supplier
+ *   is not undone (`changed_after_import`).
  */
 export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks, ImportFileRepeatHooks {
   readonly derivedFields = ['code'] as const;
@@ -487,7 +491,11 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     return out;
   }
 
-  /** The address a repeated row added goes with its item (§18.4.3). */
+  protected override extraLaterActivity(probe: PosteriorActivityProbe, items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    return changedAddresses(probe, items, supplierAddressOf, ctx);
+  }
+
+  /** The address the row added goes with its item (§9.3, §18.4.3). */
   protected override revertEffects(item: ImportRunItem, effects: ImportRunEffect[], ctx: RevertCtx): Promise<void> {
     return withdrawAddresses(effects, item.store_id, ctx);
   }

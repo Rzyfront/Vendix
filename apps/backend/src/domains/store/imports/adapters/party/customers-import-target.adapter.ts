@@ -65,7 +65,8 @@ import type {
   CreatedDependentsSpec,
   PosteriorActivityProbe,
 } from '../../revert/posterior-activity.probe';
-import { withdrawConsents } from './customers-existing.writer';
+import { COLLATERAL_EFFECT_KIND } from '../import-adapter.helpers';
+import { CONSENT_TABLE, withdrawConsents } from './customers-existing.writer';
 import {
   canonicalPartyDocument,
   isEmptyValue,
@@ -73,13 +74,14 @@ import {
   partyPersonType,
   type PartyDocumentFields,
 } from './import-party-document';
-import { CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
+import { ADDRESS_TABLE, CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
   recomputeValidation,
   v2Outcome,
 } from './party-import-target.adapter';
+import { changedAddresses, customerAddressOf, withAddedAddress } from './party-written-address';
 
 const syn = profileSynonyms('customers');
 
@@ -495,8 +497,10 @@ interface EmailOwner {
  * - Undo: a created customer is archived (`state = archived`) unless the
  *   organization already used it. A row of a customer the store had
  *   («Actualizar», «Reemplazar») gets its values back while nobody changed
- *   them after the import, and loses the address the row added. The rows the
- *   legacy writer updated only added a location, which stays.
+ *   them after the import. The rows of «Crear y actualizar» only add an address
+ *   and permissions. In both, the address the import added is taken away
+ *   while nothing uses it, and the permissions go back. Somebody edited that
+ *   address: the customer is not undone (`changed_after_import`).
  */
 export class CustomersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks, ImportFileRepeatHooks {
   readonly derivedFields: readonly string[] = [];
@@ -1046,8 +1050,15 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
 
   /** The address and the permissions a repeated row added go with its item (§18.4.3). */
   protected override async revertEffects(item: ImportRunItemV2, effects: ImportRunEffect[], ctx: RevertCtx): Promise<void> {
+    // A customer the run created keeps its own things, archived with it.
+    if (item.action === 'created') return;
     await withdrawAddresses(effects, item.store_id, ctx);
     await withdrawConsents(effects, item.store_id, ctx);
+  }
+
+  /** «Crear y actualizar» changes no column of the customer: only what it added goes back. */
+  protected override withdrawsMore(_item: ImportRunItemV2, effects: ImportRunEffect[]): boolean {
+    return effects.some((effect) => effect.kind === COLLATERAL_EFFECT_KIND && (effect.ref_table === ADDRESS_TABLE || effect.ref_table === CONSENT_TABLE));
   }
 
   /**
@@ -1075,6 +1086,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return [
       ...(await this.linkedElsewhere(probe, items, ctx)),
       ...(await this.linkActivity(probe, items, ctx)),
+      ...(await changedAddresses(probe, items, customerAddressOf, ctx)),
     ];
   }
 
@@ -1109,7 +1121,8 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
 
   /**
    * Links the run created (`linked` items, §5.3.1 «retirar el vínculo creado
-   * si no tiene actividad»): gone → `already_reverted`; the customer was used
+   * si no tiene actividad»): gone → `already_reverted`, unless the address the
+   * run added is still there to be taken away; the customer was used
    * in this store → `used_downstream`; the link itself carries data someone
    * gave it here (price tier, CRM owner or stage, contact permissions…) →
    * `changed_after_import`.
@@ -1147,9 +1160,11 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     );
     const usedIds = new Set(used.map((signal) => signal.item_id));
     const own: LaterActivity[] = [];
+    const left = await withAddedAddress(probe.run, this.key, ids.filter((id) => !links.has(id)), ctx);
     for (const item of linked) {
       const link = links.get(item.entity_id as number);
       if (!link) {
+        if (left.has(item.entity_id as number)) continue;
         own.push({ item_id: item.id, reason: 'already_reverted' });
       } else if (link.edited && !usedIds.has(item.id)) {
         own.push({
