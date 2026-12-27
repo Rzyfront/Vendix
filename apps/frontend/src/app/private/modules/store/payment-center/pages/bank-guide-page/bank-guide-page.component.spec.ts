@@ -1,0 +1,221 @@
+import { provideZonelessChangeDetection } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { BankGuideImageComponent } from '../../components/bank-guide-image/bank-guide-image.component';
+import { BankGuideProgress, BankGuideUpdate, GUIDE_STEP } from '../../interfaces/bank-guide.interface';
+import { AssistantSettings, AssistantSettingsUpdate } from '../../interfaces/payment-assistant.interface';
+import { PaymentAssistantService } from '../../services/payment-assistant.service';
+import { PaymentCenterService } from '../../services/payment-center.service';
+import { BankGuidePageComponent } from './bank-guide-page.component';
+import { GUIDE_BANKS, whatsappSteps } from './bank-guide-content';
+
+const ADDRESS = 'pagos-abc@in.example';
+const NOTICE_AT = '2026-12-27T14:00:00.000Z';
+
+const settings = (over: Partial<AssistantSettings> = {}): AssistantSettings =>
+  ({
+    enabled: true,
+    notices_email_enabled: true,
+    authorized_forwarder_email: 'pagos@gmail.com',
+    last_notice_at: null,
+    destination_bank_account_ids: [3],
+    destination_accounts: [{ id: 3, name: 'Principal', bank_name: 'Bancolombia', last4: '1234' }],
+    mailbox: { address: ADDRESS, rotated_at: null },
+    supported_banks: [
+      { key: 'bancolombia', name: 'Bancolombia', status: 'active' },
+      { key: 'davivienda', name: 'Davivienda', status: 'coming_soon' },
+    ],
+    ...over,
+  }) as AssistantSettings;
+
+describe('BankGuidePageComponent (QUI-1447)', () => {
+  let api: jasmine.SpyObj<PaymentAssistantService>;
+  let center: jasmine.SpyObj<PaymentCenterService>;
+  let fixture: ComponentFixture<BankGuidePageComponent> | null = null;
+  let router: Router;
+
+  async function open(opts: { step?: number; settings?: Partial<AssistantSettings>; guide?: Partial<BankGuideProgress>; canEdit?: boolean } = {}) {
+    let current = settings(opts.settings);
+    let guide: BankGuideProgress = {
+      bank: 'bancolombia', step: null, mail_provider: 'gmail', alerts_ready: true, forwarding_confirmed: false, requested_banks: [], ...opts.guide,
+    };
+    api = jasmine.createSpyObj<PaymentAssistantService>('PaymentAssistantService', [
+      'settings', 'update', 'bankGuide', 'updateBankGuide', 'bankGuideImages', 'gmailCode', 'testResult',
+    ]);
+    api.settings.and.callFake(() => of(current));
+    api.update.and.callFake((c: AssistantSettingsUpdate) => of((current = { ...current, ...c } as AssistantSettings)));
+    api.bankGuide.and.callFake(() => of(guide));
+    api.updateBankGuide.and.callFake((c: BankGuideUpdate) => of((guide = { ...guide, ...c })));
+    api.bankGuideImages.and.returnValue(of({}));
+    api.gmailCode.and.returnValue(of({ available: false, code: null, link: null, expires_at: null }));
+    api.testResult.and.returnValue(of({ state: 'waiting', since: '2026-12-27T13:59:00.000Z' }));
+    center = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['bankAccounts', 'createBankAccount', 'notice']);
+    center.bankAccounts.and.returnValue(of([{ id: 3, name: 'Principal', bank_name: 'Bancolombia', last4: '1234' }]));
+    TestBed.configureTestingModule({
+      imports: [BankGuidePageComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: PaymentAssistantService, useValue: api },
+        { provide: PaymentCenterService, useValue: center },
+        { provide: AuthFacade, useValue: { hasPermission: () => opts.canEdit ?? true, isOwner: () => true, isAdmin: () => false } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota', vexEnabled: () => true } },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$ ${v}` } },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { queryParamMap: convertToParamMap(opts.step ? { paso: String(opts.step) } : {}) } },
+        },
+      ],
+    });
+    router = TestBed.inject(Router);
+    fixture = TestBed.createComponent(BankGuidePageComponent);
+    await settle();
+    return fixture.componentInstance;
+  }
+
+  async function settle(): Promise<void> {
+    fixture?.detectChanges();
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve));
+    fixture?.detectChanges();
+  }
+  const text = () => (fixture?.nativeElement as HTMLElement).textContent ?? '';
+
+  // Destroying it stops the polling.
+  afterEach(() => {
+    fixture?.destroy();
+    fixture = null;
+  });
+
+  it('opens every step with its instructions and images', async () => {
+    const page = await open({ step: 1 });
+    for (const step of page.steps) {
+      page.goTo(step.id);
+      await settle();
+      expect(text()).toContain(step.title);
+    }
+    page.goTo(GUIDE_STEP.forwarding);
+    await settle();
+    expect(text()).toContain('Inhabilitar el reenvío');
+    expect(text()).toContain(ADDRESS);
+    expect(fixture?.nativeElement.querySelectorAll('app-bank-guide-image svg').length).toBe(6);
+  });
+
+  it('continues where the person left off', async () => {
+    expect((await open({ guide: { step: 3 } })).step()).toBe(3);
+  });
+
+  it('the Gmail code appears by itself', async () => {
+    const page = await open({ step: 4 });
+    api.testResult.and.returnValue(of({ state: 'gmail_code', received_at: NOTICE_AT, since: NOTICE_AT }));
+    api.gmailCode.and.returnValue(of({ available: true, code: '123456789', link: null, expires_at: null }));
+    page.goTo(GUIDE_STEP.forwarding);
+    await settle();
+    await settle();
+    expect(fixture?.nativeElement.querySelector('[data-testid="gmail-code"]').textContent).toContain('123456789');
+  });
+
+  it('shows the amount and the payer when the test arrives, and warns about an account not chosen', async () => {
+    const page = await open({ step: 5, guide: { forwarding_confirmed: true, mail_provider: 'outlook' } });
+    api.testResult.and.returnValue(
+      of({
+        state: 'notice', notice_id: 9, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: true,
+        untrusted_reason: null, received_at: NOTICE_AT, since: NOTICE_AT,
+      }),
+    );
+    center.notice.and.returnValue(
+      of({ id: 9, status: 'unassigned', received_at: NOTICE_AT, amount: 1000, payer_name: 'PERSONA DE EJEMPLO', destination_account_last4: '9999' }),
+    );
+    page.goTo(GUIDE_STEP.test);
+    await settle();
+    await settle();
+    expect(text()).toContain('$ 1000');
+    expect(text()).toContain('PERSONA DE EJEMPLO');
+    expect(text()).toContain('termina en 9999');
+    expect(page.listening()).toBeFalse();
+  });
+
+  it('a mail forwarded by hand is explained and the test keeps waiting', async () => {
+    const page = await open({ step: 5, guide: { mail_provider: 'outlook' } });
+    api.testResult.and.returnValue(of({ state: 'discarded', reason: 'manual_forward', received_at: NOTICE_AT, since: NOTICE_AT }));
+    page.goTo(GUIDE_STEP.test);
+    await settle();
+    expect(text()).toContain('reenviado a mano');
+    expect(page.listening()).toBeTrue();
+  });
+
+  it('choosing an account keeps the ones the store already had', async () => {
+    const page = await open({ step: 2 });
+    await page.toggleAccount(8);
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] });
+  });
+
+  it('creates an account and chooses it', async () => {
+    const page = await open({ step: 2 });
+    center.createBankAccount.and.returnValue(of({ id: 8 }));
+    page.accountForm.setValue({ name: '', account_number: '12' });
+    await page.createAccount();
+    expect(center.createBankAccount).not.toHaveBeenCalled();
+    page.accountForm.setValue({ name: '', account_number: '000-005678' });
+    await page.createAccount();
+    expect(center.createBankAccount).toHaveBeenCalledOnceWith({ name: 'Bancolombia', bank_name: 'Bancolombia', account_number: '000-005678' });
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] });
+  });
+
+  it('the mail is saved once as the authorized one and turns the mailbox on', async () => {
+    const page = await open({ step: 4, settings: { enabled: false, notices_email_enabled: false, authorized_forwarder_email: null } });
+    page.emailCtrl.setValue('Pagos@Gmail.com');
+    await page.saveEmail();
+    expect(api.update).toHaveBeenCalledOnceWith({ enabled: true, notices_email_enabled: true, authorized_forwarder_email: 'pagos@gmail.com' });
+    expect(page.step()).toBe(GUIDE_STEP.forwarding);
+  });
+
+  it('who cannot validate payments only reads: nothing is saved or listened to', async () => {
+    const page = await open({ step: 5, canEdit: false });
+    page.goTo(GUIDE_STEP.test);
+    await settle();
+    expect(api.updateBankGuide).not.toHaveBeenCalled();
+    expect(api.testResult).not.toHaveBeenCalled();
+    expect(text()).toContain('Solo quien puede validar pagos');
+  });
+
+  it('shows the reason when it cannot open', async () => {
+    const page = await open();
+    api.settings.and.returnValue(throwError(() => new Error('x')));
+    page.settings.set(null);
+    await page.load();
+    await settle();
+    expect(text()).toContain('No pudimos abrir el paso a paso');
+  });
+
+  it('sends the whole mail steps by WhatsApp and asks Vex with the question written', async () => {
+    const steps = whatsappSteps('gmail', GUIDE_BANKS['bancolombia'], ADDRESS);
+    expect(steps).toContain(ADDRESS);
+    expect(steps).toContain('notificacionesbancolombia.com');
+    expect(steps).not.toContain('**');
+    const page = await open({ step: 5 });
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    page.askVex();
+    expect(navigate.calls.mostRecent().args[1]?.state?.['vexDraft']).toContain('Bancolombia');
+  });
+});
+
+describe('BankGuideImageComponent (QUI-1447)', () => {
+  it('uses the uploaded image and falls back to the drawing when it does not load', () => {
+    TestBed.configureTestingModule({ imports: [BankGuideImageComponent], providers: [provideZonelessChangeDetection()] });
+    const fixture = TestBed.createComponent(BankGuideImageComponent);
+    fixture.componentRef.setInput('slug', 'gmail-filter');
+    fixture.componentRef.setInput('images', { 'gmail-filter': 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' });
+    fixture.detectChanges();
+    const img = fixture.nativeElement.querySelector('img') as HTMLImageElement;
+    expect(img.alt).toContain('Gmail');
+    img.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('svg')?.textContent).toContain('Crear filtro');
+  });
+});

@@ -369,6 +369,8 @@ export const HISTORY_LABELS: Record<string, string> = {
 /** Motivo legible de un aviso no confiable o descartado (`status_reason`). */
 export const NOTICE_REASON_LABELS: Record<string, string> = {
   not_bank_sender: 'No viene de un banco admitido',
+  manual_forward: 'Reenviado a mano: tiene que ser automático',
+  bank_not_supported: 'De un banco que todavía no se admite',
   not_payment_notice: 'No es un aviso de transferencia',
   unsigned: 'Sin firma del banco',
   forwarder_not_authorized: 'Reenviado desde un correo no autorizado',
