@@ -2502,7 +2502,9 @@ export class AccountingEventsListener {
 
   // ===== STOCK TRANSFERS =====
 
+  /** `ended_partially`: closed with loss or cancelled after receiving a part. */
   @OnEvent('stock_transfer.completed')
+  @OnEvent('stock_transfer.ended_partially')
   async handleStockTransferCompleted(event: {
     transfer_id: number;
     transfer_number: string;
@@ -2516,7 +2518,11 @@ export class AccountingEventsListener {
     user_id?: number;
   }) {
     try {
+      // QUI-1400: between two stores with separate books the event has no single
+      // store; the service asks each store's switch instead of this one, which
+      // without a store always answered «off» and dropped the transfer.
       if (
+        !(await this.auto_entry_service.isIntercompanyStockTransfer(event)) &&
         !(await this.isFlowEnabled(
           event.store_id,
           'stock_transfers',
@@ -2528,7 +2534,7 @@ export class AccountingEventsListener {
         );
         return;
       }
-      await this.auto_entry_service.onStockTransferCompleted({
+      const posted = await this.auto_entry_service.onStockTransferCompleted({
         transfer_id: event.transfer_id,
         transfer_number: event.transfer_number,
         organization_id: event.organization_id,
@@ -2541,7 +2547,9 @@ export class AccountingEventsListener {
         user_id: event.user_id,
       });
       this.logger.log(
-        `Auto-entry created for stock_transfer.completed #${event.transfer_id}`,
+        posted
+          ? `Auto-entry created for stock_transfer.completed #${event.transfer_id}`
+          : `stock_transfer.completed #${event.transfer_id} finished without a complete auto-entry`,
       );
     } catch (error) {
       this.logger.error(
