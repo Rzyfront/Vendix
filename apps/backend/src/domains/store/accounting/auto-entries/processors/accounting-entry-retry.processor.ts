@@ -6,6 +6,7 @@ import { RequestContextService } from '../../../../../common/context/request-con
 import {
   AutoEntryService,
   AutoEntryEventData,
+  CREDIT_SALE_INTEREST_SOURCE,
   CREDIT_SALE_LIFECYCLE_SOURCE,
   isIntercompanySource,
 } from '../auto-entry.service';
@@ -187,7 +188,11 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           }
           const posted = await this.auto_entry_service.postAutoEntry(payload);
           // Before closing the failure, so an error here is retried too.
-          if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {
+          if (
+            posted &&
+            ['credit_sale.created', CREDIT_SALE_INTEREST_SOURCE].includes(payload.source_type) &&
+            payload.source_id
+          ) {
             await this.auto_entry_service.voidRetriedCreditSale({
               order_id: payload.source_id,
               organization_id: payload.organization_id,

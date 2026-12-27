@@ -3330,6 +3330,10 @@ export class PaymentsService {
                   ?.enabled,
               },
             );
+            const creditInterest =
+              Number(createPosPaymentDto.installment_terms?.interest_rate ?? 0) > 0
+                ? await this.creditSaleInterest(tx, order.id)
+                : 0;
             const creditSaleOrderId = order.id;
             const creditSaleOrderNumber = order.order_number;
             // QUI-540: `createOrderInstallments` corre post-commit sin `await`,
@@ -3371,6 +3375,8 @@ export class PaymentsService {
                 // Propina incluida en grand_total: el asiento la acredita a su
                 // pasivo custodio (sin ella el DR 1305 no cuadra).
                 tip_amount: Number(order.tip_amount || 0),
+                // QUI-1398: lo que el cliente debe por encima de grand_total.
+                ...(creditInterest > 0 ? { interest_amount: creditInterest } : {}),
                 due_date: creditSaleDueDate,
                 user_id: user.id,
               });
@@ -4428,6 +4434,19 @@ export class PaymentsService {
     });
 
     return initialRecord;
+  }
+
+  /** QUI-1398 — intereses de la venta tal como quedaron en la deuda del cliente. */
+  private async creditSaleInterest(db: Prisma.TransactionClient, orderId: number): Promise<number> {
+    const sale = await db.orders.findFirst({
+      where: { id: orderId },
+      select: { grand_total: true, total_with_interest: true },
+    });
+    if (sale?.total_with_interest == null) return 0;
+    return new Prisma.Decimal(sale.total_with_interest)
+      .minus(sale.grand_total)
+      .toDecimalPlaces(2)
+      .toNumber();
   }
 
   /**

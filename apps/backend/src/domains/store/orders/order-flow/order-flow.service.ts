@@ -8936,7 +8936,7 @@ export class OrderFlowService {
         order_item_taxes: { select: { tax_amount: true, tax_type: true } },
       },
     });
-    // Lo que sale de la contabilidad nunca pasa de la venta (el interés no se registró).
+    // Lo que sale de la contabilidad nunca pasa de la venta (el interés tiene su propio asiento).
     const writtenOff = receivable.status === 'written_off';
     const bookedCents = writtenOff ? 0 : Math.min(cents, saleCents);
     const share = (value: number) => Math.round((value * bookedCents) / saleCents);

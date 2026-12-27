@@ -34,6 +34,7 @@ const matches = (row: any, where: any): boolean =>
 const CODES: Record<string, string> = {
   'credit_sale.created.accounts_receivable': '130505',
   'credit_sale.created.sales_discount': '417505',
+  'credit_sale.created.interest_income': '421005',
   'credit_sale.created.shipping_income': '414505',
   'credit_sale.created.iva_payable': '240802',
   'credit_sale.created.vat_payable': '240802',
@@ -1333,6 +1334,147 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
     await h.sale();
     expect(await h.reactivate()).toBeNull();
     expect(h.entries('credit_sale.reinstated')).toHaveLength(0);
+  });
+});
+
+describe('Intereses de una venta a crédito (QUI-1398)', () => {
+  /** Venta de 119.000 con 11.900 de intereses: el cliente debe 130.900. */
+  const build_with_interest = async () => {
+    const h = build();
+    const order = { id: ORDER, state: 'processing', order_number: 'CR-70', store_id: STORE, stores: { organization_id: ORG } };
+    h.t.orders.push(order);
+    await h.sale();
+    await h.service.onCreditSaleInterest({ ...h.order, interest_amount: 11900 });
+    const cancel = () => {
+      order.state = 'cancelled';
+      return h.cancel();
+    };
+    const reactivate = () => {
+      order.state = 'processing';
+      return h.reactivate();
+    };
+    const income = () => -h.balance('421005');
+    return { ...h, cancel, reactivate, income, adjustments: () => h.entries('credit_sale.interest_adjusted') };
+  };
+
+  it('pagada completa: el cliente queda en cero y el ingreso por intereses, aparte de la venta', async () => {
+    const h = await build_with_interest();
+    expect(h.balance('130505')).toBe(130900);
+    await h.abono(1, 50000);
+    expect(h.balance('130505')).toBe(80900);
+    await h.abono(2, 80900);
+    expect(h.balance('130505')).toBe(0);
+    expect(h.income()).toBe(11900);
+    expect(h.balance(...INCOME)).toBe(-100000);
+    expect(h.balance('240802')).toBe(-19000);
+  });
+
+  it('sin intereses no crea asiento, ni al vender ni al cancelar', async () => {
+    const h = build();
+    h.t.orders.push({ id: ORDER, state: 'cancelled', stores: { organization_id: ORG } });
+    await h.sale();
+    expect(await h.service.onCreditSaleInterest({ ...h.order, interest_amount: 0 })).toBeNull();
+    await h.cancel();
+    expect(h.t.accounting_entries.map((entry) => entry.source_type)).toEqual(['credit_sale.created', 'credit_sale.voided']);
+  });
+
+  it('cancelar los saca una vez, reactivar los devuelve y cancelar otra vez los vuelve a sacar', async () => {
+    const h = await build_with_interest();
+    await h.cancel();
+    await h.cancel();
+    expect(h.adjustments()).toHaveLength(1);
+    expect(h.adjustments()[0]).toMatchObject({ source_document: { type: 'order', id: ORDER }, accounting_entity_id: 5 });
+    h.expectNoSale();
+    expect(h.income()).toBe(0);
+    await h.reactivate();
+    expect(h.balance('130505')).toBe(130900);
+    expect(h.income()).toBe(11900);
+    await h.cancel();
+    h.expectNoSale();
+    expect(h.income()).toBe(0);
+  });
+
+  it('cancelar con un abono devuelto deja todo en cero', async () => {
+    const h = await build_with_interest();
+    await h.abono(1, 40000);
+    h.refundRow(80, 40000, 6386.55);
+    await h.bookRefund(80);
+    await h.cancel();
+    h.expectNoSale();
+    expect(h.income()).toBe(0);
+  });
+
+  it('cancelar un producto conserva los intereses; cancelar el último los saca', async () => {
+    const h = await build_with_interest();
+    await h.reduce(500, 35700, 5700);
+    expect(h.balance('130505')).toBe(95200);
+    expect(h.income()).toBe(11900);
+    await h.close(501, 83300, 13300);
+    await h.service.onCreditSaleReduced(h.order);
+    h.expectNoSale();
+    expect(h.income()).toBe(0);
+    expect(h.adjustments()).toHaveLength(1);
+  });
+
+  it('una nota crédito por toda la venta y luego cancelar: salen también los intereses', async () => {
+    const h = await build_with_interest();
+    await h.note(20, 100000, 19000);
+    await h.cancel();
+    h.expectNoSale();
+    expect(h.income()).toBe(0);
+  });
+
+  it('lo castigado en cartera, con sus intereses, no se reversa otra vez al cancelar', async () => {
+    const h = await build_with_interest();
+    h.t.accounts_receivable.push({ id: 90, source_id: ORDER, source_type: 'credit_sale' });
+    await h.service.onArWrittenOff({ ar_id: 90, organization_id: ORG, store_id: STORE, amount: 130900 } as any);
+    await h.cancel();
+    expect(h.balance('130505')).toBe(0);
+    expect(h.adjustments()).toHaveLength(0);
+  });
+
+  it('si la reversa de la venta falla, la de los intereses entra igual', async () => {
+    const h = await build_with_interest();
+    const post = h.create.getMockImplementation()!;
+    h.create.mockImplementation(async (event: any) => {
+      if (event.source_type === 'credit_sale.voided') throw new Error('FISCAL_PERIOD_CLOSED');
+      return post(event);
+    });
+    await expect(h.cancel()).rejects.toThrow('FISCAL_PERIOD_CLOSED');
+    expect(h.income()).toBe(0);
+  });
+
+  it('un ajuste que espera en la bandeja se retira si la venta vuelve', async () => {
+    const h = await build_with_interest();
+    const post = h.create.getMockImplementation()!;
+    h.create.mockImplementation(async (event: any) => {
+      if (event.source_type !== 'credit_sale.interest_adjusted') return post(event);
+      h.t.accounting_entry_failures.push({
+        organization_id: ORG, source_type: event.source_type, source_id: event.source_id, resolved_at: null,
+        error_message: 'FISCAL_PERIOD_CLOSED', event_payload: event,
+      });
+      throw new Error('FISCAL_PERIOD_CLOSED');
+    });
+    await expect(h.cancel()).rejects.toThrow('FISCAL_PERIOD_CLOSED');
+    h.create.mockImplementation(post);
+    await h.reactivate();
+    expect(h.t.accounting_entry_failures[0].resolved_at).not.toBeNull();
+    expect(h.balance('130505')).toBe(130900);
+    expect(h.income()).toBe(11900);
+  });
+
+  it('el aviso de la venta registra los intereses solo si los trae, aunque la venta falle', async () => {
+    const auto = { onCreditSaleCreated: jest.fn(), onCreditSaleInterest: jest.fn() };
+    const instance = Object.create(AccountingEventsListener.prototype) as AccountingEventsListener;
+    Object.assign(instance, {
+      auto_entry_service: auto, logger: { log: jest.fn(), error: jest.fn() }, isFlowEnabled: jest.fn(async () => true),
+    });
+    const event = { order_id: ORDER, organization_id: ORG, store_id: STORE, subtotal_amount: 100000, tax_amount: 19000, total_amount: 119000 };
+    await instance.handleCreditSaleCreated(event);
+    expect(auto.onCreditSaleInterest).not.toHaveBeenCalled();
+    auto.onCreditSaleCreated.mockRejectedValue(new Error('boom'));
+    await instance.handleCreditSaleCreated({ ...event, interest_amount: 11900 });
+    expect(auto.onCreditSaleInterest).toHaveBeenCalledWith(expect.objectContaining({ order_id: ORDER, interest_amount: 11900 }));
   });
 });
 

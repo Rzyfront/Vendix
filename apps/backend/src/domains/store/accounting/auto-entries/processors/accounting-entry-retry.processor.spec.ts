@@ -203,6 +203,17 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
     });
 
+    it('al entrar los intereses, también los ajusta si la venta ya se canceló (QUI-1398)', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      failure_service.findOne.mockResolvedValue({
+        ...saleFailure,
+        event_payload: { ...saleFailure.event_payload, source_type: 'credit_sale.interest' },
+      });
+      auto_entry_service.postAutoEntry.mockResolvedValue({ id: 502 });
+      await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+      expect(auto_entry_service.voidRetriedCreditSale).toHaveBeenCalledWith({ order_id: 70, organization_id: 3, user_id: 7 });
+    });
+
     it('sin asiento de venta no reversa nada; si la reversa falla, el reintento sigue abierto', async () => {
       const { processor, auto_entry_service, failure_service } = createProcessor();
       failure_service.findOne.mockResolvedValue(saleFailure);

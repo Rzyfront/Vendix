@@ -504,6 +504,18 @@ const CREDIT_SALE_REDUCED_SOURCE = 'credit_sale.reduced';
 const CREDIT_DEBT_REDUCED_EVENT = 'credit_debt_reduced';
 
 /**
+ * QUI-1398 — interest of a credit sale, recognized with the sale (`source_id` is
+ * the order) in an entry of its own, so the one of the sale does not change.
+ */
+export const CREDIT_SALE_INTEREST_SOURCE = 'credit_sale.interest';
+/**
+ * Interest that stopped being owed, or is owed again, when the sale is cancelled,
+ * emptied or reactivated. `source_id` is the interest entry it follows.
+ */
+const CREDIT_SALE_INTEREST_ADJUSTED_SOURCE = 'credit_sale.interest_adjusted';
+const CREDIT_SALE_INTEREST_LINE = 'Intereses venta a crédito';
+
+/**
  * Its id as a `ReturnDocument`: refunds use theirs and return orders the negative
  * one, so this takes a range neither of them reaches.
  */
@@ -4977,6 +4989,8 @@ export class AutoEntryService {
       [CREDIT_SALE_VOID_REST_SOURCE]: 'auto_return',
       [CREDIT_SALE_REDUCED_SOURCE]: 'auto_return',
       'credit_sale.reinstated': 'auto_invoice',
+      [CREDIT_SALE_INTEREST_SOURCE]: 'auto_invoice',
+      [CREDIT_SALE_INTEREST_ADJUSTED_SOURCE]: 'adjustment',
       'credit_sale.created': 'auto_invoice', // Uses auto_invoice type (revenue recognition without payment)
       installment_payment: 'auto_installment_payment',
       'installment_payment.unapplied': 'auto_installment_payment',
@@ -8369,29 +8383,8 @@ export class AutoEntryService {
    * that chain and `past`, the cancellations already undone.
    */
   private async creditSaleStanding(order_id: number, organization_id: number) {
-    const db = this.prisma.withoutScope();
     const find = (source_type: string, source_id: number) =>
-      db.accounting_entries.findFirst({
-        where: { organization_id, source_type, source_id, status: 'posted' },
-        select: {
-          id: true,
-          store_id: true,
-          created_at: true,
-          accounting_entity_id: true,
-          accounting_entry_lines: {
-            select: {
-              description: true,
-              debit_amount: true,
-              credit_amount: true,
-              third_party_id: true,
-              third_party_type: true,
-              third_party_name: true,
-              third_party_tax_id: true,
-              account: { select: { code: true } },
-            },
-          },
-        },
-      });
+      this.postedCreditSaleEntry(organization_id, source_type, source_id);
     type SaleEntry = NonNullable<Awaited<ReturnType<typeof find>>>;
     const sale = await find('credit_sale.created', order_id);
     if (!sale) return null;
@@ -8461,6 +8454,30 @@ export class AutoEntryService {
     }
   }
 
+  private postedCreditSaleEntry(organization_id: number, source_type: string, source_id: number) {
+    return this.prisma.withoutScope().accounting_entries.findFirst({
+      where: { organization_id, source_type, source_id, status: 'posted' },
+      select: {
+        id: true,
+        store_id: true,
+        created_at: true,
+        accounting_entity_id: true,
+        accounting_entry_lines: {
+          select: {
+            description: true,
+            debit_amount: true,
+            credit_amount: true,
+            third_party_id: true,
+            third_party_type: true,
+            third_party_name: true,
+            third_party_tax_id: true,
+            account: { select: { code: true } },
+          },
+        },
+      },
+    });
+  }
+
   /** Last time the order was reactivated, up to `until`; `until` if unknown. */
   private async reactivatedAt(order_id: number, until: Date | null): Promise<Date> {
     const limit = until ?? new Date();
@@ -8518,6 +8535,7 @@ export class AutoEntryService {
     source_type:
       | 'credit_sale.voided'
       | 'credit_sale.reinstated'
+      | typeof CREDIT_SALE_INTEREST_ADJUSTED_SOURCE
       | typeof CREDIT_SALE_VOID_REST_SOURCE,
     entry_id: number,
   ): Promise<void> {
@@ -8861,6 +8879,10 @@ export class AutoEntryService {
    * reversed then, also once.
    */
   async onCreditSaleVoided(data: CreditSaleLifecycleEvent) {
+    return this.withCreditSaleInterest(data, () => this.voidCreditSale(data));
+  }
+
+  private async voidCreditSale(data: CreditSaleLifecycleEvent) {
     const entry = await this.postCreditSaleVoid(data);
     // Processed after the reactivation, which found nothing to undo then: the
     // sale is alive, so it goes back to the books. Posts nothing if it is there.
@@ -8868,8 +8890,147 @@ export class AutoEntryService {
       where: { id: data.order_id, stores: { organization_id: data.organization_id } },
       select: { state: true },
     });
-    if (order && order.state !== 'cancelled') await this.onCreditSaleReactivated(data);
+    if (order && order.state !== 'cancelled') await this.reactivateCreditSale(data);
     return entry;
+  }
+
+  /**
+   * QUI-1398 — runs a step of a credit sale and then leaves its interest as the
+   * sale is now, also when the entry of the step failed: that one waits in the
+   * tray by itself. Throws the error that is not there yet, if any.
+   */
+  private async withCreditSaleInterest<T>(
+    data: CreditSaleLifecycleEvent,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    let result: T | undefined;
+    const errors: unknown[] = [];
+    try {
+      result = await run();
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await this.syncCreditSaleInterest(data);
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length) {
+      throw errors.find((error) => !this.errors_in_tray.has(error as Error)) ?? errors[0];
+    }
+    return result as T;
+  }
+
+  /**
+   * QUI-1398 — posts the difference between the interest in the books and the one
+   * the sale keeps today: all of it while the sale is alive (cancelling a product
+   * keeps what was agreed), none when it is cancelled or left without products.
+   * Sales without an interest entry (no interest, or sold before it existed) are
+   * not touched. Repeating it posts nothing.
+   */
+  private async syncCreditSaleInterest(data: CreditSaleLifecycleEvent) {
+    const { order_id, organization_id } = data;
+    const find = (source_type: string, source_id: number) =>
+      this.postedCreditSaleEntry(organization_id, source_type, source_id);
+    const first = await find(CREDIT_SALE_INTEREST_SOURCE, order_id);
+    if (!first) return null;
+    return this.withOrderReturnLock(order_id, undefined, async () => {
+      const db = this.prisma.withoutScope();
+      const order = await db.orders.findFirst({
+        where: { id: order_id, stores: { organization_id } },
+        select: { state: true },
+      });
+      if (!order) return null;
+      const incomeOf = (entry: CreditSaleEntry) =>
+        entry.accounting_entry_lines
+          .filter((line) => (line.description ?? '').startsWith(CREDIT_SALE_INTEREST_LINE))
+          .reduce((sum, line) => sum + toCents(line.credit_amount) - toCents(line.debit_amount), 0n);
+      const agreed = incomeOf(first);
+      let last: CreditSaleEntry = first;
+      let booked = agreed;
+      for (;;) {
+        const next = await find(CREDIT_SALE_INTEREST_ADJUSTED_SOURCE, last.id);
+        if (!next) break;
+        last = next;
+        booked += incomeOf(next);
+      }
+      // One waiting in the tray is replaced by today's difference.
+      const waiting = await this.pendingEntries(organization_id, {
+        source_type: CREDIT_SALE_INTEREST_ADJUSTED_SOURCE,
+        source_id: last.id,
+      });
+      if (waiting.length) {
+        await this.dropPendingCreditSaleLink(
+          organization_id,
+          CREDIT_SALE_INTEREST_ADJUSTED_SOURCE,
+          last.id,
+        );
+      }
+      const kept = await this.interestKeptBySale(order_id, organization_id, order.state, agreed);
+      const change = kept - booked;
+      if (change === 0n) return null;
+      const amount = Number(formatCents(change < 0n ? -change : change));
+      return this.createAutoEntry({
+        source_type: CREDIT_SALE_INTEREST_ADJUSTED_SOURCE,
+        source_id: last.id,
+        source_document: { type: 'order', id: order_id },
+        organization_id,
+        store_id: first.store_id ?? data.store_id,
+        accounting_entity_id: first.accounting_entity_id ?? undefined,
+        description: `${change < 0n ? 'Reversa de intereses' : 'Intereses'} de venta a crédito${data.order_number ? ` - Orden ${data.order_number}` : ` #${order_id}`}`,
+        // The mirror of the interest takes it out; the other way round, it comes back.
+        lines: AutoEntryService.mirrorLines(first).map((line) => {
+          const on_debit = (line.debit_amount > 0) === (change < 0n);
+          return {
+            ...line,
+            debit_amount: on_debit ? amount : 0,
+            credit_amount: on_debit ? 0 : amount,
+          };
+        }),
+        user_id: data.user_id,
+      });
+    });
+  }
+
+  /**
+   * Interest that stays as income. In a cancelled sale, only the part a write-off
+   * already took out of the receivable: what refunds, notes and write-offs take
+   * back is first of the sale, and what exceeds it is interest.
+   */
+  private async interestKeptBySale(
+    order_id: number,
+    organization_id: number,
+    state: string,
+    agreed: bigint,
+  ): Promise<bigint> {
+    if (state !== 'cancelled') {
+      const reductions = await this.prisma.withoutScope().order_events.findMany({
+        where: { order_id, event_type: CREDIT_DEBT_REDUCED_EVENT },
+        select: { payload: true },
+      });
+      const emptied = reductions.some(
+        (row) => (row.payload as { closes_sale?: boolean } | null)?.closes_sale === true,
+      );
+      return emptied ? 0n : agreed;
+    }
+    const standing = await this.creditSaleStanding(order_id, organization_id);
+    // The sale waits in the tray: its retry comes back here.
+    if (!standing) return 0n;
+    const returned = await this.creditSaleReturned(
+      order_id,
+      organization_id,
+      standing.since,
+      standing.since_entry_id,
+    );
+    const sale = (await this.creditSaleMirror(order_id, organization_id, standing))
+      .filter(
+        (line) =>
+          !SALE_LINE_ROLE.discounts.some((text) => (line.description ?? '').startsWith(text)),
+      )
+      .reduce((sum, line) => sum + toCents(line.credit_amount), 0n);
+    const beyond = returned.cents - sale;
+    if (beyond <= 0n) return 0n;
+    return beyond < agreed ? beyond : agreed;
   }
 
   private async postCreditSaleVoid(data: CreditSaleLifecycleEvent) {
@@ -8956,12 +9117,14 @@ export class AutoEntryService {
    * back here) or was already cancelled whole.
    */
   async onCreditSaleReduced(data: CreditSaleLifecycleEvent) {
-    return this.withOrderReturnLock(data.order_id, undefined, async () => {
-      const standing = await this.creditSaleStanding(data.order_id, data.organization_id);
-      // A cancellation in the tray already left these out of its lines.
-      if (!standing || standing.voided || standing.pending) return;
-      await this.postCreditSaleReductions(data, standing);
-    });
+    return this.withCreditSaleInterest(data, () =>
+      this.withOrderReturnLock(data.order_id, undefined, async () => {
+        const standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+        // A cancellation in the tray already left these out of its lines.
+        if (!standing || standing.voided || standing.pending) return;
+        await this.postCreditSaleReductions(data, standing);
+      }),
+    );
   }
 
   /**
@@ -9233,6 +9396,10 @@ export class AutoEntryService {
    * the order and its receivable owe again.
    */
   async onCreditSaleReactivated(data: CreditSaleLifecycleEvent) {
+    return this.withCreditSaleInterest(data, () => this.reactivateCreditSale(data));
+  }
+
+  private async reactivateCreditSale(data: CreditSaleLifecycleEvent) {
     return this.withOrderReturnLock(data.order_id, undefined, async () => {
       let standing = await this.creditSaleStanding(data.order_id, data.organization_id);
       if (standing && !standing.voided && standing.pending) {
@@ -9443,6 +9610,50 @@ export class AutoEntryService {
           credit_amount: Number(formatCents(credit)),
         },
       ];
+    });
+  }
+
+  /**
+   * QUI-1398 — interest of a credit sale: Debit Accounts Receivable, Credit
+   * Interest income. Recognized with the sale, which is when the customer starts
+   * owing it in Cartera; the abonos then lower one single receivable.
+   */
+  async onCreditSaleInterest(data: {
+    order_id: number;
+    organization_id: number;
+    store_id?: number;
+    order_number?: string;
+    interest_amount: number;
+    user_id?: number;
+  }) {
+    const { order_id, organization_id, store_id, interest_amount } = data;
+    if (!(interest_amount > 0)) return null;
+    const order_ref = data.order_number ? ` - Orden ${data.order_number}` : '';
+    return this.createAutoEntry({
+      source_type: CREDIT_SALE_INTEREST_SOURCE,
+      source_id: order_id,
+      organization_id,
+      store_id,
+      description: `Intereses de venta a crédito #${order_id}${order_ref}`,
+      lines: [
+        await this.resolveAccountLine(
+          organization_id,
+          'credit_sale.created.accounts_receivable',
+          `CxC intereses${order_ref}`,
+          interest_amount,
+          0,
+          store_id,
+        ),
+        await this.resolveAccountLine(
+          organization_id,
+          'credit_sale.created.interest_income',
+          `${CREDIT_SALE_INTEREST_LINE}${order_ref}`,
+          0,
+          interest_amount,
+          store_id,
+        ),
+      ],
+      user_id: data.user_id,
     });
   }
 
