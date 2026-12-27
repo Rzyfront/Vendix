@@ -86,8 +86,8 @@ describe('DianPayrollEnablementComponent', () => {
     );
     api.capabilities.and.returnValue(ALL_DIAN_CAPABILITIES);
     api.getDianConfigs.and.returnValue(of({ data: configs }));
-    api.getPayrollTestSet.and.returnValue(of({ success: true, data } as never));
-    api.sendPayrollTestSet.and.returnValue(of({ success: true, data } as never));
+    api.getPayrollTestSet.and.returnValue(of({ success: true, data }));
+    api.sendPayrollTestSet.and.returnValue(of({ success: true, data }));
     api.createPayrollDianConfig.and.returnValue(of({}));
     TestBed.configureTestingModule({
       imports: [DianPayrollEnablementComponent],
