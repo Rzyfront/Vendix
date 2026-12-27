@@ -132,6 +132,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       'listFormats',
       'getRecentDocuments',
       'listLibraryTemplates',
+      'applyTicketLogoSize',
     ]);
     client.getFormatDetail.and.callFake(() => of(detail()));
     client.getLibraryTemplate.and.callFake(() => of(libraryTemplate()));
@@ -773,6 +774,74 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     fixture.destroy();
     expect(facade().draftDefinition()).toBeNull();
     expect(facade().selectedFormatDetail()).toBeNull();
+  });
+
+  describe('QUI-1442 · «Aplicar a todos mis tickets»', () => {
+    const ticketDetail = (): StorePrintFormatDetail => ({
+      ...detail(),
+      format_type: 'dispatch_ticket',
+      name: 'Tiquete de despacho',
+      definition: {
+        ...definition(),
+        paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 0, copies: 1 },
+      } as unknown as PrintFormatDefinition,
+    });
+
+    async function openTicket(): Promise<void> {
+      await setup({ formatType: 'dispatch_ticket' }, () => {
+        client.getFormatDetail.and.callFake(() => of(ticketDetail()));
+        client.updateFormat.and.callFake(() => of(ticketDetail()));
+        client.applyTicketLogoSize.and.returnValue(
+          of({ updated: [{ format_type: 'dispatch_ticket', name: 'Tiquete de despacho' }], skipped: [], failed: [] }),
+        );
+      });
+      client.getFormatDetail.calls.reset();
+    }
+
+    async function chooseLargeForAll(): Promise<void> {
+      (root().querySelector('[data-testid="ticket-logo-large"]') as HTMLElement).click();
+      await settle();
+      button('Aplicar a todos mis tickets').click();
+      await afterValidation();
+    }
+
+    it('pide confirmar; guarda lo pendiente, aplica el tamaño y reabre el ticket', async () => {
+      await openTicket();
+      await chooseLargeForAll();
+      expect(client.applyTicketLogoSize).not.toHaveBeenCalled();
+      expect(page()['applyLogoMessage']()).toContain('También se guardan los cambios de esta plantilla');
+
+      await page()['confirmApplyLogo']();
+      await settle();
+
+      expect(client.updateFormat).toHaveBeenCalledBefore(client.applyTicketLogoSize);
+      expect(client.applyTicketLogoSize).toHaveBeenCalledOnceWith({ preset: 'large' });
+      expect(client.getFormatDetail).toHaveBeenCalledOnceWith('dispatch_ticket');
+      expect(page()['logoSizeToApply']()).toBeNull();
+    });
+
+    it('si lo pendiente no se pudo guardar, no cambia los demás tickets', async () => {
+      await openTicket();
+      client.updateFormat.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+      await chooseLargeForAll();
+
+      await page()['confirmApplyLogo']();
+      await settle();
+
+      expect(client.updateFormat).toHaveBeenCalledTimes(1);
+      expect(client.applyTicketLogoSize).not.toHaveBeenCalled();
+      expect(page().hasUnsavedChanges()).toBeTrue();
+    });
+
+    it('cerrar la confirmación no cambia nada', async () => {
+      await openTicket();
+      await chooseLargeForAll();
+      page()['onApplyLogoOpenChange'](false);
+      await page()['confirmApplyLogo']();
+
+      expect(client.updateFormat).not.toHaveBeenCalled();
+      expect(client.applyTicketLogoSize).not.toHaveBeenCalled();
+    });
   });
 
   describe('Diseñar con Vex (QUI-1199 P13)', () => {

@@ -82,10 +82,11 @@ export function coercePrintTemplateDocument(raw: unknown): PrintTemplateDraftDoc
  * Vex no sube archivos ni elige imágenes externas: el logo de la propuesta es
  * siempre el que la persona ya tiene (posición, tamaño y opacidad sí cambian).
  *
- * QUI-1200 D1: si la propuesta cambia `size_mm` o pasa el logo a «Ancho», el
- * logo pasa al tamaño exacto (`sizing: 'exact'`), igual que en el panel del
- * editor; si no, conserva el modo que ya tenía (un logo exacto nunca vuelve
- * al modo anterior porque la propuesta omita `sizing`).
+ * QUI-1200 D1: si la propuesta pasa el logo a «Ancho» o cambia `size_mm` en una
+ * hoja, el logo pasa al tamaño exacto (`sizing: 'exact'`), igual que en el panel
+ * del editor. QUI-1442: en un ticket la medida nueva es la del lado más largo
+ * (`sizing: 'fit'`). Si no cambia nada, conserva el modo que ya tenía (un logo
+ * exacto nunca vuelve al modo anterior porque la propuesta omita `sizing`).
  */
 function keepStoreLogo(
   next: Record<string, unknown>,

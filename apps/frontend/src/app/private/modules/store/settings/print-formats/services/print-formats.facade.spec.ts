@@ -27,7 +27,7 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
   beforeEach(() => {
     client = jasmine.createSpyObj<PrintGatewayClientService>('PrintGatewayClientService', [
       'getFormatDetail', 'previewFormat', 'cloneLibraryTemplate', 'listFormats', 'updateFormat',
-      'activateGateway', 'deactivateGateway',
+      'activateGateway', 'deactivateGateway', 'applyTicketLogoSize',
     ]);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'error', 'success']);
     client.previewFormat.and.returnValue(of({ html: '<p>preview</p>', width_mm: 80, is_roll: true, definition: detail().definition }));
@@ -429,6 +429,33 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
   });
 
   // QUI-1199 r5 H8: a late answer of «Usar otra plantilla» must not step on what is open now.
+  it('QUI-1442 · aplicar el logo a todos dice cuántos cambiaron y nombra los que no', async () => {
+    const row = (format_type: string, name: string) => ({ format_type: format_type as StorePrintFormatDetail['format_type'], name });
+    client.applyTicketLogoSize.and.returnValue(
+      of({
+        updated: [row('pos_sale_ticket', 'Ticket POS'), row('dispatch_ticket', 'Tiquete de despacho')],
+        skipped: [row('cash_session_close', 'Cierre de caja')],
+        failed: [{ ...row('pos_electronic_invoice', 'Factura POS'), message: 'No se pudo guardar.' }],
+      }),
+    );
+
+    expect(await facade.applyTicketLogoSize({ preset: 'large' })).toBeTrue();
+    expect(client.applyTicketLogoSize).toHaveBeenCalledOnceWith({ preset: 'large' });
+    expect(toast.success).toHaveBeenCalledOnceWith('Listo: 2 tickets usan este tamaño de logo.');
+    expect(toast.info).toHaveBeenCalledOnceWith('No cambiaron porque usan una plantilla de texto libre: Cierre de caja.');
+    expect(toast.error).toHaveBeenCalledOnceWith('Factura POS: No se pudo guardar.');
+    expect(facade.isSaving()).toBeFalse();
+  });
+
+  it('QUI-1442 · si aplicar el logo falla avisa, no dice que cambió y deja volver a intentar', async () => {
+    client.applyTicketLogoSize.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+
+    expect(await facade.applyTicketLogoSize({ size_mm: 33 })).toBeFalse();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(facade.isSaving()).toBeFalse();
+  });
+
   it('r5 H8: la respuesta tardía de cloneTemplate se ignora si el editor abrió otra cosa', async () => {
     const late = new Subject<StorePrintFormatDetail>();
     client.cloneLibraryTemplate.and.returnValue(late);

@@ -24,6 +24,8 @@ import {
 
 export interface ApplyTicketLogoSizeResult {
   updated: { format_type: PrintFormatType; name: string }[];
+  /** Free-text templates draw their own logo: they do not change. */
+  skipped: { format_type: PrintFormatType; name: string }[];
   failed: { format_type: PrintFormatType; name: string; message: string }[];
 }
 

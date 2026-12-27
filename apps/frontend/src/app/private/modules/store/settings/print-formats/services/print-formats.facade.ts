@@ -618,18 +618,23 @@ export class PrintFormatsFacade {
 
   /**
    * QUI-1442 · The same logo size on every ticket of the store. Returns
-   * whether any ticket changed; the ones that could not are named.
+   * whether any ticket changed; the ones that did not are named.
    */
   async applyTicketLogoSize(choice: TicketLogoSizeChoice): Promise<boolean> {
     if (this.isSaving()) return false;
     this.isSaving.set(true);
     try {
-      const { updated, failed } = await firstValueFrom(this.client.applyTicketLogoSize(choice));
+      const { updated, skipped, failed } = await firstValueFrom(this.client.applyTicketLogoSize(choice));
       if (updated.length > 0) {
         this.toast.success(
           updated.length === 1
             ? 'Listo: 1 ticket usa este tamaño de logo.'
             : `Listo: ${updated.length} tickets usan este tamaño de logo.`,
+        );
+      }
+      if (skipped.length > 0) {
+        this.toast.info(
+          `No cambiaron porque usan una plantilla de texto libre: ${skipped.map(({ name }) => name).join(', ')}.`,
         );
       }
       for (const { name, message } of failed) this.toast.error(`${name}: ${message}`);

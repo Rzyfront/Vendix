@@ -635,11 +635,12 @@ export class PrintFormatsService {
    * formato que la tienda imprime en rollo. Cada uno conserva el resto de su
    * diseño y sus interruptores, y queda en su historial como cualquier
    * guardado. Un formato que no se puede guardar no detiene a los demás: se
-   * devuelve con su motivo.
+   * devuelve con su motivo. Los de texto libre no cambian y van en `skipped`.
    */
   async applyTicketLogoSize(storeId: number, organizationId: number, dto: ApplyTicketLogoSizeDto) {
     const updated: { format_type: print_format_type_enum; name: string }[] = [];
     const failed: { format_type: print_format_type_enum; name: string; message: string }[] = [];
+    const skipped: { format_type: print_format_type_enum; name: string }[] = [];
     for (const formatType of ALL_FORMAT_TYPES) {
       if ((PRINT_FORMAT_AVAILABILITY[formatType] ?? 'editable') !== 'editable') continue;
       const { name } = FORMAT_TYPE_METADATA[formatType];
@@ -652,7 +653,10 @@ export class PrintFormatsService {
         );
         if (!isTicketLogo(formatType, definition.paper)) continue;
         // Una plantilla de texto libre dibuja (o no) su propio logo.
-        if (definition.custom_template?.trim()) continue;
+        if (definition.custom_template?.trim()) {
+          skipped.push({ format_type: formatType, name });
+          continue;
+        }
         const { position, ...logo } = definition.logo ?? {};
         await this.updateStoreFormat(
           storeId,
@@ -689,7 +693,7 @@ export class PrintFormatsService {
         });
       }
     }
-    return { updated, failed };
+    return { updated, skipped, failed };
   }
 
   /**

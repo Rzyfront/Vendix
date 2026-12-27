@@ -42,7 +42,7 @@ export class UploadController {
     brands: ImageContext.LOGO,
     categories: ImageContext.CATEGORY,
     logos: ImageContext.LOGO,
-    store_logos: ImageContext.LOGO,
+    store_logos: ImageContext.STORE_LOGO,
     store_favicons: ImageContext.LOGO,
     marketing_ads: ImageContext.MARKETING_AD,
     receipts: ImageContext.RECEIPT,

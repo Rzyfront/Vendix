@@ -791,7 +791,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   protected readonly applyLogoMessage = computed(() => {
     const message =
-      'Todos los tickets de la tienda imprimirán el logo a este tamaño, también los que tenían otro. El resto de su diseño no cambia y puedes volver atrás desde el historial de cada uno.';
+      'Todos los tickets que se editan en Plantillas imprimirán el logo a este tamaño, también los que tenían otro. El resto de su diseño no cambia y puedes volver atrás desde el historial de cada uno. No cambian los de texto libre, la comanda ni los comprobantes de plan separé y de reserva.';
     return this.unsavedChanges() ? `${message} También se guardan los cambios de esta plantilla.` : message;
   });
 

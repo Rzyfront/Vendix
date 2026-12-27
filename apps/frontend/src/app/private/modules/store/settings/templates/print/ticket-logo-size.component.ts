@@ -20,6 +20,8 @@ const MM_PER_INCH = 25.4;
 const MIN_LOGO_DPI = 180;
 /** Common head (203 dpi): what a sharp logo needs. */
 const SHARP_LOGO_DPI = 203;
+/** Longest side Vendix keeps of a store logo (`ImageContext.STORE_LOGO` in the API): never ask for more. */
+const STORED_LOGO_MAX_PX = 640;
 
 const PRESETS: ReadonlyArray<{ id: TicketLogoPreset; label: string }> = [
   { id: 'small', label: 'Pequeño' },
@@ -125,10 +127,14 @@ export function offersTicketLogoSize(formatType: string | null, definition: Prin
           >
             <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" />
             <p class="min-w-0 flex-1">
-              Tu logo es una imagen pequeña y a este tamaño se verá borroso. Sube uno de al menos {{ needed }} píxeles
-              en su lado más largo, o elige un tamaño menor.
-              @if (!logo().url) {
-                <a [routerLink]="brandRoute" class="font-medium text-primary underline">Cambiar mi logo</a>
+              @if (canUploadSharper()) {
+                Tu logo es una imagen pequeña y a este tamaño se verá borroso. Sube uno de al menos {{ needed }} píxeles
+                en su lado más largo, o elige un tamaño menor.
+                @if (!logo().url) {
+                  <a [routerLink]="brandRoute" class="font-medium text-primary underline">Cambiar mi logo</a>
+                }
+              } @else {
+                A este tamaño tu logo se verá borroso. Elige un tamaño menor.
               }
             </p>
           </div>
@@ -190,8 +196,13 @@ export class TicketLogoSizeComponent {
     const widthOnly = this.isFullWidth() || this.logo().sizing === 'exact';
     const pixels = widthOnly ? image.width_px : Math.max(image.width_px, image.height_px);
     const inches = sizeMm / MM_PER_INCH;
-    return pixels / inches < MIN_LOGO_DPI ? Math.ceil((inches * SHARP_LOGO_DPI) / 10) * 10 : 0;
+    if (pixels / inches >= MIN_LOGO_DPI) return 0;
+    const longest = Math.max(image.width_px, image.height_px) / pixels;
+    return Math.ceil((inches * SHARP_LOGO_DPI * longest) / 10) * 10;
   });
+
+  /** Whether a better store logo would fix it: a tall one across the whole paper needs more than Vendix keeps. */
+  protected readonly canUploadSharper = computed(() => !!this.logo().url || this.neededPx() <= STORED_LOGO_MAX_PX);
 
   protected onMeasure(event: Event): void {
     const field = event.target as HTMLInputElement;

@@ -192,8 +192,8 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     );
     const definition = applied.ok ? applied.document.definition : {};
     expect(definition.v).toBe(2);
-    // QUI-1200 D1: changing size_mm moves the logo to exact sizing.
-    expect(definition.logo).toEqual({ url: STORE_LOGO, position: 'center', size_mm: 30, sizing: 'exact' });
+    // QUI-1442: on a ticket the size is the logo's longest side (`fit`); sheets keep `exact` (QUI-1200 D1).
+    expect(definition.logo).toEqual({ url: STORE_LOGO, position: 'center', size_mm: 30, sizing: 'fit' });
 
     const undone = await service.discardLast(22, 1);
     expect(undone).toEqual(expect.objectContaining({ ok: true, history_depth: 0, can_discard: false }));

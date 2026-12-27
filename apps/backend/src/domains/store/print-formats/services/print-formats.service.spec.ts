@@ -186,6 +186,8 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
 
       expect(result.updated.map((row) => row.format_type).sort()).toEqual(['dispatch_ticket', 'pos_sale_ticket']);
       expect(result.failed).toEqual([]);
+      // El de texto libre no cambia, y se dice cuál es.
+      expect(result.skipped).toEqual([{ format_type: 'cash_session_close', name: expect.any(String) }]);
       const saved = Object.fromEntries(save.mock.calls.map(([, , type, dto]) => [type, dto]));
       expect(saved['pos_sale_ticket'].overrides?.logo).toEqual({
         position: 'center',

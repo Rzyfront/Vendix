@@ -87,6 +87,25 @@ describe('TicketLogoSizeComponent (QUI-1442)', () => {
     }
   });
 
+  it('con lo que Vendix guarda (640 px), Grande sale nítido también con un logo cuadrado o vertical', () => {
+    setup(ticket({ size_mm: 42, sizing: 'fit' }), image(200, 200));
+    expect(byTestId('ticket-logo-blurry')!.textContent).toContain('al menos 340 píxeles');
+    for (const stored of [image(640, 640), image(427, 640), image(340, 340)]) {
+      fixture.componentRef.setInput('previewLogo', stored.previewLogo);
+      fixture.detectChanges();
+      expect(byTestId('ticket-logo-blurry')).toBeNull();
+    }
+  });
+
+  it('nunca pide subir más píxeles de los que Vendix guarda: un logo vertical a todo el ancho', () => {
+    setup(ticket({ position: 'full' }), image(427, 640));
+    expect(byTestId('ticket-logo-blurry')!.textContent).toContain('Elige un tamaño menor');
+    expect(byTestId('ticket-logo-blurry')!.textContent).not.toContain('píxeles');
+    fixture.componentRef.setInput('previewLogo', image(400, 133).previewLogo);
+    fixture.detectChanges();
+    expect(byTestId('ticket-logo-blurry')!.textContent).toContain('al menos 580 píxeles');
+  });
+
   it('sin logo propio invita a subirlo en vez de ofrecer tamaños', () => {
     setup(ticket(), image(500, 500, false));
     expect(byTestId('ticket-logo-missing')).not.toBeNull();
