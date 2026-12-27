@@ -293,7 +293,9 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     async (invoice, gate) => {
       const prisma: any = { invoices: { findFirst: jest.fn(async () => invoice) } };
       await expect(
-        readDeliveredCancelGate(prisma, { id: ORDER, state: 'draft', grand_total: 100, payments: [] }),
+        readDeliveredCancelGate(prisma, {
+          id: ORDER, state: 'draft', grand_total: 100, payments: [], order_items: [{ delivered_at: new Date() }],
+        }),
       ).resolves.toBe(gate);
     },
   );

@@ -1531,6 +1531,7 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       service_allocations: { findMany: jest.fn(), findFirst: jest.fn() },
       service_progress_events: { findMany: jest.fn().mockResolvedValue([]) },
       orders: { findFirst: jest.fn() },
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
       // QUI-1192: findOne reads the store industries (kitchen flow gate).
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
@@ -1803,6 +1804,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       $transaction: jest.fn(),
       service_sessions: { findFirst: jest.fn() },
       orders: { findFirst: jest.fn() },
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
       // D9: findOne reads `void_blocked_reason`; nothing served in these accounts.
       order_items: { findFirst: jest.fn().mockResolvedValue(null) },

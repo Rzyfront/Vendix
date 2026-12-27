@@ -25,6 +25,7 @@ type GateOrder = Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'refun
   payments?: ReadonlyArray<
     NonNullable<OrderActionSnapshot['payments']>[number] & { id: number; transaction_id?: string | null }
   > | null;
+  order_items?: ReadonlyArray<{ delivered_at?: Date | string | null; cancelled_at?: Date | string | null }> | null;
 };
 
 export async function readDeliveredCancelGate(
@@ -47,7 +48,9 @@ export async function readDeliveredCancelGate(
     creditSaleWithAbono: isCreditSaleWithAbono({ ...order, payments }),
   });
   if (result.enabled) {
-    return (await isOrderInvoiceLocked(prisma, order.id)) ? 'invoiced' : 'available';
+    // Sin nada entregado no hay qué bloquear: se ahorra la lectura en cada refresco.
+    const delivered = order.order_items?.some((line) => line.delivered_at && !line.cancelled_at);
+    return delivered && (await isOrderInvoiceLocked(prisma, order.id)) ? 'invoiced' : 'available';
   }
   return result.reason === 'ORD_ITEM_CANCEL_PAID_001' ? 'charged' : 'locked';
 }

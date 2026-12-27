@@ -3899,6 +3899,8 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
       },
       orders: {
         findFirst: jest.fn().mockResolvedValue({ active_financial_split_id: null }),
+        // Relectura del saldo bajo bloqueo: aquí se comprueba el recálculo anterior.
+        findUnique: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
       },
     };
