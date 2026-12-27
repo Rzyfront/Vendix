@@ -106,7 +106,7 @@
   text-transform: uppercase;
   letter-spacing: 0.025em;
   background: var(--color-info, #0284c7);
-  color: #fff;
+  color: var(--dark-on-fill, #fff);
 }
 
 .preview {

@@ -111,10 +111,15 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
       }
       .ap-accent-bg {
         background-color: var(--ap-primary, var(--color-primary));
-        color: var(--ap-on-primary, #fff);
+        color: var(--ap-on-primary, var(--dark-on-primary, #fff));
       }
+      /* En oscuro el acento se acerca a la letra de su sección para leerse. */
       .ap-accent-text {
-        color: var(--ap-accent, var(--ap-primary, var(--color-primary)));
+        color: color-mix(
+          in srgb,
+          var(--ap-accent, var(--ap-primary, var(--color-primary))) var(--dark-ink-share, 100%),
+          var(--ap-on-fill, var(--color-text-primary))
+        );
       }
       .ap-accent-soft {
         background-color: color-mix(
@@ -315,10 +320,11 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
         box-shadow: inset 0 0 0 2px currentColor;
       }
       .ap-hero-fallback {
+        /* En oscuro se apaga para que se lea el blanco; en claro la mezcla es el 100 %. */
         background: linear-gradient(
           135deg,
-          var(--ap-primary, var(--color-primary)),
-          var(--ap-secondary, var(--ap-primary, var(--color-primary)))
+          color-mix(in srgb, var(--ap-primary, var(--color-primary)) var(--dark-fill-share, 100%), #0f172a),
+          color-mix(in srgb, var(--ap-secondary, var(--ap-primary, var(--color-primary))) var(--dark-fill-share, 100%), #0f172a)
         );
       }
       /* ---- Apps sections: espaciado y acentos opcionales por bloque ---- */
@@ -385,7 +391,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
       /* El recuadro CTA conserva su propio relleno primario y contraste --ap-on-primary. */
       .ap-section--on-dark .ap-cta-box,
       .ap-section--on-light .ap-cta-box {
-        color: var(--ap-on-primary, #ffffff);
+        color: var(--ap-on-primary, var(--dark-on-primary, #ffffff));
       }
       .ap-section--on-dark .ap-cta-box :is(h2, p),
       .ap-section--on-light .ap-cta-box :is(h2, p) {

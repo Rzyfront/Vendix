@@ -388,10 +388,10 @@ import { IMAGE_DISPLAY, coverWidth, productImageSizes } from '../../../../../sha
 
                     @if (hasActiveDiscount()) {
                       <div class="flex flex-col items-end">
-                        <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-600">
                           🎉 ¡Ahorro Aplicado!
                         </span>
-                        <span class="text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
+                        <span class="text-sm font-extrabold text-emerald-600">
                           -{{ totalSavingsAmount() | currency }}
                         </span>
                       </div>
@@ -1268,7 +1268,7 @@ import { IMAGE_DISPLAY, coverWidth, productImageSizes } from '../../../../../sha
         text-transform: uppercase;
         letter-spacing: 0.5px;
         background: rgba(139, 92, 246, 0.15);
-        color: rgb(109, 40, 217);
+        color: color-mix(in srgb, rgb(109, 40, 217) var(--dark-ink-share, 100%), var(--color-text-primary));
       }
       .service-details {
         display: flex;

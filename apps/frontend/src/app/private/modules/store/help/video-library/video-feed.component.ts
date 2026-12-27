@@ -119,7 +119,7 @@ import { VideoShareModalComponent } from './components/video-share-modal/video-s
           <h3 class="text-base font-bold text-neutral-900 dark:text-neutral-100">
             No se encontraron videos
           </h3>
-          <p class="text-sm text-neutral-500 dark:text-neutral-400 mt-1 max-w-sm">
+          <p class="text-sm text-neutral-500 dark:text-neutral-300 mt-1 max-w-sm">
             @if (searchQuery()) {
               No hay videos que coincidan con "{{ searchQuery() }}". Prueba con otros términos.
             } @else {
@@ -128,7 +128,7 @@ import { VideoShareModalComponent } from './components/video-share-modal/video-s
           </p>
           @if (searchQuery() || selectedCategory()) {
             <button
-              class="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200 transition-colors cursor-pointer"
+              class="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
               (click)="resetFilters()"
             >
               Restablecer filtros

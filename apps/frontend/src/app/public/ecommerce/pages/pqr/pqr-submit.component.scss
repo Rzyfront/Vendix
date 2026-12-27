@@ -88,7 +88,7 @@
     letter-spacing: -0.005em;
 
     .required {
-      color: #ef4444; // red marker for required fields
+      color: var(--dark-ink-error, #ef4444); // red marker for required fields
       margin-left: 0.125rem;
       font-weight: 700;
     }
@@ -195,7 +195,7 @@
   // light-up that would make the white text invisible.
   &--active {
     border-color: #22c55e;
-    background: #22c55e;
+    background: var(--dark-fill-success, #22c55e);
     box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2),
                 0 4px 12px rgba(34, 197, 94, 0.15);
     transform: translateY(-1px);
@@ -247,7 +247,7 @@
 
   .muted {
     margin-left: 0.25rem;
-    color: #94a3b8;
+    color: var(--dark-ink-soft, #94a3b8);
   }
 }
 
@@ -310,7 +310,7 @@
   // border-radius (8px), same shadow treatment. The two CTAs
   // (public PQR submit + store-admin PQR create) now read as
   // the same brand action.
-  background: #16a34a;
+  background: var(--dark-fill-success, #16a34a);
   color: #ffffff;
   border: 0;
   border-radius: 8px;
@@ -383,7 +383,7 @@
 
 .legal-note {
   margin: 0;
-  color: #94a3b8;
+  color: var(--dark-ink-soft, #94a3b8);
   font-size: 0.75rem;
   line-height: 1.5;
   text-align: center;

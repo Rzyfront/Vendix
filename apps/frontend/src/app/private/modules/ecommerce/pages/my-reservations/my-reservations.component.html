@@ -87,7 +87,7 @@
                             }
 
                             @if (booking.status === 'confirmed' && !booking.checked_in_at && isToday(booking.date)) {
-                                <button class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
+                                <button class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white vx-light-fill"
                                         style="background: #22c55e"
                                         (click)="checkIn(booking.id)">
                                     <app-icon name="map-pin" [size]="14"></app-icon>

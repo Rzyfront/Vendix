@@ -677,6 +677,8 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           }
           &:has(app-icon[name='clock']) {
             background: var(--color-warning-100, #fef3c7);
+  /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
+  --dark-ink-soft: var(--dark-ink);
             color: var(--dark-ink-warning, #92400e);
           }
         }
@@ -695,7 +697,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           font-size: 0.875rem;
           flex-wrap: wrap;
           app-icon {
-            color: #94a3b8;
+            color: var(--dark-ink-soft, #94a3b8);
           }
           .dot {
             color: #cbd5e1;
@@ -846,7 +848,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         transition: background-color 0.15s ease, color 0.15s ease;
 
         &:hover {
-          background: #16a34a;
+          background: var(--dark-fill-success, #16a34a);
           color: #ffffff;
         }
       }
@@ -941,11 +943,11 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
       }
 
       .muted {
-        color: #94a3b8;
+        color: var(--dark-ink-soft, #94a3b8);
       }
       .empty {
         margin: 0;
-        color: #94a3b8;
+        color: var(--dark-ink-soft, #94a3b8);
         font-size: 0.875rem;
         font-style: italic;
       }
@@ -1023,7 +1025,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         justify-content: center;
       }
       .primary-btn {
-        background: #16a34a;
+        background: var(--dark-fill-success, #16a34a);
         color: #ffffff;
         border: 0;
         border-radius: 8px;
@@ -1063,7 +1065,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         line-height: 1;
       }
       .ghost-btn:hover:not(:disabled) {
-        background: #16a34a;
+        background: var(--dark-fill-success, #16a34a);
         color: #ffffff;
       }
       .ghost-btn:disabled {
@@ -1120,6 +1122,8 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         margin: 0 0 1rem;
         padding: 0.625rem 0.75rem;
         background: var(--color-warning-100, #fef3c7);
+  /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
+  --dark-ink-soft: var(--dark-ink);
         border: 1px solid var(--color-warning-200, #fde68a);
         border-radius: 8px;
         color: var(--dark-ink-warning, #92400e);
@@ -1195,7 +1199,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
             width: 44px;
             height: 44px;
             border-radius: 50%;
-            background: linear-gradient(135deg, #16a34a, #15803d);
+            background: var(--dark-fill-success, linear-gradient(135deg, #16a34a, #15803d));
             color: #ffffff;
             display: flex;
             align-items: center;

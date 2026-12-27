@@ -317,7 +317,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .cta-card__icon--muted {
         background: var(--color-neutral-100);
-        color: #94a3b8;
+        color: var(--dark-ink-soft, #94a3b8);
       }
       .cta-card__copy {
         flex: 1;
@@ -502,7 +502,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         color: var(--dark-ink-soft, #64748b);
       }
       .muted {
-        color: #94a3b8;
+        color: var(--dark-ink-soft, #94a3b8);
         font-size: 0.8125rem;
       }
       .type-tag {
@@ -566,7 +566,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       .empty-state {
         text-align: center;
         padding: 2.5rem 1rem;
-        color: #94a3b8;
+        color: var(--dark-ink-soft, #94a3b8);
       }
       .empty-state__reset {
         background: none;

@@ -107,13 +107,13 @@ export interface OrganizationCandidate {
                   name="cart"
                   [size]="20"
                   class="sm:hidden"
-                  color="white"
+                  color="var(--dark-on-primary, white)"
                 ></app-icon>
                 <app-icon
                   name="cart"
                   [size]="24"
                   class="hidden sm:block"
-                  color="white"
+                  color="var(--dark-on-primary, white)"
                 ></app-icon>
               </div>
             }

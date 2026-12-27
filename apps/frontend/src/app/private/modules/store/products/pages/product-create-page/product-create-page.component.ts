@@ -431,16 +431,17 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
         align-items: center;
         padding: 2px 6px;
         border-radius: 5px;
-        border: 1px solid rgba(var(--color-primary-rgb), 0.4);
+        border: 1px solid rgba(var(--color-primary-rgb), var(--dark-ai-share, 0.4));
         font-size: 8px;
         background: linear-gradient(
           135deg,
-          rgba(var(--color-primary-rgb), 0.5) 0%,
-          rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), 0.65) 25%,
-          rgba(var(--color-primary-rgb), 0.4) 50%,
-          rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), 0.7) 75%,
-          rgba(var(--color-primary-rgb), 0.55) 100%
+          rgba(var(--color-primary-rgb), var(--dark-ai-share, 0.5)) 0%,
+          rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), var(--dark-ai-share, 0.65)) 25%,
+          rgba(var(--color-primary-rgb), var(--dark-ai-share, 0.4)) 50%,
+          rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), var(--dark-ai-share, 0.7)) 75%,
+          rgba(var(--color-primary-rgb), var(--dark-ai-share, 0.55)) 100%
         );
+        background-color: var(--dark-on-fill, transparent);
         background-size: 200% 200%;
         animation: ai-shimmer 3s ease-in-out infinite;
         color: white;
@@ -462,6 +463,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
           color-mix(in srgb, var(--color-primary), black 15%) 75%,
           var(--color-primary) 100%
         );
+        color: var(--dark-on-primary, white);
         background-size: 200% 200%;
         animation: ai-shimmer 2s ease-in-out infinite;
         box-shadow:
@@ -488,11 +490,11 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
         font-weight: 700;
         line-height: 1;
         color: #fff;
-        background: linear-gradient(
+        background: var(--dark-hero, linear-gradient(
           135deg,
           rgba(var(--color-primary-rgb), 0.9) 0%,
           rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), 0.95) 100%
-        );
+        ));
         box-shadow: 0 8px 20px rgba(var(--color-primary-rgb), 0.28);
         transition:
           opacity 0.2s ease,
@@ -522,7 +524,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
         background: linear-gradient(
           90deg,
           rgba(var(--color-primary-rgb), 1) 0%,
-          rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), 1) 50%,
+          var(--dark-ink-info, rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), 1)) 50%,
           rgba(var(--color-primary-rgb), 1) 100%
         );
         background-size: 200% 100%;
@@ -565,12 +567,12 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
         right: 0;
         padding: 6px 12px;
         border-radius: 8px;
-        background: linear-gradient(
+        background: var(--dark-hero, linear-gradient(
           135deg,
           rgba(var(--color-primary-rgb), 0.85) 0%,
           rgba(var(--color-primary-rgb), 0.95) 50%,
           rgba(var(--color-primary-rgb), 0.85) 100%
-        );
+        ));
         background-size: 200% 200%;
         animation: ai-shimmer 3s ease-in-out infinite;
         color: white;
@@ -622,7 +624,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
         background: linear-gradient(
           90deg,
           rgba(var(--color-primary-rgb), 1) 0%,
-          rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), 1) 50%,
+          var(--dark-ink-info, rgba(var(--color-secondary-rgb, var(--color-primary-rgb)), 1)) 50%,
           rgba(var(--color-primary-rgb), 1) 100%
         );
         background-size: 200% 100%;

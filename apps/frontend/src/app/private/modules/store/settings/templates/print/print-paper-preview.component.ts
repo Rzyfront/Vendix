@@ -265,6 +265,10 @@ const MM_PER_PX = 25.4 / 96;
         line-height: 1;
         color: var(--color-text-secondary);
       }
+      /* El papel se queda blanco: su letra también es la de un fondo claro. */
+      .paper .text-text-secondary {
+        color: var(--dark-on-fill, var(--color-text-secondary));
+      }
       .paper {
         position: relative;
         background: #fff;

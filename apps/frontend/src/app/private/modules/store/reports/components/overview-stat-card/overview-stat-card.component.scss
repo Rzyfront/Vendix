@@ -147,14 +147,14 @@
   align-items: center;
   justify-content: center;
   background-color: rgba(var(--state-color-rgb), 0.1);
-  color: var(--state-color);
+  color: color-mix(in srgb, var(--state-color) var(--dark-ink-share, 100%), var(--color-text-primary));
   flex-shrink: 0;
 }
 
 .stat-percent-glyph {
   font-size: 0.875rem;
   font-weight: 700;
-  color: var(--state-color);
+  color: color-mix(in srgb, var(--state-color) var(--dark-ink-share, 100%), var(--color-text-primary));
   line-height: 1;
 }
 
@@ -234,7 +234,7 @@
 .stat-state-label {
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--state-color);
+  color: color-mix(in srgb, var(--state-color) var(--dark-ink-share, 100%), var(--color-text-primary));
   text-transform: uppercase;
   letter-spacing: 0.025em;
   white-space: nowrap;

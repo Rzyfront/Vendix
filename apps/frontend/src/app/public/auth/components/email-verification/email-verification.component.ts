@@ -49,7 +49,7 @@ import { IconComponent } from '../../../../shared/components/icon/icon.component
               <div
                 class="w-10 h-10 bg-[var(--color-primary)] rounded-xl flex items-center justify-center"
                 >
-                <app-icon name="cart" [size]="24" color="white"></app-icon>
+                <app-icon name="cart" [size]="24" color="var(--dark-on-primary, white)"></app-icon>
               </div>
             }
             <h1 class="text-xl font-semibold text-[var(--color-text-primary)]">

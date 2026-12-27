@@ -6,12 +6,16 @@
  * en una clase del campo, en su `style` o en la hoja del componente.
  *
  * Si falla: usa un token (`bg-surface`, `text-text-primary`, `var(--color-surface)`…).
+ *
+ * Al final va el barrido de `dark-contrast.cjs`: mide la letra contra su fondo en toda la
+ * app, con los cuatro estilos oscuros, y falla si alguna pareja baja de 4,5 a 1.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { test } = require('node:test');
+const contrast = require('./dark-contrast.cjs');
 const postcss = createRequire(path.join(__dirname, '../package.json'))('postcss');
 
 const SRC = path.join(__dirname, '../src');
@@ -37,8 +41,8 @@ const darkVars = (() => {
     fs.readFileSync(path.join(SRC, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''),
   ).join('\n');
   const names = new Set();
-  // Bloque `[data-theme="dark"] { … }` de styles.scss: solo declara variables, sin anidar.
-  for (const [, body] of css.matchAll(/^\[data-theme="dark"\]\s*\{([^{}]*)\}/gm)) {
+  // Bloque oscuro de styles.scss: solo declara variables, sin anidar.
+  for (const [, body] of css.matchAll(/^\[data-theme="dark"\]:where\(:not\(\[data-ui-marketing\]\)\)\s*\{([^{}]*)\}/gm)) {
     for (const [, name] of body.matchAll(/(--[\w-]+)\s*:/g)) names.add(name);
   }
   const service = fs.readFileSync(path.join(APP, 'core/services/theme.service.ts'), 'utf8');
@@ -55,7 +59,7 @@ const darkVars = (() => {
 const darkBlock = (() => {
   const css = fs.readFileSync(path.join(SRC, 'styles.scss'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const values = new Map();
-  for (const [, body] of css.matchAll(/^\[data-theme="dark"\]\s*\{([^{}]*)\}/gm)) {
+  for (const [, body] of css.matchAll(/^\[data-theme="dark"\]:where\(:not\(\[data-ui-marketing\]\)\)\s*\{([^{}]*)\}/gm)) {
     for (const [, name, value] of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) values.set(name, value.trim());
   }
   return values;
@@ -377,4 +381,115 @@ test('la app no vuelve a forzar el modo claro del navegador', () => {
     .filter((file) => /color-scheme:\s*(only\s+)?light/.test(fs.readFileSync(file, 'utf8')))
     .map((file) => path.relative(APP, file));
   assert.deepEqual(forced, []);
+});
+
+/* ── Barrido de contraste ── */
+
+/**
+ * Parejas que bajan de lo exigido y no son un fallo. Cada una dice por qué.
+ * `ink` y `fill` son un trozo de la regla de donde sale el color.
+ */
+const BRAND = 'muestra de los colores que la persona está eligiendo para su marca';
+const NEVER = 'estados que no se dan a la vez';
+const EXCEPTIONS = [
+  { file: 'private/modules/organization/config/application/application.component.ts', ink: '.brand-preview__mark', why: BRAND },
+  { file: 'private/modules/organization/stores/components/store-create-modal/store-create-modal.component.ts', fill: 'style →', why: BRAND },
+  { file: 'private/modules/super-admin/organizations/components/organization-edit-modal.component.html', fill: 'style →', why: BRAND },
+  { file: 'private/modules/super-admin/stores/components/store-edit-modal.component.html', fill: 'style →', why: BRAND },
+  { file: 'private/modules/store/settings/general/components/app-settings-form/app-settings-form.component.html', ink: '.palette-preview__', why: BRAND },
+  { file: 'private/modules/store/analytics/pages/overview/overview-summary/overview-summary.component.html', ink: '.text-red-600', why: `${NEVER}: letra y fondo salen del mismo porcentaje` },
+  { file: 'private/modules/store/apps/page-builder/vex-design-chat-panel.component.ts', ink: 'color-text-secondary', why: `${NEVER}: «está preparando» solo sale en mensajes de Vex` },
+  { file: 'private/modules/store/workflows/editor/components/vex-flow-chat-panel.component.ts', ink: 'color-text-secondary', why: `${NEVER}: «está trabajando» solo sale en mensajes de Vex` },
+  { file: 'private/modules/store/planillas-rutas/pages/planilla-route-view-page/planilla-route-view-page.component.ts', ink: '.text-gray-500', why: `${NEVER}: una parada cerrada no es la siguiente` },
+  { file: 'private/modules/store/settings/print-formats/components/print-properties-panel/styles-panel.component.ts', fill: '.bg-primary-600', icon: true, why: `${NEVER}: la alineación elegida lleva su propia letra` },
+  { file: 'private/modules/store/orders/pages/order-details/order-details-page.component.html', ink: '.oi-deliver--done', icon: true, why: `${NEVER}: entregado siempre lleva aria-disabled, que quita ese fondo` },
+  { file: 'private/modules/store/settings/templates/print/print-paper-preview.component.ts', ink: '.ruler-label', why: 'el «fondo» son las rayitas de 1 px de la regla, al lado del número' },
+  { file: 'private/modules/store/workflows/editor/components/simulator-panel.component.ts', ink: '.text-text-secondary\\/10', why: 'marca de agua, oculta a lectores de pantalla' },
+];
+
+/** Una pareja falla por debajo de 4,5 a 1; un ícono, por debajo de 3 a 1. */
+const unreadable = (pair) => pair.ratio < (pair.icon ? 3 : 4.5);
+
+const describe = (pair) => {
+  const [ink, fill] = contrast.origin(pair.styled);
+  return `${pair.file}:${pair.line} ${pair.ratio.toFixed(2)} letra ${pair.ink} (${ink}) sobre ${pair.fill} (${fill})`;
+};
+
+const exceptionOf = (pair) => {
+  const [ink, fill] = contrast.origin(pair.styled);
+  return EXCEPTIONS.find((e) => e.file === pair.file && (!e.icon || pair.icon) && ink.includes(e.ink ?? '') && fill.includes(e.fill ?? ''));
+};
+
+const usedExceptions = new Set();
+for (const preset of contrast.PRESETS) {
+  test(`toda la letra de la app se lee en oscuro: ${preset}`, async () => {
+    for (const hover of [false, true]) {
+      const { pairs } = await contrast.audit({ preset, hover });
+      assert.ok(pairs.length > 35000, `solo se midieron ${pairs.length} parejas: el barrido dejó de encontrarlas`);
+      const failed = pairs.filter(unreadable).filter((pair) => {
+        const exception = exceptionOf(pair);
+        if (exception) usedExceptions.add(exception);
+        return !exception;
+      });
+      assert.deepEqual(failed.map(describe), []);
+    }
+  });
+}
+
+test('cada excepción del barrido sigue haciendo falta', () => {
+  assert.deepEqual(EXCEPTIONS.filter((e) => !usedExceptions.has(e)).map((e) => e.file), []);
+});
+
+/** Parejas ilegibles de una plantilla suelta con el CSS real de la app. */
+async function unreadableIn(template, { css, ...options } = {}) {
+  const { pairs } = await contrast.audit({ ...options, extra: { template, css } });
+  assert.ok(pairs.length, 'la muestra no midió nada');
+  return pairs.filter(unreadable).length;
+}
+
+/** El CSS de la app sin las reglas que nombran `name`: como estaba antes de arreglarlo. */
+async function cssWithout(name) {
+  const { css } = await contrast.prepare();
+  const root = postcss.parse(css);
+  root.walkRules((rule) => { if (rule.selector.includes('data-theme') && rule.selector.includes(name)) rule.remove(); });
+  return root.toString();
+}
+
+test('el barrido reconoce una letra `dark:` que el tema ya había invertido', async () => {
+  // POS, estado de la factura electrónica: `amber-300` en oscuro es café.
+  const pos = (ink) => `<div class="bg-amber-50"><p class="${ink}">Factura pendiente</p></div>`;
+  assert.equal(await unreadableIn(pos('text-amber-700/90 dark:text-amber-300/90')), 1);
+  assert.equal(await unreadableIn(pos('text-amber-700/90')), 0);
+  // Panel sin módulos y «¡Nivel desbloqueado!».
+  assert.equal(await unreadableIn('<div class="bg-surface"><p class="text-amber-900 dark:text-amber-200">Sin módulos</p></div>'), 1);
+  assert.equal(await unreadableIn('<div class="bg-surface"><p class="text-amber-900">Sin módulos</p></div>'), 0);
+});
+
+test('el barrido reconoce letra clara sobre un relleno o un degradado de color', async () => {
+  // Valoración de inventario: el blanco está en el recuadro y la cifra, en un hijo.
+  const total = '<div class="bg-gradient-to-r from-green-500 to-green-600 text-white"><p>Valor total</p></div>';
+  assert.equal(await unreadableIn(total), 0);
+  assert.equal(await unreadableIn(total, { globalCss: await cssWithout('from-green-500') }), 1);
+  // Mi suscripción: aviso de tienda suspendida.
+  const banner = (stop) => `<div style="background: linear-gradient(135deg, ${stop('#f87171')}, ${stop('#7f1d1d')})"><div class="bg-red-400/25"><span class="text-red-50">Suspendida</span></div></div>`;
+  const dimmed = (color) => `color-mix(in srgb, ${color} var(--dark-fill-share, 100%), #0f172a)`;
+  assert.equal(await unreadableIn(banner(dimmed)), 0);
+  assert.equal(await unreadableIn(banner((color) => color)), 1);
+  assert.equal(await unreadableIn(banner(dimmed), { globalCss: await cssWithout('bg-red-400/25') }), 1);
+});
+
+test('el barrido reconoce un fondo claro fijo y una variable que no existe', async () => {
+  const card = (fill) => unreadableIn('<div class="card-x"><p class="text-text-primary">Hola</p></div>', { css: `.card-x { background: ${fill}; }` });
+  assert.equal(await card('#fff'), 1);
+  assert.equal(await card('var(--no-existe, #fff)'), 1);
+  assert.equal(await card('var(--color-surface)'), 0);
+  assert.equal(await card('var(--dark-paper, #fff)'), 0);
+});
+
+test('las páginas comerciales reciben los mismos colores en claro y en oscuro', async () => {
+  const inks = async (mode) => {
+    const { pairs } = await contrast.audit({ mode, use: ['marketing'] });
+    return pairs.filter(unreadable).map((p) => `${p.file}:${p.line} ${p.ink} ${p.fill}`).sort();
+  };
+  assert.deepEqual(await inks('dark'), await inks('light'));
 });

@@ -204,7 +204,7 @@
 }
 
 .cnf-total-value--discount {
-  color: #059669;
+  color: var(--dark-ink-success, #059669);
 }
 
 .cnf-total-row--grand {

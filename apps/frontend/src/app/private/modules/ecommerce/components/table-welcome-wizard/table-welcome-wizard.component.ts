@@ -87,7 +87,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
               class="mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-2xl shadow-lg"
               style="background: var(--color-primary, #4f46e5);"
             >
-              <app-icon name="utensils" [size]="32" class="text-white" />
+              <app-icon name="utensils" [size]="32" class="text-white vx-on-primary" />
             </div>
           }
 
@@ -342,12 +342,12 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
     }
     .tw-option-desc {
       font-size: 0.8rem;
-      color: rgba(255, 255, 255, 0.72);
+      color: var(--dark-on-strong, rgba(255, 255, 255, 0.72));
     }
 
     .tw-option-chevron {
       flex: 0 0 auto;
-      color: rgba(255, 255, 255, 0.55);
+      color: var(--dark-on-strong, rgba(255, 255, 255, 0.55));
     }
 
     .tw-badge {

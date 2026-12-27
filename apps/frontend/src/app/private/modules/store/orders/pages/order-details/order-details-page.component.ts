@@ -7685,7 +7685,7 @@ export class OrderDetailsPageComponent {
   destinationBadgeClass(item: OrderItem): string {
     switch (item.fulfillment_destination) {
       case 'kds':
-        return 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:text-amber-200 dark:border-amber-500/40';
+        return 'bg-amber-50 text-amber-800 border-amber-300';
       case 'production':
         return 'bg-violet-50 text-violet-800 border-violet-300 dark:bg-violet-500/15 dark:text-violet-200 dark:border-violet-500/40';
       case 'stock':

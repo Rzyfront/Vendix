@@ -773,7 +773,7 @@ export function takeCashSessionReturnParam(): number | null {
       gap: 8px;
       padding: 10px 16px;
       background: rgba(var(--color-primary-rgb), 0.06);
-      color: rgb(var(--color-primary-rgb));
+      color: color-mix(in srgb, rgb(var(--color-primary-rgb)) var(--dark-ink-share, 100%), var(--color-text-primary));
       font-size: 13px;
     }
     .ai-saved-summary-content {

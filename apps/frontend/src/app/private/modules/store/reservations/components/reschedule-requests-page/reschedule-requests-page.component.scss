@@ -307,7 +307,7 @@
   border-color: var(--color-error, #dc2626);
   &:hover:not(:disabled) {
     background: var(--color-error, #dc2626);
-    color: #fff;
+    color: var(--dark-on-fill, #fff);
   }
   &:disabled { opacity: 0.6; cursor: not-allowed; }
 }
@@ -320,7 +320,7 @@
 }
 
 .btn-danger {
-  background: var(--color-error, #dc2626);
+  background: var(--dark-fill-error, var(--color-error, #dc2626));
   color: #fff;
   &:hover:not(:disabled) { background: #b91c1c; }
   &:disabled { opacity: 0.6; cursor: not-allowed; }

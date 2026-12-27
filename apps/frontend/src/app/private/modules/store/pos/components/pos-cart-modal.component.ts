@@ -1301,7 +1301,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .clear-btn {
         background: rgba(239, 68, 68, 0.08);
         border-color: rgba(239, 68, 68, 0.2);
-        color: rgb(220, 38, 38);
+        color: var(--dark-ink-error, rgb(220, 38, 38));
       }
 
       .clear-btn:hover:not(:disabled) {
@@ -1438,7 +1438,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
 
       .customer-action-icon-btn.remove:hover {
         background: rgba(239, 68, 68, 0.1);
-        color: rgb(220, 38, 38);
+        color: var(--dark-ink-error, rgb(220, 38, 38));
       }
 
       .customer-assign-btn {

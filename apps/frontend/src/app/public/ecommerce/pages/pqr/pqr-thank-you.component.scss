@@ -106,7 +106,7 @@ h1 {
   // Matches the store-admin PQR modal CTA + the public submit
   // button: same green-600 (#16a34a) so the three CTAs read as
   // one brand action.
-  background: #16a34a;
+  background: var(--dark-fill-success, #16a34a);
   color: #ffffff;
   padding: 0.75rem 1.5rem;
   border-radius: 8px;
@@ -147,7 +147,7 @@ h1 {
 
 .legal-note {
   margin: 0;
-  color: #94a3b8;
+  color: var(--dark-ink-soft, #94a3b8);
   font-size: 0.75rem;
   line-height: 1.4;
 }

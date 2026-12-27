@@ -417,8 +417,8 @@ select {
   }
 }
 
-/* Dark Theme */
-[data-theme="dark"] {
+/* Dark Theme. Las páginas comerciales de Vendix se quedan claras: no reciben estos tokens. */
+[data-theme="dark"]:where(:not([data-ui-marketing])) {
   /* Los widgets nativos (barras de scroll, selectores de fecha, autofill) no leen
      nuestros tokens: se pintan según `color-scheme`, que por defecto es `normal` y
      equivale a claro. Sin esto, cualquier contenedor con overflow en modo oscuro
@@ -435,7 +435,7 @@ select {
   --color-primary: #7ed7a5;
   --color-secondary: #2f6f4e;
   --color-accent: #06b6d4;
-  --color-destructive: #ef4444;
+  --color-destructive: #f87171;
   --color-border: rgba(255, 255, 255, 0.06);
   --color-ring: rgba(var(--color-primary-rgb), 0.28);
 
@@ -443,11 +443,11 @@ select {
   --color-primary-rgb: 126, 215, 165; /* #7ed7a5 */
   --color-secondary-rgb: 47, 111, 78; /* #2f6f4e */
   --color-accent-rgb: 6, 182, 212; /* #06b6d4 */
-  --color-destructive-rgb: 239, 68, 68;
+  --color-destructive-rgb: 248, 113, 113;
   --color-success-rgb: 34, 197, 94;
   --color-warning-rgb: 251, 146, 60;
   --color-info-rgb: 96, 165, 250;
-  --color-error-rgb: 239, 68, 68; /* #ef4444 */
+  --color-error-rgb: 248, 113, 113; /* #f87171 */
   --color-gaming-rgb: 167, 139, 250;
   --color-royal-rgb: 251, 191, 36;
   --color-muted-rgb: 154, 166, 178;
@@ -459,7 +459,7 @@ select {
   --color-success-light: rgba(34, 197, 94, 0.15);
   --color-accent-light: rgba(6, 182, 212, 0.15);
   --color-warning-light: rgba(251, 146, 60, 0.15);
-  --color-error-light: rgba(239, 68, 68, 0.15);
+  --color-error-light: rgba(248, 113, 113, 0.15);
   --color-info-light: rgba(96, 165, 250, 0.15);
   --color-gaming-light: rgba(167, 139, 250, 0.15);
   --color-royal-light: rgba(251, 191, 36, 0.15);
@@ -468,7 +468,9 @@ select {
   /* Semantic colors (Dark theme) */
   --color-success: #22c55e;
   --color-warning: #fb923c;
-  --color-error: #ef4444;
+  /* Un tono más claro que en claro, como `--color-info`: el rojo pleno no llegaba a
+     4,5 a 1 como letra sobre su propio tinte. Encima va `--dark-on-fill`. */
+  --color-error: #f87171;
   --color-danger: var(--color-error);
   --color-info: #60a5fa;
   --color-gaming: #a78bfa;
@@ -542,7 +544,7 @@ select {
   --color-input: var(--color-neutral-700);
   --color-muted-foreground: var(--color-text-muted);
   --color-accent-foreground: #0f1724;
-  --color-destructive-foreground: #ffffff;
+  --color-destructive-foreground: #0f172a;
   --radius-button: var(--radius-md);
   --radius-card: var(--radius-lg);
   --radius-input: var(--radius-md);
@@ -589,15 +591,70 @@ select {
   --dark-ink-info: var(--color-info-700);
   /* Letra sobre un relleno 600 o 700, que en oscuro es claro. */
   --dark-on-fill: #0f172a;
+  /* Lo mismo sobre el color de la tienda, y letra que se queda clara sobre un
+     relleno fuerte de color fijo. */
+  --dark-on-primary: var(--color-text-on-primary);
+  --dark-on-strong: #ffffff;
+  --dark-active-fill: var(--color-primary);
+  /* Cuánto queda de un color fijo escrito en TypeScript al usarlo de letra:
+     `color-mix(in srgb, X var(--dark-ink-share, 100%), var(--color-text-primary))`. */
+  --dark-ink-share: 35%;
+  /* Y cuánto queda al usarlo de fondo con letra blanca encima:
+     `color-mix(in srgb, X var(--dark-fill-share, 100%), #0f172a)`. */
+  --dark-fill-share: 30%;
+  --dark-ai-share: 0.4;
+  --dark-fill-success: #166534;
+  --dark-fill-error: #b91c1c;
+  /* Encabezados con el degradado de la tienda y letra blanca. */
+  --dark-hero: linear-gradient(135deg, color-mix(in srgb, var(--color-primary) 30%, #0f172a), #0f172a);
   --dark-tint-success: color-mix(in srgb, var(--color-success) 14%, var(--color-surface));
   --dark-tint-warning: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface));
   --dark-tint-error: color-mix(in srgb, var(--color-error) 14%, var(--color-surface));
+  --dark-tint-info: color-mix(in srgb, var(--color-info) 14%, var(--color-surface));
+  --dark-tint-pink: color-mix(in srgb, #ec4899 14%, var(--color-surface));
+  --dark-tint-violet: color-mix(in srgb, #8b5cf6 14%, var(--color-surface));
+  /* Velo claro al pasar el mouse sobre un fondo de color. */
+  --dark-veil: rgba(255, 255, 255, 0.16);
 }
 
 /* Letra sobre un tinte decorativo (morado, naranja, índigo). Solo Monocromo
    oscurece esos tintes en las hojas de los componentes; en los demás siguen claros. */
-[data-theme="dark"][data-theme-preset="monocromo"] {
+[data-theme="dark"][data-theme-preset="monocromo"]:where(:not([data-ui-marketing])) {
   --dark-ink-tint: var(--color-text-primary);
+}
+
+/* Aura, Monocromo y Vidrio pintan la superficie más clara que el estilo base (la flama,
+   el tono de la marca, los paneles translúcidos): los tonos de estado que en el base se
+   leen justo por encima de 4,5 a 1 ahí se quedaban cortos. Suben un paso. */
+[data-theme="dark"]:is([data-theme-preset="aura"], [data-theme-preset="monocromo"], [data-theme-preset="glass"]):where(:not([data-ui-marketing])) {
+  --color-error: #fdb8b8;
+  --color-error-rgb: 253, 184, 184;
+  --color-error-600: #fdb8b8;
+  --color-error-600-rgb: 253, 184, 184;
+  --color-error-700: #fecaca;
+  --color-error-700-rgb: 254, 202, 202;
+  --color-destructive: #fdb8b8;
+  --color-destructive-rgb: 253, 184, 184;
+  --color-success: #4ade80;
+  --color-success-rgb: 74, 222, 128;
+  --color-warning: #fdba74;
+  --color-warning-rgb: 253, 186, 116;
+  --color-info: #93c5fd;
+  --color-info-rgb: 147, 197, 253;
+  --color-permission-on-tint: color-mix(in srgb, var(--color-permission) 35%, var(--color-text-primary));
+  --dark-ink-share: 20%;
+  --dark-glow-share: 30%;
+  --color-gaming: #c4b5fd;
+  --color-gaming-rgb: 196, 181, 253;
+}
+
+/* Y la letra de apoyo, donde el fondo lleva color. Monocromo trae la suya. */
+[data-theme="dark"]:is([data-theme-preset="aura"], [data-theme-preset="glass"]):where(:not([data-ui-marketing])) {
+  --color-text-secondary: #c3ced9;
+  --color-text-secondary-rgb: 195, 206, 217;
+  --color-text-muted: #c3ced9;
+  --color-text-muted-rgb: 195, 206, 217;
+  --color-neutral-500-rgb: 195, 206, 217;
 }
 
 /* Siguen claros aunque el tema sea oscuro: lo impreso, las páginas comerciales,
@@ -1175,9 +1232,9 @@ footer {
   font-weight: 700;
   background: linear-gradient(
     90deg,
-    rgba(var(--color-primary-rgb), 1),
-    rgba(56, 189, 248, 1),
-    rgba(var(--color-primary-rgb), 1)
+    color-mix(in srgb, rgb(var(--color-primary-rgb)) var(--dark-ink-share, 100%), var(--color-text-primary)),
+    var(--dark-ink-info, rgba(56, 189, 248, 1)),
+    color-mix(in srgb, rgb(var(--color-primary-rgb)) var(--dark-ink-share, 100%), var(--color-text-primary))
   );
   background-size: 200% 100%;
   animation: ai-plan-shimmer 2.4s ease-in-out infinite;
@@ -1437,9 +1494,11 @@ input[type='range'].roi-range::-moz-range-thumb {
 }
 
 html[data-theme="dark"][data-theme-preset="aura"] {
-  --aura-a1: 0.28;
-  --aura-a2: 0.085;
-  --aura-a3: 0.23;
+  /* Con 0.28 y 0.23 el pico de la flama aclaraba la tarjeta hasta dejar la letra de apoyo
+     y la de la marca por debajo de 4,5 a 1 (QUI-1414). */
+  --aura-a1: 0.19;
+  --aura-a2: 0.06;
+  --aura-a3: 0.16;
 }
 
 /* Por qué el alpha del secundario es ~3× menor que el del primario y no la
@@ -1508,6 +1567,14 @@ $aura-surfaces: 'app-card > div, .card, .bg-surface, [class*="bg-[var(--color-su
    componente (`<app-stats><div class="stat-card">`), así que todas son
    :nth-child(1) y el índice real vive en el host. La segunda variante
    (`:nth-child(2n) > superficie`) lee ese índice desde el wrapper. */
+/* Una superficie dentro de otra no siempre trae fondo propio: en oscuro las dos flamas se
+   sumaban y aclaraban el fondo hasta borrar la letra de apoyo (QUI-1414). */
+html[data-theme="dark"][data-theme-preset="aura"] :is(#{$aura-surfaces}) :is(#{$aura-surfaces}) {
+  --aura-a1: 0.08;
+  --aura-a2: 0.03;
+  --aura-a3: 0.07;
+}
+
 [data-theme-preset="aura"] :is(#{$aura-surfaces}):nth-child(2n),
 [data-theme-preset="aura"] :nth-child(2n) > :is(#{$aura-surfaces}) {
   animation-delay: -5s;
@@ -2436,3 +2503,9 @@ html:has(body > .waybox-modal:not([hidden])) body {
 /* ── Contraste y movimiento por persona (QUI-1395) ──
    Después del volumen: sus textos legibles son el piso y este los sube. */
 @include meta.load-css('styles/reading-preferences');
+
+/* Color de estado escrito en TypeScript y usado de letra: va en `--vx-ink`. En claro
+   sale tal cual; en oscuro se acerca al texto del tema para leerse (QUI-1414). */
+.vx-ink {
+  color: color-mix(in srgb, var(--vx-ink) var(--dark-ink-share, 100%), var(--color-text-primary));
+}

@@ -46,7 +46,7 @@ export interface StoreHomeDomainFallback {
           >
             <a
               routerLink="/auth/login"
-              class="inline-flex min-h-12 items-center justify-center rounded-xl px-8 py-3 text-base font-semibold text-white shadow-sm transition hover:shadow-md"
+              class="inline-flex min-h-12 items-center justify-center rounded-xl px-8 py-3 text-base font-semibold text-white vx-on-primary shadow-sm transition hover:shadow-md"
               [style.background]="buttonColor()"
               data-testid="store-home-login"
             >
@@ -95,7 +95,7 @@ export interface StoreHomeDomainFallback {
           <a
             routerLink="/auth/login"
             class="mt-8 inline-flex min-h-12 items-center justify-center rounded-xl vx-keep-white bg-white px-8 py-3 text-base font-semibold shadow-sm transition hover:shadow-md"
-            [style.color]="buttonColor()"
+            [style.color]="'var(--dark-on-fill, ' + buttonColor() + ')'"
             data-testid="store-home-login"
           >
             Ingresar a la plataforma
@@ -194,9 +194,11 @@ export class StoreHomeViewComponent {
   readonly heroBackground = computed(() => {
     const primary = this.primary() ?? 'var(--color-primary)';
     const secondary = this.home()?.branding.secondary_color;
+    // En oscuro se apaga para que se lea el blanco; en claro la mezcla es el 100 %.
+    const darken = (color: string) => `color-mix(in srgb, ${color} var(--dark-fill-share, 100%), #0f172a)`;
     return secondary
-      ? `linear-gradient(135deg, ${primary}, ${secondary})`
-      : primary;
+      ? `linear-gradient(135deg, ${darken(primary)}, ${darken(secondary)})`
+      : darken(primary);
   });
 
   readonly buttonColor = computed(() => this.primary() ?? 'var(--color-primary)');

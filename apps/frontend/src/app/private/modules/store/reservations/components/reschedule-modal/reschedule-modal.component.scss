@@ -80,7 +80,7 @@
   height: 18px;
   border-radius: 9px;
   background: var(--color-warning, #f59e0b);
-  color: #fff;
+  color: var(--dark-on-fill, #fff);
   font-size: 10px;
   font-weight: 600;
   padding: 0 4px;
@@ -215,6 +215,10 @@
       background: #22c55e;
       color: var(--dark-on-fill, #fff);
       border-color: #16a34a;
+
+      &:hover:not(:disabled) {
+        background: #dcfce7;
+      }
     }
   }
 

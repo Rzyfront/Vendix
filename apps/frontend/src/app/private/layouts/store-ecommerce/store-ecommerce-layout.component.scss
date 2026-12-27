@@ -68,7 +68,7 @@
     font-size: var(--fs-xs);
     padding: 0.12rem 0.6rem;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.6);
+    background: var(--dark-paper-soft, rgba(255, 255, 255, 0.6));
     box-shadow: inset 0 0 0 1px currentColor;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -185,7 +185,7 @@
   width: 30px;
   height: 30px;
   border-radius: var(--radius-pill, 999px);
-  background: rgba(255, 255, 255, 0.6);
+  background: var(--dark-paper-soft, rgba(255, 255, 255, 0.6));
   box-shadow: inset 0 0 0 1px currentColor;
   color: inherit;
 
@@ -895,7 +895,7 @@
   align-items: center;
   gap: 0.35rem;
   padding: 0.25rem 0.55rem;
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--dark-paper-soft, rgba(255, 255, 255, 0.55));
   border-radius: 999px;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
@@ -1083,7 +1083,7 @@
       top: -2px;
       right: -2px;
       background: var(--color-error);
-      color: white;
+      color: var(--dark-on-fill, white);
       font-size: 0.6rem;
       font-weight: 800;
       min-width: 16px;
@@ -1162,7 +1162,7 @@
       top: -2px;
       right: -2px;
       background: var(--color-error); // High contrast red
-      color: white;
+      color: var(--dark-on-fill, white);
       font-size: 0.6rem;
       font-weight: 800;
       min-width: 16px;
@@ -1702,7 +1702,7 @@
       .mobile-badge {
         margin-left: auto;
         background: var(--color-error);
-        color: white;
+        color: var(--dark-on-fill, white);
         font-size: 0.65rem;
         font-weight: 700;
         min-width: 18px;

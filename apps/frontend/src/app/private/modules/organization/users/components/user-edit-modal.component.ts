@@ -220,19 +220,19 @@ import {
             </h4>
             <div class="grid grid-cols-2 gap-4 text-sm">
               <div>
-                <span class="text-gray-500 dark:text-gray-400">ID:</span>
+                <span class="text-gray-500">ID:</span>
                 <span class="ml-2 text-gray-900">{{
                   user()?.id
                 }}</span>
               </div>
               <div>
-                <span class="text-gray-500 dark:text-gray-400">Creado:</span>
+                <span class="text-gray-500">Creado:</span>
                 <span class="ml-2 text-gray-900">{{
                   formatDate(user()?.created_at ?? '')
                 }}</span>
               </div>
               <div>
-                <span class="text-gray-500 dark:text-gray-400">Email Verificado:</span>
+                <span class="text-gray-500">Email Verificado:</span>
                 <span
                   class="ml-2"
                   [class]="user()?.email_verified ? 'text-green-600' : 'text-yellow-600'"
@@ -241,7 +241,7 @@ import {
                 </span>
               </div>
               <div>
-                <span class="text-gray-500 dark:text-gray-400">2FA:</span>
+                <span class="text-gray-500">2FA:</span>
                 <span
                   class="ml-2"
                   [class]="user()?.two_factor_enabled ? 'text-green-600' : 'text-gray-600'"
@@ -251,13 +251,13 @@ import {
               </div>
               @if (user()?.phone) {
                 <div>
-                  <span class="text-gray-500 dark:text-gray-400">Teléfono:</span>
+                  <span class="text-gray-500">Teléfono:</span>
                   <span class="ml-2 text-gray-900">{{ user()?.phone }}</span>
                 </div>
               }
               @if (user()?.document_number) {
                 <div>
-                  <span class="text-gray-500 dark:text-gray-400">Documento:</span>
+                  <span class="text-gray-500">Documento:</span>
                   <span class="ml-2 text-gray-900">
                     {{ user()?.document_type }} {{ user()?.document_number }}
                   </span>

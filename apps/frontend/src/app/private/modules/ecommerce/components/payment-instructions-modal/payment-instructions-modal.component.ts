@@ -521,7 +521,7 @@ type InstructionField = {
         font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.04em;
-        color: #9ca3af;
+        color: var(--dark-ink-soft, #9ca3af);
       }
 
       .pi-field-value-wrap {

@@ -130,6 +130,7 @@ interface OrderWorkflowStep {
                     [class.bg-emerald-100]="step.status === 'done'"
                     [class.text-emerald-700]="step.status === 'done'"
                     [style.background-color]="step.status === 'active' ? 'var(--color-primary)' : null"
+                    [class.vx-on-primary]="step.status === 'active'"
                     [class.text-white]="step.status === 'active'"
                     [class.bg-gray-100]="step.status === 'waiting'"
                     [class.text-gray-500]="step.status === 'waiting'"
@@ -149,7 +150,7 @@ interface OrderWorkflowStep {
                     [class.bg-emerald-50]="step.status === 'done'"
                     [class.text-emerald-700]="step.status === 'done'"
                     [style.background-color]="step.status === 'active' ? 'color-mix(in srgb, var(--color-primary) 12%, transparent)' : null"
-                    [style.color]="step.status === 'active' ? 'var(--color-primary)' : null"
+                    [style.color]="step.status === 'active' ? 'color-mix(in srgb, var(--color-primary) var(--dark-ink-share, 100%), var(--color-text-primary))' : null"
                     [class.bg-gray-100]="step.status === 'waiting'"
                     [class.text-gray-500]="step.status === 'waiting'"
                   >{{ step.statusLabel }}</span>
@@ -191,7 +192,8 @@ interface OrderWorkflowStep {
                   [class.bg-emerald-100]="step.status === 'done'"
                   [class.text-emerald-700]="step.status === 'done'"
                   [style.background-color]="step.status === 'active' ? 'var(--color-primary)' : null"
-                  [class.text-white]="step.status === 'active'"
+                  [class.vx-on-primary]="step.status === 'active'"
+                    [class.text-white]="step.status === 'active'"
                   [class.bg-gray-100]="step.status === 'waiting'"
                   [class.text-gray-500]="step.status === 'waiting'"
                 >
@@ -208,7 +210,8 @@ interface OrderWorkflowStep {
                       [class.bg-emerald-100]="step.status === 'done'"
                       [class.text-emerald-800]="step.status === 'done'"
                       [style.background-color]="step.status === 'active' ? 'var(--color-primary)' : null"
-                      [class.text-white]="step.status === 'active'"
+                      [class.vx-on-primary]="step.status === 'active'"
+                    [class.text-white]="step.status === 'active'"
                       [class.bg-gray-100]="step.status === 'waiting'"
                       [class.text-gray-600]="step.status === 'waiting'"
                     >{{ step.statusLabel }}</span>

@@ -694,14 +694,291 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
   }
 }
 
-/* Rótulo blanco sobre un relleno que en oscuro se aclara (QUI-1414). */
-#{$dark} :is(.bg-green-600, .bg-emerald-600, .bg-blue-500, .bg-blue-600, .from-blue-600, .bg-red-600, .bg-slate-900).text-white {
+/* Rótulo blanco sobre un relleno que en oscuro se aclara (QUI-1414): los tonos 500 a
+   900 de las paletas que se invierten y los rellenos semánticos. */
+$light-fills: '.bg-green-500, .bg-green-600, .bg-green-700, .bg-emerald-500, .bg-emerald-600, .bg-emerald-700, .bg-blue-500, .bg-blue-600, .bg-blue-700, .bg-red-500, .bg-red-600, .bg-red-700, .bg-amber-500, .bg-amber-600, .bg-amber-700, .bg-slate-700, .bg-slate-800, .bg-slate-900, .bg-gray-700, .bg-gray-800, .bg-gray-900, .bg-success, .bg-warning, .bg-error, .bg-info, .bg-destructive, [class~="bg-[var(--color-success)]"], [class~="bg-[var(--color-warning)]"], [class~="bg-[var(--color-error)]"], [class~="bg-[var(--color-info)]"], [class~="bg-[var(--color-error,#dc2626)]"], .from-blue-600, .from-blue-500.to-blue-700, .from-green-500, .from-amber-500, .from-emerald-500, .vx-light-fill, [class~="bg-[#25D366]"]';
+/* Rellenos con el color de la tienda. */
+$primary-fills: '.bg-primary, .bg-primary-500, .bg-primary-600, .from-primary-500, .vx-on-primary, [class~="bg-[var(--color-primary)]"], [class~="bg-[var(--tone)]"]';
+/* Lo que va dentro del relleno, salvo lo que ya trae su propio fondo. */
+$no-own-fill: ':not([class*="bg-"]:not([class*="bg-white/"]), [class*="from-"])';
+
+#{$dark} :is(#{$light-fills}).text-white,
+#{$dark} :is(#{$light-fills}) :is(.text-white, [class*="text-white/"])#{$no-own-fill} {
   color: var(--dark-on-fill);
+}
+
+/* La letra de apoyo de esos mismos rellenos, escrita en el tono 100. */
+#{$dark} :is(#{$light-fills}) :is(.text-blue-100, .text-green-100, .text-emerald-100, .text-red-100, .text-amber-100) {
+  color: inherit;
 }
 
 /* El mismo relleno cuando solo aparece al pasar el mouse por la tarjeta. */
 #{$dark} .group:hover [class~="group-hover:bg-green-600"][class~="group-hover:text-white"] {
   color: var(--dark-on-fill);
+}
+
+/* Letra que en claro ya es tenue y en oscuro se perdía (QUI-1414). */
+:where(#{$dark}) {
+  :is([class~="text-text-secondary/50"], [class~="text-text-secondary/60"], [class~="text-text-secondary/70"], [class~="text-text-secondary/80"]) {
+    color: var(--color-text-secondary);
+  }
+
+  :is(.text-gray-300, .text-slate-300) {
+    color: var(--color-text-muted);
+  }
+
+  :is(.text-primary-800, .text-primary-900) {
+    color: var(--vx-primary-text);
+  }
+}
+
+/* `neutral`, `zinc` y `stone` no siguen el modo: letra oscura fija sobre fondo del
+   tema, o letra del tema sobre gris claro fijo. */
+@each $gray in ('neutral', 'zinc', 'stone') {
+  :where(#{$dark}) {
+    :is(.text-#{$gray}-400, .text-#{$gray}-500):where(:not([class*="dark:text-"], .vx-keep-white *)) {
+      color: var(--color-text-muted);
+    }
+
+    :is(.text-#{$gray}-600, .text-#{$gray}-700):where(:not([class*="dark:text-"], .vx-keep-white *)) {
+      color: var(--color-text-secondary);
+    }
+
+    :is(.text-#{$gray}-800, .text-#{$gray}-900):where(:not([class*="dark:text-"], .vx-keep-white *)) {
+      color: var(--color-text-primary);
+    }
+
+    .bg-#{$gray}-50:where(:not([class*="dark:bg-"], .vx-keep-white, .vx-keep-white *)) {
+      background-color: rgb(var(--color-neutral-50-rgb));
+    }
+
+    :is(.bg-#{$gray}-100, .bg-#{$gray}-200):where(:not([class*="dark:bg-"], .vx-keep-white, .vx-keep-white *)) {
+      background-color: rgb(var(--color-neutral-200-rgb));
+    }
+  }
+}
+
+/* `bg-muted` sale del gris de la letra de apoyo: en oscuro era un gris medio donde esa
+   misma letra no se leía. Queda como un velo tenue. */
+@each $name, $alpha in ('bg-muted': 14%, 'bg-muted/50': 12%, 'bg-muted/40': 10%, 'bg-muted/30': 8%, 'bg-muted/20': 7%, 'bg-muted/10': 5%) {
+  :where(#{$dark}) [class~="#{$name}"],
+  #{$dark} [class~="hover:#{$name}"]:hover {
+    background-color: rgb(148 163 184 / #{$alpha});
+  }
+}
+
+/* Blanco con el índigo 500 se quedaba en 4,47. */
+:where(#{$dark}) .bg-indigo-500 {
+  background-color: #4f46e5;
+}
+
+/* Rótulo blanco sobre un relleno con el color de la tienda, o dentro de él. */
+#{$dark} .vx-on-primary,
+#{$dark} :is(#{$primary-fills}).text-white,
+#{$dark} :is(#{$primary-fills}) :is(.text-white, [class*="text-white/"], [class~="text-[var(--color-accent)]"], .text-primary-foreground)#{$no-own-fill},
+#{$dark} :is(#{$primary-fills}, .logo-placeholder).text-primary-foreground,
+#{$dark} .logo-placeholder .text-primary-foreground,
+#{$dark} .group:hover [class~="group-hover:bg-primary"][class~="group-hover:text-white"],
+#{$dark} :is(.menu-item.active, .submenu-item .active) .menu-plan-lock {
+  color: var(--color-text-on-primary);
+}
+
+/* Pie de página pintado con el color del texto, que en oscuro es claro. */
+#{$dark} [class~="bg-[var(--color-text-primary)]"] [class*="text-white/"] {
+  color: var(--dark-on-fill);
+}
+
+/* Letra de apoyo sobre un tono 100, y tonos 600 que ahí se quedan a medias. */
+:where(#{$dark}) :is(.bg-amber-100, .bg-red-100, .bg-green-100, .bg-emerald-100, .bg-blue-100) :is(.text-text-secondary, .text-text-muted, .text-gray-400, .text-gray-500, .text-gray-600) {
+  color: var(--color-text-primary);
+}
+
+:where(#{$dark}) [class*="bg-muted"] .bg-muted.text-text-secondary,
+:where(#{$dark}) .bg-warning-light .text-text-secondary {
+  color: var(--color-text-primary);
+}
+
+:where(#{$dark}) :is(.bg-info-light, [class~="bg-[var(--color-info-light)]"])[class~="text-[var(--color-info)]"],
+:where(#{$dark}) :is(.bg-info-light, [class~="bg-[var(--color-info-light)]"]) [class~="text-[var(--color-info)]"] {
+  color: var(--dark-ink-info);
+}
+
+/* Tintas que en claro van a media opacidad. */
+:where(#{$dark}) :is([class~="text-primary/60"], [class~="text-primary/70"], [class~="text-primary/80"], [class~="text-primary-600/70"], [class~="text-primary-600/80"]) {
+  color: var(--vx-primary-text);
+}
+
+:where(#{$dark}) [class~="text-error/60"] {
+  color: var(--color-error);
+}
+
+:where(#{$dark}) [class~="text-warning/60"] {
+  color: var(--color-warning);
+}
+
+:where(#{$dark}) [class~="text-red-700/80"],
+:where(#{$dark}) [class~="bg-[var(--color-primary-light)]"] :is([class~="text-[var(--color-error)]"], [class~="text-[var(--color-error-600)]"]),
+:where(#{$dark}) [class~="bg-[var(--color-primary-light)]"]:is([class~="text-[var(--color-error)]"], [class~="text-[var(--color-error-600)]"]) {
+  color: var(--dark-ink-error);
+}
+
+:where(#{$dark}) [class*="bg-[color-mix(in_srgb,var(--color-success)"][class~="text-[var(--color-success)]"] {
+  color: var(--dark-ink-success);
+}
+
+:where(#{$dark}) [class*="bg-[color-mix(in_srgb,var(--color-warning)"][class~="text-[var(--color-warning)]"] {
+  color: var(--dark-ink-warning);
+}
+
+/* Los otros tres estilos pintan la tarjeta más clara: los tonos 400 y 500 de estado, que
+   en el base se leen, ahí suben un paso, y la letra de marca se acerca a la del tema. */
+$lifted: '#{$dark}:is([data-theme-preset="aura"], [data-theme-preset="monocromo"], [data-theme-preset="glass"])';
+
+#{$lifted} {
+  --vx-primary-text: color-mix(in srgb, var(--readable-primary-text, var(--color-primary)) 50%, var(--color-text-primary));
+
+  [class~="hover:text-red-500"]:hover {
+    color: var(--color-error);
+  }
+}
+
+:where(#{$lifted}) :is(.text-red-400, .text-red-500) {
+  color: var(--color-error);
+}
+
+:where(#{$lifted}) .text-blue-400 {
+  color: var(--color-info);
+}
+
+:where(#{$lifted}) .text-orange-400 {
+  color: #fdba74;
+}
+
+:where(#{$lifted}) .text-yellow-400 {
+  color: #fde047;
+}
+
+:where(#{$lifted}) [class~="bg-gray-500/20"],
+:where(#{$dark}) [class~="bg-[var(--color-primary-light)]"] [class~="bg-[var(--color-primary-light)]"] {
+  color: var(--color-text-primary);
+}
+
+/* El ícono de estas etiquetas hereda el color del recuadro. */
+:where(#{$dark}) .bg-blue-700 {
+  color: var(--dark-on-fill);
+}
+
+/* El azul 500 se aclara con el tema y el índigo no: con blanco encima, los dos oscuros. */
+#{$dark} .from-blue-500.to-indigo-600 {
+  --tw-gradient-from: #2563eb;
+}
+
+/* Vidrio volvía translúcido el relleno de lo que está activo o bajo el mouse, y el
+   rótulo oscuro quedaba sobre el fondo oscuro. */
+#{$dark}[data-theme-preset="glass"] {
+  .chip--active,
+  :is([class~="hover:bg-primary"], [class~="hover:bg-[var(--color-primary)]"]):hover {
+    background-color: var(--color-primary);
+  }
+
+  [class~="bg-[#DCF8C6]"] .bg-gray-50 {
+    background-color: var(--color-surface);
+  }
+}
+
+/* Al pasar el mouse la letra bajaba a un tono oscuro fijo. */
+#{$dark} {
+  :is([class~="hover:text-indigo-700"], [class~="hover:text-indigo-800"], [class~="hover:text-purple-900"]):hover,
+  .group:hover [class~="group-hover:text-indigo-800"] {
+    color: #c7d2fe;
+  }
+
+  :is([class~="hover:text-rose-600"], [class~="hover:text-rose-700"]):hover {
+    color: #fda4af;
+  }
+
+  :is([class~="hover:text-secondary"], [class~="hover:text-[var(--color-secondary)]"]):hover {
+    color: color-mix(in srgb, var(--color-secondary) var(--dark-ink-share), var(--color-text-primary));
+  }
+
+  [class~="hover:text-gray-300"]:hover {
+    color: #cbd5e1;
+  }
+
+  [class~="hover:bg-blue-100"]:hover .text-blue-400 {
+    color: rgb(var(--color-info-700-rgb));
+  }
+
+  [class~="hover:bg-red-200"].text-red-700:hover {
+    color: rgb(var(--color-error-800-rgb));
+  }
+}
+
+#{$dark} :is([class~="hover:bg-red-600"], [class~="hover:bg-red-700"]).text-white:hover {
+  color: var(--dark-on-fill);
+}
+
+#{$dark} .bg-accent.text-white {
+  color: var(--color-accent-foreground);
+}
+
+:where(#{$dark}) .bg-red-100 .text-red-600,
+:where(#{$dark}) .bg-red-100.text-red-600,
+:where(#{$dark}) .bg-red-50 [class~="text-red-600/80"] {
+  color: rgb(var(--color-error-700-rgb));
+}
+
+/* Insignias escritas en el tono 400, que en oscuro es de los apagados. */
+@each $hue, $tone in ('green': 'success', 'blue': 'info', 'red': 'error', 'amber': 'warning') {
+  :where(#{$dark}) [class~="bg-#{$hue}-500/20"].text-#{$hue}-400 {
+    color: rgb(var(--color-#{$tone}-700-rgb));
+  }
+}
+
+#{$dark} .bg-amber-400.text-amber-900 {
+  color: var(--dark-on-fill);
+}
+
+/* El color secundario de la tienda es un verde profundo: de letra se aclara. */
+:where(#{$dark}) .text-secondary {
+  color: color-mix(in srgb, var(--color-secondary) var(--dark-ink-share), var(--color-text-primary));
+}
+
+/* Bloque nocturno de la página de la tienda: su degradado no se invierte. */
+#{$dark} .from-slate-900.via-slate-800 {
+  background-image: linear-gradient(to bottom right, #0f172a, #1e293b, #0f172a);
+}
+
+/* Burbuja del cliente y rótulo del chat de la tienda, con los colores de WhatsApp. */
+#{$dark} [class~="bg-[#DCF8C6]"].text-gray-900 {
+  color: var(--dark-on-fill);
+
+  .bg-gray-50 {
+    color: var(--color-text-primary);
+  }
+}
+
+#{$dark} [class~="text-[#075E54]"] {
+  color: var(--dark-ink-success);
+}
+
+/* Pie del menú lateral: el velo del color de la tienda tapaba sus letras. */
+#{$dark} .footer-block-gradient-primary {
+  background-image: linear-gradient(135deg, rgb(var(--color-primary-rgb) / 12%), rgb(var(--color-primary-rgb) / 22%) 50%, rgb(var(--color-primary-rgb) / 12%));
+
+  .footer-info-label {
+    color: var(--color-text-primary);
+  }
+}
+
+/* Página de la tienda: el recuadro con el color de la marca conserva su letra, y la
+   sección clara no se oscurece al pasar el mouse. */
+#{$dark} .ap-cta-box :is(h2, p):not(#sin-id) {
+  color: inherit;
+}
+
+#{$dark} .ap-section--on-light [class~="hover:bg-surface-secondary"]:hover {
+  background-color: #f1f5f9;
 }
 
 /* Degradados que pasan por blanco (QUI-1414): tarjetas y encabezados con texto claro
@@ -791,9 +1068,9 @@ $dark-surface: #0f1724;
   }
 }
 
-/* Los tintes de monocromo son más claros: la letra sube un tono. */
+/* Los tintes de los otros tres estilos son más claros: la letra sube un tono. */
 @each $name, $tones in $hues {
-  :where(#{$dark}[data-theme-preset="monocromo"]) :is(.text-#{$name}-500, .text-#{$name}-600):where(:not([class*="dark:text-"], .vx-keep-white *)) {
+  :where(#{$lifted}) :is(.text-#{$name}-500, .text-#{$name}-600):where(:not([class*="dark:text-"], .vx-keep-white *)) {
     color: list.nth($tones, 3);
   }
 }
@@ -801,6 +1078,10 @@ $dark-surface: #0f1724;
 /* Letra clara sobre el aviso de color de la suscripción: no es un tinte. */
 #{$dark} :is(.text-orange-50, .text-orange-100) {
   color: #ffedd5;
+}
+
+#{$dark} :is([class~="bg-red-400/25"], [class~="bg-amber-400/20"]) :is(.text-red-50, .text-red-100, .text-amber-50, .text-amber-100) {
+  color: #fff;
 }
 
 /* Monocromo tiñe todo `bg-white` desde styles.scss: el papel vuelve a ser blanco. */

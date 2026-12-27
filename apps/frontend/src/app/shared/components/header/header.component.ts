@@ -388,7 +388,7 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
           var(--color-primary) 0%,
           var(--color-primary-dark, var(--color-primary)) 100%
         );
-        color: white;
+        color: var(--dark-on-primary, white);
       }
     `,
   ],

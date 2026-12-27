@@ -100,10 +100,10 @@ interface RoleScopeGroup {
               @for (item of assignments(); track item.assignment_id) {
                 <li class="flex items-center justify-between gap-3 py-2">
                   <div class="min-w-0 flex items-center gap-2">
-                    <app-icon
+                    <app-icon class="vx-ink"
                       [name]="scopeIcon(item.role?.scope)"
                       size="16"
-                      [style.color]="scopeColor(item.role?.scope)"
+                      [style.--vx-ink]="scopeColor(item.role?.scope)"
                     ></app-icon>
                     <div class="min-w-0">
                       <p class="text-sm text-text-primary truncate">
@@ -154,14 +154,14 @@ interface RoleScopeGroup {
               @for (group of roleGroups(); track group.scope) {
                 <div class="flex flex-col gap-1">
                   <div class="flex items-center gap-2">
-                    <app-icon
+                    <app-icon class="vx-ink"
                       [name]="group.icon"
                       size="14"
-                      [style.color]="group.color"
+                      [style.--vx-ink]="group.color"
                     ></app-icon>
                     <span
-                      class="text-xs font-semibold uppercase tracking-wide"
-                      [style.color]="group.color"
+                      class="vx-ink text-xs font-semibold uppercase tracking-wide"
+                      [style.--vx-ink]="group.color"
                     >
                       {{ group.label }} ({{ group.roles.length }})
                     </span>

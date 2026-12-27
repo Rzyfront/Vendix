@@ -98,8 +98,8 @@ type RoleDetailTab = 'general' | 'users';
             <app-icon
               name="lock"
               [size]="16"
-              class="mt-0.5"
-              [style.color]="scopeColor()"
+              class="vx-ink mt-0.5"
+              [style.--vx-ink]="scopeColor()"
             ></app-icon>
             <span class="text-sm text-[var(--color-text-primary)]">
               {{ readOnlyReason() }}

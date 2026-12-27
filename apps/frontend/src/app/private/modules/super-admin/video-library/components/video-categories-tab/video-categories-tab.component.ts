@@ -75,14 +75,14 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
                   </div>
                   <span
                     class="text-[10px] font-bold px-2 py-0.5 rounded-full"
-                    [class]="cat.is_active ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400' : 'bg-neutral-100 text-neutral-500'"
+                    [class]="cat.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-neutral-100 text-neutral-500'"
                   >
                     {{ cat.is_active ? 'Activa' : 'Inactiva' }}
                   </span>
                 </div>
 
                 @if (cat.description) {
-                  <p class="text-xs text-neutral-500 dark:text-neutral-400 mt-2.5 line-clamp-2">
+                  <p class="text-xs text-neutral-500 dark:text-neutral-300 mt-2.5 line-clamp-2">
                     {{ cat.description }}
                   </p>
                 }

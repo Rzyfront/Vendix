@@ -126,7 +126,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
         flex-shrink: 0;
         border-radius: 0.65rem;
         background: rgba(16, 185, 129, 0.12);
-        color: #059669;
+        color: var(--dark-ink-success, #059669);
       }
       .promo-body {
         display: flex;
