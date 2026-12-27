@@ -151,7 +151,10 @@ src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.t
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/customers/customer-bulk-filters.spec.ts
+src/domains/store/customers/customers-bulk-edit.service.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
+src/domains/store/customers/dto/bulk-edit-customers.coverage.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.deliver.spec.ts
@@ -432,8 +435,8 @@ src/domains/store/reservations/providers/providers.service.spec.ts
 src/domains/store/reservations/rental-prepay/rental-prepay.service.spec.ts
 src/domains/store/reservations/reservation-deposits.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
-src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/reservations/reservations.station-length.spec.ts
+src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
@@ -555,9 +558,9 @@ src/email/email.service.spec.ts
 src/email/outbound-log/delivery-reason.spec.ts
 src/email/outbound-log/email-send-sites.audit.spec.ts
 src/email/outbound-log/outbound-email-recorder.service.spec.ts
+src/jobs/ap-aging-update.job.spec.ts
 src/jobs/booking-proximity.job.spec.ts
 src/jobs/booking-reminders.job.spec.ts
 src/jobs/membership-aforo.job.spec.ts
-src/jobs/ap-aging-update.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts

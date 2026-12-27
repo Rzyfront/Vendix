@@ -88,7 +88,7 @@ export class CustomersBulkEditController {
    */
   @ApiOperation({
     summary:
-      'Aplicar una edición masiva sobre varios clientes a la vez: datos de la persona, datos fiscales, tarifa y etiquetas CRM',
+      'Aplicar una edición masiva sobre varios clientes a la vez: datos de la persona, datos fiscales, tarifa, etiquetas, segmentos, canal, responsable, permisos y estado',
   })
   @Post()
   @Permissions('store:customers:update')
@@ -112,6 +112,19 @@ export class CustomersBulkEditController {
     return this.responseService.updated(
       result,
       'Edición masiva completada exitosamente',
+    );
+  }
+
+  /** Listas de la tienda para los filtros y los cambios, y qué puede usar. */
+  @ApiOperation({
+    summary:
+      'Listar ciudades, departamentos, segmentos y responsables para la edición masiva de clientes',
+  })
+  @Get('options')
+  @Permissions('store:customers:read')
+  async options(@Req() request: AuthenticatedRequest) {
+    return this.responseService.success(
+      await this.customersBulkEditService.options(this.requireStoreId(request)),
     );
   }
 
@@ -173,13 +186,18 @@ export class CustomersBulkEditController {
     storeId: number,
     filters: BulkCustomerFilterDto,
   ): Promise<BulkCustomerFilters> {
-    const segmentIds = filters.segment_ids ?? [];
+    const segmentIds = [...new Set(filters.segment_ids ?? [])];
     if (segmentIds.length === 0) {
       return filters;
     }
 
     const saved = await this.customersService.segmentsOfStore(storeId, segmentIds);
-    const ids = new Set<number>();
+    const matchAll = filters.segment_match === 'all';
+    // Un segmento que ya no existe no lo cumple nadie.
+    if (matchAll && saved.length < segmentIds.length) {
+      return { ...filters, customer_ids: [] };
+    }
+    let ids: Set<number> | undefined;
     const now = new Date();
     for (const segment of saved) {
       const resolved = await this.segmentQuery.resolveSaved(
@@ -190,11 +208,15 @@ export class CustomersBulkEditController {
         },
         now,
       );
-      for (const id of await this.segmentQuery.memberIds(resolved)) {
-        ids.add(id);
+      const members = await this.segmentQuery.memberIds(resolved);
+      const previous = ids;
+      if (previous && matchAll) {
+        ids = new Set(members.filter((id) => previous.has(id)));
+      } else {
+        ids = new Set([...(previous ?? []), ...members]);
       }
     }
-    return { ...filters, customer_ids: [...ids] };
+    return { ...filters, customer_ids: [...(ids ?? [])] };
   }
 
   /**

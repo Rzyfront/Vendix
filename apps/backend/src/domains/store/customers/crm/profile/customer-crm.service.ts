@@ -27,6 +27,10 @@ import {
   resolveCrmViewer,
 } from '../shared/crm-access';
 import {
+  OPEN_RECEIVABLE_STATUSES,
+  RECEIVABLE_READ_PERMISSION,
+} from '../shared/open-receivables';
+import {
   CreateCrmCustomerNoteDto,
   CrmNotesQueryDto,
   CustomerCrmTimelineQueryDto,
@@ -46,12 +50,8 @@ const CUSTOMER_SELECT = {
   phone: true,
   email: true,
 } as const;
-/** QUI-1219 · Receivable statuses that still owe money (cartera abierta). */
-const OPEN_RECEIVABLE_STATUSES = ['open', 'partial', 'overdue'];
 /** QUI-1219 · Bookings that are still ahead (not attended, cancelled nor missed). */
 const UPCOMING_BOOKING_STATUSES = ['pending', 'confirmed'] as const;
-/** Permission to read the accounts receivable (the header balance needs it). */
-const RECEIVABLE_READ_PERMISSION = 'store:accounts_receivable:read';
 const INVOICING_READ_PERMISSION = 'invoicing:read';
 
 /** `YYYY-MM-DD` of `now` in `timeZone`, as a UTC midnight Date for `@db.Date`. */
