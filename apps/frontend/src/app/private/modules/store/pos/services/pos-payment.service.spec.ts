@@ -817,6 +817,35 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     });
   }
 
+  describe('QUI-1435: orden guardada con cambios sin guardar', () => {
+    const unsaved = (total: number) =>
+      ({ ...cart, hasUnsavedChanges: true, summary: { ...cart.summary, total } }) as CartState;
+    const order = { grand_total: '18900', shipping_cost: '1000', tip_amount: 0, payments: [] };
+    const cash = { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 20000 };
+
+    for (const [label, request] of [
+      ['efectivo', cash],
+      ['con propina', { ...cash, tip_amount: 100 }],
+      ['dos medios', { ...cash, payments: [
+        { store_payment_method_id: 1, amount: 10000 }, { store_payment_method_id: 2, amount: 6110 },
+      ] }],
+    ] as const) {
+      it(`no cobra 16.110 por una orden de 17.900 (${label})`, async () => {
+        getOrderById.and.returnValue(of(order));
+        await expectAsync(firstValueFrom(service.processSaleWithPayment(unsaved(16110), request as any, 'current_user')))
+          .toBeRejectedWithError(/cambios sin guardar/);
+        expect(flowPayOrder).not.toHaveBeenCalled();
+        expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+      });
+    }
+
+    it('si el total es el de la orden (solo cambió el cliente), cobra', async () => {
+      getOrderById.and.returnValue(of(order));
+      await firstValueFrom(service.processSaleWithPayment(unsaved(17900), cash as any, 'current_user'));
+      expect(processPaymentForExistingOrder).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('clears a persisted adopted-order tip through flow/pay, not the untipped legacy payment API', async () => {
     getOrderById.and.returnValue(of({ tip_amount: 100, payments: [] }));
     await firstValueFrom(service.processSaleWithPayment(cart, {

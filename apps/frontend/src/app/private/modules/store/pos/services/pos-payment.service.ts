@@ -30,7 +30,7 @@ import {
   resolveStockUnitsConsumed,
 } from '../utils/line-units.util';
 import { returnedMoneyBlocker } from '../utils/returned-money.util';
-import { savedSaleTotals } from '../utils/saved-sale-totals.util';
+import { savedSaleTotals, unsavedTotalDiffers } from '../utils/saved-sale-totals.util';
 import {
   PaymentMethod,
   PaymentRequest,
@@ -1550,6 +1550,11 @@ export class PosPaymentService {
       return this.ordersService.getOrderById(String(orderId)).pipe(switchMap((order) => {
         const blocker = returnedMoneyBlocker(order);
         if (blocker) return throwError(() => new Error(blocker));
+        if (unsavedTotalDiffers(cartState, order)) {
+          return throwError(() => new Error(
+            'La orden tiene cambios sin guardar y su total no es el de la pantalla. Cierra el cobro y toca «Cobrar» de nuevo para actualizarla.',
+          ));
+        }
         const pendingDigital = !hasNewTip && order.payments?.find((payment) =>
           payment.state === 'pending' &&
           ['wallet', 'wompi'].includes(

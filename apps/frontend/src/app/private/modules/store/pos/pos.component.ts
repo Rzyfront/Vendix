@@ -202,6 +202,8 @@ import {
 } from './utils/customer-tier-prompt.util';
 import { PriceTierCacheService } from '../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../price-tiers/interfaces';
+import { savedOrderTipBase } from './utils/pos-discount-tax.util';
+import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import { formatPosDateTime } from './utils/pos-date-time.util';
 import { isCheckoutShortcutTarget } from './utils/pos-checkout-keys.util';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
@@ -3248,6 +3250,10 @@ export class PosComponent {
     }
     if (!this.cartState() || this.isEmpty) return;
     if (this.waitsForPrices(() => this.onCheckout())) return;
+    if (!this.isEditMode() && this.hasUnsavedOrder()) {
+      this.resumeOrderEdit(() => this.onCheckout());
+      return;
+    }
 
     // CP-POS-MODAL-SCOPE-001 / Phase A.4 — edit mode now opens the shell
     // with `mode='edit'` (full wizard: Cliente + Cobro). The shell emits
@@ -4635,7 +4641,7 @@ export class PosComponent {
       };
     }
 
-    if (this.isEditMode()) {
+    if (this.isEditMode() || this.hasUnsavedOrder()) {
       return {
         status: 'error',
         message:
@@ -5261,6 +5267,66 @@ export class PosComponent {
           this.toastService.error('Error al cargar la orden para edición');
           this.clearEditOrderQueryParam();
           this.router.navigate(['/admin/orders']);
+        },
+      });
+  }
+
+  /** El carrito es de una orden guardada y tiene cambios que ella todavía no tiene. */
+  private hasUnsavedOrder(): boolean {
+    const { linkedOrderId, hasUnsavedChanges } = this.cartService.getCurrentState();
+    return linkedOrderId != null && hasUnsavedChanges === true;
+  }
+
+  /**
+   * QUI-1435 — al salir de la caja y volver, el carrito conserva la orden con
+   * sus cambios sin guardar, pero la edición se perdió. Se retoma sin recargar
+   * las líneas, para que «Cobrar» pida «Actualizar» antes: cobrada tal cual, la
+   * orden quedaría debiendo la diferencia.
+   */
+  private resumeOrderEdit(action: () => void): void {
+    if (this.loading()) return;
+    const orderId = Number(this.cartService.getCurrentState().linkedOrderId);
+    this.loading.set(true);
+    this.ordersService
+      .getOrderById(String(orderId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order: Order) => {
+          this.loading.set(false);
+          const cart = this.cartService.getCurrentState();
+          // El cajero pasó a otra venta mientras respondía.
+          if (Number(cart.linkedOrderId) !== orderId) return;
+          if (order.state !== 'created' && order.state !== 'draft') {
+            this.toastService.error(
+              'Solo se pueden editar ordenes en estado "Creada" o "Borrador"',
+            );
+            this.router.navigate(['/admin/orders', orderId]);
+            return;
+          }
+          // Otra persona la cambió: guardar este carrito borraría lo que agregó.
+          const savedBase = savedOrderTipBase(order);
+          if (
+            savedBase != null &&
+            cart.savedTipBase != null &&
+            differsByAtLeastCents(savedBase, cart.savedTipBase, 1)
+          ) {
+            this.toastService.warning(
+              'La orden cambió desde otro lugar. La cargamos de nuevo, sin tus cambios sin guardar: revísala antes de cobrar.',
+            );
+            this.loadOrderForEditing(String(orderId));
+            return;
+          }
+          this.isEditMode.set(true);
+          this.editingOrderId.set(String(orderId));
+          this.editingOrderNumber.set(order.order_number);
+          this.editingOrder.set(order);
+          this.readyToPayOrder.set(null);
+          this.hydrateTableSessionFromOrder(order);
+          action();
+        },
+        error: () => {
+          this.loading.set(false);
+          this.toastService.error('No se pudo leer la orden. Intenta cobrar de nuevo.');
         },
       });
   }

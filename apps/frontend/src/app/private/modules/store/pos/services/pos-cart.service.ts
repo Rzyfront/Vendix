@@ -2227,8 +2227,8 @@ export class PosCartService {
   /**
    * QUI-649 — Adopt a server-side order as the cart's "current order".
    *
-   * Called from `onBookingCreated` when the reservation response includes
-   * `booking.order`. The POS replaces its local cart with the server's view
+   * Used after adding a line with options to an open table: the server already
+   * holds the account and the cart is reloaded from it. The POS replaces its local cart with the server's view
    * of that order: items, summary, customer. From this moment on, mutations
    * to the cart go through `addItemToAdoptedOrder` and eventually
    * `processSaleWithPayment` charges THIS order, not a new one.

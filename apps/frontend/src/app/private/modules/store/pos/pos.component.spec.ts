@@ -379,6 +379,7 @@ describe('POS con tarjetas — el precio de la caja recién leída', () => {
       rejected: 0,
       couponChecking: signal(false),
       couponBlocksCharge: () => cartService.couponChecking(),
+      getCurrentState: () => ({ linkedOrderId: null }),
       rejectedSaveCount: () => cartService.rejected,
     };
     Object.assign(component, {

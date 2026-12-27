@@ -1,3 +1,6 @@
+import { differsByAtLeastCents } from '@money-kernel/money-compare';
+import type { CartState } from '../models/cart.model';
+
 /** Montos guardados de la orden que arma la confirmación de la venta. */
 export interface SavedSaleTotals {
   grand_total?: unknown;
@@ -25,4 +28,19 @@ export function savedSaleTotals(
     shipping_cost: order.shipping_cost,
     tip_amount: order.tip_amount,
   };
+}
+
+/**
+ * `true` si el carrito de una orden guardada tiene cambios sin guardar y su
+ * total ya no es el de la orden (sin envío ni propina, que el carrito no suma):
+ * cobrarla así dejaría una diferencia que el cajero no ve.
+ */
+export function unsavedTotalDiffers(
+  cart: Pick<CartState, 'hasUnsavedChanges' | 'summary'>,
+  order: SavedSaleTotals | null | undefined,
+): boolean {
+  if (!cart.hasUnsavedChanges || order?.grand_total == null) return false;
+  const saved =
+    Number(order.grand_total) - Number(order.shipping_cost ?? 0) - Number(order.tip_amount ?? 0);
+  return Number.isFinite(saved) && differsByAtLeastCents(saved, cart.summary.total, 2);
 }
