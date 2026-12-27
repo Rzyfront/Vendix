@@ -711,6 +711,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/promotions/promotions.controller.ts#PromotionsController.update':
     SINGLE_RECORD,
+  'domains/store/reservations/providers/providers.controller.ts#ProvidersController.bulkUpdateServices':
+    SELECTION_ACTION,
   'domains/store/reservations/providers/providers.controller.ts#ProvidersController.setStations':
     SINGLE_RECORD,
   'domains/store/reservations/providers/providers.controller.ts#ProvidersController.upsertSchedule':
