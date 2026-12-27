@@ -2217,7 +2217,7 @@ export class AnalyticsController {
       { key: 'expense_count', header: 'Nº Gastos', type: 'number' },
       { key: 'total_amount', header: 'Total', type: 'currency' },
       { key: 'avg_expense', header: 'Promedio', type: 'currency' },
-      { key: 'last_expense_date', header: 'Último Gasto', type: 'date' },
+      { key: 'last_expense_date', header: 'Último Gasto', type: 'date-only' },
     ];
 
     await this.emitReport(res, 'resumen_gastos', await this.context('Resumen de gastos', tz, query, { dayOnly: true }), [

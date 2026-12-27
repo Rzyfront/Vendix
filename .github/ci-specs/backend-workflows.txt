@@ -131,6 +131,7 @@ src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
+src/domains/store/analytics/analytics.controller.expenses-summary-export.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts

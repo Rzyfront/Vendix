@@ -987,6 +987,33 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       ]);
     });
 
+    it('QUI-1419: al pagar con el mes cerrado, el aviso da también la salida del contador', async () => {
+      const run = withRetention({
+        status: 'approved',
+        accounting_entry_id: null,
+        applied_rules: { withholdings_booked: true },
+      });
+      const { service, prisma } = createService(run, null, blockedPlan());
+      const unscoped = prisma.withoutScope();
+      prisma.withoutScope = () => ({
+        ...unscoped,
+        accounting_entry_failures: {
+          findFirst: jest.fn().mockResolvedValue({
+            error_message: "Fiscal period '2026-11' (id 4) covering 2026-11-30 is closed; auto-entry rejected.",
+            event_payload: { entry_date: '2026-11-30T00:00:00.000Z' },
+          }),
+        },
+      });
+
+      const paid: any = await RequestContextService.run(ctx, () => service.pay(run.id));
+
+      expect(paid.accounting_warnings).toEqual([
+        expect.stringMatching(
+          /quedó pagada, pero noviembre de 2026 está cerrado.*o pide a tu contador que lo registre en un mes abierto/,
+        ),
+      ]);
+    });
+
     it('una tienda que transmite no reintenta retenciones al pagar (las registra la aceptación DIAN)', async () => {
       const run = withRetention({ status: 'accepted', dian_status: 'accepted' });
       const { service, prisma } = createService(run, null, fullPlan(), { id: 1 });
