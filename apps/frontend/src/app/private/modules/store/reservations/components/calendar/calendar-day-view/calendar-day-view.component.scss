@@ -583,7 +583,7 @@
   .past-slot-label {
     font-size: 9px;
     font-weight: 700;
-    color: #475569;
+    color: var(--dark-ink-soft, #475569);
     text-transform: uppercase;
     letter-spacing: 0.4px;
     line-height: 1;

@@ -244,6 +244,16 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     ['var(--dark-paper, rgba(255, 255, 255, 0.95))', 'var(--color-text-primary)'],
     ['var(--color-surface)', 'var(--dark-ink-soft, #6b7280)'],
   ];
+  // Solo en oscuro: en claro estas pantallas conservan su color de siempre.
+  const DARK_LABELS = [
+    ['rgba(16, 185, 129, 0.12)', 'var(--dark-ink-success, #047857)'],
+    ['rgba(22, 163, 74, 0.1)', 'var(--dark-ink-success, #15803d)'],
+    ['rgba(245, 158, 11, 0.15)', 'var(--dark-ink-warning, #b45309)'],
+    ['var(--color-surface)', 'var(--dark-ink-warning, #b45309)'],
+    ['var(--color-background)', 'var(--dark-ink-soft, #6b7280)'],
+    ['var(--color-neutral-50)', 'var(--dark-ink-soft, #6b7280)'],
+    ['var(--color-neutral-100)', 'var(--dark-ink-soft, #6b7280)'],
+  ];
   for (const mode of ['dark', 'light'] as const) {
     for (const [preset, brand] of PRESETS.flatMap((p) => BRANDS.map((b) => [p, b] as const))) {
       // En claro, Monocromo tiñe los fondos con la marca y conserva su letra de siempre.
@@ -252,7 +262,7 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
         service.applyMode(mode, false);
         await service.applyBranding(branding(brand));
         await service.applyStylePreset(preset);
-        host.innerHTML = LABELS.map(
+        host.innerHTML = [...LABELS, ...(mode === 'dark' ? DARK_LABELS : [])].map(
           ([fill, ink]) => `<span style="background: ${fill}; color: ${ink}">x</span>`,
         ).join('');
 
@@ -262,6 +272,59 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
       });
     }
   }
+
+  // Encabezados de Súper administración, confirmación del plan y vista previa del CRM.
+  const GRADIENTS = [
+    'from-blue-50 via-white to-indigo-50/40', 'from-purple-50 via-white to-pink-50/40',
+    'from-emerald-50 via-white to-teal-50/40', 'from-amber-50 via-white to-orange-50/40',
+    'from-purple-50/60 via-white to-pink-50/30', 'from-red-50/60 via-white to-rose-50/30',
+    'from-blue-50/40 via-white to-slate-50', 'from-white to-emerald-50/30',
+    'from-white to-gray-50/60', 'from-green-50 to-white', 'from-gray-50 to-white',
+    'from-primary-50 to-white', 'from-blue-50 to-white',
+  ];
+  const INKS = ['text-gray-900', 'text-gray-600', 'text-text-primary', 'text-text-secondary'];
+  const stops = (element: Element) =>
+    getComputedStyle(element).backgroundImage.match(/(?:rgba?|color)\([^()]*\)/g) ?? [];
+  const gradient = (name: string) =>
+    `<div class="bg-gradient-to-br ${name}">${INKS.map((ink) => `<p class="${ink}">x</p>`).join('')}</div>`;
+
+  for (const [preset, brand] of PRESETS.flatMap((p) => BRANDS.map((b) => [p, b] as const))) {
+    it(`${preset} oscuro, marca ${brand}: el texto se lee en todo el degradado`, async () => {
+      service.applyMode('dark', false);
+      await service.applyBranding(branding(brand));
+      await service.applyStylePreset(preset);
+      host.innerHTML = GRADIENTS.map(gradient).join('');
+
+      for (const card of Array.from(host.children)) {
+        const fills = stops(card);
+        expect(fills.length)
+          .withContext(card.className)
+          .toBe(card.classList.contains('via-white') ? 3 : 2);
+        for (const fill of fills) {
+          for (const ink of Array.from(card.children)) {
+            const background = [surface(), fill];
+            expect(
+              ColorUtils.contrastRatio(
+                flat(...background, getComputedStyle(ink).color),
+                flat(...background),
+              ),
+            )
+              .withContext(`${card.className} · ${fill} · ${ink.className}`)
+              .toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    });
+  }
+
+  it('claro: los degradados siguen pasando por blanco', () => {
+    service.applyMode('light', false);
+    host.innerHTML = GRADIENTS.map(gradient).join('');
+
+    for (const card of Array.from(host.children)) {
+      expect(stops(card)).withContext(card.className).toContain('rgb(255, 255, 255)');
+    }
+  });
 
   for (const preset of PRESETS) {
     it(`${preset} oscuro: el rótulo de los botones verdes, azules y rojos se lee`, async () => {

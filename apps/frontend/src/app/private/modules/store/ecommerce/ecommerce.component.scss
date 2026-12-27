@@ -761,7 +761,7 @@
   display: block;
   font-size: 11px;
   font-weight: 700;
-  color: #6b7280;
+  color: var(--dark-ink-soft, #6b7280);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   margin-bottom: 10px;
@@ -898,7 +898,7 @@
   display: block;
   font-size: 11px;
   font-weight: 700;
-  color: #6b7280;
+  color: var(--dark-ink-soft, #6b7280);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   line-height: 1.25;
@@ -919,7 +919,7 @@
   white-space: nowrap;
   font-size: 12px;
   line-height: 1.35;
-  color: #6b7280;
+  color: var(--dark-ink-soft, #6b7280);
 }
 
 .brand-remove {

@@ -92,7 +92,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
         margin: 0.25rem 0;
       }
       .section-header .subtitle {
-        color: #6b7280;
+        color: var(--dark-ink-soft, #6b7280);
         margin: 0;
       }
       .promotions-grid {
@@ -142,7 +142,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
       }
       .promo-min {
         font-size: 0.8rem;
-        color: #6b7280;
+        color: var(--dark-ink-soft, #6b7280);
       }
     `,
   ],

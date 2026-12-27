@@ -699,6 +699,27 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
   color: var(--dark-on-fill);
 }
 
+/* El mismo relleno cuando solo aparece al pasar el mouse por la tarjeta. */
+#{$dark} .group:hover [class~="group-hover:bg-green-600"][class~="group-hover:text-white"] {
+  color: var(--dark-on-fill);
+}
+
+/* Degradados que pasan por blanco (QUI-1414): tarjetas y encabezados con texto claro
+   encima. El blanco pasa a ser la superficie; los demás tonos ya siguen el modo. */
+#{$dark} {
+  .from-white:not(.vx-keep-white) {
+    --tw-gradient-from: var(--color-surface) var(--tw-gradient-from-position);
+  }
+
+  .via-white:not(.vx-keep-white) {
+    --tw-gradient-stops: var(--tw-gradient-from), var(--color-surface) var(--tw-gradient-via-position), var(--tw-gradient-to);
+  }
+
+  .to-white:not(.vx-keep-white) {
+    --tw-gradient-to: var(--color-surface) var(--tw-gradient-to-position);
+  }
+}
+
 /* Blanco fijo en oscuro: tarjetas de POS con texto claro sobre blanco. Mismo
    arreglo que monocromo; las perillas y brillos redondos se quedan blancos.
    También sigue blanco lo que es papel o lleva contenido de color fijo: la firma,

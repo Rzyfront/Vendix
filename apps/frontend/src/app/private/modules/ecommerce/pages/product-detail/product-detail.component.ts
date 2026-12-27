@@ -1413,7 +1413,7 @@ import { IMAGE_DISPLAY, coverWidth, productImageSizes } from '../../../../../sha
         }
         .rv-tag-warn {
           background: rgba(245, 158, 11, 0.12);
-          color: #b45309;
+          color: var(--dark-ink-warning, #b45309);
         }
         .rv-summary {
           display: flex;
