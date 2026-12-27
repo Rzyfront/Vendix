@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import type { PurchaseDueTerms } from '../../accounts-payable/utils/ap-due-date.util';
 
 /**
  * QUI-714 — bloquea la fila de la orden de compra dentro de la transacción en
@@ -14,14 +15,15 @@ import type { Prisma } from '@prisma/client';
  * con el `FOR KEY SHARE` que Postgres toma al insertar una fila hija con FK a
  * la orden (un pago, un vínculo). Esos inserts siguen sin esperar.
  *
- * Devuelve la fecha de pago vigente, leída con el bloqueo tomado (medianoche UTC).
+ * Devuelve la fecha de pago (medianoche UTC) y la regla de vencimiento vigentes,
+ * leídas con el bloqueo tomado.
  */
 export async function lockPurchaseOrderRow(
   tx: Prisma.TransactionClient,
   purchaseOrderId: number,
-): Promise<{ payment_due_date: Date | null } | undefined> {
-  const [order] = await tx.$queryRaw<Array<{ payment_due_date: Date | null }>>`
-    SELECT payment_due_date FROM purchase_orders
+): Promise<PurchaseDueTerms | undefined> {
+  const [order] = await tx.$queryRaw<PurchaseDueTerms[]>`
+    SELECT payment_due_date, payment_due_rule, payment_due_days FROM purchase_orders
     WHERE id = ${purchaseOrderId}
     FOR NO KEY UPDATE`;
   return order;

@@ -30,15 +30,15 @@ import { extractApiErrorMessage } from '../../../../../core/utils/api-error-hand
         </p>
 
         @if (user()?.email_verified) {
-          <div class="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 rounded-md">
-            <p class="text-sm text-green-700 dark:text-green-400">
+          <div class="p-3 bg-green-50 border border-green-200 rounded-md">
+            <p class="text-sm text-green-700">
               Este usuario ya tiene el email verificado.
             </p>
           </div>
         }
 
-        <div class="p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 rounded-md">
-          <p class="text-sm text-blue-700 dark:text-blue-400">
+        <div class="p-3 bg-blue-50 border border-blue-200 rounded-md">
+          <p class="text-sm text-blue-700">
             <strong>Email:</strong> {{ user()?.email }}
           </p>
         </div>

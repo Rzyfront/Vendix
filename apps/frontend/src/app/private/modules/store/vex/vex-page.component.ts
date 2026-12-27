@@ -350,6 +350,10 @@ export class VexPageComponent {
     // QUI-1374: Vex vive fuera del layout de tienda, pero es parte del mismo camino.
     this.panelHistory.attach('store', inject(DestroyRef));
 
+    // QUI-1447: another screen can open Vex with a question already written.
+    const draft: unknown = this.router.getCurrentNavigation()?.extras.state?.['vexDraft'];
+    if (typeof draft === 'string' && draft) afterNextRender(() => this.composer()?.prefill(draft));
+
     // First visit only: completing or skipping it is remembered per user.
     afterNextRender(() => {
       if (this.tours.canShowTour(VEX_TOUR_CONFIG.id)) this.tour_open.set(true);

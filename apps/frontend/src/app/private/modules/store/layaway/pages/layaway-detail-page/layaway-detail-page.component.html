@@ -77,7 +77,7 @@
             @for (inst of plan()!.layaway_installments; track inst.id) {
               <div class="flex items-center gap-3 p-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] transition-colors">
                 <!-- Number circle -->
-                <div class="w-8 h-8 rounded-full text-white flex items-center justify-center text-sm font-bold shrink-0" style="background-color: var(--color-primary)">
+                <div class="w-8 h-8 rounded-full text-white vx-on-primary flex items-center justify-center text-sm font-bold shrink-0" style="background-color: var(--color-primary)">
                   {{ inst.installment_number }}
                 </div>
                 <!-- Info -->
@@ -170,7 +170,7 @@
               <div class="space-y-2">
                 @if (plan()!.remaining_amount <= 0) {
                   <button type="button" (click)="openCompleteModal()"
-                    class="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 text-white text-sm font-bold rounded-xl hover:opacity-90 active:scale-[0.98] transition-all"
+                    class="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 text-white vx-light-fill text-sm font-bold rounded-xl hover:opacity-90 active:scale-[0.98] transition-all"
                     style="background-color: var(--color-success)">
                     <app-icon name="check-circle" [size]="16" />
                     Completar Plan
@@ -471,7 +471,7 @@
         <button
           (click)="submitCancel()"
           [disabled]="!canSubmitCancel()"
-          class="px-5 py-2.5 text-sm font-bold text-white rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+          class="px-5 py-2.5 text-sm font-bold text-white vx-light-fill rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           style="background-color: var(--color-error)"
         >
           @if (isProcessingCancel()) {
@@ -503,7 +503,7 @@
         <button
           (click)="submitComplete()"
           [disabled]="isProcessingComplete()"
-          class="px-5 py-2.5 text-sm font-bold text-white rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+          class="px-5 py-2.5 text-sm font-bold text-white vx-light-fill rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           style="background-color: var(--color-success)"
         >
           @if (isProcessingComplete()) {

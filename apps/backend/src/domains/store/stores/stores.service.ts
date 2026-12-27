@@ -44,6 +44,7 @@ import { SettingsService } from '../settings/settings.service';
 import { SubscriptionTrialService } from '../subscriptions/services/subscription-trial.service';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
 import { keepStoredPanelOrder } from '@common/utils/panel-order.util';
+import { keepStoredPurchasesSettings } from '../accounts-payable/utils/ap-due-date.util';
 import { lockStoreSettings } from '@common/utils/store-settings-lock.util';
 
 @Injectable()
@@ -309,6 +310,8 @@ export class StoresService {
         // QUI-1392: el orden del panel solo cambia por su propia entrada.
         const next: Record<string, unknown> = { ...settings };
         keepStoredPanelOrder(next, current?.settings);
+        // QUI-1453: igual la regla de vencimiento de compras.
+        keepStoredPurchasesSettings(next, current?.settings);
         const value = next as Prisma.InputJsonValue;
         await tx.store_settings.upsert({
           where: { store_id: id },
@@ -427,6 +430,8 @@ export class StoresService {
       keepNotificationFlowSettingsNotSent(next, current?.settings, sent, NOTIFICATION_FLOW_BOUND_SETTING_PATHS);
       // QUI-1392: el orden del panel solo cambia por su propia entrada.
       keepStoredPanelOrder(next, current?.settings);
+      // QUI-1453: igual la regla de vencimiento de compras.
+      keepStoredPurchasesSettings(next, current?.settings);
       const settings = next as Prisma.InputJsonValue;
       return tx.store_settings.upsert({
         where: { store_id: storeId },

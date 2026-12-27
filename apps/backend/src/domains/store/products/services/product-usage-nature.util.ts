@@ -138,6 +138,57 @@ export function effectiveUsageNature(p: {
 }
 
 /**
+ * QUI-1410 — lo que la ficha cambia junto con «¿Para qué es este producto?» y
+ * en la edición masiva nadie manda (`onUsageNatureChange` del formulario):
+ *
+ * - Volver a Venta desde Insumo o Uso interno: vendible y ya no es ingrediente;
+ *   si siguiera siéndolo, no se podría publicar en la tienda en línea.
+ * - Insumo: Físico y sin combo. Uso interno: sin combo.
+ *
+ * Lo que el lote pide expresamente se respeta. La salsa (Venta que además es
+ * ingrediente) no cambia. Vacío si el lote no toca la naturaleza.
+ */
+export function usageNatureCompanions(
+  requested: {
+    usage_nature?: string | null;
+    is_sellable?: boolean | null;
+    is_ingredient?: boolean | null;
+    is_combo?: boolean | null;
+    product_type?: string | null;
+  },
+  product: {
+    usage_nature?: string | null;
+    is_sellable?: boolean | null;
+    is_ingredient?: boolean | null;
+    is_combo?: boolean | null;
+    product_type?: string | null;
+  },
+): {
+  is_sellable?: boolean;
+  is_ingredient?: boolean;
+  is_combo?: false;
+  product_type?: 'physical';
+} {
+  const nature = requested.usage_nature;
+  if (!nature) return {};
+  if (nature === 'sale') {
+    if (effectiveUsageNature(product) === 'sale') return {};
+    return {
+      is_sellable: requested.is_sellable ?? true,
+      is_ingredient: requested.is_ingredient ?? false,
+    };
+  }
+  const type = requested.product_type ?? product.product_type;
+  return {
+    ...((requested.is_combo ?? product.is_combo) === true && {
+      is_combo: false as const,
+    }),
+    ...(nature === 'supply' &&
+      type === 'prepared' && { product_type: 'physical' as const }),
+  };
+}
+
+/**
  * Guard de servidor para cualquier venta (orden, cobro POS, mesa, folio,
  * cotización, separado). Rechaza con 422 legible si alguna línea es Insumo o
  * Uso interno. Un producto de Venta que además es ingrediente pasa.

@@ -67,6 +67,8 @@ src/common/ai-ingest/extraction/ai-extraction.log-context.spec.ts
 src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
+src/common/platform-alerts/platform-alert-policy.spec.ts
+src/common/platform-alerts/platform-alert.service.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
 src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
@@ -88,6 +90,7 @@ src/domains/ecommerce/workflows-public/workflow-public-form.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
 src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
 src/domains/fiscal-operations/services/tax-declaration-excluded.spec.ts
+src/domains/organization/accounts-payable/org-accounts-payable.purchase-notice.spec.ts
 src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
@@ -124,8 +127,10 @@ src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
 src/domains/store/accounts-payable/accounts-payable.cartera-screen.spec.ts
 src/domains/store/accounts-payable/accounts-payable.late-withholding.spec.ts
 src/domains/store/accounts-payable/accounts-payable.schedules.spec.ts
+src/domains/store/accounts-payable/utils/ap-due-date.util.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
+src/domains/store/accounts-receivable/jobs/credit-installment-reminders.job.spec.ts
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
@@ -133,6 +138,7 @@ src/domains/store/ai-chat/turn-announcement.util.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts
+src/domains/store/analytics/services/purchases-analytics.service.spec.ts
 src/domains/store/analytics/services/sale-reversals/cash-session-attribution.spec.ts
 src/domains/store/analytics/services/sale-reversals/refund-split.util.spec.ts
 src/domains/store/analytics/services/sale-reversals/sale-reversals.signals.spec.ts
@@ -149,6 +155,7 @@ src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.t
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
@@ -249,6 +256,7 @@ src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
 src/domains/store/invoicing/one-shot-emission.service.spec.ts
 src/domains/store/invoicing/pos/pos-fiscal-emission.service.spec.ts
 src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
+src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
 src/domains/store/invoicing/utils/cross-tenant-numbering-guard.util.spec.ts
@@ -273,6 +281,7 @@ src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
 src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
 src/domains/store/memberships/memberships.renew-tax.spec.ts
 src/domains/store/menus/menus.service.spec.ts
+src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
 src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
@@ -332,6 +341,7 @@ src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
+src/domains/store/orders/utils/pos-order-number.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
 src/domains/store/payment-validation/ai/adapters/payment-classifier.adapter.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-orchestrator.service.spec.ts
@@ -342,6 +352,7 @@ src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/email-signature-verifier.service.spec.ts
 src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
+src/domains/store/payment-validation/services/payment-bank-guide.service.spec.ts
 src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
 src/domains/store/payment-validation/services/payment-matching.service.spec.ts
 src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
@@ -373,6 +384,7 @@ src/domains/store/payments/utils/payment-charged-tip.util.spec.ts
 src/domains/store/payments/utils/payment-legs.util.spec.ts
 src/domains/store/payments/utils/payment-sale-share.util.spec.ts
 src/domains/store/payments/utils/pos-order-lines.util.spec.ts
+src/domains/store/payments/utils/pos-sale-total-guard.util.spec.ts
 src/domains/store/payments/webhook-handler.service.spec.ts
 src/domains/store/payroll/calculation/novelty-valuation.spec.ts
 src/domains/store/payroll/calculation/payroll-calculation.service.spec.ts
@@ -402,9 +414,17 @@ src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
 src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
 src/domains/store/product-options/option-pricing.service.spec.ts
 src/domains/store/product-options/product-options.service.spec.ts
+src/domains/store/products/dto/bulk-edit-coverage.spec.ts
 src/domains/store/products/products-bulk-edit.controller.spec.ts
+src/domains/store/products/products-bulk-edit.price-tiers.spec.ts
+src/domains/store/products/products-bulk-edit.relations-adjustments.spec.ts
+src/domains/store/products/products-bulk-edit.service.spec.ts
+src/domains/store/products/products-bulk-edit.units.spec.ts
 src/domains/store/products/products-bulk.service.spec.ts
 src/domains/store/products/products.service.spec.ts
+src/domains/store/products/services/packaging.util.spec.ts
+src/domains/store/products/services/product-catalog-filters.util.spec.ts
+src/domains/store/products/services/product-search-trigram.util.spec.ts
 src/domains/store/products/services/product-variant.service.spec.ts
 src/domains/store/products/services/scanned-presentation.util.spec.ts
 src/domains/store/products/tax-review/product-tax-excel.service.spec.ts
@@ -412,6 +432,8 @@ src/domains/store/products/tax-review/product-tax-match.util.spec.ts
 src/domains/store/products/tax-review/product-tax-review.service.spec.ts
 src/domains/store/products/tax-review/product-taxes.controller.spec.ts
 src/domains/store/promotions/open-order-promotion.service.spec.ts
+src/domains/store/promotions/promotion-engine/promotion-engine.service.spec.ts
+src/domains/store/promotions/promotion-usage.util.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
@@ -422,6 +444,7 @@ src/domains/store/reservations/rental-prepay/rental-prepay.service.spec.ts
 src/domains/store/reservations/reservation-deposits.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
 src/domains/store/reservations/reservations.station-length.spec.ts
+src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
@@ -444,6 +467,8 @@ src/domains/store/vex/vex.controller.durable.spec.ts
 src/domains/store/vexi/vexi-activity.service.spec.ts
 src/domains/store/vexi/vexi-plan-state.service.spec.ts
 src/domains/store/withholding-tax/withholding-flow.service.spec.ts
+src/domains/store/withholding-tax/withholding-tax.controller.spec.ts
+src/domains/store/withholding-tax/withholding-tax.purchase-notice.spec.ts
 src/domains/store/workflows/access/workflow-access.service.spec.ts
 src/domains/store/workflows/access/workflow-access.types.spec.ts
 src/domains/store/workflows/ai/workflow-ai-usage.service.spec.ts
@@ -544,5 +569,8 @@ src/email/outbound-log/delivery-reason.spec.ts
 src/email/outbound-log/email-send-sites.audit.spec.ts
 src/email/outbound-log/outbound-email-recorder.service.spec.ts
 src/jobs/ap-aging-update.job.spec.ts
+src/jobs/booking-proximity.job.spec.ts
+src/jobs/booking-reminders.job.spec.ts
+src/jobs/membership-aforo.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts

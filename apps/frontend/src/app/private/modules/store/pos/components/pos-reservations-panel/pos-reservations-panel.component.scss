@@ -264,7 +264,7 @@
   letter-spacing: 0.4px;
   padding: 2px 8px;
   border-radius: var(--radius-pill);
-  color: #ffffff;
+  color: var(--dark-on-fill, #ffffff);
   white-space: nowrap;
 
   .status-pending & {

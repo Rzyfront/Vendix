@@ -32,7 +32,8 @@ def template(html):
     changes = (
         (r'src="https://s3[^"]*"', f'src="data:image/png;base64,{logo}"'),
         (r"font-size: 8\.5pt;", "font-size: 9.5pt;"),
-        (r"max-height: 53px; max-width: 53px;", "max-height: 90px; max-width: 90px;"),
+        (r"width: 28mm; height: auto;", "width: 24mm; height: auto;"),
+        (r"max-height: 28mm;", "max-height: 24mm;"),
         (r"width: 50%; text-align: left;", "width: 46%; text-align: left;"),
         (r"width: 35%; text-align: right;", "width: 39%; text-align: right;"),
         (r"\$80\.000</td>", "$9.999.999</td>"),

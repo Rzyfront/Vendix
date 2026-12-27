@@ -128,7 +128,7 @@
   &:hover {
     transform: scale(1.06);
     background: var(--color-success, #10b981);
-    color: white;
+    color: var(--dark-on-fill, white);
   }
 }
 

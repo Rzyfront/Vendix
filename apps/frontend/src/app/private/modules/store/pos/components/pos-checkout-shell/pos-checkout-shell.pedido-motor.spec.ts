@@ -205,7 +205,7 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
           useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(false), userPermissions, userRoles: signal([]) },
         },
         { provide: StoreSettingsFacade, useValue: { pos: () => null, checkout: () => null, settings: () => null } },
-        { provide: PosCartService, useValue: {} },
+        { provide: PosCartService, useValue: { couponChecking: () => false, couponBlocksCharge: () => false } },
         { provide: PosPaymentService, useValue: {} },
         // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
         { provide: PosSellerCodeService, useValue: { ready: () => true, payload: () => ({}), clear: () => {} } },

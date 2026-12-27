@@ -1,4 +1,5 @@
 import { signal } from '@angular/core';
+import { PrintUnansweredError } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { OrderDetailsPageComponent } from './order-details-page.component';
 
 /**
@@ -47,6 +48,15 @@ describe('OrderDetailsPageComponent — Imprimir ticket (QUI-1324)', () => {
     await self.printOrder();
 
     expect(self.toastService.error).toHaveBeenCalledOnceWith('Error al generar el ticket');
+  });
+
+  it('si Vendix Print no contesta pide mirar la impresora', async () => {
+    const printOrderTicket = jasmine.createSpy('printOrderTicket').and.rejectWith(new PrintUnansweredError());
+    const self = page({ id: 4312 }, printOrderTicket);
+
+    await self.printOrder();
+
+    expect(self.toastService.error).toHaveBeenCalledOnceWith(jasmine.stringContaining('Mira la impresora'));
   });
 
   describe('«Imprimir tiquete» de un reembolso (QUI-1359)', () => {

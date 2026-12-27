@@ -739,6 +739,7 @@ model order_events {
 
   @@index([order_id, created_at])
   @@index([store_id, created_at])
+  @@index([payment_id])
 }
 
 model organizations {
@@ -2398,6 +2399,7 @@ model orders {
   // QUI-995: production orders created for this sale's `production` lines.
   production_orders production_orders[]
   @@index([store_id, created_at])
+  // Además, solo en SQL: orders_store_pos_sequence_idx, el último número POS (QUI-1439).
 }
 
 model order_installments {
@@ -5202,6 +5204,14 @@ model purchase_orders {
   /// NULL en órdenes anteriores al ticket, que se comportan como el checkbox
   /// binario `ackPay` que existía antes.
   payment_plan            String?                            @db.VarChar(20)
+  /// QUI-1453 — cuándo vence si se paga a cuotas: `next_installment` |
+  /// `last_installment` | `days`. NULL = la de siempre, 30 días. Se guarda al
+  /// crear la compra; una fecha escogida (`payment_due_date`) manda sobre ella.
+  payment_due_rule        String?                            @db.VarChar(20)
+  /// Días desde que nace la deuda; solo con la regla `days`.
+  payment_due_days        Int?
+  /// La regla se cambió solo para esta compra: la configuración no la toca.
+  payment_due_rule_custom Boolean                            @default(false)
   /// Monto abonado en el acto cuando `payment_plan = 'partial'`.
   down_payment_amount     Decimal?                           @default(0.00) @db.Decimal(12, 2)
   /// F1 IVA lifecycle: dominant tax mode for the whole invoice. When true,
@@ -6407,6 +6417,9 @@ model notifications {
   @@index([store_id])
   @@index([store_id, is_read])
   @@index([store_id, created_at(sort: Desc)])
+  @@index([store_id, type, created_at(sort: Desc)])
+  // Además, solo en SQL (Prisma no los expresa): notifications_store_broadcast_idx
+  // y notifications_store_target_user_idx, que cuentan los avisos (QUI-1439).
   @@index([store_id, severity, is_read])
   @@index([created_at(sort: Desc)])
   @@index([scope, is_read])
@@ -12195,6 +12208,7 @@ model cash_register_movements {
   @@index([session_id, type])
   @@index([store_id])
   @@index([order_id])
+  @@index([payment_id])
 }
 
 // ===== KDS (ESTACIONES DE PREPARACIÓN) =====
@@ -13692,6 +13706,7 @@ model bookings {
   @@unique([store_id, id])
   @@index([store_id, date])
   @@index([store_id, status])
+  @@index([date, status])
   @@index([store_id, product_id, product_variant_id, date])
   @@index([customer_id])
   @@index([provider_id])
@@ -16571,6 +16586,7 @@ model kitchen_tickets {
   @@unique([store_id, kds_id, business_date, daily_number])
   @@index([store_id, status])
   @@index([store_id, order_id])
+  @@index([order_id])
   @@index([store_id, fired_at])
   @@index([store_id, business_date])
   @@index([kds_id, status])
@@ -21739,6 +21755,8 @@ model payment_assistant_settings {
   gmail_code_encrypted         String?                     @db.Text
   gmail_code_received_at       DateTime?                   @db.Timestamptz(6)
   gmail_code_expires_at        DateTime?                   @db.Timestamptz(6)
+  /// Avance del paso a paso «Conectar mi banco» (QUI-1447). Solo guía la pantalla.
+  connection_guide             Json?                       @db.JsonB
   updated_by_user_id           Int?
   created_at                   DateTime                    @default(now()) @db.Timestamptz(6)
   updated_at                   DateTime                    @default(now()) @updatedAt @db.Timestamptz(6)

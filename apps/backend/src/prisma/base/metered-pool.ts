@@ -1,3 +1,4 @@
+import { performance } from 'perf_hooks';
 import { Pool, PoolClient, PoolConfig } from 'pg';
 import {
   currentRequestTiming,
@@ -42,6 +43,12 @@ export function resolvePoolConfig(
   };
 }
 
+/** Texto de la consulta: `pg` la recibe suelta o en un objeto con sus valores. */
+const sqlOf = (query: unknown): string =>
+  typeof query === 'string'
+    ? query
+    : String((query as { text?: unknown } | undefined)?.text ?? '');
+
 const pools = new Map<string, MeteredPool>();
 
 export interface PoolStatus {
@@ -69,7 +76,7 @@ export const getPoolStatus = (): PoolStatus[] =>
  * fila llega en el contexto de quien la soltó, no de quien la pidió.
  */
 export class MeteredPool extends Pool {
-  private opening?: { timing: RequestTiming; sent: boolean };
+  private opening?: { timing: RequestTiming; sentAt?: number };
   /** Dueña de cada conexión tomada para una transacción. */
   private readonly owners = new WeakMap<object, RequestTiming>();
 
@@ -91,7 +98,7 @@ export class MeteredPool extends Pool {
     if (!timing || typeof args[args.length - 1] === 'function') {
       return query(...args);
     }
-    const op = { timing, sent: false };
+    const op: { timing: RequestTiming; sentAt?: number } = { timing };
     timing.queries++;
     this.opening = op;
     let result: Promise<unknown>;
@@ -101,7 +108,9 @@ export class MeteredPool extends Pool {
       this.opening = undefined;
     }
     const finish = () => {
-      if (op.sent) timing.db.end();
+      if (op.sentAt === undefined) return;
+      timing.db.end();
+      timing.noteQuery(sqlOf(args[0]), performance.now() - op.sentAt);
     };
     result.then(finish, finish);
     return result;
@@ -123,7 +132,7 @@ export class MeteredPool extends Pool {
         timing?.wait.end();
         if (client) this.owners.delete(client);
         if (client && op) {
-          op.sent = true;
+          op.sentAt = performance.now();
           op.timing.db.begin();
         }
         callback(err, client, done);
@@ -159,7 +168,11 @@ export class MeteredPool extends Pool {
       }
       timing.queries++;
       timing.db.begin();
-      const finish = () => timing.db.end();
+      const sentAt = performance.now();
+      const finish = () => {
+        timing.db.end();
+        timing.noteQuery(sqlOf(args[0]), performance.now() - sentAt);
+      };
       const result = query(...args) as Promise<unknown>;
       if (typeof result?.then === 'function') result.then(finish, finish);
       else finish();

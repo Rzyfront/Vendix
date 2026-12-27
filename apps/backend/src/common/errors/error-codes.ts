@@ -778,6 +778,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esa impresión ya cambió de estado. Actualiza y vuelve a intentar.',
   },
+  VENDIX_PRINT_SHEET_INVALID_001: {
+    code: 'VENDIX_PRINT_SHEET_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',
@@ -10898,6 +10903,12 @@ export const ErrorCodes = {
     code: 'POS_TABLE_BALANCE_CHANGED_001',
     httpStatus: 409,
     devMessage: 'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar',
+  },
+  // QUI-1435 — lo que mostraba la caja no es lo que vale la venta nueva.
+  POS_SALE_TOTAL_CHANGED_001: {
+    code: 'POS_SALE_TOTAL_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El total de la venta cambió. Revísalo y vuelve a cobrar',
   },
   POS_TABLE_CHARGE_IN_PROGRESS_001: {
     code: 'POS_TABLE_CHARGE_IN_PROGRESS_001',

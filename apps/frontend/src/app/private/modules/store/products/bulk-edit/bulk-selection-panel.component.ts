@@ -60,31 +60,23 @@ import {
 // tri-estado que este panel replica para la página visible.
 import type { RowSelectionState } from '../../../../../shared/components/table/table.component';
 import { Product, ProductState } from '../interfaces';
+import { BulkCatalogFiltersComponent } from './bulk-catalog-filters.component';
+import {
+  EMPTY_BULK_FILTER_CATALOGS,
+  EMPTY_BULK_SELECTION_FILTERS,
+  WITHOUT_VALUE,
+  hasActiveBulkFilters,
+  type BulkFilterCatalogs,
+  type BulkSelectionFilters,
+} from './bulk-catalog-filters.util';
 import { BULK_EDIT_PRODUCT_TYPE_LABELS } from './bulk-editable-fields.constant';
 
-/** Filtros que el panel gobierna. Espejo del subconjunto útil de la query. */
-export interface BulkSelectionFilters {
-  search: string;
-  state: string;
-  product_type: string;
-  /** QUI-1364 — en cualquiera de estas categorías. Vacío = todas. */
-  category_ids: number[];
-  /** QUI-1364 — «Sin categoría»; se suma a las categorías elegidas. */
-  without_category: boolean;
-}
-
-export const EMPTY_BULK_SELECTION_FILTERS: BulkSelectionFilters = {
-  search: '',
-  state: '',
-  product_type: '',
-  category_ids: [],
-  without_category: false,
-};
+export { EMPTY_BULK_SELECTION_FILTERS, type BulkSelectionFilters };
 
 /** Id de «Todas»: ninguna categoría elegida. */
 export const ALL_CATEGORIES_TAB = 'all';
 /** Id de «Sin categoría», en la fila y en el buscador de categorías. */
-export const WITHOUT_CATEGORY_VALUE = 'none';
+export const WITHOUT_CATEGORY_VALUE = WITHOUT_VALUE;
 /** Con más categorías que estas, además de la fila se ofrece el buscador. */
 export const CATEGORY_SEARCH_THRESHOLD = 8;
 
@@ -114,6 +106,7 @@ export const BULK_SELECTION_STATE_OPTIONS: SelectorOption[] = [
   imports: [
     ReactiveFormsModule,
     AlertBannerComponent,
+    BulkCatalogFiltersComponent,
     ButtonComponent,
     CardComponent,
     IconComponent,
@@ -150,6 +143,11 @@ export class BulkSelectionPanelComponent {
   readonly categoryOptions = input<SelectorOption[]>([]);
   readonly categoriesStatus = input<BulkCategoriesStatus>('ready');
 
+  /** QUI-1410 — listas de la tienda para «Más filtros» (las categorías aparte). */
+  readonly filterCatalogs = input<BulkFilterCatalogs>(
+    EMPTY_BULK_FILTER_CATALOGS,
+  );
+
   /** Selección compartida. La página es la dueña. */
   readonly selectedIds = model<Set<string | number>>(new Set<string | number>());
   /** Filtros. La página los usa para recargar. */
@@ -174,18 +172,18 @@ export class BulkSelectionPanelComponent {
   readonly filterForm = new FormGroup({
     search: new FormControl<string>('', { nonNullable: true }),
     state: new FormControl<string>('', { nonNullable: true }),
-    product_type: new FormControl<string>('', { nonNullable: true }),
     categories: new FormControl<(string | number)[]>([], { nonNullable: true }),
   });
 
   readonly stateOptions = BULK_SELECTION_STATE_OPTIONS;
 
-  readonly typeOptions: SelectorOption[] = [
-    { value: '', label: 'Todos los tipos' },
-    { value: 'physical', label: BULK_EDIT_PRODUCT_TYPE_LABELS['physical'] },
-    { value: 'service', label: BULK_EDIT_PRODUCT_TYPE_LABELS['service'] },
-    { value: 'prepared', label: BULK_EDIT_PRODUCT_TYPE_LABELS['prepared'] },
-  ];
+  /** Los que este panel ya ofrece a la vista. */
+  readonly quickFilters = ['state', 'category_ids'] as const;
+
+  readonly allFilterCatalogs = computed<BulkFilterCatalogs>(() => ({
+    ...this.filterCatalogs(),
+    categories: this.categoryOptions(),
+  }));
 
   /** «Todas · Sin categoría | categorías», para filtrar con un toque. */
   readonly categoryTabs = computed<ScrollableTab[]>(() => [
@@ -251,16 +249,9 @@ export class BulkSelectionPanelComponent {
 
   readonly selectedCount = computed<number>(() => this.selectedIds().size);
 
-  readonly hasActiveFilters = computed<boolean>(() => {
-    const filters = this.filters();
-    return Boolean(
-      filters.search ||
-        filters.state ||
-        filters.product_type ||
-        filters.category_ids.length ||
-        filters.without_category,
-    );
-  });
+  readonly hasActiveFilters = computed<boolean>(() =>
+    hasActiveBulkFilters(this.filters()),
+  );
 
   readonly columns: TableColumn[] = [
     { key: 'name', label: 'Producto', sortable: false, priority: 1 },
@@ -360,10 +351,12 @@ export class BulkSelectionPanelComponent {
     this.filters.set({ ...this.filters(), state: value ? String(value) : '' });
   }
 
-  onTypeChange(value: string | number | null): void {
-    this.filters.set({
-      ...this.filters(),
-      product_type: value ? String(value) : '',
+  /** «Más filtros» y sus etiquetas activas; los controles a la vista los siguen. */
+  onCatalogFiltersChange(filters: BulkSelectionFilters): void {
+    this.filters.set(filters);
+    this.filterForm.patchValue({
+      state: filters.state,
+      categories: this.selectedCategoryValues(),
     });
   }
 
@@ -397,7 +390,6 @@ export class BulkSelectionPanelComponent {
     this.filterForm.reset({
       search: '',
       state: '',
-      product_type: '',
       categories: [],
     });
     this.filters.set({ ...EMPTY_BULK_SELECTION_FILTERS });

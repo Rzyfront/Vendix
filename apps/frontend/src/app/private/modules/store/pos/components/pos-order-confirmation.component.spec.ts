@@ -357,6 +357,42 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(shipping()).toBeNull();
   });
 
+  describe('V16: cada descuento se ve una sola vez', () => {
+    // Dos camisetas de 119.000 con IVA y cupón del 10 %.
+    const coupon = { coupon_id: 3, code: 'DIEZ', discount_applied: 23800 };
+    const withCoupon = {
+      ...sampleOrder, subtotal: 200000, discount_amount: 20000, tax_amount: 34200,
+      grand_total: 214200, applied_coupons: [coupon],
+    };
+    const rows = (order: object) => {
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('orderData', order);
+      fixture.detectChanges();
+      return Array.from(
+        fixture.nativeElement.querySelectorAll('.confirm-sum-promo, .confirm-sum-discount') as NodeListOf<HTMLElement>,
+        (row) => row.textContent?.replace(/\s+/g, ' ').trim(),
+      );
+    };
+
+    it('el cupón es la única fila de descuento y cuadra con el total', () => {
+      expect(rows(withCoupon)).toEqual([jasmine.stringMatching(/^Cupón DIEZ/)] as never);
+      expect(component.discountRows()).toEqual({ promotions: [], coupons: [20000], other: 0 });
+    });
+
+    it('sin desglose de IVA el cupón se ve con impuesto, como los productos', () => {
+      mockAuthFacade.printsVatBreakdown.set(false);
+      expect(rows(withCoupon).length).toBe(1);
+      expect(component.discountRows().coupons).toEqual([23800]);
+    });
+
+    it('un descuento sin cupón ni promoción conserva su fila', () => {
+      expect(rows({ ...withCoupon, applied_coupons: [] })).toEqual([
+        jasmine.stringMatching(/^Descuento total:/),
+      ] as never);
+      expect(component.discountRows().other).toBe(20000);
+    });
+  });
+
   it('no muestra Despachar para un borrador de domicilio', () => {
     fixture.componentRef.setInput('isOpen', true);
     fixture.componentRef.setInput('orderData', {
