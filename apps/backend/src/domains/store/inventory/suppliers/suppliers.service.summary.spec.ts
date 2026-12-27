@@ -83,4 +83,28 @@ describe('SuppliersService: deuda con el proveedor (QUI-1421)', () => {
 
     expect(data.map((a) => a.days_overdue)).toEqual([0, 0, 60, 1, 3, 9]);
   });
+
+  it('una compra pagada o castigada completa no muestra próximo pago', async () => {
+    const order = (id: number, payment_status: string) => ({
+      id,
+      status: 'received',
+      payment_status,
+      total_amount: '120000',
+      payment_due_date: new Date('2099-01-20T00:00:00.000Z'),
+    });
+    const prisma = (service as any).prisma;
+    prisma.purchase_orders.count = jest.fn().mockResolvedValue(3);
+    prisma.purchase_orders.findMany = jest
+      .fn()
+      .mockResolvedValue([order(1, 'paid'), order(2, 'unpaid'), order(3, 'partial')]);
+    prisma.$queryRawUnsafe = jest.fn().mockResolvedValue([]);
+    findMany.mockResolvedValue([
+      { source_id: 2, balance: '120000' },
+      { source_id: 3, balance: '60000' },
+    ]);
+
+    const { data } = await service.getSupplierPurchaseOrders(8);
+
+    expect(data.map((o) => o.next_payment_date)).toEqual([null, null, '2099-01-20']);
+  });
 });

@@ -2,6 +2,17 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { AccountsPayableService } from '../accounts-payable.service';
 
+type ReceptionPayable = Parameters<
+  AccountsPayableService['upsertPayableForReception']
+>[0];
+
+const MAX_ATTEMPTS = 3;
+/**
+ * Choques pasajeros: otra cuenta activa de la compra se guardó a la vez, la espera
+ * del bloqueo pasó el límite de la transacción o hubo un abrazo mortal.
+ */
+const RETRYABLE_CODES = ['P2002', 'P2028', 'P2034'];
+
 @Injectable()
 export class ApEventsListener {
   private readonly logger = new Logger(ApEventsListener.name);
@@ -26,7 +37,7 @@ export class ApEventsListener {
     currency?: string;
   }) {
     try {
-      const ap = await this.ap_service.upsertPayableForReception({
+      const ap = await this.upsertWithRetry({
         supplier_id: event.supplier_id,
         source_id: event.purchase_order_id,
         reception_id: event.reception_id,
@@ -46,6 +57,25 @@ export class ApEventsListener {
         `Failed to upsert AP for purchase_order #${event.purchase_order_id}: ${error.message}`,
         error.stack,
       );
+    }
+  }
+
+  /**
+   * Nadie vuelve a mandar este aviso: un choque sin reintento perdía la deuda.
+   * Repetir es seguro, cada recepción suma una sola vez (`ap_reception_links`).
+   */
+  private async upsertWithRetry(data: ReceptionPayable) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.ap_service.upsertPayableForReception(data);
+      } catch (error) {
+        if (attempt >= MAX_ATTEMPTS || !RETRYABLE_CODES.includes(error?.code)) {
+          throw error;
+        }
+        this.logger.warn(
+          `Retrying AP for purchase_order #${data.source_id} (reception #${data.reception_id}) after ${error.code}`,
+        );
+      }
     }
   }
 

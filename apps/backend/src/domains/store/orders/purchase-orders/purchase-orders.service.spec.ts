@@ -741,6 +741,10 @@ describe('PurchaseOrdersService.receive()', () => {
           purchase_order_payments: {
             aggregate: jest.fn().mockResolvedValue({ _sum: { amount: paid } }),
           },
+          // Un borrador no tiene cuenta por pagar: nada castigado.
+          accounts_payable: {
+            aggregate: jest.fn().mockResolvedValue({ _sum: { balance: null } }),
+          },
           purchase_order_items: {
             update: jest.fn(),
             create: jest.fn(),
@@ -6205,6 +6209,24 @@ describe('decorateWithNextPaymentDate — QUI-711', () => {
 
     expect(row.next_payment_date).toBeNull();
     expect(row.next_payment_due_in_days).toBeNull();
+  });
+
+  it.each([
+    ['castigada completa', '120000', null],
+    ['castigada en parte', '60000', '2099-01-20'],
+  ])('QUI-1421: próximo pago de una compra %s', async (_n, balance, expected) => {
+    prismaService.$queryRawUnsafe.mockResolvedValue([
+      { purchase_order_id: 4, scheduled_date: new Date('2099-01-20T00:00:00Z') },
+    ]);
+    prismaService.accounts_payable = {
+      findMany: jest.fn().mockResolvedValue([{ source_id: 4, balance }]),
+    };
+
+    const [row] = await (service as any).decorateWithNextPaymentDate([
+      { id: 4, payment_status: 'unpaid', total_amount: '120000' },
+    ]);
+
+    expect(row.next_payment_date).toBe(expected);
   });
 
   it("una OC 'partial' con cuota planned conserva fecha y días (sin regresión)", async () => {

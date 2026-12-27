@@ -105,6 +105,8 @@ import {
 import { AccountsPayableService } from '../../accounts-payable/accounts-payable.service';
 import {
   findOrderPayable,
+  fullyWrittenOffOrders,
+  orderPaymentStatus,
   writtenOffForOrder,
 } from '../../accounts-payable/utils/ap-order-payable.util';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
@@ -3855,13 +3857,19 @@ export class PurchaseOrdersService {
     if (!rows.length) return [];
     const poIds = rows.map((r) => r.id);
     const map = await this.deriveNextPaymentDates(poIds);
+    const writtenOff = await fullyWrittenOffOrders(this.prisma, rows);
     const todayLocal = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
     return rows.map((row) => {
       // QUI-711: una OC 100% pagada no tiene "próximo pago" aunque conserve
       // cuotas o payment_due_date históricos. QUI-1087 (D13): una OC
       // cancelada tampoco (ya no se le debe nada al proveedor).
       const r = row as { payment_status?: string; status?: string };
-      if (r.payment_status === 'paid' || r.status === 'cancelled') {
+      // QUI-1421: ni una castigada completa.
+      if (
+        r.payment_status === 'paid' ||
+        r.status === 'cancelled' ||
+        writtenOff.has(row.id)
+      ) {
         return {
           ...row,
           next_payment_date: null,
@@ -8704,8 +8712,8 @@ export class PurchaseOrdersService {
    * misma transacción del pago y con la orden bloqueada. No emite
    * `ap.payment_registered`: la caja la contabiliza el pago de la compra.
    *
-   * Bloquea la cuenta antes de leerla: un castigo solo bloquea la cuenta, no la
-   * orden. Una cuenta castigada no recibe pagos, igual que en Cuentas por Pagar.
+   * Bloquea la cuenta antes de leerla: la tarea de mora no bloquea la orden.
+   * Una cuenta castigada no recibe pagos, igual que en Cuentas por Pagar.
    */
   private async mirrorPaymentToPayableInTx(
     tx: any,
@@ -9806,7 +9814,8 @@ export class PurchaseOrdersService {
    *
    * Sums ALL payment rows attached to the PO (primary `po_modal` + any mirror
    * from the AP↔OC bridge in Fase 3 + any advance backfill) and compares to
-   * the gross `total_amount`. Use inside an existing `$transaction` so the
+   * the gross `total_amount` minus what was written off (`orderPaymentStatus`,
+   * shared with AP). Use inside an existing `$transaction` so the
    * SUM sees uncommitted rows in the same tx; passing the `prisma` client as
    * `tx` is what makes that work.
    *
@@ -9818,20 +9827,9 @@ export class PurchaseOrdersService {
     purchaseOrderId: number,
     tx: any,
   ): Promise<'unpaid' | 'partial' | 'paid'> {
-    const po = await tx.purchase_orders.findUnique({
-      where: { id: purchaseOrderId },
-      select: { total_amount: true },
-    });
-    if (!po) {
-      throw new NotFoundException('Purchase order not found');
-    }
-    const grossTotal = Number(po.total_amount);
-    const agg = await tx.purchase_order_payments.aggregate({
-      where: { purchase_order_id: purchaseOrderId },
-      _sum: { amount: true },
-    });
-    const totalPaid = Number(agg._sum.amount || 0);
-    return PurchaseOrdersService.paymentStatusFor(totalPaid, grossTotal);
+    const status = await orderPaymentStatus(tx, purchaseOrderId);
+    if (!status) throw new NotFoundException('Purchase order not found');
+    return status;
   }
 
   private static paymentStatusFor(

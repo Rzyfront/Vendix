@@ -33,6 +33,7 @@ import {
   apDaysOverdue,
   apDueWindow,
 } from '../../accounts-payable/utils/ap-due-window.util';
+import { fullyWrittenOffOrders } from '../../accounts-payable/utils/ap-order-payable.util';
 
 @Injectable()
 export class SuppliersService {
@@ -521,7 +522,11 @@ export class SuppliersService {
    * batched (status='planned' ASC), con fallback a `payment_due_date`.
    */
   private async decorateSupplierPOsWithNextPayment<
-    T extends { id: number; payment_due_date?: Date | null }
+    T extends {
+      id: number;
+      payment_due_date?: Date | null;
+      total_amount?: unknown;
+    }
   >(
     rows: T[],
   ): Promise<
@@ -550,10 +555,20 @@ export class SuppliersService {
         });
       }
     }
+    const writtenOff = await fullyWrittenOffOrders(this.prisma, rows);
     const today = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
     return rows.map((row) => {
-      // QUI-1087 (D13): una OC cancelada no tiene próximo pago.
-      if ((row as { status?: string }).status === 'cancelled') {
+      // QUI-1087 (D13): una OC cancelada no tiene próximo pago. Tampoco una
+      // pagada ni una castigada completa (QUI-1421).
+      const { status, payment_status } = row as {
+        status?: string;
+        payment_status?: string;
+      };
+      if (
+        status === 'cancelled' ||
+        payment_status === 'paid' ||
+        writtenOff.has(row.id)
+      ) {
         return { ...row, next_payment_date: null, next_payment_due_in_days: null };
       }
       let next = map.get(row.id);

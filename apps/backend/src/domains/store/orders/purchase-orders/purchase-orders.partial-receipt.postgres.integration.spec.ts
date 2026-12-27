@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Client } from 'pg';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VatResponsibilityService } from '@common/helpers/vat-responsibility.helper';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
@@ -12,9 +15,26 @@ import { ApEventsListener } from '../../accounts-payable/listeners/ap-events.lis
 import { pendingInstallments } from '../../accounts-payable/utils/ap-pending-installments.util';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import { CostingService } from '../../inventory/shared/services/costing.service';
+import { SuppliersService } from '../../inventory/suppliers/suppliers.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
 import { PurchaseOrdersService } from './purchase-orders.service';
+
+const migrationSql = (name: string) =>
+  readFileSync(
+    join(__dirname, '../../../../../prisma/migrations', name, 'migration.sql'),
+    'utf8',
+  );
+/** Una sola cuenta por compra, contando las castigadas. */
+const ONE_PER_PURCHASE = migrationSql(
+  '20260720200100_pop_fase5_cxp_one_per_oc_unique_index',
+);
+/** QUI-1421: una sola cuenta sin castigar por compra. */
+const ONE_ACTIVE_PER_PURCHASE = migrationSql(
+  '20270609100000_accounts_payable_one_active_per_purchase',
+);
+/** Un pago de la compra y su copia en la cuenta van uno a uno. */
+const PAYMENT_BRIDGE = migrationSql('20260720192919_pop_payment_bridge_links');
 
 /**
  * Recibir una compra en partes: la cuenta por pagar suma lo comprado una sola
@@ -77,6 +97,7 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
   } as any;
   const payables = new AccountsPayableService(prisma, emitter);
   const listener = new ApEventsListener(payables);
+  const suppliers = new SuppliersService(prisma, scope, emitter);
   const purchases = new PurchaseOrdersService(
     prisma,
     stock,
@@ -297,8 +318,26 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
     return { po, ...(await snapshot(po)) };
   }
 
+  async function withClient<T>(run: (client: Client) => Promise<T>): Promise<T> {
+    const client = new Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      return await run(client);
+    } finally {
+      await client.end();
+    }
+  }
+
   beforeAll(async () => {
     assertDisposableDatabase();
+    // La base de pruebas sale de `schema.prisma`, que no puede expresar índices
+    // únicos parciales: se crean con el SQL de sus migraciones, en su orden. Sin
+    // ellos la prueba aceptaba dos cuentas que la base real rechaza.
+    await withClient(async (client) => {
+      for (const sql of [PAYMENT_BRIDGE, ONE_PER_PURCHASE, ONE_ACTIVE_PER_PURCHASE]) {
+        await client.query(sql);
+      }
+    });
     const org = await db.organizations.create({
       data: {
         name: `Partes ${run}`,
@@ -1222,6 +1261,216 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         ]);
       });
 
+      const TRES: Line[] = [{ qty: 3, price: 60_000 }];
+      const cuentas = async (po: Order) =>
+        (
+          await db.accounts_payable.findMany({
+            where: { source_type: 'purchase_order', source_id: po.id },
+            orderBy: { id: 'asc' },
+          })
+        ).map((a) => ({
+          id: a.id,
+          state: [a.status, Number(a.original_amount), Number(a.paid_amount), Number(a.balance)],
+        }));
+      const estados = async (po: Order) => (await cuentas(po)).map((c) => c.state);
+      /** Compra de $180.000 con la primera parte recibida y castigada. */
+      async function firstOfThreeWrittenOff() {
+        const po = await order({ lines: TRES });
+        await receiveNow(po, 1);
+        await castigar((await account(po)).id);
+        return po;
+      }
+
+      it.each([
+        ['en orden', false],
+        ['al revés', true],
+      ])('dos recepciones a la vez tras el castigo, avisos %s: una sola cuenta nueva', async (_n, reversed) => {
+        const po = await firstOfThreeWrittenOff();
+        await receive(po, [1]);
+        await receive(po, [1]);
+        const notices = received().slice(-2);
+        if (reversed) notices.reverse();
+        // Cada aviso llega además repetido.
+        await Promise.all([...notices, ...notices].map((n) => deliver(n)));
+        expect(await estados(po)).toEqual([
+          ['written_off', 60_000, 0, 60_000],
+          ['open', 120_000, 0, 120_000],
+        ]);
+        expect(
+          await db.ap_reception_links.count({
+            where: { accounts_payable: { source_type: 'purchase_order', source_id: po.id } },
+          }),
+        ).toBe(3);
+      });
+
+      it('segundo castigo y tercera recepción: tres cuentas y solo se paga la última', async () => {
+        const po = await firstOfThreeWrittenOff();
+        await receiveNow(po, 1);
+        await castigar((await cuentas(po))[1].id);
+        await receiveNow(po, 1);
+        expect(await estados(po)).toEqual([
+          ['written_off', 60_000, 0, 60_000],
+          ['written_off', 60_000, 0, 60_000],
+          ['open', 60_000, 0, 60_000],
+        ]);
+        await expect(pay(po, 60_001)).rejects.toThrow('ya fue castigada');
+        await pay(po, 20_000);
+        const [first, , last] = await cuentas(po);
+        const payFrom = (id: number, amount: number) =>
+          asStaff(() =>
+            payables.registerPayment(
+              id,
+              { amount, payment_method: 'transfer' } as any,
+              userId,
+            ),
+          );
+        await expect(payFrom(first.id, 10_000)).rejects.toThrow('written_off');
+        await payFrom(last.id, 40_000);
+        for (const notice of received()) await deliver(notice);
+        expect(await estados(po)).toEqual([
+          ['written_off', 60_000, 0, 60_000],
+          ['written_off', 60_000, 0, 60_000],
+          ['paid', 60_000, 60_000, 0],
+        ]);
+        expect(await payments(po)).toBe(2);
+        expect(castigos()).toEqual([60_000, 60_000]);
+      });
+
+      it('si otra cuenta activa se guarda a la vez, la recepción reintenta y suma en ella', async () => {
+        const po = await firstOfThreeWrittenOff();
+        await receive(po, [1]);
+        const notice = received().pop();
+        let delivery!: Promise<void>;
+        await db.$transaction(
+          async (tx) => {
+            await tx.accounts_payable.create({
+              data: {
+                organization_id: organizationId,
+                store_id: storeId,
+                supplier_id: supplierId,
+                source_type: 'purchase_order',
+                source_id: po.id,
+                original_amount: 10_000,
+                balance: 10_000,
+                issue_date: new Date(),
+                due_date: new Date(FECHA),
+              },
+            });
+            delivery = deliver(notice);
+            const limit = Date.now() + 4_000;
+            for (;;) {
+              const [row] = await db.$queryRaw<Array<{ n: number }>>`
+                SELECT count(*)::int AS n FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+              if (row.n > 0) break;
+              if (Date.now() > limit) throw new Error('la recepción no esperó');
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+          },
+          { timeout: 20_000 },
+        );
+        await delivery;
+        expect(await estados(po)).toEqual([
+          ['written_off', 60_000, 0, 60_000],
+          ['open', 70_000, 0, 70_000],
+        ]);
+      });
+
+      it('dos cuentas activas de la misma compra siguen prohibidas', async () => {
+        const { po, accounts } = await secondPartAfterWriteOff();
+        const [old] = await accounts();
+        await expect(
+          asStaff(() =>
+            payables.createFromEvent({
+              supplier_id: supplierId,
+              source_type: 'purchase_order',
+              source_id: po.id,
+              original_amount: 1_000,
+              organization_id: organizationId,
+              store_id: storeId,
+            }),
+          ),
+        ).rejects.toMatchObject({ code: 'P2002' });
+        await expect(
+          db.accounts_payable.update({ where: { id: old.id }, data: { status: 'open' } }),
+        ).rejects.toMatchObject({ code: 'P2002' });
+        expect(await estados(po)).toEqual([
+          ['written_off', 60_000, 0, 60_000],
+          ['open', 60_000, 0, 60_000],
+        ]);
+      });
+
+      describe('estado y próximo pago de la compra', () => {
+        /** Como la muestran la lista de compras y la ficha del proveedor. */
+        async function shown(po: Order) {
+          const [list, supplier] = await asStaff(() =>
+            Promise.all([
+              purchases.findAll({ search: po.order_number, limit: 100 } as any),
+              suppliers.getSupplierPurchaseOrders(supplierId, 1, 1_000),
+            ]),
+          );
+          return [(list as any).data, supplier.data].map((rows: any[]) => {
+            const row = rows.find((r) => r.id === po.id);
+            return [row.payment_status, row.next_payment_date];
+          });
+        }
+        const both = (status: string, next: string | null) => [
+          [status, next],
+          [status, next],
+        ];
+
+        it.each(['la compra', 'Cuentas por Pagar'])(
+          'con una parte castigada y lo demás pagado desde %s queda pagada',
+          async (from) => {
+            const po = await order({
+              lines: SILLAS,
+              plan: { payment_plan: 'deferred', payment_due_date: FECHA },
+            });
+            await receiveNow(po, 1);
+            await castigar((await account(po)).id);
+            await receiveNow(po, 1);
+            const payPart = async (amount: number) => {
+              if (from === 'la compra') return pay(po, amount);
+              const [, fresh] = await cuentas(po);
+              return asStaff(() =>
+                payables.registerPayment(
+                  fresh.id,
+                  { amount, payment_method: 'transfer' } as any,
+                  userId,
+                ),
+              );
+            };
+            expect(await shown(po)).toEqual(both('unpaid', FECHA));
+            await payPart(20_000);
+            expect(await shown(po)).toEqual(both('partial', FECHA));
+            await payPart(40_000);
+            expect(await shown(po)).toEqual(both('paid', null));
+          },
+        );
+
+        it('castigar lo que faltaba de una compra con pagos la deja pagada', async () => {
+          const po = await order({
+            lines: SILLAS,
+            plan: { payment_plan: 'deferred', payment_due_date: FECHA },
+          });
+          await receiveNow(po, 2);
+          await pay(po, 50_000);
+          expect(await shown(po)).toEqual(both('partial', FECHA));
+          await castigar((await account(po)).id);
+          expect(await shown(po)).toEqual(both('paid', null));
+        });
+
+        it('castigada completa y sin pagos: sigue sin pagar y sin próximo pago', async () => {
+          const po = await order({
+            lines: SILLAS,
+            plan: { payment_plan: 'deferred', payment_due_date: FECHA },
+          });
+          await receiveNow(po, 2);
+          await castigar((await account(po)).id);
+          expect(await shown(po)).toEqual(both('unpaid', null));
+        });
+      });
+
       it('abono y castigo a la vez: se castiga justo lo que quedó debiendo', async () => {
         const po = await order({ lines: SILLAS });
         await receiveNow(po, 1);
@@ -1241,13 +1490,88 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
     });
   });
 
+  describe('índices reales de la base (QUI-1421)', () => {
+    it('la migración permite otra cuenta tras un castigo y sigue prohibiendo dos activas', async () => {
+      await withClient(async (client) => {
+        await client.query('BEGIN');
+        // Tapa la tabla real: las dos migraciones corren tal cual sobre esta copia.
+        await client.query(
+          'CREATE TEMP TABLE accounts_payable (LIKE public.accounts_payable INCLUDING DEFAULTS)',
+        );
+        const insert = (status: string, source_type = 'purchase_order') =>
+          client.query(
+            `INSERT INTO accounts_payable
+               (organization_id, supplier_id, source_type, source_id, original_amount, balance, issue_date, due_date, status)
+             VALUES (1, 1, $2, 7, 100, 100, now(), now(), $1)`,
+            [status, source_type],
+          );
+        /** Intenta y devuelve el índice que lo impidió, o `null`. */
+        const blockedBy = async (action: () => Promise<unknown>) => {
+          await client.query('SAVEPOINT intento');
+          try {
+            await action();
+            await client.query('RELEASE SAVEPOINT intento');
+            return null;
+          } catch (error: any) {
+            await client.query('ROLLBACK TO SAVEPOINT intento');
+            return error.constraint;
+          }
+        };
+        const rows = async () =>
+          (
+            await client.query('SELECT status FROM accounts_payable ORDER BY id')
+          ).rows.map((r) => r.status);
+
+        await client.query(ONE_PER_PURCHASE);
+        await insert('written_off');
+        expect(await blockedBy(() => insert('open'))).toBe(
+          'accounts_payable_po_source_unique',
+        );
+
+        await client.query(ONE_ACTIVE_PER_PURCHASE);
+        expect(await rows()).toEqual(['written_off']);
+        expect(await blockedBy(() => insert('open'))).toBeNull();
+        for (const status of ['open', 'partial', 'overdue', 'paid']) {
+          expect(await blockedBy(() => insert(status))).toBe(
+            'accounts_payable_po_active_source_unique',
+          );
+        }
+        expect(await blockedBy(() => insert('written_off'))).toBeNull();
+        // Otros documentos con el mismo número no chocan.
+        expect(await blockedBy(() => insert('open', 'expense'))).toBeNull();
+        // Reabrir una castigada con otra activa: falla y sigue castigada.
+        expect(
+          await blockedBy(() =>
+            client.query(
+              `UPDATE accounts_payable SET status = 'open' WHERE status = 'written_off'`,
+            ),
+          ),
+        ).toBe('accounts_payable_po_active_source_unique');
+        expect(await rows()).toEqual(['written_off', 'open', 'written_off', 'open']);
+        await client.query('ROLLBACK');
+      });
+    });
+
+    it('correr la migración otra vez no cambia nada', async () => {
+      await withClient(async (client) => {
+        await client.query(ONE_ACTIVE_PER_PURCHASE);
+        const { rows } = await client.query(
+          `SELECT indexname FROM pg_indexes
+           WHERE schemaname = 'public' AND indexname LIKE 'accounts_payable_po_%'`,
+        );
+        expect(rows).toEqual([
+          { indexname: 'accounts_payable_po_active_source_unique' },
+        ]);
+      });
+    });
+  });
+
+  // Con una cuenta por recepción anterior no puede haber: la base solo admite
+  // una sin castigar por compra.
   describe('órdenes empezadas antes de enlazar cada recepción con su cuenta', () => {
-    it.each([
-      ['una cuenta anterior', TWO],
-      ['una cuenta por cada recepción anterior', THREE],
-    ])('%s: cerrar la orden completa la deuda sin sumarla otra vez', async (_name, steps) => {
+    it('cerrar la orden completa la deuda sin sumarla otra vez', async () => {
       const po = await order({ lines: MESAS_Y_ARROZ });
-      for (const step of steps) await receive(po, (step as { receive: number[] }).receive);
+      for (const step of TWO) await receive(po, (step as { receive: number[] }).receive);
       const notices = received();
       const last = notices.pop();
       for (const e of notices) {

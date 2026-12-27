@@ -10,7 +10,11 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
 import { apDueWindow } from './utils/ap-due-window.util';
-import { findOrderPayable, writtenOffForOrder } from './utils/ap-order-payable.util';
+import {
+  findOrderPayable,
+  orderPaymentStatus,
+  writtenOffForOrder,
+} from './utils/ap-order-payable.util';
 import { pendingInstallments, sumInstallments } from './utils/ap-pending-installments.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
@@ -421,33 +425,7 @@ export class AccountsPayableService {
           }
         }
 
-        // Recalc payment_status del PO in-line (mismo algoritmo que
-        // PurchaseOrdersService.recalculatePaymentStatus — duplicado a
-        // propósito para evitar dependencia circular PO↔AP; cualquier
-        // cambio debe replicarse en ambos sitios).
-        const poTotals = await tx.purchase_orders.findUnique({
-          where: { id: ap.source_id },
-          select: { total_amount: true },
-        });
-        if (poTotals) {
-          const agg = await tx.purchase_order_payments.aggregate({
-            where: { purchase_order_id: ap.source_id },
-            _sum: { amount: true },
-          });
-          const grossTotal = Number(poTotals.total_amount);
-          const totalPaid = Number(agg._sum.amount || 0);
-          const EPS = 0.005;
-          let newPoStatus: 'unpaid' | 'partial' | 'paid' = 'unpaid';
-          if (totalPaid >= grossTotal - EPS) newPoStatus = 'paid';
-          else if (totalPaid > EPS) newPoStatus = 'partial';
-          await tx.purchase_orders.update({
-            where: { id: ap.source_id },
-            data: { payment_status: newPoStatus as any },
-          });
-          // 'mirror' is referenced to avoid unused-var; carries the
-          // purchase_order_payment_id that was just mirrored.
-          void mirror;
-        }
+        await this.refreshOrderPaymentStatusInTx(tx, ap.source_id);
       }
 
       // Flujos P1.1: payable.payment_registered in the same transaction
@@ -497,6 +475,19 @@ export class AccountsPayableService {
     };
   }
 
+  /** Vuelve a guardar el estado de pago de la compra. Corre con la orden bloqueada. */
+  private async refreshOrderPaymentStatusInTx(
+    tx: Prisma.TransactionClient,
+    purchase_order_id: number,
+  ): Promise<void> {
+    const payment_status = await orderPaymentStatus(tx, purchase_order_id);
+    if (!payment_status) return;
+    await tx.purchase_orders.update({
+      where: { id: purchase_order_id },
+      data: { payment_status },
+    });
+  }
+
   // ─── WRITE OFF ─────────────────────────────────────────────
   async writeOff(ap_id: number, user_id: number) {
     const ap = await this.prisma.accounts_payable.findFirst({
@@ -509,7 +500,10 @@ export class AccountsPayableService {
 
     // QUI-1382 — el saldo se lee con la fila bloqueada: se castiga lo que de
     // verdad queda, aunque entre un pago o una nota de ajuste al mismo tiempo.
+    const order_id = ap.source_type === 'purchase_order' ? ap.source_id : null;
     const { updated, amount } = await this.prisma.$transaction(async (tx) => {
+      // La orden primero, como en los pagos y la recepción.
+      if (order_id != null) await lockPurchaseOrderRow(tx, order_id);
       const current = await this.lockPayable(tx, ap_id);
       if (current.status === 'paid') {
         throw new BadRequestException(
@@ -519,17 +513,17 @@ export class AccountsPayableService {
       if (current.status === 'written_off') {
         throw new BadRequestException('Esta cuenta ya fue castigada');
       }
-      return {
-        amount: Number(current.balance),
-        updated: await tx.accounts_payable.update({
-          where: { id: ap_id },
-          data: {
-            status: 'written_off',
-            notes:
-              `${current.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
-          },
-        }),
-      };
+      const updated = await tx.accounts_payable.update({
+        where: { id: ap_id },
+        data: {
+          status: 'written_off',
+          notes:
+            `${current.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
+        },
+      });
+      // Si lo demás ya estaba pagado, la compra no debe nada más.
+      if (order_id != null) await this.refreshOrderPaymentStatusInTx(tx, order_id);
+      return { amount: Number(current.balance), updated };
     });
 
     // Emit event for accounting entry
@@ -588,8 +582,10 @@ export class AccountsPayableService {
   // ─── UPSERT PAYABLE FOR OC RECEPTION (Fase 2) ─────────────
   // A single OC may be received in N partial batches. The OLD createFromEvent
   // spawned a fresh `accounts_payable` per reception, creating duplicate CxP
-  // rows for the same supplier × same OC. This method guarantees ONE CxP per
-  // (source_type='purchase_order', source_id=poId), increments the gross on
+  // rows for the same supplier × same OC. This method guarantees ONE active CxP
+  // per (source_type='purchase_order', source_id=poId) — written-off ones do not
+  // count: what arrives after a write-off is new debt (QUI-1421) — and the DB
+  // enforces it (`accounts_payable_po_active_source_unique`). Increments the gross on
   // each subsequent reception (never decreasing `original_amount` or
   // `balance` below what has already been paid), and is idempotent per
   // reception via `ap_reception_links.reception_id @unique`.
@@ -630,10 +626,9 @@ export class AccountsPayableService {
         return existing_link.accounts_payable;
       }
 
-      // 2. Find or create the single CxP for this (OC, supplier).
+      // 2. Find or create the single active CxP for this (OC, supplier).
       const found = await findOrderPayable(tx, data.source_id);
-      // Un castigo bloquea la cuenta y no la orden: sin este bloqueo, la
-      // recepción volvía a abrir una cuenta recién castigada.
+      // Se lee con la fila bloqueada: la tarea de mora no bloquea la orden.
       const current = found && {
         id: found.id,
         ...(await this.lockPayable(tx, found.id)),
