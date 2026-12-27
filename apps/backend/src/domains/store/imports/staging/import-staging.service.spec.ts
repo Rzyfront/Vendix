@@ -751,8 +751,8 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     await asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: fresh(w, run).revision }));
     expect(fresh(w, run).status).toBe('queued');
     Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'upsert' });
-    const products = await asUser(author, async () => w.view.view(await w.access.reload(run)));
-    expect(products.tables[0].received_document).toBeUndefined();
+    const back = await asUser(author, async () => w.view.view(await w.access.reload(run)));
+    expect(back.tables[0].received_document).toBeUndefined();
   });
 
   it('confirmar, extender y continuar por otro usuario responden 403 IMPORT_RUN_AUTHOR_ONLY', async () => {
