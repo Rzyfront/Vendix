@@ -1190,7 +1190,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   AI_TOPUP_003:
     'El estado del plan no permite usar IA, así que no se puede comprar la recarga.',
   DUNNING_001: 'No hay una factura pendiente para reintentar el cobro.',
-  FISCAL_NIT_DUPLICATE: 'Ese NIT ya está en otra tienda de la organización.',
+  FISCAL_NIT_DUPLICATE:
+    'Ese NIT ya lo usa otra tienda de la organización. Ante la DIAN un NIT es una sola empresa y las tiendas son sus establecimientos: se configura una sola vez, en la organización.',
   CASH_SESSION_BLIND_CLOSE_001:
     'La tienda usa cierre a ciegas: el resumen se ve después de contar y cerrar.',
   CASH_SESSION_PENDING_001:
