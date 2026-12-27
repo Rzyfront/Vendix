@@ -64,6 +64,10 @@ import { PlatformCreditNotesService } from './platform-credit-notes.service';
 import { PlatformDeliveryService } from './platform-delivery.service';
 import { PlatformDianEventsService } from './platform-dian-events.service';
 import { PlatformInvoicePdfService } from './platform-invoice-pdf.service';
+import { OrgDianConfigModule } from '../../../organization/invoicing/dian-config/dian-config.module';
+import { PayrollTestSetModule } from '../../../store/payroll/dian-test-set/payroll-test-set.module';
+import { PlatformPayrollDianController } from './platform-payroll-dian.controller';
+import { PlatformPayrollDianService } from './platform-payroll-dian.service';
 import { PlatformInvoicePaymentsService } from './platform-invoice-payments.service';
 
 @Module({
@@ -73,6 +77,9 @@ import { PlatformInvoicePaymentsService } from './platform-invoice-payments.serv
     ResponseModule,
     S3Module,
     EmailModule,
+    // Electronic payroll of the platform (QUI-1427).
+    OrgDianConfigModule,
+    PayrollTestSetModule,
     DianDirectModule,
     BullModule.registerQueue({ name: 'dian-test-set' }),
     // InvoicingModule provee los servicios de aritmetica/validator/UBL
@@ -101,6 +108,7 @@ import { PlatformInvoicePaymentsService } from './platform-invoice-payments.serv
     // Rutas estáticas ANTES de :id, mismo orden de declaración que el
     // controller de tienda para evitar colisión con ParseIntPipe.
     PlatformProfilesController,
+    PlatformPayrollDianController,
   ],
   providers: [
     ManualCertificateIssuerAdapter,
@@ -153,6 +161,7 @@ import { PlatformInvoicePaymentsService } from './platform-invoice-payments.serv
     PlatformInvoicePdfService,
     // Cartera: cobros de facturas de plataforma + evento contable.
     PlatformInvoicePaymentsService,
+    PlatformPayrollDianService,
   ],
   exports: [SubscriptionFiscalService],
 })
