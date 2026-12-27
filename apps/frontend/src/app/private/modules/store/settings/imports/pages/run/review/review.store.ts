@@ -36,6 +36,10 @@ export const IMPORT_ROWS_PAGE_SIZE = 50;
 
 /** Reasons whose rows are counted in the other pages. */
 const COUNTED_GROUPS = 10;
+/** Rows asked at a time to find the last one read from a page. */
+const LAST_ROWS = 200;
+/** `<file>:p<page>:f<row>`; one added by hand to the table of a page is `<file>:p<page>:<n>`. */
+const READ_ROW = /:p\d+(?::t\d+)?:f\d+$/;
 
 /** One reason of the rows with an error on screen. */
 export interface ImportErrorGroup {
@@ -390,19 +394,26 @@ export class ReviewStore {
 
   /**
    * Every page the rows of a table were read from, by its first and its last
-   * row, without the ones left out or written by hand: those are not read again.
+   * row that was read (not one added by hand), without the ones left out or
+   * written by hand: those are not read again.
    */
   async tablePages(tableId: string, fallback: number): Promise<number[]> {
     const id = this.view()?.public_id;
     const sourceId = this.tables().find((table) => table.table_id === tableId)?.source_id;
     const fixed = new Set(this.view()?.sources.find((source) => source.source_id === sourceId)?.pages_not_rereadable);
-    const at = async (page: number): Promise<ImportRowsPage> =>
-      firstValueFrom(this.api.rows(id ?? '', tableId, { page, page_size: 1 }));
+    const at = async (page: number, page_size: number): Promise<ImportRowsPage> =>
+      firstValueFrom(this.api.rows(id ?? '', tableId, { page, page_size }));
     try {
-      const first = await at(1);
-      const last = first.total > 1 ? await at(first.total) : first;
-      const from = importRowPage(first.rows[0]?.row_ref ?? '') ?? fallback;
-      const to = Math.max(from, importRowPage(last.rows[0]?.row_ref ?? '') ?? from);
+      const first = await at(1, 1);
+      const start = importRowPage(first.rows[0]?.row_ref ?? '');
+      const from = start ?? fallback;
+      let last: number | null = null;
+      // The rows added by hand go last: from the end, until one that was read.
+      for (let page = start === null ? 0 : Math.ceil(first.total / LAST_ROWS); page > 0 && last === null; page--) {
+        const { rows } = await at(page, LAST_ROWS);
+        last = rows.reduce<number | null>((found, { row_ref }) => (READ_ROW.test(row_ref) ? importRowPage(row_ref) : found), null);
+      }
+      const to = Math.max(from, last ?? from);
       return Array.from({ length: to - from + 1 }, (_, index) => from + index).filter((page) => !fixed.has(page));
     } catch {
       return [fallback].filter((page) => !fixed.has(page));

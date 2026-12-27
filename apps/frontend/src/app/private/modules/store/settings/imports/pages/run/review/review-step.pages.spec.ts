@@ -559,6 +559,75 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       http.expectNone((req) => req.method !== 'GET');
     });
 
+    describe('líneas para un asistente con algo pendiente', () => {
+      const url = '/admin/inventory/pop?import_run=imp_test_1&table=10';
+      // Como las manda el servidor: ninguna fila se carga aquí, así que solo se guardaría el archivo.
+      const lines = (patch: Partial<ImportReviewTable> = {}): ImportReviewTable =>
+        invoice({
+          target: 'document_lines',
+          movement: 'document_lines',
+          delivery: 'assistant',
+          handoff_url: url,
+          document_header: undefined,
+          counts: importCountsFixture({ total: 2, skip: 2 }),
+          ...patch,
+        });
+      const openLines = async (patch: Partial<ImportReviewView> = {}): Promise<jasmine.Spy> => {
+        await open({ can_confirm: false, confirm_mode: 'save_only', tables: [lines()], sources: [invoicePdf], ...patch });
+        return spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+      };
+      const unreadPage = importSourceFixture({ ...invoicePdf, pages_total: 3, pages_failed_ai: [{ page: 2, code: 'provider_error' }] });
+
+      it('una página que la IA no pudo leer: no navega y el foco va a su franja; excluida, sí navega', async () => {
+        const go = await openLines({ sources: [unreadPage], available_actions: ['exclude_pages', 'manual_entry'] });
+        expect(flat(primary())).toBe('Llevar a la orden de compra');
+        await press(primary());
+        expect(go).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(strip('failed_ai'));
+        byText('Excluir estas páginas', strip('failed_ai')!)!.click();
+        await accept('POST', '/sources/1/pages/exclude', { sources: [invoicePdf] }, { rows_removed: 0 });
+        await press(primary());
+        expect(go).toHaveBeenCalledOnceWith(url);
+      });
+
+      it('una decisión sin responder: no navega y el foco va a su tarjeta', async () => {
+        const go = await openLines({ status: 'needs_input', confirm_mode: 'load', decisions: [importDecisionFixture()] });
+        await press(primary());
+        expect(go).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(strip('decision:90')!.querySelector('h3'));
+      });
+
+      it('sin la columna de la cantidad: no navega y el foco va a «Falta…», aunque no haya nada que cargar', async () => {
+        server.columns['10'] = importColumnsFixture({
+          fields: [{ key: 'quantity', label: 'Cantidad', required: true }],
+          required_missing: ['quantity'],
+        });
+        const go = await openLines();
+        await press(primary());
+        expect(go).not.toHaveBeenCalled();
+        expect(strip('required:10')).not.toBeNull();
+        expect(document.activeElement).toBe(strip('required:10'));
+      });
+
+      it('el botón de la barra de la tabla sigue el mismo camino', async () => {
+        const go = await openLines({ confirm_mode: 'load', tables: [lines(), importTableFixture({ table_id: '11' })], sources: [unreadPage] });
+        expect(flat(primary())).toContain('Cargar');
+        await press(byText('Llevar a la orden de compra'));
+        expect(go).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(strip('failed_ai'));
+      });
+
+      it('una tabla a mano vacía avisa una vez y no encierra a la persona', async () => {
+        const empty = lines({ table_id: '12', extracted_by: 'manual', locator: 'pág. 2', counts: importCountsFixture({}) });
+        const go = await openLines({ tables: [lines(), empty] });
+        await press(primary());
+        expect(go).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(strip('manual:12'));
+        await press(primary());
+        expect(go).toHaveBeenCalledOnceWith(url);
+      });
+    });
+
     it('compra y remisión para sus asistentes: la barra lleva al documento abierto', async () => {
       const lines = (table_id: string, handoff_url: string): ImportReviewTable =>
         invoice({ table_id, handoff_url, target: 'purchase_orders', movement: 'document_lines', delivery: 'assistant', document_header: undefined });
@@ -718,6 +787,27 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         expect(toast.info).toHaveBeenCalledOnceWith('No hay páginas que se puedan leer otra vez');
       });
     }
+
+    it('«Mejorar con IA» con filas agregadas a mano al final: llega hasta la última página leída', async () => {
+      server.rows['10'] = [
+        importRowFixture(1, { row_ref: '1:p1:f1' }),
+        importRowFixture(2, { row_ref: '1:p3:f1' }),
+        importRowFixture(3, { row_ref: '1:p1:3' }),
+        importRowFixture(4, { row_ref: '1:p1:4' }),
+      ];
+      await open({
+        ai_consent: null,
+        sources: [importSourceFixture({ ...invoicePdf, pages_total: 3, pages_done: 3 })],
+        tables: [importTableFixture({ extracted_by: 'pdf_text', layout: 'raw' })],
+      });
+      await press(byText('Columnas'));
+      await press(byText('Mejorar con IA', dialog('app-import-column-mapper')));
+      await answerReads();
+      const dry = http.expectOne(`${RUN}/pages/reread`);
+      expect(dry.request.body).toEqual({ revision: 5, pages: [1, 2, 3].map((n) => ({ source_id: 1, n })) });
+      dry.flush(ok(preview(3)));
+      await answerReads();
+    });
 
     it('sin saldo todavía: lo dice y no abre el modal', async () => {
       await open({

@@ -139,6 +139,12 @@ const NO_TARGET = 'none';
 const FIRST_ROW = '*';
 const TWO_HOURS_MS = 2 * 3_600_000;
 
+/** Something to solve before loading; with `table_id`, in that table. */
+interface Pending {
+  key: string;
+  table_id?: string;
+}
+
 interface SummaryItem {
   key: string;
   label: string;
@@ -778,12 +784,12 @@ interface RereadAsk {
             <div
               tabindex="-1"
               class="flex flex-wrap items-center gap-2 text-sm focus:outline-none"
-              [class]="saveOnly() ? 'text-text-secondary' : 'text-error'"
-              [attr.data-pending]="saveOnly() ? null : 'required:' + table.table_id"
+              [class]="columnsOptional() ? 'text-text-secondary' : 'text-error'"
+              [attr.data-pending]="columnsOptional() ? null : 'required:' + table.table_id"
               data-testid="missing-column"
             >
-              <app-icon [name]="saveOnly() ? 'info' : 'alert-circle'" [size]="14" aria-hidden="true" />
-              {{ saveOnly() ? copy.optionalColumn(missing.label) : copy.missingColumn(missing.label) }}
+              <app-icon [name]="columnsOptional() ? 'info' : 'alert-circle'" [size]="14" aria-hidden="true" />
+              {{ columnsOptional() ? copy.optionalColumn(missing.label) : copy.missingColumn(missing.label) }}
               @if (!review.readOnly()) {
                 <app-button variant="outline" size="sm" (clicked)="openColumns(table.table_id, null)">{{
                   copy.choose
@@ -1488,6 +1494,8 @@ export class ReviewStepComponent {
       : (this.review.table()?.movement ?? null),
   );
 
+  /** Only the file is kept: no column is missed. An assistant does need them. */
+  readonly columnsOptional = computed(() => this.saveOnly() && this.review.table()?.delivery !== 'assistant');
   readonly missingColumns = computed(() => {
     const columns = this.review.columns();
     return (columns?.fields ?? []).filter((field) => columns?.required_missing.includes(field.key));
@@ -1603,7 +1611,10 @@ export class ReviewStepComponent {
   // ─── Primary ──────────────────────────────────────────────────────────────
 
   /** What keeps the import from loading, in the order the person solves it; each one is a `data-pending`. */
-  readonly blockers = computed<{ key: string; table_id?: string }[]>(() => {
+  readonly blockers = computed(() => this.pendingFor(this.handOffUrl() !== null));
+
+  /** With lines alone the server says `save_only`: `toAssistant` still asks for the columns they need. */
+  private pendingFor(toAssistant: boolean): Pending[] {
     const view = this.review.view();
     if (!view) return [];
     const columns = this.review.allColumns();
@@ -1622,7 +1633,8 @@ export class ReviewStepComponent {
       ...this.pendingColumns().map((group) => ({ key: `columns:${group.table_id}` })),
       ...this.review
         .tables()
-        .filter((table) => !this.saveOnly() && (columns[table.table_id]?.required_missing.length ?? 0) > 0)
+        .filter((table) => !this.saveOnly() || (toAssistant && table.delivery === 'assistant'))
+        .filter((table) => (columns[table.table_id]?.required_missing.length ?? 0) > 0)
         .map((table) => ({ key: `required:${table.table_id}`, table_id: table.table_id })),
       ...this.review
         .tables()
@@ -1632,7 +1644,7 @@ export class ReviewStepComponent {
         .filter((empty) => !this.warned().has(empty.table_id))
         .map((empty) => ({ key: `manual:${empty.table_id}` })),
     ];
-  });
+  }
 
   /** Empty tables the person was already taken to: loading without them is then their choice. */
   private readonly warned = signal<ReadonlySet<string>>(new Set<string>());
@@ -1668,20 +1680,23 @@ export class ReviewStepComponent {
       this.handOff(handOff);
       return;
     }
-    const [first] = this.blockers();
-    if (first) {
-      if (first.key.startsWith('manual:')) {
-        this.warned.update((warned) => new Set([...warned, first.key.slice('manual:'.length)]));
-      }
-      this.lastPending = { key: first.key, index: 0 };
-      this.goTo(first);
-      return;
-    }
+    if (this.stopsAt(this.blockers())) return;
     // An edit may still be on its way: the server has the last word.
     if (!this.review.view()?.can_confirm) await this.run.refresh();
     const view = this.review.view();
     if (view?.can_confirm) this.confirmRequested.emit(view.confirm_mode);
     else if (this.blockers().length === 0) this.toast.info(this.review.saving() ? this.copy.busy : this.copy.cannotConfirm);
+  }
+
+  /** Takes the person to the first pending, if there is one. */
+  private stopsAt([first]: readonly Pending[]): boolean {
+    if (!first) return false;
+    if (first.key.startsWith('manual:')) {
+      this.warned.update((warned) => new Set([...warned, first.key.slice('manual:'.length)]));
+    }
+    this.lastPending = { key: first.key, index: 0 };
+    this.goTo(first);
+    return true;
   }
 
   /** Walks what blocks and then the tables with rows to fix, one after another. */
@@ -1696,7 +1711,7 @@ export class ReviewStepComponent {
     this.goTo(all[index]);
   }
 
-  private goTo(pending: { key: string; table_id?: string }): void {
+  private goTo(pending: Pending): void {
     if (pending.table_id) this.review.openTable(pending.table_id);
     if (pending.key.startsWith('rows:')) {
       this.review.setFilter('error');
@@ -2044,8 +2059,9 @@ export class ReviewStepComponent {
     return url.includes('dispatch') ? this.copy.toDispatch : this.copy.toPurchase;
   }
 
-  /** The assistant takes the lines: nothing is written here. */
+  /** The assistant takes the lines once nothing is pending: what is left here would not go with them. */
   handOff(url: string): void {
+    if (this.stopsAt(this.pendingFor(true))) return;
     if (url.startsWith('/admin/')) void this.router.navigateByUrl(url);
   }
 
