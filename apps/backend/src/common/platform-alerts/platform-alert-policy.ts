@@ -52,12 +52,13 @@ export const CRITICAL_ROUTE_AREAS: ReadonlyArray<{
  * QUI-1439 — acciones con la persona (y su cliente) esperando: vender, cobrar,
  * cancelar, cocina, mesas y caja. Ninguna debe pasar de 3 s. Quedan fuera los
  * trabajos largos que cuelgan de las mismas rutas (compras, masivos, IA, voz,
- * archivos y pasarelas externas), que siguen con el umbral general.
+ * archivos y pasarelas externas), que siguen con el umbral general. La compra en
+ * línea también: puede esperar al servicio de mapas para cobrar el envío.
  */
 const OPERATION_ROUTE =
-  /^\/store\/(orders|payments|cash-registers|table-sessions|tables|kitchen-fire|kds|kds-sessions)(\/|$)/;
+  /^\/store\/(orders|scheduled-orders|payments|payment-center|cash-registers|table-sessions|tables|kitchen-fire|kds|kds-sessions)(\/|$)/;
 const LONG_JOB_SEGMENT =
-  /\/(purchase-orders|bulk[\w-]*|voice|ai[\w-]*|import[\w-]*|export[\w-]*|stream|wompi|scan[\w-]*)(\/|$)/;
+  /\/(purchase-orders|bulk[\w-]*|voice|ai[\w-]*|import[\w-]*|export[\w-]*|stream|wompi|receipt|scan[\w-]*)(\/|$)/;
 
 export function isOperationRoute(route: string): boolean {
   const path = stripApiPrefix(route);
