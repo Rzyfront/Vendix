@@ -503,6 +503,13 @@ export class VexComposerComponent {
     this.resize();
   }
 
+  /** Leaves a question written, ready to review and send. */
+  prefill(text: string): void {
+    this.text.set(text);
+    this.input().nativeElement.value = text;
+    this.resize();
+  }
+
   onKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Enter' || event.shiftKey) return;
     if (event.isComposing || event.keyCode === 229) return;

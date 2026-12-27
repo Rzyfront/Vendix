@@ -10956,6 +10956,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar',
   },
+  // QUI-1435 — lo que mostraba la caja no es lo que vale la venta nueva.
+  POS_SALE_TOTAL_CHANGED_001: {
+    code: 'POS_SALE_TOTAL_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El total de la venta cambió. Revísalo y vuelve a cobrar',
+  },
   POS_TABLE_CHARGE_IN_PROGRESS_001: {
     code: 'POS_TABLE_CHARGE_IN_PROGRESS_001',
     httpStatus: 409,

@@ -2791,6 +2791,113 @@ export class StockLevelManager {
   }
 
   /**
+   * Primera mitad de `convertStockUom`: lee lo que se convertiría y rechaza lo
+   * imposible (otra dimensión, «Pieza», cantidades que no dan entero). No
+   * escribe nada, así que la vista previa de la edición masiva la usa tal cual
+   * (QUI-1410) y promete solo lo que el guardado puede cumplir.
+   */
+  async planStockUomConversion(params: {
+    product_id: number;
+    from_uom_id: number;
+    to_uom_id: number;
+    tx?: any;
+  }) {
+    const base = params.tx ?? this.prisma;
+    const units = await base.units_of_measure.findMany({
+      where: { id: { in: [params.from_uom_id, params.to_uom_id] } },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        dimension: true,
+        factor_to_base: true,
+        is_stock_eligible: true,
+      },
+    });
+    const from = units.find((u: any) => u.id === params.from_uom_id);
+    const to = units.find((u: any) => u.id === params.to_uom_id);
+    // «Pieza» no tiene unidad de inventario: el destino llega vacío.
+    if (from && !params.to_uom_id) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        `Tiene inventario contado en ${from.code} y no se puede pasar a «Pieza». Deja sus existencias en cero o conserva su unidad.`,
+      );
+    }
+    if (!from || !to) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'La unidad de origen o de destino no existe en el catálogo.',
+      );
+    }
+    if (from.dimension !== to.dimension) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        `No se puede convertir de ${from.code} a ${to.code}: son de dimensiones distintas.`,
+      );
+    }
+    if (!to.is_stock_eligible) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_UOM_NOT_STOCK_ELIGIBLE,
+        `${to.name} (${to.code}) no puede ser la unidad de stock porque su factor de conversión no es entero.`,
+      );
+    }
+
+    // qty_destino = qty_origen × factor_origen / factor_destino.
+    const factor = Number(from.factor_to_base) / Number(to.factor_to_base);
+    if (!Number.isFinite(factor) || factor <= 0) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'El factor de conversión entre esas unidades no es válido.',
+      );
+    }
+
+    const [levels, layers, batches, recipeLines] = await Promise.all([
+      base.stock_levels.findMany({ where: { product_id: params.product_id } }),
+      base.inventory_cost_layers.findMany({
+        where: { product_id: params.product_id },
+      }),
+      base.inventory_batches.findMany({
+        where: { product_id: params.product_id },
+      }),
+      base.recipe_items.findMany({
+        where: { component_product_id: params.product_id },
+      }),
+    ]);
+
+    // Validación previa: ninguna cantidad entera puede quedar fraccionaria.
+    const assertExact = (value: number, label: string) => {
+      const converted = value * factor;
+      if (Math.abs(converted - Math.round(converted)) > 1e-9) {
+        throw new VendixHttpException(
+          ErrorCodes.PROD_VALIDATE_001,
+          `No se puede convertir a ${to.code}: ${label} (${value} ${from.code}) quedaría en ${converted} y el inventario solo admite enteros.`,
+        );
+      }
+      return Math.round(converted);
+    };
+
+    for (const level of levels) {
+      assertExact(level.quantity_on_hand, 'una existencia');
+      assertExact(level.quantity_reserved, 'una reserva');
+      if (level.reorder_point != null) {
+        assertExact(level.reorder_point, 'un punto de reorden');
+      }
+      if (level.max_stock != null) {
+        assertExact(level.max_stock, 'un stock máximo');
+      }
+    }
+    for (const layer of layers) {
+      assertExact(layer.quantity_remaining, 'una capa de costo');
+    }
+    for (const batch of batches) {
+      assertExact(batch.quantity, 'un lote');
+      assertExact(batch.quantity_used, 'el consumo de un lote');
+    }
+
+    return { from, to, factor, levels, layers, batches, recipeLines };
+  }
+
+  /**
    * Convierte TODO lo que un producto tiene expresado en su unidad de stock a
    * otra unidad de la misma dimensión, en una sola transacción.
    *
@@ -2826,89 +2933,8 @@ export class StockLevelManager {
   }> {
     const run = async (tx: any) => {
       const base = tx._baseClient || tx;
-      const units = await base.units_of_measure.findMany({
-        where: { id: { in: [params.from_uom_id, params.to_uom_id] } },
-        select: {
-          id: true,
-          code: true,
-          name: true,
-          dimension: true,
-          factor_to_base: true,
-          is_stock_eligible: true,
-        },
-      });
-      const from = units.find((u: any) => u.id === params.from_uom_id);
-      const to = units.find((u: any) => u.id === params.to_uom_id);
-      if (!from || !to) {
-        throw new VendixHttpException(
-          ErrorCodes.PROD_VALIDATE_001,
-          'La unidad de origen o de destino no existe en el catálogo.',
-        );
-      }
-      if (from.dimension !== to.dimension) {
-        throw new VendixHttpException(
-          ErrorCodes.PROD_VALIDATE_001,
-          `No se puede convertir de ${from.code} a ${to.code}: son de dimensiones distintas.`,
-        );
-      }
-      if (!to.is_stock_eligible) {
-        throw new VendixHttpException(
-          ErrorCodes.PROD_UOM_NOT_STOCK_ELIGIBLE,
-          `${to.name} (${to.code}) no puede ser la unidad de stock porque su factor de conversión no es entero.`,
-        );
-      }
-
-      // qty_destino = qty_origen × factor_origen / factor_destino.
-      const factor = Number(from.factor_to_base) / Number(to.factor_to_base);
-      if (!Number.isFinite(factor) || factor <= 0) {
-        throw new VendixHttpException(
-          ErrorCodes.PROD_VALIDATE_001,
-          'El factor de conversión entre esas unidades no es válido.',
-        );
-      }
-
-      const [levels, layers, batches, recipeLines] = await Promise.all([
-        base.stock_levels.findMany({ where: { product_id: params.product_id } }),
-        base.inventory_cost_layers.findMany({
-          where: { product_id: params.product_id },
-        }),
-        base.inventory_batches.findMany({
-          where: { product_id: params.product_id },
-        }),
-        base.recipe_items.findMany({
-          where: { component_product_id: params.product_id },
-        }),
-      ]);
-
-      // Validación previa: ninguna cantidad entera puede quedar fraccionaria.
-      const assertExact = (value: number, label: string) => {
-        const converted = value * factor;
-        if (Math.abs(converted - Math.round(converted)) > 1e-9) {
-          throw new VendixHttpException(
-            ErrorCodes.PROD_VALIDATE_001,
-            `No se puede convertir a ${to.code}: ${label} (${value} ${from.code}) quedaría en ${converted} y el inventario solo admite enteros.`,
-          );
-        }
-        return Math.round(converted);
-      };
-
-      for (const level of levels) {
-        assertExact(level.quantity_on_hand, 'una existencia');
-        assertExact(level.quantity_reserved, 'una reserva');
-        if (level.reorder_point != null) {
-          assertExact(level.reorder_point, 'un punto de reorden');
-        }
-        if (level.max_stock != null) {
-          assertExact(level.max_stock, 'un stock máximo');
-        }
-      }
-      for (const layer of layers) {
-        assertExact(layer.quantity_remaining, 'una capa de costo');
-      }
-      for (const batch of batches) {
-        assertExact(batch.quantity, 'un lote');
-        assertExact(batch.quantity_used, 'el consumo de un lote');
-      }
+      const { from, to, factor, levels, layers, batches, recipeLines } =
+        await this.planStockUomConversion({ ...params, tx: base });
 
       // A partir de acá ya no hay rechazos posibles: todo lo entero validó.
       for (const level of levels) {

@@ -1320,6 +1320,8 @@ export class PosPaymentStepComponent implements OnInit {
   onCollectorSubmit(submit: PaymentSubmit, partialConfirmed = false): void {
     if (this.processing()) return;
     if (!this.cartState()) return;
+    // El cupón se está recalculando: el total de la pantalla todavía es el de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     if (!this.sellerCode.ready()) {
       void this.confirmSellerCode();
       return;
@@ -1524,9 +1526,10 @@ export class PosPaymentStepComponent implements OnInit {
         methodType: method.type,
       });
     const charge = (): Observable<PosSalePaymentResponse> => route === 'existing_digital_tip' && editingId != null
-      ? this.paymentService.processExistingDigitalTip(selectedCart, payment_request, editingId)
+      ? this.paymentService.whenOrderSaved(selectedCart, editingId, () =>
+          this.paymentService.processExistingDigitalTip(selectedCart, payment_request, editingId))
       : route === 'flow_pay' && editingId != null
-      ? this.ordersService.flowPayOrder(String(editingId), {
+      ? this.paymentService.whenOrderSaved(selectedCart, editingId, () => this.ordersService.flowPayOrder(String(editingId), {
           store_payment_method_id: method.id,
           payment_type: 'direct',
           amount: this.cartState()!.summary.total + (submit.tip ?? 0),
@@ -1544,7 +1547,7 @@ export class PosPaymentStepComponent implements OnInit {
           // Multimétodo: `PayOrderDto` exige el escalar pero el backend
           // prefiere `payments[]` cuando llega. Se adjunta, no se sustituye.
           ...(multiLegs ? { payments: toPosPaymentLegs(multiLegs) } : {}),
-        } as any)
+        } as any))
       : this.paymentService.processSaleWithPayment(
           editingId && (immediateSerials || walletMultiInExistingOrder)
             ? { ...selectedCart, linkedOrderId: editingId }

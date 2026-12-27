@@ -202,6 +202,7 @@ describe('PurchaseOrders — documento escaneado y adjuntos (QUI-855)', () => {
       suppliers: {
         findFirst: jest.fn().mockResolvedValue({ id: SUPPLIER_ID }),
       },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       purchase_orders: {
         create: jest.fn().mockImplementation(({ data }: any) =>
           Promise.resolve({
