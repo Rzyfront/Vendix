@@ -147,6 +147,7 @@ import {
   filterBankTransferConfigAccounts,
   hasLegacyBankTransferAccount,
 } from '../../../common/helpers/bank-account-availability.helper';
+import { holdsGatewayKeys } from './connectors/payment-gateways';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import {
   lineConsumesOwnStock,
@@ -10247,7 +10248,12 @@ export class PaymentsService {
     });
 
     return this.filterBankTransferAccountsForStore(
-      methods,
+      // QUI-1405: charging does not need the keys of the gateway.
+      methods.map((method) =>
+        method.custom_config && holdsGatewayKeys(method.system_payment_method?.type)
+          ? { ...method, custom_config: null }
+          : method,
+      ),
       storeId,
       user?.organization_id,
     );

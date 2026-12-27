@@ -64,9 +64,12 @@ export class WompiWebhookValidatorService {
       ).store_payment_methods.findFirst({
         where: {
           store_id: storeId,
-          state: 'enabled',
           system_payment_method: { type: 'wompi' },
         },
+        // QUI-1405: a payment started before turning the method off, or before
+        // disconnecting Wompi, is still confirmed. The signature is what proves
+        // the event; `enabled` sorts first in the enum.
+        orderBy: { state: 'asc' },
         include: { system_payment_method: true },
       });
 

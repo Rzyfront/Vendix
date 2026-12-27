@@ -34,10 +34,12 @@ export class WompiController {
    * Resolve the store's Wompi config (decrypted)
    */
   private async resolveWompiConfig(): Promise<Record<string, any>> {
-    // Find the store's enabled Wompi payment method
+    // Find the store's Wompi payment method; a disconnected one starts no payment.
     const methods = await this.storePaymentMethods.getEnabledForStore();
     const wompiMethod = methods.find(
-      (m: any) => m.system_payment_method?.type === 'wompi',
+      (m: any) =>
+        m.system_payment_method?.type === 'wompi' &&
+        m.state !== 'requires_configuration',
     );
 
     if (!wompiMethod) {

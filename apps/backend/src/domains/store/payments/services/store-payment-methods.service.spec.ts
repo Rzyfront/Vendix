@@ -394,4 +394,52 @@ describe('StorePaymentMethodsService', () => {
       expect(single.display_name).toBe('Wompi');
     });
   });
+
+  describe('pasarelas conectadas en Conectores (QUI-1405)', () => {
+    const wompi = (custom_config: unknown, state = 'disabled') => ({
+      id: 42,
+      state,
+      custom_config,
+      system_payment_method: { id: 7, type: 'wompi', is_active: true },
+    });
+    const KEYS = {
+      public_key: 'pub_test_1',
+      private_key: 'prv_test_1',
+      events_secret: 'e',
+      integrity_secret: 'i',
+      environment: 'SANDBOX',
+    };
+    const as = (permissions: string[]) =>
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: 1, permissions } as any);
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('solo quien configura pagos recibe las llaves; los demás saben que está conectada', async () => {
+      mockPrismaService.store_payment_methods.findMany.mockResolvedValue([wompi(KEYS)]);
+      as([]);
+      const [hidden] = await service.getEnabledForStore();
+      expect(hidden).toMatchObject({ custom_config: null, gateway_connected: true });
+      as(['store:payment_methods:manage']);
+      const [shown] = await service.getEnabledForStore();
+      expect(shown).toMatchObject({ custom_config: KEYS, gateway_connected: true });
+    });
+
+    it('no se activa sin conexión; conectada, sí', async () => {
+      as(['store:payment_methods:manage']);
+      const { update, findFirst, findUnique } = mockPrismaService.store_payment_methods;
+      update.mockReset().mockResolvedValue({ id: 42 });
+      const found = (row: unknown) => {
+        findFirst.mockResolvedValue(row);
+        findUnique.mockResolvedValue(row);
+      };
+      found(wompi(null, 'requires_configuration'));
+      await expect(service.reEnableForStore(42)).rejects.toThrow('Conecta Wompi');
+      expect(update).not.toHaveBeenCalled();
+      found(wompi(KEYS));
+      await service.reEnableForStore(42);
+      expect(update).toHaveBeenCalledTimes(1);
+    });
+  });
 });
