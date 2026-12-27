@@ -17,6 +17,7 @@ import {
   type PriceAdjustmentResult,
 } from './bulk-price-adjustment.util';
 import type { SaleUomRow } from './sale-uoms-sync.util';
+import { isNeverSellable } from './product-usage-nature.util';
 
 /**
  * Reglas de unidades de medida de un producto, compartidas por el editor
@@ -414,12 +415,6 @@ export interface StockUomCarry {
    * `null` si no da un entero (precio por gramo con el inventario en kilos).
    */
   price_scale: number | null;
-  /** `false`: el precio pasa a leerse por otra unidad (pieza → kg). */
-  same_price_unit: boolean;
-  /** Unidad por la que valía el precio. */
-  price_unit: UomRef;
-  /** Unidad por la que valdrá. */
-  next_price_unit: UomRef;
   /** Cuántas unidades nuevas hay en una vieja; `null` entre dimensiones. */
   stock_ratio: number | null;
   to: UomRef;
@@ -476,9 +471,6 @@ export async function resolveStockUomCarry(
   const fits = keptRatio == null || asIntegerRatio(keptRatio) != null;
   return {
     price_scale: fits ? asIntegerRatio(uomRatio(next_price_unit, to)!) : null,
-    same_price_unit: uomRatio(price_unit, next_price_unit) === 1,
-    price_unit,
-    next_price_unit,
     stock_ratio: uomRatio(from, to),
     to,
   };
@@ -613,6 +605,182 @@ export function resolveCostUnits(
       ? (uomRatio(toStock, fromStock) ?? current.factor / next.factor)
       : 1,
   };
+}
+
+/** ¿Se cuenta por pieza? «Pieza» y la unidad de conteo base son lo mismo. */
+export function isPieceUnit(unit: UomRef): boolean {
+  return unit.dimension === 'count' && isBaseUnit(unit);
+}
+
+/** ¿El precio vale por lo mismo en las dos unidades? */
+export function isSameUnit(a: UomRef, b: UomRef): boolean {
+  return uomRatio(a, b) === 1;
+}
+
+/** Lo que un cambio en bloque puede decidir de las unidades de un producto. */
+export interface BulkUnitChanges extends CostUnitState {
+  usage_nature?: string | null;
+  is_sellable?: boolean | null;
+  is_ingredient?: boolean | null;
+  product_type?: string | null;
+  purchase_uom_id?: number | null;
+  purchase_to_stock_factor?: number | null;
+  sale_uoms?: SaleUomRow[] | null;
+}
+
+type UnitCatalog = ReadonlyArray<UomRef & { id: number }>;
+
+function catalogUnit(units: UnitCatalog, id: number | null | undefined): UomRef {
+  return (
+    (id == null ? undefined : units.find((u) => u.id === Number(id))) ??
+    PIECE_UNIT
+  );
+}
+
+/**
+ * QUI-1410 — un producto que no se vendía (Insumo o Uso interno) y vuelve a
+ * venderse sin que el lote elija su unidad de venta. Hace lo mismo que la ficha
+ * (`resetUomControls`): queda por «Pieza», sin unidad de inventario, de compra
+ * ni de venta. Si no, el precio escrito para una pieza se cobraría por gramo.
+ *
+ * «Por peso» también es elegir: se vende por kilo y conserva su inventario en
+ * gramos. `null` si el producto no vuelve a venderse o el lote ya trae la unidad.
+ *
+ * La usan la vista previa, el guardado y los ajustes relativos del costo.
+ */
+export function returnToSaleUnits(
+  units: UnitCatalog,
+  product: Parameters<typeof isNeverSellable>[0] & BulkUnitChanges,
+  changes: BulkUnitChanges,
+): {
+  changes: BulkUnitChanges;
+  /** Unidad de inventario que se quita: con algo contado en ella no se puede. */
+  drops: UomRef | null;
+  /** El lote no deja claro por qué unidad se vende. */
+  reason: string | null;
+} | null {
+  const after = {
+    ...product,
+    usage_nature: changes.usage_nature ?? product.usage_nature,
+    is_sellable: changes.is_sellable ?? product.is_sellable,
+    is_ingredient: changes.is_ingredient ?? product.is_ingredient,
+  };
+  if (!isNeverSellable(product) || isNeverSellable(after)) return null;
+  if ((changes.product_type ?? product.product_type) === 'service') return null;
+  // `[]` con la unidad de inventario vacía es «Pieza», elegida en el lote.
+  if (
+    changes.sale_uoms &&
+    (changes.sale_uoms.length > 0 || changes.stock_uom_id === null)
+  ) {
+    return null;
+  }
+
+  const saved = catalogUnit(units, product.stock_uom_id);
+  const stock =
+    changes.stock_uom_id !== undefined
+      ? catalogUnit(units, changes.stock_uom_id)
+      : saved;
+  const result = (
+    next: BulkUnitChanges,
+    reason: string | null = null,
+    drops: UomRef | null = null,
+  ) => ({ changes: next, drops, reason });
+
+  if (changes.pricing_type === 'weight' && !isPieceUnit(stock)) {
+    const scale = uomRatio(KILO_UNIT, stock);
+    const price_unit_quantity = scale == null ? null : asIntegerRatio(scale);
+    return price_unit_quantity == null
+      ? result(
+          {},
+          `Se cuenta en ${unitPlural(stock)} y no se puede vender por kilo: elige también la unidad de venta.`,
+        )
+      : result({ sale_uoms: [], price_unit_quantity });
+  }
+  if (changes.stock_uom_id != null && !isPieceUnit(stock)) {
+    return result(
+      {},
+      `El lote solo dice que se cuenta en ${unitPlural(stock)}: elige también la unidad de venta.`,
+    );
+  }
+
+  const byPiece: BulkUnitChanges = {
+    pricing_type: changes.pricing_type ?? 'unit',
+    price_unit_quantity: 1,
+    sale_uoms: [],
+  };
+  // Contado en «Unidad» ya es por pieza: no hay nada que quitar.
+  if (isPieceUnit(stock) && (changes.stock_uom_id ?? product.stock_uom_id) != null) {
+    return result(byPiece);
+  }
+  return result(
+    {
+      ...byPiece,
+      ...(product.stock_uom_id != null && { stock_uom_id: null }),
+      ...(product.purchase_uom_id != null && { purchase_uom_id: null }),
+      ...(product.purchase_to_stock_factor != null && {
+        purchase_to_stock_factor: null,
+      }),
+    },
+    null,
+    isPieceUnit(saved) ? null : saved,
+  );
+}
+
+/** «gramos», para los motivos; si el nombre no es una palabra simple, el código. */
+export function unitPlural(unit: UomRef): string {
+  const name = unit.name ?? unit.code;
+  return /^[^\s]+[aeiou]$/i.test(name) ? `${name.toLowerCase()}s` : unit.code;
+}
+
+/**
+ * QUI-1410 — la unidad de compra de cada producto cuando el lote cambia la de
+ * venta o la de inventario y nadie tocó «Compra»: la guardada se queda si sirve
+ * con el inventario que queda. Si no sirve, o no tenía, pasa a la de venta, como
+ * propone la ficha; la vista previa lo muestra como cambio.
+ *
+ * «Bulto» con su contenido escrito a mano (25.000 g) también sirve: su contenido
+ * se lleva a la unidad de inventario nueva.
+ */
+export function purchaseUnitToKeep(
+  units: UnitCatalog,
+  product: BulkUnitChanges,
+  changes: BulkUnitChanges,
+): Pick<BulkUnitChanges, 'purchase_uom_id' | 'purchase_to_stock_factor'> {
+  if (
+    changes.purchase_uom_id !== undefined ||
+    changes.purchase_to_stock_factor !== undefined ||
+    (!changes.sale_uoms?.length && changes.stock_uom_id === undefined)
+  ) {
+    return {};
+  }
+  const nextStockId =
+    changes.stock_uom_id !== undefined
+      ? changes.stock_uom_id
+      : (product.stock_uom_id ?? null);
+  const principal = changes.sale_uoms?.length
+    ? principalSaleUomId(changes.sale_uoms)
+    : null;
+  if (product.purchase_uom_id == null) {
+    return principal != null ? { purchase_uom_id: principal } : {};
+  }
+  // «Pieza»: la ficha no guarda unidad de compra.
+  if (nextStockId == null) {
+    return product.stock_uom_id != null ? { purchase_uom_id: null } : {};
+  }
+
+  const purchase = catalogUnit(units, product.purchase_uom_id);
+  const stock = catalogUnit(units, nextStockId);
+  const ratio = uomRatio(purchase, stock);
+  if (ratio != null && ratio >= 1) return {};
+  if (ratio == null && purchase.dimension === 'count') {
+    const moved = uomRatio(catalogUnit(units, product.stock_uom_id), stock);
+    if (moved === 1) return {};
+    const content = asIntegerRatio(
+      Number(product.purchase_to_stock_factor ?? 0) * (moved ?? 0),
+    );
+    if (content != null) return { purchase_to_stock_factor: content };
+  }
+  return principal != null ? { purchase_uom_id: principal } : {};
 }
 
 /** Un costo escrito por la unidad de venta, como se guarda. */

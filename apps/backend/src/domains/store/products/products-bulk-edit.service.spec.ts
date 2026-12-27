@@ -1932,7 +1932,7 @@ describe('ProductsBulkEditService', () => {
       );
       expect(result.items[0].status).toBe('warning');
       expect(result.items[0].message).toContain('deja de venderse');
-      expect(productsService.rehearseConfigUpdate).not.toHaveBeenCalled();
+      expect(productsService.rehearseConfigUpdate).toHaveBeenCalledTimes(1);
     });
 
     it('rechaza purchase_to_stock_factor 0', async () => {

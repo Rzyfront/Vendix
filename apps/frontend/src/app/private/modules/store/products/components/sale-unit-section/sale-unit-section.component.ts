@@ -92,6 +92,12 @@ export class SaleUnitSectionComponent {
     'El precio se expresa en esta unidad. Cambiarla convierte el precio.',
   );
 
+  /**
+   * Edición masiva: cada producto tiene su propia compra. El control sale vacío
+   * y así se queda (`null`) hasta que la persona lo toque: no se propone otra.
+   */
+  readonly keepsPurchase = input(false);
+
   /** Valores de API tras cada cambio de la persona. */
   readonly committed = output<SaleUnitPayload>();
   /** La unidad principal cambió (ya confirmada): el padre reescala sus precios. */
@@ -210,7 +216,9 @@ export class SaleUnitSectionComponent {
       // en kg lo que se vende en kg); la persona la puede cambiar al lado.
       purchaseUomId: purchaseOk
         ? this.state().purchaseUomId
-        : principalAsPurchaseUomId(draft, catalog),
+        : this.keepsPurchase()
+          ? null
+          : principalAsPurchaseUomId(draft, catalog),
     });
   }
 

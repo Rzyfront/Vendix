@@ -20,6 +20,11 @@ const UNITS: Row[] = [
   { id: 2, code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: 1000 },
   { id: 3, code: 'unit', name: 'Unidad', dimension: 'count', factor_to_base: 1 },
   { id: 4, code: 'doc', name: 'Docena', dimension: 'count', factor_to_base: 12 },
+  { id: 5, code: 'ml', name: 'Mililitro', dimension: 'volume', factor_to_base: 1 },
+  { id: 6, code: 'l', name: 'Litro', dimension: 'volume', factor_to_base: 1000 },
+  { id: 7, code: 'lb', name: 'Libra', dimension: 'mass', factor_to_base: 500 },
+  // Envase: lo que trae se escribe a mano en cada producto.
+  { id: 8, code: 'bulto', name: 'Bulto', dimension: 'count', factor_to_base: 1 },
 ].map((u) => ({ ...u, is_active: true, is_stock_eligible: true }));
 
 const matches = (row: Row, where: Row = {}): boolean =>
@@ -127,6 +132,8 @@ const DOZEN = {
   price_unit_quantity: 12,
   sale_uoms: [{ uom_id: 4, is_principal: true }],
 };
+/** Lo que manda la pantalla si nadie toca «Compra». */
+const untouchedPurchase = ({ purchase_uom_id: _purchase, ...units }: Row): Row => units;
 const PIECE = {
   pricing_type: 'unit',
   stock_uom_id: null,
@@ -404,7 +411,7 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
     expect(tables.product_variants[0].cost_price).toBe(9);
     expect(tables.stock_levels[0].cost_per_unit).toBe(8);
     expect(preview.changes).toContainEqual(expect.objectContaining({ field: 'cost_price', current: 8000, next: 8 }));
-    expect(preview.message).toContain('12.000 por Unidad pasa a ser 12.000 por Kilogramo');
+    expect(preview.message).toContain('12.000 por Pieza pasa a ser 12.000 por Kilogramo');
     expect((await run({}, { ...change, cost_price: 10000 })).saved.cost_price).toBe(10);
 
     const inKilos = await run({}, { ...change, stock_uom_id: 2 });
@@ -452,7 +459,7 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
   it('pieza → kg sin elegir unidad de venta: avisa que el precio y los mínimos cambian de unidad', async () => {
     const { preview, saved } = await run({ min_stock_level: 5 }, { stock_uom_id: 2 });
     expect(saved).toMatchObject({ price_unit_quantity: 1, min_stock_level: 5 });
-    expect(preview.message).toContain('12.000 por Unidad pasa a ser 12.000 por Kilogramo');
+    expect(preview.message).toContain('12.000 por Pieza pasa a ser 12.000 por Kilogramo');
     expect(preview.message).toContain('Sus mínimos de inventario conservan el número');
   });
 
@@ -807,6 +814,241 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
       expect(first.tables.product_sale_uoms).toEqual([]);
       const again = await runExact({ ...first.saved }, KG, { product_sale_uoms: [] });
       expect(again.preview).toMatchObject({ status: 'ok', changes: [] });
+    });
+
+    describe('un insumo que pasa a Venta nunca queda vendiéndose por gramo sin que alguien lo elija', () => {
+      const counted = (uom: number, purchase: number) => ({
+        ...SUPPLY,
+        pricing_type: 'unit',
+        stock_uom_id: uom,
+        purchase_uom_id: purchase,
+        purchase_to_stock_factor: 1000,
+        cost_price: 8,
+      });
+      const LITER = {
+        pricing_type: 'unit',
+        stock_uom_id: 5,
+        price_unit_quantity: 1000,
+        sale_uoms: [{ uom_id: 6, is_principal: true }],
+      };
+      const INPUTS: Record<string, { row: Row; stock?: number; unit: Row }> = {
+        'en gramos sin existencias': { row: counted(1, 2), unit: untouchedPurchase(KG) },
+        'en gramos con existencias': { row: counted(1, 2), stock: 500, unit: untouchedPurchase(KG) },
+        'en mililitros': { row: counted(5, 6), unit: LITER },
+        'sin unidad': { row: SUPPLY, unit: untouchedPurchase(KG) },
+      };
+      const SELL = { usage_nature: 'sale' };
+      const NO_UNIT = 'Tiene existencias en gramos: elige también la unidad de venta.';
+      type Saved = [stock: number | null, purchase: number | null, scale: number];
+      // [insumo, cambio, motivo si se excluye, lo guardado, cómo se lee el precio,
+      //  lo que cobra una venta de 1.000 unidades de inventario]. Escrito a mano.
+      const TABLE: Array<[string, string, string | null, Saved, string, number]> = [
+        ['en gramos sin existencias', 'solo Venta', null, [null, null, 1], '$0 por Pieza', 0],
+        ['en gramos sin existencias', 'Venta con precio', null, [null, null, 1], '5000 por Pieza', 5000000],
+        ['en gramos sin existencias', 'Venta con unidad de venta', null, [1, 2, 1000], '5000 por Kilogramo', 5000],
+        ['en gramos con existencias', 'solo Venta', NO_UNIT, [1, 2, 1], '', 0],
+        ['en gramos con existencias', 'Venta con precio', NO_UNIT, [1, 2, 1], '', 0],
+        ['en gramos con existencias', 'Venta con unidad de venta', null, [1, 2, 1000], '5000 por Kilogramo', 5000],
+        ['en mililitros', 'solo Venta', null, [null, null, 1], '$0 por Pieza', 0],
+        ['en mililitros', 'Venta con precio', null, [null, null, 1], '5000 por Pieza', 5000000],
+        ['en mililitros', 'Venta con unidad de venta', null, [5, 6, 1000], '5000 por Litro', 5000],
+        ['sin unidad', 'solo Venta', null, [null, null, 1], '$0 por Pieza', 0],
+        ['sin unidad', 'Venta con precio', null, [null, null, 1], '5000', 5000000],
+        ['sin unidad', 'Venta con unidad de venta', null, [1, 2, 1000], '5000 por Kilogramo', 5000],
+      ];
+
+      it.each(TABLE)('%s · %s', async (input, change, reason, [stock, purchase, scale], read, charge) => {
+        const { row, stock: onHand, unit } = INPUTS[input];
+        const changes: Record<string, Row> = {
+          'solo Venta': SELL,
+          'Venta con precio': { ...SELL, base_price: 5000 },
+          'Venta con unidad de venta': { ...SELL, base_price: 5000, ...unit },
+        };
+        const { preview, saved, tables } = await runExactOrRejected(row, changes[change], {
+          product_sale_uoms: [],
+          stock_levels: [level({ quantity_on_hand: onHand ?? 0 })],
+        });
+        expect(saved).toMatchObject({
+          stock_uom_id: stock,
+          purchase_uom_id: purchase,
+          price_unit_quantity: scale,
+          usage_nature: reason ? 'supply' : 'sale',
+        });
+        expect(tables.stock_levels[0].quantity_on_hand).toBe(onHand ?? 0);
+        if (reason) {
+          expect(preview).toMatchObject({ status: 'error', message: reason });
+          return;
+        }
+        expect(chargeFor(saved, 1000)).toBe(charge);
+        const price = preview.changes.find((c) => c.field === 'base_price');
+        if (!price) {
+          expect(preview.message).toContain(`precio ${read}: escríbele un precio`);
+        } else {
+          expect(
+            price.per_unit
+              ? `${price.per_unit.next.amount} por ${price.per_unit.next.unit}`
+              : String(price.next),
+          ).toBe(read);
+        }
+      });
+
+      const runExactOrRejected = async (row: Row, changes: Row, extra: Record<string, Row[]>) =>
+        run(row, changes, extra).then((result) => {
+          if (result.preview.status !== 'error') {
+            for (const { field, next } of result.preview.changes) {
+              if (field === 'sale_uoms') continue;
+              expect({ [field]: result.saved[field] }).toEqual({ [field]: next });
+            }
+          }
+          return result;
+        });
+
+      it('apartados o recetas en gramos también piden la unidad de venta', async () => {
+        const reserved = await run(counted(1, 2), SELL, {
+          stock_reservations: [{ id: 4, product_id: 1, status: 'active', quantity: 2 }],
+        });
+        expect(reserved.preview.message).toBe('Tiene apartados en gramos: elige también la unidad de venta.');
+        const inRecipe = await run(counted(1, 2), SELL, {
+          recipe_items: [{ id: 3, component_product_id: 1, quantity: 200 }],
+        });
+        expect(inRecipe.preview.message).toBe('Hay recetas que lo piden en gramos: elige también la unidad de venta.');
+      });
+
+      it('«por peso» es elegir el kilo: conserva el inventario en gramos', async () => {
+        const { preview, saved, tables } = await runExact(
+          counted(1, 2),
+          { ...SELL, pricing_type: 'weight', base_price: 5000 },
+          {
+            stock_levels: [level({ quantity_on_hand: 500 })],
+            // Un «Gramo» viejo como unidad de venta no se cuela.
+            product_sale_uoms: [{ product_id: 1, uom_id: 1, is_principal: true, uom: { name: 'Gramo' } }],
+          },
+        );
+        expect(saved).toMatchObject({ stock_uom_id: 1, price_unit_quantity: 1000, pricing_type: 'weight' });
+        expect(chargeFor(saved, 1000)).toBe(5000);
+        expect(tables.product_sale_uoms).toEqual([]);
+        expect(preview.changes.find((c) => c.field === 'base_price')?.per_unit?.next).toEqual({
+          amount: 5000,
+          unit: 'Kilogramo',
+        });
+        const volume = await run(counted(5, 6), { ...SELL, pricing_type: 'weight' });
+        expect(volume.preview.message).toContain('elige también la unidad de venta');
+      });
+
+      it('decir solo en qué se cuenta el inventario no es elegir por cuál se vende', async () => {
+        const { preview } = await run(SUPPLY, { ...SELL, stock_uom_id: 1 });
+        expect(preview).toMatchObject({
+          status: 'error',
+          message: expect.stringContaining('elige también la unidad de venta'),
+        });
+      });
+
+      it('contado en «Unidad» con existencias ya es por pieza: pasa sin convertir nada', async () => {
+        const { saved, tables } = await runExact(
+          { ...SUPPLY, stock_uom_id: 3 },
+          { ...SELL, base_price: 5000 },
+          { stock_levels: [level({ quantity_on_hand: 50 })] },
+        );
+        expect(saved).toMatchObject({ stock_uom_id: 3, price_unit_quantity: 1, base_price: 5000 });
+        expect(tables.stock_levels[0].quantity_on_hand).toBe(50);
+      });
+
+      it('un ajuste del costo en el mismo lote parte de la unidad que queda', async () => {
+        const { saved } = await runExact(
+          { ...SUPPLY, ...inGrams },
+          { ...SELL, price_adjustments: { cost_price: { op: 'increase_amount', value: 500 } } },
+        );
+        expect(saved).toMatchObject({ stock_uom_id: null, cost_price: 8500 });
+      });
+    });
+  });
+
+  describe('la vista previa dice por qué unidad queda el precio', () => {
+    const perGram = { stock_uom_id: 1, price_unit_quantity: 1, base_price: 12, cost_price: 8 };
+    it.each([
+      ['por gramo → por peso', perGram, 'weight', 'El precio no se convierte: 12 por Gramo pasa a ser 12 por Kilogramo'],
+      ['peso antiguo → por unidad', { ...inGrams, price_unit_quantity: 1 }, 'unit', '12.000 por Kilogramo pasa a ser 12.000 por Gramo'],
+      ['por kilo → por unidad', inGrams, 'unit', 'Su precio sigue siendo por Kilogramo: 12.000.'],
+      ['por pieza → por peso', {}, 'weight', '12.000 por Pieza pasa a ser 12.000 por Kilogramo'],
+    ])('solo cambia «Tipo de Venta»: %s', async (_name, row, pricing_type, notice) => {
+      const { preview, saved } = await run(row, { pricing_type });
+      expect(preview.message).toContain(notice);
+      expect(saved).toMatchObject({ pricing_type, base_price: (row as Row).base_price ?? 12000 });
+    });
+
+    it('un precio nuevo sale con su unidad; por pieza no hace falta', async () => {
+      const kilo = await run(inGrams, { base_price: 15000 });
+      expect(kilo.preview.status).toBe('ok');
+      expect(kilo.preview.changes).toEqual([
+        {
+          field: 'base_price',
+          current: 12000,
+          next: 15000,
+          per_unit: {
+            current: { amount: 12000, unit: 'Kilogramo' },
+            next: { amount: 15000, unit: 'Kilogramo' },
+          },
+        },
+      ]);
+      const piece = await run({}, { base_price: 15000 });
+      expect(piece.preview.changes).toEqual([{ field: 'base_price', current: 12000, next: 15000 }]);
+    });
+  });
+
+  describe('elegir «Unidad de venta» no cambia la unidad de compra que nadie tocó', () => {
+    const byGram = { stock_uom_id: 1, pricing_type: 'weight', price_unit_quantity: 1, cost_price: 8 };
+    const BUYS: Record<string, Row> = {
+      'por libra': { ...byGram, purchase_uom_id: 7, purchase_to_stock_factor: 500 },
+      'por bulto de 25 kg': { ...byGram, purchase_uom_id: 8, purchase_to_stock_factor: 25000 },
+      'por bulto, contado en kilos': {
+        ...byGram, stock_uom_id: 2, cost_price: 8000, purchase_uom_id: 8, purchase_to_stock_factor: 25,
+      },
+      'sin unidad de compra': { ...byGram, purchase_uom_id: null, purchase_to_stock_factor: null },
+      'por litro': {
+        stock_uom_id: 5, price_unit_quantity: 1000, cost_price: 8, purchase_uom_id: 6, purchase_to_stock_factor: 1000,
+      },
+    };
+    // [compra guardada, ¿toca «Compra»?, unidad, factor]. Escrito a mano.
+    const TABLE: Array<[string, boolean, number, number]> = [
+      ['por libra', false, 7, 500],
+      ['por libra', true, 2, 1000],
+      ['por bulto de 25 kg', false, 8, 25000],
+      ['por bulto de 25 kg', true, 2, 1000],
+      ['por bulto, contado en kilos', false, 8, 25000],
+      ['por bulto, contado en kilos', true, 2, 1000],
+      ['sin unidad de compra', false, 2, 1000],
+      ['por litro', false, 2, 1000],
+    ];
+    it.each(TABLE)('%s · tocar «Compra»: %s', async (buys, touched, purchase_uom_id, factor) => {
+      const row = BUYS[buys];
+      const { preview, saved } = await run(row, touched ? KG : untouchedPurchase(KG));
+      expect(preview.status).not.toBe('error');
+      expect(saved).toMatchObject({
+        stock_uom_id: 1,
+        price_unit_quantity: 1000,
+        purchase_uom_id,
+        purchase_to_stock_factor: factor,
+      });
+      // Si cambia, la vista previa lo muestra; si no, no lo menciona.
+      for (const [field, next] of Object.entries({ purchase_uom_id, purchase_to_stock_factor: factor })) {
+        const diff = preview.changes.find((c) => c.field === field);
+        expect(diff).toEqual(
+          row[field] === next ? undefined : { field, current: row[field], next },
+        );
+      }
+    });
+  });
+
+  it('el servicio de reserva de una estación se excluye con el motivo que daría al guardar (QUI-1413)', async () => {
+    const { preview } = await run(
+      { product_type: 'service', track_inventory: false, requires_station: true },
+      { base_price: 15000 },
+      { service_stations: [{ id: 2, booking_product_id: 1, name: 'Mesa de billar' }] },
+    );
+    expect(preview).toMatchObject({
+      status: 'error',
+      code: 'STATION_PRODUCT_LOCKED_001',
+      message: expect.stringContaining('Mesa de billar'),
     });
   });
 });

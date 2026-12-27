@@ -82,13 +82,17 @@ import {
   resolveStockUomCarry,
   principalSaleUomId,
   resolveCostUnits,
+  returnToSaleUnits,
+  purchaseUnitToKeep,
+  unitPlural,
   writtenCostToStock,
-  type StockUomCarry,
+  type BulkUnitChanges,
   type CostUnits,
 } from './services/product-uom-config.util';
 import {
   applyUsageNatureRules,
   effectiveUsageNature,
+  isNeverSellable,
   NEVER_SELLABLE_WHERE,
   usageNatureListWhere,
 } from './services/product-usage-nature.util';
@@ -207,10 +211,7 @@ import {
 } from './services/product-search-trigram.util';
 import type { SearchRankMeta } from '@common/responses/response.interface';
 import { createHash } from 'node:crypto';
-import {
-  baseUnitCodeFor,
-  roundUomMoney,
-} from '@common/money-kernel/uom-conversion';
+import { roundUomMoney } from '@common/money-kernel/uom-conversion';
 import {
   assertProductTaxComboValid,
   effectiveTaxType,
@@ -4841,6 +4842,101 @@ export class ProductsService {
   }
 
   /**
+   * QUI-1410 — completa las unidades que la persona no eligió en un cambio en
+   * bloque: por cuál se vende lo que vuelve a la venta (`returnToSaleUnits`) y
+   * qué unidad de compra conserva (`purchaseUnitToKeep`). Solo LEE. La corren
+   * igual el ensayo de la vista previa y `update()`, antes de validar.
+   */
+  private async applyBulkUnitDefaults(
+    id: number,
+    dto: UpdateProductDto,
+    existing: products,
+  ): Promise<UpdateProductDto> {
+    const touchesUnits =
+      !!dto.sale_uoms?.length || dto.stock_uom_id !== undefined;
+    if (
+      (!touchesUnits && !isNeverSellable(existing)) ||
+      (dto.product_type ?? existing.product_type) === ProductType.SERVICE
+    ) {
+      return dto;
+    }
+    const units = await this.prisma.units_of_measure.findMany({
+      select: { id: true, code: true, name: true, dimension: true, factor_to_base: true },
+    });
+    const back = returnToSaleUnits(units, existing, dto as BulkUnitChanges);
+    if (back?.reason) {
+      throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_001, back.reason);
+    }
+    if (back?.drops) await this.assertNothingCounted(id, unitPlural(back.drops));
+    const next = { ...dto, ...back?.changes } as UpdateProductDto;
+    return {
+      ...next,
+      ...purchaseUnitToKeep(units, existing, next as BulkUnitChanges),
+    } as UpdateProductDto;
+  }
+
+  /** Quitar la unidad de inventario haría leer 500 g como 500 piezas. */
+  private async assertNothingCounted(id: number, unit: string): Promise<void> {
+    const reader = this.prisma.withoutScope();
+    const [levels, layers, batches, reserved, recipes] = await Promise.all([
+      reader.stock_levels.count({
+        where: { product_id: id, NOT: { quantity_on_hand: 0 } },
+      }),
+      reader.inventory_cost_layers.count({
+        where: { product_id: id, NOT: { quantity_remaining: 0 } },
+      }),
+      reader.inventory_batches.count({
+        where: { product_id: id, NOT: { quantity: 0 } },
+      }),
+      reader.stock_reservations.count({
+        where: { product_id: id, status: 'active' },
+      }),
+      reader.recipe_items.count({ where: { component_product_id: id } }),
+    ]);
+    const what =
+      levels + layers + batches > 0
+        ? `Tiene existencias en ${unit}`
+        : reserved > 0
+          ? `Tiene apartados en ${unit}`
+          : recipes > 0
+            ? `Hay recetas que lo piden en ${unit}`
+            : null;
+    if (what) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        `${what}: elige también la unidad de venta.`,
+      );
+    }
+  }
+
+  /** Por qué unidad se vende (y se lee el costo) antes y después del cambio. */
+  private async loadCostUnits(
+    id: number,
+    dto: UpdateProductDto,
+    existingProduct: products,
+  ): Promise<CostUnits> {
+    const [catalog, savedSaleUoms] = await Promise.all([
+      this.prisma.units_of_measure.findMany({
+        select: { id: true, code: true, name: true, dimension: true, factor_to_base: true },
+      }),
+      this.prisma.product_sale_uoms.findMany({
+        where: { product_id: id },
+        select: { uom_id: true, is_principal: true },
+      }),
+    ]);
+    return resolveCostUnits(
+      catalog,
+      {
+        stock_uom_id: existingProduct.stock_uom_id,
+        price_unit_quantity: existingProduct.price_unit_quantity,
+        pricing_type: existingProduct.pricing_type,
+        principal_uom_id: principalSaleUomId(savedSaleUoms),
+      },
+      dto,
+    );
+  }
+
+  /**
    * Unidades de stock, compra y venta de un cambio: valida y calcula lo que
    * `update()` escribirá. Solo LEE la base. Compartida con el ensayo de la
    * edición masiva (QUI-1410).
@@ -4881,7 +4977,9 @@ export class ProductsService {
         ? sanitizedDto.stock_uom_id
         : existingProduct.stock_uom_id;
     const effectivePurchaseUomId =
-      sanitizedDto.purchase_uom_id ?? existingProduct.purchase_uom_id;
+      bulk && sanitizedDto.purchase_uom_id === null
+        ? null
+        : (sanitizedDto.purchase_uom_id ?? existingProduct.purchase_uom_id);
     const uomFkTouched =
       sanitizedDto.stock_uom_id !== undefined ||
       sanitizedDto.purchase_uom_id !== undefined;
@@ -4981,24 +5079,10 @@ export class ProductsService {
     // El costo, escrito o heredado, siempre por la misma regla: también cuando
     // el lote no trae unidades.
     if (bulk && (changesUnits || sanitizedDto.cost_price !== undefined)) {
-      const [catalog, savedSaleUoms] = await Promise.all([
-        this.prisma.units_of_measure.findMany({
-          select: { id: true, code: true, name: true, dimension: true, factor_to_base: true },
-        }),
-        this.prisma.product_sale_uoms.findMany({
-          where: { product_id: id },
-          select: { uom_id: true, is_principal: true },
-        }),
-      ]);
-      const units = resolveCostUnits(
-        catalog,
-        {
-          stock_uom_id: existingProduct.stock_uom_id,
-          price_unit_quantity: existingProduct.price_unit_quantity,
-          pricing_type: existingProduct.pricing_type,
-          principal_uom_id: principalSaleUomId(savedSaleUoms),
-        },
-        { ...sanitizedDto, sale_uoms },
+      const units = await this.loadCostUnits(
+        id,
+        { ...sanitizedDto, sale_uoms } as UpdateProductDto,
+        existingProduct,
       );
       const requested = sanitizedDto.cost_price;
       costCarry = {
@@ -5019,15 +5103,32 @@ export class ProductsService {
       existingProduct.stock_uom_id != null &&
       existingProduct.purchase_to_stock_factor != null &&
       sanitizedDto.purchase_to_stock_factor === undefined;
-    const derivedFactor: number | null | undefined = dropsPurchaseFactor
-      ? null
-      : uomFkTouched
-        ? await this.derivePurchaseToStockFactor(
-            effectiveStockUomId,
-            effectivePurchaseUomId,
-            sanitizedDto.purchase_to_stock_factor,
-          )
-        : undefined;
+    // En bloque el factor solo se recalcula si cambia la unidad de compra o lo
+    // que cuenta el inventario: elegir la que ya tenía no lo toca.
+    const purchaseChanges =
+      Number(effectivePurchaseUomId ?? 0) !==
+      Number(existingProduct.purchase_uom_id ?? 0);
+    const keepsPurchaseFactor =
+      !!bulk &&
+      sanitizedDto.purchase_to_stock_factor === undefined &&
+      !purchaseChanges &&
+      (stockCarry === null || stockCarry.stock_ratio === 1);
+    let derivedFactor: number | null | undefined;
+    if (
+      dropsPurchaseFactor ||
+      (bulk &&
+        purchaseChanges &&
+        effectivePurchaseUomId == null &&
+        existingProduct.purchase_to_stock_factor != null)
+    ) {
+      derivedFactor = null;
+    } else if (uomFkTouched && !keepsPurchaseFactor) {
+      derivedFactor = await this.derivePurchaseToStockFactor(
+        effectiveStockUomId,
+        effectivePurchaseUomId,
+        sanitizedDto.purchase_to_stock_factor,
+      );
+    }
     const thresholds: Partial<
       Record<(typeof STOCK_THRESHOLD_FIELDS)[number], number>
     > = {};
@@ -5106,12 +5207,10 @@ export class ProductsService {
   ): Promise<{
     payload: UpdateProductDto;
     converts_stock: boolean;
-    /** Por qué unidad se lee el costo, antes y después. */
-    cost_units: CostUnits | null;
+    /** Por qué unidad se vende, y se lee el costo, antes y después. */
+    cost_units: CostUnits;
     /** Costos de variantes que cambian con la unidad de inventario. */
     variant_costs: Array<{ name: string; current: number; next: number }>;
-    /** Por qué unidad vale el precio cuando solo cambia la de inventario. */
-    price_unit: { from: string; to: string; kept: boolean } | null;
     /** Mínimos que no se pueden convertir (pieza → kg): quedan como están. */
     stale_thresholds: boolean;
     /** El inventario pasa a contarse distinto: lo que trae una caja no se convierte. */
@@ -5148,6 +5247,7 @@ export class ProductsService {
     if (dto.is_recurring === false) dto.recurrence_interval_days = null;
     // Como `update()`: un insumo que no se vende no tiene unidades de venta.
     dto = this.sanitizeIngredientPayload(dto);
+    dto = await this.applyBulkUnitDefaults(id, dto, existingProduct);
 
     const uom = await this.resolveUomConfig(
       id,
@@ -5164,6 +5264,9 @@ export class ProductsService {
         tx: this.prisma.withoutScope(),
       });
     }
+    const cost_units =
+      uom.costCarry?.units ??
+      (await this.loadCostUnits(id, dto, existingProduct));
     if (uom.principalScale !== null) {
       dto.price_unit_quantity = uom.principalScale;
     }
@@ -5191,16 +5294,12 @@ export class ProductsService {
     return {
       payload: dto,
       converts_stock: uom.pendingUomConversion !== null,
-      cost_units: uom.costCarry?.units ?? null,
+      cost_units,
       variant_costs: variants.map((variant) => ({
         name: variant.name || variant.sku,
         current: Number(variant.cost_price),
         next: roundUomMoney(Number(variant.cost_price) * multiplier),
       })),
-      price_unit:
-        uom.carriesPrice && uom.stockCarry
-          ? await this.describePriceUnit(uom.stockCarry)
-          : null,
       stale_thresholds:
         uom.stockCarry !== null &&
         uom.stockCarry.stock_ratio === null &&
@@ -5212,31 +5311,6 @@ export class ProductsService {
       // De «Pieza» a «Unidad» no cambia nada: 1 pieza es 1 unidad.
       stock_unit_changes:
         uom.stockCarry !== null && uom.stockCarry.stock_ratio !== 1,
-    };
-  }
-
-  /** Nombre de la unidad por la que valía el precio y por la que valdrá. */
-  private async describePriceUnit(
-    carry: StockUomCarry,
-  ): Promise<{ from: string; to: string; kept: boolean }> {
-    const { price_unit, next_price_unit } = carry;
-    const factor = Number(price_unit.factor_to_base);
-    const named =
-      price_unit.dimension === 'count' && factor === 1
-        ? null
-        : await this.prisma.units_of_measure.findFirst({
-            where: {
-              dimension:
-                price_unit.dimension as Prisma.units_of_measureWhereInput['dimension'],
-              factor_to_base: factor,
-            },
-            select: { name: true },
-          });
-    const base = baseUnitCodeFor(price_unit.dimension) ?? price_unit.code;
-    return {
-      from: named?.name ?? (factor === 1 ? 'Unidad' : `${factor} ${base}`),
-      to: next_price_unit.name ?? next_price_unit.code,
-      kept: carry.same_price_unit,
     };
   }
 
@@ -5351,6 +5425,14 @@ export class ProductsService {
         },
         sanitizedDto,
       );
+
+      if (options?.bulk_uom) {
+        sanitizedDto = await this.applyBulkUnitDefaults(
+          id,
+          sanitizedDto,
+          existingProduct,
+        );
+      }
 
       // BLOCK: active stock reservations on the product itself freeze its
       // inventory, not the whole product (QUI-575, decisión 24A): con un
@@ -5749,6 +5831,7 @@ export class ProductsService {
           // dejaría el costo mil veces mal. Bloquea la fila y compara.
           // El precio y los mínimos se llevan igual.
           if (
+            stockCarry !== null ||
             costMultiplier !== 1 ||
             costCarry?.cost_price !== undefined ||
             carriesPrice ||

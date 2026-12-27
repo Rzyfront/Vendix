@@ -247,6 +247,13 @@ describe('Edición masiva completa (QUI-1410)', () => {
       expect(payload).toEqual({ ...units, stock_uom_conversion: 'convert' });
       expect(countChangedConfigurations(payload)).toBe(1);
 
+      // Sin tocar «Compra»: cada producto conserva la suya.
+      const untouched: Record<string, unknown> = {
+        sale_uoms: { ...units, purchase_uom_id: null },
+      };
+      extractSaleUnits(untouched, false);
+      expect('purchase_uom_id' in untouched).toBeFalse();
+
       const price: Record<string, unknown> = { base_price: 5 };
       extractSaleUnits(price, true);
       expect(price).toEqual({ base_price: 5 });
@@ -352,6 +359,11 @@ describe('Edición masiva completa (QUI-1410)', () => {
       expect(describeBulkCostUnit([kilo, undefined], {}, catalog)).toBe(mixed);
       expect(describeBulkCostUnit([], {}, catalog)).toBe(mixed);
       expect(describeBulkCostUnit([kiloStock], { stock_uom_id: 1 }, catalog)).toBe(perKilo);
+      // Un insumo en gramos que pasa a Venta queda por pieza, como en su ficha.
+      const supply = { usage_nature: 'supply', pricing_type: 'unit', stock_uom_id: 1, price_unit_quantity: 1 };
+      const toSale = { usage_nature: 'sale' } as never;
+      expect(describeBulkCostUnit([supply], toSale, catalog)).toContain('por Pieza');
+      expect(describeBulkCostUnit([kilo], toSale, catalog)).toBe(perKilo);
       expect(describeBulkCostUnit([piece], { stock_uom_id: 2 }, catalog)).toBe(perKilo);
       expect(
         describeBulkCostUnit(

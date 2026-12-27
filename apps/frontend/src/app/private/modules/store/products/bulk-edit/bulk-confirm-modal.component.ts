@@ -210,19 +210,19 @@ export class BulkConfirmModalComponent {
     },
   );
 
-  /** Un lado del diff. El costo se lee por la unidad en que se vende. */
+  /** Un lado del diff. Costo y precio se leen por la unidad en que se vende. */
   readonly formatDiff = computed<
     (diff: BulkEditFieldDiff, side: 'current' | 'next') => string
   >(() => {
     const formatValue = this.formatValue();
     return (diff, side) => {
-      const cost = diff.per_unit?.[side];
-      if (!cost || cost.amount === null) {
+      const money = diff.per_unit?.[side];
+      if (!money || money.amount === null) {
         return formatValue(diff.field, diff[side]);
       }
       // El costo de un gramo suele tener centavos: no se redondean.
-      const decimals = Number.isInteger(cost.amount) ? undefined : 2;
-      return `${this.currencyFormat.format(cost.amount, decimals)} por ${cost.unit}`;
+      const decimals = Number.isInteger(money.amount) ? undefined : 2;
+      return `${this.currencyFormat.format(money.amount, decimals)} por ${money.unit}`;
     };
   });
 
@@ -503,6 +503,8 @@ const NULL_VALUE_LABELS: Readonly<Record<string, string>> = {
   plan_min_pax: 'Sin mínimo',
   plan_max_pax: 'Sin máximo',
   purchase_to_stock_factor: 'Sin conversión',
+  stock_uom_id: 'Por pieza',
+  purchase_uom_id: 'Sin unidad de compra',
 };
 
 /**

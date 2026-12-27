@@ -893,8 +893,9 @@ export class BulkEditFieldDiffDto {
   current: unknown;
   next: unknown;
   /**
-   * QUI-1410 — solo en `cost_price`: el costo por la unidad en que se vende el
-   * producto. `current` y `next` van como se guardan, por unidad de inventario.
+   * QUI-1410 — costo o precio con la unidad en que se vende el producto. El
+   * costo se guarda por unidad de inventario (`current` y `next`); aquí va por
+   * la de venta. El precio solo la dice si el producto no es por pieza.
    */
   per_unit?: {
     current: { amount: number | null; unit: string };

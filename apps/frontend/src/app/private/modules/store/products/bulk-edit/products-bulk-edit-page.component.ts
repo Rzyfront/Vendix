@@ -1498,7 +1498,7 @@ const SALE_UNIT_COMPANIONS: ReadonlySet<string> = new Set([
 /**
  * QUI-1410 — aplana «Unidad de venta» a las claves del contrato y suma el
  * permiso de convertir existencias, que solo viaja si cambia la unidad de
- * inventario.
+ * inventario. Sin tocar «Compra» no se manda: cada producto conserva la suya.
  */
 export function extractSaleUnits(
   payload: Record<string, unknown>,
@@ -1507,6 +1507,7 @@ export function extractSaleUnits(
   const units = payload['sale_uoms'];
   if (units && typeof units === 'object') {
     Object.assign(payload, units);
+    if (payload['purchase_uom_id'] == null) delete payload['purchase_uom_id'];
   }
   if (convertStock === true && payload['stock_uom_id'] !== undefined) {
     payload['stock_uom_conversion'] = 'convert';
@@ -1520,7 +1521,14 @@ export function extractSaleUnits(
  * texto: la conversión la hace el servidor.
  */
 export function describeBulkCostUnit(
-  products: readonly (SaleUnitProductLike | undefined)[],
+  products: readonly (
+    | (SaleUnitProductLike & {
+        usage_nature?: string | null;
+        is_ingredient?: boolean | null;
+        is_sellable?: boolean | null;
+      })
+    | undefined
+  )[],
   changes: BulkEditableChanges,
   catalog: readonly UnitOfMeasure[],
 ): string {
@@ -1552,6 +1560,17 @@ export function describeBulkCostUnit(
     ) {
       next.stock_uom_id = changes.stock_uom_id;
       next.price_unit_quantity = changes.price_unit_quantity ?? 1;
+    }
+    // Un insumo que vuelve a Venta sin elegir unidad queda por pieza, o por
+    // kilo si el lote lo pone «por peso».
+    const wasNotSold =
+      (product.usage_nature ?? 'sale') !== 'sale' ||
+      (product.is_ingredient === true && product.is_sellable === false);
+    if (changes.usage_nature === 'sale' && wasNotSold && !changes.sale_uoms) {
+      next.sale_uoms = [];
+      next.pricing_type = changes.pricing_type ?? 'unit';
+      next.stock_uom_id = null;
+      next.price_unit_quantity = 1;
     }
     names.add(nameOf(next));
   }

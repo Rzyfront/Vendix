@@ -39,8 +39,16 @@
         [options]="purchaseOptions()"
         [value]="state().purchaseUomId"
         (valueChange)="onPurchaseChange($event)"
-        placeholder="Como la recibes del proveedor"
-        helpText="La unidad en que compras (kg, bulto…). Se precarga al recomprar."
+        [placeholder]="
+          keepsPurchase()
+            ? 'Cada producto conserva la suya'
+            : 'Como la recibes del proveedor'
+        "
+        [helpText]="
+          keepsPurchase()
+            ? 'Elígela solo si quieres la misma para todos.'
+            : 'La unidad en que compras (kg, bulto…). Se precarga al recomprar.'
+        "
       ></app-selector>
     }
   </div>

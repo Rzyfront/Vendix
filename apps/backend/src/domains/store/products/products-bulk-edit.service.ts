@@ -67,11 +67,16 @@ import {
 } from './services/bulk-price-adjustment.util';
 import {
   adjustStockCost,
+  isPieceUnit,
+  isSameUnit,
   principalSaleUomId,
   resolveCostUnits,
+  returnToSaleUnits,
+  type BulkUnitChanges,
   stockCostToSale,
   type CostUnits,
 } from './services/product-uom-config.util';
+import { uomRatio } from '@common/money-kernel/uom-conversion';
 import { Prisma, type products } from '@prisma/client';
 import { formatNumber } from '../documents/templates/template-tokens';
 import { assertProductSaleValid } from './services/product-sale.util';
@@ -79,6 +84,7 @@ import {
   findReservedInventoryChanges,
   RESERVED_INVENTORY_CHANGE_MESSAGE,
 } from './services/reserved-inventory-change.util';
+import { stationProductLocked } from '../service-stations/booking-offer/station-product-lock.util';
 
 /** Etiqueta humana de cada campo con ajuste relativo (QUI-754). */
 const ADJUSTABLE_FIELD_LABELS: Record<BulkAdjustablePriceField, string> = {
@@ -325,8 +331,8 @@ const PLAN_FIELDS = [
 
 /**
  * QUI-1410 — campos cuyo resultado depende de otras reglas de `update()`
- * (estación, plan, producción, IVA, unidades, costo, noches de hotel). Si el lote trae
- * alguno, la vista previa ensaya la fila con `rehearseConfigUpdate()`.
+ * (estación, plan, producción, IVA, uso, precio, unidades, costo, noches de
+ * hotel). Si el lote trae alguno, la vista previa ensaya la fila con `rehearseConfigUpdate()`.
  */
 const REHEARSED_FIELDS = [
   'product_type',
@@ -349,7 +355,36 @@ const REHEARSED_FIELDS = [
   'price_unit_quantity',
   'sale_uoms',
   'cost_price',
+  'usage_nature',
+  'is_sellable',
+  'is_ingredient',
+  'pricing_type',
+  'base_price',
+  'sale_price',
   ...PLAN_FIELDS,
+] as const;
+
+/** Cambios tras los que se dice por qué unidad queda el precio. */
+const PRICE_UNIT_FIELDS: ReadonlySet<string> = new Set([
+  'usage_nature',
+  'is_sellable',
+  'pricing_type',
+  'base_price',
+  'sale_price',
+  'stock_uom_id',
+  'price_unit_quantity',
+  'sale_uoms',
+]);
+
+/** Cambios en que el servidor entiende el costo y las unidades como en bloque. */
+const BULK_UOM_FIELDS = [
+  'sale_uoms',
+  'stock_uom_id',
+  'purchase_uom_id',
+  'cost_price',
+  'usage_nature',
+  'is_sellable',
+  'is_ingredient',
 ] as const;
 
 /** Filas que se ensayan a la vez en la vista previa. */
@@ -549,6 +584,7 @@ export class ProductsBulkEditService {
       products.filter((product) => product.state !== ProductState.ARCHIVED),
     );
     const costUnits = await this.loadAdjustCostUnits(dto.changes, products);
+    const stationNames = await this.loadBookingStationNames(products);
     const classify = async (id: number): Promise<BulkEditPreviewItemDto> => {
       const product = productById.get(id);
 
@@ -630,7 +666,7 @@ export class ProductsBulkEditService {
         payload: rehearsal.payload,
       };
       const changes = this.buildDiff(product, effective.payload);
-      this.describeCostDiff(changes, rehearsal.costUnits);
+      this.describeUnitDiffs(changes, rehearsal.costUnits);
 
       if (bulkTiers && tierState && tierPlan?.setChanged) {
         const currentIds = tierState.assigned.get(product.id) ?? [];
@@ -767,19 +803,19 @@ export class ProductsBulkEditService {
       // lote pida otras o no las mencione.
       if (saleUoms && !noOpWrite) {
         const current = saleUoms.current.get(product.id) ?? [];
-        if (effective.neutralized) {
-          if (current.length > 0) {
-            changes.push({ field: 'sale_uoms', current, next: null });
-          }
-        } else if (
-          saleUoms.requested &&
-          JSON.stringify(current) !== JSON.stringify(saleUoms.requested)
+        const asked = effective.payload.sale_uoms as unknown[] | undefined;
+        // `[]` sin pedirlo: volvió a la venta y queda por pieza.
+        const next: SaleUomDiff[] | null | undefined = effective.neutralized
+          ? null
+          : asked?.length
+            ? saleUoms.requested
+            : asked && [];
+        if (
+          next === null
+            ? current.length > 0
+            : next && JSON.stringify(current) !== JSON.stringify(next)
         ) {
-          changes.push({
-            field: 'sale_uoms',
-            current,
-            next: saleUoms.requested,
-          });
+          changes.push({ field: 'sale_uoms', current, next });
         }
       }
 
@@ -815,6 +851,7 @@ export class ProductsBulkEditService {
             variantProductIds,
             derivedFactorProductIds,
             requestedTrackInventory,
+            stationNames,
           );
       if (failure) {
         return { ...base, status: 'error', ...failure };
@@ -876,6 +913,7 @@ export class ProductsBulkEditService {
         activeRecipeProductIds,
         { ...dto.changes, ...adjustPlan?.values },
         changes.length > 0,
+        rehearsal.costUnits?.next.name ?? null,
       );
 
       if (taxAction && bulkTax) {
@@ -910,23 +948,15 @@ export class ProductsBulkEditService {
         );
       }
 
-      if (saleUoms?.requested) {
-        const notice = effective.neutralized
-          ? null
-          : this.priceUnitNotice(
-              product,
-              saleUoms.current.get(product.id) ?? [],
-              saleUoms.requested,
-              effective.payload,
-            );
-        if (notice) warnings.push(notice);
-      } else if (rehearsal.priceUnit) {
-        const notice = this.stockUnitPriceNotice(
-          product,
-          rehearsal.priceUnit,
-          effective.payload,
+      if (rehearsal.costUnits && !effective.neutralized) {
+        warnings.push(
+          ...this.saleUnitNotices(
+            product,
+            changes,
+            effective.payload,
+            rehearsal.costUnits,
+          ),
         );
-        if (notice) warnings.push(notice);
       }
       // Con cualquiera de los dos campos: un bulto de 25 pasaría de 25 kg a 25 g.
       if (
@@ -1343,9 +1373,9 @@ export class ProductsBulkEditService {
             }),
             // QUI-1410 — el costo, solo o con unidades, se entiende por la
             // unidad en que se vende y sigue a la de inventario.
-            ...((productPayload.sale_uoms !== undefined ||
-              productPayload.stock_uom_id !== undefined ||
-              productPayload.cost_price !== undefined) && {
+            ...(BULK_UOM_FIELDS.some(
+              (field) => productPayload[field] !== undefined,
+            ) && {
               bulk_uom: { cost_adjusted: costAdjusted },
             }),
           },
@@ -2211,6 +2241,7 @@ export class ProductsBulkEditService {
     variantProductIds: Set<number>,
     derivedFactorProductIds: Set<number>,
     requestedTrackInventory: unknown,
+    stationNames: ReadonlyMap<number, string>,
   ): { code: string; message: string } | null {
     // 0. `purchase_to_stock_factor` sobre una pareja de UoM derivable del
     //    catálogo: el factor es crítico de costeo y `update()` lo recalcula
@@ -2236,6 +2267,16 @@ export class ProductsBulkEditService {
       variantProductIds,
     );
     if (trackFailure) return trackFailure;
+
+    // 0a'. QUI-1413 — el servicio de reserva de una estación solo se cambia
+    //    desde ella: `update()` lo rechaza antes que nada.
+    const stationName = stationNames.get(product.id);
+    if (stationName !== undefined) {
+      const { code, message } = this.extractErrorInfo(
+        stationProductLocked(stationName),
+      );
+      return { code: code ?? ErrorCodes.PROD_VALIDATE_001.code, message };
+    }
 
     // 0b. Oferta: `update()` corre `assertProductSaleValid` (precio de oferta
     //    > 0 y < precio base cuando hay oferta) antes del bloqueo de reservas.
@@ -2326,7 +2367,6 @@ export class ProductsBulkEditService {
     convertsStock: boolean;
     costUnits: CostUnits | null;
     variantCosts: Array<{ name: string; current: number; next: number }>;
-    priceUnit: { from: string; to: string; kept: boolean } | null;
     staleThresholds: boolean;
     stockUnitChanges: boolean;
     failure: { code: string; message: string } | null;
@@ -2336,7 +2376,6 @@ export class ProductsBulkEditService {
       convertsStock: false,
       costUnits: null,
       variantCosts: [],
-      priceUnit: null,
       staleThresholds: false,
       stockUnitChanges: false,
       failure: null,
@@ -2359,7 +2398,6 @@ export class ProductsBulkEditService {
         convertsStock: rehearsed.converts_stock,
         costUnits: rehearsed.cost_units ?? null,
         variantCosts: rehearsed.variant_costs ?? [],
-        priceUnit: rehearsed.price_unit ?? null,
         staleThresholds: rehearsed.stale_thresholds === true,
         stockUnitChanges: rehearsed.stock_unit_changes === true,
         failure: null,
@@ -2375,62 +2413,93 @@ export class ProductsBulkEditService {
   }
 
   /**
-   * QUI-1410 — el precio no se recalcula al cambiar la unidad de venta en
-   * bloque: se dice en cada producto, con su número.
+   * QUI-1410 — por qué unidad queda el precio. LA única regla: compara la unidad
+   * en que se vendía con la del estado FINAL (`resolveCostUnits`), cambie lo que
+   * cambie el lote (precio, uso, tipo de venta o unidades). El precio nunca se
+   * convierte. Por pieza no hace falta decirlo.
+   *
+   * Si el precio cambia, su diff ya dice la unidad (`describeUnitDiffs`).
    */
-  private priceUnitNotice(
+  private saleUnitNotices(
     product: ProductRow,
-    current: SaleUomDiff[],
-    next: SaleUomDiff[],
+    changes: BulkEditFieldDiffDto[],
     payload: Record<string, any>,
-  ): string | null {
-    const principalOf = (rows: SaleUomDiff[]) =>
-      rows.find((row) => row.is_principal) ?? rows[0];
-    const from = principalOf(current);
-    const to = principalOf(next);
-    if ((from?.id ?? null) === (to?.id ?? null)) {
-      // Sin unidades declaradas puede ser «por pieza» o un producto viejo que
-      // ya se cobraba por peso o por otra cantidad.
-      const legacyMeasured =
-        product.pricing_type === 'weight' ||
-        (Number(product.price_unit_quantity) || 1) !== 1;
-      if (from || !legacyMeasured) return null;
+    units: CostUnits,
+  ): string[] {
+    const after = {
+      ...product,
+      usage_nature: payload.usage_nature ?? product.usage_nature,
+      is_sellable: payload.is_sellable ?? product.is_sellable,
+      is_ingredient: payload.is_ingredient ?? product.is_ingredient,
+    };
+    if (
+      isNeverSellable(after) ||
+      !changes.some((change) => PRICE_UNIT_FIELDS.has(change.field))
+    ) {
+      return [];
     }
-    const fromName =
-      from?.name ??
-      (product.stock_uom_id == null && product.pricing_type !== 'weight'
-        ? 'Pieza'
-        : 'su unidad actual');
-    const toName = to?.name ?? 'Pieza';
-    const price = Number(product.base_price ?? 0);
+    const [from, to] = [units.current.name, units.next.name];
+    const price = Number(payload.base_price ?? product.base_price ?? 0);
+    const amount = price > 0 ? formatNumber(price) : null;
+    const same = isSameUnit(units.current.unit, units.next.unit);
+    const changed = (field: string) =>
+      changes.some((change) => change.field === field);
+
+    if (isNeverSellable(product)) {
+      const notices: string[] = [];
+      if (amount && !changed('base_price') && !isPieceUnit(units.next.unit)) {
+        notices.push(`Queda a la venta a ${amount} por ${to}.`);
+      }
+      // De gramos a pieza no hay conversión posible: el número se queda.
+      const cost = stockCostToSale(Number(product.cost_price ?? 0), units.current);
+      if (
+        uomRatio(units.current.unit, units.next.unit) === null &&
+        cost > 0 &&
+        payload.cost_price === undefined
+      ) {
+        notices.push(
+          `Su costo conserva el número: ${formatNumber(cost)} por ${from} pasa a ser ${formatNumber(cost)} por ${to}. Revísalo.`,
+        );
+      }
+      return notices;
+    }
+    if (same) {
+      return amount && !changed('base_price') && !isPieceUnit(units.next.unit)
+        ? [`Su precio sigue siendo por ${to}: ${amount}.`]
+        : [];
+    }
     const own =
-      payload.base_price === undefined && price > 0
-        ? `El precio no se convierte: ${formatNumber(price)} por ${fromName} pasa a ser ${formatNumber(price)} por ${toName}.`
-        : `Se vendía por ${fromName} y pasa a venderse por ${toName}.`;
-    return `${own} El precio de oferta, el de sus variantes y sus tarifas fijas tampoco se convierten.`;
+      payload.base_price === undefined && amount
+        ? `El precio no se convierte: ${amount} por ${from} pasa a ser ${amount} por ${to}.`
+        : `Se vendía por ${from} y pasa a venderse por ${to}${amount ? `: ${amount}` : ''}.`;
+    return [
+      `${own} El precio de oferta, el de sus variantes y sus tarifas fijas tampoco se convierten.`,
+    ];
   }
 
   /**
-   * QUI-1410 — solo cambia la unidad de inventario: dice por qué unidad vale el
-   * precio. Entre unidades del mismo tipo no cambia; de pieza a kg, sí.
+   * QUI-1413 — servicios de reserva de una estación, con el nombre de ella. Solo
+   * consulta si algún producto usa estación, igual que `assertNotStationProduct`.
    */
-  private stockUnitPriceNotice(
-    product: ProductRow,
-    unit: { from: string; to: string; kept: boolean },
-    payload: Record<string, any>,
-  ): string | null {
-    const price = Number(payload.base_price ?? product.base_price ?? 0);
-    const notices: string[] = [];
-    if (price > 0) {
-      notices.push(
-        unit.kept
-          ? `Su precio sigue siendo por ${unit.from}: ${formatNumber(price)}.`
-          : payload.base_price === undefined
-            ? `El precio no se convierte: ${formatNumber(price)} por ${unit.from} pasa a ser ${formatNumber(price)} por ${unit.to}. El precio de oferta, el de sus variantes y sus tarifas fijas tampoco se convierten.`
-            : `Su precio pasa a ser por ${unit.to}: ${formatNumber(price)}.`,
-      );
+  private async loadBookingStationNames(
+    products: ProductRow[],
+  ): Promise<Map<number, string>> {
+    const ids = products
+      .filter((product) => product.requires_station)
+      .map((product) => product.id);
+    const names = new Map<number, string>();
+    if (ids.length === 0) return names;
+    const stations = await this.prisma.service_stations.findMany({
+      where: { booking_product_id: { in: ids } },
+      select: { name: true, booking_product_id: true },
+      orderBy: { id: 'asc' },
+    });
+    for (const { booking_product_id, name } of stations) {
+      if (booking_product_id != null && !names.has(booking_product_id)) {
+        names.set(booking_product_id, name);
+      }
     }
-    return notices.length > 0 ? notices.join(' ') : null;
+    return names;
   }
 
   /**
@@ -2444,6 +2513,11 @@ export class ProductsBulkEditService {
       stock_uom_id?: number | null;
       price_unit_quantity?: number | null;
       pricing_type?: string | null;
+      usage_nature?: string | null;
+      is_sellable?: boolean | null;
+      is_ingredient?: boolean | null;
+      product_type?: string | null;
+      name: string;
     }>,
   ): Promise<Map<number, CostUnits>> {
     if (!changes.price_adjustments?.cost_price || products.length === 0) {
@@ -2464,6 +2538,13 @@ export class ProductsBulkEditService {
         select: { product_id: true, uom_id: true, is_principal: true },
       }),
     ]);
+    const asked = (product: (typeof products)[number]) => {
+      const own = {
+        ...changes,
+        ...usageNatureCompanions(changes, product),
+      } as BulkUnitChanges;
+      return { ...own, ...returnToSaleUnits(catalog, product, own)?.changes };
+    };
     return new Map(
       products.map((product) => [
         product.id,
@@ -2477,27 +2558,42 @@ export class ProductsBulkEditService {
               saleUoms.filter((row) => row.product_id === product.id),
             ),
           },
-          changes,
+          asked(product),
         ),
       ]),
     );
   }
 
-  /** El costo, además de como se guarda, por la unidad en que se vende. */
-  private describeCostDiff(
+  /**
+   * El costo, además de como se guarda, por la unidad en que se vende. Y el
+   * precio, que ya se guarda por ella, dice cuál es si no es por pieza.
+   */
+  private describeUnitDiffs(
     changes: BulkEditFieldDiffDto[],
     units: CostUnits | null,
   ): void {
-    const diff = changes.find((change) => change.field === 'cost_price');
-    if (!diff || !units) return;
-    const read = (value: unknown, unit: CostUnits['current']) => ({
-      amount: value == null ? null : stockCostToSale(Number(value), unit),
-      unit: unit.name,
-    });
-    diff.per_unit = {
-      current: read(diff.current, units.current),
-      next: read(diff.next, units.next),
-    };
+    if (!units) return;
+    const measured = ![units.current, units.next].every(({ unit }) =>
+      isPieceUnit(unit),
+    );
+    for (const diff of changes) {
+      const isCost = diff.field === 'cost_price';
+      const isPrice = diff.field === 'base_price' || diff.field === 'sale_price';
+      if (!isCost && !(isPrice && measured)) continue;
+      const read = (value: unknown, unit: CostUnits['current']) => ({
+        amount:
+          value == null
+            ? null
+            : isCost
+              ? stockCostToSale(Number(value), unit)
+              : Number(value),
+        unit: unit.name,
+      });
+      diff.per_unit = {
+        current: read(diff.current, units.current),
+        next: read(diff.next, units.next),
+      };
+    }
   }
 
   /** Antes y después del costo de las variantes; las primeras tres. */
@@ -2530,7 +2626,7 @@ export class ProductsBulkEditService {
     const mayDrop =
       changes.usage_nature === 'supply' ||
       changes.is_ingredient === true ||
-      products.some((product) => product.usage_nature === 'supply');
+      products.some(isNeverSellable);
     if ((!requested && !mayDrop) || products.length === 0) return null;
     const productIds = products.map((product) => product.id);
     const [rows, catalog] = await Promise.all([
@@ -2669,6 +2765,8 @@ export class ProductsBulkEditService {
     /** Lo pedido, antes de neutralizar, con los ajustes ya calculados. */
     asked: Record<string, any>,
     hasChanges: boolean,
+    /** Unidad por la que queda el precio. */
+    priceUnit: string | null,
   ): string[] {
     const warnings: string[] = [];
 
@@ -2705,7 +2803,9 @@ export class ProductsBulkEditService {
       next('is_sellable') !== false &&
       !(Number(next('base_price') ?? 0) > 0)
     ) {
-      warnings.push('Queda a la venta con precio $0: escríbele un precio.');
+      warnings.push(
+        `Queda a la venta con precio $0${priceUnit ? ` por ${priceUnit}` : ''}: escríbele un precio.`,
+      );
     }
     if (
       isSaleNature(nextNature) &&
