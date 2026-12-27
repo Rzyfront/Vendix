@@ -8,7 +8,7 @@ import { ReportDownloadService } from '../../../../../../shared/services/report-
 import { OrdersListComponent } from './orders-list.component';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
-import { RepartosService } from '../../../store-delivery/services/repartos.service';
+import { RepartosService } from '../../../../store-delivery/services/repartos.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';

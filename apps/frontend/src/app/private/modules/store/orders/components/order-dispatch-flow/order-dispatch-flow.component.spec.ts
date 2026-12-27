@@ -6,7 +6,7 @@ import { Subject, of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/index';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
-import { RepartosService } from '../../../store-delivery/services/repartos.service';
+import { RepartosService } from '../../../../store-delivery/services/repartos.service';
 import type { Order } from '../../interfaces/order.interface';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { CourierNameModalComponent } from '../courier-name-modal/courier-name-modal.component';
