@@ -281,6 +281,11 @@ export const SHOWN_ARGS: Readonly<Record<string, Readonly<Record<string, ArgRule
     notes: text('Nota'),
     confirm_voided_payment: text('Pago ya anulado', 'pago_ya_anulado'),
     techo_preview: money('Máximo que se puede devolver', 'cobertura'),
+    // Sin respuesta no hay cambio que aprobar; con ella, el resumen dice qué pasa con cada valor.
+    interest_owed: TOLD,
+    interest_paid: TOLD,
+    'interest_seen.owed': TOLD,
+    'interest_seen.paid': TOLD,
   },
   // Una fila por producto con lo decidido, lo que pasa con él y sus seriales.
   resolve_return: {

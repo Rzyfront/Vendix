@@ -1125,7 +1125,7 @@ export class RefundCalculationService {
    * decidir, y la devolución es la de siempre.
    */
   private async interestOf<
-    L extends { id: number; quantity: number },
+    L extends { id: number; quantity: number; total_price: Prisma.Decimal },
   >(
     order: {
       id: number;

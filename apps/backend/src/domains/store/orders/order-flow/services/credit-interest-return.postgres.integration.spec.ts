@@ -248,6 +248,7 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
     items: number[],
     answers: Partial<Money> = {},
     request_key = `k-${++sequence}`,
+    decision: 'refund' | 'store_credit' = 'refund',
   ) => {
     const result = await as(() =>
       returns.decide(
@@ -255,9 +256,9 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
         {
           request_key, reason: 'Llegó dañado',
           lines: items.map((order_item_id) => ({
-            order_item_id, quantity: 1, decision: 'refund', inventory_action: 'restock',
+            order_item_id, quantity: 1, decision, inventory_action: 'restock',
           })),
-          money: { refund_method: 'cash', include_shipping: false, ...answers },
+          money: { ...(decision === 'refund' ? { refund_method: 'cash' } : {}), include_shipping: false, ...answers },
         } as CreateReturnDecisionDto,
         user,
       ),
@@ -487,7 +488,7 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
   it('como saldo a favor, los intereses devueltos también van a la billetera', async () => {
     const sale = await sell();
     await pay(sale, SALE + INTEREST);
-    await giveBack(sale, sale.items, { refund_method: 'store_credit', interest_paid: 'refund' });
+    await giveBack(sale, sale.items, { interest_paid: 'refund' }, undefined, 'store_credit');
     expect(JSON.stringify(wallet.creditForRefund.mock.calls)).toContain(String(SALE + INTEREST));
     expect(await look(sale)).toMatchObject({ cliente: 0, cartera: 0, cxc: 0, ingreso: 0 });
   });
