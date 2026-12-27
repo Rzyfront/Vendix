@@ -29,6 +29,8 @@ import { PaymentCenterLookupController } from './controllers/payment-center-look
 import { PaymentCenterLookupService } from './services/payment-center-lookup.service';
 import { PaymentAssistantTestController } from './controllers/payment-assistant-test.controller';
 import { PaymentAssistantTestService } from './services/payment-assistant-test.service';
+import { PaymentBankGuideController } from './controllers/payment-bank-guide.controller';
+import { PaymentBankGuideService } from './services/payment-bank-guide.service';
 import {
   PAYMENT_AI_QUEUE,
   PAYMENT_CLASSIFIER,
@@ -83,6 +85,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentCenterRevertController,
     PaymentCenterLookupController,
     PaymentAssistantTestController,
+    PaymentBankGuideController,
     PaymentAiController,
     PaymentReceiptUploadController,
   ],
@@ -96,6 +99,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentValidationRevertService,
     PaymentCenterLookupService,
     PaymentAssistantTestService,
+    PaymentBankGuideService,
     PaymentCenterQueryService,
     PaymentNoticesQueryService,
     PaymentNoticeRawService,

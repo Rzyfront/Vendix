@@ -117,6 +117,13 @@ export class PaymentCenterService {
       .pipe(map((r) => (Array.isArray(r?.data) ? r.data : [])));
   }
 
+  /** Alta de una cuenta de la tienda (mismo servicio que la configuración de pagos; si ya existe, la devuelve). */
+  createBankAccount(account: { name: string; bank_name: string; account_number: string }): Observable<{ id: number }> {
+    return this.http
+      .post<Envelope<{ id: number }>>(`${environment.apiUrl}/store/payments/bank-accounts`, account)
+      .pipe(map((r) => r.data));
+  }
+
   /**
    * Whether the validation assistant is on for the store. With it off the list
    * and the queue hide the «Asistente» column instead of saying «Sin aviso».
