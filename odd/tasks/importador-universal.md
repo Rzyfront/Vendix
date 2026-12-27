@@ -4000,15 +4000,51 @@ La cantidad de un producto existente entra como conteo, con su propio antes y de
 | u6-13 | informe de cuadre contra el sistema anterior | u6-03, u6-07, u6-08, u6-09, u6-10, u6-11, u6-12, u6-16, u5-04 | L · alto · 1, dinero |
 | u6-15 | migrar un negocio de ejemplo completo | u6-05, u6-06, u6-13, u6-14, u6-16, u5-16 | L · bajo · solo verificación |
 
-#### 18.6.1 Asientos de apertura de saldos a favor y planes separe (espera a Perla)
-El contrato contable no cubre este caso. `u6-hold-perla` frena u6-09 y u6-10 hasta su visto bueno sobre este diseño:
+#### 18.6.1 Asientos de apertura de saldos a favor y planes separe (aprobados por Perla, 2026-12-27)
+El contrato contable no cubre este caso. Perla aprobó los asientos y sus llaves, con las reglas de abajo. `u6-hold-perla` se cierra cuando u3-12 esté integrada:
 
 | Dato | Débito | Crédito |
 |---|---|---|
 | Saldo a favor de un cliente | `opening_balance.equity` | `wallet.debit.customer_advance` |
 | Anticipo de un plan separe | `opening_balance.equity` | `layaway.completed.customer_advance` |
 
-Por `JournalEntriesService.importEntries`, con `source_type` propio y cuentas de `AccountMappingService`; validación en la vista previa y bloqueo si una cuenta no sirve, sin transitoria; sin llaves nuevas. No se emite `wallet.credited`, que registraría una entrada de caja que no existió. Si los saldos iniciales ya traen estos anticipos, se cargan sin asiento (§6.4).
+Por `JournalEntriesService.importEntries`, con `source_type` propio y cuentas de `AccountMappingService`; validación en la vista previa y bloqueo si una cuenta no sirve, sin transitoria; sin llaves nuevas. No se emite `wallet.credited`, que registraría una entrada de caja que no existió.
+
+**Reglas de Perla (2026-12-27, vinculantes; u6-09 y u6-10).**
+
+*Asientos*
+- Uno por documento, `entry_type: 'adjustment'`, tercero en las dos líneas y fecha de corte, en la misma transacción que el saldo o el plan.
+- `source_type`: `import_opening_wallet` e `import_opening_layaway`, registrados en `source-document-registry.ts`. `source_id`: la fila de `wallet_transactions` (nunca la billetera: la segunda carga al mismo cliente chocaría con la primera) y el plan.
+- No se emiten `wallet.credited`, `layaway.created` ni `layaway.payment_received`. El plan de apertura no crea filas en `layaway_payments`; lo pagado va en el plan. Con pagado 0 no hay asiento.
+- Las llaves se validan siempre en la vista previa, también si se carga sin asiento.
+
+*Doble conteo: tarjeta propia, aparte de la D17*
+- Una tarjeta por cuenta que resuelvan las llaves. Muestra lo que trae el balance en esa cuenta, los saldos a favor, los planes separe, la suma y la diferencia.
+- Opciones: el balance incluye los dos · solo los saldos a favor · solo los planes · ninguno. Lo incluido se carga sin asiento; lo demás, con el suyo. Recomendada solo si el saldo coincide exacto con una opción.
+- Balance con menos de lo declarado incluido → cuánto falta y confirmación escrita. Con más → se informa. Sin saldo en esa cuenta → no se ofrece «incluido»; si lo tiene en otra, se corrige el mapeo.
+- Balance posterior: los dos `source_type` cuentan como asiento previo en `opening_double_count`, por la cadena de reversiones.
+- Asientos históricos que mueven esa cuenta hasta el corte, vigentes o de la misma importación → la misma tarjeta, en los dos órdenes. La misma regla para la cartera de apertura frente a históricos la hace u5-33.
+
+*Deshacer*
+
+| Caso | Qué pasa |
+|---|---|
+| Saldo a favor y el disponible, sin lo apartado, alcanza | Débito por el mismo valor, sin emitir `wallet.debited`, y reversión del asiento |
+| Saldo a favor y no alcanza | Bloqueado completo, nunca por una parte |
+| Plan sin abonos en Vendix | Se cancela, se libera la reserva y se revierte su asiento, en una transacción |
+| Plan con abonos en Vendix | Bloqueado, `payment_registered`; la salida es cancelarlo desde Planes separe |
+| Plan completado o cancelado | Bloqueado, `used_downstream` |
+
+- Nunca con `LayawayService.cancel`, que registra una devolución de dinero que no salió. Camino propio, sin caja, sin billetera y sin emitir `layaway.cancelled`.
+- `makePayment` y el deshacer bloquean la fila del plan antes de leerla. «Con abonos» = alguna fila en `layaway_payments` o `paid_amount` distinto del de apertura.
+- Lo cargado sin asiento se deshace solo en su módulo, con aviso de que el balance sigue trayendo ese anticipo.
+
+*Lo demás*
+- Periodo: las reglas de los saldos iniciales; al deshacer, la regla de «Anular» por el adaptador de u3-02. Una fecha de corte por tabla; si se declara incluido en un balance de otra fecha, se avisa.
+- Contabilidad de la organización: el par `organization:accounting:*` al cargar y al deshacer, por `shared-books.ts`.
+- Saldo negativo → se rechaza la fila y se dice que va como cuenta por cobrar. En cero → se omite con motivo. Cliente con saldo previo → antes y después; si viene de otra apertura, aviso y confirmación. Billetera inactiva → error de fila.
+- Plan: pagado + pendiente = total y las cuotas pendientes suman el pendiente; una cuota pagada en parte entra por lo que le falta; pagado mayor que el total → error; pagado completo sin entregar → se carga y se termina con «Completar». Las cuotas vencidas entran ya como vencidas, para que el proceso de cada hora no escriba al cliente.
+- Flujo contable de billetera, de planes o contabilidad automática apagado → aviso en la vista previa. Deshacer o reemplazar el balance → avisa cuántos saldos y planes se cargaron sin asiento. `puc_seed = exclude` → como la cartera.
 
 **Una sola cuenta de apertura (Perla, 2026-12-23, vinculante; u3-10).** No frena B1: u6-22 usa una llave que ya existe.
 
