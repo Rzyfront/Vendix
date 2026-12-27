@@ -185,6 +185,11 @@ export class SettlementExpenseMonthModalComponent {
   readonly longDay = longDay;
   private loadRequest?: Subscription;
 
+  /** Solo el id: que el detalle termine de cargar no borra lo ya elegido. */
+  private readonly openSettlementId = computed(() =>
+    this.isOpen() ? this.settlement()?.id : undefined,
+  );
+
   readonly canReopen = computed(() =>
     canReopenFiscalPeriods(this.auth.isOwner(), this.auth.userRoles()),
   );
@@ -260,7 +265,7 @@ export class SettlementExpenseMonthModalComponent {
   constructor() {
     // Cada apertura empieza de cero, con las fechas y los cierres de ese momento.
     effect(() => {
-      const id = this.isOpen() ? this.settlement()?.id : undefined;
+      const id = this.openSettlementId();
       untracked(() => {
         this.loadRequest?.unsubscribe();
         this.options.set(null);

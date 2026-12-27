@@ -69,6 +69,15 @@ describe('SettlementExpenseMonthModalComponent', () => {
     });
   });
 
+  it('si el detalle termina de cargar con la ventana abierta, conserva lo elegido', async () => {
+    const { fixture, component, load } = await setup();
+    component.selected.set('approval');
+    fixture.componentRef.setInput('settlement', { id: 9, notes: 'x' } as PayrollSettlement);
+    await fixture.whenStable();
+    expect(component.selected()).toBe('approval');
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
   it('en otra fecha: solo deja elegir entre el retiro y hoy', async () => {
     const { component, confirmed, text } = await setup();
     component.selected.set('custom');
