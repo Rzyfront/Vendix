@@ -17,9 +17,14 @@ siempre con `print-formats/render`; aceptan el mismo id).
 Todo pasa por `DocumentPrintService` (web), que pregunta a `DirectPrintService` antes de abrir el cuadro:
 
 - **Comandas** (física e híbrida, al enviar, al pasar a preparación, a mano y correcciones), **ticket** y **factura POS**.
-- **Sigue en el navegador** lo que el servidor no puede armar desde un documento guardado o no tiene regla: cuenta de un
-  carrito sin guardar, ticket de una cuenta dividida, tiquete de reembolso, varias órdenes a la vez y despacho.
-- Sin equipos, sin regla, sin permiso o si el servidor rechaza el envío: el cuadro de siempre.
+- **Despacho** (tiquete y remisión) y **cierre de caja**, si su plantilla es de rollo.
+- **Hojas que arma la pantalla** (`POST documents`): pre-cuenta, cuenta dividida, reembolso, plan separé y reserva. Van a
+  la impresora de tickets; plan separé y reserva, que son A4, se acomodan al rollo solo cuando salen por ahí.
+- **Sigue en el navegador** la hoja carta: cotización, orden de compra, certificados, factura en carta y guía de ruta. La
+  app imprime una sola página del alto del contenido; una hoja necesita que aprenda a partir en páginas.
+- Sin equipos, sin regla o sin permiso: el cuadro de siempre. Si el servidor rechaza el envío, también, con un aviso.
+- «Imprimir desde el navegador» (`POST jobs/:id/browser`) lleva `request_id`: con el mismo se vuelve a entregar la hoja si
+  se perdió la respuesta; con otro, no. Se guarda un día.
 - Si nadie contesta, se repite una vez con el mismo `request_id`. Si tampoco, se avisa la falla y **no** se imprime en el
   navegador: la hoja pudo quedar en la cola. Volver a tocar «Imprimir» en dos minutos repite el mismo envío.
 - `notices` lleva los rótulos que el navegador le pone al tiquete: `pre_bill` («Pre-cuenta») y `fe_pending` («Copia

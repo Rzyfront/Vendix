@@ -3,9 +3,11 @@ import { firstValueFrom, of } from 'rxjs';
 
 import {
   PosTicketService,
+  TicketBatchPrintCancelledError,
   TicketBatchPrintError,
   type TicketBatchPrintResult,
 } from '../../pos/services/pos-ticket.service';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { OrderTicketService } from '../services/order-ticket.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -122,6 +124,18 @@ describe('OrdersBulkPrintService — formatos mezclados y errores', () => {
     expect(outcome.failureMessage).toContain('No se pudieron dibujar los tiquetes');
   });
 
+  it('al salir a mitad avisa lo que ya iba para la impresora', async () => {
+    const { service } = setup(payload(), (_tickets, { signal }) =>
+      new Promise((_resolve, reject) =>
+        signal!.addEventListener('abort', () => reject(new TicketBatchPrintCancelledError('Ya se enviaron 2'))),
+      ),
+    );
+    const warning = spyOn(TestBed.inject(ToastService), 'warning');
+    service.printSelection([1, 2, 3]).subscribe().unsubscribe();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(warning).toHaveBeenCalledOnceWith('Ya se enviaron 2');
+  });
+
   it('propaga como fallidas las órdenes sin id', async () => {
     const { service } = setup(payload(), async () => ({
       rendered: 2,
@@ -208,6 +222,17 @@ describe('describeBulkPrintOutcome — texto para el operador', () => {
     expect(printJobsNote(outcome({ printJobs: 3, printJobLabels: ['tiquete POS'] }))).toBe(
       ' Se enviaron en 3 tandas (un diálogo por tanda) porque las órdenes usan diseños o papeles distintos.',
     );
+  });
+
+  it('una orden sin respuesta se avisa aparte, sin decir que falló', () => {
+    const result = describeBulkPrintOutcome(
+      outcome({ rendered: 2, direct: 2, unansweredMessage: 'Mira la impresora.' }),
+      3,
+    );
+    expect(result).toEqual({
+      level: 'warning',
+      message: '2 de 3 órdenes enviadas a la impresora. Mira la impresora.',
+    });
   });
 
   it('muestra el mensaje real cuando nada se envió', () => {

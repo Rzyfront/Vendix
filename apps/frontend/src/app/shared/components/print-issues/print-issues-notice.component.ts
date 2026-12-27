@@ -51,7 +51,16 @@ const MAX_JOBS = 100;
           (retry)="load()"
         />
       } @else if (jobs().length) {
-        <app-print-jobs-list [jobs]="jobs()" (changed)="load()" />
+        <!-- Trae el motor de impresión: se baja al abrir la lista, no con el panel. -->
+        @defer (on immediate) {
+          <app-print-jobs-list [jobs]="jobs()" (changed)="load()" />
+        } @placeholder {
+          <p class="py-6 text-center text-sm text-text-secondary">Cargando…</p>
+        } @error {
+          <p class="py-6 text-center text-sm text-text-secondary" role="alert">
+            No se pudo cargar la lista. Revisa el internet y recarga la página.
+          </p>
+        }
       } @else if (loaded()) {
         <app-empty-state
           size="sm"

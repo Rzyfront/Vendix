@@ -129,6 +129,7 @@ jobs:
           node --test apps/frontend/scripts/app-version.test.cjs
           node --test apps/frontend/scripts/bundle-budget.test.cjs
           node --test apps/frontend/scripts/image-weight.test.cjs
+          node --test apps/frontend/scripts/print-buttons.test.cjs
           node infra/cloudfront/spa-rewrite.test.cjs
           node --test infra/cloudfront/images/images.test.cjs
           node --test infra/s3/merge-lifecycle.test.cjs
