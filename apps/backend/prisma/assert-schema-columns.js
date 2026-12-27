@@ -39,7 +39,7 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
-  // --- QUI-1398 intereses decididos en cada devolución (20270609150000) ---
+  // --- QUI-1398 intereses decididos en cada devolución (20270610110000) ---
   // Prisma las nombra en cada lectura de reembolsos: sin la migración dan 500.
   'refunds.interest_refund',
   'refunds.interest_forgiven',
