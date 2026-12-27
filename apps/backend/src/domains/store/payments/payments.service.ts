@@ -5074,7 +5074,7 @@ export class PaymentsService {
                     ? Number(item.weight)
                     : resolvePriceUnits(
                         Number(item.quantity || 0),
-                        item.price_unit_quantity,
+                        (item as any).price_unit_quantity,
                       )),
               ),
           };
