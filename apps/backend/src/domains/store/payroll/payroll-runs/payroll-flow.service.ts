@@ -1539,6 +1539,38 @@ export class PayrollFlowService {
   }
 
   /**
+   * An approved run of a store that does not transmit already booked its
+   * expense and withholdings; cancelling it would leave them orphaned.
+   */
+  private assertNotBooked(run: {
+    accounting_entry_id: number | null;
+    applied_rules: unknown;
+  }): void {
+    const rules = run.applied_rules as Record<string, unknown> | null | undefined;
+    if (!run.accounting_entry_id && !rules?.[WITHHOLDINGS_BOOKED_KEY]) return;
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_STATUS_001,
+      'Esta nómina ya está registrada en contabilidad (gasto y retenciones), por eso no se puede cancelar. Márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
+    );
+  }
+
+  /** QUI-1419: una causación que esperaba en la bandeja ya no corresponde. */
+  private async dropPendingAccrual(
+    tx: Pick<Prisma.TransactionClient, 'accounting_entry_failures'>,
+    run: { id: number; organization_id: number },
+  ): Promise<void> {
+    await tx.accounting_entry_failures.updateMany({
+      where: {
+        organization_id: run.organization_id,
+        source_type: 'payroll.approved',
+        source_id: run.id,
+        resolved_at: null,
+      },
+      data: { resolved_at: new Date() },
+    });
+  }
+
+  /**
    * Cancel a payroll run.
    * Transitions: draft/calculated/approved -> cancelled
    */
@@ -1548,17 +1580,7 @@ export class PayrollFlowService {
     this.validateTransition(run.status, 'cancelled');
     this.assertNotSending(run);
 
-    // An approved run of a store that does not transmit already booked its
-    // expense and withholdings; cancelling it would leave them orphaned.
-    if (
-      run.accounting_entry_id ||
-      (run.applied_rules as any)?.[WITHHOLDINGS_BOOKED_KEY]
-    ) {
-      throw new VendixHttpException(
-        ErrorCodes.PAYROLL_STATUS_001,
-        'Esta nómina ya está registrada en contabilidad (gasto y retenciones), por eso no se puede cancelar. Márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
-      );
-    }
+    this.assertNotBooked(run);
 
     // A cancelled run takes no adjustment notes, and the payroll made instead
     // would declare the same month twice.
@@ -1569,8 +1591,19 @@ export class PayrollFlowService {
       );
     }
 
-    const updated = await this.updateUnchangedRun(this.prisma, run, {
-      status: 'cancelled',
+    // QUI-1419: same lock as the accrual and its retry. Either the entry is already
+    // booked (and the run is not cancelled), or it leaves the tray with the run.
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${run.id}::integer)`;
+      const current = await tx.payroll_runs.findFirst({
+        where: { id: run.id },
+        select: { accounting_entry_id: true, applied_rules: true },
+      });
+      if (current) this.assertNotBooked(current);
+
+      const cancelled = await this.updateUnchangedRun(tx, run, { status: 'cancelled' });
+      await this.dropPendingAccrual(tx, run);
+      return cancelled;
     });
 
     // Release any novelties attached to this run back to pending so they
@@ -1777,16 +1810,7 @@ export class PayrollFlowService {
         };
       }
 
-      // QUI-1419: una causación que esperaba en la bandeja ya no corresponde.
-      await tx.accounting_entry_failures.updateMany({
-        where: {
-          organization_id: run.organization_id,
-          source_type: 'payroll.approved',
-          source_id: run.id,
-          resolved_at: null,
-        },
-        data: { resolved_at: new Date() },
-      });
+      await this.dropPendingAccrual(tx, run);
 
       const deleted =
         withholding_ids.length > 0

@@ -1430,6 +1430,12 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
 
     expect(stockLevelManagerMock.updateStock).toHaveBeenCalledTimes(1);
     expect(events.emitAsync.mock.calls.map(([, payload]: any[]) => payload.total_cost)).toEqual(booked);
+    // La nota no tiene índice: se busca solo en la organización de la tienda.
+    const by_note = prismaMock.inventory_transactions.findMany.mock.calls
+      .map(([query]: any[]) => query.where)
+      .filter((where: any) => where.OR);
+    expect(by_note.length).toBeGreaterThan(0);
+    for (const where of by_note) expect(where).toMatchObject({ organization_id: 1 });
   });
 
   it('QUI-1376: un combo devuelto repone sus componentes, no el combo', async () => {

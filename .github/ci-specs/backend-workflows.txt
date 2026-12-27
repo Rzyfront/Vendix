@@ -191,6 +191,7 @@ src/domains/store/documents/templates/issued-documents.service.spec.ts
 src/domains/store/documents/templates/template-body.spec.ts
 src/domains/store/documents/templates/template-pdf.spec.ts
 src/domains/store/documents/templates/template-tokens.spec.ts
+src/domains/store/expenses/analytics/expenses-analytics.service.spec.ts
 src/domains/store/expenses/expense-flow/expense-flow.closed-month.spec.ts
 src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts

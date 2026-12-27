@@ -142,6 +142,12 @@ import {
 const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
 
 /**
+ * QUI-1419 — una nómina en estos estados no lleva causación: se canceló o se revirtió
+ * su aprobación mientras el asiento esperaba.
+ */
+const PAYROLL_WITHOUT_ACCRUAL: readonly string[] = ['draft', 'calculated', 'cancelled'];
+
+/**
  * QUI-1307: advisory-lock namespace that serializes the uncharged $0 sale
  * entry of one order (two devices may finish the same order at once).
  */
@@ -10512,8 +10518,15 @@ export class AutoEntryService {
               accounting_entity_id: true,
               payroll_number: true,
               period_end: true,
+              status: true,
             },
           });
+          if (run && PAYROLL_WITHOUT_ACCRUAL.includes(run.status)) {
+            this.logger.warn(
+              `Payroll accrual #${data.payroll_run_id}: la nómina está «${run.status}»; skip`,
+            );
+            return null;
+          }
           const existing_id =
             run?.accounting_entry_id ??
             (await this.findPayrollAccrualEntryId(data.payroll_run_id, tx));
@@ -10592,6 +10605,43 @@ export class AutoEntryService {
       }
       throw error;
     }
+  }
+
+  /**
+   * QUI-1419 — reintento de una causación guardada en la bandeja. Con el candado de la
+   * corrida: si se canceló o se revirtió mientras tanto, no se contabiliza y la fila se
+   * cierra aquí (`null`).
+   */
+  async postRetriedPayrollAccrual(event: AutoEntryEventData) {
+    const { organization_id, source_type, source_id } = event;
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${source_id}::integer)`;
+        const where = { organization_id, source_type, source_id, resolved_at: null };
+        const waiting = await tx.accounting_entry_failures.findFirst({
+          where,
+          select: { id: true },
+        });
+        if (!waiting) return null;
+        // Sin alcance: una nómina de la organización no se ve desde el contexto del worker.
+        const run = await this.prisma.withoutScope().payroll_runs.findFirst({
+          where: { id: source_id, organization_id },
+          select: { status: true },
+        });
+        if (!run || !PAYROLL_WITHOUT_ACCRUAL.includes(run.status)) {
+          return this.postAutoEntry(event, tx);
+        }
+        await tx.accounting_entry_failures.updateMany({
+          where,
+          data: { resolved_at: new Date() },
+        });
+        this.logger.log(
+          `payroll.approved #${source_id}: retirado de la bandeja, la nómina está «${run.status}»`,
+        );
+        return null;
+      },
+      { timeout: 30000 },
+    );
   }
 
   /**

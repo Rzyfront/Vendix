@@ -136,6 +136,13 @@ describe('fecha de los asientos de gastos y nómina', () => {
       });
     });
 
+    it('si se canceló antes de contabilizarla, no entra', async () => {
+      const { service } = build({ run: { accounting_entry_id: null, status: 'cancelled' } });
+      await service.onPayrollApproved({ payroll_run_id: 50, organization_id: 1, store_id: 3 });
+      expect(service.postAutoEntry).not.toHaveBeenCalled();
+      expect(service.entry_failure_service.recordFailure).not.toHaveBeenCalled();
+    });
+
     it('el pago queda el día en que se pagó, en hora de Colombia', async () => {
       const { service, dated } = build({ run: { payment_date: new Date('2026-12-06T03:30:00.000Z') } });
       expect(await service.onPayrollPaid({ payroll_run_id: 50, organization_id: 1, store_id: 3 }))

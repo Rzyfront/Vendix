@@ -47,6 +47,7 @@ describe('orden de los asientos de un mismo documento', () => {
     const tray: any[] = [];
     const jobs: number[] = [];
     const expense: any = { id: 7, organization_id: ORG, store_id: 3, state: 'approved', amount: 100000, expense_date: NOV, payment_source: null, bank_account_id: null };
+    const payroll: any = { id: 50, organization_id: ORG, status: 'approved' };
     const state = { closed: true, cause: "Fiscal period '2026-11' is closed; auto-entry rejected." };
     const db = {
       accounting_entries: table(entries),
@@ -61,12 +62,16 @@ describe('orden de los asientos de un mismo documento', () => {
         ),
       },
       expenses: table([expense]),
+      payroll_runs: table([payroll]),
       refunds: table([{ id: 31, order_id: 8 }]),
       order_items: table([{ id: 31, order_id: 8 }]),
       dispatch_notes: table([]),
       production_orders: table([]),
     };
-    const prisma = { withoutScope: () => db } as any;
+    const prisma = {
+      withoutScope: () => db,
+      $transaction: (work: (tx: object) => unknown) => work({ ...db, $executeRaw: jest.fn() }),
+    } as any;
     const failures = new AccountingEntryFailureService(prisma, {
       add: jest.fn(async (_name: string, data: any) => void jobs.push(data.failure_id)),
     } as any);
@@ -111,7 +116,7 @@ describe('orden de los asientos de un mismo documento', () => {
     };
     const posted = () => entries.map((e) => e.source_type);
     const waiting = () => tray.filter((r) => !r.resolved_at).map((r) => r.source_type);
-    return { service, state, expense, entries, tray, jobs, retry, drain, quiet, balances, posted, waiting };
+    return { service, state, expense, payroll, entries, tray, jobs, retry, drain, quiet, balances, posted, waiting };
   }
 
   const approve = (k: any) => k.quiet(k.service.onExpenseApproved({ ...EXPENSE, expense_date: NOV }));
@@ -207,6 +212,28 @@ describe('orden de los asientos de un mismo documento', () => {
     await k.drain();
     expect(k.posted()).toEqual(['payroll.approved', 'payroll.paid']);
   });
+
+  it.each(['cancelled', 'calculated'])(
+    'nómina «%s» mientras su asiento esperaba: al reabrir el mes y reintentar no entra nada',
+    async (status) => {
+      const k = build();
+      const event_payload = { source_type: 'payroll.approved', source_id: 50, organization_id: ORG, store_id: 3, description: '', lines: [] };
+      k.tray.push({
+        id: 1, source_type: 'payroll.approved', source_id: 50, organization_id: ORG, resolved_at: null,
+        error_message: k.state.cause, event_payload,
+      });
+      k.payroll.status = status;
+      k.state.closed = false;
+      await k.retry('payroll.approved');
+      expect(k.posted()).toEqual([]);
+      expect(k.waiting()).toEqual([]);
+
+      // Un reintento que ya iba en camino cuando la fila se cerró tampoco la mete.
+      k.payroll.status = 'approved';
+      expect(await k.service.postRetriedPayrollAccrual(event_payload)).toBeNull();
+      expect(k.posted()).toEqual([]);
+    },
+  );
 
   it.each(['refund.restocked', 'order_item.restocked'])('%s: reintentar no salta la comprobación del costo de la venta', async (type) => {
     const k = build();

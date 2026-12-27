@@ -191,7 +191,10 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           if (payload.source_type === 'expense.refunded') {
             payload = await this.auto_entry_service.refreshExpenseRefund(payload);
           }
-          const posted = await this.auto_entry_service.postAutoEntry(payload);
+          const posted =
+            payload.source_type === 'payroll.approved' && payload.source_id
+              ? await this.auto_entry_service.postRetriedPayrollAccrual(payload)
+              : await this.auto_entry_service.postAutoEntry(payload);
           // Before closing the failure, so an error here is retried too.
           if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {
             await this.auto_entry_service.voidRetriedCreditSale({
@@ -217,11 +220,12 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       // ese retorno nulo marcaba el fallo como RESUELTO: la bandeja se vaciaba
       // sola sin que ningún asiento existiera. La causa del salto ya quedó
       // escrita en la misma fila por `recordSkip`, así que aquí basta con no
-      // mentir: sin asiento, el fallo sigue abierto.
+      // mentir: sin asiento, el fallo sigue abierto. Una causación de nómina que
+      // ya no aplica la cierra el propio servicio (QUI-1419).
       if (!entry) {
         this.logger.warn(
           `Retry of auto-entry failure #${failure_id} produced NO entry ` +
-            `(${payload.source_type}#${payload.source_id ?? '?'}); leaving it unresolved.`,
+            `(${payload.source_type}#${payload.source_id ?? '?'}); not resolved by this retry.`,
         );
         return;
       }

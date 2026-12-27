@@ -738,6 +738,43 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
     });
 
+    it('QUI-1419: cancelling a run whose accrual waits for a closed month takes it out of the tray', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: null });
+      const { service, prisma } = createService(run, null, blockedGate());
+      Object.assign(service, {
+        calculation_service: { revertAdvanceDeductions: jest.fn().mockResolvedValue(undefined) },
+      });
+
+      const cancelled = await RequestContextService.run(ctx, () => service.cancel(run.id));
+
+      expect(cancelled.status).toBe('cancelled');
+      // Same lock as the accrual, taken before anything is written.
+      expect(prisma.$executeRaw.mock.calls[0].slice(1)).toEqual([471207, 50]);
+      expect(prisma.accounting_entry_failures.updateMany).toHaveBeenCalledWith({
+        where: {
+          organization_id: 1,
+          source_type: 'payroll.approved',
+          source_id: 50,
+          resolved_at: null,
+        },
+        data: { resolved_at: expect.any(Date) },
+      });
+    });
+
+    it('QUI-1419: a run booked while it was being cancelled is not cancelled', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: null });
+      const { service, prisma } = createService(run, null, blockedGate());
+      prisma.payroll_runs.findFirst
+        .mockResolvedValueOnce(run)
+        .mockResolvedValueOnce({ accounting_entry_id: 321, applied_rules: null });
+
+      await expect(
+        RequestContextService.run(ctx, () => service.cancel(run.id)),
+      ).rejects.toThrow(/no se puede cancelar/);
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.accounting_entry_failures.updateMany).not.toHaveBeenCalled();
+    });
+
     it('a transmitting store without prior accrual still emits dian_accepted once with its withholding', async () => {
       const run = withRetention({ status: 'approved' });
       const { service, eventEmitter, prisma } = createService(run);
