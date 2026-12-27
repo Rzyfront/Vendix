@@ -2091,7 +2091,8 @@ export class OrderItemChangesService {
             product_id: it.product_id as number,
             category_id: null,
             category_ids: categoriesOf(it.product_id),
-            line_total: roundMoney2(it.unit_price * Number(it.quantity || 0)),
+            // Lo que vale la línea: en peso, medida o caja no es precio × cantidad.
+            line_total: this.ordersService.grossOfPlannedLines([plannedLines[it.index]]),
           })),
           store_id: storeId,
         } as any;

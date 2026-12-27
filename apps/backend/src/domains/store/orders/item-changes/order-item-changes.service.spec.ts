@@ -1189,6 +1189,18 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(cp.items[0]).toMatchObject({ product_id: 12, category_ids: [5] });
   });
 
+  it('QUI-1435) el cupón cuenta cada línea por lo que vale: 500 g a $20.000 el kilo son $10.000', async () => {
+    const byWeight = mkLine(1, {
+      quantity: 500, price_unit_quantity: 1000, unit_price: 20000, final_unit_price: 20000,
+      total_price: 10000, order_item_taxes: [], tax_rate: null, tax_amount_item: 0,
+    });
+    const ctx = build([byWeight, mkLine(2)], { discount_amount: 1000, coupon_code: 'KILO', coupon_id: 1 });
+    await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 2 }] });
+    const cp = ctx.coupons.validate.mock.calls[0][0];
+    expect(cp.items).toEqual([expect.objectContaining({ product_id: 11, line_total: 10000 })]);
+    expect(cp.cart_subtotal).toBe(10000);
+  });
+
   it('R3-3) se re-cotiza a la fecha de la orden (as_of / asOf = created_at)', async () => {
     const ctx = build([mkLine(1, { discount_amount: 5 }), mkLine(2, { discount_amount: 5 })], { discount_amount: 10, coupon_code: 'C', coupon_id: 1 });
     await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 1 }] });
