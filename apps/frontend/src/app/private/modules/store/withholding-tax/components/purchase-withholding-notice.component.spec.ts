@@ -19,6 +19,7 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     purchase_balance: 0,
     has_adjustments: false,
     only_withholding_left: false,
+    payment_deductions: [],
     ...over,
   });
 
@@ -86,6 +87,42 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     }
   });
 
+  it('con una parte castigada, el saldo es el de toda la compra', async () => {
+    get.and.returnValue(of(notice({ purchase_balance: 1380000 })));
+    const message = text(await render(1380000));
+    expect(message).toContain('págale $1273000 al proveedor');
+    expect(message).not.toContain('solo de una parte');
+  });
+
+  it('con aplazadas de otras compras: dice el dinero que de verdad sale', async () => {
+    const other = { amount: 50000, own: false };
+    const own = { amount: 107000, own: true };
+    get.and.returnValue(of(notice({ status: 'late', payment_deductions: [other, own] })));
+    const fixture = await render();
+    expect(text(fixture)).toContain('se descuentan $157000 en total y salen $2223000');
+    expect(text(fixture)).not.toContain('Entrégale');
+    // Va primero la más antigua: la de esta compra ya no cabe.
+    fixture.componentRef.setInput('balance', 120000);
+    await fixture.whenStable();
+    expect(text(fixture)).toContain('que este pago no alcanza a descontar');
+    expect(text(fixture)).toContain('se descuentan $50000 en total y salen $70000');
+
+    // Ya practicada: el pago sugerido también descuenta la aplazada.
+    get.and.returnValue(of(notice({ payment_deductions: [other] })));
+    const practiced = text(await render());
+    expect(practiced).toContain('registra un pago de $2273000');
+    expect(practiced).toContain('se descuentan $50000 en total y salen $2223000');
+    expect(practiced).not.toContain('págale');
+    get.and.returnValue(of(notice({ status: 'estimated', payment_deductions: [other] })));
+    expect(text(await render())).toContain('se descuentan $50000 en total y salen $2330000');
+
+    // Una aplazada que no cabe en el pago no cambia nada.
+    get.and.returnValue(
+      of(notice({ status: 'late', payment_deductions: [own, { amount: 3000000, own: false }] })),
+    );
+    expect(text(await render())).toContain('Entrégale al proveedor el monto del pago menos ese valor');
+  });
+
   it('estimada: es de toda la compra y dice dónde se practica', async () => {
     get.and.returnValue(of(notice({ status: 'estimated' })));
     const message = text(await render());
@@ -135,11 +172,13 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     get.and.callFake((_source: string, id: number) => (id === 3 ? old : of(notice({ amount: 5 }))));
     const fixture = await render();
     expect(text(fixture)).toBe('');
+    expect(fixture.nativeElement.textContent).toContain('Consultando la retención…');
     fixture.componentRef.setInput('sourceId', 4);
     await fixture.whenStable();
     old.next(notice({}));
     await fixture.whenStable();
     expect(text(fixture)).toContain('retención de $5.');
+    expect(fixture.nativeElement.textContent).not.toContain('Consultando');
   });
 
   it('Cuentas por Pagar avisa en la cuenta de una compra y no cambia el monto', async () => {

@@ -86,6 +86,9 @@ describe('OrgPayablesComponent — aviso de retención al pagar', () => {
       status: 'estimated',
       amount: 107000,
       paid_on_document: 0,
+      paid_on_order: 0,
+      purchase_balance: 2380000,
+      payment_deductions: [],
       has_adjustments: false,
       only_withholding_left: false,
     });
@@ -100,6 +103,9 @@ describe('OrgPayablesComponent — aviso de retención al pagar', () => {
       status: 'paid_on_order',
       amount: 2273000,
       paid_on_document: 0,
+      paid_on_order: 0,
+      purchase_balance: 2380000,
+      payment_deductions: [],
       has_adjustments: false,
       only_withholding_left: false,
     });

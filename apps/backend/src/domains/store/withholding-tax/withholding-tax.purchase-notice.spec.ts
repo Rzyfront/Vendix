@@ -12,13 +12,18 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
   const payablesFind = jest.fn();
   const documentFind = jest.fn();
   const lateList = jest.fn();
+  const paymentDeductions = jest.fn();
+  const writtenOff = jest.fn();
   let documents: object[];
   let notes: object[];
 
   const service = new WithholdingTaxService(
     {
       purchase_orders: { findFirst: orderFind },
-      withoutScope: () => ({ purchase_orders: { findFirst: orderFind } }),
+      withoutScope: () => ({
+        purchase_orders: { findFirst: orderFind },
+        accounts_payable: { aggregate: writtenOff },
+      }),
       late_withholdings: { findFirst: lateFind },
       invoices: { findMany: invoicesFind, findFirst: documentFind },
       accounts_payable: { findMany: payablesFind },
@@ -30,7 +35,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
     { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
     { resolvePracticed } as any,
     {} as any,
-    { list: lateList } as any,
+    { list: lateList, paymentDeductions } as any,
   );
 
   beforeEach(() => {
@@ -39,6 +44,8 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       .mockReturnValue({ organization_id: 1, store_id: 2 } as any);
     documents = [];
     notes = [];
+    paymentDeductions.mockReset().mockResolvedValue([]);
+    writtenOff.mockReset().mockResolvedValue({ _sum: { balance: null } });
     orderFind.mockReset().mockResolvedValue({
       supplier_id: 5,
       subtotal_amount: dec(2_000_000),
@@ -73,6 +80,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       purchase_balance: 2_380_000,
       has_adjustments: false,
       only_withholding_left: false,
+      payment_deductions: [],
     });
     expect(resolvePracticed).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -101,6 +109,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       purchase_balance: 2_380_000,
       has_adjustments: false,
       only_withholding_left: false,
+      payment_deductions: [],
     });
     expect(resolvePracticed).not.toHaveBeenCalled();
   });
@@ -158,6 +167,50 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
     await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
       status: 'estimated',
       only_withholding_left: false,
+    });
+  });
+
+  it('con una parte castigada, el saldo de la compra no la cuenta', async () => {
+    documents = [{ id: 9, withholding_amount: dec(107_000) }];
+    writtenOff.mockResolvedValue({ _sum: { balance: dec(1_000_000) } });
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'practiced',
+      amount: 107_000,
+      purchase_balance: 1_380_000,
+    });
+    expect(writtenOff.mock.calls[0][0].where).toEqual({
+      source_type: 'purchase_order',
+      source_id: 3,
+      status: 'written_off',
+    });
+  });
+
+  it('trae lo que el pago descuenta solo, con las aplazadas de otras compras', async () => {
+    const payment_deductions = [
+      { amount: 50_000, own: false },
+      { amount: 107_000, own: true },
+    ];
+    paymentDeductions.mockResolvedValue(payment_deductions);
+    // Estimada, practicada y tardía: en las tres sale menos dinero del registrado.
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'estimated',
+      payment_deductions,
+    });
+    documents = [{ id: 9, withholding_amount: dec(107_000) }];
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'practiced',
+      payment_deductions,
+    });
+    lateFind.mockResolvedValue({ status: 'pending' });
+    lateList.mockResolvedValue([{ status: 'pending', estimated_amount: 107_000 }]);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'late',
+      payment_deductions,
+    });
+    expect(paymentDeductions).toHaveBeenCalledWith({
+      organization_id: 1,
+      purchase_order_id: 3,
+      supplier_id: 5,
     });
   });
 

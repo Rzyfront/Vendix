@@ -177,6 +177,12 @@ export interface PurchaseWithholdingNotice {
   has_adjustments: boolean;
   /** `estimated`: lo que queda de la compra es solo la retención. */
   only_withholding_left: boolean;
+  /**
+   * Retenciones tardías que el pago de la orden descuenta solo, en orden y cada
+   * una entera o nada: la de esta compra (`own`) y las aplazadas de otras
+   * compras del mismo proveedor.
+   */
+  payment_deductions: Array<{ amount: number; own: boolean }>;
 }
 
 // ── Calculations audit (`GET /store/withholding-tax/calculations`) ──

@@ -41,6 +41,7 @@ import {
   PurchaseWithholdingNotice,
 } from './interfaces/withholding.interface';
 import { LateWithholdingService } from './late-withholding.service';
+import { writtenOffForOrder } from '../accounts-payable/utils/ap-order-payable.util';
 import {
   WithholdingLine,
   WithholdingRoleValue,
@@ -110,6 +111,7 @@ const buildNotice = (
   purchase_balance: 0,
   has_adjustments: false,
   only_withholding_left: false,
+  payment_deductions: [],
   ...notice,
 });
 
@@ -853,7 +855,8 @@ export class WithholdingTaxService {
     // Las compras cuya cuenta por pagar ve la tienda: las suyas y las de la
     // bodega central (`store_id` null), que el alcance de tienda no trae.
     // Nunca las de otra tienda ni las de otra organización.
-    const order = await this.prisma.withoutScope().purchase_orders.findFirst({
+    const unscoped = this.prisma.withoutScope();
+    const order = await unscoped.purchase_orders.findFirst({
       where: {
         id: purchase_order_id,
         organization_id: context.organization_id!,
@@ -885,11 +888,22 @@ export class WithholdingTaxService {
       );
     }
     // El saldo de la ORDEN: el de la cuenta por pagar puede ser de una
-    // recepción parcial y no dice cuánto falta de toda la compra.
-    const balance = new Prisma.Decimal(order.total_amount ?? 0).minus(
-      sumAmounts(order.payments.map((payment) => payment.amount)),
-    );
-    const purchase_balance = toMoney(balance);
+    // recepción parcial y no dice cuánto falta de toda la compra. Lo castigado
+    // ya no se le paga al proveedor: la ventana de pago tampoco lo propone.
+    const balance = new Prisma.Decimal(order.total_amount ?? 0)
+      .minus(sumAmounts(order.payments.map((payment) => payment.amount)))
+      .minus(await writtenOffForOrder(unscoped, purchase_order_id));
+    // Van en todos los avisos: el pago descuenta también las aplazadas de otras
+    // compras del proveedor, y de eso depende cuánto dinero sale.
+    const payment = {
+      purchase_balance: toMoney(balance),
+      payment_deductions:
+        (await this.lateWithholding?.paymentDeductions({
+          organization_id: context.organization_id!,
+          purchase_order_id,
+          supplier_id: order.supplier_id,
+        })) ?? [],
+    };
 
     const [late, documents] = await Promise.all([
       this.lateNotice(purchase_order_id),
@@ -915,21 +929,21 @@ export class WithholdingTaxService {
     // Sin retención por avisar, lo pagado por la otra cuenta sí importa.
     const without_withholding = buildNotice(
       paid_on_document > 0
-        ? { status: 'paid_on_document', amount: paid_on_document, purchase_balance }
-        : { purchase_balance },
+        ? { status: 'paid_on_document', amount: paid_on_document, ...payment }
+        : payment,
     );
 
     if (late) {
       return late.status === 'none'
         ? without_withholding
-        : buildNotice({ ...late, paid_on_document, purchase_balance });
+        : buildNotice({ ...late, paid_on_document, ...payment });
     }
 
     if (ids.length > 0) {
       // La cuenta nace en la misma transacción que guarda la retención: sin
       // ella, el valor del documento todavía no es el definitivo.
       if (ids.some((id) => !payables.some((row) => row.source_id === id))) {
-        return buildNotice({ status: 'unknown', purchase_balance });
+        return buildNotice({ status: 'unknown', ...payment });
       }
       const notes = await this.prisma.invoices.findMany({
         where: {
@@ -947,7 +961,7 @@ export class WithholdingTaxService {
         status: 'practiced',
         amount: toMoney(practiced),
         paid_on_document,
-        purchase_balance,
+        ...payment,
         has_adjustments: notes.length > 0,
       });
     }
@@ -969,7 +983,7 @@ export class WithholdingTaxService {
     return buildNotice({
       status: 'estimated',
       amount: toMoney(new Prisma.Decimal(total_withholding)),
-      purchase_balance,
+      ...payment,
       only_withholding_left: balance.lessThanOrEqualTo(total_withholding),
     });
   }
