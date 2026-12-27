@@ -13,7 +13,9 @@ import { DianTestService } from '../../store/invoicing/dian-config/dian-test.ser
 import { DianDirectModule } from '../../store/invoicing/providers/dian-direct/dian-direct.module';
 import { InvoiceProviderModule } from '../../store/invoicing/providers/invoice-provider.module';
 
+import { PayrollTestSetModule } from '../../store/payroll/dian-test-set/payroll-test-set.module';
 import { TenantDianConfigController } from './tenant-dian-config.controller';
+import { TenantPayrollTestSetController } from './tenant-payroll-test-set.controller';
 
 /**
  * Rail DIAN de la consola de super admin.
@@ -45,8 +47,9 @@ import { TenantDianConfigController } from './tenant-dian-config.controller';
     // `DianConfigService` para el checklist de producción.
     InvoiceProviderModule,
     BullModule.registerQueue({ name: 'dian-test-set' }),
+    PayrollTestSetModule,
   ],
-  controllers: [TenantDianConfigController],
+  controllers: [TenantDianConfigController, TenantPayrollTestSetController],
   providers: [
     TenantContextRunner,
     DianConfigService,

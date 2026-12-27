@@ -6,3 +6,4 @@ export { UpdateConversationTitleDto } from './update-conversation-title.dto';
 export { SaveFollowupDto, MuteFollowupsDto } from './followup.dto';
 export { SynthesizeChatSpeechDto } from './synthesize-chat-speech.dto';
 export { TurnRefDto } from './turn-ref.dto';
+export { TurnVoiceDto } from './turn-voice.dto';

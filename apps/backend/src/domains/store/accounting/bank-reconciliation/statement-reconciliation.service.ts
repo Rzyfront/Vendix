@@ -20,6 +20,10 @@ import {
   lineStoreOf,
   storeLineWhere,
 } from '../reports/accounting-reports.service';
+import {
+  MANUAL_ENTRY_MARKS,
+  MANUAL_SOURCE_TYPES,
+} from '../source-documents/source-document-registry';
 import { BankAccountsService } from './bank-accounts.service';
 import {
   BankReconciliationAccessService,
@@ -113,7 +117,7 @@ export function counterparts(
 }
 
 /** Asiento escrito por una persona, no por una venta o un pago. */
-const MANUAL_SOURCES = [null, 'manual', 'manual_journal_entry'];
+const MANUAL_SOURCES = [null, 'manual', ...MANUAL_SOURCE_TYPES];
 const OPENING_TEXT = /saldos?\s+inicial|apertura|balance\s+inicial/i;
 
 const ACCOUNT_SELECT = {
@@ -1882,7 +1886,7 @@ export class StatementReconciliationService {
   /**
    * El asiento con el que empezaron los libros de esta cuenta no pasó por el
    * banco: ya está en el saldo inicial. Es el primer movimiento de la cuenta y
-   * vale lo mismo que ese saldo, o lo dice su descripción.
+   * vale lo mismo que ese saldo, o lo dice su tipo o su descripción.
    */
   private async openingEntryId(
     reconciliation: ReconciliationRow,
@@ -1904,6 +1908,7 @@ export class StatementReconciliationService {
           MANUAL_SOURCES.includes(entry.source_type) &&
           entry.cents !== 0 &&
           (entry.cents === opening ||
+            entry.source_type === MANUAL_ENTRY_MARKS.opening ||
             OPENING_TEXT.test(entry.description ?? '')),
       )
       .sort((a, b) => +a.entry_date - +b.entry_date || a.id - b.id);
@@ -2204,6 +2209,21 @@ export class StatementReconciliationService {
     const { startDate, endDate } = this.localRange(reconciliation, timezone);
     const where: Prisma.expensesWhereInput = {
       state: { in: [...PAID_EXPENSE_STATES] },
+      // QUI-1423: si dice de dónde salió, solo explica la cuenta de ese banco.
+      AND: [
+        {
+          OR: [
+            { payment_source: null },
+            {
+              payment_source: 'bank',
+              OR: [
+                { bank_account_id: null },
+                { bank_account_id: reconciliation.bank_account.id },
+              ],
+            },
+          ],
+        },
+      ],
       OR: [
         { paid_at: { gte: startDate, lte: endDate } },
         {
@@ -2247,7 +2267,7 @@ export class StatementReconciliationService {
           description: expense.description ?? '',
           amount: Number(expense.amount),
           type: 'debit' as const,
-          // Un gasto no dice de qué cuenta salió: pudo pagarse en efectivo.
+          // Uno sin medio de pago no dice de qué cuenta salió: pudo ser efectivo.
           required: false,
           selectable: true,
           unassigned: true,

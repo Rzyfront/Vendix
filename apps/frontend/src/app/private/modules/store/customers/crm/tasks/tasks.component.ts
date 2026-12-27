@@ -21,6 +21,7 @@ import type {
   ScrollableTab,
   StickyHeaderActionButton,
 } from '../../../../../../shared/components';
+import { customerVisibleName } from '../../../../../../shared/utils/customer-display-name.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -244,7 +245,7 @@ const ALL_TAB: ScrollableTab = { id: 'all', label: 'Todas', icon: 'list-checks' 
                         [queryParams]="{ tab: 'crm' }"
                       >
                         <app-icon name="user" [size]="12"></app-icon>
-                        {{ name(task.customer) }}
+                        {{ customerName(task.customer) }}
                       </a>
                     }
                     @if (task.opportunity) {
@@ -372,6 +373,7 @@ export class TasksComponent {
     () => this.tab() !== 'today' && this.page() < this.totalPages(),
   );
   protected readonly name = personName;
+  protected readonly customerName = customerVisibleName;
   protected readonly dateTime = formatDateTime;
   protected readonly moveLine = taskMoveLine;
   protected readonly support = supportLine;

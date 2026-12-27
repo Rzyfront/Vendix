@@ -15,7 +15,12 @@ import {
   peekApproval,
 } from '../../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from '../expense-approval-gate';
+import type { ExpenseWriteOptions } from '../expenses.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { bankAccountAvailableInStoreWhere } from '../../../../common/helpers/bank-account-availability.helper';
+import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { MovementsService } from '../../cash-registers/movements/movements.service';
+import { PayExpenseDto } from '../dto/pay-expense.dto';
 
 type ExpenseState =
   | 'pending'
@@ -45,7 +50,11 @@ const EXPENSE_INCLUDE = {
   refunded_by_user: {
     select: { id: true, first_name: true, last_name: true },
   },
+  bank_account: { select: { id: true, name: true, bank_name: true } },
 };
+
+/** `cash_register_movements.source_type` of the drawer money of an expense. */
+export const EXPENSE_CASH_MOVEMENT_SOURCE = 'expense';
 
 @Injectable()
 export class ExpenseFlowService {
@@ -54,6 +63,7 @@ export class ExpenseFlowService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly event_emitter: EventEmitter2,
+    private readonly movements: MovementsService,
   ) {}
 
   private getContext() {
@@ -194,11 +204,137 @@ export class ExpenseFlowService {
     return updated;
   }
 
-  async pay(id: number) {
+  /** QUI-1423: de dónde puede salir el dinero de un gasto en esta tienda. */
+  async paymentSources() {
+    const { store_id, organization_id } = this.getContext();
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const [register_enabled, sessions, accounts] = await Promise.all([
+      this.movements.isCashRegisterEnabled(this.prisma, store_id),
+      this.movements.operableOpenSessions(this.prisma, store_id),
+      this.prisma.bank_accounts.findMany({
+        where: {
+          status: 'active',
+          ...bankAccountAvailableInStoreWhere(store_id, organization_id),
+        },
+        select: { id: true, name: true, bank_name: true, account_number: true },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
+    return {
+      cash: { register_enabled, sessions: register_enabled ? sessions : [] },
+      bank_accounts: accounts.map((account) => ({
+        id: account.id,
+        name: account.name,
+        bank_name: account.bank_name,
+        last4: account.account_number.trim().slice(-4) || null,
+      })),
+    };
+  }
+
+  /** La cuenta de la que salió el pago; obligatoria si la tienda tiene cuentas. */
+  private async resolveBankAccount(
+    bank_account_id: number | undefined,
+  ): Promise<number | null> {
+    const { store_id, organization_id } = this.getContext();
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const available = {
+      status: 'active' as const,
+      ...bankAccountAvailableInStoreWhere(store_id, organization_id),
+    };
+    const account = await this.prisma.bank_accounts.findFirst({
+      where: { ...available, ...(bank_account_id && { id: bank_account_id }) },
+      select: { id: true },
+    });
+    if (bank_account_id) {
+      if (!account) {
+        throw new VendixHttpException(
+          ErrorCodes.EXPENSE_PAY_BANK_ACCOUNT_INVALID,
+        );
+      }
+      return account.id;
+    }
+    if (account) {
+      throw new VendixHttpException(
+        ErrorCodes.EXPENSE_PAY_BANK_ACCOUNT_REQUIRED,
+      );
+    }
+    return null;
+  }
+
+  /**
+   * La caja abierta que mueve este gasto: la elegida; si no, la propia; si no,
+   * la única que la persona puede operar. Con varias ajenas hay que elegir.
+   * `null` = la tienda no usa cajas: no hay movimiento que registrar.
+   */
+  private async resolveCashSession(
+    chosen?: number,
+    preferred?: number,
+  ): Promise<number | null> {
+    const { store_id } = this.getContext();
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    if (!(await this.movements.isCashRegisterEnabled(this.prisma, store_id))) {
+      return null;
+    }
+    if (chosen) return chosen;
+    const sessions = await this.movements.operableOpenSessions(
+      this.prisma,
+      store_id,
+    );
+    const session =
+      sessions.find(({ id }) => id === preferred) ??
+      sessions.find(({ is_own }) => is_own) ??
+      (sessions.length === 1 ? sessions[0] : undefined);
+    if (session) return session.id;
+    throw new VendixHttpException(
+      sessions.length
+        ? ErrorCodes.EXPENSE_CASH_SESSION_CHOICE_REQUIRED
+        : ErrorCodes.EXPENSE_CASH_SESSION_REQUIRED,
+    );
+  }
+
+  /** Cambia el estado solo si nadie lo cambió antes (doble clic, otra pantalla). */
+  private async transition(
+    tx: Prisma.TransactionClient,
+    id: number,
+    from: ExpenseState,
+    data: Prisma.expensesUncheckedUpdateInput,
+  ) {
+    try {
+      return await tx.expenses.update({
+        where: { id, state: from },
+        data,
+        include: EXPENSE_INCLUDE,
+      });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'P2025') {
+        throw new ConflictException(
+          'El gasto ya cambió de estado. Actualiza la lista e intenta de nuevo.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * `payment` dice de dónde salió el dinero (QUI-1423). Sin él (un flujo
+   * automático, donde no hay a quién preguntar) el gasto queda sin medio y se
+   * contabiliza con la cuenta configurada, como siempre.
+   */
+  async pay(id: number, payment?: PayExpenseDto) {
     const expense = await this.getExpense(id);
     const context = this.getContext();
 
     this.validateTransition(expense.state, 'paid');
+
+    const source = payment?.payment_source ?? null;
+    const bank_account_id =
+      source === 'bank'
+        ? await this.resolveBankAccount(payment?.bank_account_id)
+        : null;
+    const cash_session_id =
+      source === 'cash'
+        ? await this.resolveCashSession(payment?.cash_session_id)
+        : null;
 
     // `paid_at` es el instante real en que el dinero salió de la caja. El
     // dashboard en base caja resta el gasto por ESTE instante, no por
@@ -206,14 +342,14 @@ export class ExpenseFlowService {
     // Es columna de instante: se guarda en UTC y el bucketing por día lo hace
     // la capa de analítica con el timezone de la tienda.
     const updated = await this.prisma.$transaction(async (tx) => {
-      const paid = await tx.expenses.update({
-        where: { id },
-        data: {
-          state: 'paid',
-          paid_at: new Date(),
-        },
-        include: EXPENSE_INCLUDE,
+      const paid = await this.transition(tx, id, 'approved', {
+        state: 'paid',
+        paid_at: new Date(),
+        ...(source && { payment_source: source, bank_account_id }),
       });
+      if (cash_session_id) {
+        await this.recordCashMovement(tx, paid, 'out', cash_session_id);
+      }
       // Flujos P1.1: expense.paid in the same transaction
       await recordTriggerEvent(tx, 'expense.paid', {
         store_id: context.store_id,
@@ -234,6 +370,7 @@ export class ExpenseFlowService {
       organization_id: context.organization_id,
       store_id: context.store_id,
       amount: updated.amount,
+      ...(source && { payment_source: source, bank_account_id }),
     });
     // Bug 5 — invalidación de cache del dashboard.
     this.event_emitter.emit('expense.state_changed', {
@@ -246,7 +383,20 @@ export class ExpenseFlowService {
     return updated;
   }
 
-  async cancel(id: number) {
+  /**
+   * Cancels an expense.
+   *
+   * `options.tx` (optional, universal importer u3-15, §5.3.3 «Deshace»): the
+   * caller's transaction (the undo's Serializable one, unscoped). Then ONLY
+   * `pending → cancelled` is allowed, written in that transaction with the
+   * store of the request context explicit, and nothing is emitted: a pending
+   * expense has no journal entry to reverse and no figure of the financial
+   * analytics, and an event fired before the caller commits would act on
+   * data that may still roll back. Any other state is a 409 and writes
+   * nothing. Without `tx`, it behaves exactly as before.
+   */
+  async cancel(id: number, options: ExpenseWriteOptions = {}) {
+    if (options.tx) return this.cancelPendingInTransaction(id, options.tx);
     const expense = await this.getExpense(id);
     const context = this.getContext();
 
@@ -281,21 +431,84 @@ export class ExpenseFlowService {
     return updated;
   }
 
+  private async cancelPendingInTransaction(
+    id: number,
+    tx: Prisma.TransactionClient,
+  ) {
+    const context = this.getContext();
+    const storeId = context.store_id;
+    if (!storeId) {
+      throw new Error('ExpenseFlowService.cancel with tx needs a store in the request context');
+    }
+    const expense = await tx.expenses.findFirst({
+      where: { id, store_id: storeId },
+      select: { id: true, state: true },
+    });
+    if (!expense) {
+      throw new NotFoundException(`Expense #${id} not found`);
+    }
+    if (expense.state !== 'pending') {
+      throw new ConflictException(
+        `Cannot cancel expense in '${expense.state}' state here. Only pending expenses can be cancelled inside a transaction.`,
+      );
+    }
+    // Conditional on the state: a concurrent approval wins, nothing changes.
+    const { count } = await tx.expenses.updateMany({
+      where: { id, store_id: storeId, state: 'pending' },
+      data: { state: 'cancelled' },
+    });
+    if (count === 0) {
+      throw new ConflictException(
+        `Expense #${id} is no longer pending and was not cancelled.`,
+      );
+    }
+
+    // The import undo may run without a user in the context (engine-set store).
+    this.logger.log(
+      `Expense #${id} cancelled ${context.user_id ? `by user #${context.user_id}` : 'by the system (no user in context)'}`,
+    );
+
+    return tx.expenses.findFirstOrThrow({
+      where: { id, store_id: storeId },
+      include: EXPENSE_INCLUDE,
+    });
+  }
+
   async refund(id: number, reason: string) {
     const expense = await this.getExpense(id);
     const context = this.getContext();
 
     this.validateTransition(expense.state, 'refunded');
 
-    const updated = await this.prisma.expenses.update({
-      where: { id },
-      data: {
+    // QUI-1423: el dinero vuelve a donde salió. Si fue de una caja, entra a la
+    // misma si sigue abierta, o a la que la persona tenga abierta.
+    const cash_out =
+      expense.payment_source === 'cash'
+        ? await this.prisma.cash_register_movements.findFirst({
+            where: {
+              source_type: EXPENSE_CASH_MOVEMENT_SOURCE,
+              source_id: id,
+              type: 'cash_out',
+            },
+            select: { session_id: true },
+          })
+        : null;
+    // Sin salida de caja (la tienda no usaba cajas) no hay nada que devolverle.
+    const cash_session_id = cash_out
+      ? await this.resolveCashSession(undefined, cash_out.session_id)
+      : null;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const refunded = await this.transition(tx, id, 'paid', {
         state: 'refunded',
         refunded_at: new Date(),
         refunded_by_user_id: context.user_id,
         refund_reason: reason,
-      },
-      include: EXPENSE_INCLUDE,
+      });
+      if (cash_session_id) {
+        await this.recordCashMovement(tx, refunded, 'in', cash_session_id);
+      }
+      return refunded;
     });
 
     this.logger.log(
@@ -307,9 +520,41 @@ export class ExpenseFlowService {
       organization_id: context.organization_id,
       store_id: context.store_id,
       amount: updated.amount,
+      ...(updated.payment_source && {
+        payment_source: updated.payment_source,
+        bank_account_id: updated.bank_account_id,
+      }),
     });
 
     return updated;
+  }
+
+  /**
+   * Entrada o salida en la caja abierta, en la misma transacción del gasto. No
+   * emite `cash_register.movement`: el asiento es el del propio gasto.
+   */
+  private async recordCashMovement(
+    tx: Prisma.TransactionClient,
+    expense: { id: number; amount: Prisma.Decimal; description: string | null },
+    direction: 'in' | 'out',
+    session_id: number,
+  ): Promise<void> {
+    const context = this.getContext();
+    const label = direction === 'out' ? 'Pago de gasto' : 'Reembolso de gasto';
+    await this.movements.recordModuleCashMovement(tx, {
+      store_id: context.store_id!,
+      user_id: context.user_id!,
+      direction,
+      amount: Number(expense.amount),
+      payment_method: 'cash',
+      source_type: EXPENSE_CASH_MOVEMENT_SOURCE,
+      source_id: expense.id,
+      session_id,
+      reference: `Gasto #${expense.id}`,
+      notes: expense.description
+        ? `${label}: ${expense.description}`
+        : `${label} #${expense.id}`,
+    });
   }
 
   getValidTransitions(currentState: string): ExpenseState[] {

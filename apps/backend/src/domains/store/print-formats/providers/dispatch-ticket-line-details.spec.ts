@@ -271,9 +271,11 @@ describe('tiquete de despacho · detalle de cada línea (V17)', () => {
     expect(sum).toBeCloseTo(100);
   });
 
-  it('58 mm: si las cantidades caben, los anchos configurados no cambian', () => {
+  // T150: «DESPACHADA» tampoco se parte; con un título corto los anchos no se tocan.
+  it('58 mm: si cantidades y títulos caben, los anchos configurados no cambian', () => {
     const html = compose(modelOf([LINES.cap], { 4: 1 }), (def) => {
       def.paper = { ...def.paper, format: 'thermal_58', width_mm: 58, is_roll: true };
+      for (const col of def.columns) if (/qty|quantity/.test(col.key)) col.label = 'Un';
     });
     expect(html).toContain('width: 62%');
     expect(html.match(/width: 15%/g)).toHaveLength(2);

@@ -150,6 +150,15 @@
     }
   </app-card>
 
+  @if (config() && !emitsInProduction()) {
+    <app-platform-support-test-set
+      [configId]="config()!.settings.dian_configuration_id"
+      [savedTestSetId]="config()!.dian_config?.test_set_id ?? null"
+      [approved]="testSetApproved()"
+      (changed)="loadConfig()"
+    ></app-platform-support-test-set>
+  }
+
   <!-- Transmissions Card -->
   <app-card [responsive]="true" [padding]="false">
     <div class="sticky top-[99px] z-10 bg-background px-4 py-3 border-b border-border flex items-center justify-between">

@@ -1026,6 +1026,7 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("location_id", "Id de la bodega", "id"),
       tok("quantity_change", "Cambio de cantidad", "number"),
       tok("adjustment_type", "Tipo de ajuste"),
+      tok("reason_code", "Código de motivo"),
     ],
     business_id: ["adjustment_id"],
     once_per: [{ entity: "inventory_adjustment", keys: ["adjustment_id"], label: "el mismo ajuste" }],
@@ -2344,7 +2345,7 @@ export const WORKFLOW_ACTION_CATALOG = {
   /**
    * Status of a Wompi payment of the store: a payment link of Vendix (by its
    * id, e.g. the `id` saved by «Generar link de pago») or a Wompi transaction
-   * (by its id), read with the store's Wompi keys (Configuración → Métodos de pago). The
+   * (by its id), read with the store's Wompi keys (Conectores → Pagos). The
    * `output` hands `status`, `paid`, `amount` and `transaction_id` to fields.
    */
   "vendix.wompi.payment_status": {
@@ -3446,7 +3447,7 @@ export type WorkflowConnectionKind =
   | "dian"
   /** QUI-1225 (F6): an API key of Integraciones → Secretos for the service's domain. */
   | "api_key"
-  /** QUI-1225 (F6): a payment method configured in Configuración → Métodos de pago (Wompi). */
+  /** QUI-1225 (F6): a payment method configured in Conectores → Pagos (Wompi). */
   | "payment_method";
 
 /** Pluggable connector (P3.3, R6): schema = its actions and triggers. */
@@ -3522,7 +3523,7 @@ export const WORKFLOW_CONNECTOR_CATALOG = {
   wompi: {
     label: "Wompi",
     description:
-      "Genera links de pago y consulta si un pago ya entró, con la cuenta de Wompi configurada en Configuración → Métodos de pago.",
+      "Genera links de pago y consulta si un pago ya entró, con la cuenta de Wompi configurada en Conectores → Pagos.",
     connection: "payment_method",
     actions: ["vendix.payment_link.create", "vendix.wompi.payment_status"],
     triggers: [],

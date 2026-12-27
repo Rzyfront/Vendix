@@ -916,8 +916,11 @@ export class OrderFlowService {
     // must not be swallowed by the first ticket's already-recorded audit row.
     const priorDisposition = await tx.audit_logs.findFirst({
       where: {
-        action: 'order_item.prepared_disposition',
+        // `resource` primero: el índice es `[resource, resource_id, created_at]`.
+        // Sin él se recorre toda la auditoría y vence la transacción.
+        resource: AuditResource.ORDERS,
         resource_id: orderId,
+        action: 'order_item.prepared_disposition',
         AND: ticketId != null
           ? [
               { metadata: { path: ['order_item_id'], equals: orderItemId } },
@@ -1094,8 +1097,11 @@ export class OrderFlowService {
   ): Promise<void> {
     const priorDisposition = await tx.audit_logs.findFirst({
       where: {
-        action: 'order_item.prepared_disposition',
+        // `resource` primero: el índice es `[resource, resource_id, created_at]`.
+        // Sin él se recorre toda la auditoría y vence la transacción.
+        resource: AuditResource.ORDERS,
         resource_id: orderId,
+        action: 'order_item.prepared_disposition',
         AND: ticketId != null
           ? [
               { metadata: { path: ['order_item_id'], equals: orderItemId } },
@@ -14274,7 +14280,11 @@ export class OrderFlowService {
         order_items: { include: { products: true, product_variants: true } },
         payments: {
           include: {
-            store_payment_method: { include: { system_payment_method: true } },
+            // Never the keys of the gateway, not even encrypted (QUI-1405).
+            store_payment_method: {
+              omit: { custom_config: true },
+              include: { system_payment_method: true },
+            },
           },
           orderBy: { created_at: 'asc' },
         },
@@ -15936,7 +15946,11 @@ export class OrderFlowService {
       addresses_orders_shipping_address_idToaddresses: true,
       payments: {
         include: {
-          store_payment_method: { include: { system_payment_method: true } },
+          // Never the keys of the gateway, not even encrypted (QUI-1405).
+          store_payment_method: {
+            omit: { custom_config: true },
+            include: { system_payment_method: true },
+          },
         },
         orderBy: { created_at: 'asc' as const },
       },

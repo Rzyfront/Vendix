@@ -25,6 +25,9 @@ export interface Expense {
   refunded_at?: Date;
   refunded_by_user_id?: number;
   refund_reason?: string;
+  /** De dónde salió el dinero (QUI-1423); vacío en los pagados antes. */
+  payment_source?: ExpensePaymentSource | null;
+  bank_account?: { id: number; name: string; bank_name?: string | null } | null;
   created_at: Date;
   updated_at: Date;
 
@@ -46,6 +49,36 @@ export interface Expense {
     first_name?: string;
     last_name?: string;
   };
+}
+
+export type ExpensePaymentSource = 'cash' | 'bank' | 'other';
+
+/** Cuerpo de `POST store/expenses/:id/pay`. */
+export interface PayExpenseDto {
+  payment_source: ExpensePaymentSource;
+  cash_session_id?: number;
+  bank_account_id?: number;
+}
+
+/** `GET store/expenses/payment-sources`. */
+export interface ExpensePaymentSources {
+  cash: {
+    /** La tienda usa cajas: el pago queda como salida en una abierta. */
+    register_enabled: boolean;
+    /** Las que la persona puede usar; la suya va primero. */
+    sessions: {
+      id: number;
+      name: string;
+      opened_by_name: string;
+      is_own: boolean;
+    }[];
+  };
+  bank_accounts: {
+    id: number;
+    name: string;
+    bank_name: string | null;
+    last4: string | null;
+  }[];
 }
 
 export type ExpenseReceiptKind = 'image' | 'pdf' | 'other';

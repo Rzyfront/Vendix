@@ -34,6 +34,40 @@ function requireNumericId(value: number | undefined | null, label: string): numb
 }
 
 /**
+ * Records this writer created for one row besides the section item itself
+ * (universal importer, D2): the row that first needed a menu, a section or a
+ * new dish reports its id, so its undo can withdraw it. Rows that reuse a
+ * record created earlier in the session report nothing for it, except when
+ * the row that created it failed afterwards: then the next created row of the
+ * page that reuses it reports it, so no created record is left without undo.
+ */
+export interface MenuItemCollateralIds {
+  menu_id?: number;
+  section_id?: number;
+  product_id?: number;
+}
+
+/** Row result of this writer: the shared shape plus the additive collaterals. */
+export interface MenuItemsApplyRowResult extends BulkImportApplyRowResult {
+  /**
+   * Present on `created` rows that created something along the way. With
+   * `report_unclaimed_collateral`, also on a `failed` row for what it created
+   * and no created row of the page claimed.
+   */
+  collateral?: MenuItemCollateralIds;
+}
+
+/**
+ * Apply options of this writer. `report_unclaimed_collateral` (universal
+ * importer only; the legacy apply never sets it, so its output is unchanged)
+ * reports on each failed row the records it created that no created row of
+ * the page reused, so the importer can still attach them to the run's undo.
+ */
+export interface MenuItemsApplyOptions extends BulkImportApplyOptions {
+  report_unclaimed_collateral?: boolean;
+}
+
+/**
  * Menu items & sections bulk import handler (F2).
  *
  * Validates dishes, sections and menus with the exact same rules as
@@ -360,9 +394,9 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
   async applyPage(
     _session: BulkImportSessionRecord,
     rows: BulkPreparedRow[],
-    _options: BulkImportApplyOptions,
-  ): Promise<BulkImportApplyRowResult[]> {
-    const out: BulkImportApplyRowResult[] = [];
+    options: MenuItemsApplyOptions,
+  ): Promise<MenuItemsApplyRowResult[]> {
+    const out: MenuItemsApplyRowResult[] = [];
 
     // Cache resolved menu IDs and section IDs across rows in the page
     const existingMenus = await this.prisma.menus.findMany({
@@ -386,8 +420,26 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
       ? await this.loadDishIdsByKey()
       : new Map<string, number>();
 
+    // Records created by a row that then failed: no undo item carries them,
+    // so the next created row of this page that reuses them reports them.
+    const unclaimed = {
+      menu: new Set<number>(),
+      section: new Set<number>(),
+      product: new Set<number>(),
+    };
+    // Index of the failed result each held collateral belongs to: every
+    // `holdUnclaimed` is immediately followed by that row's `out.push`.
+    const held: [number, MenuItemCollateralIds][] = [];
+    const holdUnclaimed = (c: MenuItemCollateralIds): void => {
+      held.push([out.length, c]);
+      if (c.menu_id) unclaimed.menu.add(c.menu_id);
+      if (c.section_id) unclaimed.section.add(c.section_id);
+      if (c.product_id) unclaimed.product.add(c.product_id);
+    };
+
     for (const row of rows) {
       const d = row.data as Record<string, any>;
+      const collateral: MenuItemCollateralIds = {};
       try {
         const menuKey = String(d.menu_name).trim().toLowerCase();
         let menuId = menuByName.get(menuKey) ?? 0;
@@ -408,6 +460,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           });
           menuId = requireNumericId(createdMenu?.id, 'menú');
           menuByName.set(menuKey, menuId);
+          collateral.menu_id = menuId;
         }
 
         const secKey = `${menuId}|${String(d.section_name).trim().toLowerCase()}`;
@@ -419,6 +472,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           );
           sectionId = requireNumericId(createdSec?.id, 'sección del menú');
           sectionByKey.set(secKey, sectionId);
+          collateral.section_id = sectionId;
         }
 
         let productId = d.product_id as number | null;
@@ -428,6 +482,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
         }
         if (!productId && d.will_create_product) {
           if (!hasBulkImportPermission(PRODUCT_CREATE_PERMISSION)) {
+            holdUnclaimed(collateral);
             out.push({
               row: row.row_number,
               status: 'failed',
@@ -448,9 +503,11 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           } as any);
           productId = requireNumericId(createdProd?.id, 'plato');
           dishIdByKey.set(dishKey, productId);
+          collateral.product_id = productId;
         }
 
         if (!productId) {
+          holdUnclaimed(collateral);
           out.push({
             row: row.row_number,
             status: 'failed',
@@ -464,13 +521,22 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           product_id: productId,
           sort_order: d.sort_order,
         });
+        if (unclaimed.menu.delete(menuId)) collateral.menu_id = menuId;
+        if (unclaimed.section.delete(sectionId)) {
+          collateral.section_id = sectionId;
+        }
+        if (unclaimed.product.delete(productId)) {
+          collateral.product_id = productId;
+        }
         out.push({
           row: row.row_number,
           status: 'created',
           id: added?.id ?? productId,
           label: `${d.menu_name} / ${d.section_name} / ${d.product_name}`,
+          ...(Object.keys(collateral).length > 0 ? { collateral } : {}),
         });
       } catch (err: any) {
+        holdUnclaimed(collateral);
         out.push({
           row: row.row_number,
           status: 'failed',
@@ -480,6 +546,22 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
             err?.message ??
             'No se pudo agregar el plato al menú.',
         });
+      }
+    }
+
+    if (options?.report_unclaimed_collateral) {
+      for (const [index, c] of held) {
+        const left: MenuItemCollateralIds = {};
+        if (c.menu_id && unclaimed.menu.has(c.menu_id)) left.menu_id = c.menu_id;
+        if (c.section_id && unclaimed.section.has(c.section_id)) {
+          left.section_id = c.section_id;
+        }
+        if (c.product_id && unclaimed.product.has(c.product_id)) {
+          left.product_id = c.product_id;
+        }
+        if (out[index] && Object.keys(left).length > 0) {
+          out[index].collateral = left;
+        }
       }
     }
 

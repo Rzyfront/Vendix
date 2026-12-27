@@ -373,7 +373,7 @@ export class TenantDianNumberingComponent {
       badge: true,
       badgeConfig: {
         type: 'custom',
-        colorMap: { Activa: '#16a34a', Inactiva: '#64748b' },
+        colorMap: { Activa: '#16a34a', Inactiva: '#64748b', Pruebas: '#d97706' },
       },
     },
   ];
@@ -384,7 +384,7 @@ export class TenantDianNumberingComponent {
     badgeKey: 'state_label',
     badgeConfig: {
       type: 'custom',
-      colorMap: { Activa: '#16a34a', Inactiva: '#64748b' },
+      colorMap: { Activa: '#16a34a', Inactiva: '#64748b', Pruebas: '#d97706' },
     },
     detailKeys: [
       { key: 'in_use_label', label: 'Numeración' },
@@ -408,7 +408,7 @@ export class TenantDianNumberingComponent {
       icon: (row: NumberingRow) =>
         row.is_active ? 'toggle-right' : 'toggle-left',
       variant: (row: NumberingRow) => (row.is_active ? 'warning' : 'success'),
-      show: () => this.canWrite(),
+      show: (row: NumberingRow) => this.canWrite() && !row.is_test_numbering,
       disabled: () => this.saving(),
       action: (row: NumberingRow) => this.askToggle(row),
     },
@@ -589,7 +589,7 @@ export class TenantDianNumberingComponent {
       range_label: `${row.range_from} – ${row.range_to}`,
       consumed_label: `Va en ${row.current_number} (${percent}%)`,
       validity_label: `${this.day(row.valid_from)} → ${this.day(row.valid_to)}`,
-      state_label: row.is_active ? 'Activa' : 'Inactiva',
+      state_label: row.is_test_numbering ? 'Pruebas' : row.is_active ? 'Activa' : 'Inactiva',
       in_use_label: isResolutionInUse(row, this.inUse()) ? 'En uso' : '—',
       key_label: !requirements.accepts_technical_key
         ? 'No aplica'

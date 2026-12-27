@@ -42,6 +42,8 @@ export interface HabilitationNumberingCandidate {
   resolution_number?: string | number | null;
   range_from?: string | number | null;
   range_to?: string | number | null;
+  /** Marca guardada en la fila: la escribe el set de documento soporte. */
+  is_test_numbering?: boolean | null;
 }
 
 /** `true` cuando la fila es numeración de pruebas, no numeración autorizada. */
@@ -49,10 +51,21 @@ export function isHabilitationNumbering(
   candidate: HabilitationNumberingCandidate | null | undefined,
 ): boolean {
   if (!candidate) return false;
+  if (candidate.is_test_numbering === true) return true;
 
   const resolutionNumber = String(candidate.resolution_number ?? '').trim();
   if (resolutionNumber === DIAN_HABILITATION_RESOLUTION_NUMBER) return true;
 
+  return isWithinHabilitationRange(candidate);
+}
+
+/**
+ * `true` cuando TODO el rango es de pruebas, sin mirar el número de resolución.
+ * Es el criterio para el set de pruebas: lo que se gasta son los consecutivos.
+ */
+export function isWithinHabilitationRange(
+  candidate: Pick<HabilitationNumberingCandidate, 'range_from' | 'range_to'>,
+): boolean {
   const from = Number(candidate.range_from);
   const to = Number(candidate.range_to);
   if (!Number.isFinite(from) || !Number.isFinite(to)) return false;

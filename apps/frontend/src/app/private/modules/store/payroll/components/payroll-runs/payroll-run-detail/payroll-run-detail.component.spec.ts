@@ -4,17 +4,19 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideMockStore, MockStore } from '@ngrx/store/testing';
 import { provideMockActions } from '@ngrx/effects/testing';
-import { NEVER, of } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 import {
   PayrollRunDetailComponent,
   PAYROLL_PLAN_NOTICE,
 } from './payroll-run-detail.component';
 import { PayrollService } from '../../../services/payroll.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
 import { PayrollRun } from '../../../interfaces/payroll.interface';
 import * as selectors from '../../../state/selectors/payroll.selectors';
 import {
+  calculatePayrollRun,
   payPayrollRun,
   regularizePayrollRunWithholdings,
   revertPayrollRunApproval,
@@ -46,6 +48,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
   let fixture: ComponentFixture<PayrollRunDetailComponent>;
   let store: MockStore;
   const emission = signal<boolean | null>(null);
+  const getLegalValuesNotice = jasmine.createSpy('getLegalValuesNotice');
+  const confirm = jasmine.createSpy('confirm');
 
   const setup = async (
     status: PayrollRun['status'],
@@ -87,7 +91,11 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
         provideMockActions(() => NEVER),
         {
           provide: PayrollService,
-          useValue: { getNovelties: () => of({ data: [] }) },
+          useValue: { getNovelties: () => of({ data: [] }), getLegalValuesNotice },
+        },
+        {
+          provide: DialogService,
+          useValue: { confirm },
         },
         {
           provide: CurrencyFormatService,
@@ -102,9 +110,60 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
         },
       ],
     });
+    getLegalValuesNotice.calls.reset();
+    getLegalValuesNotice.and.returnValue(of(null));
+    confirm.calls.reset();
     store = TestBed.inject(MockStore);
     spyOn(store, 'dispatch');
   });
+
+  // QUI-1416: figures of the year, checked before calculating.
+  const settle = () => new Promise((resolve) => setTimeout(resolve));
+  const calculated = () =>
+    (store.dispatch as jasmine.Spy).calls
+      .allArgs()
+      .filter(([action]) => (action as { type: string }).type === calculatePayrollRun.type).length;
+
+  for (const step of ['onNextStep', 'onFastTrack'] as const) {
+    it(`QUI-1416 ${step}: sin aviso calcula de una vez`, async () => {
+      await setup('draft', false);
+      void fixture.componentInstance[step]();
+      await settle();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(calculated()).toBe(1);
+    });
+
+    it(`QUI-1416 ${step}: con aviso, «Volver» no calcula y «Calcular así» sí`, async () => {
+      await setup('draft', false);
+      getLegalValuesNotice.and.returnValue(of('Falta cargar el salario mínimo de 2027.'));
+      confirm.and.resolveTo(false);
+      await fixture.componentInstance[step]();
+      expect(confirm.calls.mostRecent().args[0].message).toContain('2027');
+      expect(calculated()).toBe(0);
+      expect(fixture.componentInstance.loading()).toBeFalse();
+      expect(fixture.componentInstance.fastTracking()).toBeFalse();
+
+      confirm.and.resolveTo(true);
+      void fixture.componentInstance[step]();
+      await settle();
+      expect(calculated()).toBe(1);
+    });
+
+    it(`QUI-1416 ${step}: si la consulta del aviso falla, lo dice y pregunta`, async () => {
+      await setup('draft', false);
+      getLegalValuesNotice.and.returnValue(throwError(() => new Error('red')));
+      confirm.and.resolveTo(false);
+      await fixture.componentInstance[step]();
+      expect(confirm.calls.mostRecent().args[0].title).toContain('No pudimos comprobar');
+      expect(calculated()).toBe(0);
+      expect(fixture.componentInstance.loading()).toBeFalse();
+
+      confirm.and.resolveTo(true);
+      void fixture.componentInstance[step]();
+      await settle();
+      expect(calculated()).toBe(1);
+    });
+  }
 
   it('exports the literal R10 line', () => {
     expect(PAYROLL_PLAN_NOTICE).toBe(LITERAL);
@@ -144,12 +203,28 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
     expect(text()).toContain('Cancelar esta nómina');
   });
 
+  it('QUI-1427: sin confirmar no es rechazo, y se puede reenviar', async () => {
+    await setup('approved', true, true);
+    fixture.componentRef.setInput('payrollRun', {
+      ...run('approved'),
+      can_transmit: true,
+      dian_status: 'pending',
+    });
+    fixture.detectChanges();
+    expect(text()).toContain('Sin confirmar');
+    expect(text()).not.toContain('Rechazado');
+    expect(text()).toContain('no se repite lo que ya aceptó');
+    expect(text()).toContain('Reenviar a la DIAN');
+  });
+
   describe('FQ3 r1 · P1-2: «no transmite» = plan bloqueado || habilitación inactiva (criterio del backend)', () => {
     it('plan completo SIN habilitación (can_transmit=false): «Marcar Pagada», paga y explica la habilitación', async () => {
       await setup('approved', true, false);
       expect(text()).toContain('Marcar Pagada');
       expect(text()).not.toContain('Enviada');
       expect(text()).toContain('no tiene activa la habilitación de nómina electrónica');
+      expect(text()).not.toContain('Enviar a la DIAN');
+      expect(text()).toContain('Activar nómina electrónica');
       expect(text()).not.toContain('Tu plan no incluye la nómina electrónica');
       fixture.componentInstance.onNextStep();
       expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
@@ -167,6 +242,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
     it('plan completo y habilitación activa (can_transmit=true): envía a la DIAN', async () => {
       await setup('approved', true, true);
       expect(text()).not.toContain(LITERAL);
+      expect(text()).toContain('Enviar a la DIAN');
+      expect(text()).not.toContain('Activar nómina electrónica');
       fixture.componentInstance.onNextStep();
       expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
     });

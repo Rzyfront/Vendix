@@ -20,7 +20,36 @@ Para probarla: [`PRUEBA.md`](PRUEBA.md). Lo que decide el servidor: [`SERVIDOR.m
 Lo que llega de Vendix usa siempre **Diseño de Vendix**. «Rápida» queda solo para las pruebas. Las dos reciben el mismo
 `Job` (`crates/core/src/job.rs`): cambiar de vía es cambiar un dato, no el resto de la app.
 
-Si el controlador de una térmica no corta o cambia el papel, «Cómo imprime → Directo» manda los puntos sin pasar por él.
+### Con el controlador o directo
+
+Muchos controladores aceptan el papel a la medida y usan el suyo sin avisar (80 × 297 mm). WebView2 no lo reporta y
+**centra** la hoja: salen centímetros en blanco antes del logo. Por eso la app le pregunta antes al controlador qué papel
+usaría (`spooler::accepted`) y decide una sola vez (`crates/core/src/route.rs`). Con «Cómo imprime → Automático»:
+
+| El controlador | La impresora | Sale |
+| --- | --- | --- |
+| Acepta la medida, o la redondea hasta 5 mm más | Cualquiera | Por su controlador |
+| Usa su papel, no contesta, o dejaría más de 5 mm al final | Térmica conocida (ESC/POS) cuyo controlador deja pasar los datos | Directo, sin controlador |
+| Usa su papel, de rollo | Otra | Por su controlador, con una página del alto de ese papel: empieza arriba |
+| Usa su papel, carta o A4, o no contesta | Otra | Por su controlador, como siempre |
+
+«Con su controlador» y «Directo, sin controlador» se respetan siempre. El reporte dice la vía y el papel aceptado,
+también si la hoja falla. Directo no pasa por los ajustes del controlador: si ese abre el cajón de dinero, ahí deja de abrirlo.
+Los controladores versión 4 y XPS se tragan los datos directos y Windows dice «impreso» (`spooler::passes_raw`).
+Agregar una familia de impresoras: `ESCPOS` en `route.rs`, solo si entiende `GS v 0`.
+
+### Resolución del cabezal
+
+Los milímetros son los mismos en todas; los puntos no. A 203 dpi un rollo de 80 mm son 576 puntos y 48 letras; a 180 dpi
+(Epson TM-T88), 512 y 42. En 58 mm: 384 y 32, o 360 y 30. Mandar 576 a un cabezal de 512 corta el tiquete por los dos
+lados. Se decide en este orden (`layout::head`):
+
+1. «Resolución» en Pruebas y ajustes.
+2. «Resolución» de la impresora en Vendix.
+3. Lo que diga el controlador (`LOGPIXELSX`) y, si es de ese mismo rollo, su ancho (`HORZRES`).
+4. 203 dpi.
+
+El reporte dice qué informó Windows y qué se usó. `ci/comparar.py` compara el tiquete con el que imprime el navegador.
 
 ## De Vendix al papel
 
@@ -47,6 +76,7 @@ Que la impresora la reciba no prueba que el papel salió bien: muchas térmicas 
 - `crates/app`: lo propio de Windows (ventana, ícono, cola de impresión, WebView2, inicio, conexión y cifrado).
 - `contrato-v1.json`: lo que envía y lee la app 1.0.0. Lo prueban la app, el Vendix de mentira y el servidor. **No se edita
   para que pase una prueba**: si el servidor deja de cumplirlo, los equipos ya instalados dejan de imprimir.
+- `contrato-v1-resolucion.json`: lo que se agregó después, la resolución elegida en Vendix. La app solo la lee.
 - `msix`: manifiesto e íconos del paquete.
 - `ci`: impresora y Vendix de mentira, y guiones de prueba que usa Actions.
 - `assets/*.css`: copia de los estilos que produce el servidor, solo para las hojas de ejemplo.

@@ -31,6 +31,7 @@ interface PdfImageOpener {
 /**
  * Caja del logo exacto: `width_mm` convertido a puntos, acotado a
  * `max_width_pt`, y el alto proporcional a los píxeles del archivo.
+ * Con `max_height_mm` (`logo.sizing: 'fit'`) el alto tampoco pasa de ahí.
  * `null` si no hay ancho pedido o si pdfkit no puede abrir la imagen (el
  * builder cae entonces a su dibujo anterior, que ya tolera buffers corruptos).
  */
@@ -39,6 +40,7 @@ export function measureExactPdfLogo(
   buffer: Buffer,
   width_mm: number | undefined,
   max_width_pt: number,
+  max_height_mm?: number,
 ): PdfLogoBox | null {
   if (typeof width_mm !== 'number' || !Number.isFinite(width_mm) || width_mm <= 0) {
     return null;
@@ -49,7 +51,9 @@ export function measureExactPdfLogo(
     const image = (doc as unknown as PdfImageOpener).openImage(buffer);
     if (!image?.width || !image?.height) return null;
     const width = Math.min(width_mm * PDF_PT_PER_MM, max_width_pt);
-    return { width, height: (width * image.height) / image.width };
+    const height = (width * image.height) / image.width;
+    const cap = max_height_mm === undefined ? height : max_height_mm * PDF_PT_PER_MM;
+    return height > cap ? { width: (width * cap) / height, height: cap } : { width, height };
   } catch {
     return null;
   }

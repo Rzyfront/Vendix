@@ -64,10 +64,11 @@ Rules/constants: `calculation/colombian-rules.ts`. Engine: `calculation/payroll-
 
 Critical legal rules (all in `colombian-rules.ts`):
 
+- **Minimum wage and transport subsidy by year**: single source `calculation/payroll-legal-values.ts` (payroll defaults, settlement floor and seeds). It is a floor: `getRulesForYear` takes published `payroll_system_defaults`, then the organization and store overrides, and raises both figures to the legal ones when they are below (`resolveSettlementLegalValues`, same as the settlement); higher values are kept. PILA uses the minimum saved in each run (`applied_rules`). When a new decree is out, add its year there (and its `*_YEAR` defaults) or publish it in super admin. `describeLegalValuesGap` warns before calculating (run detail, `GET runs/:id/legal-values-notice`, and Vex previews) when the year has no figures; it never blocks.
 - **IBC caps**: floor `1 SMMLV`, ceiling `25 SMMLV`, prorated by worked-days proportion. Integral salary contributes on **70%** (`INTEGRAL_IBC_FACTOR = 0.7`).
 - **FSP** (Fondo de Solidaridad Pensional): only for IBC ≥ `4 SMMLV`; tiered rate via `getFspRate(ibc_in_smmlv)` (4–16→1%, then 1.2%…2% ≥20 SMMLV); split solidaridad/subsistencia.
 - **Ley 1607 art.114-1 exoneration**: when `ibc_in_smmlv < 10`, employer health (8.5%), SENA (2%) and ICBF (3%) are **zeroed**; employer pension (12%), ARL and CCF (4%) are always paid.
-- **Provisions** base = `ibc_base × integral_factor` (NOT capped at 25 SMMLV): cesantías (1/12), interest on cesantías (12%), vacation (15/360), service bonus (1/12). Integral salary accrues **only vacation**: cesantías, interest and bonus are already in the salary (CST art. 132).
+- **Provisions** base = `ibc_base × integral_factor` (NOT capped at 25 SMMLV): cesantías (1/12), interest on cesantías (12%), vacation (15/360), service bonus (1/12). Cesantías and bonus also count the transport subsidy paid; vacation does not. Integral salary accrues **only vacation**: cesantías, interest and bonus are already in the salary (CST art. 132).
 - **Salary withholding (retefuente)** art.383/386 + art.387 deductions: `calculation/retefuente-art383.ts` (`calculateLaborWithholding`), needs UVT (`payroll_rules_service.getUvtValueForYear`); legacy 1% fallback only when no UVT.
 
 Employee deductions: health 4%, pension 4%, plus FSP. Employer costs and provisions are itemized per concept (health/pension/ARL/SENA/ICBF/CCF + 4 provisions) so the accounting builder can map each to its PUC subaccount.
@@ -95,6 +96,7 @@ Dir: `providers/dian-payroll/`. `DianPayrollProvider` (implements `PayrollProvid
 
 - `xml/nomina-individual.builder.ts` → `NominaIndividual` (TipoXML 102), returns `{ xml, cune }`.
 - `xml/nomina-adjustment.builder.ts` → `NominaIndividualDeAjuste` **type 103** with `<ReemplazandoPredecesor>` (original CUNE); `TipoNota` 1=replace / 2=delete.
+- Real numbering is `NEVS` + `payroll_items.id` and never changes on a resend: a prefix shared with another program (`NE`) could collide forever under the same NIT. Notes use `NA` + item id + 2 digits, and cite only the document in force of THAT payment (`payroll_items`), never one sent by the client.
 - `cune-calculator.ts` → CUNE = SHA-384 of concatenated fields.
 - Shares `DianSoapClient`, `DianXmlSignerService`, `FiscalProductionReadinessService` with invoicing (`store/invoicing/providers/dian-direct/*`) — do not rebuild these.
 - Generic adapter: `providers/payroll-provider.interface.ts` (`PAYROLL_PROVIDER`), with `mock-payroll.provider.ts` for dev.

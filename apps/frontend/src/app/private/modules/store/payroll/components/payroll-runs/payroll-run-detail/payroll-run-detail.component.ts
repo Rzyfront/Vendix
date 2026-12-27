@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { WorkflowEntityLinkComponent } from '../../../../workflows/components/workflow-entity-link/workflow-entity-link.component';
 import { Actions, ofType } from '@ngrx/effects';
@@ -82,6 +83,7 @@ import type {
   SelectorOption,
 } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-detail.component';
 import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
 import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
@@ -223,13 +225,26 @@ export const PAYROLL_PLAN_NOTICE =
                     }
                     {{ planNotice }}.
                   </p>
+                  @if (!planBlocksPayroll()) {
+                    <div class="mt-2">
+                      <app-button variant="outline" size="sm" data-testid="payroll-dian-activate" (clicked)="goToDianActivation()">
+                        Activar nómina electrónica
+                      </app-button>
+                    </div>
+                  }
                 }
 
-                @if (!dianAccepted()) {
+                @if (canTransmit() && dianVerdict() === 'pending') {
+                  <p class="text-[11px] text-[var(--color-text-secondary)] mt-1" data-testid="payroll-dian-unconfirmed">
+                    La DIAN no ha confirmado todos los documentos. Al reenviar se consulta primero y no se repite lo que ya aceptó.
+                  </p>
+                }
+
+                @if (canTransmit() && !dianAccepted()) {
                   <div class="mt-2">
                     <app-button variant="primary" size="sm" (clicked)="onSendDian()" [loading]="dianLoading()">
                       <app-icon slot="icon" name="send" [size]="14" class="mr-1"></app-icon>
-                      {{ dianStatusView() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
+                      {{ dianVerdict() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
                     </app-button>
                   </div>
                 }
@@ -585,6 +600,7 @@ export const PAYROLL_PLAN_NOTICE =
       [isOpen]="employeeDetailOpen()"
       [item]="selectedItem"
       [runId]="payrollRun()?.id ?? null"
+      [runStatus]="payrollRun()?.status ?? null"
       (isOpenChange)="employeeDetailOpen.set($event)"
     ></vendix-payroll-item-detail>
   `,
@@ -599,6 +615,7 @@ export class PayrollRunDetailComponent {
 
   private currencyService = inject(CurrencyFormatService);
   private payrollService = inject(PayrollService);
+  private dialogService = inject(DialogService);
   private accessGate = inject(AccessGateService);
 
   readonly planNotice = PAYROLL_PLAN_NOTICE;
@@ -621,6 +638,7 @@ export class PayrollRunDetailComponent {
     return !this.planBlocksPayroll();
   });
   private store = inject(Store);
+  private router = inject(Router);
   private actions$ = inject(Actions);
   private destroyRef = inject(DestroyRef);
 private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation token para fast-track pipeline
@@ -641,16 +659,29 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return id != null ? (this.dianStatusByRun()[id] ?? null) : null;
   });
 
-  readonly dianAccepted = computed(
-    () => this.dianStatusView()?.dian_status?.status === 'accepted',
-  );
+  /**
+   * Veredicto de TODA la nómina, guardado en la corrida. La consulta a la DIAN
+   * habla de un solo documento: con un envío parcial no basta.
+   */
+  protected readonly dianVerdict = computed(() => {
+    const saved = this.payrollRun()?.dian_status;
+    return saved === 'accepted' ||
+      saved === 'rejected' ||
+      saved === 'pending' ||
+      saved === 'error'
+      ? saved
+      : this.dianStatusView()?.dian_status?.status;
+  });
+
+  readonly dianAccepted = computed(() => this.dianVerdict() === 'accepted');
 
   readonly dianCune = computed<string | null>(
-    () => this.dianStatusView()?.dian_status?.cune ?? null,
+    () =>
+      this.dianStatusView()?.dian_status?.cune ?? this.payrollRun()?.cune ?? null,
   );
 
   readonly dianBadge = computed<{ label: string; variant: BadgeVariant }>(() => {
-    const status = this.dianStatusView()?.dian_status?.status;
+    const status = this.dianVerdict();
     switch (status) {
       case 'accepted':
         return { label: 'Aceptado', variant: 'success' };
@@ -659,7 +690,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       case 'error':
         return { label: 'Error', variant: 'error' };
       case 'pending':
-        return { label: 'Enviado', variant: 'info' };
+        return { label: 'Sin confirmar', variant: 'warning' };
       default:
         return { label: 'No enviado', variant: 'neutral' };
     }
@@ -911,6 +942,10 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     this.loading.set(true);
     const status = run.status;
     const id = run.id;
+    if (status === 'draft' && !(await this.confirmLegalValues(id))) {
+      this.loading.set(false);
+      return;
+    }
 
     const actionMap: Record<string, () => void> = {
       draft: () => this.store.dispatch(calculatePayrollRun({ id })),
@@ -948,6 +983,32 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     }
   }
 
+  /**
+   * Before calculating: when the year of the period has no legal figures, or
+   * they could not be checked, the person decides.
+   */
+  private async confirmLegalValues(id: number): Promise<boolean> {
+    let notice: string | null;
+    try {
+      notice = await firstValueFrom(this.payrollService.getLegalValuesNotice(id));
+    } catch {
+      return this.dialogService.confirm({
+        title: 'No pudimos comprobar los valores del año',
+        message:
+          'No se pudo revisar si el salario mínimo y el auxilio de transporte del año están cargados. Puedes volver e intentarlo de nuevo.',
+        confirmText: 'Calcular así',
+        cancelText: 'Volver',
+      });
+    }
+    if (!notice) return true;
+    return this.dialogService.confirm({
+      title: 'Revisa el salario mínimo y el auxilio',
+      message: `${notice} Puedes corregirlo en la configuración de nómina.`,
+      confirmText: 'Calcular así',
+      cancelText: 'Volver',
+    });
+  }
+
   onRevertApproval(): void {
     const run = this.payrollRun();
     if (run) {
@@ -982,11 +1043,15 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
 
   // ── Fast-track ────────────────────────────────────────
 
-  onFastTrack(): void {
+  async onFastTrack(): Promise<void> {
     const run = this.payrollRun();
     if (!run) return;
-    this.fastTracking.set(true);
     this.loading.set(true);
+    if (run.status === 'draft' && !(await this.confirmLegalValues(run.id))) {
+      this.loading.set(false);
+      return;
+    }
+    this.fastTracking.set(true);
     // Do NOT recreate fastTrackCancel$ — just signal to cancel previous subscriptions
     this.fastTrackCancel$.next();
     this.dispatchNextStep(run.status, run.id);
@@ -1182,7 +1247,11 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     this.store.dispatch(sendToDian({ runId }));
 
     const action: any = await actionPromise;
-    if (action.type === sendToDianSuccess.type) {
+    // With everything rejected no document is in force: nothing to ask about.
+    if (
+      action.type === sendToDianSuccess.type &&
+      action.result.payroll_run.cune
+    ) {
       // Kick off the polling loop to reflect acceptance/rejection.
       this.store.dispatch(loadDianStatus({ runId }));
     }
@@ -1274,6 +1343,11 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       accepted: { success: payPayrollRunSuccess, failure: payPayrollRunFailure },
     };
     return map[status] || null;
+  }
+
+  goToDianActivation(): void {
+    this.onClose();
+    void this.router.navigate(['/admin/invoicing/dian-config/payroll']);
   }
 
   onClose(): void {

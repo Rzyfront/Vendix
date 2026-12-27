@@ -78,6 +78,13 @@
       }
     </app-scrollable-tabs>
 
+    <app-import-module-notice
+      target="products"
+      templateType="products"
+      [canImport]="importEntry.visible()"
+      (launch)="importEntry.open()"
+    />
+
     <!-- Estado de Carga -->
     @if (isLoading()) {
       <div class="p-4 md:p-6 text-center">

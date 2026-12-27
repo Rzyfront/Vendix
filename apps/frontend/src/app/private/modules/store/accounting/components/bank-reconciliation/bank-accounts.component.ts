@@ -17,7 +17,10 @@ import {
   ToastService,
   CardComponent,
 } from '../../../../../../shared/components';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { bankReconciliationPath } from './bank-reconciliation-path.util';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import {
@@ -38,6 +41,8 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
     CardComponent,
     BankAccountFormModalComponent,
     StatementImportModalComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
     CurrencyPipe,
   ],
   template: `
@@ -146,14 +151,18 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
           (searchChange)="onSearch($event)"
           [showOptions]="false"
         >
+          @if (importEntry.visible()) {
+            <app-import-button (launch)="importEntry.open()" />
+          }
           @if (canImportStatements()) {
             <app-button
               variant="outline"
               size="sm"
+              ariaLabel="Carga con plantilla"
               (clicked)="openImportModal()"
             >
-              <app-icon name="upload" [size]="16" slot="icon"></app-icon>
-              <span class="hidden sm:inline">Importar</span>
+              <app-icon name="file-spreadsheet" [size]="16" slot="icon"></app-icon>
+              <span class="hidden sm:inline">Carga con plantilla</span>
             </app-button>
           }
           <app-button
@@ -184,6 +193,12 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
             </app-button>
           }
         </app-list-search-bar>
+
+        <app-import-module-notice
+          target="bank_statement"
+          [canImport]="importEntry.visible()"
+          (launch)="importEntry.open()"
+        />
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">
@@ -412,6 +427,9 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
   `,
 })
 export class BankAccountsComponent {
+  /** «Importar» (importador); la carga del extracto de siempre es «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('bank_statement');
+
   private destroyRef = inject(DestroyRef);
   private reconciliationService = inject(BankReconciliationService);
   private dialogService = inject(DialogService);
@@ -429,6 +447,8 @@ export class BankAccountsComponent {
 
   /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
   newFlow = signal(false);
+  /** QUI-1438: no se pudo saber cuál usa la tienda; se avisa y no se adivina. */
+  flowFailed = signal(false);
 
   isOrgScope = computed(
     () => this.scopeContext()?.fiscal_scope === 'ORGANIZATION',
@@ -478,14 +498,24 @@ export class BankAccountsComponent {
   });
 
   constructor() {
+    this.loadFlow();
+    this.loadAccounts();
+  }
+
+  private loadFlow(): void {
     this.reconciliationService
       .getCapabilities()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => this.newFlow.set(res.data?.enabled === true),
-        error: () => this.newFlow.set(false),
+        next: (res) => {
+          this.flowFailed.set(false);
+          this.newFlow.set(res.data?.enabled === true);
+        },
+        error: (err) => {
+          this.flowFailed.set(true);
+          this.toastService.error(parseApiError(err).userMessage);
+        },
       });
-    this.loadAccounts();
   }
 
   loadAccounts(): void {
@@ -571,18 +601,22 @@ export class BankAccountsComponent {
 
   openImportModal(): void {
     if (!this.canImportStatements()) return;
+    if (this.flowFailed()) {
+      this.loadFlow();
+      return;
+    }
     this.isImportModalOpen.set(true);
   }
 
   navigateToReconciliations(): void {
     this.router.navigate([
-      `${bankReconciliationPath(this.newFlow())}/reconciliations`,
+      `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/reconciliations`,
     ]);
   }
 
   navigateToUnassignedPayments(): void {
     this.router.navigate([
-      `${bankReconciliationPath(this.newFlow())}/unassigned-payments`,
+      `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/unassigned-payments`,
     ]);
   }
 

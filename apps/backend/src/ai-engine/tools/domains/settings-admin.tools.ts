@@ -9,7 +9,9 @@ import { StoreRolesService } from '../../../domains/store/roles/store-roles.serv
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { sameNitExplanation } from '../../../domains/store/invoicing/dian-config/same-organization-nit.util';
 import {
+  SAME_NIT_NEXT_STEP,
   TOOL_ERROR_NEXT_STEPS,
   toolErrorMessage,
   toolFailure,
@@ -54,6 +56,20 @@ export interface SettingsAdminToolDeps {
   rolesService: StoreRolesService;
   fiscalScopeService: FiscalScopeService;
   operatingScopeService: OperatingScopeService;
+}
+
+/** Explica un NIT repetido entre tiendas; si no se puede leer, no estorba. */
+async function sameNitNotice(
+  deps: SettingsAdminToolDeps,
+  nit: string | null | undefined,
+): Promise<string | null> {
+  if (!nit) return null;
+  try {
+    const check = await deps.settingsService.checkFiscalNit(nit);
+    return check.in_use ? sameNitExplanation(check.store_name) : null;
+  } catch {
+    return null;
+  }
 }
 
 const PERM_SETTINGS_READ = 'store:settings:read';
@@ -384,10 +400,14 @@ export function createSettingsAdminTools(
       requiredPermissions: [PERM_FISCAL_DATA_READ],
       handler: guard(async (_args, context) => {
         const fiscal_data = await deps.settingsService.getFiscalData();
+        const shared = await sameNitNotice(deps, fiscal_data?.nit);
         return {
           organization_id: context.organization_id ?? null,
           store_id: context.store_id ?? null,
           fiscal_data: fiscal_data ?? null,
+          ...(shared
+            ? { nit_en_otra_tienda: shared, next_step: SAME_NIT_NEXT_STEP }
+            : {}),
         };
       }),
     },
@@ -737,8 +757,10 @@ export function createSettingsAdminTools(
           current.nit ||
           current.tax_id ||
           'Identidad fiscal';
+        const shared = await sameNitNotice(deps, patch.nit as string | undefined);
         return {
-          status: 'ok',
+          status: shared ? 'warning' : 'ok',
+          ...(shared ? { message: shared } : {}),
           target: `Identidad fiscal de ${subject}`,
           changes: Object.entries(patch).map(([field, to]) => ({
             field,

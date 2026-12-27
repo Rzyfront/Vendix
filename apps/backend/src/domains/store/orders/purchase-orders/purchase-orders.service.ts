@@ -26,7 +26,10 @@ import {
 import { matchBulkPurchaseLines } from './purchase-order-bulk-lines.util';
 import { loadBulkPurchaseContext } from './purchase-order-bulk-context';
 import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
-import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
+import {
+  ReceiptNoteItem,
+  ReceivePurchaseOrderDto,
+} from './dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
 import {
   lockPurchaseOrderReceipt,
@@ -66,6 +69,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { transactionGateRoot } from '../../expenses/expenses.service';
 import {
   ApprovalGateInput,
   consumeApproval,
@@ -102,6 +106,12 @@ import {
   DEFAULT_STORE_TIMEZONE,
 } from '@common/utils/store-timezone.util';
 import { AccountsPayableService } from '../../accounts-payable/accounts-payable.service';
+import {
+  findOrderPayable,
+  fullyWrittenOffOrders,
+  orderPaymentStatus,
+  writtenOffForOrder,
+} from '../../accounts-payable/utils/ap-order-payable.util';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import {
   differsByAtLeastCents,
@@ -158,9 +168,16 @@ import {
 } from '@common/helpers/vat-responsibility.helper';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
 import {
+  PURCHASE_FACTOR_SELECT,
   PURCHASE_UOM_RELATIONS_SELECT,
+  PurchaseFactorProduct,
   PurchaseUomLite,
+  UomReader,
+  loadLineUoms,
+  purchaseFactor,
   resolvePurchaseUomFactor,
+  toStockUnits,
+  withLineUoms,
 } from './purchase-uom-factor.util';
 import { redactAuditRows } from '@common/audit/audit-redaction.util';
 
@@ -1046,36 +1063,6 @@ export class PurchaseOrdersService {
   }
 
   /**
-   * QUI-978 — El producto con las unidades capturadas en la línea encima de las
-   * guardadas, igual que `receiptUomBlockMessages` y que la recepción (que las
-   * sella antes de convertir). Sin unidades en la línea devuelve el mismo
-   * producto: el resto del catálogo no cambia.
-   */
-  private static withLineUoms<T extends object>(
-    product: T | null | undefined,
-    line: { purchase_uom_id?: number | null; stock_uom_id?: number | null },
-    uoms: ReadonlyMap<number, PurchaseUomLite>,
-  ): T | null | undefined {
-    if (!product) return product;
-    const purchase =
-      line.purchase_uom_id != null
-        ? uoms.get(Number(line.purchase_uom_id))
-        : undefined;
-    const stock =
-      line.stock_uom_id != null ? uoms.get(Number(line.stock_uom_id)) : undefined;
-    if (!purchase && !stock) return product;
-    return {
-      ...product,
-      ...(purchase
-        ? { purchase_uom_id: Number(line.purchase_uom_id), purchase_uom: purchase }
-        : {}),
-      ...(stock
-        ? { stock_uom_id: Number(line.stock_uom_id), stock_uom: stock }
-        : {}),
-    };
-  }
-
-  /**
    * A.12 — la ARITMÉTICA de `resolveUoMConversion`, sin su lectura.
    *
    * `getCostPreview` resolvía la conversión línea por línea, y cada resolución
@@ -1108,48 +1095,18 @@ export class PurchaseOrdersService {
     stockUnitCost: number;
     purchaseFactor: number;
   } {
-    // QUI-1017 — stock en masa/volumen con las dos unidades resueltas: el
-    // factor sale del catálogo (o del contenido por envase), sea o no insumo.
-    // Un `purchase_to_stock_factor` vacío ya no cae a 1 (kg recibido como g).
-    // Solo aplica cuando la fila trae las relaciones de unidad; el resto del
-    // catálogo sigue exactamente igual que antes.
-    if (product && ('stock_uom' in product || 'purchase_uom' in product)) {
-      const resolution = resolvePurchaseUomFactor(product);
-      if (resolution.kind === 'ok') {
-        return PurchaseOrdersService.convertByFactor(
-          resolution.factor,
+    const factor = purchaseFactor(product);
+    return factor == null
+      ? {
+          stockQuantity: purchaseQuantity,
+          stockUnitCost: purchaseUnitCost,
+          purchaseFactor: 1,
+        }
+      : PurchaseOrdersService.convertByFactor(
+          factor,
           purchaseQuantity,
           purchaseUnitCost,
         );
-      }
-    }
-
-    const factor = Number(product?.purchase_to_stock_factor ?? 1);
-    // QUI-648 — la conversión al recibir deja de ser exclusiva del insumo:
-    // comprar 5 rollos y almacenar 100.000 mm es el mismo mecanismo que
-    // comprar un saco y almacenar gramos. Lo que decide es tener las dos
-    // unidades declaradas y un factor real; un producto sin factor sigue
-    // recibiendo uno a uno, exactamente como hoy.
-    const declaresBothUoms =
-      product?.stock_uom_id != null && product?.purchase_uom_id != null;
-    const hasUoM =
-      (!!product?.is_ingredient || declaresBothUoms) &&
-      factor > 0 &&
-      Number.isFinite(factor);
-
-    if (!hasUoM) {
-      return {
-        stockQuantity: purchaseQuantity,
-        stockUnitCost: purchaseUnitCost,
-        purchaseFactor: 1,
-      };
-    }
-
-    return PurchaseOrdersService.convertByFactor(
-      factor,
-      purchaseQuantity,
-      purchaseUnitCost,
-    );
   }
 
   /** Aritmética de la conversión compra → stock con un factor ya resuelto. */
@@ -1164,7 +1121,7 @@ export class PurchaseOrdersService {
   } {
     // 10 L × 1000 ml/L = 10000 ml in stock.
     // unit_cost was 5000 COP per L → 5 COP per ml.
-    const stockQuantity = Math.round(purchaseQuantity * factor);
+    const stockQuantity = toStockUnits(purchaseQuantity, factor);
     const stockUnitCost = Number((purchaseUnitCost / factor).toFixed(6));
 
     return {
@@ -2549,7 +2506,20 @@ export class PurchaseOrdersService {
     };
   }
 
-  async create(createPurchaseOrderDto: CreatePurchaseOrderDto) {
+  /**
+   * Con `options.tx` (importador universal, u4-07) la orden se escribe entera
+   * en la transacción del llamador: este método no abre otra. Ese cliente no
+   * trae alcance de tienda, así que la tienda se comprueba aquí
+   * ({@link assertCallerTxScope}). Lo que hoy ocurre tras el commit cambia así:
+   * la auditoría y la solicitud de aprobación van en la misma transacción, y el
+   * aviso al personal no se emite (la orden aún puede deshacerse). Nunca acepta
+   * anticipo ni plan de pago. Sin `tx`, todo sigue igual.
+   */
+  async create(
+    createPurchaseOrderDto: CreatePurchaseOrderDto,
+    options: { tx?: Prisma.TransactionClient } = {},
+  ) {
+    const callerTx = options.tx;
     // ===== C.7 — la regla de flete e impuesto se valida en el SERVICIO =====
     //
     // `IsValidFreightAndTax` protege la puerta HTTP de tienda, pero hay una
@@ -2589,6 +2559,9 @@ export class PurchaseOrdersService {
     // validar (deferred/installments) — un plan immediate/partial o una orden
     // sin plan no paga la consulta de settings.
     const ctxStoreId = RequestContextService.getStoreId();
+    if (callerTx) {
+      await this.assertCallerTxScope(callerTx, createPurchaseOrderDto);
+    }
     const planNeedsDateValidation =
       createPurchaseOrderDto.payment_plan === 'deferred' ||
       createPurchaseOrderDto.payment_plan === 'installments' ||
@@ -2610,7 +2583,8 @@ export class PurchaseOrdersService {
 
     // La transacción devuelve la orden + (si hubo abono) el pago de anticipo
     // registrado: el evento contable se emite por FUERA, después del commit.
-    const txResult = await this.prisma.$transaction(
+    const txResult = await this.runInTransaction(
+      callerTx,
       async (
         tx,
       ): Promise<{
@@ -2987,7 +2961,7 @@ export class PurchaseOrdersService {
 
         // Generate order number
         const date = new Date();
-        const order_number = `PO-${date.getFullYear()}${(date.getMonth() + 1)
+        let order_number = `PO-${date.getFullYear()}${(date.getMonth() + 1)
           .toString()
           .padStart(
             2,
@@ -2997,6 +2971,13 @@ export class PurchaseOrdersService {
         )
           .toString()
           .padStart(3, '0')}`;
+        if (callerTx) {
+          order_number = await this.freeOrderNumber(
+            callerTx,
+            organization_id,
+            order_number,
+          );
+        }
 
         const {
           items,
@@ -3262,6 +3243,22 @@ export class PurchaseOrdersService {
     const result = txResult.order;
     const advanceRegistered = txResult.advance;
 
+    if (callerTx) {
+      await this.auditInTx(callerTx, 'PO_CREATED', result.id, {
+        order_number: result.order_number,
+        items_count: createPurchaseOrderDto.items?.length ?? 0,
+        ...(await this.callerTxFiscalContext(result.id)),
+        shipping_cost: txResult.freight.total,
+        shipping_cost_allocation_requested: txResult.freight.requested,
+        shipping_cost_allocation_applied: txResult.freight.applied,
+      });
+      const heldInput = await this.approvalGateInput(result.id, callerTx);
+      if (heldInput) {
+        await requestApproval(transactionGateRoot(callerTx), heldInput);
+      }
+      return result;
+    }
+
     // QUI-647 Paso 2 — el evento contable del anticipo se emite DESPUÉS del
     // commit: el handler de `purchase_order.payment` corre async y debe ver la
     // fila de pago ya persistida (misma convención que registerPayment).
@@ -3295,19 +3292,10 @@ export class PurchaseOrdersService {
         result.organization_id ?? undefined,
         auditStoreId,
       );
-      let costingMethodLabel: string | undefined;
-      try {
-        costingMethodLabel = toPublicCostingMethod(
-          await this.costingMethodResolver.resolveCostingMethod(
-            result.organization_id,
-            auditStoreId,
-          ),
-        );
-      } catch {
-        // El método de costeo es contexto de la auditoría, no su razón de ser:
-        // no poder resolverlo no puede impedir que la fila se escriba.
-        costingMethodLabel = undefined;
-      }
+      const costingMethodLabel = await this.auditCostingMethod(
+        result.organization_id,
+        auditStoreId,
+      );
 
       await this.auditService.log({
         userId: user_id ?? 0,
@@ -3382,16 +3370,215 @@ export class PurchaseOrdersService {
   }
 
   /**
+   * El método de costeo es contexto de la auditoría, no su razón de ser: no
+   * poder resolverlo no puede impedir que la fila se escriba.
+   */
+  private async auditCostingMethod(organization_id: number, store_id?: number) {
+    try {
+      return toPublicCostingMethod(
+        await this.costingMethodResolver.resolveCostingMethod(
+          organization_id,
+          store_id,
+        ),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * C.11 con `{ tx }`: la misma decisión fiscal que sella el camino normal. Son
+   * lecturas de configuración por la conexión del servicio; si fallan, la orden
+   * y su auditoría se escriben igual.
+   */
+  private async callerTxFiscalContext(
+    purchase_order_id: number,
+  ): Promise<Record<string, unknown>> {
+    const { store_id, organization_id } = this.callerTxTenant();
+    try {
+      const vatOutcome = await this.resolveVatResponsibility(
+        organization_id,
+        store_id,
+      );
+      return {
+        costing_method: await this.auditCostingMethod(organization_id, store_id),
+        fiscal_explanation: this.buildFiscalExplanation(vatOutcome),
+      };
+    } catch (error) {
+      this.logger.error(
+        `Failed to read the fiscal context of PO #${purchase_order_id}: ${(error as Error).message}`,
+      );
+      return {};
+    }
+  }
+
+  /** `work` en la transacción del llamador, o en una propia si no la hay. */
+  private runInTransaction<T>(
+    callerTx: Prisma.TransactionClient | undefined,
+    work: (tx: any) => Promise<T>,
+    options: { timeout?: number; maxWait?: number },
+  ): Promise<T> {
+    return callerTx ? work(callerTx) : this.prisma.$transaction(work, options);
+  }
+
+  /** Tienda y organización del contexto; obligatorias con `{ tx }`. */
+  private callerTxTenant(): { store_id: number; organization_id: number } {
+    const store_id = RequestContextService.getStoreId();
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!store_id || !organization_id) {
+      throw new BadRequestException(
+        'La orden de compra necesita la tienda y la organización en el contexto.',
+      );
+    }
+    return { store_id, organization_id };
+  }
+
+  /**
+   * Lo que el cliente con alcance de tienda garantiza en el camino normal: la
+   * bodega, el proveedor y los productos son de esta tienda. Con `{ tx }` toda
+   * línea trae su producto (aquí no se crea catálogo) y no se admite anticipo
+   * ni plan de pago (el evento contable del anticipo sale tras el commit).
+   */
+  private async assertCallerTxScope(
+    tx: Prisma.TransactionClient,
+    dto: CreatePurchaseOrderDto,
+  ): Promise<void> {
+    const { store_id, organization_id } = this.callerTxTenant();
+    if (
+      dto.payment_plan ||
+      dto.payment_due_date ||
+      Number(dto.down_payment_amount ?? 0) > 0 ||
+      (dto.payment_installments?.length ?? 0) > 0
+    ) {
+      throw new BadRequestException(
+        'Una orden creada dentro de otra transacción no admite anticipo ni plan de pago.',
+      );
+    }
+    const location = await tx.inventory_locations.findFirst({
+      where: { id: dto.location_id, store_id, organization_id, is_active: true },
+      select: { id: true },
+    });
+    if (!location) {
+      throw new BadRequestException(
+        `La bodega con ID ${dto.location_id} no existe o no está activa.`,
+      );
+    }
+    const supplier = await tx.suppliers.findFirst({
+      where: {
+        id: dto.supplier_id,
+        organization_id,
+        state: 'active',
+        OR: [{ store_id: null }, { store_id }],
+      },
+      select: { id: true },
+    });
+    if (!supplier) {
+      throw new BadRequestException(
+        `El proveedor con ID ${dto.supplier_id} no existe o no está activo.`,
+      );
+    }
+    const items = dto.items ?? [];
+    const productIds = [...new Set(items.map((item) => Number(item.product_id)))];
+    const products = productIds.every((id) => id > 0)
+      ? await tx.products.count({ where: { id: { in: productIds }, store_id } })
+      : -1;
+    const pairs = new Map<number, number>();
+    for (const item of items) {
+      if (item.product_variant_id) {
+        pairs.set(Number(item.product_variant_id), Number(item.product_id));
+      }
+    }
+    const variants = pairs.size
+      ? await tx.product_variants.findMany({
+          where: { id: { in: [...pairs.keys()] }, products: { store_id } },
+          select: { id: true, product_id: true },
+        })
+      : [];
+    if (
+      products !== productIds.length ||
+      variants.filter((v) => pairs.get(v.id) === v.product_id).length !== pairs.size
+    ) {
+      throw new BadRequestException(
+        'Un producto de la orden no existe en esta tienda.',
+      );
+    }
+  }
+
+  /**
+   * Número libre del día. El consecutivo es aleatorio (0-999) y único por
+   * organización: una importación de muchas facturas chocaría, y un choque
+   * tumba la transacción del llamador.
+   */
+  private async freeOrderNumber(
+    tx: Prisma.TransactionClient,
+    organization_id: number,
+    candidate: string,
+  ): Promise<string> {
+    const prefix = candidate.slice(0, candidate.lastIndexOf('-') + 1);
+    const taken = new Set(
+      (
+        await tx.purchase_orders.findMany({
+          where: { organization_id, order_number: { startsWith: prefix } },
+          select: { order_number: true },
+        })
+      ).map((order) => order.order_number),
+    );
+    if (!taken.has(candidate)) return candidate;
+    const start = Number(candidate.slice(prefix.length));
+    for (let step = 1; step < 1000; step++) {
+      const next = `${prefix}${String((start + step) % 1000).padStart(3, '0')}`;
+      if (!taken.has(next)) return next;
+    }
+    let extra = 1000;
+    while (taken.has(`${prefix}${extra}`)) extra++;
+    return `${prefix}${extra}`;
+  }
+
+  /** Auditoría en la transacción del llamador: si esta se deshace, no queda huella. */
+  private async auditInTx(
+    tx: Prisma.TransactionClient,
+    action: 'PO_CREATED' | 'PO_CANCELLED',
+    id: number,
+    metadata: Record<string, unknown>,
+  ): Promise<void> {
+    const { store_id, organization_id } = this.callerTxTenant();
+    await tx.audit_logs.create({
+      data: {
+        user_id: RequestContextService.getUserId() ?? null,
+        store_id,
+        organization_id,
+        action,
+        resource: 'purchase_orders',
+        resource_id: id,
+        request_id: RequestContextService.getRequestId()?.slice(0, 100) ?? null, // VarChar(100)
+        // Sin valores `undefined`, como los deja `AuditService.log`.
+        metadata: JSON.parse(
+          JSON.stringify({ purchase_order_id: id, ...metadata }),
+        ) as Prisma.InputJsonValue,
+      },
+    });
+  }
+
+  /**
    * Flujos P1.3: the approval gate input of a purchase order (operation
    * `purchase_order.approve`, amount = total). Null when it does not exist in
-   * this store.
+   * this store. With `tx` it reads in the caller's transaction.
    */
-  private async approvalGateInput(id: number): Promise<ApprovalGateInput | null> {
-    if (!(await operationIsGoverned(this.prisma, 'purchase_order.approve'))) {
-      return null;
-    }
-    const po = await this.prisma.purchase_orders.findFirst({
-      where: { id },
+  private async approvalGateInput(
+    id: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<ApprovalGateInput | null> {
+    const governed = await operationIsGoverned(
+      tx ? { withoutScope: () => tx } : this.prisma,
+      'purchase_order.approve',
+    );
+    if (!governed) return null;
+    const db = (tx ?? this.prisma) as StorePrismaService;
+    const po = await db.purchase_orders.findFirst({
+      where: {
+        id,
+        ...(tx ? { location: { store_id: this.callerTxTenant().store_id } } : {}),
+      },
       select: {
         id: true,
         order_number: true,
@@ -3407,7 +3594,7 @@ export class PurchaseOrdersService {
     if (!po) return null;
     const userId = RequestContextService.getUserId();
     const requester = userId
-      ? await this.prisma.users.findFirst({
+      ? await db.users.findFirst({
           where: { id: userId },
           select: { first_name: true, last_name: true },
         })
@@ -3620,13 +3807,19 @@ export class PurchaseOrdersService {
     if (!rows.length) return [];
     const poIds = rows.map((r) => r.id);
     const map = await this.deriveNextPaymentDates(poIds);
+    const writtenOff = await fullyWrittenOffOrders(this.prisma, rows);
     const todayLocal = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
     return rows.map((row) => {
       // QUI-711: una OC 100% pagada no tiene "próximo pago" aunque conserve
       // cuotas o payment_due_date históricos. QUI-1087 (D13): una OC
       // cancelada tampoco (ya no se le debe nada al proveedor).
       const r = row as { payment_status?: string; status?: string };
-      if (r.payment_status === 'paid' || r.status === 'cancelled') {
+      // QUI-1421: ni una castigada completa.
+      if (
+        r.payment_status === 'paid' ||
+        r.status === 'cancelled' ||
+        writtenOff.has(row.id)
+      ) {
         return {
           ...row,
           next_payment_date: null,
@@ -3807,11 +4000,18 @@ export class PurchaseOrdersService {
       );
     }
 
+    const written_off_amount = await writtenOffForOrder(this.prisma, id);
     return {
       ...order,
       purchase_order_items: await this.withReceiptUomBlocks(
         order.purchase_order_items,
       ),
+      // QUI-1421 — la ventana de pago no propone lo que ya se castigó.
+      written_off_amount,
+      // Solo existe la cuenta castigada: no se puede pagar hasta recibir más.
+      payable_written_off:
+        written_off_amount > 0 &&
+        (await findOrderPayable(this.prisma, id))?.status === 'written_off',
     };
   }
 
@@ -5239,7 +5439,7 @@ export class PurchaseOrdersService {
           location: true,
           purchase_order_items: {
             include: {
-              products: true,
+              products: { include: PURCHASE_UOM_RELATIONS_SELECT },
               product_variants: true,
             },
           },
@@ -5253,7 +5453,14 @@ export class PurchaseOrdersService {
         supplier_id: approved.supplier_id,
         total_amount: approved.total_amount,
       });
-      return approved;
+      // «Crear + Recibir» sigue con esta respuesta: trae lo mismo que el detalle.
+      return {
+        ...approved,
+        purchase_order_items: await this.withReceiptUomBlocks(
+          approved.purchase_order_items ?? [],
+          tx,
+        ),
+      };
     }, PO_TX_OPTIONS);
 
     // Audit log
@@ -5275,7 +5482,16 @@ export class PurchaseOrdersService {
     return result;
   }
 
-  async cancel(id: number, reason?: string) {
+  /**
+   * Con `options.tx` (deshacer una importación, u4-07) anula en la transacción
+   * del llamador y no abre otra; ver {@link cancelInTx}. Sin `tx`, igual que hoy.
+   */
+  async cancel(
+    id: number,
+    reason?: string,
+    options: { tx?: Prisma.TransactionClient } = {},
+  ) {
+    if (options.tx) return this.cancelInTx(options.tx, id, reason);
     // Schema has no `cancelled_date` column — cancellation timestamp is
     // captured by the audit log entry below.
     // El guard rechaza `partial` y `received` con PO_CANCEL_RECEIVED_001: esa
@@ -5335,6 +5551,66 @@ export class PurchaseOrdersService {
     }
 
     return result;
+  }
+
+  /**
+   * Anula en la transacción del llamador, cuyo cliente no trae alcance: la
+   * tienda va explícita. La escritura es condicional al estado leído, así que
+   * una aprobación simultánea nunca queda pisada.
+   */
+  private async cancelInTx(
+    tx: Prisma.TransactionClient,
+    id: number,
+    reason?: string,
+  ) {
+    const { store_id, organization_id } = this.callerTxTenant();
+    const where = { id, organization_id, location: { store_id } };
+    const order = await tx.purchase_orders.findFirst({
+      where,
+      select: { id: true, status: true, order_number: true, internal_notes: true },
+    });
+    if (!order) {
+      throw new VendixHttpException(
+        ErrorCodes.PO_FIND_001,
+        `La orden de compra ${id} no existe.`,
+        { purchase_order_id: id },
+      );
+    }
+    this.assertTransition(order, purchase_order_status_enum.cancelled);
+    const note = reason?.trim()
+      ? `Anulada: ${reason.trim().slice(0, 500)}`
+      : null;
+    const changed = await tx.purchase_orders.updateMany({
+      where: { ...where, status: order.status },
+      data: {
+        status: purchase_order_status_enum.cancelled,
+        ...(note && {
+          internal_notes: order.internal_notes
+            ? `${order.internal_notes}\n${note}`
+            : note,
+        }),
+      },
+    });
+    if (changed.count !== 1) {
+      throw new VendixHttpException(
+        ErrorCodes.PO_STATUS_001,
+        `La orden ${order.order_number} cambió de estado mientras se anulaba.`,
+        { current_status: order.status, target_status: 'cancelled' },
+      );
+    }
+    await this.auditInTx(tx, 'PO_CANCELLED', id, {
+      order_number: order.order_number,
+    });
+    return tx.purchase_orders.findFirst({
+      where,
+      include: {
+        suppliers: true,
+        location: true,
+        purchase_order_items: {
+          include: { products: true, product_variants: true },
+        },
+      },
+    });
   }
 
   /**
@@ -6199,26 +6475,11 @@ export class PurchaseOrdersService {
    * el cliente de tienda (su `units_of_measure` no tiene scope).
    */
   async receiptUomBlockMessages(
-    uomReader: { units_of_measure: { findMany: (args: any) => Promise<any[]> } },
+    uomReader: UomReader,
     lines: ReadonlyArray<ReceiptUomLine | null | undefined>,
+    uoms?: ReadonlyMap<number, PurchaseUomLite>,
   ): Promise<Array<string | null>> {
-    const capturedIds = Array.from(
-      new Set(
-        lines
-          .flatMap((l) => [l?.purchase_uom_id, l?.stock_uom_id])
-          .filter((v): v is number => v != null)
-          .map(Number),
-      ),
-    );
-    const capturedById = new Map<number, PurchaseUomLite>();
-    if (capturedIds.length > 0) {
-      const rows: Array<PurchaseUomLite & { id: number }> =
-        await uomReader.units_of_measure.findMany({
-          where: { id: { in: capturedIds } },
-          select: { id: true, code: true, dimension: true, factor_to_base: true },
-        });
-      for (const row of rows) capturedById.set(Number(row.id), row);
-    }
+    const capturedById = uoms ?? (await loadLineUoms(uomReader, lines));
 
     return lines.map((line) => {
       const product = line?.products;
@@ -6241,22 +6502,36 @@ export class PurchaseOrdersService {
 
   /**
    * Detalle de la OC: cada línea lleva `receipt_uom_block` (mensaje o `null`).
-   * Solo líneas con pendiente por recibir pueden bloquear.
+   * Solo líneas con pendiente por recibir pueden bloquear. `purchase_factor`
+   * dice cuántas unidades de existencias entran por cada una comprada: la
+   * pantalla pide un número de serie por cada una de ellas (QUI-1424).
    */
   async withReceiptUomBlocks<T extends ReceiptUomLine & {
     quantity_ordered?: number | null;
     quantity_received?: number | null;
-  }>(items: T[]): Promise<Array<T & { receipt_uom_block: string | null }>> {
+  }>(
+    items: T[],
+    uomReader: UomReader = this.prisma,
+  ): Promise<
+    Array<T & { receipt_uom_block: string | null; purchase_factor?: number }>
+  > {
+    const uoms = await loadLineUoms(uomReader, items);
     const pending = items.map((item) =>
       Number(item.quantity_ordered ?? 0) - Number(item.quantity_received ?? 0) >
       0
         ? item
         : null,
     );
-    const messages = await this.receiptUomBlockMessages(this.prisma, pending);
+    const messages = await this.receiptUomBlockMessages(uomReader, pending, uoms);
     return items.map((item, index) => ({
       ...item,
       receipt_uom_block: messages[index],
+      ...(item.products && {
+        purchase_factor:
+          purchaseFactor(
+            withLineUoms(item.products as PurchaseFactorProduct, item, uoms),
+          ) ?? 1,
+      }),
     }));
   }
 
@@ -6831,7 +7106,8 @@ export class PurchaseOrdersService {
             // For serialized products, every received unit must exist as a real
             // `in_stock` pool row at this location. We populate exactly
             // `stockQtyReceived` rows (the minimum-stock-unit count that
-            // updateStock added to quantity_on_hand) using the provided serials,
+            // updateStock added to quantity_on_hand) using the serials typed on
+            // the remisión (`receipt_serial_ids`) or provided here,
             // auto-generating unique placeholders for any shortfall so the pool
             // stays in strict parity with stock-on-hand. No-op for products that
             // do not require serial numbers.
@@ -6860,6 +7136,7 @@ export class PurchaseOrdersService {
                 receiptUnitCost,
                 stockQtyReceived,
                 tx,
+                (item as ReceiptNoteItem).receipt_serial_ids,
               );
 
               // Validate parity at item close (count in_stock serials vs on-hand).
@@ -8209,16 +8486,20 @@ export class PurchaseOrdersService {
    * El abono es un ANTICIPO (is_advance=true): la OC no tiene recepciones al
    * momento de crearse, y el asiento DR 133005 / CR 1110 lo postea el handler
    * de `purchase_order.payment` que se emite DESPUÉS del commit — ver
-   * emitPurchaseOrderPaymentEvent. Aquí no se hace el puente PO→AP (el espejo
-   * de registerPayment) a propósito: la CxP no puede existir todavía porque
-   * nace con la recepción.
+   * emitPurchaseOrderPaymentEvent. Aquí no se hace el puente PO→AP: al crear la
+   * OC la CxP no existe todavía (nace con la recepción). `configurePaymentPlan`
+   * sí puede encontrarla en una OC recibida en parte, y lo hace él mismo.
    */
   private async registerAdvancePaymentInTx(
     tx: any,
     purchaseOrderId: number,
     amount: number,
     userId: number | undefined,
-  ): Promise<{ id: number; paymentStatus: 'unpaid' | 'partial' | 'paid' }> {
+  ): Promise<{
+    id: number;
+    paymentDate: Date;
+    paymentStatus: 'unpaid' | 'partial' | 'paid';
+  }> {
     const payment = await tx.purchase_order_payments.create({
       data: {
         purchase_order_id: purchaseOrderId,
@@ -8236,7 +8517,11 @@ export class PurchaseOrdersService {
       data: { payment_status: status as any },
     });
 
-    return { id: payment.id, paymentStatus: status };
+    return {
+      id: payment.id,
+      paymentDate: payment.payment_date,
+      paymentStatus: status,
+    };
   }
 
   /**
@@ -8348,6 +8633,100 @@ export class PurchaseOrdersService {
     }
   }
 
+  /**
+   * Lo castigado no se paga: si la compra ya tiene una cuenta castigada, sus
+   * pagos no pueden pasar del total menos ese castigo. Corre con la orden
+   * bloqueada y el pago ya guardado; si se pasa, se deshace todo.
+   */
+  private async assertWithinUnforgivenTotalInTx(
+    tx: any,
+    purchaseOrderId: number,
+    paymentAmount: number,
+  ): Promise<void> {
+    const forgiven = await writtenOffForOrder(tx, purchaseOrderId);
+    if (forgiven <= 0) return;
+    const { total_amount } = await tx.purchase_orders.findUniqueOrThrow({
+      where: { id: purchaseOrderId },
+      select: { total_amount: true },
+    });
+    const paid = await tx.purchase_order_payments.aggregate({
+      where: { purchase_order_id: purchaseOrderId },
+      _sum: { amount: true },
+    });
+    const excess = Number(paid._sum.amount ?? 0) - (Number(total_amount) - forgiven);
+    if (excess > 0.005) {
+      const payable = Math.max(
+        Math.round((paymentAmount - excess) * 100) / 100,
+        0,
+      );
+      throw new BadRequestException(
+        `Una parte de esta compra ya fue castigada: lo máximo que puedes pagar es $${payable.toLocaleString('es-CO', { maximumFractionDigits: 2 })}.`,
+      );
+    }
+  }
+
+  /**
+   * Copia un pago de la compra a su cuenta por pagar y baja el saldo, en la
+   * misma transacción del pago y con la orden bloqueada. No emite
+   * `ap.payment_registered`: la caja la contabiliza el pago de la compra.
+   *
+   * Bloquea la cuenta antes de leerla: la tarea de mora no bloquea la orden.
+   * Una cuenta castigada no recibe pagos, igual que en Cuentas por Pagar.
+   */
+  private async mirrorPaymentToPayableInTx(
+    tx: any,
+    purchaseOrderId: number,
+    payableId: number,
+    payment: {
+      payment_id: number;
+      amount: number;
+      payment_date: Date;
+      payment_method: string;
+      reference?: string;
+      notes?: string;
+      user_id?: number;
+    },
+  ): Promise<void> {
+    const apRow = await this.accountsPayableService.lockPayable(tx, payableId);
+    if (apRow.status === 'written_off') {
+      throw new BadRequestException(
+        'La cuenta por pagar de esta compra ya fue castigada: no se le pueden registrar pagos.',
+      );
+    }
+    await this.assertWithinUnforgivenTotalInTx(
+      tx,
+      purchaseOrderId,
+      payment.amount,
+    );
+    const { payment_id, ...copy } = payment;
+    await this.accountsPayableService.mirrorPoPaymentToAp(
+      {
+        purchase_order_payment_id: payment_id,
+        accounts_payable_id: payableId,
+        ...copy,
+      },
+      tx,
+    );
+    // Al centavo: un residuo de coma flotante dejaba la cuenta abierta con
+    // saldo $0.
+    const newPaid =
+      Math.round((Number(apRow.paid_amount) + payment.amount) * 100) / 100;
+    const newBalance = Math.max(
+      Math.round((Number(apRow.original_amount) - newPaid) * 100) / 100,
+      0,
+    );
+    const newStatus =
+      newBalance <= 0
+        ? 'paid'
+        : apRow.status === 'overdue'
+          ? 'overdue'
+          : 'partial';
+    await tx.accounts_payable.update({
+      where: { id: payableId },
+      data: { paid_amount: newPaid, balance: newBalance, status: newStatus },
+    });
+  }
+
   async registerPayment(purchaseOrderId: number, dto: RegisterPaymentDto) {
     const po = await this.prisma.purchase_orders.findUnique({
       where: { id: purchaseOrderId },
@@ -8455,69 +8834,21 @@ export class PurchaseOrdersService {
         // Esta llamada requiere el AccountsPayableService — se hace vía tx
         // compartido para no romper la atomicidad. La búsqueda de la CxP y
         // el espejo se ejecutan dentro del mismo $transaction.
-        const ap = await tx.accounts_payable.findFirst({
-          where: {
-            source_type: 'purchase_order',
-            source_id: purchaseOrderId,
-          },
-          select: { id: true },
-        });
+        const ap = await findOrderPayable(tx, purchaseOrderId);
         if (ap && touchedSchedules.length > 0) {
           // QUI-714 (D3) — la cuota de CxP dice lo mismo que la de la OC.
           await syncApSchedulesFromPoInTx(tx, ap.id, touchedSchedules);
         }
         if (ap) {
-          const mirror = await this.accountsPayableService.mirrorPoPaymentToAp(
-            {
-              purchase_order_payment_id: created.id,
-              accounts_payable_id: ap.id,
-              amount: Number(dto.amount),
-              payment_date: created.payment_date,
-              payment_method: dto.payment_method,
-              reference: dto.reference,
-              notes: dto.notes,
-              user_id: userId ?? undefined,
-            },
-            tx,
-          );
-          // Bajar balance / paid_amount de la CxP (in-line; evita invocar
-          // applyPoPaymentToApBalance para no armar dos $transactions).
-          const apRow = await tx.accounts_payable.findUnique({
-            where: { id: ap.id },
-            select: {
-              original_amount: true,
-              paid_amount: true,
-              balance: true,
-              status: true,
-            },
+          await this.mirrorPaymentToPayableInTx(tx, purchaseOrderId, ap.id, {
+            payment_id: created.id,
+            amount: Number(dto.amount),
+            payment_date: created.payment_date,
+            payment_method: dto.payment_method,
+            reference: dto.reference,
+            notes: dto.notes,
+            user_id: userId ?? undefined,
           });
-          if (apRow) {
-            // Al centavo: un residuo de coma flotante dejaba la cuenta abierta
-            // con saldo $0.
-            const newPaid =
-              Math.round(
-                (Number(apRow.paid_amount) + Number(dto.amount)) * 100,
-              ) / 100;
-            const newBalance = Math.max(
-              Math.round((Number(apRow.original_amount) - newPaid) * 100) / 100,
-              0,
-            );
-            const newStatus =
-              newBalance <= 0
-                ? 'paid'
-                : Number(apRow.balance) <= 0
-                  ? 'partial'
-                  : apRow.status;
-            await tx.accounts_payable.update({
-              where: { id: ap.id },
-              data: {
-                paid_amount: newPaid,
-                balance: newBalance,
-                status: newStatus,
-              },
-            });
-          }
-          void mirror; // referenced; carries ap_payment_id if needed
         }
 
         const status = await this.recalculatePaymentStatus(purchaseOrderId, tx);
@@ -8679,6 +9010,7 @@ export class PurchaseOrdersService {
             barcode: true,
             state: true,
             requires_serial_numbers: true,
+            ...PURCHASE_FACTOR_SELECT,
           },
         })
       : [];
@@ -8712,6 +9044,7 @@ export class PurchaseOrdersService {
                 sku: true,
                 state: true,
                 requires_serial_numbers: true,
+                ...PURCHASE_FACTOR_SELECT,
               },
             },
           },
@@ -8744,7 +9077,10 @@ export class PurchaseOrdersService {
           product_name: match.name,
           product_sku: match.sku,
           product_state: match.state,
-          ...(match.requires_serial_numbers && { requires_serial_numbers: true }),
+          ...(match.requires_serial_numbers && {
+            requires_serial_numbers: true,
+            purchase_factor: purchaseFactor(match) ?? 1,
+          }),
         });
         continue;
       }
@@ -8767,6 +9103,7 @@ export class PurchaseOrdersService {
           product_state: variantMatch.products.state,
           ...(variantMatch.products.requires_serial_numbers && {
             requires_serial_numbers: true,
+            purchase_factor: purchaseFactor(variantMatch.products) ?? 1,
           }),
           is_variant: true,
           product_variant_id: variantMatch.id,
@@ -9086,6 +9423,8 @@ export class PurchaseOrdersService {
       new_stock: number;
       new_cost_per_unit: number;
       incoming_quantity: number;
+      /** Unidades de existencias por cada una comprada (QUI-1424). */
+      purchase_factor: number;
       incoming_cost: number;
       // F1 IVA lifecycle preview parity (frontend mirrors the purchase-line-taxes kernel):
       incoming_gross_cost: number;
@@ -9212,8 +9551,9 @@ export class PurchaseOrdersService {
       const {
         stockQuantity: incomingStockQty,
         stockUnitCost: incomingStockUnitCost,
+        purchaseFactor: factor,
       } = PurchaseOrdersService.applyUoMConversion(
-        PurchaseOrdersService.withLineUoms(product, item, lineUomById),
+        withLineUoms(product, item, lineUomById),
         quantity,
         costUnit,
       );
@@ -9319,6 +9659,7 @@ export class PurchaseOrdersService {
         new_stock: newStock + Math.min(0, currentStock),
         new_cost_per_unit: newCostPerUnit,
         incoming_quantity: quantity,
+        purchase_factor: factor,
         // incoming_cost is the NET cost basis that actually enters inventory
         // (equals the entered value when no tax applies — legacy-compatible).
         incoming_cost: Math.round(netUnitCost * 100) / 100,
@@ -9441,7 +9782,8 @@ export class PurchaseOrdersService {
    *
    * Sums ALL payment rows attached to the PO (primary `po_modal` + any mirror
    * from the AP↔OC bridge in Fase 3 + any advance backfill) and compares to
-   * the gross `total_amount`. Use inside an existing `$transaction` so the
+   * the gross `total_amount` minus what was written off (`orderPaymentStatus`,
+   * shared with AP). Use inside an existing `$transaction` so the
    * SUM sees uncommitted rows in the same tx; passing the `prisma` client as
    * `tx` is what makes that work.
    *
@@ -9453,20 +9795,9 @@ export class PurchaseOrdersService {
     purchaseOrderId: number,
     tx: any,
   ): Promise<'unpaid' | 'partial' | 'paid'> {
-    const po = await tx.purchase_orders.findUnique({
-      where: { id: purchaseOrderId },
-      select: { total_amount: true },
-    });
-    if (!po) {
-      throw new NotFoundException('Purchase order not found');
-    }
-    const grossTotal = Number(po.total_amount);
-    const agg = await tx.purchase_order_payments.aggregate({
-      where: { purchase_order_id: purchaseOrderId },
-      _sum: { amount: true },
-    });
-    const totalPaid = Number(agg._sum.amount || 0);
-    return PurchaseOrdersService.paymentStatusFor(totalPaid, grossTotal);
+    const status = await orderPaymentStatus(tx, purchaseOrderId);
+    if (!status) throw new NotFoundException('Purchase order not found');
+    return status;
   }
 
   private static paymentStatusFor(
@@ -9483,7 +9814,9 @@ export class PurchaseOrdersService {
    * QUI-647 — Configura el plan de pago de una OC ya creada (PATCH payment-plan).
    *
    * Reglas:
-   *  - Solo OCs en status draft/approved (NO recibidas/cerradas/anuladas).
+   *  - NO aplica a OCs recibidas completas, cerradas o anuladas. Una recibida
+   *    en parte sí: su cuenta por pagar ya existe, así que el abono, la fecha y
+   *    las cuotas se llevan a ella en la misma transacción (QUI-1421).
    *  - NO permite el cambio si ya existen pagos reales registrados contra la
    *    OC. Devuelve 409 en ese caso.
    *  - Aplica la matriz anti-doble-registro reusando registerAdvancePaymentInTx
@@ -9521,26 +9854,25 @@ export class PurchaseOrdersService {
       );
     }
 
-    const blockedStatuses = ['received', 'cancelled', 'closed'];
-    if (blockedStatuses.includes(order.status)) {
-      throw new VendixHttpException(
-        ErrorCodes.PO_PAYMENT_006,
-        `No se puede reconfigurar el plan de pago: la orden está ${order.status}.`,
-      );
-    }
-
-    const existingPayments = await this.prisma.purchase_order_payments.findMany(
-      {
+    const assertConfigurable = async (status: string, db: any) => {
+      if (['received', 'cancelled', 'closed'].includes(status)) {
+        throw new VendixHttpException(
+          ErrorCodes.PO_PAYMENT_006,
+          `No se puede reconfigurar el plan de pago: la orden está ${status}.`,
+        );
+      }
+      const existingPayments = await db.purchase_order_payments.findMany({
         where: { purchase_order_id: id },
         select: { id: true },
-      },
-    );
-    if (existingPayments.length > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.PO_PAYMENT_006,
-        'La orden ya tiene pagos registrados; no se puede reconfigurar el plan.',
-      );
-    }
+      });
+      if (existingPayments.length > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.PO_PAYMENT_006,
+          'La orden ya tiene pagos registrados; no se puede reconfigurar el plan.',
+        );
+      }
+    };
+    await assertConfigurable(order.status, this.prisma);
 
     const totalAmount = Number(order.total_amount);
     const plan = dto.payment_plan;
@@ -9624,10 +9956,45 @@ export class PurchaseOrdersService {
     const orderId = order.id;
     const advanceRegistered = await this.prisma.$transaction(async (tx) => {
       await consumeApproval(tx, gate);
+      // Se vuelve a revisar con la orden bloqueada: otra persona o pestaña pudo
+      // configurar el plan, pagar o editar el total después de la primera lectura.
+      await lockPurchaseOrderRow(tx as unknown as Prisma.TransactionClient, orderId);
+      const locked = await tx.purchase_orders.findUniqueOrThrow({
+        where: { id: orderId },
+        select: { status: true, total_amount: true, payment_due_date: true },
+      });
+      await assertConfigurable(locked.status, tx);
+      if (Number(locked.total_amount) !== totalAmount) {
+        throw new VendixHttpException(
+          ErrorCodes.PO_PAYMENT_006,
+          'El total de la orden cambió. Actualiza la orden y vuelve a configurar el plan.',
+        );
+      }
+      const payable = await findOrderPayable(
+        tx as unknown as Prisma.TransactionClient,
+        orderId,
+      );
       let advance: { paymentId: number; amount: number } | null = null;
 
+      if (payable) {
+        // Bloqueada desde aquí: ni el estado ni el vencimiento pisan un castigo.
+        await this.accountsPayableService.lockPayable(
+          tx as unknown as Prisma.TransactionClient,
+          payable.id,
+        );
+        await this.accountsPayableService.cancelPoSchedulesInAp(
+          orderId,
+          payable.id,
+          tx,
+        );
+      }
       await tx.purchase_order_payment_schedules.deleteMany({
-        where: { purchase_order_id: orderId, status: 'planned' },
+        where: {
+          purchase_order_id: orderId,
+          status: {
+            in: payable ? ['planned', 'materialized', 'written_off'] : ['planned'],
+          },
+        },
       });
 
       const newDown = plan === 'partial' ? down : null;
@@ -9656,6 +10023,15 @@ export class PurchaseOrdersService {
           userId,
         );
         advance = { paymentId: registered.id, amount: down };
+        if (payable) {
+          await this.mirrorPaymentToPayableInTx(tx, orderId, payable.id, {
+            payment_id: registered.id,
+            amount: down,
+            payment_date: registered.paymentDate,
+            payment_method: PO_ADVANCE_PAYMENT_METHOD,
+            user_id: userId,
+          });
+        }
         if (dueDate) {
           await tx.purchase_order_payment_schedules.create({
             data: {
@@ -9679,6 +10055,19 @@ export class PurchaseOrdersService {
             },
           });
         }
+      }
+
+      if (payable) {
+        await this.accountsPayableService.applyPoPlanToAp(
+          {
+            accounts_payable_id: payable.id,
+            purchase_order_id: orderId,
+            due_date: newDueDate ? new Date(newDueDate) : null,
+            had_due_date: locked.payment_due_date != null,
+            today: new Date(todayLocal),
+          },
+          tx,
+        );
       }
 
       // registerAdvancePaymentInTx ya recalculó Y escribió payment_status en el

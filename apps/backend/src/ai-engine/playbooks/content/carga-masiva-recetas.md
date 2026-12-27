@@ -1,7 +1,7 @@
 ---
 {
   "name": "carga-masiva-recetas",
-  "description": "Mapear, validar y cargar masivamente recetas con ingredientes (hasta 500 filas) validando variantes, insumos y ciclos BOM con aprobación humana.",
+  "description": "Respaldo de importar-datos: mapear, validar y cargar masivamente recetas con ingredientes (hasta 500 filas) validando variantes, insumos y ciclos BOM con aprobación humana.",
   "metadata": {
     "version": "1.0.0",
     "owner": "vendix-domain-maintainers",
@@ -207,6 +207,7 @@
 # carga-masiva-recetas
 
 ## activation
+Si tienes `import_start`, no sigas aquí: carga el proceso `importar-datos`. Este es el respaldo para cuando no está o para terminar una carga ya empezada.
 Usar cuando la persona quiera subir recetas o fichas técnicas con sus ingredientes, gramajes y mermas desde Excel o CSV (hasta 500 filas de ingredientes por operación).
 
 ## inputs
@@ -225,6 +226,7 @@ Ejemplo de filas (dos ingredientes de la misma receta):
 Requiere permiso `store:recipes:create`. Tanto el producto final como los insumos deben existir previamente en el catálogo.
 
 ## steps
+Si tienes `import_start`, usa `importar-datos`, no estos pasos.
 - `map` (inicio) → `bulk_map_columns` v1: Mapea encabezados de la ficha técnica.
 - `validate` (map) → `bulk_recipes` v1: Agrupa ingredientes por plato/variante, valida insumos y detecta ciclos BOM.
 - `apply` (validate) → `write_endpoint` v1: Aplica en `store/bulk-import/recipes/apply` tras aprobación humana.

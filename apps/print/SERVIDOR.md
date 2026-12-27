@@ -37,6 +37,8 @@ Todo pasa por `DocumentPrintService` (web), que pregunta a `DirectPrintService` 
 - Ancho: si la plantilla es de rollo y la impresora es más angosta (58 mm), el servidor arma la hoja a ese ancho. Nunca
   la ensancha. Para un ancho que no sea 58 u 80 mm deja el de la plantilla, y la app debe reducir la hoja hasta que quepa
   (`layout.width_mm` contra `paper_width_mm`).
+- Resolución (`dpi`: 180, 203 o vacío, que es automática): la app la recibe con las impresoras y con cada trabajo. No
+  cambia la hoja, solo con cuántos puntos se dibuja. Lo elegido en la app de ese PC va primero.
 - Reintentar imprime lo mismo que se guardó. Solo se arma de nuevo si la impresora elegida es más angosta o si pasaron
   11 horas, porque los enlaces del logo y las imágenes vencen. Si la hoja nueva ya no trae las mismas líneas (platos
   entregados o cancelados entre medias), sale la guardada; si es más ancha que el papel, la app la reduce.
@@ -82,9 +84,9 @@ vienen en `data`. Un `401` con el código
 | `POST /pair` | `code`, `installation_id` (16 a 64 letras, números o guiones; fijo por instalación), `name`, `app_version?`, `os_version?` | `token` (una sola vez), `agent_id`, `name`, `store_name`, `heartbeat_seconds` |
 | `GET /stream` | — | SSE con `{type}`: `jobs`, `config`, `ping` (25 s), `revoked` |
 | `POST /heartbeat` | `app_version?`, `os_version?` | `heartbeat_seconds` |
-| `GET /printers` | — | Impresoras como están en Vendix |
+| `GET /printers` | — | Impresoras como están en Vendix, con `dpi` |
 | `PUT /printers` | `printers[]`: `key`, `name`, `connection` (`windows` o `network`), `paper_width_mm?`, `is_available?`, `status_message?` | Lista actualizada. Enviar siempre la lista completa |
-| `POST /jobs/claim` | `limit?` (1 a 10) | Trabajos: `id`, `claim_id`, `printer_key`, `paper_width_mm`, `copies`, `title`, `html`, `layout`, `created_at` |
+| `POST /jobs/claim` | `limit?` (1 a 10) | Trabajos: `id`, `claim_id`, `printer_key`, `paper_width_mm`, `dpi`, `copies`, `title`, `html`, `layout`, `created_at` |
 | `POST /jobs/:id/start` | `claim_id` | `can_print` |
 | `POST /jobs/:id/result` | `claim_id`, `result` (`printed`, `failed`, `unknown`), `error_code?`, `error_message?` | `accepted`, `status` |
 

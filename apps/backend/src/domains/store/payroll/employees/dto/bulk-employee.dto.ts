@@ -145,6 +145,59 @@ export class BulkEmployeeUploadDto {
   employees: BulkEmployeeItemDto[];
 }
 
+/**
+ * What one successful row provisioned (universal importer §9.1 regla 3): lets
+ * undo remove only the access this row created and never the access the user
+ * already had (R14). Additive: it does not change what the writer writes.
+ */
+export interface BulkEmployeeProvisioningReceipt {
+  employee_id: number;
+  /** User linked or created by the row; `null` without system access. */
+  user_id: number | null;
+  /**
+   * Email of that user account (§11: the receipt keeps user and email, never
+   * the password); `null` without system access. Personal data: purged with
+   * the item receipt by the retention rule (§4.4, D15). Not used by undo.
+   */
+  user_email: string | null;
+  /** The row created the `users` record. */
+  user_created: boolean;
+  /** The row created the `store_users` row of this store. */
+  store_user_created: boolean;
+  /** `roles.id` of the `user_roles` rows the row created. */
+  role_ids_added: number[];
+  /**
+   * Only when the row changed them on a user it did NOT create: the start
+   * store (`users.main_store_id`) and `user_settings.app_type` before and
+   * after the provisioning, so undo can put back what the user had (R14)
+   * when nobody changed them since. Additive to the contract receipt.
+   */
+  defaults_changed?: BulkEmployeeDefaultsChanged;
+}
+
+/** Start store and app type a row overwrote on an existing user. */
+export interface BulkEmployeeDefaultsChanged {
+  main_store_id?: { before: number | null; after: number | null };
+  app_type?: { before: string; after: string };
+}
+
+/**
+ * Additive options of `EmployeesBulkService.uploadEmployees` (universal
+ * importer §11 «Aprovisionamiento de accesos», SP31). Without them the legacy
+ * path writes exactly what it wrote before (u0-06 characterization; the fixed
+ * password of the legacy path goes to its own ticket, R-K19).
+ */
+export interface UploadEmployeesOptions {
+  /**
+   * `'invite'`: a user the row creates gets a random password nobody sees
+   * (only its hash is stored), stays `pending_verification` and receives the
+   * password reset email of `AuthService.forgotPassword`.
+   */
+  provisioning?: 'invite';
+  /** Adds the provisioning `receipt` to every successful row. */
+  receipt?: boolean;
+}
+
 export class BulkEmployeeItemResultDto {
   employee: any;
   status: 'success' | 'error';
@@ -153,6 +206,23 @@ export class BulkEmployeeItemResultDto {
   action?: 'created' | 'updated' | 'associated';
   user_created?: boolean;
   user_linked?: boolean;
+  /** Only on successful rows, with `UploadEmployeesOptions.receipt`. */
+  receipt?: BulkEmployeeProvisioningReceipt;
+  /**
+   * Only with `provisioning: 'invite'` on a row that created a user: the
+   * reset email was REQUESTED from `AuthService.forgotPassword` (`false` when
+   * the request failed). It does not prove delivery: `forgotPassword` answers
+   * the same generic message when the provider rejects the email. The access
+   * stays `pending_verification` and the person can ask for it again.
+   */
+  invitation_requested?: boolean;
+  /**
+   * Only on failed rows, with `UploadEmployeesOptions.receipt`, when the row
+   * had already created a user or store access before failing: `true` when
+   * that access was withdrawn again (the failed row leaves no access behind),
+   * `false` when withdrawing it failed (the ids are logged).
+   */
+  access_withdrawn?: boolean;
 }
 
 export class BulkEmployeeUploadResultDto {

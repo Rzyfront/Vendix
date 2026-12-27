@@ -1038,6 +1038,14 @@ export class PosPaymentResponseDto {
     grand_total?: number | string;
     total_paid?: number | string;
     remaining_balance?: number | string;
+    /** Credit sale with interest: initial payment + financed balance + interest. */
+    total_with_interest?: number;
+    /** What makes up `total_amount`: subtotal − discount + tax + shipping + tip. */
+    subtotal?: number;
+    tax_amount?: number;
+    discount_amount?: number;
+    shipping_cost?: number;
+    tip_amount?: number;
     /** S7: present only when the sale was created OPEN with an abono. */
     is_partial?: boolean;
     /** S7: amount paid now by the abono (`total_paid` after a single charge). */

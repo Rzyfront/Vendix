@@ -222,6 +222,22 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
     expect(candidates[0].ambiguous).toBe(false);
   });
 
+  it('T154: la cuenta declarada que coincide suma 25; sin declararla no suma y lo explica', async () => {
+    const accountItem = (c: any) => c.breakdown.items.find((i: any) => i.key === 'account');
+    const { prisma, service } = build();
+    prisma.bank_accounts.findMany.mockResolvedValue([{ id: 5, account_number: '123-456-781234', bank_name: 'Bancolombia' }]);
+    const noName = [noticeRow(1, { payer_name: null, bank: 'bancolombia' })];
+    arrange(prisma, [orderPaymentRow(10, { bank_account_id: 5 })], noName);
+    const declared = (await service.candidatesForPayment('order_payment:10')).candidates[0];
+    expect(declared).toMatchObject({ score: 100, band: 'verified' });
+    expect(accountItem(declared)).toMatchObject({ state: 'ok', points: 25 });
+
+    arrange(prisma, [orderPaymentRow(10)], noName);
+    const undeclared = (await service.candidatesForPayment('order_payment:10')).candidates[0];
+    expect(undeclared).toMatchObject({ score: 75, band: 'review' });
+    expect(accountItem(undeclared)).toMatchObject({ state: 'missing', points: 0 });
+  });
+
   it('pago declarado a una cuenta que no está configurada: sin candidatos', async () => {
     const { prisma, service } = build();
     arrange(prisma, [orderPaymentRow(10, { bank_account_id: 77 })]);
@@ -579,12 +595,13 @@ describe('PaymentMatchingService con IA (QUI-1197 F4, H4, H10)', () => {
     const args = prisma.bank_payment_notices.findMany.mock.calls[0][0];
     expect(args.where.parse_status).toBe('template');
     expect(args.select).toEqual({
-      id: true, status: true, amount: true, occurred_at: true, destination_account_last4: true, payer_name: true, reference: true,
+      id: true, status: true, amount: true, occurred_at: true, destination_account_last4: true, payer_name: true, reference: true, bank: true,
     });
     expect(prisma.payment_ai_analyses).toBeUndefined();
     expect(candidates[0]).toEqual({
       notice_id: 1, payment_ref: 'order_payment:10', score: 90, band: 'verified',
       explanation: 'Valor exacto, 3 minutos de diferencia, nombre coincide', ambiguous: false, trusted: true, trust_label: null,
+      breakdown: expect.any(Object),
     });
   });
 
@@ -727,5 +744,87 @@ describe('PaymentMatchingService con IA (QUI-1197 F4, H4, H10)', () => {
     const { candidates } = await service.candidatesForPayment('order_payment:10');
     expect(candidates[0]).toMatchObject({ score: 90, band: 'verified' });
     expect(candidates[0]).not.toHaveProperty('ai_signals');
+  });
+});
+
+describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero', () => {
+  const NEQUI = { id: 5, account_number: '3001231234', bank_name: 'Nequi' };
+  const SECOND = { id: 6, account_number: '3009876543', bank_name: 'Nequi' };
+  const BANCOLOMBIA = { id: 7, account_number: '991111', bank_name: 'Bancolombia' };
+  const nequiNotice = (overrides: Record<string, unknown> = {}) => noticeRow(1, { bank: 'nequi', payer_bank: 'Daviplata', ...overrides });
+
+  function setup(o: { accounts?: any[]; notice?: any; payment?: Record<string, unknown> } = {}) {
+    const { prisma, service } = build();
+    const accounts = o.accounts ?? [NEQUI];
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(
+      settingsRow({ destination_accounts: accounts.map((a) => ({ bank_account_id: a.id })) }),
+    );
+    prisma.bank_accounts.findMany.mockResolvedValue(accounts);
+    prisma.bank_accounts.findFirst = jest.fn(async ({ where }: any) => accounts.find((a) => a.id === where.id) ?? null);
+    const row = orderPaymentRow(10, { bank_account_id: 5, ...o.payment });
+    prisma.payments.findFirst.mockResolvedValue(row);
+    prisma.payments.findMany.mockResolvedValue([row]);
+    const notice = o.notice ?? nequiNotice();
+    prisma.bank_payment_notices.findMany.mockImplementation(async ({ where }: any) =>
+      where.bank || where.destination_account_last4.in.includes(notice.destination_account_last4) ? [notice] : [],
+    );
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...notice, use: null, parse_status: 'template' });
+    return service;
+  }
+  const best = async (service: PaymentMatchingService) => (await service.candidatesForPayment('order_payment:10')).candidates;
+
+  it('valor, hora y cuenta comprobada: «Verificado», e informa el banco de origen sin restar', async () => {
+    const candidates = await best(setup());
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({ band: 'verified', score: 100, payer_bank: 'Daviplata' });
+    expect(candidates[0].breakdown?.conclusion).toContain('Pagó desde Daviplata.');
+    expect(candidates[0].breakdown?.items.find((i) => i.key === 'reference')).toMatchObject({ state: 'neutral', text: 'Referencia: Nequi no la envía', points: 0 });
+  });
+
+  it('con dos cuentas Nequi queda para revisar, aunque se hubiera comprobado antes de crear la segunda', async () => {
+    for (const last4 of ['1234', null]) {
+      const [candidate] = await best(setup({ accounts: [NEQUI, SECOND], notice: nequiNotice({ destination_account_last4: last4 }) }));
+      // Aun con el nombre a favor (40 + 25 + 10 + 15 = 90) no sale «Verificado».
+      expect(candidate).toMatchObject({ band: 'review', score: 90 });
+      expect(candidate.breakdown?.items.find((i) => i.key === 'account')).toMatchObject({ state: 'missing', points: 0 });
+    }
+  });
+
+  it('no se cruza con un pago a una cuenta de otro banco ni en una tienda sin cuenta Nequi', async () => {
+    const notice = nequiNotice({ destination_account_last4: null });
+    expect(await best(setup({ accounts: [NEQUI, BANCOLOMBIA], notice, payment: { bank_account_id: 7 } }))).toEqual([]);
+    expect(await best(setup({ accounts: [BANCOLOMBIA], notice, payment: { bank_account_id: null } }))).toEqual([]);
+  });
+
+  it('desde la bandeja también se cruza, y el enlace manual pide confirmar la cuenta', async () => {
+    const service = setup({ notice: nequiNotice({ destination_account_last4: null }) });
+    const { candidates } = await service.candidatesForNotice(1);
+    expect(candidates[0]).toMatchObject({ payment_ref: 'order_payment:10', band: 'review' });
+    const payment = await service.loadMatchablePayment('order_payment:10');
+    await expect(
+      service.manualLinkWarnings(payment, { occurred_at: at(3), destination_account_last4: null, bank: 'nequi' }),
+    ).resolves.toEqual(['account_unproven']);
+    await expect(service.noticeFitsPayment(payment, { amount: '100000', destination_account_last4: null, bank: 'nequi' })).resolves.toBe(true);
+    const other = setup({ accounts: [NEQUI, BANCOLOMBIA] });
+    await expect(
+      other.noticeFitsPayment({ ...payment, bank_account_id: 7 }, { amount: '100000', destination_account_last4: null, bank: 'nequi' }),
+    ).resolves.toBe(false);
+  });
+
+  it('pago a la segunda cuenta Nequi: el aviso comprobado antes de crearla se sugiere y también se deja enlazar', async () => {
+    const service = setup({ accounts: [NEQUI, SECOND], payment: { bank_account_id: 6 } });
+    const [candidate] = await best(service);
+    expect(candidate).toMatchObject({ band: 'review' });
+    const payment = await service.loadMatchablePayment('order_payment:10');
+    await expect(service.noticeFitsPayment(payment, nequiNotice())).resolves.toBe(true);
+    await expect(service.manualLinkWarnings(payment, nequiNotice())).resolves.toEqual(['account_unproven']);
+    // Sigue sin servir para una cuenta de otro banco.
+    const other = setup({ accounts: [NEQUI, SECOND, BANCOLOMBIA] });
+    await expect(other.noticeFitsPayment({ ...payment, bank_account_id: 7 }, nequiNotice())).resolves.toBe(false);
+  });
+
+  it('un aviso no confiable nunca sale «Verificado»', async () => {
+    const [candidate] = await best(setup({ notice: nequiNotice({ status: 'untrusted' }) }));
+    expect(candidate).toMatchObject({ band: 'review', trusted: false });
   });
 });

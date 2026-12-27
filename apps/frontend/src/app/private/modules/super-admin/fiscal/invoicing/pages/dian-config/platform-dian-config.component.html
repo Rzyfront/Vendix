@@ -637,6 +637,10 @@
           </div>
         }
 
+        @if (testSetNumberingProblem(); as problem) {
+          <app-alert-banner variant="warning" icon="lock">{{ problem }}</app-alert-banner>
+        }
+
         <div class="flex flex-col md:flex-row gap-2 md:flex-wrap">
           <!-- Reenviar con un lote vivo quemaría un segundo bloque de numeración
                sin resolver el primero: hay que descartarlo antes. -->
@@ -644,7 +648,7 @@
             type="button"
             variant="primary"
             [loading]="testSetBusy()"
-            [disabled]="!store.configured() || testSetBusy() || testSetBlocksResend()"
+            [disabled]="!store.configured() || testSetBusy() || testSetBlocksResend() || !!testSetNumberingProblem()"
             [title]="
               testSetBlocksResend()
                 ? 'Hay un lote sin resolver: descártalo antes de enviar uno nuevo'

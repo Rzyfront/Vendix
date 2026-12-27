@@ -17,6 +17,16 @@
       (filterChange)="onFilterChange($event)"
       (clearAllFilters)="clearFilters()"
       (actionClick)="onActionClick($event)"
+    >
+      @if (importBeside()) {
+        <app-import-button (launch)="importEntry.open()" />
+      }
+    </app-list-search-bar>
+
+    <app-import-module-notice
+      target="document_lines"
+      [canImport]="importEntry.visible()"
+      (launch)="importEntry.open()"
     />
 
     <!-- Loading State -->

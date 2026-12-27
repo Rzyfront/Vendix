@@ -13,6 +13,11 @@ import { SubscriptionAccessService } from '../../../../../core/services/subscrip
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { VendixWhatsappService } from '../../my-notifications/vendix-whatsapp.service';
+import {
+  DEFAULT_VEX_PREFERENCES,
+  VexPreferencesService,
+} from '../../../../../core/services/vex-preferences.service';
+import { VexVoiceAnnouncerService } from '../../../../../core/services/vex-voice-announcer.service';
 import { AgentStatusService } from './agent-status.service';
 
 /** agentes-admin S1/S3: the Vex section owns the floating-avatar switch. */
@@ -45,6 +50,10 @@ describe('VexSettingsComponent (floating avatar)', () => {
         {
           provide: ToastService,
           useValue: { success: jasmine.createSpy(), error: jasmine.createSpy() },
+        },
+        {
+          provide: VexPreferencesService,
+          useValue: { preferences: signal(DEFAULT_VEX_PREFERENCES) },
         },
         { provide: VendixWhatsappService, useValue: { store: () => EMPTY } },
         { provide: AuthFacade, useValue: { isOwner: () => true, hasAnyPermission: () => true } },
@@ -92,7 +101,19 @@ describe('VexFloatingAvatarComponent', () => {
   it('is a link to /admin/vex, not a chat', () => {
     TestBed.configureTestingModule({
       imports: [VexFloatingAvatarComponent],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: VexVoiceAnnouncerService,
+          useValue: {
+            attach: () => () => undefined,
+            speaking: signal(false),
+            blocked: signal(false),
+          },
+        },
+      ],
     });
     const fixture = TestBed.createComponent(VexFloatingAvatarComponent);
     fixture.detectChanges();

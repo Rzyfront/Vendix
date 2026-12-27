@@ -22,7 +22,7 @@ import {
   PurchaseOrdersService,
 } from '../../../inventory/services/purchase-orders.service';
 import { PosCustomerService } from '../../../pos/services/pos-customer.service';
-import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
+import { customerContactLabel, customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 
 /**
  * Party step (step 1 for non-customer_delivery subtypes — ref R4a).
@@ -580,11 +580,11 @@ export class PartyStepComponent {
   }
 
   customerName(cust: any): string {
-    return customerDisplayName(cust, '');
+    return customerDisplayName(cust, customerContactLabel(cust));
   }
 
   selectCustomer(cust: any): void {
-    const name = customerDisplayName(cust, '') || `Cliente #${cust.id}`;
+    const name = this.customerName(cust);
     this.wizardService.setCustomerParty(cust.id, name);
     this.customerResults.set([]);
     this.loadDeliveredDispatches(cust.id);

@@ -3,6 +3,7 @@ import { HttpException } from '@nestjs/common';
 import { SubscriptionFiscalService } from './subscription-fiscal.service';
 import { CreatePlatformInvoiceDto } from './dto/subscription-fiscal.dto';
 import { assertNoCrossTenantNumberingOverlap } from '../../../store/invoicing/utils/cross-tenant-numbering-guard.util';
+import { lockSameIssuerNumbering } from '../../../store/invoicing/utils/same-issuer-numbering.util';
 import { archiveResolutionInTx } from '../../../store/invoicing/utils/resolution-archive.util';
 import { CustomerFiscalIdentityValidator } from '../../../store/invoicing/validators/customer-fiscal-identity.validator';
 import {
@@ -16,6 +17,11 @@ import {
 
 jest.mock('../../../store/invoicing/utils/cross-tenant-numbering-guard.util', () => ({
   assertNoCrossTenantNumberingOverlap: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('../../../store/invoicing/utils/same-issuer-numbering.util', () => ({
+  ...jest.requireActual('../../../store/invoicing/utils/same-issuer-numbering.util'),
+  lockSameIssuerNumbering: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('../../../store/invoicing/utils/resolution-archive.util', () => ({
@@ -812,6 +818,67 @@ describe('SubscriptionFiscalService · resoluciones · revisión F3/F5/F6', () =
       tx,
       expect.objectContaining({ lock_in_transaction: true, exclude_resolution_id: 77 }),
     );
+  });
+
+  describe('QUI-1431: candado del emisor en series de notas', () => {
+    const lock = lockSameIssuerNumbering as jest.Mock;
+    const nota = {
+      ...buildResolutionRow(),
+      id: 77,
+      document_type: 'credit_note',
+      prefix: 'NCP',
+      accounting_entity_id: 5,
+      archived_at: null,
+      current_number: 0,
+      range_from: 1,
+      range_to: 100,
+      is_active: true,
+      _count: { invoices: 0 },
+    };
+
+    function setup(current: unknown) {
+      const tx = {
+        $executeRawUnsafe: jest.fn(),
+        invoice_resolutions: {
+          create: jest.fn().mockResolvedValue(nota),
+          update: jest.fn().mockResolvedValue(nota),
+          findMany: jest.fn().mockResolvedValue([]),
+          updateMany: jest.fn(),
+        },
+      };
+      const service = buildService({ findFirst: jest.fn().mockResolvedValue(current) }, tx);
+      return { service, tx };
+    }
+
+    it('el alta lo toma después del candado de la serie y antes de escribir', async () => {
+      const { service, tx } = setup(null);
+      await service.createResolution({
+        prefix: 'NCVS',
+        document_type: 'credit_note',
+        environment: 'test',
+        rango_inicial: 1,
+        rango_final: 100,
+      } as never);
+      expect(lock).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ accounting_entity_id: 5, prefix: 'NCVS', document_type: 'credit_note' }),
+      );
+      const [issuer] = lock.mock.invocationCallOrder;
+      expect(tx.$executeRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(issuer);
+      expect(issuer).toBeLessThan(tx.invoice_resolutions.create.mock.invocationCallOrder[0]);
+    });
+
+    it('la edición lo toma si cambia el prefijo, no si solo cambia la vigencia', async () => {
+      const { service, tx } = setup(null);
+      jest.spyOn(service as any, 'findPlatformResolution').mockResolvedValue(nota);
+      await service.updateResolution(77, { valid_to: '2030-01-01' } as never);
+      expect(lock).not.toHaveBeenCalled();
+      await service.updateResolution(77, { prefix: 'NCVS' } as never);
+      expect(lock).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ accounting_entity_id: 5, prefix: 'NCVS', document_type: 'credit_note' }),
+      );
+    });
   });
 
   it('F6-L2: factura sin uso -> nota limpia la ClTec y rotula el número como interno', async () => {

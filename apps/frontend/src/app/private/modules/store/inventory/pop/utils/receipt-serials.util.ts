@@ -13,6 +13,7 @@ export interface ReceiptSerialLine {
   product_id: number;
   product_variant_id: number | null;
   product_name: string;
+  /** Unidades de existencias que entran: 1 docena son 12 seriales. */
   quantity: number;
 }
 
@@ -29,6 +30,7 @@ interface SerialCartItem {
 interface SerialPreviewItem {
   product_id: number;
   requires_serial_numbers?: boolean;
+  purchase_factor?: number;
 }
 
 interface SerialConflict {
@@ -37,6 +39,7 @@ interface SerialConflict {
   product_variant_id?: number | null;
   product_name?: string;
   requires_serial_numbers?: boolean;
+  purchase_factor?: number;
 }
 
 interface SerialOrderItem {
@@ -45,6 +48,7 @@ interface SerialOrderItem {
   product_variant_id?: number | null;
   quantity_ordered?: number | string | null;
   quantity_received?: number | string | null;
+  purchase_factor?: number;
 }
 
 interface SerialNoteItem {
@@ -58,6 +62,17 @@ export interface ReceiptSerialsBody {
     dispatch_note_item_id: number;
     serial_numbers: string[];
   }>;
+}
+
+/**
+ * Números de serie que lleva una cantidad comprada: uno por unidad de
+ * existencias. `purchase_factor` lo manda el servidor (1 docena = 12).
+ */
+export function serialUnits(
+  quantity: number | string | null | undefined,
+  purchase_factor: number | null | undefined,
+): number {
+  return Math.round((Number(quantity) || 0) * (Number(purchase_factor) || 1));
 }
 
 const keyOf = (product_id: number, variant_id?: number | null): string =>
@@ -74,10 +89,10 @@ export function cartSerialLines(
   preview: ReadonlyArray<SerialPreviewItem> | null | undefined,
   conflicts: ReadonlyArray<SerialConflict> | null | undefined,
 ): ReceiptSerialLine[] {
-  const serialized = new Set(
+  const factors = new Map(
     (preview ?? [])
       .filter((p) => p.requires_serial_numbers)
-      .map((p) => p.product_id),
+      .map((p) => [p.product_id, p.purchase_factor]),
   );
   const lines = new Map<string, ReceiptSerialLine>();
 
@@ -85,8 +100,10 @@ export function cartSerialLines(
     let product_id: number | null | undefined;
     let variant_id: number | null | undefined;
     let name: string | null | undefined;
+    let factor: number | undefined;
     if (item.product?.id && !item.is_prebulk) {
-      if (!serialized.has(item.product.id)) return;
+      if (!factors.has(item.product.id)) return;
+      factor = factors.get(item.product.id);
       product_id = item.product.id;
       variant_id = item.variant?.id;
       name = [item.product.name, item.variant?.name].filter(Boolean).join(' · ');
@@ -97,8 +114,9 @@ export function cartSerialLines(
       product_id = match?.product_id;
       variant_id = match?.product_variant_id;
       name = match?.product_name;
+      factor = match?.purchase_factor;
     }
-    const quantity = Number(item.quantity) || 0;
+    const quantity = serialUnits(item.quantity, factor);
     if (!product_id || quantity <= 0) return;
 
     const key = keyOf(product_id, variant_id);
@@ -150,10 +168,10 @@ export function allocateSerialsToOrderItems(
     const captured = serials.get(key);
     if (!captured?.length) continue;
     const start = used.get(key) ?? 0;
-    const end = start + (Number(item.quantity_ordered) || 0);
+    const end = start + serialUnits(item.quantity_ordered, item.purchase_factor);
     used.set(key, end);
     const own = captured.slice(
-      start + (Number(item.quantity_received) || 0),
+      start + serialUnits(item.quantity_received, item.purchase_factor),
       end,
     );
     if (own.length) result.set(item.id, own);
@@ -168,7 +186,9 @@ export function allocateSerialsToOrderItems(
 export function buildReceiptSerialsBody(
   noteItems: ReadonlyArray<SerialNoteItem> | null | undefined,
   serialsByOrderItem: ReadonlyMap<number, string[]>,
+  orderItems: ReadonlyArray<{ id?: number; purchase_factor?: number }>,
 ): ReceiptSerialsBody | undefined {
+  const factors = new Map(orderItems.map((o) => [o.id, o.purchase_factor]));
   const item_serials: ReceiptSerialsBody['item_serials'] = [];
   for (const item of noteItems ?? []) {
     if (item.purchase_order_item_id == null) continue;
@@ -176,7 +196,13 @@ export function buildReceiptSerialsBody(
     if (!serials?.length) continue;
     item_serials.push({
       dispatch_note_item_id: item.id,
-      serial_numbers: serials.slice(0, Number(item.dispatched_quantity) || 0),
+      serial_numbers: serials.slice(
+        0,
+        serialUnits(
+          item.dispatched_quantity,
+          factors.get(item.purchase_order_item_id),
+        ),
+      ),
     });
   }
   return item_serials.length ? { item_serials } : undefined;

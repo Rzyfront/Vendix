@@ -787,6 +787,8 @@ export class SplitOrderService {
         [account.customer?.first_name, account.customer?.last_name]
           .filter(Boolean)
           .join(' ') ||
+        account.customer?.phone ||
+        account.customer?.email ||
         null,
       payer: {
         customer_id: account.customer_id ?? null,
@@ -913,7 +915,13 @@ export class SplitOrderService {
           orderBy: { ordinal: 'asc' },
           include: {
             customer: {
-              select: { first_name: true, last_name: true, legal_name: true },
+              select: {
+                first_name: true,
+                last_name: true,
+                legal_name: true,
+                phone: true,
+                email: true,
+              },
             },
           },
         },
