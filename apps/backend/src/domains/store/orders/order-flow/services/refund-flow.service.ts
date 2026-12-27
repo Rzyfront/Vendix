@@ -90,6 +90,7 @@ import {
   lockRefundAndReadVoidNotice,
   minutesUntil,
   readVoidNoticedAt,
+  usedAddiRefund,
   voidedPaymentsStillHeld,
   waitText,
   CANCELLATION_UNRETURNED_EVENT,
@@ -1788,7 +1789,7 @@ export class RefundFlowService {
       order.order_items.some((line) => returned.has(line.id) && line.delivered_at == null);
     const block = undelivered
       ? ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001
-      : this.gatewayReturnBlock(channelPayments, paymentType, calculation);
+      : this.gatewayReturnBlock(channelPayments, paymentType, calculation, order.refunds);
     return block
       ? { ...calculation, original_payment_block: { code: block.code, message: block.devMessage } }
       : calculation;
@@ -2042,7 +2043,7 @@ export class RefundFlowService {
       throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
     }
     if (awaitsReversal) {
-      this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
+      this.assertGatewayCanReturn(channelPayments, paymentType, calculation, order.refunds);
       await this.assertSerialsCanReturn(
         order,
         calculation.items.map((item) => ({
@@ -2217,6 +2218,7 @@ export class RefundFlowService {
               })),
               paymentType,
               calculation,
+              fresh.refunds,
             );
           }
         }
@@ -3475,6 +3477,7 @@ export class RefundFlowService {
    */
   private gatewayReturnBlock(
     payments: ReadonlyArray<{
+      id: number;
       state: string;
       transaction_id?: string | null;
       gateway_reference?: string | null;
@@ -3483,6 +3486,7 @@ export class RefundFlowService {
     }>,
     paymentType: string | null,
     calculation: RefundCalculationResult,
+    refunds: Parameters<typeof usedAddiRefund>[1],
   ) {
     const transactionId =
       paymentType === 'wompi'
@@ -3496,10 +3500,15 @@ export class RefundFlowService {
       }
     }
     // `reversePaymentWithProcessor` only takes a payment that is still whole.
-    if (payments[0].state !== 'succeeded') {
-      return paymentType === 'addi' && payments[0].state === 'partially_refunded'
-        ? ErrorCodes.REFUND_ADDI_ONCE_001
-        : ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    // QUI-1406 — except Addi's: what went back another way does not use its only refund.
+    if (paymentType === 'addi' && usedAddiRefund(payments[0].id, refunds)) {
+      return ErrorCodes.REFUND_ADDI_ONCE_001;
+    }
+    if (
+      payments[0].state !== 'succeeded' &&
+      !(paymentType === 'addi' && payments[0].state === 'partially_refunded')
+    ) {
+      return ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
     }
     return null;
   }

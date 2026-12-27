@@ -397,7 +397,17 @@ export class PaymentConnectorsService {
   /** Any unpaid payment: one closed here can still be approved by the customer's bank. */
   private async hasMoneyOnItsWay(gateway: PaymentGateway, methodId: number): Promise<boolean> {
     // What is asked to Addi from a payment page has no payment until it is approved.
-    if (gateway.type === 'addi' && (await this.activeLinks(gateway)) > 0) return true;
+    // One closed here can still be approved: its notice needs these keys.
+    if (gateway.type === 'addi') {
+      const recent = { gt: new Date(Date.now() - IN_FLIGHT_MS) };
+      const attempts = await this.prisma.payment_links.count({
+        where: {
+          wompi_link_id: { startsWith: ADDI_LINK_PREFIX },
+          OR: [{ created_at: recent }, { updated_at: recent }],
+        },
+      });
+      if (attempts > 0) return true;
+    }
     const [payments, refunds] = await Promise.all([
       this.prisma.payments.count({
         where: { ...this.recentAttemptsOf(methodId), paid_at: null },

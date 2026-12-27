@@ -10,8 +10,20 @@ import { ADDI_LINK_PREFIX } from '../payments/utils/addi-attempt.util';
 import { CreatePaymentLinkDto } from './dto/create-payment-link.dto';
 import { PaymentLinkQueryDto } from './dto/payment-link-query.dto';
 
-/** QUI-1406: the Addi requests of the payment pages are kept here too, but are not links of the store. */
-const WITHOUT_ADDI = { NOT: { wompi_link_id: { startsWith: ADDI_LINK_PREFIX } } };
+/**
+ * QUI-1406: the Addi requests of the payment pages are kept here too, but are not links
+ * of the store. Only those approved too late are listed: their money has no sale.
+ */
+const WITHOUT_ADDI = {
+  AND: [
+    {
+      OR: [
+        { NOT: { wompi_link_id: { startsWith: ADDI_LINK_PREFIX } } },
+        { wompi_response: { path: ['unapplied'], equals: true } },
+      ],
+    },
+  ],
+};
 
 @Injectable()
 export class PaymentLinksService {

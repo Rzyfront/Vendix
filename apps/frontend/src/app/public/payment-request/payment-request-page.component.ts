@@ -104,6 +104,10 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
               }
             </section>
 
+            @if (req.addi_late; as late) {
+              <section class="rounded-2xl border border-warning/25 bg-warning/10 p-4 text-sm" role="status">{{ late }}</section>
+            }
+
             @switch (req.status) {
               @case ('paid') {
                 <section class="flex items-start gap-3 rounded-2xl border border-success/25 bg-success/10 p-4" role="status">

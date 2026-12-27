@@ -20,6 +20,7 @@ import { buildOrderSaleTaxPayload } from '../../payments/utils/order-sale-tax-pa
 import { resolvePaymentReceivedSaleFields } from '../../payments/utils/payment-sale-share.util';
 import type { PaymentReceivedSaleFields } from '../../payments/utils/payment-sale-share.util';
 import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-movement-policy.util';
+import { type AddiAttempt, readAddiAttempt } from '../../payments/utils/addi-attempt.util';
 import { MovementsService } from '../../cash-registers/movements/movements.service';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import { toCents } from '../../service-deposits/utils/service-deposit-math';
@@ -111,6 +112,8 @@ interface RegisterPrepayArgs {
   receiptS3Key?: string | null;
   receiptUploadedAt?: Date | null;
   gateway: Record<string, unknown>;
+  /** QUI-1406: Addi's purchase, so this payment can be returned through Addi. */
+  addi?: AddiAttempt | null;
   /** QUI-1284: store person who received the money; null when it came online. */
   collectedByUserId: number | null;
   /** In person: refuse (STATION_BOOKING_015) a payment above what the order still owes. */
@@ -862,6 +865,7 @@ export class RentalPrepayService {
       receiptUploadedAt: tag.receiptUploadedAt,
       collectedByUserId: confirmer,
       gateway: { payment_request_id: event.payment_request_id, method, ...(tag.reference ? { reference: tag.reference } : {}) },
+      addi: tag.addi,
       alertLatePayment: true,
       inTx: async (tx, ctx) => {
         if (confirmerSession != null && movements && confirmer) {
@@ -907,9 +911,29 @@ export class RentalPrepayService {
     receiptS3Key: string | null;
     receiptUploadedAt: Date | null;
     reference: string | null;
+    addi?: AddiAttempt | null;
   }> {
     const empty = { storePaymentMethodId: null, bankAccountId: null, receiptS3Key: null, receiptUploadedAt: null, reference: null };
-    if (method === 'wompi' || method === 'addi') {
+    if (method === 'addi') {
+      const [row, request] = await Promise.all([
+        // Also turned off since: the refund goes through it.
+        this.prisma.store_payment_methods.findFirst({
+          where: { store_id: storeId, system_payment_method: { type: 'addi' } },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+        }),
+        this.prisma.payment_requests.findFirst({
+          where: { id: paymentRequestId },
+          select: { payment_link: { select: { wompi_response: true } } },
+        }),
+      ]);
+      return {
+        ...empty,
+        storePaymentMethodId: row?.id ?? null,
+        addi: readAddiAttempt(request?.payment_link?.wompi_response),
+      };
+    }
+    if (method === 'wompi') {
       const gateway = await this.prisma.store_payment_methods.findFirst({
         where: { store_id: storeId, state: 'enabled', system_payment_method: { type: method } },
         select: { id: true },
@@ -1000,7 +1024,10 @@ export class RentalPrepayService {
           collected_by_user_id: args.collectedByUserId,
           receipt_s3_key: args.receiptS3Key ?? null,
           receipt_uploaded_at: args.receiptS3Key ? (args.receiptUploadedAt ?? now) : null,
-          gateway_response: { service_rental: { booking_id: bookingId, method, ...args.gateway } },
+          gateway_response: {
+            service_rental: { booking_id: bookingId, method, ...args.gateway },
+            ...(args.addi ? { addi: args.addi } : {}),
+          } as unknown as Prisma.InputJsonObject,
           updated_at: now,
         },
       });

@@ -7453,6 +7453,15 @@ export class OrderDetailsPageComponent {
    * F2 de cocina). Solo presentación. Sin motivo (o código desconocido)
    * devuelve `null` y el template deja el badge actual intacto.
    */
+  /** QUI-1406 — lo que hay que saber de un pago con Addi: aprobó otro valor o llegó tarde. */
+  addiPaymentNote(payment: Payment): string | null {
+    const saved = payment.gateway_response;
+    if (saved?.late_return?.message) return saved.late_return.message;
+    return payment.state === 'pending' && saved?.addi?.review
+      ? `${saved.addi.message ?? 'Addi aprobó otro valor.'} No se dio por pagado: revísalo con Addi.`
+      : null;
+  }
+
   /** QUI-1359 — Wompi anuló este pago y Vendix todavía lo cuenta como recibido. */
   isVoidedByGateway(payment: Payment): boolean {
     return (

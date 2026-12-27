@@ -77,6 +77,7 @@ import {
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { WompiProcessor } from '../../store/payments/processors/wompi/wompi.processor';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
+import { AddiPaymentsService } from '../../store/payments/services/addi-payments.service';
 import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
 import { PaymentGatewayService } from '../../store/payments/services/payment-gateway.service';
 import * as crypto from 'crypto';
@@ -284,7 +285,20 @@ export class CheckoutService {
     // por el mismo motivo; sin él reserva todo en la bodega por defecto.
     @Optional()
     private readonly sellableStockAllocator?: SellableStockAllocator,
+    // QUI-1406: cierra el pedido que quedó esperando a Addi. `@Optional()` por el mismo motivo.
+    @Optional()
+    private readonly addiPayments?: AddiPaymentsService,
   ) {}
+
+  /**
+   * QUI-1406: con Addi el carrito se conserva hasta que apruebe, así que otro pedido del
+   * mismo cliente es la misma compra: el que esperaba a Addi se cierra. Un invitado no
+   * tiene identidad comprobada; el suyo lo cierra su navegador, con la llave del pedido.
+   */
+  private async closeOrdersWaitingAddi(customerId: number): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (storeId) await this.addiPayments?.closeWaitingOrders(storeId, customerId);
+  }
 
   /**
    * QUI-1060 modo Plan: a plan line is priced by the server, never by the cart. Each unit of the
@@ -2596,6 +2610,9 @@ export class CheckoutService {
     // Strict carta schedule gate (same OR window semantics as the public menu).
     await this.assertCartItemsWithinMenuWindows(cart_items);
 
+    // QUI-1406: before looking at the stock, which that order still keeps apart.
+    if (user_id) await this.closeOrdersWaitingAddi(user_id);
+
     // QUI-999: ecommerce always takes the matrix default (no cashier choice).
     const earlyLineDestinations =
       await this.resolveCartLineDestinations(cart_items);
@@ -4150,6 +4167,9 @@ export class CheckoutService {
 
     // Strict carta schedule gate (same OR window semantics as the public menu).
     await this.assertCartItemsWithinMenuWindows(cart_items);
+
+    // QUI-1406: before looking at the stock, which that order still keeps apart.
+    if (user_id) await this.closeOrdersWaitingAddi(user_id);
 
     // QUI-999: ecommerce always takes the matrix default (no cashier choice).
     const earlyLineDestinations =

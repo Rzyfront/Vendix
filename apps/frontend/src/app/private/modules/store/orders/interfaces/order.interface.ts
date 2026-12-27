@@ -915,6 +915,10 @@ export interface Payment {
     credit_payment_leg?: boolean;
     /** QUI-1359 — cuándo avisó Wompi que anuló este pago. */
     void_noticed_at?: string;
+    /** QUI-1406 — solicitud a Addi; `review`: aprobó otro valor. */
+    addi?: { review?: boolean; message?: string | null };
+    /** QUI-1406 — Addi aprobó algo ya cerrado: qué se hizo con ese dinero. */
+    late_return?: { status: string; message?: string };
     metadata?: {
       register_id?: string;
       is_pos_payment?: boolean;

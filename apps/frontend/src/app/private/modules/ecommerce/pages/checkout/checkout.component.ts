@@ -700,7 +700,13 @@ export class CheckoutComponent implements OnInit {
   readonly addiCustomer = signal<AddiCustomerDraft>({});
   readonly addiCustomerErrorsVisible = signal(false);
   /** Order already created whose Addi page could not be opened: retrying never makes another. */
-  private addiOrder: { orderId: number; token: string | null; request: string } | null = null;
+  private addiOrder: {
+    orderId: number | null;
+    token: string | null;
+    request: string;
+    /** Of another purchase: it never stops this one. */
+    earlier?: boolean;
+  } | null = null;
 
   /** Why Addi cannot be chosen now, to say it in its card. */
   addiNotice(): string | null {
@@ -5226,6 +5232,12 @@ export class CheckoutComponent implements OnInit {
     // QUI-1406: la orden que quedó esperando a Addi se reintenta igual, o se cierra
     // antes de crear otra: nunca quedan dos cobros de la misma compra.
     const requestKey = JSON.stringify(request);
+    // Al recargar o en otra pestaña se pierde esa orden. La de un cliente con cuenta la
+    // cierra el servidor; la de un invitado se cierra con lo que guardó este navegador.
+    const kept = this.addiOrder ? null : this.cart_service.guestOrderAtAddi();
+    if (kept) {
+      this.addiOrder = { orderId: null, token: kept.order, request: '', earlier: !kept.sameCart };
+    }
     if (this.addiOrder && !(this.isAddiPayment() && this.addiOrder.request === requestKey)) {
       this.closeAddiOrderAndRetry();
       return;
@@ -5822,7 +5834,7 @@ export class CheckoutComponent implements OnInit {
       const code = parseApiError(err).errorCode;
       if (code === 'PAY_ADDI_REFUSED_001' || code === 'PAY_ADDI_CLOSED_001') {
         // The server already closed that order; the cart is still here.
-        this.addiOrder = null;
+        this.forgetAddiOrder();
         this.step.set(this.paymentStep);
       }
       this.is_submitting.set(false);
@@ -5839,8 +5851,8 @@ export class CheckoutComponent implements OnInit {
       .subscribe({
         next: ({ data }) => {
           this.is_submitting.set(false);
-          if (data?.status === 'closed') {
-            this.addiOrder = null;
+          if (!data || data.status === 'closed' || order.earlier) {
+            this.forgetAddiOrder();
             this.placeOrder();
             return;
           }
@@ -5851,9 +5863,20 @@ export class CheckoutComponent implements OnInit {
         },
         error: (err) => {
           this.is_submitting.set(false);
+          const code = parseApiError(err).errorCode;
+          if (code === 'PAY_FIND_001' || (order.earlier && code === 'PAY_ADDI_CLOSED_001')) {
+            this.forgetAddiOrder();
+            this.placeOrder();
+            return;
+          }
           this.showPaymentError(err, 'Error al procesar el pedido');
         },
       });
+  }
+
+  private forgetAddiOrder(): void {
+    this.addiOrder = null;
+    this.cart_service.forgetGuestOrderAtAddi();
   }
 
   private showPaymentError(err: unknown, title: string): void {

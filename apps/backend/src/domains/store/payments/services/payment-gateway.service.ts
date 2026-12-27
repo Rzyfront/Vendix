@@ -778,6 +778,9 @@ export class PaymentGatewayService {
     const reversible =
       payment.state === 'succeeded' ||
       payment.state === 'captured' ||
+      // Addi takes one refund: what went back another way does not use it.
+      (payment.state === 'partially_refunded' &&
+        payment.store_payment_method?.system_payment_method?.type === 'addi') ||
       (options.cancelledSale === true &&
         (payment.state === 'cancelled' || payment.state === 'refunded'));
     if (!reversible) {
@@ -1351,7 +1354,11 @@ export class PaymentGatewayService {
         });
         if (earlier > 0) throw new VendixHttpException(ErrorCodes.REFUND_ADDI_ONCE_001);
       }
-      if (!fresh || (fresh.state !== 'succeeded' && fresh.state !== 'captured')) {
+      const refundable =
+        fresh?.state === 'succeeded' ||
+        fresh?.state === 'captured' ||
+        (methodType === 'addi' && fresh?.state === 'partially_refunded');
+      if (!fresh || !refundable) {
         throw new PaymentError(PaymentErrorCodes.VALIDATION_FAILED, 'Payment cannot be refunded');
       }
       // QUI-1360 — its surplus already left (returned or applied to a sale): the

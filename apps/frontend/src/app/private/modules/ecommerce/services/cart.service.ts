@@ -1745,6 +1745,26 @@ export class CartService {
     localStorage.setItem(ADDI_CART_KEY, JSON.stringify({ order, cart: this.localCartLines() }));
   }
 
+  /** The guest's order that went to Addi, and whether the cart is still the same one. */
+  guestOrderAtAddi(): { order: string; sameCart: boolean } | null {
+    if (this.is_authenticated) return null;
+    try {
+      const kept = JSON.parse(localStorage.getItem(ADDI_CART_KEY) ?? 'null') as {
+        order?: string;
+        cart?: string;
+      } | null;
+      return kept?.order
+        ? { order: kept.order, sameCart: kept.cart === this.localCartLines() }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  forgetGuestOrderAtAddi(): void {
+    localStorage.removeItem(ADDI_CART_KEY);
+  }
+
   /** Addi approved `order`: empties its cart, unless the customer changed it since. */
   clearCartPaidWithAddi(order: string): void {
     if (this.is_authenticated) {

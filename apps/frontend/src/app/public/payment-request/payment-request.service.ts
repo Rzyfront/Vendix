@@ -59,6 +59,8 @@ export interface PublicPaymentRequest {
   methods: PublicPaymentMethod[];
   /** QUI-1406: last Addi request of this payment; while it waits, nothing else is charged. */
   addi?: { waiting: boolean; message: string | null; checkout_url: string | null } | null;
+  /** QUI-1406: Addi approved it when it was already closed. */
+  addi_late?: string | null;
   /** QUI-1283: how the station treats this money; null or absent for any other request. */
   station_deposit?: PublicStationDeposit | null;
 }

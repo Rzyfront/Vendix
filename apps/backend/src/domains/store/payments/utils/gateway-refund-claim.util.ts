@@ -71,6 +71,23 @@ export function readVoidNoticedAt(response: unknown): string | null {
 const throughGateway = (refund: { refund_method?: string | null }): boolean =>
   refund.refund_method === 'original_payment' || refund.refund_method === 'gateway';
 
+/** QUI-1406 — Addi recibe una sola devolución por compra: ¿este pago ya la usó? */
+export function usedAddiRefund(
+  paymentId: number,
+  refunds:
+    | ReadonlyArray<{ state: string; payment_id?: number | null; refund_method?: string | null }>
+    | null
+    | undefined,
+): boolean {
+  return (refunds ?? []).some(
+    (refund) =>
+      throughGateway(refund) &&
+      (refund.payment_id == null || refund.payment_id === paymentId) &&
+      (refund.state === refunds_state_enum.completed ||
+        (OPEN_GATEWAY_REFUND_STATES as string[]).includes(refund.state)),
+  );
+}
+
 /**
  * QUI-1360 — ¿el cliente ya recibió este pago COMPLETO, con lo que pagó de más? El
  * pago puede seguir `succeeded`: la venta ya no debía nada y nadie lo movió.

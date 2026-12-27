@@ -71,6 +71,7 @@ export class PaymentRequestsPublicService {
       has_receipt: !!row.transfer_receipt_s3_key,
       methods,
       addi,
+      addi_late: status === 'pending' ? null : await this.addi.paymentRequestLateMessage(row.store_id, row.id),
       station_deposit: await this.stationDeposit(row, status),
     };
   }
@@ -140,12 +141,18 @@ export class PaymentRequestsPublicService {
     this.assertPayable(row);
     const redirectUrl = await this.storeReturnUrl(dto.return_url);
     if (!redirectUrl) throw new VendixHttpException(ErrorCodes.PAY_ADDI_UNAVAILABLE_001);
-    return this.addi.startPaymentRequest({
+    const page = await this.addi.startPaymentRequest({
       storeId: row.store_id,
       request: row,
       customer: { ...dto.customer },
       redirectUrl,
+      replacesLinkId: row.payment_link_id,
     });
+    // Nobody is sent to that Wompi page again: after Addi, paying with Wompi opens another.
+    if (row.payment_link_id) {
+      await this.paymentLinks.deactivate(row.payment_link_id).catch(() => undefined);
+    }
+    return page;
   }
 
   /** «Pagar de otra forma»: the Addi request stops blocking the other methods. */

@@ -1795,6 +1795,15 @@ export class WebhookHandlerService {
     });
   }
 
+  /** QUI-1406: again, the cancellation that failed after closing its Addi payment. */
+  async cancelUnpaidAddiOrder(
+    orderId: number,
+    status: 'failed' | 'cancelled',
+    gatewayResponse: unknown,
+  ): Promise<void> {
+    await this.cancelOrderIfOpen(orderId, status, gatewayResponse);
+  }
+
   /**
    * QUI-1287: cierra como fallido el tramo en línea de un abono que nunca se
    * pagó, para devolver su cupo al saldo. Si Wompi lo aprueba después, el aviso

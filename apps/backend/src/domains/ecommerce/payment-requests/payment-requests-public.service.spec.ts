@@ -64,6 +64,7 @@ describe('PaymentRequestsPublicService', () => {
     events = { emit: jest.fn() };
     addi = {
       paymentRequestAttempt: jest.fn().mockResolvedValue(null),
+      paymentRequestLateMessage: jest.fn().mockResolvedValue(null),
       availability: jest.fn().mockResolvedValue({ available: true, message: null }),
     };
     service = new PaymentRequestsPublicService(prisma, paymentLinks, s3, paths, events, addi);
@@ -87,6 +88,16 @@ describe('PaymentRequestsPublicService', () => {
       expect((await service.get('t')).methods).toEqual([
         expect.objectContaining({ kind: 'addi', unavailable_reason: 'Addi recibe compras hasta $300.000.' }),
       ]);
+    });
+
+    it('al abrir Addi se desactiva el enlace de Wompi que tenía', async () => {
+      prisma.domain_settings = { findMany: jest.fn().mockResolvedValue([{ hostname: 'cavas.vendix.com' }]) };
+      prisma.payment_requests.findFirst.mockResolvedValue({ ...(await prisma.payment_requests.findFirst()), payment_link_id: 4 });
+      addi.startPaymentRequest = jest.fn().mockResolvedValue({ checkout_url: 'https://addi.test/x', expires_at: '' });
+      paymentLinks.deactivate.mockResolvedValue(undefined);
+      await service.startAddi('t', { return_url: 'https://cavas.vendix.com/pagar/t', customer: {} } as any);
+      expect(addi.startPaymentRequest).toHaveBeenCalledWith(expect.objectContaining({ replacesLinkId: 4 }));
+      expect(paymentLinks.deactivate).toHaveBeenCalledWith(4);
     });
 
     it('mientras Addi responde no se puede pagar por otro medio', async () => {

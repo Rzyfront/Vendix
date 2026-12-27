@@ -661,6 +661,17 @@ describe('RentalPrepayService', () => {
       expect(data.receipt_s3_key).toBe('receipts/r1.jpg');
     });
 
+    it('Addi guarda su compra en el pago, para poder devolverlo por Addi (QUI-1406)', async () => {
+      const { service, tx, prisma } = build();
+      const addi = { reference: 'addi_1_Lab', account: 'cuenta' };
+      prisma.store_payment_methods.findFirst.mockResolvedValue({ id: 8 });
+      prisma.payment_requests.findFirst.mockResolvedValue({ payment_link: { wompi_response: { payment_request_id: 31, addi } } });
+      await service.settlePaidRequest({ ...paidEvent(), method: 'addi' });
+      const data = tx.payments.create.mock.calls[0][0].data;
+      expect(data.store_payment_method_id).toBe(8);
+      expect(data.gateway_response).toMatchObject({ addi, service_rental: { method: 'addi' } });
+    });
+
     it('Wompi conserva su propio método y no lleva comprobante', async () => {
       const { service, tx, prisma } = build();
       prisma.store_payment_methods.findFirst.mockResolvedValue({ id: 3 });

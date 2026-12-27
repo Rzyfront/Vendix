@@ -49,6 +49,39 @@ export function isAddiAttemptAlive(attempt: AddiAttempt, now = Date.now()): bool
   return !attempt.closed_as && !attempt.review && Date.parse(attempt.expires_at) > now;
 }
 
+/** What was done with money Addi approved for something already closed. */
+export interface AddiLateReturn {
+  /** `kept`: the order was open again, so the store decides. */
+  status: 'asking' | 'returned' | 'rejected' | 'unconfirmed' | 'kept';
+  at: string;
+  message: string;
+}
+
+export function readAddiLateReturn(response: unknown): AddiLateReturn | null {
+  const saved = record(record(response)?.late_return);
+  return typeof saved?.status === 'string' ? (saved as unknown as AddiLateReturn) : null;
+}
+
+/** Whether nobody has taken care of it yet; an answer that never came is asked again. */
+export function isLateReturnDue(response: unknown, now = Date.now()): boolean {
+  const saved = readAddiLateReturn(response);
+  return !saved || (saved.status === 'asking' && now - Date.parse(saved.at) > 10 * 60_000);
+}
+
+/** Money of a gateway that a person of the store has to know about. */
+export const ONLINE_MONEY_ATTENTION_EVENT = 'payment.online_money_attention';
+
+export interface OnlineMoneyAttentionEvent {
+  store_id: number;
+  title: string;
+  body: string;
+  amount: number;
+  reason: string;
+  order_id?: number | null;
+  payment_id?: number | null;
+  payment_request_id?: number | null;
+}
+
 /** Whether a payment link belongs to Addi; the rest are of Wompi. */
 export function isAddiLink(link: { wompi_link_id?: string | null } | null | undefined): boolean {
   return link?.wompi_link_id?.startsWith(ADDI_LINK_PREFIX) === true;

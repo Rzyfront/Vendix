@@ -307,6 +307,8 @@ export interface AddiOrderStatus {
   status: 'waiting' | 'approved' | 'closed';
   message: string | null;
   checkout_url: string | null;
+  /** Addi approved it, but the order was already closed. */
+  late?: boolean;
 }
 
 /** A guest's order is found by its public token. */

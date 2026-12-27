@@ -178,3 +178,8 @@ export async function listOnlinePageMethods(
 export function canCollectOnPage(methods: OnlinePageMethod[]): boolean {
   return methods.some((m) => m.kind !== 'info');
 }
+
+/** Same, but only Addi can: it has to be asked whether it takes the amount. */
+export function onlyAddiCollects(methods: OnlinePageMethod[]): boolean {
+  return canCollectOnPage(methods) && !methods.some((m) => m.kind === 'wompi' || m.kind === 'transfer');
+}

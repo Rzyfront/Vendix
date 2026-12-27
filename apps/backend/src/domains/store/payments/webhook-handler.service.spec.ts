@@ -292,6 +292,52 @@ describe('WebhookHandlerService', () => {
     });
   });
 
+  describe('Addi (QUI-1406)', () => {
+    const addi = { reference: 'addi_7_1_ab' };
+    const given = (paymentState: string, orderState: string) => {
+      const payment = { id: 70, order_id: 1, state: paymentState, amount: 100, gateway_response: { addi } };
+      const db = prisma as any;
+      db.payments.findUnique.mockResolvedValue(payment);
+      db.payments.findFirst.mockResolvedValue(payment);
+      db.orders.findUnique.mockResolvedValue({ id: 1, store_id: 7, state: orderState, grand_total: 100, payments: [payment], order_items: [] });
+      db.$queryRaw.mockResolvedValue([{ id: 1, state: orderState }]);
+      return db;
+    };
+
+    it('un aviso tardío queda por conciliar: ni confirma el pedido ni lo contabiliza', async () => {
+      const db = given('cancelled', 'cancelled');
+      await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
+      const { data } = db.payments.updateMany.mock.calls[0][0];
+      expect(data).toMatchObject({
+        state: 'succeeded',
+        transaction_id: 'app-1',
+        // What `returnLateApprovals` looks for.
+        gateway_response: {
+          reconciliation_required: true,
+          reconciliation_reason: 'approved_after_local_cancellation',
+          gateway_event: { addi },
+        },
+      });
+      expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+      const emitted = (service as any).eventEmitter.emit.mock.calls.map(([name]: [string]) => name);
+      expect(emitted).not.toContain('payment.received');
+    });
+
+    it('lo que ya se devolvió no vuelve a entrar si Addi repite su aviso', async () => {
+      const db = given('refunded', 'cancelled');
+      await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
+      expect(db.payments.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('sin aprobar, cancela el pedido y con eso libera su inventario', async () => {
+      given('pending', 'pending_payment');
+      await service.applyAddiPayment(70, 'cancelled', { addi });
+      expect(orderFlow.cancelOrder).toHaveBeenCalledTimes(1);
+      await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
+      expect(orderFlow.cancelOrder).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('table payment projection (B.2)', () => {
     it('delegates projection to order confirmation without a second webhook write', async () => {
       (prisma.orders.findUnique as jest.Mock).mockResolvedValue({

@@ -166,6 +166,14 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
     expect(view).toMatchObject({ status: 'disconnected', keys_deleted_at: null });
   });
 
+  it('Addi: un intento cerrado hace poco conserva las llaves para su aviso (QUI-1406)', async () => {
+    row = { id: 1, state: 'enabled', custom_config: encryption.encryptConfig({ client_id: 'a' }, 'addi'), system_payment_method: { ...METHOD, type: 'addi' } };
+    const view = await service.disconnect('addi');
+    expect(view.keys_deleted_at).not.toBeNull();
+    const [{ where }] = prisma.payment_links.count.mock.calls.at(-1);
+    expect(where).not.toHaveProperty('status');
+  });
+
   it('con pagos en camino las guarda solo para confirmarlos y las borra a los 3 días', async () => {
     active();
     inFlight = 1;
