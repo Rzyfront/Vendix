@@ -1,5 +1,6 @@
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import type { CartState } from '../models/cart.model';
+import { resolveLineUnits } from './line-units.util';
 
 /** Montos guardados de la orden que arma la confirmación de la venta. */
 export interface SavedSaleTotals {
@@ -31,16 +32,21 @@ export function savedSaleTotals(
 }
 
 /**
- * `true` si el carrito de una orden guardada tiene cambios sin guardar y su
- * total ya no es el de la orden (sin envío ni propina, que el carrito no suma):
- * cobrarla así dejaría una diferencia que el cajero no ve.
+ * `true` si el total del carrito no es el que tiene guardado la orden (sin envío
+ * ni propina, que el carrito no suma): cobrarla así dejaría una diferencia que el
+ * cajero no ve. Los precios guardados van redondeados por unidad, así que se
+ * tolera un centavo por cada una.
  */
 export function unsavedTotalDiffers(
-  cart: Pick<CartState, 'hasUnsavedChanges' | 'summary'>,
+  cart: Pick<CartState, 'items' | 'summary'>,
   order: SavedSaleTotals | null | undefined,
 ): boolean {
-  if (!cart.hasUnsavedChanges || order?.grand_total == null) return false;
+  if (order?.grand_total == null) return false;
   const saved =
     Number(order.grand_total) - Number(order.shipping_cost ?? 0) - Number(order.tip_amount ?? 0);
-  return Number.isFinite(saved) && differsByAtLeastCents(saved, cart.summary.total, 2);
+  const units = cart.items.reduce((sum, item) => sum + resolveLineUnits(item), 0);
+  return (
+    Number.isFinite(saved) &&
+    differsByAtLeastCents(saved, cart.summary.total, 2 + Math.ceil(units))
+  );
 }

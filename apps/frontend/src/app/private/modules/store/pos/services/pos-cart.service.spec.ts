@@ -4457,6 +4457,57 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
       expect(service.couponChecking()).toBeFalse();
     });
 
+    it('QUI-1435: los datos del mismo cliente no dejan cambios sin guardar; otro cliente sí', () => {
+      service.setCustomer({ id: 99, first_name: 'Ana María', last_name: 'R', email: '' } as any).subscribe();
+      expect(service.getCurrentState().customer?.first_name).toBe('Ana María');
+      expect(service.getCurrentState().hasUnsavedChanges).toBeFalsy();
+      service.setCustomer({ id: 7, first_name: 'Eva', last_name: 'G', email: '' } as any).subscribe();
+      expect(service.getCurrentState().hasUnsavedChanges).toBeTrue();
+    });
+
+    it('QUI-1435: si el servidor guardó otro total, al actualizar se muestra el guardado', () => {
+      const plain = { ...order, discount_amount: 0, coupon_uses: [] };
+      service.loadFromOrder({ ...plain, grand_total: 10000 }).subscribe();
+      const [item] = service.getCurrentState().items;
+      setItems([{ ...item, quantity: 2, totalPrice: 20000 }], { hasUnsavedChanges: true });
+      service.markSaved({
+        ...plain, subtotal_amount: 15000, grand_total: 15000,
+        order_items: [{ ...order.order_items[0], quantity: 1, unit_price: 15000, final_unit_price: 15000, total_price: 15000 }],
+      });
+      expect(summary().total).toBe(15000);
+      expect(service.getCurrentState().hasUnsavedChanges).toBeFalsy();
+    });
+
+    it('QUI-1435: si al cobrar el total no coincide, recarga la que cambió otra persona o pide actualizar la propia', () => {
+      const mine = { ...order, grand_total: 9000 };
+      expect(service.syncWithSavedOrder({ ...mine, id: 501 })).toBeFalse();
+      expect(service.getCurrentState().hasUnsavedChanges).toBeFalsy();
+
+      expect(service.syncWithSavedOrder(mine)).toBeFalse();
+      expect(service.getCurrentState().hasUnsavedChanges).toBeTrue();
+
+      expect(service.syncWithSavedOrder({
+        ...mine, subtotal_amount: 20000, discount_amount: 2000, grand_total: 18000,
+        order_items: [{ ...order.order_items[0], quantity: 2, total_price: 20000 }],
+      })).toBeTrue();
+      expect(service.getCurrentState().items[0].quantity).toBe(2);
+      expect(service.getCurrentState().hasUnsavedChanges).toBeFalsy();
+    });
+
+    for (const [label, tax] of [['de la línea', 3800], ['de un kilo', 1900]] as const) {
+      it(`2 kg con IVA: el impuesto informativo es el mismo si se guardó el ${label}`, () => {
+        service.loadFromOrder({
+          ...order, coupon_uses: [], subtotal_amount: 20000, discount_amount: 0, tax_amount: 3800,
+          order_items: [{
+            ...order.order_items[0], unit_price: 10000, final_unit_price: 11900, total_price: 23800,
+            tax_amount_item: tax, weight: '2', weight_unit: 'kg',
+          }],
+        }).subscribe();
+        expect(service.getCurrentState().items[0].taxAmount).toBe(3800);
+        expect(summary().total).toBe(23800);
+      });
+    }
+
     it('m1: repetir la misma edición tras volver a abrirla la calcula otra vez', () => {
       const edit = () => {
         const [item] = service.getCurrentState().items;

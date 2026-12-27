@@ -100,6 +100,7 @@ import {
   PromotionRules,
 } from '../utils/pos-discount-tax.util';
 import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.util';
+import { SavedSaleTotals, unsavedTotalDiffers } from '../utils/saved-sale-totals.util';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -1282,11 +1283,11 @@ export class PosCartService {
           };
         }
         const currentState = this.cartState();
-        return this.withUnsavedChanges({
-          ...currentState,
-          customer: normalizedCust,
-          updatedAt: new Date(),
-        });
+        const next = { ...currentState, customer: normalizedCust, updatedAt: new Date() };
+        // Corregir los datos del mismo cliente no cambia la orden.
+        const sameCustomer =
+          (Number(currentState.customer?.id) || 0) === (Number(normalizedCust?.id) || 0);
+        return sameCustomer ? next : this.withUnsavedChanges(next);
       }),
       tap((newState) => {
         this.customerSelectionCount.update((count) => count + 1);
@@ -1352,10 +1353,9 @@ export class PosCartService {
    * carrito espejo vuelve a coincidir con ella y «Imprimir ticket» imprime de
    * nuevo la orden guardada.
    */
-  markSaved(order?: {
+  markSaved(order?: SavedSaleTotals & {
     subtotal_amount?: unknown;
-    discount_amount?: unknown;
-    tax_amount?: unknown;
+    order_items?: ReadonlyArray<unknown> | null;
   }): void {
     this.discardEditStash();
     const current = this.cartState();
@@ -1365,6 +1365,36 @@ export class PosCartService {
       return;
     }
     this.cartState.set({ ...saved, hasUnsavedChanges: false, savedTipBase });
+    // El servidor guardó otro total (sumó otra promoción, por ejemplo): se muestra
+    // la orden como quedó, que es lo que se va a cobrar.
+    if (order?.order_items?.length && unsavedTotalDiffers(this.cartState(), order)) {
+      this.loadFromOrder(order).subscribe({ error: () => undefined });
+    }
+  }
+
+  /**
+   * QUI-1435 — al cobrar, la orden guardada no valía lo que muestra la pantalla.
+   * Si otra persona la cambió, se carga de nuevo (`true`); si no, el cambio es de
+   * esta caja y queda «sin guardar» para que el cobro pida «Actualizar».
+   */
+  syncWithSavedOrder(order: SavedSaleTotals & {
+    id?: unknown;
+    subtotal_amount?: unknown;
+    order_items?: ReadonlyArray<unknown> | null;
+  }): boolean {
+    const current = this.cartState();
+    if (Number(current.linkedOrderId) !== Number(order.id)) return false;
+    const savedBase = savedOrderTipBase(order);
+    if (
+      savedBase != null &&
+      current.savedTipBase != null &&
+      differsByAtLeastCents(savedBase, current.savedTipBase, 1)
+    ) {
+      this.loadFromOrder(order).subscribe({ error: () => undefined });
+      return true;
+    }
+    this.cartState.set(this.withUnsavedChanges(current));
+    return false;
   }
 
   /** El código queda con lo que el servidor descontó al guardar: eso es lo que se cobra. */
@@ -2096,8 +2126,6 @@ export class PosCartService {
       price_unit_quantity: priceUnitQuantity,
       ...weightLine,
     });
-    const taxAmount = Number(item.tax_amount_item ?? 0) * lineUnits;
-
     const cartProduct: Product =
       product ??
       ({
@@ -2122,6 +2150,12 @@ export class PosCartService {
     const finalUnitPrice = Number(
       item.final_unit_price ?? totalPrice / (lineUnits || 1),
     );
+    // Pesada: según dónde se creó, `tax_amount_item` es el impuesto de un kilo o el
+    // de toda la línea. La diferencia entre los dos precios por kilo no se confunde.
+    const taxAmount =
+      weight > 0
+        ? this.roundMoney((finalUnitPrice - unitPrice) * lineUnits)
+        : Number(item.tax_amount_item ?? 0) * lineUnits;
 
     return {
       id: this.generateItemId(),

@@ -4776,6 +4776,33 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     }
   });
 
+  // QUI-1435 — «Actualizar» → cambiar cliente → «Cobrar» cobraba lo guardado antes del cambio.
+  for (const [label, total] of [['el cupón se cae y sube el total', 1200], ['el total queda igual', 1000]] as const) {
+    it(`si después de «Actualizar» cambia el cliente y ${label}, vuelve a pedir «Actualizar»`, async () => {
+      const { state, update } = prepareShippingEdit();
+      update.and.returnValue(of({ id: 700, order_number: 'POS-7', state: 'created', payments: [] }));
+      component.onPrimaryConfirm();
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(component.effectiveMode()).toBe('create-payment');
+
+      const changed = { ...state, customer: { id: 5, first_name: 'Otro' }, summary: { total }, hasUnsavedChanges: true };
+      fixture.componentRef.setInput('cartState', changed);
+      fixture.detectChanges();
+      expect(component.effectiveMode()).toBe('edit');
+
+      const pay = spyOn(payStub(), 'requestSubmit');
+      component.onPrimaryConfirm();
+      await Promise.resolve();
+      expect(pay).not.toHaveBeenCalled();
+      expect(update).toHaveBeenCalledTimes(2);
+
+      fixture.componentRef.setInput('cartState', { ...changed, hasUnsavedChanges: false });
+      fixture.detectChanges();
+      expect(component.effectiveMode()).toBe('create-payment');
+    });
+  }
+
   it('QUI-1224: al guardar una orden modificada, la caja conserva su presentación', () => {
     const { state, update } = prepareShippingEdit();
     const base = { itemType: 'product', quantity: 1, taxAmount: 0 };

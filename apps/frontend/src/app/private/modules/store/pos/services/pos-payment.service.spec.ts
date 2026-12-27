@@ -1,4 +1,4 @@
-import { firstValueFrom, of, throwError } from 'rxjs';
+import { firstValueFrom, Observable, of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { PosPaymentService } from './pos-payment.service';
 import { CartState } from '../models/cart.model';
@@ -37,7 +37,7 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
       { isEnabled: false, getRegisterId: () => null } as any,
       {} as any,
       {} as any,
-      {} as any,
+      { getOrderById: () => of({ id: 41 }) } as any,
     );
   });
 
@@ -839,10 +839,92 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
       });
     }
 
-    it('si el total es el de la orden (solo cambió el cliente), cobra', async () => {
+    it('si solo cambió el cliente (el total es el mismo), tampoco cobra', async () => {
       getOrderById.and.returnValue(of(order));
-      await firstValueFrom(service.processSaleWithPayment(unsaved(17900), cash as any, 'current_user'));
-      expect(processPaymentForExistingOrder).toHaveBeenCalledTimes(1);
+      await expectAsync(firstValueFrom(service.processSaleWithPayment(unsaved(17900), cash as any, 'current_user')))
+        .toBeRejectedWithError(/cambios sin guardar/);
+      expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+    });
+
+    describe('todos los cobros pasan por la misma puerta', () => {
+      const saved = (extra: object = {}) =>
+        ({
+          ...cart,
+          customer: { id: 9, first_name: 'Ana' },
+          summary: { subtotal: 17900, taxAmount: 0, total: 17900 },
+          ...extra,
+        }) as unknown as CartState;
+      const terms = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-12-01', interest_rate: 0, initial_payment: 0 } as const;
+      const shipping = { shippingMethodId: 3, shippingCost: 1000, deliveryType: 'home_delivery', shippingAddress: {} } as any;
+      const tip = { tip_amount: 100, tip_type: 'fixed', tip_value: 100 };
+      const wallet = { paymentMethod: { id: '4', type: 'wallet' }, metadata: { walletId: 88 } };
+      const legs = [{ store_payment_method_id: 1, amount: 10000 }, { store_payment_method_id: 2, amount: 7900 }];
+      const sale = (request: object, throughPos = false) => (state: CartState) =>
+        service.processSaleWithPayment(state, request as any, 'current_user', null, null, false, throughPos);
+      const paths: Array<[string, (state: CartState) => Observable<unknown>]> = [
+        ['un medio', sale(cash)],
+        ['efectivo con propina', sale({ ...cash, ...tip })],
+        ['datáfono con propina', sale({ paymentMethod: { id: '2', type: 'card' }, ...tip })],
+        ['billetera con propina', sale({ ...wallet, ...tip })],
+        ['varios medios', sale({ ...cash, payments: legs })],
+        ['seriales o billetera con otro medio', sale({ ...cash, payments: legs }, true)],
+        ['crédito', (state) => service.processCreditSale(state, 'current_user')],
+        ['crédito en cuotas', (state) => service.processCreditSaleWithTerms(state, terms, 'current_user')],
+        ['crédito libre', (state) => service.processCreditSaleWithTerms(state, terms, 'current_user', 'free')],
+        ['domicilio de contado', (state) => service.processShippingSale(state, shipping, cash as any, 'current_user')],
+        ['domicilio a crédito', (state) =>
+          service.processShippingSale(state, shipping, null, 'current_user', terms as any)],
+        ['orden en edición', (state) =>
+          service.whenOrderSaved(state, 41, () => flowPayOrder('41', {}) as Observable<unknown>)],
+      ];
+      const charges = () =>
+        [post, flowPayOrder, processPaymentForExistingOrder].reduce((sum, spy) => sum + spy.calls.count(), 0);
+      let differs: unknown[];
+
+      beforeEach(() => {
+        post.and.returnValue(of({ data: { success: true, order: { id: 41 }, message: 'OK' } }));
+        getOrderById.and.returnValue(of(order));
+        differs = [];
+        service.savedTotalDiffers$.subscribe((found) => differs.push(found));
+      });
+
+      for (const [label, charge] of paths) {
+        it(`${label}: con cambios sin guardar no cobra, aunque el total sea igual`, async () => {
+          await expectAsync(firstValueFrom(charge(saved({ hasUnsavedChanges: true }))))
+            .toBeRejectedWithError(/cambios sin guardar/);
+          expect(charges()).toBe(0);
+        });
+
+        it(`${label}: si el total guardado es otro no cobra y avisa a la caja`, async () => {
+          const screen = saved({ summary: { subtotal: 16110, taxAmount: 0, total: 16110 } });
+          await expectAsync(firstValueFrom(charge(screen))).toBeRejectedWithError(/no es el de la orden guardada/);
+          expect(charges()).toBe(0);
+          expect(differs).toEqual([order]);
+        });
+
+        it(`${label}: sin cambios cobra una sola vez`, async () => {
+          await firstValueFrom(charge(saved()));
+          expect(charges()).toBe(1);
+          expect(differs).toEqual([]);
+        });
+      }
+
+      it('una venta nueva cobra sin leer ninguna orden', async () => {
+        await firstValueFrom(sale(cash)(saved({ linkedOrderId: null })));
+        expect(getOrderById).not.toHaveBeenCalled();
+        expect(charges()).toBe(1);
+      });
+
+      it('abonos previos, propina guardada y centavos de redondeo no estorban', async () => {
+        getOrderById.and.returnValue(of({
+          grand_total: '19400.03', shipping_cost: '1000', tip_amount: '500',
+          payments: [{ id: 1, state: 'succeeded', amount: 5000 }],
+        }));
+        await firstValueFrom(sale({ ...cash, ...tip })(saved({
+          items: [{ itemType: 'product', product: { id: '7', name: 'Café', tax_assignments: [] }, quantity: 3 }],
+        })));
+        expect(charges()).toBe(1);
+      });
     });
   });
 
@@ -1188,7 +1270,7 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
       { isEnabled: false, getRegisterId: () => null } as any,
       {} as any,
       {} as any,
-      {} as any,
+      { getOrderById: () => of({ id: 41 }) } as any,
     );
   });
 

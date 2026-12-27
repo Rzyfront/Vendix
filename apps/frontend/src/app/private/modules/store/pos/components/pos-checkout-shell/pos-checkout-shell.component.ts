@@ -228,10 +228,24 @@ export class PosCheckoutShellComponent {
    * `'create-payment'` so the primary CTA relabels to "Cobrar" and
    * onPrimaryConfirm routes through the collector (POST flow/pay). All
    * routing logic reads this instead of `mode()` directly.
+   *
+   * QUI-1435 — si después de «Actualizar» la orden vuelve a tener cambios sin
+   * guardar (otro cliente, el cupón que se cayó…), vuelve a pedir «Actualizar».
    */
   readonly effectiveMode = computed<'create-draft' | 'edit' | 'create-payment'>(
-    () => (this.postEditPaymentMode() ? 'create-payment' : this.mode()),
+    () =>
+      this.postEditPaymentMode() && !this.orderChangedAfterUpdate()
+        ? 'create-payment'
+        : this.mode(),
   );
+  private readonly orderChangedAfterUpdate = computed<boolean>(() => {
+    const cart = this.cartState();
+    return (
+      this.postEditPaymentMode() &&
+      cart?.linkedOrderId != null &&
+      cart.hasUnsavedChanges === true
+    );
+  });
   /** Set when `mode='edit'`; identifies the order being updated. */
   readonly editingOrderId = input<number | null>(null);
 
@@ -1848,7 +1862,12 @@ export class PosCheckoutShellComponent {
       };
     }
     if (mode === 'edit') {
-      return { kind: 'submit', label: this.confirmLabel(), disabled: this.confirmDisabled(), hint: null };
+      return {
+        kind: 'submit',
+        label: this.confirmLabel(),
+        disabled: this.confirmDisabled(),
+        hint: this.orderChangedAfterUpdate() ? 'La orden cambió: actualízala antes de cobrar' : null,
+      };
     }
     const cta = this.paymentCta();
     let label = cta?.label ?? this.confirmLabel();

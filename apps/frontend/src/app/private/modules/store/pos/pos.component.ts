@@ -1731,6 +1731,7 @@ export class PosComponent {
         });
     });
     this.setupOrderEditEnd();
+    this.setupSavedOrderGuard();
     this.checkQuotationMode();
     this.checkLayawayMode();
     this.checkCustomerParam();
@@ -3504,8 +3505,13 @@ export class PosComponent {
       }));
     }
     this.isCharging.set(true);
-    this.ordersService
-      .flowPayOrder(String(order.id), dto)
+    const charge = () => this.ordersService.flowPayOrder(String(order.id), dto);
+    // Si el carrito es de esta misma orden, pasa por la puerta común (QUI-1435).
+    const cart = this.cartService.getCurrentState();
+    (Number(cart.linkedOrderId) === Number(order.id)
+      ? this.paymentService.whenOrderSaved(cart, Number(order.id), charge)
+      : charge()
+    )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response: any) => {
@@ -5385,6 +5391,26 @@ export class PosComponent {
       if (Number(this.cartService.cartState().linkedOrderId) === editingId) return;
       untracked(() => this.endOrderEdit());
     });
+  }
+
+  /**
+   * QUI-1435 — una orden guardada que cambia con el cobro abierto (otro cliente,
+   * el cupón que se cayó) pasa a edición: el cobro pide «Actualizar» primero.
+   */
+  private setupSavedOrderGuard(): void {
+    effect(() => {
+      if (!this.showCheckoutModal() || this.isEditMode() || !this.hasUnsavedOrder()) return;
+      untracked(() => this.resumeOrderEdit(() => this.mode.set('edit')));
+    });
+    this.paymentService.savedTotalDiffers$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((order) => {
+        if (this.cartService.syncWithSavedOrder(order)) {
+          this.toastService.warning(
+            'La orden cambió desde otro lugar. La cargamos de nuevo: revisa el total antes de cobrar.',
+          );
+        }
+      });
   }
 
   /**

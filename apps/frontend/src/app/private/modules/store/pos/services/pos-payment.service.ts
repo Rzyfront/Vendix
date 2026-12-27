@@ -52,6 +52,7 @@ import type { TableStatus } from '../../restaurant-ops/tables/interfaces';
 // reabierto (`editingOrderId`). Servicio compartido, solo se CONSUME aquí
 // (no se edita `order-flow.service.ts` ni el controlador backend).
 import { StoreOrdersService } from '../../orders/services/store-orders.service';
+import type { Order } from '../../orders/interfaces/order.interface';
 
 export interface PosSalePaymentResponse {
   /** flow/pay reuses the checkout step but has no success flag. */
@@ -210,6 +211,13 @@ export class PosPaymentService {
   private readonly _sessionRequired = new Subject<void>();
   readonly sessionRequired$ = this._sessionRequired.asObservable();
 
+  /**
+   * QUI-1435 — la orden guardada no vale lo que muestra la pantalla, aunque nadie
+   * la haya marcado «sin guardar». La caja la vuelve a poner al día.
+   */
+  private readonly _savedTotalDiffers = new Subject<Order>();
+  readonly savedTotalDiffers$ = this._savedTotalDiffers.asObservable();
+
   /** Whether require_session_for_sales is active (set from store settings) */
   private _requireSessionForSales = false;
 
@@ -267,6 +275,34 @@ export class PosPaymentService {
   private transactions: Transaction[] = [];
 
   /**
+   * QUI-1435 — única puerta para cobrar una orden guardada desde la caja: con
+   * cambios sin guardar, o con un total guardado distinto al de la pantalla, no
+   * se cobra; primero se actualiza. El servidor cobra lo que tiene guardado, no
+   * lo que se ve. Una venta nueva (`orderId` vacío) pasa directo.
+   */
+  whenOrderSaved<T>(
+    cartState: CartState,
+    orderId: number | null | undefined,
+    charge: (order?: Order) => Observable<T>,
+  ): Observable<T> {
+    if (orderId == null) return charge();
+    if (cartState.hasUnsavedChanges) {
+      return throwError(() => new Error(
+        'La orden tiene cambios sin guardar. Toca «Actualizar» antes de cobrarla; si no lo ves, cierra el cobro y toca «Cobrar» de nuevo.',
+      ));
+    }
+    return this.ordersService.getOrderById(String(orderId)).pipe(switchMap((order) => {
+      if (!unsavedTotalDiffers(cartState, order)) return charge(order);
+      const blocker = returnedMoneyBlocker(order);
+      if (blocker) return throwError(() => new Error(blocker));
+      this._savedTotalDiffers.next(order);
+      return throwError(() => new Error(
+        'No se cobró: el total de la pantalla no es el de la orden guardada. Revisa el total y actualízala si te lo pide.',
+      ));
+    }));
+  }
+
+  /**
    * Pedido programado: agrega `schedule` solo cuando el cajero lo eligió y el
    * ajuste está activo en la tienda actual. Una reserva de servicio (venta sin
    * nada que entregar) nunca es un pedido programado: no lo lleva aunque haya
@@ -290,14 +326,16 @@ export class PosPaymentService {
     if (this.saleReplacement?.isUnread(cartState)) {
       return throwError(() => new Error(REPLACED_SALE_UNREAD_MESSAGE));
     }
-    return this.http
+    // Con `order_id` cobra o fía una orden que ya existe.
+    const { order_id } = body as { order_id?: number | null };
+    return this.whenOrderSaved(cartState, order_id, () => this.http
       .post<any>(this.apiUrl, { ...body, ...this.saleReplacement?.payload(cartState) })
       .pipe(
         tap((response) => {
           const data = response?.data || response;
           if (data?.success) this.saleReplacement?.finish(data.replaced_order);
         }),
-      );
+      ));
   }
 
   constructor(
@@ -1547,15 +1585,10 @@ export class PosPaymentService {
     // contract and could collect an invisible residual balance).
     if (previousTipOnOrder === undefined) {
       const hasNewTip = paymentRequest.tip_amount != null && paymentRequest.tip_amount > 0;
-      return this.ordersService.getOrderById(String(orderId)).pipe(switchMap((order) => {
+      return this.whenOrderSaved(cartState, orderId, (order) => {
         const blocker = returnedMoneyBlocker(order);
         if (blocker) return throwError(() => new Error(blocker));
-        if (unsavedTotalDiffers(cartState, order)) {
-          return throwError(() => new Error(
-            'La orden tiene cambios sin guardar y su total no es el de la pantalla. Cierra el cobro y toca «Cobrar» de nuevo para actualizarla.',
-          ));
-        }
-        const pendingDigital = !hasNewTip && order.payments?.find((payment) =>
+        const pendingDigital = !hasNewTip && order?.payments?.find((payment) =>
           payment.state === 'pending' &&
           ['wallet', 'wompi'].includes(
             payment.store_payment_method?.system_payment_method?.type ?? '',
@@ -1566,8 +1599,8 @@ export class PosPaymentService {
           ));
         }
         return this.chargeAdoptedOrder(cartState, paymentRequest, user_id,
-          register_id, tableSessionId, tableId, Number(order.tip_amount ?? 0) > 0);
-      }));
+          register_id, tableSessionId, tableId, Number(order?.tip_amount ?? 0) > 0);
+      });
     }
 
     const multiPayments = (
