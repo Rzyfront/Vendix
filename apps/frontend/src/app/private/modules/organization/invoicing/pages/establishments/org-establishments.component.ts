@@ -8,7 +8,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { map } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -53,6 +53,7 @@ import { OrgSupportDocumentSetupComponent } from '../dian-config/org-support-doc
     FiscalEstablishmentDocumentsComponent,
     IconComponent,
     OrgSupportDocumentSetupComponent,
+    RouterLink,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -189,6 +190,14 @@ import { OrgSupportDocumentSetupComponent } from '../dian-config/org-support-doc
                           {{ store.store_name }}
                         </h3>
                         <p class="text-sm text-text-secondary break-words">{{ address(store) }}</p>
+                        @if (!store.address) {
+                          <a
+                            routerLink="/admin/stores"
+                            class="inline-flex min-h-11 items-center text-sm font-medium text-primary underline"
+                            data-testid="fix-address"
+                            >Corregir en Tiendas</a
+                          >
+                        }
                       </div>
                     </div>
                     <app-fiscal-establishment-documents

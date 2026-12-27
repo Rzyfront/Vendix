@@ -45,9 +45,33 @@ export interface EstablishmentAddress {
  * Primero el local físico, luego la sede y la de facturación. Ningún otro tipo
  * vale: un envío a un comprador sin cuenta también se guarda con la tienda.
  */
-const TYPE_ORDER = ['store_physical', 'branch_office', 'billing'];
+const ESTABLISHMENT_TYPES = [
+  'store_physical',
+  'branch_office',
+  'billing',
+] as const;
+const TYPE_ORDER: readonly string[] = ESTABLISHMENT_TYPES;
 const rank = (row: EstablishmentAddressRow): number =>
   TYPE_ORDER.indexOf(String(row.type));
+
+/**
+ * Direcciones de la tienda que pueden ser el establecimiento. Sin `user_id`: los
+ * clientes guardan la suya con el mismo `store_id`.
+ */
+export const ESTABLISHMENT_ADDRESS_WHERE = {
+  user_id: null,
+  type: { in: [...ESTABLISHMENT_TYPES] },
+};
+
+/**
+ * Para el papel, que también usa la principal cuando cada tienda tiene su NIT.
+ * Deja fuera los envíos: cada domicilio a un comprador sin cuenta guarda una
+ * fila con la tienda, y traerlas todas en cada impresión no tiene límite.
+ */
+export const PRINTED_STORE_ADDRESS_WHERE = {
+  user_id: null,
+  NOT: { type: 'shipping' as const, is_primary: false },
+};
 
 const isColombia = (country?: string | null): boolean => {
   const value = (country ?? 'CO').trim().toUpperCase();
@@ -63,6 +87,84 @@ const normalize = (value: string): string =>
     .trim();
 
 /**
+ * Otras formas de escribir el departamento. Solo las que no admiten dos
+ * lecturas; el resto se compara con la lista de la DIAN.
+ */
+const DEPARTMENT_ALIASES: Readonly<Record<string, string>> = {
+  'bogota d c': '11',
+  'bogota dc': '11',
+  'santafe de bogota': '11',
+  'distrito capital': '11',
+  'd c': '11',
+  dc: '11',
+  valle: '76',
+  guajira: '44',
+  'norte santander': '54',
+  'san andres': '88',
+  'archipielago de san andres providencia y santa catalina': '88',
+  'san andres providencia y santa catalina': '88',
+};
+
+const BOGOTA = '11001';
+const BOGOTA_NAMES: ReadonlySet<string> = new Set([
+  'bogota',
+  'bogota d c',
+  'bogota dc',
+  'bogota distrito capital',
+  'santafe de bogota',
+  'santa fe de bogota',
+]);
+
+/**
+ * Nombre de uso diario → código DANE, dentro de su departamento. Lista cerrada
+ * a propósito: buscar por parecido declararía un municipio equivocado (en
+ * Bolívar, «Bolívar» se parece a «El Carmen de Bolívar»).
+ */
+const CITY_ALIASES: Readonly<Record<string, string>> = {
+  '05:carmen de viboral': '05148',
+  '13:cartagena': '13001',
+  '13:carmen de bolivar': '13244',
+  '13:mompox': '13468',
+  '25:ubate': '25843',
+  '52:tumaco': '52835',
+  '52:san juan de pasto': '52001',
+  '54:cucuta': '54001',
+  '68:carmen de chucuri': '68235',
+  '70:since': '70742',
+  '73:mariquita': '73443',
+  '76:buga': '76111',
+  '76:santiago de cali': '76001',
+};
+
+/**
+ * Municipio por lo que escribió la persona. Crear o editar la tienda no guarda
+ * el código, así que «Bogotá / Cundinamarca» (el ejemplo del formulario) tiene
+ * que bastar. `null` si no se reconoce: nunca se adivina.
+ */
+function findMunicipalityAsWritten(
+  city: string | null | undefined,
+  department: string | null | undefined,
+): DianMunicipality | null {
+  const city_key = normalize(city ?? '');
+  const department_key = normalize(department ?? '');
+  const department_code =
+    findDianDepartmentCodeByName(department) ??
+    DEPARTMENT_ALIASES[department_key];
+  // Bogotá no se repite en el país, pero sí se escribe con Cundinamarca o sin
+  // departamento. Con cualquier otro, la dirección se contradice.
+  if (
+    BOGOTA_NAMES.has(city_key) &&
+    (!department_key || department_code === '11' || department_code === '25')
+  ) {
+    return findDianMunicipality(BOGOTA);
+  }
+  return (
+    findDianMunicipalityByName(city, department_code) ??
+    findDianMunicipality(CITY_ALIASES[`${department_code}:${city_key}`])
+  );
+}
+
+/**
  * Editar la tienda cambia la ciudad escrita pero no `municipality_code`, así
  * que el código puede ser el de la ciudad anterior. Manda la ciudad escrita; el
  * código solo vale si no la contradice.
@@ -70,10 +172,7 @@ const normalize = (value: string): string =>
 function resolveMunicipality(
   row: EstablishmentAddressRow,
 ): DianMunicipality | null {
-  const by_name = findDianMunicipalityByName(
-    row.city,
-    findDianDepartmentCodeByName(row.state_province),
-  );
+  const by_name = findMunicipalityAsWritten(row.city, row.state_province);
   if (by_name) return by_name;
   const by_code = findDianMunicipality(row.municipality_code);
   const city = normalize(row.city ?? '');
@@ -87,6 +186,40 @@ function resolveMunicipality(
     : null;
 }
 
+/** Direcciones con calle y en Colombia, en el orden en que se prefieren. */
+function declarableRows(
+  rows: EstablishmentAddressRow[] | null | undefined,
+): EstablishmentAddressRow[] {
+  return (rows ?? [])
+    .filter(
+      (row) =>
+        rank(row) >= 0 &&
+        (row.address_line1 ?? '').trim() !== '' &&
+        isColombia(row.country_code),
+    )
+    .sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        Number(b.is_primary ?? false) - Number(a.is_primary ?? false) ||
+        (a.id ?? 0) - (b.id ?? 0),
+    );
+}
+
+/**
+ * Ciudad escrita que no se reconoce, para decir qué corregir. `null` si hay una
+ * dirección que se puede declarar o si lo que falta es la calle o la ciudad.
+ */
+export function findUnrecognizedCity(
+  rows: EstablishmentAddressRow[] | null | undefined,
+): string | null {
+  if (pickEstablishmentAddress(rows)) return null;
+  for (const row of declarableRows(rows)) {
+    const city = (row.city ?? '').trim();
+    if (city) return city;
+  }
+  return null;
+}
+
 /**
  * QUI-1451 · Dirección de la tienda que vende, para la factura de una
  * organización con un solo NIT. Los datos legales siguen siendo los de la
@@ -97,21 +230,14 @@ function resolveMunicipality(
  * con la dirección a medias no deja de facturar.
  *
  * El XML y las tres impresiones usan ESTA función, para que digan lo mismo.
- * Las filas deben venir filtradas por `user_id: null` (los clientes guardan la
- * suya con el mismo `store_id`).
+ * Las filas deben venir filtradas con `ESTABLISHMENT_ADDRESS_WHERE` o
+ * `PRINTED_STORE_ADDRESS_WHERE`.
  */
 export function pickEstablishmentAddress(
   rows: EstablishmentAddressRow[] | null | undefined,
 ): EstablishmentAddress | null {
-  const ordered = (rows ?? []).filter((row) => rank(row) >= 0).sort(
-    (a, b) =>
-      rank(a) - rank(b) ||
-      Number(b.is_primary ?? false) - Number(a.is_primary ?? false) ||
-      (a.id ?? 0) - (b.id ?? 0),
-  );
-  for (const row of ordered) {
+  for (const row of declarableRows(rows)) {
     const address_line = (row.address_line1 ?? '').trim();
-    if (!address_line || !isColombia(row.country_code)) continue;
     const municipality = resolveMunicipality(row);
     if (!municipality) continue;
     const postal_code = (row.postal_code ?? '').trim();

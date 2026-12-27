@@ -10,7 +10,10 @@ import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
 } from '@common/utils/store-timezone.util';
-import { declaresSellingStore } from '../../invoicing/utils/establishment-address.util';
+import {
+  PRINTED_STORE_ADDRESS_WHERE,
+  declaresSellingStore,
+} from '../../invoicing/utils/establishment-address.util';
 
 /**
  * A.3 (CP-facturacion-impuesto-incluido-redondeo, F-066) — el mapeador es una
@@ -136,7 +139,7 @@ export const FISCAL_DOCUMENT_PRINT_INCLUDE = {
       store_settings: { select: { settings: true } },
       // Sin `take`: con NIT de la organización se elige la del local que vende.
       addresses: {
-        where: { user_id: null },
+        where: PRINTED_STORE_ADDRESS_WHERE,
         orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
         select: {
           id: true,

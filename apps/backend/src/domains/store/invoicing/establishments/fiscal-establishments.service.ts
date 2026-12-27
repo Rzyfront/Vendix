@@ -10,6 +10,8 @@ import { isWellFormedTechnicalKey } from '../fiscal-document-requirements';
 import { InvoiceEmissionGateService } from '../services/invoice-emission-gate.service';
 import {
   ESTABLISHMENT_ADDRESS_SELECT,
+  ESTABLISHMENT_ADDRESS_WHERE,
+  findUnrecognizedCity,
   formatEstablishmentAddress,
   pickEstablishmentAddress,
 } from '../utils/establishment-address.util';
@@ -197,7 +199,7 @@ export class FiscalEstablishmentsService {
         id: true,
         name: true,
         addresses: {
-          where: { user_id: null },
+          where: ESTABLISHMENT_ADDRESS_WHERE,
           select: ESTABLISHMENT_ADDRESS_SELECT,
         },
       },
@@ -336,6 +338,7 @@ export class FiscalEstablishmentsService {
       store_id: store.id,
       store_name: store.name,
       address: formatEstablishmentAddress(address),
+      unrecognized_city: findUnrecognizedCity(store.addresses),
       documents: rows,
     };
   }

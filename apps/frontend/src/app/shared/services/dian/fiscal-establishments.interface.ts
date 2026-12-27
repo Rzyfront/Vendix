@@ -70,6 +70,8 @@ export interface FiscalEstablishment {
    * organización.
    */
   address: string | null;
+  /** Ciudad escrita que no reconocemos; `null` = reconocida o sin escribir. */
+  unrecognized_city: string | null;
   documents: EstablishmentDocument[];
 }
 

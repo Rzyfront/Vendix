@@ -98,8 +98,8 @@ export function needsNumbering(document: EstablishmentDocument): boolean {
 }
 
 export function addressLine(establishment: FiscalEstablishment): string {
-  return (
-    establishment.address ??
-    'Dirección incompleta: la factura saldrá con la de la organización.'
-  );
+  if (establishment.address) return establishment.address;
+  return establishment.unrecognized_city
+    ? `No reconocemos la ciudad «${establishment.unrecognized_city}»: la factura saldrá con la dirección de la organización. Escribe la ciudad y su departamento con el nombre completo.`
+    : 'Dirección incompleta: la factura saldrá con la de la organización.';
 }

@@ -498,6 +498,33 @@ export class DianNumberingRangeService {
   }
 
   /**
+   * QUI-1451 · La misma operación, pedida desde el panel de UNA tienda. Con el
+   * NIT de la organización la tienda no reparte numeraciones: ni a otra ni las
+   * que están sin dueña a sí misma. Es la regla de
+   * `ResolutionsService.assertNoAssignmentFromStore`. Traer las suyas sin elegir
+   * tienda sigue igual.
+   */
+  async applyRangesFromStore(
+    config_id: number,
+    dto: ApplyNumberingRangesDto,
+  ): Promise<ApplyNumberingRangesResult> {
+    const own_store_id = RequestContextService.getContext()?.store_id;
+    const assigns =
+      (dto.ranges ?? []).some((range) => range.store_id != null) ||
+      (dto.store_id != null && dto.store_id !== own_store_id);
+    if (own_store_id && assigns) {
+      const config = await this.dian_test_service.getConfigById(config_id);
+      if (config.store_id == null) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+          'Las numeraciones se asignan a las tiendas desde el panel de la organización (Facturación → Establecimientos).',
+        );
+      }
+    }
+    return this.applyRanges(config_id, dto);
+  }
+
+  /**
    * Trae a `invoice_resolutions` los rangos SELECCIONADOS de la DIAN, con un
    * resultado por elemento.
    *
@@ -787,6 +814,7 @@ export class DianNumberingRangeService {
     );
     const existing = this.matchLocal(
       target,
+      ranges,
       local_rows,
       context.configuration_type,
     );
@@ -1005,44 +1033,21 @@ export class DianNumberingRangeService {
   }
 
   /**
-   * La versión de un solo rango, para el carril de escritura.
+   * La fila de UN rango, para el carril de escritura.
    *
-   * `applyRanges` resuelve un rango a la vez contra la lista local completa, así
-   * que no hay competencia entre rangos que resolver: basta con preferir el par
-   * exacto antes que los laxos, por el mismo motivo que {@link pairRanges}.
+   * QUI-1451 · Usa el MISMO reparto que la consulta, con todos los rangos que
+   * devolvió la DIAN: una resolución puede amparar varios prefijos, y decidir
+   * mirando solo este rango tomaba por número la fila de otro prefijo. Con ella
+   * se perdía la numeración o se le cambiaban el límite y la clave técnica.
    */
   private matchLocal(
     range: DianNumberingRange,
+    ranges: DianNumberingRange[],
     rows: StoredResolution[],
     configuration_type: DianConfigurationType,
   ): StoredResolution | null {
-    const same_kind = (row: StoredResolution) =>
-      isSameKindOfNumbering(
-        configuration_type,
-        hasTechnicalKey(range),
-        row.document_type,
-      );
-
-    const same_number = (row: StoredResolution) =>
-      !!range.resolution_number &&
-      normalizeText(row.resolution_number) ===
-        normalizeText(range.resolution_number);
-
-    const same_prefix = (row: StoredResolution) =>
-      !!range.prefix &&
-      normalizeText(row.prefix) === normalizeText(range.prefix);
-
-    return (
-      rows.find(
-        (row) => same_number(row) && same_prefix(row) && same_kind(row),
-      ) ??
-      rows.find((row) => same_number(row) && same_prefix(row)) ??
-      rows.find(
-        (row) => !row.is_test_numbering && same_number(row) && same_kind(row),
-      ) ??
-      rows.find((row) => same_prefix(row) && same_kind(row)) ??
-      null
-    );
+    const paired = this.pairRanges(ranges, rows, new Set(), configuration_type);
+    return paired[ranges.indexOf(range)] ?? null;
   }
 
   /** Tipo de documento con el que queda el rango. Ver el util del mismo tema. */

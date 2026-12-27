@@ -33,6 +33,7 @@ const store = (
   store_id,
   store_name,
   address: ready ? 'Calle 1 # 2-3, Yopal, Casanare' : null,
+  unrecognized_city: null,
   documents: [
     {
       axis: 'invoicing',
@@ -115,6 +116,17 @@ describe('OrgEstablishmentsComponent (QUI-1451)', () => {
     expect(card('payroll')).toContain('Empieza la activación.');
   });
 
+  it('si no reconoce la ciudad dice cuál es y qué hacer', () => {
+    const { text } = create({
+      response: {
+        ...RESPONSE,
+        establishments: [{ ...store(12, 'Tienda Sur', false), unrecognized_city: 'Medelin' }],
+      },
+    });
+    expect(text()).toContain('No reconocemos la ciudad «Medelin»');
+    expect(text()).not.toContain('Dirección incompleta');
+  });
+
   it('cada tienda dice si puede emitir, su numeración y qué le falta con su enlace', () => {
     const { host, text } = create();
     const [norte, sur] = Array.from(host.querySelectorAll('[data-testid="establishment"]'));
@@ -125,7 +137,9 @@ describe('OrgEstablishmentsComponent (QUI-1451)', () => {
     expect(norte.querySelector('a')).toBeNull();
     expect(sur.textContent).toContain('Le falta su numeración.');
     expect(sur.textContent).toContain('Dirección incompleta');
-    const link = sur.querySelector('a')?.getAttribute('href') ?? '';
+    expect(norte.querySelector('[data-testid="fix-address"]')).toBeNull();
+    expect(sur.querySelector('[data-testid="fix-address"]')?.getAttribute('href')).toBe('/admin/stores');
+    const link = sur.querySelector('a[href*="resolutions"]')?.getAttribute('href') ?? '';
     expect(link).toContain('/admin/invoicing/resolutions?');
     expect(link).toContain('create=sales_invoice');
     expect(link).toContain('establishment_store_id=12');

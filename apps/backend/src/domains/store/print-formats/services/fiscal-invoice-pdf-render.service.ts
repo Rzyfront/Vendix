@@ -25,7 +25,10 @@ import {
   formatStoreDate,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
-import { declaresSellingStore } from '../../invoicing/utils/establishment-address.util';
+import {
+  PRINTED_STORE_ADDRESS_WHERE,
+  declaresSellingStore,
+} from '../../invoicing/utils/establishment-address.util';
 
 /**
  * Ensamblador del PDF fiscal — ESPEJO DEL CONTRATO `INVOICE_PDF_INCLUDE`
@@ -70,7 +73,7 @@ const FISCAL_INVOICE_PDF_RENDER_INCLUDE = {
       logo_url: true,
       // Sin `take`: con NIT de la organización se elige la del local que vende.
       addresses: {
-        where: { user_id: null },
+        where: PRINTED_STORE_ADDRESS_WHERE,
         orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
       },
       store_settings: { select: { settings: true } },

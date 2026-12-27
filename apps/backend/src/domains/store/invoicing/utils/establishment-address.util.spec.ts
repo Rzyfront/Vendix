@@ -1,4 +1,6 @@
 import {
+  PRINTED_STORE_ADDRESS_WHERE,
+  findUnrecognizedCity,
   pickEstablishmentAddress,
   resolvePrintedSellingAddress,
 } from './establishment-address.util';
@@ -38,6 +40,60 @@ describe('Dirección del establecimiento', () => {
     expect(
       codeOf({ city: 'Bogotá', state_province: 'Cundinamarca', municipality_code: '11001' }),
     ).toBe('11001');
+  });
+
+  // Crear o editar la tienda nunca guarda el código del municipio.
+  it.each([
+    ['Bogotá', 'Cundinamarca', '11001'],
+    ['Bogotá', 'Bogotá', '11001'],
+    ['Bogotá D.C.', 'Bogotá D.C.', '11001'],
+    ['Bogotá, D.C.', 'Cundinamarca', '11001'],
+    ['BOGOTA DC', 'Distrito Capital', '11001'],
+    ['Bogotá', null, '11001'],
+    ['Cartagena', 'Bolívar', '13001'],
+    ['Cúcuta', 'Norte de Santander', '54001'],
+    ['Cali', 'Valle', '76001'],
+    ['Santiago de Cali', 'Valle del Cauca', '76001'],
+    ['Buga', 'Valle del Cauca', '76111'],
+    ['Tumaco', 'Nariño', '52835'],
+    ['Carmen de Viboral', 'Antioquia', '05148'],
+    ['Carmen de Bolívar', 'Bolívar', '13244'],
+    ['Mompox', 'Bolívar', '13468'],
+    ['Ubaté', 'Cundinamarca', '25843'],
+    ['San Juan de Pasto', 'Nariño', '52001'],
+    ['Carmen de Chucurí', 'Santander', '68235'],
+    ['Sincé', 'Sucre', '70742'],
+    ['Mariquita', 'Tolima', '73443'],
+    ['San Andrés', 'Archipiélago de San Andrés, Providencia y Santa Catalina', '88001'],
+    ['Medellín', 'Antioquia', '05001'],
+  ])('«%s / %s» sin código es %s', (city, state_province, code) => {
+    expect(codeOf({ city, state_province, municipality_code: null })).toBe(code);
+  });
+
+  it.each([
+    ['Bogotá', 'Antioquia'],
+    ['Cartagena', 'Antioquia'],
+    ['Bolívar', 'Bolívar'],
+    ['San José', 'Antioquia'],
+    ['Buga', null],
+  ])('«%s / %s» no se adivina y se dice cuál ciudad falló', (city, state_province) => {
+    const typed = row({ city, state_province, municipality_code: null });
+    expect(pickEstablishmentAddress([typed])).toBeNull();
+    expect(findUnrecognizedCity([typed])).toBe(city);
+  });
+
+  it('sin calle o sin ciudad no culpa a la ciudad', () => {
+    expect(findUnrecognizedCity([])).toBeNull();
+    expect(findUnrecognizedCity([row({ address_line1: ' ', city: 'Xyz' })])).toBeNull();
+    expect(findUnrecognizedCity([row({ city: null, municipality_code: null })])).toBeNull();
+    expect(findUnrecognizedCity([row()])).toBeNull();
+  });
+
+  it('imprimir no trae los envíos a compradores sin cuenta', () => {
+    expect(PRINTED_STORE_ADDRESS_WHERE).toEqual({
+      user_id: null,
+      NOT: { type: 'shipping', is_primary: false },
+    });
   });
 
   it('un documento firmado se imprime con la dirección que se firmó', () => {

@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { DianNumberingRangeService } from './dian-numbering-range.service';
 
 jest.mock('../providers/dian-direct/dian-numbering-range.parser', () => ({
@@ -115,9 +116,11 @@ describe('DianNumberingRangeService — resoluciones archivadas', () => {
     expect(result.results[0].error?.code).toBe('INVOICING_RESOLUTION_008');
     expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
 
+    const other_prefix = { ...RANGE, prefix: 'DSRE', technical_key: null };
     expect(
       (service as any).matchLocal(
-        { ...RANGE, prefix: 'DSRE', technical_key: null },
+        other_prefix,
+        [other_prefix],
         [test_row],
         'support_document',
       ),
@@ -443,10 +446,10 @@ describe('DianNumberingRangeService — repartir entre tiendas en un solo paso (
     { id: 12, name: 'Tienda Sur' },
   ];
 
-  const build = (local_rows: any[] = [], assigned: number[] = []) => {
+  const build = (local_rows: any[] = [], assigned: number[] = [], ranges: any[] = [A, B]) => {
     (assertNoCrossTenantNumberingOverlap as jest.Mock).mockReset();
     (parseNumberingRangeResponse as jest.Mock).mockReturnValue({
-      ranges: [A, B],
+      ranges,
       element_names: [],
       outcome: 'ranges',
     });
@@ -454,7 +457,12 @@ describe('DianNumberingRangeService — repartir entre tiendas en un solo paso (
       $executeRaw: jest.fn(),
       $executeRawUnsafe: jest.fn(),
       invoice_resolutions: {
-        create: jest.fn(async ({ data }: any) => ({ id: 501, ...data })),
+        // Como la base: lo creado ya lo ve el siguiente rango del lote.
+        create: jest.fn(async ({ data }: any) => {
+          const created = { id: 501 + local_rows.length, ...data };
+          local_rows.push(created);
+          return created;
+        }),
         update: jest.fn(),
         findFirst: jest.fn(async ({ where }: any) => local_rows.find((r) => r.id === where.id)),
       },
@@ -506,7 +514,7 @@ describe('DianNumberingRangeService — repartir entre tiendas en un solo paso (
           store_id,
         })),
       } as any);
-    return { apply, tx, dian };
+    return { apply, tx, dian, prisma, service };
   };
 
   const saved = (over: Record<string, unknown> = {}) => ({
@@ -559,6 +567,64 @@ describe('DianNumberingRangeService — repartir entre tiendas en un solo paso (
     expect(tx.invoice_resolution_establishments.createMany.mock.calls[0][0].data).toEqual([
       { invoice_resolution_id: 7, store_id: 11, source: 'manual' },
     ]);
+  });
+
+  describe('una sola resolución de la DIAN con dos prefijos', () => {
+    const SUR = { ...B, resolution_number: A.resolution_number, range_to: 5000 };
+    const created = (tx: any) =>
+      tx.invoice_resolutions.create.mock.calls.map(([c]: any) => [c.data.prefix, c.data.store_id]);
+
+    it.each([
+      ['en el orden de la DIAN', [[A, 11], [SUR, 12]]],
+      ['en el orden contrario', [[SUR, 12], [A, 11]]],
+    ])('cada prefijo queda en su tienda, %s', async (_label, items) => {
+      const { apply, tx } = build([], [], [A, SUR]);
+      const result = await apply(...(items as Array<[any, number]>));
+
+      expect(result).toMatchObject({ applied: 2, failed: 0 });
+      expect(created(tx).sort()).toEqual([['NTE', 11], ['SUR', 12]]);
+    });
+
+    it.each([
+      ['sin usar', 0],
+      ['ya usada', 41],
+    ])('a la misma tienda: la otra numeración %s no se toca', async (_label, current_number) => {
+      const { apply, tx, prisma } = build([saved({ store_id: 11, current_number })], [], [A, SUR]);
+      const result = await apply([SUR, 11]);
+
+      expect(result.results[0]).toMatchObject({ ok: true, created: true });
+      expect(created(tx)).toEqual([['SUR', 11]]);
+      expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+      expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('pedido desde el panel de una tienda', () => {
+    const from_store = (service: any, dto: any) =>
+      RequestContextService.run({ organization_id: 9, store_id: 11 } as any, () =>
+        service.applyRangesFromStore(1, dto),
+      );
+    const item = { resolution_number: A.resolution_number, prefix: 'NTE' };
+
+    it.each([
+      ['a otra tienda', { ranges: [{ ...item, store_id: 12 }] }],
+      ['a sí misma', { ranges: [{ ...item, store_id: 11 }] }],
+      ['el lote a otra tienda', { store_id: 12, ranges: [item] }],
+    ])('no asigna numeraciones de la organización: %s', async (_label, dto) => {
+      const { service, tx, dian } = build([saved()]);
+      await expect(from_store(service, dto)).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_003',
+      });
+      expect(dian.queryNumberingRange).not.toHaveBeenCalled();
+      expect(tx.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+    });
+
+    it('sin elegir tienda trae la suya, como antes', async () => {
+      const { service, tx } = build();
+      const result = await from_store(service, { ranges: [item] });
+      expect(result).toMatchObject({ applied: 1, failed: 0 });
+      expect(tx.invoice_resolutions.create.mock.calls[0][0].data.store_id).toBe(11);
+    });
   });
 
   it('la misma numeración para dos tiendas se rechaza antes de consultar', async () => {

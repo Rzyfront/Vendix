@@ -117,6 +117,7 @@ import {
 } from '../../validators/customer-fiscal-identity.validator';
 import {
   ESTABLISHMENT_ADDRESS_SELECT,
+  ESTABLISHMENT_ADDRESS_WHERE,
   pickEstablishmentAddress,
 } from '../../utils/establishment-address.util';
 import {
@@ -2840,8 +2841,8 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     }
     const store_addresses = await this.prisma.withoutScope().addresses.findMany({
       where: {
+        ...ESTABLISHMENT_ADDRESS_WHERE,
         store_id: issuing_store_id,
-        user_id: null,
         stores: { organization_id: config.organization_id },
       },
       select: ESTABLISHMENT_ADDRESS_SELECT,

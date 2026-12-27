@@ -32,6 +32,7 @@ import {
 } from '../../print-formats/lib/pdf-print-design';
 import { resolvePaperDefinition } from '../../print-formats/print-templates/paper-defaults';
 import {
+  PRINTED_STORE_ADDRESS_WHERE,
   declaresSellingStore,
   formatEstablishmentAddress,
   resolvePrintedSellingAddress,
@@ -77,7 +78,7 @@ const INVOICE_PDF_INCLUDE = {
       logo_url: true,
       // Sin `take`: con NIT de la organización se elige la del local que vende.
       addresses: {
-        where: { user_id: null },
+        where: PRINTED_STORE_ADDRESS_WHERE,
         orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
       },
       store_settings: { select: { settings: true } },
@@ -444,7 +445,7 @@ export class InvoicePdfService {
             legal_name: true,
             logo_url: true,
             addresses: {
-              where: { user_id: null },
+              where: PRINTED_STORE_ADDRESS_WHERE,
               orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
             },
             store_settings: { select: { settings: true } },

@@ -275,6 +275,7 @@ describe('Organización con un solo NIT: dirección de la tienda que vende', () 
     expect(findMany.mock.calls[0][0].where).toEqual({
       store_id: 11,
       user_id: null,
+      type: { in: ['store_physical', 'branch_office', 'billing'] },
       stores: { organization_id: 1 },
     });
   });

@@ -136,6 +136,7 @@ describe('FiscalEstablishmentsService', () => {
     expect(store).toMatchObject({
       store_name: 'Tienda Norte',
       address: expect.stringContaining('Calle 1 # 2-3'),
+      unrecognized_city: null,
     });
     expect(store.documents[0]).toMatchObject({
       state: 'ready',

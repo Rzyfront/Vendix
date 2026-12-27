@@ -1,4 +1,5 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { DianConfigService } from '../../../store/invoicing/dian-config/dian-config.service';
 import { OrgDianConfigService } from './dian-config.service';
 
 /**
@@ -84,6 +85,59 @@ describe('OrgDianConfigService · un certificado para los tres documentos', () =
   it('la configuración de una tienda no reparte nada', async () => {
     const { update, findMany } = await upload(config({ store_id: 11 }), []);
     expect(findMany).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DianConfigService · el certificado que tramita Vendix también sirve para los tres', () => {
+  const upload = async (target: any, siblings: any[]) => {
+    const update = jest.fn(({ where, data }: any) => ({ ...target, id: where.id, ...data }));
+    const client = {
+      dian_configurations: {
+        findUnique: jest.fn().mockResolvedValue(target),
+        findMany: jest.fn().mockResolvedValue(siblings),
+        update,
+      },
+      $transaction: jest.fn(async (operations: any[]) => Promise.all(operations)),
+    };
+    const service = new DianConfigService(
+      { withoutScope: () => client } as any,
+      { encrypt: () => 'nueva-cifrada' } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+    );
+    await service.uploadIssuedCertificate({
+      config_id: target.id,
+      s3_key: 'cert/1.p12',
+      password: 'clave',
+      expiry: FUTURE,
+      certificate_info: { tax_id: NIT, fingerprint: 'nueva' } as any,
+    });
+    return { update, client };
+  };
+
+  it('lo copia a los documentos que no tienen y respeta el que tiene otro vigente', async () => {
+    const { update, client } = await upload(config({ certificate_s3_key: null }), [
+      config({ id: 2, certificate_s3_key: null, certificate_fingerprint: null }),
+      config({ id: 5, certificate_s3_key: 'cert/5.p12', certificate_fingerprint: 'propia' }),
+    ]);
+
+    expect(update.mock.calls.map(([call]) => call.where.id)).toEqual([1, 2]);
+    expect(update.mock.calls[0][0].data.certificate_provisioning_status).toBe('issued');
+    expect(update.mock.calls[1][0].data).toMatchObject({
+      certificate_s3_key: 'cert/1.p12',
+      certificate_password_encrypted: 'nueva-cifrada',
+      inherited_from_dian_configuration_id: 1,
+    });
+    expect(update.mock.calls[1][0].data).not.toHaveProperty('certificate_provisioning_status');
+    expect(client.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('en una configuración de tienda solo cambia esa', async () => {
+    const { update, client } = await upload(config({ store_id: 11 }), []);
+    expect(client.dian_configurations.findMany).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledTimes(1);
   });
 });

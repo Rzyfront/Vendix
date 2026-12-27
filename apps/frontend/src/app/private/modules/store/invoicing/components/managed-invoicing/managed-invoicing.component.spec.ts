@@ -22,6 +22,7 @@ describe('ManagedInvoicingComponent (QUI-1451)', () => {
       store_id: 11,
       store_name: 'Tienda Norte',
       address: 'Calle 1 # 2-3, Yopal, Casanare',
+      unrecognized_city: null,
       documents: [
         {
           axis: 'invoicing',
