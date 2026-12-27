@@ -188,7 +188,9 @@ describe('OrgEstablishmentsComponent (QUI-1451)', () => {
       target.documents[0] = { ...target.documents[0], state, fix_resolution_id: 8 };
       const { host } = create({ response: { ...RESPONSE, establishments: [target] } });
       const href =
-        host.querySelector('[data-testid="establishment"] a')?.getAttribute('href') ?? '';
+        host
+          .querySelector('[data-testid="establishment"] a[href*="/admin/invoicing/resolutions"]')
+          ?.getAttribute('href') ?? '';
       TestBed.resetTestingModule();
       return href;
     };
@@ -207,6 +209,19 @@ describe('OrgEstablishmentsComponent (QUI-1451)', () => {
     const { host, text } = create({ write: false });
     expect(host.querySelector('[data-testid="establishment"] a')).toBeNull();
     expect(text()).not.toContain('Traer numeraciones de la DIAN');
+  });
+
+  it('a la tienda sin dirección solo la corrige quien tiene permiso de cambio', () => {
+    const response = { ...RESPONSE, establishments: [store(12, 'Tienda Sur', false)] };
+    const fix = (write: boolean) => {
+      const { host, text } = create({ response, write });
+      const href = host.querySelector('[data-testid="fix-address"]')?.getAttribute('href') ?? null;
+      expect(text()).toContain('Dirección incompleta');
+      TestBed.resetTestingModule();
+      return href;
+    };
+    expect(fix(true)).toBe('/admin/stores');
+    expect(fix(false)).toBeNull();
   });
 
   it('con un NIT por tienda no muestra nada que administrar', () => {

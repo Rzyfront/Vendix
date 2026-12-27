@@ -599,6 +599,22 @@ describe('DianNumberingRangeService — repartir entre tiendas en un solo paso (
     });
   });
 
+  it.each([
+    ['sin usar', RANGE.range_from - 1],
+    ['ya usada', RANGE.range_from + 40],
+  ])('renovar con el mismo prefijo: dice qué resolución lo ocupa y no toca la guardada, %s', async (_label, current_number) => {
+    const RENEWED = { ...A, resolution_number: '18764000000009', technical_key: 'c'.repeat(64) };
+    const { apply, tx, prisma } = build([saved({ store_id: 11, current_number })], [], [A, RENEWED, B]);
+    const result = await apply([RENEWED, 11], [B, 11]);
+
+    expect(result).toMatchObject({ applied: 1, failed: 1 });
+    expect(result.results[0].error?.code).toBe('INVOICING_RESOLUTION_007');
+    expect(result.results[0].error?.message).toContain(`El prefijo NTE ya lo ocupa la resolución ${A.resolution_number}`);
+    expect(tx.invoice_resolutions.create.mock.calls.map(([c]: any) => c.data.prefix)).toEqual(['SUR']);
+    expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+    expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
+  });
+
   describe('pedido desde el panel de una tienda', () => {
     const from_store = (service: any, dto: any) =>
       RequestContextService.run({ organization_id: 9, store_id: 11 } as any, () =>

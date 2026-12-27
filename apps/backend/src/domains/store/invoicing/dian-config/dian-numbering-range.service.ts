@@ -845,6 +845,26 @@ export class DianNumberingRangeService {
       );
     }
 
+    // Renovación con el mismo prefijo: la fila guardada es de la autorización
+    // anterior y la base admite una sola por entidad, prefijo y tipo
+    // (`invoice_resolutions_entity_prefix_doctype_uidx`). Comparación exacta,
+    // como la del índice: solo se frena el alta que la base iba a rechazar.
+    const occupied_by = existing
+      ? undefined
+      : local_rows.find(
+          (row) =>
+            row.prefix === target.prefix && row.document_type === document_type,
+        );
+    if (occupied_by) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_007,
+        `El prefijo ${occupied_by.prefix} ya lo ocupa la resolución ${occupied_by.resolution_number}${
+          occupied_by.archived_at ? ', que está archivada' : ''
+        }. Solo se guarda una numeración por prefijo, así que la ${resolution_number} no se trajo y la guardada quedó igual. Si todavía no la has usado, edítala con los datos nuevos; si ya la usaste o está archivada, pide en la DIAN una numeración con otro prefijo.`,
+        { resolution_id: occupied_by.id, prefix: occupied_by.prefix, document_type },
+      );
+    }
+
     if (existing && selector.store_id !== undefined) {
       await this.assertOrAssignOwner(
         existing,

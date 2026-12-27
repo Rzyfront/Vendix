@@ -190,7 +190,7 @@ import { OrgSupportDocumentSetupComponent } from '../dian-config/org-support-doc
                           {{ store.store_name }}
                         </h3>
                         <p class="text-sm text-text-secondary break-words">{{ address(store) }}</p>
-                        @if (!store.address) {
+                        @if (canWrite() && !store.address) {
                           <a
                             routerLink="/admin/stores"
                             class="inline-flex min-h-11 items-center text-sm font-medium text-primary underline"
