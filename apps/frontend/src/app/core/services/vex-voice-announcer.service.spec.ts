@@ -41,6 +41,8 @@ describe('VexVoiceAnnouncerService (QUI-1446)', () => {
   let spoken: string[];
   let interrupt: jasmine.Spy;
   let info: jasmine.Spy;
+  let warning: jasmine.Spy;
+  let noAudio: boolean;
   let activeTurnId: ReturnType<typeof signal<string | null>>;
   let blockedTurnId: ReturnType<typeof signal<string | null>>;
   let service: VexVoiceAnnouncerService;
@@ -73,6 +75,8 @@ describe('VexVoiceAnnouncerService (QUI-1446)', () => {
       .createSpy('interrupt')
       .and.callFake(() => activeTurnId.set(null));
     info = jasmine.createSpy('info');
+    warning = jasmine.createSpy('warning');
+    noAudio = false;
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -86,7 +90,7 @@ describe('VexVoiceAnnouncerService (QUI-1446)', () => {
             },
           },
         },
-        { provide: ToastService, useValue: { info } },
+        { provide: ToastService, useValue: { info, warning } },
         {
           provide: VexTurnActivityService,
           useValue: {
@@ -103,7 +107,7 @@ describe('VexVoiceAnnouncerService (QUI-1446)', () => {
           provide: PanelMessageReadoutService,
           useValue: {
             readMessage: async (options: PanelMessageReadoutOptions) => {
-              if (!options.isCurrent()) return;
+              if (!options.isCurrent() || noAudio) return;
               options.onStartTurn('mine');
               activeTurnId.set('mine');
               spoken.push(options.text);
@@ -156,6 +160,18 @@ describe('VexVoiceAnnouncerService (QUI-1446)', () => {
     expect(claims().length).toBe(0);
   });
 
+  it('si no se pudo generar el audio, lo avisa una vez', async () => {
+    noAudio = true;
+    service.attach();
+    unsaid.set([turn]);
+    await flush();
+    claims()[0].flush({ data: { text: 'Listo.' } });
+    await flush();
+    expect(spoken).toEqual([]);
+    await later();
+    expect(warning).toHaveBeenCalledTimes(1);
+  });
+
   it('si otra pestaña ya lo dijo, no suena', async () => {
     service.attach();
     unsaid.set([turn]);
@@ -189,6 +205,7 @@ describe('VexVoiceAnnouncerService (QUI-1446)', () => {
     claims()[0].flush({ data: { text: 'Listo.' } });
     await flush();
     expect(spoken).toEqual([]);
+    expect(warning).not.toHaveBeenCalled();
     dialogs = [];
     await later();
     expect(spoken).toEqual(['Listo.']);

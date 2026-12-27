@@ -238,7 +238,12 @@ export class VexVoiceAnnouncerService {
         this.playback_id.set(id);
       },
     });
-    if (postponed && !started) this.held = { ...item, segments };
+    if (started) return;
+    if (postponed) this.held = { ...item, segments };
+    else if (mutes === this.mutes && this.activity.isWaiting(item.turn))
+      this.toast.warning(
+        'No se pudo leer el resumen en voz alta. El resultado está en la conversación.',
+      );
   }
 
   /** Empezó una venta o un cobro mientras hablaba: calla y lo dice después. */

@@ -44,6 +44,14 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
       expect(shown(result)).toEqual({ status: 'failed' });
     expect(shown({ success: true }, 'partially_applied').status).toBe('failed');
     expect(shown({ success: true }, 'applied').status).toBe('done');
+    // El servidor comprobó el cambio: una consulta fallida antes no lo anula.
+    expect(
+      shown({
+        success: true,
+        tool_failed: true,
+        execution: { outcome: 'completed_verified' },
+      }),
+    ).toEqual({ status: 'done' });
     // Una pregunta sigue siendo una pregunta aunque el turno se haya cortado.
     expect(
       shown({ cut_short: true, execution: { outcome: 'needs_user_input' } }),
@@ -56,14 +64,35 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
 
   it('una herramienta que quedó en error no se anuncia como «Listo»', async () => {
     const run = async (
-      ...calls: Array<[name: string, output: Record<string, unknown>]>
+      ...calls: Array<
+        [
+          name: string,
+          output: Record<string, unknown>,
+          args?: Record<string, unknown>,
+          rejected_fields?: string[],
+        ]
+      >
     ) => {
       async function* loop(): AsyncGenerator<AIStreamChunk, AgentResult> {
-        for (const [name, output] of calls)
+        for (const [name, output, args, rejected_fields] of calls) {
+          // Un rechazo por argumentos no muestra la llamada, solo su resultado.
+          if (args && !rejected_fields)
+            yield {
+              type: 'tool_call',
+              tool: { id: name, name, arguments: args },
+            };
           yield {
             type: 'tool_result',
-            tool: { id: name, name, summary: JSON.stringify(output) },
+            tool: {
+              id: name,
+              name,
+              summary: JSON.stringify(output),
+              ...(rejected_fields
+                ? { asked: { arguments: args, rejected_fields } }
+                : {}),
+            },
           };
+        }
         return {
           content: 'Esto es lo que encontré.',
           iterations: 2,
@@ -74,7 +103,10 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
       }
       const stream = withExecutionContract(loop());
       let step = await stream.next();
-      while (!step.done) step = await stream.next();
+      while (!step.done) {
+        expect(step.value.tool?.asked).toBeUndefined();
+        step = await stream.next();
+      }
       return closingOf(step.value);
     };
     const error = { error: 'Falló la consulta', error_code: 'SYS_ERROR' };
@@ -91,6 +123,72 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
         ['ventas', ok],
       ),
     ).toBeNull();
+
+    // Dos reportes distintos con la misma herramienta: uno falló, en
+    // cualquier orden.
+    const sales = { report: 'ventas', date_from: '2026-08-01' };
+    const stock = { report: 'inventario' };
+    expect(
+      await run(['get_report', error, sales], ['get_report', ok, stock]),
+    ).toBe('incomplete');
+    expect(
+      await run(['get_report', ok, stock], ['get_report', error, sales]),
+    ).toBe('incomplete');
+    const denied = { error: 'Sin permiso', error_code: 'FORBIDDEN' };
+    expect(
+      await run(['get_report', denied, sales], ['get_report', ok, stock]),
+    ).toBe('incomplete');
+    // El mismo reporte, repetido bien aunque haya otro en medio.
+    expect(
+      await run(
+        ['get_report', error, sales],
+        ['get_report', ok, stock],
+        ['get_report', ok, { date_from: '2026-08-01', report: 'ventas' }],
+      ),
+    ).toBeNull();
+
+    // Corrigió justo lo rechazado: es el mismo pedido.
+    const invalid = { error: 'Fecha', error_code: 'INVALID_ARGS' };
+    const bad = { report: 'ventas', date_from: 8 };
+    expect(
+      await run(
+        ['get_report', invalid, bad, ['date_from']],
+        ['get_report', ok, sales],
+      ),
+    ).toBeNull();
+    // Cambió otra cosa: es otro pedido y el primero sigue sin salir.
+    expect(
+      await run(
+        ['get_report', invalid, bad, ['date_from']],
+        ['get_report', ok, stock],
+      ),
+    ).toBe('incomplete');
+    // Le faltaba un dato y lo agregó.
+    expect(
+      await run(
+        ['get_report', invalid, { report: 'ventas' }],
+        ['get_report', ok, sales],
+      ),
+    ).toBeNull();
+
+    // Un script corregido para lo mismo es un reintento.
+    const script = (source_hash: string, purpose: string) => ({
+      source_hash,
+      purpose,
+      source_omitted: true,
+    });
+    expect(
+      await run(
+        ['run_code', error, script('a', 'ventas')],
+        ['run_code', ok, script('b', 'ventas')],
+      ),
+    ).toBeNull();
+    expect(
+      await run(
+        ['run_code', error, script('a', 'ventas')],
+        ['run_code', ok, script('b', 'inventario')],
+      ),
+    ).toBe('incomplete');
   });
 
   it('cuenta el paso actual y no inventa avance si no lo conoce', () => {

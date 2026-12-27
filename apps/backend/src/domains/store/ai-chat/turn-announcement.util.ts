@@ -53,7 +53,9 @@ export function closingOf(
     result.success === false ||
     result.exhausted === true ||
     result.cut_short === true ||
-    result.tool_failed === true ||
+    // Verified on the server: a query that failed on the way does not undo it.
+    (result.tool_failed === true &&
+      result.execution?.outcome !== 'completed_verified') ||
     result.plan_continue === true ||
     result.pending_continuation === true ||
     UNFINISHED_OUTCOMES.includes(result.execution?.outcome ?? '') ||
