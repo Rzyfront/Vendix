@@ -181,6 +181,7 @@ export class ExpensesService {
           approved_by_user: {
             select: { id: true, first_name: true, last_name: true },
           },
+          bank_account: { select: { id: true, name: true, bank_name: true } },
         },
       }),
       this.prisma.expenses.count({ where }),
@@ -208,6 +209,7 @@ export class ExpensesService {
         approved_by_user: {
           select: { id: true, first_name: true, last_name: true, email: true },
         },
+        bank_account: { select: { id: true, name: true, bank_name: true } },
       },
     });
 

@@ -110,6 +110,14 @@ const LOOKUPS: Readonly<Partial<Record<ImportTargetKey, readonly ImportRevertNod
   memberships: ['membership_plans'],
 };
 
+/** Whether this person has the «Deshacer» permission of the module of `node`, for what it created or updated. */
+export function canRevertNode(node: ImportRevertNode, can: (permission: string) => boolean): boolean {
+  const target = IMPORT_TARGET_KEYS.find((key) => key === node || LOOKUPS[key]?.includes(node));
+  return (
+    !!target && (['created', 'updated'] as const).some((action) => importRevertPermissions(target, action)?.every(can) ?? false)
+  );
+}
+
 /** What the server found in the store before the person chose anything. */
 export interface ImportRevertFound {
   nodes: ReadonlySet<ImportRevertNode>;

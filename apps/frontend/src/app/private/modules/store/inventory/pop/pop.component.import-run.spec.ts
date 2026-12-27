@@ -11,6 +11,7 @@ import { ProductsService } from '../../products/services/products.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { VexiUiHostRegistry } from '../../../../../core/services/vexi-ui-host.registry';
 import { BulkUploadLogService } from '../../bulk-uploads/services/bulk-upload-log.service';
@@ -97,6 +98,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
             activeFiscalAreas: () => [],
             userStore: () => store, // null: no localStorage
           } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => null } },
         { provide: DispatchNotesService, useValue: {} },
         { provide: VexiUiHostRegistry, useValue: { register: () => undefined, unregister: () => undefined } },
         { provide: BulkUploadLogService, useValue: bulkLog },

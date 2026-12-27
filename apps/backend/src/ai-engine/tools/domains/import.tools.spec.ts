@@ -180,7 +180,8 @@ function world(opts: { cap?: number } = {}) {
       return insertRun({ store_id, organization_id, user_id, origin: input.origin, context: input.context ?? null }) as any;
     }),
     cancel: jest.fn(async (publicId: string) => {
-      await prisma.import_runs.updateMany({ where: { public_id: publicId }, data: { status: 'cancelled' } });
+      const { import_runs } = prisma;
+      await import_runs.updateMany({ where: { public_id: publicId }, data: { status: 'cancelled' } });
       return {} as any;
     }),
   };
@@ -337,7 +338,7 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
 
       const started = await w.approve('import_start', { attachment_ids: [w.attach(1, 'clientes.xlsx')] }, ANA, 77);
 
-      expect(w.runs.create).toHaveBeenCalledWith({ origin: 'vex', context: undefined, analyze: false });
+      expect(w.runs.create).toHaveBeenCalledWith({ origin: 'vex', context: undefined });
       expect(started).toMatchObject({
         status: 'ready', can_confirm: true, requires_importer: false, handoff: null,
         modules: [{ module: 'Clientes', movement: 'create', create: 120, error: 0, total: 120 }],

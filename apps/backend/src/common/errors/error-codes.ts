@@ -6143,6 +6143,30 @@ export const ErrorCodes = {
       route: '/admin/invoicing/activation',
     },
   },
+  /** Otra configuración con el mismo NIT, software y tipo ya lo aprobó: se hereda. */
+  DIAN_TEST_SET_ALREADY_APPROVED: {
+    code: 'DIAN_TEST_SET_ALREADY_APPROVED',
+    httpStatus: 409,
+    devMessage:
+      'DIAN already approved this test set for the same NIT, software and document type; inherit the enablement instead of sending it',
+  },
+  /** The DIAN configuration type has no test set in Vendix yet (QUI-1426). */
+  DIAN_TEST_SET_011: {
+    code: 'DIAN_TEST_SET_011',
+    httpStatus: 422,
+    devMessage:
+      'There is no test set for this DIAN configuration type; nothing was sent to DIAN',
+  },
+  /**
+   * The numbering is not a TEST range of the document the set sends. Rejected
+   * even when unused: a real consecutive spent on a test is not recoverable.
+   */
+  DIAN_TEST_SET_012: {
+    code: 'DIAN_TEST_SET_012',
+    httpStatus: 422,
+    devMessage:
+      'The numbering resolution is not a test range of the document type this test set sends',
+  },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
     httpStatus: 422,
@@ -6484,6 +6508,13 @@ export const ErrorCodes = {
     code: 'BANK_RECONCILIATION_PERIOD_CLOSED',
     httpStatus: 409,
     devMessage: 'Esas fechas ya están conciliadas en esta cuenta.',
+  },
+  // QUI-1438: sin saber si la tienda la apagó, no se elige un flujo.
+  BANK_RECONCILIATION_SETTINGS_UNREADABLE: {
+    code: 'BANK_RECONCILIATION_SETTINGS_UNREADABLE',
+    httpStatus: 503,
+    devMessage:
+      'No pudimos leer la configuración de la conciliación bancaria. Intenta de nuevo.',
   },
   BANK_STATEMENT_PASSWORD_REQUIRED: {
     code: 'BANK_STATEMENT_PASSWORD_REQUIRED',
@@ -11109,6 +11140,30 @@ export const ErrorCodes = {
     code: 'CASH_SESSION_REQUIRED_001',
     httpStatus: 409,
     devMessage: 'Abre tu caja para registrar pagos.',
+  },
+  // QUI-1423: de dónde salió el dinero de un gasto.
+  EXPENSE_CASH_SESSION_REQUIRED: {
+    code: 'EXPENSE_CASH_SESSION_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'No tienes una caja abierta para mover este dinero. Abre una caja e intenta de nuevo.',
+  },
+  EXPENSE_CASH_SESSION_CHOICE_REQUIRED: {
+    code: 'EXPENSE_CASH_SESSION_CHOICE_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'Hay varias cajas abiertas y ninguna es tuya. Elige la caja o abre la tuya e intenta de nuevo.',
+  },
+  EXPENSE_PAY_BANK_ACCOUNT_REQUIRED: {
+    code: 'EXPENSE_PAY_BANK_ACCOUNT_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'Elige la cuenta bancaria de la que salió el dinero.',
+  },
+  EXPENSE_PAY_BANK_ACCOUNT_INVALID: {
+    code: 'EXPENSE_PAY_BANK_ACCOUNT_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta bancaria elegida no está disponible para esta tienda.',
   },
   CASH_REGISTER_LOCATION_REQUIRED_001: {
     code: 'CASH_REGISTER_LOCATION_REQUIRED_001',

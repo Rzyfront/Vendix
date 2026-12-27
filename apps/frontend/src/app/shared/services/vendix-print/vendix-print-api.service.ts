@@ -52,7 +52,7 @@ export class VendixPrintApiService {
 
   updatePrinter(
     id: number,
-    changes: Partial<Pick<PrintPrinter, 'name' | 'paper_width_mm' | 'is_active'>>,
+    changes: Partial<Pick<PrintPrinter, 'name' | 'paper_width_mm' | 'dpi' | 'is_active'>>,
   ): Observable<unknown> {
     return this.http.patch(`${this.baseUrl}/printers/${id}`, changes);
   }

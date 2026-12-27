@@ -82,6 +82,9 @@ pub struct Configured {
     pub paper_width_mm: u32,
     #[serde(default = "yes")]
     pub is_active: bool,
+    /// Resolución elegida en Vendix; sin ella decide la app.
+    #[serde(default)]
+    pub dpi: Option<u32>,
 }
 
 /// Una hoja para imprimir. `claim_id` identifica esta entrega: al reintentar
@@ -98,6 +101,9 @@ pub struct Sheet {
     pub copies: u32,
     #[serde(default = "eighty")]
     pub paper_width_mm: u32,
+    /// Resolución elegida en Vendix; sin ella decide la app.
+    #[serde(default)]
+    pub dpi: Option<u32>,
 }
 
 impl Sheet {
@@ -391,6 +397,24 @@ mod tests {
         let gone = &c["error_desvinculado"];
         let status = gone["status"].as_u64().unwrap() as u16;
         assert_eq!(answer(status, &gone.to_string()), Err(Trouble::Unlinked));
+    }
+
+    #[test]
+    fn reads_the_resolution_chosen_in_vendix_and_works_without_it() {
+        let c: Value = serde_json::from_str(include_str!("../../../contrato-v1-resolucion.json")).unwrap();
+        let api = Api {
+            http: Recorder::default(),
+        };
+        *api.http.answer.borrow_mut() = c["respuestas"]["printers"].clone();
+        let dpi: Vec<_> = api.printers("t").unwrap().iter().map(|p| p.dpi).collect();
+        assert_eq!(dpi, [Some(180), None]);
+        *api.http.answer.borrow_mut() = c["respuestas"]["claim"].clone();
+        let dpi: Vec<_> = api.claim("t", 3).unwrap().1.iter().map(|s| s.dpi).collect();
+        assert_eq!(dpi, [Some(180), None]);
+        // Un Vendix anterior no manda el campo.
+        let old: Value = serde_json::from_str(CONTRACT).unwrap();
+        *api.http.answer.borrow_mut() = old["respuestas"]["claim"].clone();
+        assert_eq!(api.claim("t", 3).unwrap().1[0].dpi, None);
     }
 
     #[test]

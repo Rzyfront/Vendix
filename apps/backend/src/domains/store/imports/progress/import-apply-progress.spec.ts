@@ -328,6 +328,7 @@ async function buildDiHarness(options: {
       atomicity: null,
       apply_order: null,
       cursor,
+      page_mark: null,
       column_movements: [],
       column_map: [],
       rows: makeRows(id, spec.target.slice(0, 3).toUpperCase(), spec.count, rowSeq),

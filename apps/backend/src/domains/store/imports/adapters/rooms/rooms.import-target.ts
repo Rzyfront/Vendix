@@ -29,6 +29,7 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
+import type { AdoptedRows, ImportAdoptionHook, InterruptedRows } from '../../match/import-interrupted';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { contextStoreId, rowError } from '../import-adapter.helpers';
 
@@ -156,7 +157,7 @@ const hasErrorCode = (error: unknown, code: string): boolean =>
  *   reserved the room; with a reservation or a night, `used_downstream`.
  * - Same gate as the controller: a store without `hospitality` loads nothing.
  */
-export class RoomsImportTarget implements ImportTargetHandler {
+export class RoomsImportTarget implements ImportTargetHandler, ImportAdoptionHook {
   private readonly logger = new Logger(RoomsImportTarget.name);
 
   readonly key = 'rooms' as const;
@@ -327,6 +328,38 @@ export class RoomsImportTarget implements ImportTargetHandler {
       }
     }
     return stagingRows.map((row) => results.get(row.id) as ApplyRowResult);
+  }
+
+  /**
+   * Rooms an interrupted page left (§13.4): the number is unique in the store,
+   * so the room with the number of the row that the page created is its own.
+   * One that somebody moved, or turned off, before «Continuar» goes to a person.
+   */
+  async adoptCreated({ unmatched, createdByPage }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const out: AdoptedRows = new Map();
+    if (unmatched.length === 0) return out;
+    const { store_id } = ctx.snapshot;
+    const codes = [...new Set(unmatched.flatMap((row) => text(row.data?.code)?.toLowerCase() ?? []))];
+    const found = await importScopedQueryRaw<{ id: number; code: string; unit_type_id: number; floor: string | null; zone: string | null; is_active: boolean }[]>(
+      ctx.tx,
+      importScopedSql`SELECT u."id"::int AS id, u."code", u."unit_type_id"::int AS unit_type_id, u."floor", u."zone", u."is_active"
+        FROM "lodging_units" u WHERE ${tenantSql({ store_id }, 'u')} AND lower(u."code") = ANY(${codes}::text[])`,
+    );
+    const own = await createdByPage('rooms', found.map((unit) => unit.id));
+    // The rooms are there: without them, `read` tells what the row asked for.
+    const catalog: RoomsCatalog = { ...(await this.catalog(ctx.tx, store_id, unmatched)), existing: new Map() };
+    const byCode = new Map(found.filter((unit) => own.has(unit.id)).map((unit) => [unit.code.trim().toLowerCase(), unit]));
+    for (const row of unmatched) {
+      const number = text(row.data?.code)?.toLowerCase();
+      const unit = number ? byCode.get(number) : undefined;
+      if (!number || !unit) continue;
+      byCode.delete(number);
+      const { room } = this.read(row.data, catalog);
+      const whole =
+        room !== null && unit.is_active && unit.unit_type_id === room.unit_type_id && (unit.floor ?? null) === room.floor && (unit.zone ?? null) === room.zone;
+      out.set(row.id, whole ? { row_id: BigInt(row.id), status: 'created', entity_id: unit.id } : null);
+    }
+    return out;
   }
 
   /**

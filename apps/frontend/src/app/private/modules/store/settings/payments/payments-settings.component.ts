@@ -4,6 +4,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../environments/environment';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
@@ -870,6 +871,15 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
   ]})
 export class PaymentsSettingsComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
+
+  /** El mismo permiso que exige la API para activar o configurar un método. */
+  readonly can_manage = computed(
+    () =>
+      this.auth.isOwner() ||
+      this.auth.hasPermission('store:payment_methods:manage'),
+  );
+
 // Signals
   payment_methods = signal<StorePaymentMethod[]>([]);
   available_payment_methods = signal<SystemPaymentMethod[]>([]);
@@ -1003,7 +1013,19 @@ export class PaymentsSettingsComponent implements OnInit {
         item.state === 'enabled' ? 'pause' : 'check-circle',
       variant: 'ghost',
       action: (item: CombinedPaymentMethod) => this.toggleMethod(item),
-      show: (item: CombinedPaymentMethod) => item.is_store_method},
+      show: (item: CombinedPaymentMethod) =>
+        this.can_manage() && !this.needsActivation(item) && item.is_store_method},
+    {
+      // QUI-1415: «Disponible» y «Config. Requerida» se activan desde su fila.
+      label: 'Activar',
+      icon: 'check-circle',
+      variant: 'ghost',
+      action: (item: CombinedPaymentMethod) => this.activateFromTable(item),
+      show: (item: CombinedPaymentMethod) =>
+        this.can_manage() &&
+        this.needsActivation(item) &&
+        item.store_payment_method?.system_payment_method?.is_active !== false,
+      disabled: () => this.enabling_method_id() !== null},
     {
       label: 'Editar',
       icon: 'edit',
@@ -1216,7 +1238,51 @@ onSearchChange(term: string): void {
         }});
   }
 
-  enableMethod(method: SystemPaymentMethod): void {
+  /** Filas que aún no se pueden usar: sin agregar, o agregadas sin configurar. */
+  private needsActivation(item: CombinedPaymentMethod): boolean {
+    return !item.is_store_method || item.state === 'requires_configuration';
+  }
+
+  /** QUI-1415: «Activar» en la tabla abre el mismo flujo que «+». */
+  activateFromTable(item: CombinedPaymentMethod): void {
+    const store_method = item.store_payment_method;
+    const method =
+      store_method?.system_payment_method ??
+      this.available_payment_methods().find((m) => m.id === item.id);
+    if (!method) return;
+
+    this.enableMethod(method, 'Activar');
+    if (store_method && this.show_config_modal()) {
+      this.prefillStoredConfig(store_method.custom_config);
+    }
+  }
+
+  /**
+   * Conserva lo que la tienda ya había escrito. Los secretos llegan
+   * enmascarados («****1234») y se dejan vacíos: guardarlos los dañaría.
+   */
+  private prefillStoredConfig(config?: Record<string, any> | null): void {
+    if (!config) return;
+    if (this.isBankTransferConfig()) {
+      if (Array.isArray(config['accounts'])) this.seedBankConfigAccounts(config);
+      return;
+    }
+    this.config_form.patchValue(
+      Object.fromEntries(
+        Object.entries(config).filter(
+          ([, value]) => !(typeof value === 'string' && value.startsWith('****')),
+        ),
+      ),
+    );
+  }
+
+  enableMethod(
+    method: SystemPaymentMethod,
+    verb: 'Agregar' | 'Activar' = 'Agregar',
+  ): void {
+    // Dos toques seguidos no abren dos confirmaciones ni lo agregan dos veces.
+    if (this.enabling_method_id() !== null) return;
+
     if (method.requires_config && method.config_schema) {
       // Open config modal for methods that need configuration
       this.config_method = method;
@@ -1226,16 +1292,20 @@ onSearchChange(term: string): void {
     }
 
     // Simple confirmation for methods without config
+    this.enabling_method_id.set(method.id);
+    // `confirmChoice` también avisa si la cierran con la X; `confirm` no
+    // respondería y la acción quedaría bloqueada.
     this.dialog_service
-      .confirm({
-        title: 'Agregar Método de Pago',
-        message: `¿Deseas agregar "${method.display_name}" como método de pago?`,
-        confirmText: 'Agregar',
+      .confirmChoice({
+        title: `${verb} Método de Pago`,
+        message: `¿Deseas ${verb.toLowerCase()} "${method.display_name}" como método de pago?`,
+        confirmText: verb,
         cancelText: 'Cancelar',
         confirmVariant: 'primary'})
-      .then((confirmed: boolean) => {
-        if (confirmed) {
-          this.enabling_method_id.set(method.id);
+      .then((outcome) => {
+        if (outcome !== 'confirm') {
+          this.enabling_method_id.set(null);
+        } else {
           this.payment_methods_service
             .enablePaymentMethod(method.id, {
               display_name: method.display_name})
@@ -1516,7 +1586,7 @@ onSearchChange(term: string): void {
   }
 
   saveConfigAndEnable(): void {
-    if (!this.config_method) return;
+    if (!this.config_method || this.config_saving()) return;
 
     // QUI-455: feedback explícito si el form es inválido. Antes solo salía
     // silenciosamente, dejando al usuario sin indicación de por qué

@@ -37,6 +37,7 @@ const CHARACTERIZATION_SPECS = [
   'src/domains/store/bulk-import/handlers/memberships-bulk-import.handler.spec.ts',
   'src/domains/store/bulk-import/handlers/menu-items-bulk-import.handler.spec.ts',
   'src/domains/store/accounting/journal-entries/journal-entries.import-entries.spec.ts',
+  'src/domains/store/accounting/journal-entries/journal-entries.import-entries-options.spec.ts',
   'src/domains/store/accounting/chart-of-accounts/chart-of-accounts.import-for-entity.spec.ts',
   'src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts',
 ];

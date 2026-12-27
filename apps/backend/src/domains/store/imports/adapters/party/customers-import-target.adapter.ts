@@ -50,6 +50,7 @@ import {
   type ExistingRawClient,
   type ExistingReadScope,
 } from '../../match/import-existing.reader';
+import { IMPORT_MATCHED_OTHER_STORE } from '../../match/import-existing.types';
 import type {
   ImportExistingDetail,
   ImportExistingHooks,
@@ -81,6 +82,20 @@ import {
 } from './party-import-target.adapter';
 
 const syn = profileSynonyms('customers');
+
+/** Columns of a customer an item keeps, and its undo compares. */
+export const CUSTOMER_TRACKED_COLUMNS = [
+  'first_name',
+  'last_name',
+  'legal_name',
+  'person_type',
+  'document_type',
+  'document_number',
+  'verification_digit',
+  'email',
+  'phone',
+  'state',
+] as const;
 
 export const CUSTOMER_DOCUMENT: PartyDocumentFields = {
   type: 'document_type',
@@ -166,13 +181,24 @@ export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
       where: `(d."balance" <> 0 OR d."held_balance" <> 0 OR EXISTS (SELECT 1 FROM "wallet_transactions" wt WHERE wt."wallet_id" = d."id"))`,
     },
     { table: 'withholding_calculations', column: 'customer_id', tenant: 'organization_id' },
-    // Segment members are only added by people (the import of segment
-    // members is deferred, §imports.deferred): no own items to skip.
+    // The segments this same import put the customer in are undone before the
+    // customer (the item of a membership is the customer itself); one a person
+    // added by hand is a use, also of a customer the import put in another.
     {
       table: 'crm_segment_members',
       column: 'customer_id',
       ref_column: 'segment_id',
       tenant: 'store_id',
+      own_items: { entity: 'crm_segment_members', column: 'customer_id' },
+    },
+    {
+      table: 'crm_segment_members',
+      column: 'customer_id',
+      ref_column: 'segment_id',
+      tenant: 'store_id',
+      where: `NOT EXISTS (SELECT 1 FROM "import_run_items" si JOIN "import_run_effects" sf ON sf."item_id" = si."id"
+        WHERE si."store_id" = d."store_id" AND si."entity" = 'crm_segment_members' AND si."entity_id" = d."customer_id"
+          AND sf."ref_table" = 'crm_segments' AND sf."ref_id" = d."segment_id")`,
     },
     {
       table: 'crm_customer_tags',
@@ -485,18 +511,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
       dependsOn: [],
       matchKeys: [['document_type', 'document_number'], ['email']],
       model: 'users',
-      columns: [
-        'first_name',
-        'last_name',
-        'legal_name',
-        'person_type',
-        'document_type',
-        'document_number',
-        'verification_digit',
-        'email',
-        'phone',
-        'state',
-      ],
+      columns: [...CUSTOMER_TRACKED_COLUMNS],
       // Only the document resolves an existing customer; the email is checked
       // apart against every user of the organization (see `validateRows`).
       matchTenant: 'organization_id',
@@ -678,8 +693,8 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         otherType.get(oneOfEach.get(document)?.id ?? 0)?.other
       );
     };
-    return new Map(
-      [...sameDocumentRows(rows, rowDocument)].map(([id, { row, other: first }]) => {
+    const repeats = new Map(
+      [...sameDocumentRows(rows, rowDocument)].map(([id, { row, other: first }]): [number, ImportRowIssue] => {
         const other = nothingNew(row) ?? first;
         const [own, theirs] = [factsOf(row), factsOf(other)];
         const both = own.type !== theirs.type;
@@ -692,9 +707,66 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
           : both
             ? `La ${fileRowOf(other, row)} trae el mismo número con otro tipo de documento: se crean dos clientes. Si es la misma persona, excluye una de las dos.`
             : `La ${fileRowOf(other, row)} trae el mismo documento: el cliente se crea una sola vez. Si es la misma persona, excluye una de las dos.`;
-        return [id, { field: 'document_number', code: this.fileRepeatCodes[0], message, severity: 'warning' as const }];
+        return [id, this.fileRepeat(message)];
       }),
     );
+    return new Map([...repeats, ...(await this.addressesLeftOut(scope))]);
+  }
+
+  private fileRepeat(message: string, field = 'document_number'): ImportRowIssue {
+    return { field, code: this.fileRepeatCodes[0], message, severity: 'warning' };
+  }
+
+  /**
+   * A customer of the store in several rows of a sheet is changed by one of
+   * them, the one the card keeps. The address of the others is not saved:
+   * both sides say which one, before loading.
+   */
+  private async addressesLeftOut(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
+    type Side = Pick<ImportFileRow, 'row_number' | 'data'>;
+    const pairs = await importScopedQueryRaw<{ kept: bigint | number; kept_row: number; kept_data: Side['data'] | null; user_id: number; id: bigint | number; row_number: number; data: Side['data'] | null }[]>(
+      this.rawClient(),
+      importScopedSql`
+        SELECT k."id" AS kept, k."row_number" AS kept_row, k."data" AS kept_data, k."existing_id" AS user_id, l."id", l."row_number", l."data"
+        FROM "import_staging_rows" k
+        JOIN "import_staging_rows" l ON l."run_id" = k."run_id" AND l."store_id" = k."store_id" AND l."table_id" = k."table_id"
+          AND l."match_key" = k."match_key" AND l."id" <> k."id" AND l."excluded" = false AND l."action" = 'skip'
+        WHERE ${tenantSql({ store_id: scope.store_id }, 'k')} AND k."run_id" = ${scope.run_id}
+          AND k."table_id"::text = ANY(${[...scope.table_ids]}::text[])
+          AND k."excluded" = false AND k."action" <> 'skip' AND k."existing_choice" IN ('update', 'replace')
+          AND k."existing_id" IS NOT NULL AND k."matched_by" IS NOT NULL AND k."matched_by" <> ${IMPORT_MATCHED_OTHER_STORE}
+        ORDER BY l."row_number", l."id"`,
+    );
+    const out = new Map<number, ImportRowIssue>();
+    if (pairs.length === 0) return out;
+    const saved = await importScopedQueryRaw<{ user_id: number; address_line_1: string | null; city: string | null }[]>(
+      this.rawClient(),
+      importScopedSql`SELECT a."user_id", a."address_line1" AS address_line_1, a."city" FROM "addresses" a
+        WHERE ${tenantSql({ store_id: scope.store_id }, 'a')} AND a."type" = 'shipping' AND a."user_id" = ANY(${[...new Set(pairs.map((p) => Number(p.user_id)))]}::int[])`,
+    );
+    const known = new Set(saved.map((address) => `${address.user_id}\n${addressPlace(address)}`));
+    const addressOf = (data: Side['data']) => `«${String(data.address_line_1).trim()}, ${String(data.city).trim()}»`;
+    const lost = new Map<number, Side[]>();
+    for (const pair of pairs) {
+      const data = pair.data ?? {};
+      const place = addressPlace(data);
+      if (place === null || place === addressPlace(pair.kept_data ?? {}) || known.has(`${pair.user_id}\n${place}`)) continue;
+      const kept = Number(pair.kept);
+      lost.set(kept, [...(lost.get(kept) ?? []), { row_number: Number(pair.row_number), data }]);
+      out.set(
+        Number(pair.id),
+        this.fileRepeat(`La dirección de esta fila, ${addressOf(data)}, no se guarda: del cliente que ya tienes solo se usa la fila ${pair.kept_row}. Si la necesitas, agrégala en su ficha.`, 'address_line_1'),
+      );
+    }
+    for (const [kept, rows] of lost) {
+      const [first, ...more] = rows;
+      const message =
+        more.length === 0
+          ? `La fila ${first.row_number} trae otra dirección de este cliente, ${addressOf(first.data)}, que no se guarda: solo se usa esta fila. Si la necesitas, agrégala en su ficha.`
+          : `Otras filas traen direcciones de este cliente que no se guardan: ${rows.slice(0, 3).map((row) => `${addressOf(row.data)} (fila ${row.row_number})`).join(', ')}${rows.length > 3 ? ` y ${rows.length - 3} más` : ''}. Solo se usa esta fila. Si las necesitas, agrégalas en su ficha.`;
+      out.set(kept, this.fileRepeat(message, 'address_line_1'));
+    }
+    return out;
   }
 
   homonymOf(data: Record<string, unknown>): ImportHomonym {
