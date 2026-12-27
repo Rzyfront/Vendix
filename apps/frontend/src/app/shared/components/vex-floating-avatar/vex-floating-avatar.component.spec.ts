@@ -56,7 +56,7 @@ class BlankPage {}
   imports: [VexFabClearDirective],
   template: `<div
     appVexFabClear
-    style="position: fixed; bottom: 0; left: 0; right: 0; height: 69px"
+    style="position: fixed; top: 671px; left: 0; right: 0; height: 69px"
   ></div>`,
 })
 class PageWithPaymentBar {}
