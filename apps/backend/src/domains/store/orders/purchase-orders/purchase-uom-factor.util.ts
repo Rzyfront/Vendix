@@ -247,6 +247,13 @@ export const PURCHASE_FACTOR_SELECT = {
   ...PURCHASE_UOM_RELATIONS_SELECT,
 } as const;
 
+interface ReceiptOrderLine extends LineUomIds {
+  id: number;
+  product_id: number | null;
+  product_variant_id: number | null;
+  products: PurchaseFactorProduct | null;
+}
+
 interface ReceiptNoteLine {
   id: number;
   product_id: number;
@@ -263,36 +270,32 @@ interface ReceiptNoteLine {
  */
 export async function receiptStockUnits(
   db: UomReader & {
-    purchase_order_items: { findMany: (args: any) => Promise<any[]> };
+    purchase_orders: { findFirst: (args: any) => Promise<any> };
   },
   purchase_order_id: number | null | undefined,
   lines: ReadonlyArray<ReceiptNoteLine>,
 ): Promise<Map<number, number>> {
-  const orderLines: Array<
-    LineUomIds & {
-      id: number;
-      product_id: number | null;
-      product_variant_id: number | null;
-      products: PurchaseFactorProduct | null;
-    }
-  > =
+  const order: { purchase_order_items: ReceiptOrderLine[] } | null =
     purchase_order_id == null || lines.length === 0
-      ? []
-      : await db.purchase_order_items.findMany({
-          where: {
-            purchase_order_id,
-            product_id: { in: lines.map((line) => line.product_id) },
-          },
+      ? null
+      : await db.purchase_orders.findFirst({
+          where: { id: purchase_order_id },
           select: {
-            id: true,
-            product_id: true,
-            product_variant_id: true,
-            purchase_uom_id: true,
-            stock_uom_id: true,
-            products: { select: PURCHASE_FACTOR_SELECT },
+            purchase_order_items: {
+              where: { product_id: { in: lines.map((line) => line.product_id) } },
+              select: {
+                id: true,
+                product_id: true,
+                product_variant_id: true,
+                purchase_uom_id: true,
+                stock_uom_id: true,
+                products: { select: PURCHASE_FACTOR_SELECT },
+              },
+              orderBy: { id: 'asc' },
+            },
           },
-          orderBy: { id: 'asc' },
         });
+  const orderLines = order?.purchase_order_items ?? [];
   const uoms = await loadLineUoms(db, orderLines);
   return new Map(
     lines.map((line) => {
