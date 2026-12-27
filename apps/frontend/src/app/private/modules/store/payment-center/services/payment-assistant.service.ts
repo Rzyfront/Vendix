@@ -9,6 +9,7 @@ import {
   AssistantSettingsUpdate,
   AssistantTestResult,
 } from '../interfaces/payment-assistant.interface';
+import { BankGuideProgress, BankGuideUpdate } from '../interfaces/bank-guide.interface';
 
 interface Envelope<T> {
   data: T;
@@ -44,6 +45,21 @@ export class PaymentAssistantService {
     return this.http
       .get<Envelope<AssistantConnectionStatus>>(`${this.base}/status`)
       .pipe(map((r) => r.data));
+  }
+
+  // ---------- QUI-1447 · «Conectar mi banco» ----------
+
+  bankGuide(): Observable<BankGuideProgress> {
+    return this.http.get<Envelope<BankGuideProgress>>(`${this.base}/bank-guide`).pipe(map((r) => r.data));
+  }
+
+  updateBankGuide(changes: BankGuideUpdate): Observable<BankGuideProgress> {
+    return this.http.patch<Envelope<BankGuideProgress>>(`${this.base}/bank-guide`, changes).pipe(map((r) => r.data));
+  }
+
+  /** Uploaded images that replace the built-in illustrations, by name. */
+  bankGuideImages(): Observable<Record<string, string>> {
+    return this.http.get<Envelope<Record<string, string>>>(`${this.base}/bank-guide/images`).pipe(map((r) => r.data ?? {}));
   }
 
   /** First poll without `since`; later polls send back the `since` the server returned. */

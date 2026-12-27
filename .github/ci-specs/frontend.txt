@@ -333,6 +333,7 @@
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
+**/organization/accounting/pages/payables/payables.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
 **/organization/inventory/pages/adjustments/**/*.spec.ts
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
@@ -352,6 +353,8 @@
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
 **/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts
+**/payment-center/interfaces/bank-guide.interface.spec.ts
+**/payment-center/pages/bank-guide-page/bank-guide-page.component.spec.ts
 **/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
@@ -846,6 +849,7 @@
 **/store/vex/state/vex-suggestions.util.spec.ts
 **/store/vex/state/vex-voice-mode.spec.ts
 **/store/withholding-tax/components/official-concepts-modal.component.spec.ts
+**/store/withholding-tax/components/purchase-withholding-notice.component.spec.ts
 **/stores/components/store-create-modal/store-create-modal.component.spec.ts
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts

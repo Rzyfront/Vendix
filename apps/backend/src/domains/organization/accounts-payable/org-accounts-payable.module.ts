@@ -14,6 +14,7 @@ import { ModuleFlowGuard } from '../../../common/guards/module-flow.guard';
 // `PrismaModule`), so a fresh instance behaves identically when a store
 // context is pinned via `runWithStoreContext`.
 import { AccountsPayableModule as StoreAccountsPayableModule } from '../../store/accounts-payable/accounts-payable.module';
+import { WithholdingTaxModule as StoreWithholdingTaxModule } from '../../store/withholding-tax/withholding-tax.module';
 import { ApAgingService } from '../../store/accounts-payable/services/ap-aging.service';
 import { ApSchedulingService } from '../../store/accounts-payable/services/ap-scheduling.service';
 import { ApBankExportService } from '../../store/accounts-payable/services/ap-bank-export.service';
@@ -46,6 +47,7 @@ import { OrgAccountsPayableService } from './org-accounts-payable.service';
     PrismaModule,
     ResponseModule,
     StoreAccountsPayableModule,
+    StoreWithholdingTaxModule,
     OrgAccountingModule,
   ],
   controllers: [OrgAccountsPayableController],

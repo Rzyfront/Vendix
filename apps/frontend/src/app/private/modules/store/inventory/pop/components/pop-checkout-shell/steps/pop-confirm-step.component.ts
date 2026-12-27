@@ -13,6 +13,7 @@ import { FiscalExplanationPanelComponent } from '../../fiscal-explanation-panel/
 import { PopCartState } from '../../../interfaces/pop-cart.interface';
 import { PopFiscalExplanation } from '../../../interfaces';
 import { PopPaymentPlan } from './pop-payment-step.component';
+import { PURCHASE_WITHHOLDING_WHERE } from '../../../../../withholding-tax/components/purchase-withholding-notice.component';
 import { formatFraction } from '../../../../../../../../shared/official-fiscal/official-fiscal.model';
 
 /**
@@ -37,6 +38,8 @@ import { formatFraction } from '../../../../../../../../shared/official-fiscal/o
 })
 export class PopConfirmStepComponent {
   private readonly currencyService = inject(CurrencyFormatService);
+
+  readonly withholdingWhere = PURCHASE_WITHHOLDING_WHERE;
 
   readonly cartState = input<PopCartState | null>(null);
   readonly supplierName = input('');

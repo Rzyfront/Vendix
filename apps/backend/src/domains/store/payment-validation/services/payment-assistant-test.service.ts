@@ -71,6 +71,7 @@ export class PaymentAssistantTestService {
       bank: string | null;
       parse_status: string;
       status_reason: string | null;
+      forwarder_authorized: boolean;
       received_at: Date;
     } | null = await this.prisma.bank_payment_notices.findFirst({
       where: { store_id: storeId, received_at: { gte: from } },
@@ -81,6 +82,7 @@ export class PaymentAssistantTestService {
         bank: true,
         parse_status: true,
         status_reason: true,
+        forwarder_authorized: true,
         received_at: true,
       },
     });
@@ -96,6 +98,7 @@ export class PaymentAssistantTestService {
     if (notice.status === 'discarded') {
       return { state: 'discarded', reason: notice.status_reason ?? null, received_at: receivedAt, ...at };
     }
+    const pendingSigner = notice.status_reason === 'unsigned' && signerPending(supportedBank(notice.bank));
     return {
       state: 'notice',
       notice_id: notice.id,
@@ -105,10 +108,12 @@ export class PaymentAssistantTestService {
       // From the reception verdict, not the current status (a notice linked by
       // hand becomes `assigned` but stays untrusted).
       trusted: !notice.status_reason,
-      untrusted_reason:
-        notice.status_reason === 'unsigned' && signerPending(supportedBank(notice.bank))
+      // The forwarder can be checked even when the bank signature cannot.
+      untrusted_reason: !pendingSigner
+        ? (notice.status_reason ?? null)
+        : notice.forwarder_authorized
           ? 'signer_pending'
-          : (notice.status_reason ?? null),
+          : 'forwarder_not_authorized',
       received_at: receivedAt,
       ...at,
     };
