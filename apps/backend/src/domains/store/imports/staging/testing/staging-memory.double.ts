@@ -110,6 +110,8 @@ export class MemoryDb {
     import_staging_rows: [],
     import_decisions: [],
     import_run_items: [],
+    categories: [],
+    brands: [],
   };
   /** Records the relation resolver finds (`lookup`), per entity. */
   readonly lookups: {
