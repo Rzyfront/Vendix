@@ -13,17 +13,32 @@ describe('asiento de una devolución sin devolver dinero', () => {
   type Entry = [source_type: string, source_id: number, amount: number];
 
   /** Pedido 8, línea 801, con las decisiones 4 y 5. */
-  function build(opts: { sale_cost?: boolean; entries?: Entry[] } = {}) {
+  function build(
+    opts: { sale_cost?: boolean; entries?: Entry[]; dish?: boolean; booked?: [string, number]; pending?: boolean } = {},
+  ) {
+    const find = (table: 'books' | 'tray') =>
+      jest.fn(async ({ where }: any) => {
+        if (table === 'books' && !opts.booked && opts.sale_cost !== false) return { id: 1 };
+        if (!opts.booked || (table === 'tray') !== !!opts.pending) return null;
+        const [type, id] = opts.booked;
+        const hit = where.OR.some(
+          (s: any) => s.source_type === type && (s.source_id.in ? s.source_id.in.includes(id) : s.source_id === id),
+        );
+        return hit ? { id: 1 } : null;
+      });
     const db = {
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       refund_items: { findMany: jest.fn().mockResolvedValue([]) },
       order_return_decisions: {
-        findFirst: jest.fn().mockResolvedValue({ order_id: 8 }),
+        findFirst: jest.fn().mockResolvedValue({ order_id: 8, order_item_id: 801 }),
         findMany: jest.fn().mockResolvedValue([{ id: 4, order_item_id: 801 }, { id: 5, order_item_id: 801 }]),
       },
+      order_items: { findMany: jest.fn().mockResolvedValue(opts.dish ? [{ id: 801 }] : []) },
+      kitchen_tickets: { findMany: jest.fn().mockResolvedValue([{ id: 60 }, { id: 61 }]) },
+      order_fulfillment_schedules: { findMany: jest.fn().mockResolvedValue([{ id: 40 }]) },
       accounting_entries: {
-        findFirst: jest.fn().mockResolvedValue(opts.sale_cost === false ? null : { id: 1 }),
+        findFirst: find('books'),
         findMany: jest.fn().mockResolvedValue(
           (opts.entries ?? []).map(([source_type, source_id, amount]) => ({
             source_type, source_id, total_debit: String(amount),
@@ -31,7 +46,7 @@ describe('asiento de una devolución sin devolver dinero', () => {
         ),
       },
       accounting_entry_failures: {
-        findFirst: jest.fn().mockResolvedValue(null),
+        findFirst: find('tray'),
         findMany: jest.fn().mockResolvedValue([]),
       },
     };
@@ -114,6 +129,37 @@ describe('asiento de una devolución sin devolver dinero', () => {
       });
       const same = build({ sale_cost: false, entries: [['return_decision.delivered', 5, 40]] });
       expect(await same.onReturnDecisionCost(returned)).toBeNull();
+    });
+  });
+
+  /**
+   * Como dueño de un restaurante, quiero que un plato devuelto sin devolver el dinero regrese
+   * su costo, para que el costo de ventas sea el de lo que de verdad se vendió.
+   */
+  describe('lo que volvió es un plato: su costo entró por la cocina, no con la venta', () => {
+    const returned = { ...EVENT, movement: 'returned' as const };
+    const whole = { lines: [{ debit_amount: 40, credit_amount: 0 }, { debit_amount: 0, credit_amount: 40 }] };
+
+    it.each([
+      ['enviado a cocina', 'kitchen.fired', 60, false],
+      ['pedido programado', 'scheduled_order.produced', 40, false],
+      ['su asiento espera en la bandeja', 'kitchen.fired', 61, true],
+    ] as const)('%s: regresa completo, también al reintentar', async (_case, type, id, pending) => {
+      const service = build({ dish: true, booked: [type, id], pending });
+      const entry = await service.onReturnDecisionCost(returned);
+      expect(entry).toMatchObject({ source_type: 'return_decision.returned', ...whole });
+      expect((service as any).entry_failure_service.recordSkip).not.toHaveBeenCalled();
+      expect(await service.retryHoldReason(entry as any)).toBeNull();
+      expect(await service.postRetriedEntry(entry as any)).toMatchObject(whole);
+    });
+
+    it('si la cocina no cargó su costo, no resta nada', async () => {
+      expect(await build({ dish: true, sale_cost: false }).onReturnDecisionCost(returned)).toBeNull();
+    });
+
+    it('el costo de un plato no sirve para otro producto del mismo pedido', async () => {
+      const service = build({ dish: false, booked: ['kitchen.fired', 60] });
+      expect(await service.onReturnDecisionCost(returned)).toBeNull();
     });
   });
 

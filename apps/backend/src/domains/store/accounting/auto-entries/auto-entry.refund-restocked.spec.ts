@@ -27,14 +27,19 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
         findFirst: jest.fn().mockResolvedValue(books.note ?? null),
         // Las de la venta, o las devoluciones de cliente del pedido.
         findMany: jest.fn(async ({ where }: any) =>
-          where.subtype === 'customer_return' ? (books.return_notes ?? []) : [{ id: 70 }],
+          where.subtype === 'customer_return' || where.id ? (books.return_notes ?? []) : [{ id: 70 }],
         ),
       },
       order_items: {
-        findMany: jest.fn().mockResolvedValue([
-          { id: 801, product_id: 1, product_variant_id: null },
-          { id: 802, product_id: 2, product_variant_id: null },
-        ]),
+        // Ninguna de las dos es un plato de cocina.
+        findMany: jest.fn(async ({ where }: any) =>
+          where.inventory_consumed_at_fire
+            ? []
+            : [
+                { id: 801, product_id: 1, product_variant_id: null },
+                { id: 802, product_id: 2, product_variant_id: null },
+              ],
+        ),
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       refund_items: { findMany: jest.fn().mockResolvedValue([{ refund_id: 31, order_item_id: 801 }]) },
@@ -382,6 +387,48 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
         source_type: 'dispatch_note.void', ...lines(2000),
       });
       expect(await build({ note: ofOrder }).service.onDispatchNoteVoided(RETURN)).toMatchObject(lines(3000));
+    });
+
+    /**
+     * Como contador, quiero que anular una entrega solo reste el costo que ella cargó, para
+     * que una venta hecha con la contabilidad apagada no deje costo negativo.
+     */
+    describe('anular una entrega', () => {
+      const VOID = { ...RETURN, direction: 'outbound', subtype: 'customer_delivery' };
+      const own = { subtype: 'customer_delivery', order_id: null };
+      const withOrder = { ...own, order_id: 8 };
+
+      it.each([['suelta', own], ['con pedido', withOrder]])('%s y con su costo cargado: lo reversa', async (_case, note) => {
+        const { service, db } = build({ note });
+        expect(await service.onDispatchNoteVoided(VOID)).toMatchObject({
+          source_type: 'dispatch_note.void', source_id: 90, ...lines(3000),
+        });
+        const { OR } = db.accounting_entries.findFirst.mock.calls[0][0].where;
+        // Cuenta la suya, no la remisión 70 del mismo pedido.
+        expect(OR.filter((s: any) => s.source_type === 'dispatch_note.delivered')).toEqual([
+          { source_type: 'dispatch_note.delivered', source_id: 90 },
+        ]);
+      });
+
+      it.each([['suelta', own], ['con pedido', withOrder]])(
+        '%s y sin costo cargado: no resta nada, deja constancia y el reintento tampoco lo mete',
+        async (_case, note) => {
+          const { service } = build({ entry: null, note });
+          expect(await service.onDispatchNoteVoided(VOID)).toBeNull();
+          expect(service.createAutoEntry).not.toHaveBeenCalled();
+          const [[skip]] = service.entry_failure_service.recordSkip.mock.calls;
+          expect(skip).toMatchObject({ cause: 'SKIPPED_SALE_COST_NOT_BOOKED', source_id: 90 });
+          expect(await service.retryHoldReason(skip.event_payload)).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
+        },
+      );
+
+      it('anular una recepción de compra sigue igual', async () => {
+        const { service, db } = build({ entry: null });
+        expect(
+          await service.onDispatchNoteVoided({ ...RETURN, subtype: 'purchase_receipt' }),
+        ).toMatchObject(lines(3000));
+        expect(db.dispatch_notes.findFirst).not.toHaveBeenCalled();
+      });
     });
 
     it('una recepción de compra no pasa por esta comprobación', async () => {

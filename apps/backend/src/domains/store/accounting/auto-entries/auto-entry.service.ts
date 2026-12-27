@@ -668,7 +668,8 @@ const ENTRY_WAITS_FOR: Record<string, readonly string[]> = {
 /**
  * QUI-1419 — asientos que regresan el costo de una venta: entran bajo el candado de
  * devoluciones del pedido y hasta el costo que de verdad se cargó. `dispatch_note.void`
- * es anular una devolución de cliente: deshace lo que ella regresó, no más.
+ * es anular una devolución de cliente (deshace lo que ella regresó, no más) o una entrega
+ * (regresa el costo que ella cargó).
  */
 const RETURNED_COST_SOURCES: readonly string[] = [
   'refund.restocked',
@@ -682,6 +683,8 @@ const RETURNED_COST_SOURCES: readonly string[] = [
 interface ReturnedCostSale {
   order_id: number | null;
   sale_note_id: number | null;
+  /** Se anula la entrega misma (`sale_note_id`), no una devolución de cliente. */
+  voids_delivery?: boolean;
 }
 
 const AWAITED_ENTRY_NAME: Record<string, string> = {
@@ -2293,7 +2296,7 @@ export class AutoEntryService {
 
   private static noCostToReturn(event: AutoEntryEventData): string {
     return event.source_type === 'dispatch_note.void'
-      ? 'La devolución de esta remisión no tiene asiento de costo: no hay costo que reversar.'
+      ? 'Esta remisión no tiene asiento de costo: no hay costo que reversar.'
       : 'La venta no tiene asiento de costo: no hay costo que devolver.';
   }
 
@@ -2304,13 +2307,24 @@ export class AutoEntryService {
     const db = this.prisma.withoutScope();
     if (source_type === 'dispatch_note.received' || source_type === 'dispatch_note.void') {
       const note = await db.dispatch_notes.findFirst({
-        where: { id: source_id, store: { organization_id }, subtype: 'customer_return' },
+        where: {
+          id: source_id,
+          store: { organization_id },
+          subtype:
+            source_type === 'dispatch_note.void'
+              ? { in: ['customer_return', 'customer_delivery'] }
+              : 'customer_return',
+        },
         select: {
+          subtype: true,
           order_id: true,
           related_dispatch_id: true,
           related_dispatch: { select: { order_id: true } },
         },
       });
+      if (note?.subtype === 'customer_delivery') {
+        return { order_id: note.order_id, sale_note_id: source_id, voids_delivery: true };
+      }
       const order_id = note?.order_id ?? note?.related_dispatch?.order_id ?? null;
       const sale_note_id = note?.related_dispatch_id ?? null;
       // Sin pedido ni remisión de origen no se sabe de qué venta es: sigue como antes.
@@ -11226,14 +11240,11 @@ export class AutoEntryService {
   private async returnableCost(event: AutoEntryEventData, sale: ReturnedCostSale): Promise<number> {
     const { organization_id, source_type } = event;
     const source_id = event.source_id!;
-    const { order_id, sale_note_id } = sale;
-    const is_booked = order_id
-      ? await this.saleCostIsBooked(organization_id, order_id)
-      : sale_note_id !== null &&
-        (await this.costEntryExists(organization_id, [
-          { source_type: 'dispatch_note.delivered', source_id: sale_note_id },
-        ]));
-    if (is_booked) return Infinity;
+    const { order_id, voids_delivery } = sale;
+    if (await this.saleCostIsBooked(organization_id, sale)) return Infinity;
+    if (order_id && (await this.dishCostIsBooked(event, order_id, voids_delivery))) return Infinity;
+    // Una entrega con reposiciones o devoluciones no se puede anular: solo cuenta su costo.
+    if (voids_delivery) return 0;
     if (source_type === 'dispatch_note.void') {
       const received = await this.costEntryAmounts(organization_id, [
         { source_type: 'dispatch_note.received', source_id: { in: [source_id] } },
@@ -11318,17 +11329,19 @@ export class AutoEntryService {
   }
 
   /**
-   * Líneas del pedido que volvieron a la bodega en cada devolución de cliente por remisión.
+   * Líneas del pedido que movió cada remisión: por defecto, las devoluciones de cliente.
    * Se reconocen como al mover su inventario: por la línea y, si no la dice, por el producto.
    */
   private async returnNoteLines(
     organization_id: number,
     order_id: number,
+    /** Solo esta remisión, sea devolución o entrega. */
+    note_id?: number,
   ): Promise<Map<number, Set<number>>> {
     const db = this.prisma.withoutScope();
     const notes = await db.dispatch_notes.findMany({
       where: {
-        subtype: 'customer_return',
+        ...(note_id === undefined ? { subtype: 'customer_return' } : { id: note_id }),
         store: { organization_id },
         OR: [{ order_id }, { related_dispatch: { order_id } }],
       },
@@ -11396,8 +11409,19 @@ export class AutoEntryService {
    * ¿El costo de esta venta está en los libros, o en la bandeja por entrar? Algunas
    * ventas sacan inventario sin asiento de costo (pago digital confirmado después,
    * cuentas separadas): devolverles un costo que nunca se cargó dejaría costo negativo.
+   * Al anular una entrega cuenta su propio asiento, no el de otra entrega del pedido.
    */
-  private async saleCostIsBooked(organization_id: number, order_id: number): Promise<boolean> {
+  private async saleCostIsBooked(
+    organization_id: number,
+    { order_id, sale_note_id, voids_delivery }: ReturnedCostSale,
+  ): Promise<boolean> {
+    const own_note =
+      sale_note_id === null
+        ? []
+        : [{ source_type: 'dispatch_note.delivered', source_id: sale_note_id }];
+    if (!order_id) {
+      return own_note.length > 0 && this.costEntryExists(organization_id, own_note);
+    }
     const db = this.prisma.withoutScope();
     const [notes, productions] = await Promise.all([
       db.dispatch_notes.findMany({
@@ -11411,8 +11435,70 @@ export class AutoEntryService {
     ]);
     return this.costEntryExists(organization_id, [
       { source_type: 'order.completed', source_id: order_id },
-      { source_type: 'dispatch_note.delivered', source_id: { in: notes.map((n) => n.id) } },
+      ...(voids_delivery
+        ? own_note
+        : [{ source_type: 'dispatch_note.delivered', source_id: { in: notes.map((n) => n.id) } }]),
       { source_type: 'production.sale_cogs', source_id: { in: productions.map((p) => p.id) } },
+    ]);
+  }
+
+  /**
+   * ¿El costo del plato que vuelve está en los libros? Un plato no entra con la venta: entra
+   * al enviarlo a cocina o al producir el pedido programado. Se mira solo si lo que vuelve
+   * salió por ahí: el asiento de un plato no dice nada de otro producto del mismo pedido.
+   */
+  private async dishCostIsBooked(
+    { organization_id, source_type, source_id }: AutoEntryEventData,
+    order_id: number,
+    voids_delivery?: boolean,
+  ): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    let lines: number[] = [];
+    if (source_type === 'order_item.restocked') {
+      lines = [source_id!];
+    } else if (source_type === 'return_decision.returned') {
+      const decision = await db.order_return_decisions.findFirst({
+        where: { id: source_id!, order_id },
+        select: { order_item_id: true },
+      });
+      if (decision) lines = [decision.order_item_id];
+    } else if (source_type === 'dispatch_note.received' || voids_delivery) {
+      const notes = await this.returnNoteLines(organization_id, order_id, source_id!);
+      lines = [...(notes.get(source_id!) ?? [])];
+    }
+    if (lines.length === 0) return false;
+    const dishes = await db.order_items.findMany({
+      where: { id: { in: lines }, inventory_consumed_at_fire: true },
+      select: { id: true },
+    });
+    if (dishes.length === 0) return false;
+    const [tickets, schedules] = await Promise.all([
+      // Un envío a varias estaciones deja un solo asiento, en la primera comanda. Lo cargado
+      // a una habitación cambió de pedido, pero sus comandas siguen en el de origen.
+      db.kitchen_tickets.findMany({
+        where: {
+          store: { organization_id },
+          OR: [
+            { order_id },
+            {
+              order: {
+                kitchen_tickets: {
+                  some: { items: { some: { order_item_id: { in: dishes.map((d) => d.id) } } } },
+                },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+      }),
+      db.order_fulfillment_schedules.findMany({
+        where: { order_id, store: { organization_id } },
+        select: { id: true },
+      }),
+    ]);
+    return this.costEntryExists(organization_id, [
+      { source_type: 'kitchen.fired', source_id: { in: tickets.map((t) => t.id) } },
+      { source_type: 'scheduled_order.produced', source_id: { in: schedules.map((s) => s.id) } },
     ]);
   }
 
@@ -11632,9 +11718,9 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     };
-    return data.subtype === 'customer_return'
-      ? this.createReturnedCostEntry(event_data)
-      : this.createAutoEntry(event_data);
+    return data.subtype === 'purchase_receipt'
+      ? this.createAutoEntry(event_data)
+      : this.createReturnedCostEntry(event_data);
   }
 
   /**
