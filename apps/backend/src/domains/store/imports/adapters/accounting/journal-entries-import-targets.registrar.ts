@@ -7,7 +7,7 @@ import { FiscalPeriodsService } from '../../../accounting/fiscal-periods/fiscal-
 import { JournalEntriesService } from '../../../accounting/journal-entries/journal-entries.service';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ChartOfAccountsImportTarget } from './chart-of-accounts.import-target';
-import { JournalEntriesImportTarget } from './journal-entries.import-target';
+import { JournalEntriesImportTarget, type OrgStockReader } from './journal-entries.import-target';
 import { OpeningBalancesImportTarget } from './opening-balances.import-target';
 
 /**
@@ -45,6 +45,12 @@ export class JournalEntriesImportTargetsRegistrar implements OnModuleInit {
         () => {
           const opening = this.registry.get('opening_balances');
           return opening instanceof OpeningBalancesImportTarget ? opening : null;
+        },
+        undefined,
+        undefined,
+        () => {
+          const stock = this.registry.get('org_inventory_adjustments');
+          return stock?.affectedStoreIds ? (stock as OrgStockReader) : null;
         },
       ),
     );

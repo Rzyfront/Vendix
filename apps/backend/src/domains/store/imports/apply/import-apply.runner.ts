@@ -729,6 +729,8 @@ export class ImportApplyRunner {
       // Fail closed: a movement the handler does not declare is denied.
       if (!importPermissionsSatisfied(granted, handler.requiredPermission[movement])) return false;
     }
+    const besides = (await handler.loadPermissions?.({ organization_id: run.organization_id, store_id: run.store_id })) ?? [];
+    if (!besides.every((permission) => granted.includes(permission))) return false;
     const counts = chosen && table.column_movements.some((movement) => STOCK_MOVEMENTS.has(movement));
     for (const movement of [...table.column_movements, ...(counts ? [IMPORT_CHOSEN_STOCK_MOVEMENT] : [])]) {
       if (STOCK_MOVEMENTS.has(movement) && !importCanLoad(STOCK_TARGET, movement, granted)) {

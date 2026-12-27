@@ -54,7 +54,6 @@ const plan = (data: Data[], extra: Partial<JournalPlanInput> = {}): JournalPlan 
     calendar: { periods: OPEN, locked_years: new Set(), declarations: [] } as JournalPlanInput['calendar'],
     may_create: true,
     may_void: true,
-    may_void_shared: true,
     shared_stores: null,
     accounting_excluded: false,
     not_ready: [],
@@ -203,6 +202,14 @@ describe('u3-11 · asientos históricos, reglas de §6.5', () => {
       expect([codes(out), out.create_periods, out.entries.length]).toEqual([['period_missing', 'period_missing'], [], 1]);
     });
 
+    it('al cargar, un periodo que la tarjeta no mostró vuelve a preguntar y no se crea ninguno', () => {
+      const file = [...pair('JUL', 10, '01/07/2026'), ...pair('AGO', 10, '01/08/2026')];
+      const load = (new_periods: string[]) =>
+        plan(file, { decisions: { period: 'create' }, answered: { cutoff_date: null, new_periods, periods: [], groups: [] } });
+      expect(load(['Julio 2026'])).toMatchObject({ pending: { kind: 'period' }, create_periods: [] });
+      expect(load(['Julio 2026', 'Agosto 2026'])).toMatchObject({ pending: null, create_periods: [{ name: 'Julio 2026' }, { name: 'Agosto 2026' }] });
+    });
+
     it('sin permiso para crear periodos no se ofrece: el asiento queda por fuera y lo dice', () => {
       const p = plan(pair('JUL', 10, '01/07/2026'), { may_create: false });
       expect(p.cards).toEqual([]);
@@ -217,7 +224,7 @@ describe('u3-11 · asientos históricos, reglas de §6.5', () => {
       expect(codes(p)).toEqual(['opening_overlap']);
       expect(plan(file, { opening_cutoff: '2026-09-30', decisions: { opening_overlap: 'load_anyway' } }).entries).toHaveLength(2);
       // The load finds a later opening than the one the person accepted: it asks again.
-      const later = plan(file, { opening_cutoff: '2026-10-31', decisions: { opening_overlap: 'load_anyway' }, answered: { cutoff_date: '2026-09-30', periods: [], groups: [] } });
+      const later = plan(file, { opening_cutoff: '2026-10-31', decisions: { opening_overlap: 'load_anyway' }, answered: { cutoff_date: '2026-09-30', new_periods: [], periods: [], groups: [] } });
       expect(later.pending?.kind).toBe('opening_overlap');
     });
 
@@ -231,7 +238,7 @@ describe('u3-11 · asientos históricos, reglas de §6.5', () => {
       });
       expect(plan(file, { autos, decisions: { auto_entries_overlap: 'exclude' } })).toMatchObject({ pending: null, entries: [{ reference: 'SEP' }], excluded: [{ code: 'auto_entries_overlap' }] });
       expect(plan(file, { autos, decisions: { auto_entries_overlap: 'import_anyway' } }).entries).toHaveLength(2);
-      const loading = plan(file, { autos, decisions: { auto_entries_overlap: 'import_anyway' }, answered: { cutoff_date: null, periods: [9], groups: [] } });
+      const loading = plan(file, { autos, decisions: { auto_entries_overlap: 'import_anyway' }, answered: { cutoff_date: null, new_periods: [], periods: [9], groups: [] } });
       expect(loading.pending?.kind).toBe('auto_entries_overlap');
     });
   });
@@ -250,7 +257,7 @@ describe('u3-11 · doble conteo con el inventario inicial (§6.5.1)', () => {
   const bare = (value: string): string => value.replace(/~[0-9a-f]{12}/, '');
   const values = (p: JournalPlan): string[] => card(p, 'auto_entries_overlap').options.map((o) => o.value);
   const bareValues = (p: JournalPlan): string[] => values(p).map(bare);
-  const answered = (groups: string[]) => ({ cutoff_date: null, periods: [], groups });
+  const answered = (groups: string[]) => ({ cutoff_date: null, new_periods: [], periods: [], groups });
 
   it('compra histórica + carga inicial iguales: revertir la carga deja el inventario contado una vez', () => {
     const p = plan(PURCHASE, { stock: stockOf([group('r1s1', 1_000)]) });
@@ -312,19 +319,19 @@ describe('u3-11 · doble conteo con el inventario inicial (§6.5.1)', () => {
     expect(bareValues(plan(sale, { stock: stockOf([group('r1s1', 1_000)]) }))).toEqual(['keep']);
   });
 
-  it('las cargas de otra tienda piden el permiso de la organización, y se puede elegir solo la propia', () => {
+  it('en contabilidad de la organización, sin permiso para anular no se ofrece revertir ninguna carga, ni la propia', () => {
     const stock = stockOf([group('r1s1', 600), group('r2s2', 400, { foreign: true })]);
     const free = plan(PURCHASE, { stock, shared_stores: 2 });
     expect(bareValues(free)).toEqual(['revert=r1s1+r2s2', 'keep']);
     expect(card(free, 'auto_entries_overlap').message).toContain('Esta contabilidad es de la organización: afecta a 2 tiendas');
     expect(free.notices[0]).toMatchObject({ key: 'imports.notice.organization_accounting', params: { stores: '2' } });
-    const denied = plan(PURCHASE, { stock, shared_stores: 2, may_void_shared: false });
+    const denied = plan(PURCHASE, { stock, shared_stores: 2, may_void: false });
     expect(bareValues(denied)).toEqual(['keep']);
-    expect(card(denied, 'auto_entries_overlap').message).toContain('no tienes permiso para anular asientos de la organización');
-    const own = plan(PURCHASE, { stock, shared_stores: 2, may_void_shared: false, picked: ['r1s1'] });
-    expect(bareValues(own)).toEqual([`${REVERT}!`, 'keep']);
+    expect(card(denied, 'auto_entries_overlap').message).toMatch(/no tienes permiso para anular asientos de la organización/i);
+    const own = plan(PURCHASE, { stock, shared_stores: 2, may_void: false, picked: ['r1s1'] });
+    expect(bareValues(own)).toEqual(['keep']);
     // At load, an answer that reached them without the permission does not hold.
-    const forced = plan(PURCHASE, { stock, may_void_shared: false, decisions: { auto_entries_overlap: values(free)[0] }, answered: answered(['r1s1', 'r2s2']) });
+    const forced = plan(PURCHASE, { stock, shared_stores: 2, may_void: false, decisions: { auto_entries_overlap: values(free)[0] }, answered: answered(['r1s1', 'r2s2']) });
     expect(forced.pending?.kind).toBe('auto_entries_overlap');
   });
 

@@ -179,6 +179,12 @@ export interface ImportApplyRowItem {
  */
 export interface ImportApplyHandlerHooks {
   /**
+   * Permissions loading this target in this store asks for besides
+   * `requiredPermission` (§5.5: accounting of the whole organization). The
+   * preview, «Confirmar», «Continuar» and the job ask it; read-only.
+   */
+  loadPermissions?(tenant: { organization_id: number; store_id: number }): Promise<readonly string[]>;
+  /**
    * Committed step before the first page of a table (§6.1: the seed of the
    * PUC), for a writer that takes no transaction. Idempotent: a load that
    * resumes runs it again. The undo does not reach it.

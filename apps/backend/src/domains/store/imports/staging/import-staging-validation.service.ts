@@ -190,10 +190,10 @@ type CountsExisting = Pick<InventoryAdjustmentsImportTarget, 'existingCounts' | 
 
 const OPENING_TARGET = 'opening_balances';
 const ENTRIES_TARGET = 'journal_entries';
-/** What the historical entries look at in the other tables of the run (§6.5). */
-const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, 'inventory_adjustments', 'products'];
 const SEGMENT_TARGET = 'crm_segment_members';
 const ORG_STOCK_TARGET = 'org_inventory_adjustments';
+/** What the historical entries look at in the other tables of the run (§6.5). */
+const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, STOCK_TARGET, ORG_STOCK_TARGET, 'products'];
 
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;

@@ -17,6 +17,7 @@ import {
   openingLockKey,
 } from '../../../accounting/journal-entries/journal-entries.service';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
+import { VOID_ENTRIES, mayInBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type {
@@ -138,6 +139,8 @@ interface Evaluation {
   plan: OpeningPlan;
   cutoff: OpeningCutoff;
   openings: OpeningFound[];
+  /** Stores that share the books, or `null`. */
+  shared: number | null;
 }
 
 export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportApplyHandlerHooks {
@@ -164,7 +167,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     private readonly prisma: StorePrismaService,
     private readonly entries: Pick<JournalEntriesService, 'importEntries' | 'renumberProvisionalEntries'>,
     private readonly periods: Pick<FiscalPeriodsService, 'create' | 'findOpenPeriodForDate'>,
-    private readonly fiscalScope: Pick<FiscalScopeService, 'findFiscalAccountingEntityId' | 'resolveAccountingEntityForFiscal'>,
+    private readonly fiscalScope: Pick<FiscalScopeService, 'findFiscalAccountingEntityId' | 'resolveAccountingEntityForFiscal' | 'getFiscalScope'>,
     private readonly mappings: Pick<AccountMappingService, 'configuredMapping' | 'decideManyInPlan'>,
     private readonly readiness: Pick<FiscalProcessReadinessService, 'isProcessReady'>,
     private readonly reverts: Pick<ImportRevertService, 'revertItemsInTx'>,
@@ -184,6 +187,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   /** «Datos del documento» gives the cut-off date: changing it decides the table again. */
   headerCoveredFields(): readonly string[] {
     return ['cutoff_date'];
+  }
+
+  private base(): Db {
+    return this.prisma.withoutScope() as unknown as Db;
   }
 
   // ── Reads (every one with its tenant) ──────────────────────────────────────
@@ -221,8 +228,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   }
 
   /** Undoing the other import needs its own permissions (§6.3). */
-  private mayReplace(granted: Granted): boolean {
-    return granted === 'all' || [...this.revertPermission, 'store:imports:revert'].every((permission) => granted.includes(permission));
+  private mayReplace(granted: Granted, shared: number | null): boolean {
+    return mayInBooks(granted, VOID_ENTRIES, shared) && (granted === 'all' || granted.includes('store:imports:revert'));
   }
 
   /**
@@ -230,10 +237,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
    * another import. The load asks for the permission when it replaces, to
    * answer 403 instead of asking again.
    */
-  private async openingsOf(db: Db, tenant: Tenant, entity_id: number | null, person: Person, loading: boolean): Promise<OpeningFound[]> {
+  private async openingsOf(db: Db, tenant: Tenant, entity_id: number | null, person: Person, loading: boolean, shared: number | null): Promise<OpeningFound[]> {
     if (entity_id === null) return [];
     const found = await findExistingOpenings(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id });
-    const allowed = IMPORT_ENABLED_SCOPE.undo && (loading || this.mayReplace(person.granted));
+    const allowed = IMPORT_ENABLED_SCOPE.undo && (loading || this.mayReplace(person.granted, shared));
     const out: OpeningFound[] = [];
     for (const opening of found) {
       if (opening.kind !== 'import' || opening.source_id === null) {
@@ -324,8 +331,9 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const info = await this.reader.tableInfo(db, tenant, table_id);
     const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
     if (!loading) await this.reader.addComingAccounts(db, tenant, entity_id, info, accounts);
-    const cutoff = await this.cutoffOf(db, tenant.organization_id, entity_id, info.document_header, decisions.period ?? null, mayCreatePeriod(person.granted));
-    const openings = await this.openingsOf(db, tenant, entity_id, person, loading);
+    const shared = await storesSharingBooks(db, this.fiscalScope, tenant.organization_id);
+    const cutoff = await this.cutoffOf(db, tenant.organization_id, entity_id, info.document_header, decisions.period ?? null, mayCreatePeriod(person.granted, shared));
+    const openings = await this.openingsOf(db, tenant, entity_id, person, loading, shared);
     const plan = planOpeningBalance({
       rows,
       accounts,
@@ -339,7 +347,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       not_ready: await this.missingOf(tenant, cutoff, info, loading),
       has: await this.modulesOf(db, tenant, info.targets),
     });
-    return { plan, cutoff, openings };
+    if (plan.lines.length > 0) plan.notices.unshift(...sharedBooksNotice(shared));
+    return { plan, cutoff, openings, shared };
   }
 
   /**
@@ -374,7 +383,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       store_id: Number(RequestContextService.getStoreId()),
       organization_id: Number(RequestContextService.getOrganizationId()),
     };
-    const db = this.prisma.withoutScope() as unknown as Db;
+    const db = this.base();
     const entity_id = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
     // The page carries what was just edited; the rest comes from the staging.
     const own = new Map(rows.map((r) => [r.id, r]));
@@ -419,6 +428,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
 
   // ── Load ───────────────────────────────────────────────────────────────────
 
+  loadPermissions({ organization_id }: Pick<Tenant, 'organization_id'>): Promise<string[]> {
+    return sharedLoadPermissions(this.base(), this.fiscalScope, this.key, organization_id);
+  }
+
   /**
    * The period the person accepted, committed before the table (§6.1). It is
    * idempotent; a refusal never stops the import here: {@link applyPage} finds
@@ -434,7 +447,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const left_out = [decisions.opening_exists, decisions.opening_overlap].includes(OPENING_VALUES.skip);
     if (left_out || (await this.periods.findOpenPeriodForDate(new Date(`${date}T00:00:00Z`)))) return;
     // The permission may have been taken away since the person accepted.
-    if (!mayCreatePeriod(granted)) return;
+    if (!mayCreatePeriod(granted, await storesSharingBooks(this.base(), this.fiscalScope, snapshot.organization_id))) return;
     try {
       await this.periods.create(monthPeriodOf(date));
       this.logger.log(`opening import ${snapshot.public_id}: period ${monthPeriodOf(date).name} created`);
@@ -477,7 +490,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         WHERE "id" = ${entity_id} AND ${tenantSql({ organization_id: tenant.organization_id })}`,
     );
     const all = await this.reader.tableRows(tx, tenant.store_id, table_id);
-    const { plan, cutoff, openings } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
+    const { plan, cutoff, openings, shared } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
 
     const waiting = plan.pending;
     if (waiting?.kind === 'fiscal_not_ready') throw new ImportTableError('IMPORT_FISCAL_NOT_READY', waiting.message);
@@ -505,7 +518,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       select: { id: true, public_id: true, number: true },
     });
     const own = openings.find((o) => o.kind === 'import');
-    if (own) await this.replace(own, ctx, person, { public_id: run.public_id, number: run.number });
+    if (own) await this.replace(own, ctx, person, shared, { public_id: run.public_id, number: run.number });
 
     const parties = await this.reader.partiesOf(tx, tenant, plan.lines);
     const day = formatDay(cutoff.date);
@@ -565,8 +578,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   }
 
   /** «Reemplazar»: undoes the opening of the other import in this transaction, or throws. */
-  private async replace(opening: OpeningFound, ctx: ImportApplyPageCtx, person: Person, by: ImportReplacedBy): Promise<void> {
-    if (!this.mayReplace(person.granted)) {
+  private async replace(opening: OpeningFound, ctx: ImportApplyPageCtx, person: Person, shared: number | null, by: ImportReplacedBy): Promise<void> {
+    if (!this.mayReplace(person.granted, shared)) {
       throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, 'No tienes permiso para reemplazar los saldos iniciales de otra importación.');
     }
     const [item] = await query<ImportRunItem & { id: unknown; table_id: unknown; applied_at: unknown }>(
@@ -611,7 +624,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const done = this.replaced.get(run_public_id);
     this.replaced.delete(run_public_id);
     if (!done) return;
-    const kept = await (this.prisma.withoutScope() as unknown as Db).import_reverts.findFirst({
+    const kept = await this.base().import_reverts.findFirst({
       where: { public_id: done.revert_public_id, store_id: snapshot.store_id },
       select: { id: true },
     });
@@ -651,6 +664,14 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       this.logger.warn(`opening import undo ${ctx.revert_public_id}: probe failed: ${(error as Error).message}`);
       return items.map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
     }
+  }
+
+  revertPermissions(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+    return sharedRevertPermissions(db, this.key, run, undoing);
+  }
+
+  revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+    return sharedRevertNotices(db, run, undoing);
   }
 
   async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<RevertOutcome[]> {

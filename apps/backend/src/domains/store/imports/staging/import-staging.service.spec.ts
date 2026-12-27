@@ -371,6 +371,22 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.launcher.launch).not.toHaveBeenCalled();
   });
 
+  it('§5.5 · contabilidad de la organización: lo que el destino pide aparte bloquea la vista previa y confirmar', async () => {
+    const pair = 'organization:accounting:journal_entries:create';
+    const w = build({ handlers: [Object.assign(fakeHandler({ ...products }), { loadPermissions: async () => [pair] }) as any] });
+    const OWN = { ...AUTHOR, permissions: ['store:imports:use', ...IMPORT_TARGET_PERMISSIONS.products.load.upsert!] };
+    const { run, tableId } = await analyzed(w, OWN, [productRow(1)]);
+    const view = await asUser(OWN, async () => w.view.view(await w.access.reload(run)));
+    expect(view).toMatchObject({
+      can_confirm: false,
+      missing_permissions: [{ table_id: tableId.toString(), target: 'products', message: 'No tienes permiso para cargar Productos en la contabilidad de la organización.' }],
+    });
+    await expectHttp(asUser(OWN, () => w.lifecycle.confirm(run.public_id, { revision: run.revision })), 403, 'SYS_FORBIDDEN_001');
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+    const BOTH = { ...OWN, permissions: [...OWN.permissions, pair] };
+    expect((await asUser(BOTH, async () => w.view.view(await w.access.reload(run)))).missing_permissions).toEqual([]);
+  });
+
   it('§5.5 · una columna de stock (column_movement) exige el permiso de ajustes de inventario', async () => {
     const w = build();
     const NO_STOCK = { ...AUTHOR, permissions: ['store:imports:use', ...IMPORT_TARGET_PERMISSIONS.products.load.upsert!] };

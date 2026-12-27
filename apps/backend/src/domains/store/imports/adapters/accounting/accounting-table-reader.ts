@@ -5,6 +5,7 @@ import { VendixHttpException } from '../../../../../common/errors/vendix-http.ex
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { presentedDeclarationLabel, PRESENTED_DECLARATION_STATUSES } from '../../../accounting/journal-entries/journal-entry-flow.service';
 import { splitStoredTaxId } from '../../../accounting/third-parties/third-party-search';
+import { mayInBooks } from '../../accounting/shared-books';
 import { PrismaImportApplyPermissions } from '../../apply/import-apply.providers';
 import { ImportTableError } from '../../apply/import-apply.types';
 import { importScopedQueryRaw, importScopedSql, tenantSql, type ImportScopedSql } from '../../common/import-tenant-sql';
@@ -71,7 +72,8 @@ export type ComingChartReader = Pick<ChartOfAccountsImportTarget, 'comingChart'>
 
 /** The permission `POST /store/accounting/fiscal-periods` asks for. */
 export const CREATE_PERIOD = 'store:accounting:fiscal_periods:create';
-export const mayCreatePeriod = (granted: Granted): boolean => granted === 'all' || granted.includes(CREATE_PERIOD);
+/** In books of the organization also its pair (§5.5). */
+export const mayCreatePeriod = (granted: Granted, shared_stores: number | null): boolean => mayInBooks(granted, CREATE_PERIOD, shared_stores);
 
 export const pickAccount = ({ code, name, account_type, nature, parent_code, is_active, accepts_entries }: ComingAccount) =>
   ({ code, name, account_type, nature, parent_code, is_active, accepts_entries });
@@ -306,7 +308,8 @@ export class AccountingTableReader {
       third_party_tax_id: digits || line.third_party_tax_id,
       third_party_dv: dv,
       third_party_document_type: dv ? 'NIT' : null,
-      third_party_name: line.third_party_name,
+      // What the column holds: a longer name would throw the whole sheet away.
+      third_party_name: line.third_party_name?.slice(0, 255) ?? null,
       ...(party ? { third_party_id: party.id, third_party_type: party.type } : {}),
     };
   }

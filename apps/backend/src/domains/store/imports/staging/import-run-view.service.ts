@@ -2,7 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
-import { stockColumnMovement } from '../apply/import-apply.types';
+import { stockColumnMovement, type ImportApplyHandlerHooks } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { AiPauseService } from '../analysis/ai-pause.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
@@ -444,7 +444,7 @@ export class ImportRunViewService {
     // §5.5: what the person asking cannot load blocks their «Importar».
     // Saving the file writes in no module, so it asks for no permission (§18.2).
     const missingPermissions = isAuthor && confirmMode === 'load'
-      ? this.missingLoadPermissions(tables, countsByTable, this.access.context().permissions ?? [])
+      ? await this.missingLoadPermissions(run, tables, countsByTable, this.access.context().permissions ?? [])
       : [];
     const ctx = record(run.context);
     const draft = record(ctx.draft);
@@ -891,21 +891,23 @@ export class ImportRunViewService {
    * §5.5 «Cargar» per movement (§3.1 etapa 8): every included table's
    * movement — without one, the row actions it would apply — and every
    * `column_movement` (an `inventory_adjustments` item of the same group)
-   * against the granted permissions. Empty = the person can load it all.
+   * against the granted permissions, and what the target asks for besides
+   * (`loadPermissions`). Empty = the person can load it all.
    */
-  missingLoadPermissions(
+  async missingLoadPermissions(
+    run: Pick<StagingRunRecord, 'organization_id' | 'store_id'>,
     tables: StagingTableRecord[],
     counts: Map<string, ImportTableCounts>,
     granted: readonly string[],
-  ): StagingMissingPermission[] {
+  ): Promise<StagingMissingPermission[]> {
     const out: StagingMissingPermission[] = [];
-    const deny = (table: StagingTableRecord, target: ImportTargetKey, movement: MovementKind, column?: string) =>
+    const deny = (table: StagingTableRecord, target: ImportTargetKey, movement: MovementKind, column?: string, where = '') =>
       out.push({
         table_id: table.id.toString(),
         target,
         movement,
         ...(column !== undefined ? { column } : {}),
-        message: `No tienes permiso para cargar ${IMPORT_TARGET_LABELS[target] ?? target}.`,
+        message: `No tienes permiso para cargar ${IMPORT_TARGET_LABELS[target] ?? target}${where}.`,
       });
     for (const table of tables) {
       if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
@@ -913,6 +915,10 @@ export class ImportRunViewService {
       const movements = this.tableMovements(table, target, counts.get(table.id.toString()));
       for (const movement of movements) {
         if (!importCanLoad(target, movement, granted)) deny(table, target, movement);
+      }
+      const besides = await this.loadPermissionsOf(run, target);
+      if (movements.length > 0 && !out.some((m) => m.table_id === table.id.toString()) && !besides.every((permission) => granted.includes(permission))) {
+        deny(table, target, movements[0], undefined, ' en la contabilidad de la organización');
       }
       // The quantity of the products the store already had goes in as a count (§18.4.3).
       const counted: MovementKind[] = table.movement === 'create' && movements.includes(IMPORT_CHOSEN_MOVEMENT) ? [IMPORT_CHOSEN_STOCK_MOVEMENT] : [];
@@ -925,6 +931,12 @@ export class ImportRunViewService {
     return out;
   }
 
+  /** What a target asks for besides §5.5 «Cargar», by whose accounting it moves. */
+  private async loadPermissionsOf(run: Pick<StagingRunRecord, 'organization_id' | 'store_id'>, target: ImportTargetKey): Promise<readonly string[]> {
+    const handler = this.registry.get(target) as Partial<ImportApplyHandlerHooks> | undefined;
+    return (await handler?.loadPermissions?.({ organization_id: run.organization_id, store_id: run.store_id })) ?? [];
+  }
+
   /** Same check on «Continuar», only for the rows the load still has to write. */
   async missingPermissionsOnContinue(run: StagingRunRecord): Promise<StagingMissingPermission[]> {
     if (record(record(run.context).confirm).mode === 'save_only') return [];
@@ -933,7 +945,7 @@ export class ImportRunViewService {
       this.repo.tableCounts(this.access.tenantOf(run), run.id, { ahead: true }),
     ]);
     const pending = tables.filter((t) => t.status !== 'applied' && t.status !== 'failed');
-    return this.missingLoadPermissions(pending, this.countsByTable(counts), this.access.context().permissions ?? []);
+    return this.missingLoadPermissions(run, pending, this.countsByTable(counts), this.access.context().permissions ?? []);
   }
 
   /** The movement of a table, or (none chosen) the ones its row actions imply. */

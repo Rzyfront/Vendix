@@ -20,7 +20,7 @@ import { JournalEntriesService } from '../../../accounting/journal-entries/journ
 import { AccountingReportsService } from '../../../accounting/reports/accounting-reports.service';
 import { InventoryReconciliationService } from '../../../accounting/reports/inventory-reconciliation.service';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
-import { INITIAL_STOCK_IN_TABLE_MAX } from '../../accounting/initial-stock-entries';
+import { INITIAL_STOCK_IN_TABLE_MAX, InitialStockEntries } from '../../accounting/initial-stock-entries';
 import { INITIAL_STOCK_REGISTER } from '../../accounting/initial-stock-period';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../../apply/import-apply.fakes-spec';
 import { ImportApplyLockService } from '../../apply/import-apply-lock.service';
@@ -75,6 +75,16 @@ const PERMISSIONS = [
   VOID,
   'store:accounting:fiscal_periods:create',
 ];
+/** The same person with the accounting of the organization (§5.5). */
+const SHARED = {
+  permissions: [
+    ...PERMISSIONS,
+    'organization:accounting:journal_entries:create',
+    'organization:accounting:journal_entries:post',
+    VOID_SHARED,
+    'organization:accounting:fiscal_periods:create',
+  ],
+};
 const REVERSAL_REASON = 'El inventario inicial ya viene en los asientos';
 
 const migration = (name: string): string =>
@@ -94,7 +104,7 @@ interface SpecStore {
   entity: number;
 }
 type Row = Record<string, unknown>;
-type Target = 'journal_entries' | 'chart_of_accounts' | 'opening_balances' | 'inventory_adjustments';
+type Target = 'journal_entries' | 'chart_of_accounts' | 'opening_balances' | 'inventory_adjustments' | 'org_inventory_adjustments';
 interface Sheet {
   target: Target;
   rows: Row[];
@@ -200,7 +210,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       const table = await db().import_tables.create({
         data: {
           ...tenant, run_id: run.id, source_id: source.id, table_key: key, target_key: one.target,
-          movement: { journal_entries: 'journal_entry', chart_of_accounts: 'chart_upsert', opening_balances: 'opening_balance', inventory_adjustments: 'initial_stock' }[one.target],
+          movement: { journal_entries: 'journal_entry', chart_of_accounts: 'chart_upsert', opening_balances: 'opening_balance', inventory_adjustments: 'initial_stock', org_inventory_adjustments: 'initial_stock' }[one.target],
           status: 'ready', row_ledger: { first_row: 1, last_row: one.rows.length }, ...(one.date ? { document_header: [{ key: 'date', value: one.date }] } : {}),
         },
       });
@@ -818,33 +828,112 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     expect([await historical(store), await chainOf(loads.entries[0])]).toEqual([expect.objectContaining({ length: 101 }), ['posted']]);
   });
 
-  it('contabilidad de la organización: las cargas de otra tienda piden el permiso de la organización al ofrecer, al cargar y al deshacer', async () => {
+  // ── Contabilidad de la organización (§5.5, §6.6) ──────────────────────────
+
+  it('contabilidad de la organización: solo con permisos de tienda no se carga ni se deshace nada; con sus pares sí', async () => {
+    const mine = await readyStore({ shared: true });
+    await createStore({ puc: false, sister: mine });
+    const file = [sheet(pair('CE-1', 10))];
+    const job = await createRun(mine, file);
+    expect(await respond(mine, job)).toEqual([]);
+    await execute(mine, job, PERMISSIONS);
+    expect((await errorsOf(job))[0]).toMatchObject({ http_status: 403 });
+    expect(await entriesOf(mine)).toEqual([]);
+
+    const done = await createRun(mine, file);
+    expect(await respond(mine, done)).toEqual([]);
+    await execute(mine, done, SHARED.permissions);
+    expect([await errorsOf(done), (await historical(mine)).length]).toEqual([[], 1]);
+
+    const asked = async (extra?: Partial<RequestContext>) => (await inStore(mine, () => reverts.preview(done.public_id, { scope: 'all' }), extra)).preview;
+    const seen = await asked();
+    expect(seen.missing_permissions).toEqual([{ target: 'journal_entries' }]);
+    expect(JSON.stringify(seen.notices)).toContain('Esta reversión afecta la contabilidad de 2 tiendas');
+    await expect(inStore(mine, () => reverts.start(done.public_id, { scope: 'all' }))).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    expect(await historical(mine)).toHaveLength(1);
+    expect((await asked(SHARED)).missing_permissions).toEqual([]);
+    await undo(mine, done);
+    expect(await statusOf(done)).toBe('reverted');
+  });
+
+  it('contabilidad de la organización: crear un periodo y revertir cargas iniciales también piden el par', async () => {
     const mine = await readyStore({ shared: true });
     const other = await createStore({ puc: false, sister: mine });
     expect(other.entity).toBe(mine.entity);
     const [here, there] = [await stock(mine, [600]), await stock(other, [400])];
-    const shared = { permissions: [...PERMISSIONS, VOID_SHARED] };
-    const file = [sheet(purchase('FC-1', 1_000))];
 
+    const august = [sheet(pair('CE-1', 10, '15/08/2026'))];
+    const without = { permissions: SHARED.permissions.filter((p) => p !== 'organization:accounting:fiscal_periods:create') };
+    const closed = await preview(mine, await createRun(mine, august), {}, without);
+    expect(closed.cards).toEqual([]);
+    expect(JSON.stringify([...closed.plan.rows.values()])).toContain('no tienes permiso para crear el periodo Agosto 2026');
+    expect((await preview(mine, await createRun(mine, august), {}, SHARED)).cards.map((c) => c.kind)).toEqual(['period']);
+
+    const file = [sheet(purchase('FC-1', 1_000))];
     const denied = await preview(mine, await createRun(mine, file));
     expect(denied.cards[0].options.map((o) => o.value)).toEqual(['keep']);
     expect(denied.cards[0].message).toContain('permiso para anular asientos de la organización');
     expect(denied.plan.notices.map((n) => n.key)).toContain('imports.notice.organization_accounting');
 
+    // May load in the books of the organization, but not void there.
     const job = await createRun(mine, file);
-    expect(await respond(mine, job, REVERT, shared)).toEqual([]);
-    await execute(mine, job, PERMISSIONS);
+    expect(await respond(mine, job, REVERT, SHARED)).toEqual([]);
+    await execute(mine, job, SHARED.permissions.filter((p) => p !== VOID_SHARED));
     expect((await errorsOf(job))[0]).toMatchObject({ http_status: 403 });
     expect([await historical(mine), await chainOf(here.entries[0]), await chainOf(there.entries[0])]).toEqual([[], [], []]);
 
-    const done = await load(mine, file, REVERT, shared);
+    const done = await load(mine, file, REVERT, SHARED);
     expect([await chainOf(here.entries[0]), await chainOf(there.entries[0])]).toEqual([['posted'], ['posted']]);
-    const { preview: seen } = await inStore(mine, () => reverts.preview(done.public_id, { scope: 'all' }));
-    expect(seen.missing_permissions).toEqual([{ target: 'journal_entries' }]);
-    await expect(inStore(mine, () => reverts.start(done.public_id, { scope: 'all' }))).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
-    expect((await inStore(mine, () => reverts.preview(done.public_id, { scope: 'all' }), shared)).preview.missing_permissions).toEqual([]);
     await undo(mine, done);
     expect([await chainOf(here.entries[0]), await chainOf(there.entries[0])]).toEqual([['voided', 'posted'], ['voided', 'posted']]);
+  });
+
+  it('stock inicial de varias tiendas en la misma importación: la vista previa pregunta por cada una y la respuesta vale al cargar', async () => {
+    const today = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
+    const [year, month, day] = today.split('-');
+    const mine = await createStore({ shared: true });
+    const other = await createStore({ puc: false, sister: mine });
+    await period(mine, 'Mes actual', `${year}-${month}-01`, new Date(Date.UTC(Number(year), Number(month), 0)).toISOString().slice(0, 10));
+    await db().inventory_locations.create({ data: { organization_id: mine.organization_id, store_id: null, name: 'Central', code: `CEN${sequence}` } });
+    const get = registry.get.bind(registry);
+    jest.spyOn(registry, 'get').mockImplementation((key) => (key === 'org_inventory_adjustments' ? ({ affectedStoreIds: async () => [mine.store_id, other.store_id] } as any) : get(key)));
+
+    const bring = (rows: Row[]) => createRun(mine, [{ target: 'org_inventory_adjustments', rows }, sheet(purchase('FC-1', 1_000, `${day}/${month}/${year}`))]);
+    const central = await preview(mine, await bring([{ sku: 'A', location: 'central' }]), {}, SHARED);
+    expect(central.cards[0].options[0].value).toContain('s0');
+
+    const job = await bring([{ sku: 'A' }]);
+    const [card] = (await preview(mine, job, {}, SHARED)).cards;
+    for (const { store_id } of [mine, other]) expect(card.options[0].value).toContain(`r${job.run_id}s${store_id}`);
+    expect(card.options[0].value).not.toContain(`r${job.run_id}s0`);
+    expect(await respond(mine, job, REVERT, SHARED)).toEqual([]);
+    await db().import_tables.updateMany({ where: { run_id: job.run_id, target_key: 'org_inventory_adjustments' }, data: { status: 'applied' } });
+    const loads = [await stock(mine, [600], { imported: false, day: today }), await stock(other, [400], { imported: false, day: today })];
+    await stockRun(mine, loads.flatMap((l) => l.adjustments), 'posted', job.run_id);
+    await execute(mine, job);
+    expect(await errorsOf(job)).toEqual([]);
+    expect(await Promise.all(loads.map((l) => chainOf(l.entries[0])))).toEqual([['posted'], ['posted']]);
+  });
+
+  it('una carga que otra persona anuló a mano mientras se revertían: la importación no la vuelve a contar', async () => {
+    const store = await readyStore();
+    const loads = await stock(store, Array(INITIAL_STOCK_IN_TABLE_MAX + 1).fill(10));
+    const job = await createRun(store, [sheet(purchase('FC-1', 5_010))]);
+    expect(await respond(store, job, REVERT)).toEqual([]);
+    const takeOut = InitialStockEntries.prototype.takeOut;
+    let voided = false;
+    jest.spyOn(InitialStockEntries.prototype, 'takeOut').mockImplementation(async function (this: InitialStockEntries, ...args) {
+      if (!voided) {
+        voided = true;
+        await reverse(store, loads.entries[0]);
+      }
+      return takeOut.apply(this, args);
+    });
+    await execute(store, job);
+    // The figures the person accepted changed: it asks again, and what this import took out comes back.
+    expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
+    expect([await chainOf(loads.entries[0]), await chainOf(loads.entries[1])]).toEqual([['posted'], ['voided', 'posted']]);
+    expect(await inventory(store)).toBe(5_000);
   });
 
   it('otra carga a mano del mismo día y la misma tienda después de responder: vuelve a preguntar', async () => {

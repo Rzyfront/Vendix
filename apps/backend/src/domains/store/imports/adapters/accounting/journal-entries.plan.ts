@@ -7,6 +7,7 @@ import {
   writeAutoEntriesChoice,
   type AutoEntriesChoice,
 } from '../../accounting/auto-entries-choice';
+import { sharedBooksNotice, sharedBooksText } from '../../accounting/shared-books';
 import type {
   FieldSpec,
   ImportDecisionKind,
@@ -205,11 +206,9 @@ export interface JournalPlanInput {
   accounts: ReadonlyMap<string, OpeningAccount>;
   decisions: Partial<Record<string, string>>;
   calendar: AccountingCalendar;
-  /** Whether this person may create periods / void entries. */
+  /** Whether this person may create periods / void entries in these books (§5.5: the shared ones ask for the pair of the organization). */
   may_create: boolean;
   may_void: boolean;
-  /** Whether they may void the ones of other stores of the entity (§5.5, §6.6). */
-  may_void_shared: boolean;
   /** Stores that share these books; `null` = only this one. */
   shared_stores: number | null;
   /** `puc_seed` = «No cargar las tablas contables». */
@@ -226,7 +225,7 @@ export interface JournalPlanInput {
   /** Load only: rows the preview left out. They stay out although the reason is gone. */
   kept_out?: ReadonlySet<number>;
   /** Load only: what the cards said when the person answered them. */
-  answered?: { cutoff_date: string | null; periods: readonly number[]; groups: readonly string[] };
+  answered?: { cutoff_date: string | null; new_periods: readonly string[]; periods: readonly number[]; groups: readonly string[] };
 }
 
 // ─── Plan ───────────────────────────────────────────────────────────────────
@@ -741,6 +740,8 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
     const chosen = decisions.period;
     const names = create_periods.map((p) => p.name);
     const n = names.length;
+    // At load, only the ones the card listed: another one was never accepted.
+    const accepted = chosen === JOURNAL_VALUES.create && names.every((name) => input.answered?.new_periods.includes(name) ?? true);
     add(
       {
         kind: 'period',
@@ -752,12 +753,12 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
         details: { periods: names },
         subject: names.join(),
       },
-      chosen === JOURNAL_VALUES.create || chosen === JOURNAL_VALUES.exclude,
+      chosen === JOURNAL_VALUES.exclude || accepted,
     );
     if (chosen === JOURNAL_VALUES.exclude) {
       drop((d) => (d.period_id === null ? { code: 'period_missing', message: `elegiste no crear el periodo ${monthPeriodOf(d.date).name}` } : null));
       create_periods = [];
-    }
+    } else if (loading && !accepted) create_periods = [];
   }
 
   // 5. Automatic entries of the same periods, and the initial stock.
@@ -807,15 +808,10 @@ export function summaryOf(entries: number, excluded: readonly { code: ImportExcl
   return `${load} y descargar los ${thousands(n)} ${unbalanced ? 'descuadrados' : 'que no se cargan'}`;
 }
 
-/** «Esta contabilidad es de la organización: afecta a 4 tiendas» (§5.5, §6.6). */
-const sharedText = (stores: number): string => `Esta contabilidad es de la organización: afecta a ${plural(stores, 'tienda', 'tiendas')}`;
-
 function tableNotices(entries: readonly JournalEntryPlan[], excluded: JournalPlan['excluded'], shared_stores: number | null): ImportTableNotice[] {
   if (entries.length + excluded.length === 0) return [];
   return [
-    ...(shared_stores !== null
-      ? [{ key: IMPORT_TARGET_NOTICES.organizationAccounting, params: { stores: thousands(shared_stores), message: sharedText(shared_stores) } }]
-      : []),
+    ...sharedBooksNotice(shared_stores),
     {
       key: IMPORT_TARGET_NOTICES.journalEntries,
       params: {
@@ -883,7 +879,7 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
     const join = (label: string): string => (lead ? `${lead} · ${label.charAt(0).toLowerCase()}${label.slice(1)}` : label);
     for (const { groups, label } of offers) {
       const verdict = compare(groups, autos);
-      const why = deniedText(groups, input) ?? verdict.blocked;
+      const why = deniedText(input) ?? verdict.blocked;
       if (why) {
         notes.add(why);
         continue;
@@ -927,7 +923,7 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
     messages.push(`En ${list(periods.map((p) => p.name), 6)} Vendix ya contabilizó ${plural(periods.reduce((n, p) => n + p.count, 0), 'asiento automático', 'asientos automáticos')}`);
   }
   if (with_stock) messages.push('Tu archivo mueve inventario y ya tienes inventario inicial contabilizado: contaría dos veces');
-  if (with_stock && input.shared_stores !== null) messages.push(sharedText(input.shared_stores));
+  if (with_stock && input.shared_stores !== null) messages.push(sharedBooksText(input.shared_stores));
   messages.push(...notes);
   return {
     choice,
@@ -955,12 +951,9 @@ const sameGroups = (keys: readonly string[], groups: readonly InitialStockGroup[
   keys.length === groups.length && groups.every((g) => keys.includes(g.key));
 
 /** Why this person may not revert these loads. */
-function deniedText(groups: readonly InitialStockGroup[], input: Pick<JournalPlanInput, 'may_void' | 'may_void_shared'>): string | null {
-  if (!input.may_void) return 'No tienes permiso para anular asientos: pide a quien lo tenga que revierta la carga inicial';
-  if (!input.may_void_shared && groups.some((g) => g.foreign)) {
-    return 'Hay cargas iniciales de otras tiendas y no tienes permiso para anular asientos de la organización: elige solo las de tu tienda o pide a quien lo tenga que las revierta';
-  }
-  return null;
+function deniedText(input: Pick<JournalPlanInput, 'may_void' | 'shared_stores'>): string | null {
+  if (input.may_void) return null;
+  return `No tienes permiso para anular asientos${input.shared_stores === null ? '' : ' de la organización'}: pide a quien lo tenga que revierta la carga inicial`;
 }
 
 /**
@@ -970,9 +963,11 @@ function deniedText(groups: readonly InitialStockGroup[], input: Pick<JournalPla
  */
 function markOf(groups: readonly InitialStockGroup[], verdict: StockVerdict): string {
   const mine = (g: InitialStockGroup): boolean => !!(g.coming || g.own);
-  const loads = groups
-    .map((g) => (mine(g) ? [g.key] : [g.key, g.count, g.amounts.reduce((t, a) => t.plus(a.net), ZERO).toFixed(2)]))
-    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  // Which stores it reaches is known when it loads: beforehand it is one thing, «this import».
+  const loads = [
+    ...groups.filter((g) => !mine(g)).map((g) => [g.key, g.count, g.amounts.reduce((t, a) => t.plus(a.net), ZERO).toFixed(2)]),
+    ...(groups.some(mine) ? [['own']] : []),
+  ].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   return stockMark([loads, groups.some(mine) ? verdict.history.toFixed(2) : verdict.days.map((d) => [d.date, d.difference.toFixed(2)])]);
 }
 
@@ -1028,5 +1023,5 @@ function answerHolds(
   // None of them counts any more: there is nothing left to revert.
   if (groups.length === 0) return { holds: !!answered };
   const verdict = card.compare(groups, asked.autos);
-  return { holds: deniedText(groups, input) === null && verdict.blocked === null && mark === markOf(groups, verdict), compared: verdict };
+  return { holds: deniedText(input) === null && verdict.blocked === null && mark === markOf(groups, verdict), compared: verdict };
 }

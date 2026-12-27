@@ -42,6 +42,7 @@ export const INITIAL_STOCK_IN_TABLE_MAX = 500;
 export const INITIAL_STOCK_PAGE = 100;
 
 const SOURCE_TYPE = 'inventory.adjusted';
+export const CENTRAL_NAME = 'Bodega central';
 
 export interface EntityScope {
   organization_id: number;
@@ -201,7 +202,7 @@ export class InitialStockEntries {
         date: isoDay(new Date(r.entry_date)),
         amount: new Prisma.Decimal(r.amount),
         store_id: Number(r.store_id ?? 0),
-        store_name: r.store_name ?? 'Bodega central',
+        store_name: r.store_name ?? CENTRAL_NAME,
         run_id: r.run_id === null ? null : Number(r.run_id),
         run_number: r.run_number === null ? null : Number(r.run_number),
         facts: own,
@@ -352,21 +353,6 @@ export class InitialStockEntries {
     return { entry_ids, held };
   }
 
-  /** Whether any of these loads belongs to another store of the entity, or to its central warehouse. */
-  async ofOtherStores(db: Db, run: Pick<InitialStockRun, 'organization_id' | 'store_id'>, entry_ids: readonly number[]): Promise<boolean> {
-    if (entry_ids.length === 0) return false;
-    const found = await importScopedQueryRaw<{ id: number }[]>(
-      db,
-      importScopedSql`SELECT e."id" FROM "accounting_entries" e
-        LEFT JOIN "inventory_adjustments" a ON a."id" = e."source_id" AND a."organization_id" = e."organization_id"
-        LEFT JOIN "inventory_locations" w ON w."id" = a."location_id"
-        WHERE e."id" = ANY(${[...entry_ids]}::int[]) AND ${tenantSql({ organization_id: run.organization_id }, 'e')}
-          AND COALESCE(e."store_id", w."store_id", 0) <> ${run.store_id}
-        LIMIT 1`,
-    );
-    return found.length > 0;
-  }
-
   // ── Writes ─────────────────────────────────────────────────────────────────
 
   /**
@@ -419,6 +405,8 @@ export class InitialStockEntries {
     for (const entry_id of entry_ids) {
       const done = await this.move('revert', tx, run, scope, entry_id, attempt);
       this.assertDone(done, entry_id);
+      // Somebody voided it meanwhile: it is not something this import has to bring back.
+      if (done.reason === 'already_reverted') continue;
       await importScopedExecuteRaw(
         tx,
         importScopedSql`INSERT INTO "import_run_effects" ("run_id", "store_id", "organization_id", "item_id", "kind", "ref_table", "ref_id", "amount", "ref_status")
