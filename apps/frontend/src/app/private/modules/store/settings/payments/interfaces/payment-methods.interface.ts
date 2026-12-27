@@ -27,6 +27,8 @@ export interface SystemPaymentMethod {
   provider: string;
   is_active: boolean;
   requires_config: boolean;
+  /** Se conecta en Conectores › Pagos; solo llega en los disponibles. */
+  is_gateway?: boolean;
   config_schema: Record<string, any>;
   default_config: Record<string, any>;
   supported_currencies: string[];
@@ -51,6 +53,8 @@ export interface StorePaymentMethod {
   created_at: string;
   updated_at: string;
   system_payment_method: SystemPaymentMethod;
+  /** Solo en pasarelas: si ya está conectada en Conectores › Pagos. */
+  gateway_connected?: boolean;
 }
 
 export interface PaymentMethodStats {

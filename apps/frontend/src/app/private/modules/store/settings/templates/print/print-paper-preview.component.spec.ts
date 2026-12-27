@@ -2,7 +2,7 @@ import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import type { PrintPreviewMode } from '../../../../../../core/models/print-formats.model';
-import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
+import { PrintFormatsFacade, type PrintPreviewLogo } from '../../print-formats/services/print-formats.facade';
 import { PrintPaperPreviewComponent } from './print-paper-preview.component';
 
 interface Paper {
@@ -28,6 +28,7 @@ function fakeFacade() {
     previewPrintableWidthMm: signal<number | null>(null),
     previewIsRoll: signal(true),
     previewWidthMm: signal(80),
+    previewLogo: signal<PrintPreviewLogo | null>(null),
     setZoom: jasmine.createSpy('setZoom'),
     setPreviewMode: jasmine.createSpy('setPreviewMode'),
     selectElement: jasmine.createSpy('selectElement'),
@@ -192,6 +193,37 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
     (fixture.componentInstance as unknown as { onIframeLoad(event: Event): void }).onIframeLoad({ target: iframe } as unknown as Event);
     const injected = Array.from(iframe.contentDocument!.querySelectorAll('style')).map((style) => style.textContent).join('');
     expect(injected).toContain('outline: 1.5px dashed rgb(1, 2, 3)');
+  });
+
+  it('QUI-1442 · lee los píxeles reales del logo del papel para saber si saldrá borroso', async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 120;
+    canvas.height = 60;
+    const html = `<div class="store-logo"><img src="${canvas.toDataURL('image/png')}" /></div>`;
+    facade.safePreviewHtml.set(TestBed.inject(DomSanitizer).bypassSecurityTrustHtml(html));
+    await settle();
+    const iframe = byTestId('print-preview-iframe') as HTMLIFrameElement;
+    if (!iframe.contentDocument?.querySelector('.store-logo img')) {
+      await new Promise((resolve) => iframe.addEventListener('load', resolve, { once: true }));
+    }
+    await iframe.contentDocument!.querySelector('img')!.decode();
+    (fixture.componentInstance as unknown as { onIframeLoad(event: Event): void }).onIframeLoad({ target: iframe } as unknown as Event);
+
+    expect(facade.previewLogo()).toEqual({ width_px: 120, height_px: 60, own: true, vector: false });
+  });
+
+  it('QUI-1442 · distingue el logo de Vendix y un SVG; una imagen sin cargar no cuenta', () => {
+    const read = (src: string, naturalWidth = 300) =>
+      (fixture.componentInstance as unknown as { readLogo(doc: unknown): void }).readLogo({
+        querySelector: () => ({ src, naturalWidth, naturalHeight: 100 }),
+      });
+
+    read('https://s3.test/logo.png', 0);
+    expect(facade.previewLogo()).toBeNull();
+    read('https://vendix.com/vlogomono.png');
+    expect(facade.previewLogo()).toEqual({ width_px: 300, height_px: 100, own: false, vector: false });
+    read('https://s3.test/logo.SVG?X-Amz-Signature=x');
+    expect(facade.previewLogo()).toEqual({ width_px: 300, height_px: 100, own: true, vector: true });
   });
 
   /**

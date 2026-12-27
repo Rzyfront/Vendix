@@ -236,6 +236,20 @@ export type TechnicalKeyUniquenessFinding = {
   duplicates: DuplicateTechnicalKeyGroup[];
 };
 
+/** Lo que compara la sonda de unicidad: sin ninguna clave, solo su huella. */
+type ResolutionFingerprintRow = {
+  id: number;
+  prefix: string | null;
+  resolution_number: string;
+  technical_key_fingerprint: string | null;
+};
+
+/** Fila de `readActiveResolutions`: sirve a las dos sondas de la clave técnica. */
+type ActiveResolutionRow = ResolutionFingerprintRow & {
+  technical_key: string | null;
+  accounting_entity: { tax_id: string | null } | null;
+};
+
 /** Shape `assertProductionReady` / `evaluateProductionReadiness` need. */
 type ReadinessConfig = {
   /** Resultado de `findResolutionsSharingTechnicalKey`. `null` = comprobado y limpio. */
@@ -647,6 +661,10 @@ export class FiscalProductionReadinessService {
           ...(requireProduction && { environment: 'production' }),
         },
         orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+        // QUI-1439: guardan el set de pruebas completo, documento por documento,
+        // y esta fila se lee en cada impresión y cada emisión. Lo que decide el
+        // gate lo trae `readTestSetProof`.
+        omit: { enablement_evidence: true, last_test_result: true },
       });
 
     if (!config) {
@@ -664,12 +682,19 @@ export class FiscalProductionReadinessService {
     }
 
     if (requireProduction) {
-      // Tres lecturas independientes: arrancan juntas y se juzgan en orden.
+      // Lecturas independientes: arrancan juntas y se juzgan en orden.
+      const test_set_proof = startRead(() => this.readTestSetProof(config.id));
+      // Las dos sondas de la clave técnica miran las mismas filas: una lectura.
+      const own_resolutions = startRead(() => this.readActiveResolutions(params));
       const shared_technical_key = startRead(() =>
-        this.findResolutionsSharingTechnicalKey(params, config.environment),
+        this.findResolutionsSharingTechnicalKey(
+          params,
+          config.environment,
+          own_resolutions,
+        ),
       );
       const technical_key_uniqueness = startRead(() =>
-        this.findDuplicateTechnicalKeys(params),
+        this.findDuplicateTechnicalKeys(params, own_resolutions),
       );
       const resolution_ready =
         params.configuration_type !== 'payroll'
@@ -677,6 +702,7 @@ export class FiscalProductionReadinessService {
           : undefined;
       this.assertProductionReady({
         ...config,
+        ...(await test_set_proof),
         // Se consulta aquí, donde hay `params` y contexto async, y se pasa como
         // dato: `assertProductionReady` y `evaluateProductionReadiness` son
         // sincrónicos a propósito para que el gate y la lista no puedan divergir.
@@ -700,6 +726,41 @@ export class FiscalProductionReadinessService {
     }
 
     return config;
+  }
+
+  /**
+   * QUI-1439 — prueba del set para el gate, de una configuración `enabled`.
+   *
+   * Lo normal es que la evidencia guarde el veredicto favorable de la DIAN: la
+   * base lo comprueba y basta un `{ success: true }`, que `resolveTestSetProof`
+   * lee igual que la evidencia completa. En cualquier otro caso se traen los dos
+   * registros enteros y decide la misma función de siempre.
+   */
+  private async readTestSetProof(
+    id: number,
+  ): Promise<Pick<ReadinessConfig, 'enablement_evidence' | 'last_test_result'>> {
+    const configurations = this.prisma.withoutScope().dian_configurations;
+    const proven = await configurations.findFirst({
+      where: {
+        id,
+        OR: [
+          { enablement_evidence: { path: ['success'], equals: true } },
+          { enablement_evidence: { path: ['dian_response', 'success'], equals: true } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (proven) {
+      return { enablement_evidence: { success: true }, last_test_result: null };
+    }
+    const records = await configurations.findFirst({
+      where: { id },
+      select: { enablement_evidence: true, last_test_result: true },
+    });
+    return {
+      enablement_evidence: records?.enablement_evidence ?? null,
+      last_test_result: records?.last_test_result ?? null,
+    };
   }
 
   /**
@@ -1250,6 +1311,8 @@ export class FiscalProductionReadinessService {
   async findResolutionsSharingTechnicalKey(
     params: ResolveConfigParams,
     environment?: string,
+    /** Filas ya leídas con `readActiveResolutions` para estos mismos `params`. */
+    active_resolutions?: Promise<ActiveResolutionRow[]>,
   ): Promise<SharedTechnicalKeyFinding | null> {
     // SOLO APLICA A PRODUCCIÓN, y esto es una corrección de la primera versión.
     //
@@ -1265,26 +1328,8 @@ export class FiscalProductionReadinessService {
     // una resolución propia solicitada en MUISCA.
     if (environment !== 'production') return null;
 
-    const document_type =
-      params.document_type ?? this.defaultDocumentType(params.configuration_type);
-    const own_rows = await this.prisma
-      .withoutScope()
-      .invoice_resolutions.findMany({
-        where: {
-          organization_id: params.organization_id,
-          accounting_entity_id: params.accounting_entity_id,
-          document_type,
-          is_active: true,
-        },
-        select: {
-          id: true,
-          prefix: true,
-          technical_key: true,
-          technical_key_fingerprint: true,
-          accounting_entity: { select: { tax_id: true } },
-        },
-        orderBy: { id: 'desc' },
-      });
+    const own_rows = await (active_resolutions ??
+      this.readActiveResolutions(params));
 
     // HUELLA PRIMERO, TEXTO PLANO DESPUÉS — y el orden es el que decide si este
     // control sobrevive.
@@ -1349,6 +1394,34 @@ export class FiscalProductionReadinessService {
   }
 
   /**
+   * Resoluciones activas de la entidad fiscal, las más nuevas primero. Filtro de
+   * tenant EXPLÍCITO: `withoutScope()` no aplica ninguno.
+   */
+  private async readActiveResolutions(
+    params: ResolveConfigParams,
+  ): Promise<ActiveResolutionRow[]> {
+    return this.prisma.withoutScope().invoice_resolutions.findMany({
+      where: {
+        organization_id: params.organization_id,
+        accounting_entity_id: params.accounting_entity_id,
+        document_type:
+          params.document_type ??
+          this.defaultDocumentType(params.configuration_type),
+        is_active: true,
+      },
+      select: {
+        id: true,
+        prefix: true,
+        resolution_number: true,
+        technical_key: true,
+        technical_key_fingerprint: true,
+        accounting_entity: { select: { tax_id: true } },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  /**
    * ¿Dos rangos activos del propio contribuyente guardan la misma ClTec?
    *
    * ── POR QUÉ COMPARA HUELLAS Y NO LAS CLAVES ────────────────────────────────
@@ -1384,40 +1457,16 @@ export class FiscalProductionReadinessService {
    */
   async findDuplicateTechnicalKeys(
     params: ResolveConfigParams,
+    /** Filas ya leídas con `readActiveResolutions` para estos mismos `params`. */
+    active_resolutions?: Promise<ResolutionFingerprintRow[]>,
   ): Promise<TechnicalKeyUniquenessFinding> {
-    const document_type =
-      params.document_type ?? this.defaultDocumentType(params.configuration_type);
+    const rows = await (active_resolutions ??
+      this.readResolutionFingerprints(params));
 
-    // Tipado explícito: `withoutScope()` devuelve el cliente sin tipar, y sin
-    // esta anotación las filas entrarían como `any` y un renombre de columna
-    // pasaría la compilación para fallar en runtime contra la base.
-    const rows: Array<{
-      id: number;
-      prefix: string | null;
-      resolution_number: string;
-      technical_key_fingerprint: string | null;
-    }> = await this.prisma.withoutScope().invoice_resolutions.findMany({
-      // Filtro de tenant EXPLÍCITO: `withoutScope()` no aplica ninguno, y la
-      // pregunta es sobre los rangos de ESTA entidad fiscal — la contaminación
-      // entre NIT distintos es la otra sonda.
-      where: {
-        organization_id: params.organization_id,
-        accounting_entity_id: params.accounting_entity_id,
-        document_type,
-        is_active: true,
-      },
-      select: {
-        id: true,
-        prefix: true,
-        resolution_number: true,
-        // La ÚNICA de las tres columnas de clave técnica que se pide. Ni el
-        // texto plano ni el ciphertext hacen falta para comparar por igualdad.
-        technical_key_fingerprint: true,
-      },
-      orderBy: [{ id: 'asc' }],
-    });
-
-    const comparable = rows.filter((r) => !isHabilitacionResolution(r.prefix));
+    // El hallazgo lista las resoluciones de la más antigua a la más nueva.
+    const comparable = rows
+      .filter((r) => !isHabilitacionResolution(r.prefix))
+      .sort((a, b) => a.id - b.id);
 
     const by_fingerprint = new Map<
       string,
@@ -1443,6 +1492,33 @@ export class FiscalProductionReadinessService {
         .filter((resolutions) => resolutions.length > 1)
         .map((resolutions) => ({ resolutions })),
     };
+  }
+
+  private async readResolutionFingerprints(
+    params: ResolveConfigParams,
+  ): Promise<ResolutionFingerprintRow[]> {
+    return this.prisma.withoutScope().invoice_resolutions.findMany({
+      // Filtro de tenant EXPLÍCITO: `withoutScope()` no aplica ninguno, y la
+      // pregunta es sobre los rangos de ESTA entidad fiscal — la contaminación
+      // entre NIT distintos es la otra sonda.
+      where: {
+        organization_id: params.organization_id,
+        accounting_entity_id: params.accounting_entity_id,
+        document_type:
+          params.document_type ??
+          this.defaultDocumentType(params.configuration_type),
+        is_active: true,
+      },
+      select: {
+        id: true,
+        prefix: true,
+        resolution_number: true,
+        // La ÚNICA de las tres columnas de clave técnica que se pide. Ni el
+        // texto plano ni el ciphertext hacen falta para comparar por igualdad.
+        technical_key_fingerprint: true,
+      },
+      orderBy: [{ id: 'asc' }],
+    });
   }
 
   private async assertResolutionReady(params: ResolveConfigParams): Promise<void> {

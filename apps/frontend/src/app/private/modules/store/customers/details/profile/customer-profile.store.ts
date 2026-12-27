@@ -19,7 +19,7 @@ import {
   CrmNote,
   CrmNoteKind,
   CrmOpportunity,
-  CrmPerson,
+  CrmCustomer,
   CrmPipeline,
   CrmStage,
   CrmTag,
@@ -191,7 +191,7 @@ export class CustomerProfileStore {
   readonly initials = computed(() => customerInitials(this.customer()));
   readonly ownerName = computed(() => personName(this.profile()?.owner));
   /** The customer the CRM forms open with, fixed; never copied into a title. */
-  readonly formCustomer = computed<CrmPerson>(() => {
+  readonly formCustomer = computed<CrmCustomer>(() => {
     const id = this.customerId() ?? 0;
     return this.profile()?.customer ?? { id, first_name: null, last_name: null };
   });

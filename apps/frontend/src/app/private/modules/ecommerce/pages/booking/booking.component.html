@@ -27,7 +27,7 @@
             <polyline points="22 4 12 14.01 9 11.01"></polyline>
           </svg>
         </div>
-        <h2>Reserva Confirmada</h2>
+        <h2>Tu reserva quedó hecha</h2>
         <p class="confirmation-number">
           N.° {{ bookingResult().booking_number }}
         </p>
@@ -59,6 +59,12 @@
               >
             </div>
           }
+          @if (payAtStoreAmount(); as amount) {
+            <div class="detail-row" data-testid="booking-confirmation-pay-at-store">
+              <span class="detail-label">Pagas al llegar</span>
+              <span class="detail-value">{{ amount | currency }}</span>
+            </div>
+          }
         </div>
 
         <div class="confirmation-actions">
@@ -67,7 +73,7 @@
               >Ver mis reservas</app-button
             >
           }
-          <app-button (clicked)="goBack()" variant="outline"
+          <app-button (clicked)="goHome()" variant="outline"
             >Volver al inicio</app-button
           >
         </div>
@@ -539,7 +545,7 @@
               >
             </div>
           } @else {
-            @if (guestBookingEnabled() && !chargesOnline()) {
+            @if (guestBookingEnabled() && !chargesOnline() && !paysAtStore()) {
               <!-- Visitor without session, no online charge: the checkout asks the contact data -->
               <div class="customer-info" data-testid="guest-booking-checkout-hint">
                 <h3>Tus datos</h3>
@@ -635,6 +641,12 @@
                 }
                 <app-station-deposit-legend [legend]="chargeLegend()" />
               }
+            }
+
+            @if (paysAtStore() && payAtStoreAmount(); as amount) {
+              <p class="text-sm text-text-secondary" data-testid="booking-pays-at-store">
+                Reservas sin pagar ahora. Pagas {{ amount | currency }} al llegar.
+              </p>
             }
 
             @if (errorMessage()) {

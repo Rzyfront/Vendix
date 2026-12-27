@@ -19,6 +19,7 @@ import {
   normalizeClassification,
   traceFromResponse,
   PROMPT_INJECTION_GUARD,
+  SOURCE_BANK_GUIDANCE,
 } from './payment-ai.schemas';
 import { loadAppModels } from './receipt-vision.adapter';
 
@@ -132,7 +133,7 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
 
     const criteria: Record<string, string> = { ...PAYMENT_DECISIONS_CRITERIA };
     const state = JSON.stringify(data);
-    const instructions = `${app.system_prompt?.trim() || DEFAULT_INSTRUCTIONS}\n\n${PROMPT_INJECTION_GUARD}`;
+    const instructions = `${app.system_prompt?.trim() || DEFAULT_INSTRUCTIONS}\n\n${SOURCE_BANK_GUIDANCE}\n\n${PROMPT_INJECTION_GUARD}`;
     const result = await this.decisions.askChoice({ target, state, instructions, criteria, timeoutMs });
     // H4 r4: an answer without `usage` still charges an estimated minimum.
     const tokens = result.ok && !(result.tokens > 0) ? estimateDecisionsTokens(state, instructions, criteria) : result.tokens;
@@ -164,7 +165,7 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
       const raw = await this.extraction.extract<Record<string, unknown>>({
         appKey,
         schema: PAYMENT_CLASSIFICATION_SCHEMA,
-        messages: [{ role: 'user', content: `${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(data)}\n</data>` }],
+        messages: [{ role: 'user', content: `${SOURCE_BANK_GUIDANCE}\n\n${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(data)}\n</data>` }],
         poolDedupId: `${dedupId}:chat`,
         onResponse: (response) => calls.push(traceFromResponse(appKey, response, models)),
       });

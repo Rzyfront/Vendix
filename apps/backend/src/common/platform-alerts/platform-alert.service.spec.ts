@@ -413,6 +413,47 @@ describe('PlatformAlertService', () => {
     expect(prisma.rows).toHaveLength(0);
   });
 
+  it('vender, cobrar, cocina, mesas y caja avisan desde 3 s, con la consulta que las frenó (QUI-1439)', async () => {
+    const service = build();
+    const timing = new RequestTiming();
+    timing.noteQuery('SELECT "public"."orders"."id" FROM "public"."orders" WHERE store_id = $1', 2_900);
+    runWithRequestTiming(timing, () => {
+      service.captureSlowRequest({ method: 'POST', route: '/api/store/payments/pos', durationMs: 2_900 });
+      service.captureSlowRequest({ method: 'GET', route: '/api/store/reports', durationMs: 3_100 });
+      service.captureSlowRequest({ method: 'POST', route: '/api/store/payments/pos', durationMs: 3_100 });
+    });
+    await service.flush();
+    expect(prisma.rows).toHaveLength(1);
+    expect(prisma.rows[0]).toMatchObject({
+      severity: 'info',
+      error_type: 'slow_request',
+      details: {
+        'Umbral (ms)': 3000,
+        'Consulta más lenta (ms)': 2900,
+        'Consulta más lenta': 'SELECT … FROM orders WHERE store_id = $1',
+      },
+    });
+  });
+
+  it('una acción que espera más de 3 s y falla con 503 dice cuánto tardó y qué consulta la frenó (QUI-1439)', async () => {
+    const service = build();
+    const timing = new RequestTiming();
+    Object.assign(timing, { startedAt: performance.now() - 20_400 });
+    timing.noteQuery('SELECT "public"."orders"."id" FROM "public"."orders" WHERE store_id = $1', 20_100);
+    runWithRequestTiming(timing, () =>
+      service.captureHttpFailure(http500('/api/store/orders/:orderId/flow/items/:itemId/cancel', { status: 503 })),
+    );
+    await service.flush();
+    const { details } = prisma.rows[0] as unknown as { details: Record<string, unknown> };
+    expect(details).toMatchObject({
+      'Código HTTP': 503,
+      'Consulta más lenta (ms)': 20_100,
+      'Consulta más lenta': 'SELECT … FROM orders WHERE store_id = $1',
+    });
+    expect(details['Duración (ms)']).toBeGreaterThanOrEqual(20_400);
+    expect(send.mock.calls[0][0]).toContain('SELECT … FROM orders');
+  });
+
   it('latencia: informativa solo por encima del umbral', async () => {
     env.MONITOR_SLOW_REQUEST_MS = '1000';
     const service = build();

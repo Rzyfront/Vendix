@@ -136,11 +136,22 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
       expect(error.getStatus()).toBe(409);
       const body = error.getResponse();
       expect(body.message).toBe(
-        'El NIT 900123456 ya está configurado en la tienda «Tienda Norte». ' +
-          'Para manejar varias tiendas con un NIT, usa el modo fiscal de la organización.',
+        'Este NIT ya lo usa la tienda «Tienda Norte». Ante la DIAN, un NIT es una sola empresa, ' +
+          'y tus tiendas son sus establecimientos. Por eso se configura una sola vez, en la ' +
+          'organización, y cada tienda recibe su propia numeración.',
       );
       expect(body.details).toEqual(
-        expect.objectContaining({ nit: '900123456', store_name: 'Tienda Norte' }),
+        expect.objectContaining({
+          nit: '900123456',
+          store_name: 'Tienda Norte',
+          // QUI-1451: el cambio de modo vive en el panel de la organización; el
+          // asistente fiscal de la tienda es donde acaba de fallar.
+          suggested_action: {
+            label: 'Mis tiendas usan el mismo NIT',
+            route: '/admin/settings/fiscal-scope',
+            environment: 'ORG_ADMIN',
+          },
+        }),
       );
       expect(JSON.stringify(body)).not.toContain('"store_id"');
       expect(prisma.dian_configurations.create).not.toHaveBeenCalled();
@@ -400,6 +411,19 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
       const data = update.mock.calls[0][0].data;
       expect(data.software_id).toBe('9547');
       expect(data).not.toHaveProperty('test_set_id');
+    });
+
+    it('en documento soporte, borrar el Test Set ID sí lo quita', async () => {
+      const { service, update } = buildOrg({
+        ...orgConfig,
+        environment: 'test',
+        configuration_type: 'support_document',
+        enablement_status: 'testing',
+      });
+
+      await service.update(20, { test_set_id: null } as any);
+
+      expect(update.mock.calls[0][0].data.test_set_id).toBeNull();
     });
   });
 });

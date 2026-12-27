@@ -12,10 +12,16 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subject, debounceTime, distinctUntilChanged, map, of, switchMap, tap } from 'rxjs';
 import { catchError, finalize } from 'rxjs/operators';
 import { IconComponent } from '../icon/icon.component';
+import {
+  UNNAMED_CUSTOMER_LABEL,
+  customerDisplayName,
+  customerVisibleName,
+} from '../../utils/customer-display-name.util';
 import { ToastService } from '../toast/toast.service';
 import type { AddressPayload } from '../address-form-fields/address-form-fields.component';
 import { CustomersService } from '../../../private/modules/store/customers/services/customers.service';
@@ -38,6 +44,33 @@ export interface CustomerSelectOption {
   phone?: string | null;
   document_type?: string | null;
   document_number?: string | null;
+  /** Sin nombre ni razón social guardados: `name` es su teléfono, su correo o «Cliente sin nombre». */
+  unnamed?: boolean;
+}
+
+/** Opción del selector a partir de los datos del cliente; nunca lleva su número interno. */
+export function toCustomerSelectOption(customer: {
+  id: number;
+  first_name?: string | null;
+  last_name?: string | null;
+  legal_name?: string | null;
+  person_type?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  document_type?: string | null;
+  document_number?: string | null;
+}): CustomerSelectOption {
+  return {
+    id: Number(customer.id),
+    name: customerVisibleName(customer),
+    unnamed: !customerDisplayName(customer, ''),
+    first_name: customer.first_name ?? undefined,
+    last_name: customer.last_name ?? undefined,
+    email: customer.email ?? null,
+    phone: customer.phone ?? null,
+    document_type: customer.document_type ?? null,
+    document_number: customer.document_number ?? null,
+  };
 }
 
 /**
@@ -53,7 +86,7 @@ export interface CustomerSelectOption {
 @Component({
   selector: 'app-customer-select',
   standalone: true,
-  imports: [FormsModule, IconComponent, CustomerModalComponent],
+  imports: [FormsModule, RouterLink, IconComponent, CustomerModalComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="space-y-1">
@@ -69,15 +102,27 @@ export interface CustomerSelectOption {
             >
               <div class="flex items-center gap-2 min-w-0">
                 <div class="w-8 h-8 rounded-full bg-primary-50 text-primary-600 flex items-center justify-center shrink-0">
-                  <span class="text-xs font-bold">{{ initial(customer.name) }}</span>
+                  @if (initial(customer.name); as letter) {
+                    <span class="text-xs font-bold">{{ letter }}</span>
+                  } @else {
+                    <app-icon name="user" [size]="14" />
+                  }
                 </div>
                 <div class="min-w-0">
-                  <p class="text-sm font-medium text-[var(--color-text-primary)] truncate">{{ customer.name }}</p>
+                  <p class="text-sm font-medium text-[var(--color-text-primary)] truncate">{{ customer.name || unnamedLabel }}</p>
                   <p class="text-xs text-[var(--color-text-secondary)] truncate">
                     {{ secondaryLine(customer) }}
                   </p>
                 </div>
               </div>
+              @if (showProfileLink()) {
+                <a
+                  class="ml-auto shrink-0 py-2 text-xs font-medium text-[var(--color-primary)] hover:underline"
+                  target="_blank"
+                  rel="noopener"
+                  [routerLink]="['/admin/customers', customer.id]"
+                >{{ customer.unnamed ? 'Completar datos' : 'Ver ficha' }}</a>
+              }
               @if (!disabled()) {
                 <button
                   type="button"
@@ -132,10 +177,14 @@ export interface CustomerSelectOption {
                     (mousedown)="select(customer)"
                   >
                     <div class="w-8 h-8 rounded-full bg-primary-50 text-primary-600 flex items-center justify-center shrink-0">
-                      <span class="text-xs font-bold">{{ initial(customer.name) }}</span>
+                      @if (initial(customer.name); as letter) {
+                    <span class="text-xs font-bold">{{ letter }}</span>
+                  } @else {
+                    <app-icon name="user" [size]="14" />
+                  }
                     </div>
                     <div class="min-w-0 flex-1">
-                      <p class="text-sm font-medium text-[var(--color-text-primary)] truncate">{{ customer.name }}</p>
+                      <p class="text-sm font-medium text-[var(--color-text-primary)] truncate">{{ customer.name || unnamedLabel }}</p>
                       <p class="text-xs text-[var(--color-text-secondary)] truncate">{{ secondaryLine(customer) }}</p>
                     </div>
                   </button>
@@ -198,6 +247,8 @@ export class CustomerSelectComponent implements OnInit {
   readonly helpText = input<string>('');
   readonly disabled = input<boolean>(false);
   readonly allowCreate = input<boolean>(true);
+  /** Enlace a la ficha del cliente elegido, en otra pestaña para no perder lo escrito. */
+  readonly showProfileLink = input<boolean>(false);
   /** Prellenado del alta (p. ej. el nombre o documento que ya se digitó). */
   readonly createInitialValues = input<Partial<CreateCustomerRequest> | null>(null);
 
@@ -206,6 +257,7 @@ export class CustomerSelectComponent implements OnInit {
   /** Emite solo cuando se crea un cliente nuevo desde el botón "+". */
   readonly created = output<CustomerSelectOption>();
 
+  protected readonly unnamedLabel = UNNAMED_CUSTOMER_LABEL;
   readonly query = signal('');
   readonly results = signal<CustomerSelectOption[]>([]);
   readonly isLoading = signal(false);
@@ -222,7 +274,7 @@ export class CustomerSelectComponent implements OnInit {
         tap(() => this.isLoading.set(true)),
         switchMap((term) =>
           this.customersService.getCustomers(1, 10, term.trim() ? { search: term.trim() } : undefined).pipe(
-            map((response) => (response?.data ?? []).map((c) => this.toOption(c))),
+            map((response) => (response?.data ?? []).map((c) => toCustomerSelectOption(c))),
             catchError(() => of([] as CustomerSelectOption[])),
           ),
         ),
@@ -288,7 +340,7 @@ export class CustomerSelectComponent implements OnInit {
           const address = this.pendingAddress();
           this.pendingAddress.set(null);
           if (address) this.persistAddress(customer.id, address);
-          const option = this.toOption(customer);
+          const option = toCustomerSelectOption(customer);
           this.createOpen.set(false);
           this.select(option);
           this.created.emit(option);
@@ -300,8 +352,10 @@ export class CustomerSelectComponent implements OnInit {
       });
   }
 
+  /** Inicial del nombre; vacía (sale el ícono de persona) si solo hay un teléfono. */
   initial(name: string): string {
-    return (name?.charAt(0) || '?').toUpperCase();
+    const first = (name || UNNAMED_CUSTOMER_LABEL).trim().charAt(0);
+    return /\p{L}/u.test(first) ? first.toUpperCase() : '';
   }
 
   secondaryLine(customer: CustomerSelectOption): string {
@@ -309,22 +363,8 @@ export class CustomerSelectComponent implements OnInit {
       customer.document_number ? `${customer.document_type || 'Doc'} ${customer.document_number}` : '',
       customer.phone || '',
       customer.email || '',
-    ].filter(Boolean);
-    return parts.join(' · ') || `Cliente #${customer.id}`;
-  }
-
-  private toOption(customer: Customer): CustomerSelectOption {
-    const fullName = [customer.first_name, customer.last_name].filter(Boolean).join(' ').trim();
-    return {
-      id: Number(customer.id),
-      name: customer.legal_name || fullName || customer.email || `Cliente #${customer.id}`,
-      first_name: customer.first_name,
-      last_name: customer.last_name,
-      email: customer.email,
-      phone: customer.phone ?? null,
-      document_type: customer.document_type ?? null,
-      document_number: customer.document_number ?? null,
-    };
+    ].filter((part) => part && part !== customer.name);
+    return parts.join(' · ');
   }
 
   private persistAddress(customerId: number, payload: AddressPayload): void {

@@ -21,6 +21,7 @@ import {
   ValidationArguments,
   ValidationOptions,
 } from 'class-validator';
+import { StationBookingOfferDto } from '../booking-offer/booking-offer.dto';
 
 /** Tope de `rental_block_price`: columna Decimal(12, 2). */
 export const RENTAL_BLOCK_PRICE_MAX = 9_999_999_999.99;
@@ -368,6 +369,12 @@ export class CreateServiceStationDto extends StationDepositRulesDto {
   @IsInt()
   @Min(1)
   intake_template_id?: number | null;
+
+  /** QUI-1413: how it is booked. Present = the station keeps its own service; absent = nothing about it changes. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => StationBookingOfferDto)
+  booking_offer?: StationBookingOfferDto;
 }
 
 export class UpdateServiceStationDto extends StationDepositRulesDto {
@@ -442,6 +449,12 @@ export class UpdateServiceStationDto extends StationDepositRulesDto {
   @IsInt()
   @Min(1)
   intake_template_id?: number | null;
+
+  /** QUI-1413: how it is booked. Present = the station keeps its own service; absent = nothing about it changes. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => StationBookingOfferDto)
+  booking_offer?: StationBookingOfferDto;
 }
 
 /** Estaciones donde se presta un servicio (vista desde el producto). */

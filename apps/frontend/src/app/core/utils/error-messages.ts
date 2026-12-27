@@ -115,6 +115,13 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAY_INVALID_ORDER_001: 'La orden no es valida o no existe.',
   PAY_INVALID_AMOUNT_001: 'El monto del pago no es válido.',
   PAY_METHOD_DISABLED_001: 'El método de pago está deshabilitado.',
+  PAY_GATEWAY_NOT_FOUND_001: 'Esta pasarela de pago no está disponible.',
+  PAY_GATEWAY_NOT_CONNECTED_001: 'Conecta la pasarela en Conectores antes de activarla.',
+  PAY_GATEWAY_KEYS_001: 'Revisa las llaves de la pasarela.',
+  PAY_GATEWAY_CHARGE_IN_PROGRESS_001:
+    'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
+  PAY_GATEWAY_UNREACHABLE_001:
+    'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
   PAY_PROCESSOR_001: 'Error en el procesador de pago. Intente más tarde.',
   PAY_DUPLICATE_001: 'Ya se registro un pago para esta orden.',
   PAY_FIND_001: 'Pago no encontrado.',
@@ -2034,6 +2041,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Vendix todavía no puede enviar el set de pruebas de este tipo de documento. No se envió nada a la DIAN ni se gastó numeración.',
   DIAN_TEST_SET_012:
     'El set de pruebas solo usa numeración de pruebas del mismo tipo de documento. No se envió nada a la DIAN ni se gastó numeración; elige la numeración de pruebas que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_001:
+    'El set de documento soporte necesita al menos un documento, y no puede exigir más aceptados que enviados. Escribe las cantidades que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_002:
+    'El set de documento soporte se envía completo; la prueba de un solo documento es solo para facturas.',
+  DIAN_SUPPORT_SET_003:
+    'Las notas de ajuste esperan a que la DIAN acepte sus documentos soporte. Consulta el resultado e inténtalo de nuevo.',
+  DIAN_SUPPORT_SET_004:
+    'Revisa la numeración de pruebas: copia la resolución, el prefijo, el rango y las fechas que muestra el portal de la DIAN.',
+  DIAN_SUPPORT_SET_005:
+    'Este identificador del set de pruebas también está en otro documento electrónico de la empresa. Compáralos con el portal de la DIAN y corrige el equivocado.',
+  DIAN_SUPPORT_SET_006:
+    'Esta numeración es solo de pruebas y no sirve para documentos reales. Registra la numeración real que autorizó la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
   DISPATCH_NOTE_VOID_RETURN_CREDITED:

@@ -107,6 +107,12 @@ const REQUIRED_COLUMNS = [
   'print_templates.store_id',
   'crm_message_templates.is_active',
   'crm_message_templates.edited_at',
+  // --- Servicio automático de la estación (20270609130000, QUI-1413) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // estaciones, reservar y abrir una atención dan 500.
+  'service_stations.is_bookable',
+  'service_stations.booking_product_id',
+  'service_allocations.station_terms',
   // --- Paquete estaciones (20270302090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // estaciones y abrir una atención dan 500.
@@ -370,6 +376,7 @@ const REQUIRED_COLUMNS = [
   // `TechnicalKeyVaultService.sealForWrite`, o sea CADA alta o edición de
   // resolución en los tres carriles (tienda, organización, super admin).
   'invoice_resolutions.technical_key_fingerprint',
+  'invoice_resolutions.is_test_numbering',
 
   // --- Subcuenta contable por producto (migración 20260815130000) ---------
   // Sin ellas, guardar un producto con cuenta PUC propia revienta al escribir,

@@ -126,6 +126,7 @@ describe('ProductImageUploads', () => {
       imageUrls: [photo(1)],
       hasVariants: false,
       isSubmitting: Object.assign(() => false, { set: () => undefined }),
+      bookingStations: () => [],
       productForm: { markAllAsTouched: () => undefined },
       collectSaveRequirements: () => [],
       applyIngredientRetailControls: () => undefined,

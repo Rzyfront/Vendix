@@ -87,6 +87,8 @@ export interface OrgResolutionRow {
   valid_from: string;
   valid_to: string;
   is_active: boolean;
+  /** Numeración de pruebas: nunca numera documentos reales. */
+  is_test_numbering?: boolean;
   /** ISO; no nulo = archivada (solo lectura, oculta por defecto). */
   archived_at?: string | null;
   archived_by_user_id?: number | null;

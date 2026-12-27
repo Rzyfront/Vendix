@@ -361,6 +361,16 @@ export class FiscalBillingAdminService {
       .pipe(map((res) => res.data));
   }
 
+  /** Guarda el identificador del set de pruebas sin activar la emisión. */
+  prepareVendorSupportTestSet(test_set_id: string): Observable<{ id: number }> {
+    return this.http
+      .post<ApiEnvelope<{ id: number }>>(
+        `${environment.apiUrl}/superadmin/subscriptions/fiscal/support-document/dian-config/prepare`,
+        { test_set_id },
+      )
+      .pipe(map((res) => res.data));
+  }
+
   listVendorSupportTransmissions(
     query: VendorSupportFiscalQuery = {},
   ): Observable<PaginatedEnvelope<VendorSupportFiscalTransmission>> {

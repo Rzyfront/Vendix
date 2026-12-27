@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { assertNotStationProduct } from '../service-stations/booking-offer/station-product-lock.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   CreateMenuSectionDto,
@@ -168,6 +169,7 @@ export class MenuSectionsService {
         is_ingredient: true,
         usage_nature: true,
         available_for_ecommerce: true,
+        requires_station: true,
         state: true,
       },
     });
@@ -202,6 +204,8 @@ export class MenuSectionsService {
     // and shows up in the public carta/catalog. Only writes when needed and
     // never demotes (true stays true). Scoped by store_id for safety.
     if (!product.is_sellable || !product.available_for_ecommerce) {
+      // QUI-1413: whether a station is booked online is decided in the station, not here.
+      await assertNotStationProduct(this.prisma, product);
       await this.prisma.products.updateMany({
         where: { id: product.id, store_id: storeId },
         data: {

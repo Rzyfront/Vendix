@@ -96,6 +96,7 @@ Dir: `providers/dian-payroll/`. `DianPayrollProvider` (implements `PayrollProvid
 
 - `xml/nomina-individual.builder.ts` → `NominaIndividual` (TipoXML 102), returns `{ xml, cune }`.
 - `xml/nomina-adjustment.builder.ts` → `NominaIndividualDeAjuste` **type 103** with `<ReemplazandoPredecesor>` (original CUNE); `TipoNota` 1=replace / 2=delete.
+- Real numbering is `NEVS` + `payroll_items.id` and never changes on a resend: a prefix shared with another program (`NE`) could collide forever under the same NIT. Notes use `NA` + item id + 2 digits, and cite only the document in force of THAT payment (`payroll_items`), never one sent by the client.
 - `cune-calculator.ts` → CUNE = SHA-384 of concatenated fields.
 - Shares `DianSoapClient`, `DianXmlSignerService`, `FiscalProductionReadinessService` with invoicing (`store/invoicing/providers/dian-direct/*`) — do not rebuild these.
 - Generic adapter: `providers/payroll-provider.interface.ts` (`PAYROLL_PROVIDER`), with `mock-payroll.provider.ts` for dev.

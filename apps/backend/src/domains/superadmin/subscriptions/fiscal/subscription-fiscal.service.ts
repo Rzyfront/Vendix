@@ -34,6 +34,7 @@ import { DianTotalsValidator } from '../../../store/invoicing/providers/dian-dir
 import { UBL_NAMESPACES } from '../../../store/invoicing/providers/dian-direct/xml/xml-namespaces';
 import { assertTechnicalKeyShape } from '../../../store/invoicing/utils/technical-key.util';
 import { toPublicResolution } from '../../../store/invoicing/resolutions/resolutions.service';
+import { assertTestNumberingStaysTest } from '../../../store/invoicing/utils/test-numbering.util';
 import { assertNoCrossTenantNumberingOverlap } from '../../../store/invoicing/utils/cross-tenant-numbering-guard.util';
 import { lockSameIssuerNumbering } from '../../../store/invoicing/utils/same-issuer-numbering.util';
 import { CheckNotePrefixQueryDto } from '../../../store/invoicing/resolutions/dto/check-note-prefix-query.dto';
@@ -5359,6 +5360,7 @@ export class SubscriptionFiscalService {
         { resolution_id: id },
       );
     }
+    assertTestNumberingStaysTest(current, dto);
     const issued = current._count.invoices;
     // `current_number` starts at range_from - 1, so reaching range_from means
     // at least one number left the building.

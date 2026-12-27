@@ -39,6 +39,11 @@ export interface ChatTurnRecord {
   error_code?: string;
   /** The person already saw how it ended. */
   seen?: boolean;
+  /**
+   * It closed cleanly but the task did not: Vex asked something, or part of it
+   * failed or was left open. Only for the panel, never shown as «Listo».
+   */
+  closing?: 'answer' | 'incomplete';
   /** The journal hit its size cap: the live view is partial, the row is not. */
   truncated?: boolean;
   /** Durable executor of the turn, to release it if the process dies. */
@@ -120,6 +125,7 @@ return 1
 const recordKey = (conversationId: number) => `vex:turn:conv:${conversationId}`;
 const aliveKey = (conversationId: number) => `vex:turn:alive:${conversationId}`;
 const nextKey = (conversationId: number) => `vex:turn:next:${conversationId}`;
+const spokenKey = (streamId: string) => `vex:turn:spoken:${streamId}`;
 const framesKey = (streamId: string) => `vex:turn:frames:${streamId}`;
 const STOP_PREFIX = 'vex:turn:stop:';
 /** Bound to its conversation: a stream id never stops a turn of another one. */
@@ -318,6 +324,28 @@ export class ChatTurnJournalService {
       );
     } catch (error) {
       this.warn('markSeen', error);
+    }
+  }
+
+  /**
+   * Takes the right to say this outcome aloud. One winner among every tab,
+   * browser and device; without Redis nobody speaks (silence over an echo).
+   */
+  async claimVoice(record: ChatTurnRecord): Promise<boolean> {
+    if (record.seen || ['running', 'stopped'].includes(record.status))
+      return false;
+    try {
+      const won = await this.redis.set(
+        spokenKey(record.stream_id),
+        '1',
+        'EX',
+        RECORD_TTL_SECONDS,
+        'NX',
+      );
+      return won === 'OK';
+    } catch (error) {
+      this.warn('claimVoice', error);
+      return false;
     }
   }
 
@@ -617,6 +645,11 @@ export class ChatTurnHandle {
   /** The turn was cut for this reason: it did not finish, even if it closes well. */
   cutBy(reason: string): void {
     this.cut = reason;
+  }
+
+  /** The turn closes well, but the task waits for the person or fell short. */
+  closeAs(closing: ChatTurnRecord['closing']): void {
+    this.record.closing = closing;
   }
 
   /** Writes the outcome and frees the conversation. Never throws. */

@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -190,6 +191,8 @@ export class StationRateWindowsComponent {
   readonly stationId = input.required<number>();
   /** Station base block price, charged where no window applies. */
   readonly blockPrice = input.required<number>();
+  /** Whether the station has saved windows, each time they are read. */
+  readonly hasWindows = output<boolean>();
 
   readonly weekdayOptions: SelectorOption[] = WEEKDAY_LABELS.map((label, value) => ({ value, label }));
 
@@ -302,6 +305,7 @@ export class StationRateWindowsComponent {
           }));
           this.rows.set(rows);
           this.saved.set(this.serialize(rows));
+          this.hasWindows.emit(rows.length > 0);
           this.loading.set(false);
         },
         error: (error: unknown) => {
