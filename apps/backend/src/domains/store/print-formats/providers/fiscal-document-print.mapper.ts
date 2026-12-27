@@ -10,6 +10,10 @@ import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
 } from '@common/utils/store-timezone.util';
+import {
+  PRINTED_STORE_ADDRESS_WHERE,
+  declaresSellingStore,
+} from '../../invoicing/utils/establishment-address.util';
 
 /**
  * A.3 (CP-facturacion-impuesto-incluido-redondeo, F-066) — el mapeador es una
@@ -133,10 +137,15 @@ export const FISCAL_DOCUMENT_PRINT_INCLUDE = {
       // E.11 casilla 1 — bajo `fiscal_scope = 'STORE'` la identidad que firmó
       // el XML vive aquí (`settings.fiscal_data`).
       store_settings: { select: { settings: true } },
+      // Sin `take`: con NIT de la organización se elige la del local que vende.
       addresses: {
+        where: PRINTED_STORE_ADDRESS_WHERE,
         orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
-        take: 1,
         select: {
+          id: true,
+          type: true,
+          is_primary: true,
+          country_code: true,
           address_line1: true,
           city: true,
           state_province: true,
@@ -427,6 +436,8 @@ export function mapFiscalDocumentToPrintData(
     org,
     store,
     invoice.dian_status !== 'not_applicable',
+    declaresSellingStore(invoice.invoice_type),
+    invoice.xml_document,
   );
 
   const PAYMENT_MEANS_LABELS: Record<string, string> = {

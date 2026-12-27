@@ -477,4 +477,40 @@ describe('Cuenta de mesa con promoción de producto', () => {
       [4, PINCHOS],
     ]);
   });
+
+  describe('QUI-1435: la caja cobra una mesa que ya tenía productos', () => {
+    const bag = { item_type: 'custom', product_name: 'Bolsa', quantity: 1, unit_price: 5000, total_price: 5000 };
+    const withLine = () => {
+      const svc = payments();
+      jest.spyOn(svc, 'storeIndustries').mockResolvedValue([]);
+      const build = jest.spyOn(svc, 'buildPosOrderItem').mockResolvedValue({
+        product_name: 'Bolsa', quantity: 1, unit_price: 5000, final_unit_price: 5000,
+        total_price: 5000, tax_amount_item: 0,
+      });
+      return { svc, build };
+    };
+
+    it('la pantalla solo mostraba lo nuevo ($5.000): no cobra la cuenta completa y dice qué hacer', async () => {
+      const { svc } = withLine();
+      const error: any = await charge(svc, { items: [bag], expected_total: 5000 }).catch((e: any) => e);
+      expect(error).toMatchObject({ errorCode: 'POS_SALE_TOTAL_CHANGED_001' });
+      expect(error.message).toContain('la mesa ya tenía otros productos');
+      // Sin montos: la caja no reemplaza los de los productos en pantalla.
+      expect(error.getResponse().details?.sale).toBeUndefined();
+      expect(ordersUpdate).not.toHaveBeenCalled();
+    });
+
+    it('sin decir qué mostraba (app móvil) cobra la cuenta como siempre', async () => {
+      const { svc } = withLine();
+      await charge(svc, { items: [bag] });
+      expect(ordersUpdate.mock.calls[0][0].data.grand_total).toBe(116800);
+    });
+
+    it('cobra la orden guardada de la mesa sin sumar otra vez sus productos', async () => {
+      const { svc, build } = withLine();
+      await charge(svc, { order_id: ORDER_ID, items: [bag], expected_total: 111800 });
+      expect(build).not.toHaveBeenCalled();
+      expect(ordersUpdate.mock.calls[0][0].data.grand_total).toBe(111800);
+    });
+  });
 });

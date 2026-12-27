@@ -12,6 +12,8 @@ import {
 } from '../../../../testing/destructive-e2e.guard';
 import { AccountsPayableService } from '../../accounts-payable/accounts-payable.service';
 import { ApEventsListener } from '../../accounts-payable/listeners/ap-events.listener';
+import { ApSchedulingService } from '../../accounts-payable/services/ap-scheduling.service';
+import { PurchaseDueRuleService } from '../../accounts-payable/services/purchase-due-rule.service';
 import { pendingInstallments } from '../../accounts-payable/utils/ap-pending-installments.util';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import { CostingService } from '../../inventory/shared/services/costing.service';
@@ -53,9 +55,10 @@ type Purchase = {
   freightMode?: 'prorate' | 'expense';
   /** Plan de pago escogido al crear la compra. */
   plan?: {
-    payment_plan: 'partial' | 'deferred';
+    payment_plan: 'partial' | 'deferred' | 'installments';
     down_payment_amount?: number;
     payment_due_date?: string;
+    payment_installments?: Array<{ scheduled_date: string; amount: number }>;
   };
 };
 
@@ -1593,6 +1596,168 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
       });
       expect(Number(_sum.original_amount)).toBe(TOTAL);
       expect(Number(_sum.balance)).toBe(TOTAL);
+    });
+  });
+
+  /**
+   * QUI-1453 — como dueño, elijo cuándo vence una compra a cuotas y Cuentas por
+   * Pagar me muestra esa fecha. Ningún saldo cambia.
+   */
+  describe('cuándo vence una compra a cuotas (QUI-1453)', () => {
+    const CUOTAS = ['2099-01-15', '2099-02-15', '2099-03-15'];
+    const A_CUOTAS: Purchase = {
+      lines: [{ qty: 3, price: 300_000 }],
+      plan: {
+        payment_plan: 'installments',
+        payment_installments: CUOTAS.map((scheduled_date) => ({
+          scheduled_date,
+          amount: 300_000,
+        })),
+      },
+    };
+    const rules = new PurchaseDueRuleService(
+      prisma,
+      payables,
+      { logUpdate: async () => undefined, logCustom: async () => undefined } as any,
+      { emit: () => true } as any,
+    );
+    const save = (dto: any) => asStaff(() => rules.saveStoreRule(dto));
+    const debt = async (po: Order) => {
+      const ap = await db.accounts_payable.findFirstOrThrow({
+        where: { source_type: 'purchase_order', source_id: po.id },
+      });
+      return {
+        id: ap.id,
+        due: ap.due_date.toISOString().slice(0, 10),
+        in30: new Date(ap.issue_date.getTime() + 30 * 86_400_000).toISOString().slice(0, 10),
+        balance: Number(ap.balance),
+        status: ap.status,
+      };
+    };
+
+    afterEach(async () => {
+      await db.store_settings.updateMany({
+        where: { store_id: storeId },
+        data: { settings: {} },
+      });
+    });
+
+    it('quien no cambia nada sigue con 30 días, también al pagar', async () => {
+      const { po } = await play(A_CUOTAS, [{ receive: [3] }]);
+      const before = await debt(po);
+      expect(before.due).toBe(before.in30);
+      await pay(po, 300_000);
+      expect(await debt(po)).toMatchObject({ due: before.in30, balance: 600_000 });
+    });
+
+    it.each(['la compra', 'Cuentas por Pagar'])(
+      '«próxima cuota»: vence la primera; pagada desde %s, pasa a la segunda',
+      async (from) => {
+        await save({ rule: 'next_installment', apply_to_open: false });
+        const { po } = await play(A_CUOTAS, [{ receive: [3] }]);
+        const { id, ...first } = await debt(po);
+        expect(first).toMatchObject({ due: CUOTAS[0], balance: 900_000, status: 'open' });
+        const payment = (amount: number) =>
+          from === 'la compra'
+            ? pay(po, amount)
+            : asStaff(() =>
+                payables.registerPayment(
+                  id,
+                  { amount, payment_method: 'transfer' } as any,
+                  userId,
+                ),
+              );
+
+        // Un pago parcial la deja pendiente por lo que falta.
+        await payment(100_000);
+        expect(await debt(po)).toMatchObject({ due: CUOTAS[0], balance: 800_000 });
+        const [pending] = await pendingInstallments(db as any, { id });
+        expect(pending.pending_amount).toBe(200_000);
+
+        await payment(200_000);
+        expect(await debt(po)).toMatchObject({ due: CUOTAS[1], balance: 600_000 });
+      },
+    );
+
+    it('«última cuota» y «a los días»: también con la mercancía por partes', async () => {
+      await save({ rule: 'last_installment', apply_to_open: false });
+      const last = await play(A_CUOTAS, [{ receive: [1] }, { receive: [2] }]);
+      expect(await debt(last.po)).toMatchObject({ due: CUOTAS[2], balance: 900_000 });
+
+      // Mientras solo se debe lo de la primera cuota, vence con ella.
+      const partial = await play(A_CUOTAS, [{ receive: [1] }]);
+      expect(await debt(partial.po)).toMatchObject({ due: CUOTAS[0], balance: 300_000 });
+
+      await save({ rule: 'days', days: 45, apply_to_open: false });
+      const { po } = await play(A_CUOTAS, [{ receive: [3] }]);
+      const { due, in30 } = await debt(po);
+      expect((Date.parse(due) - Date.parse(in30)) / 86_400_000).toBe(15);
+    });
+
+    it('solo compras nuevas, o también las abiertas; las pagadas no cambian', async () => {
+      const open = await play(A_CUOTAS, [{ receive: [3] }]);
+      const paid = await play(A_CUOTAS, [{ receive: [3] }, { pay: 900_000 }]);
+      const openBefore = await debt(open.po);
+      const paidBefore = await debt(paid.po);
+
+      await save({ rule: 'next_installment', apply_to_open: false });
+      expect(await debt(open.po)).toEqual(openBefore);
+
+      await save({ rule: 'next_installment', apply_to_open: true });
+      expect(await debt(open.po)).toEqual({ ...openBefore, due: CUOTAS[0] });
+      expect(await debt(paid.po)).toEqual(paidBefore);
+
+      // Repetirlo no mueve nada.
+      const again = await save({ rule: 'next_installment', apply_to_open: true });
+      expect(again.updated_payables).toBe(0);
+    });
+
+    it('la regla de una sola compra y la fecha escogida a mano no las pisa la tienda', async () => {
+      const own = await play(A_CUOTAS, [{ receive: [3] }]);
+      await asStaff(() => rules.setPurchaseRule(own.po.id, { rule: 'last_installment' }));
+      const dated = await play(
+        {
+          ...A_CUOTAS,
+          plan: { payment_plan: 'deferred', payment_due_date: '2099-06-01' },
+        },
+        [{ receive: [3] }],
+      );
+      const cash = await play({ lines: A_CUOTAS.lines }, [{ receive: [3] }]);
+      const cashBefore = await debt(cash.po);
+
+      await save({ rule: 'next_installment', apply_to_open: true });
+      expect((await debt(own.po)).due).toBe(CUOTAS[2]);
+      expect((await debt(dated.po)).due).toBe('2099-06-01');
+      expect(await debt(cash.po)).toEqual(cashBefore);
+
+      await asStaff(() => rules.setPurchaseRule(own.po.id, { rule: 'store' }));
+      expect(await debt(own.po)).toMatchObject({ due: CUOTAS[0], balance: 900_000 });
+    });
+
+    it('cancelar la próxima cuota en Cartera pasa el vencimiento a la siguiente', async () => {
+      await save({ rule: 'next_installment', apply_to_open: false });
+      const { po } = await play(A_CUOTAS, [{ receive: [3] }]);
+      const { id } = await debt(po);
+      const [first] = await pendingInstallments(db as any, { id });
+      await asStaff(() => new ApSchedulingService(prisma).cancelSchedule(first.id));
+      expect(await debt(po)).toMatchObject({ due: CUOTAS[1], balance: 900_000 });
+    });
+
+    it('otra tienda no puede cambiar la regla de esta compra', async () => {
+      const po = await order(A_CUOTAS);
+      await expect(
+        RequestContextService.runIsolated(
+          {
+            store_id: storeId + 1_000_000,
+            organization_id: organizationId,
+            user_id: userId,
+            is_super_admin: false,
+            is_owner: true,
+            permissions: [],
+          } as never,
+          () => rules.setPurchaseRule(po.id, { rule: 'last_installment' }),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'PO_FIND_001' });
     });
   });
 

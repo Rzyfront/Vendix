@@ -14,6 +14,7 @@ import {
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes';
 import type { Order } from '../../interfaces/order.interface';
+import { isPromotionCodeOrder } from '../../utils/order-discount-rows.util';
 
 export interface OrderAppliedCouponView {
   code: string;
@@ -85,7 +86,7 @@ export interface OrderAppliedCouponView {
                 </span>
               }
             </div>
-            @if (coupon.discountAmount > 0) {
+            @if (showAmount() && coupon.discountAmount > 0) {
               <span class="block text-xs font-semibold text-success mt-0.5">
                 Descuento aplicado: -{{ coupon.discountAmount | currency }}
               </span>
@@ -179,6 +180,8 @@ export class OrderCouponSectionComponent {
   readonly isLoading = input<boolean>(false);
   readonly errorMessage = input<string | null>(null);
   readonly compact = input<boolean>(false);
+  /** `false` cuando la pantalla ya muestra el valor del cupón en su resumen. */
+  readonly showAmount = input<boolean>(true);
 
   readonly applyCoupon = output<string>();
   readonly removeCoupon = output<void>();
@@ -206,6 +209,7 @@ export class OrderCouponSectionComponent {
 
     const code = (order.coupon?.code ?? order.coupon_code ?? '').trim();
     if (!code && order.coupon_id == null) return null;
+    if (isPromotionCodeOrder(order)) return null;
 
     const promoDiscount = (order.order_promotions ?? []).reduce(
       (sum, p) => sum + Number(p.discount_amount || 0),

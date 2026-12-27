@@ -67,6 +67,7 @@ import { SupportDocumentService } from '../../../../invoicing/services/support-d
 import { SupportDocumentCreateComponent } from '../../../../invoicing/components/support-documents/support-document-create.component';
 import type { PurchaseOrderSupportContext } from '../../../../invoicing/interfaces/support-document.interface';
 import { PurchaseOrderSupportDocumentCardComponent } from './purchase-order-support-document-card.component';
+import { PurchaseOrderDueRuleComponent } from './purchase-order-due-rule.component';
 import { PurchaseOrderLateWithholdingCardComponent } from './purchase-order-late-withholding-card.component';
 import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
@@ -162,6 +163,7 @@ interface ReceiveLine {
     WorkflowEntityLinkComponent,
     SupportDocumentCreateComponent,
     PurchaseOrderSupportDocumentCardComponent,
+    PurchaseOrderDueRuleComponent,
     PurchaseOrderLateWithholdingCardComponent,
   ],
   template: `
@@ -667,6 +669,9 @@ interface ReceiveLine {
                       </tfoot>
                     </table>
                   </div>
+                  @if (po(); as order) {
+                    <app-purchase-order-due-rule [purchaseOrder]="order" (changed)="reload()" />
+                  }
                 }
               </app-card>
 
@@ -1261,7 +1266,7 @@ export class StorePurchaseOrderDetailComponent {
     });
   }
 
-  private reload(): void {
+  protected reload(): void {
     const id = this.po()?.id;
     if (id) this.fetchAll(id);
   }

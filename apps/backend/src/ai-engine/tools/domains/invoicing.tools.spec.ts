@@ -1412,12 +1412,16 @@ describe('invoicing.tools · contrato canónico T4', () => {
       expect(JSON.stringify(answer)).not.toContain('s3cr3t');
       expect(deps.s3Service.uploadFile).toHaveBeenCalledWith(
         expect.any(Buffer),
-        'dian/certificates/org-3/7/5/certificate.p12',
+        expect.stringMatching(
+          /^dian\/certificates\/org-3\/7\/5\/[0-9a-f-]{36}\/certificate\.p12$/,
+        ),
         'application/x-pkcs12',
       );
       expect(deps.dianConfigService.updateCertificate).toHaveBeenCalledWith(
         5,
-        'dian/certificates/org-3/7/5/certificate.p12',
+        expect.stringMatching(
+          /^dian\/certificates\/org-3\/7\/5\/[0-9a-f-]{36}\/certificate\.p12$/,
+        ),
         's3cr3t',
         VALIDATION.expires,
         VALIDATION,

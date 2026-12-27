@@ -6,6 +6,7 @@ import {Component,
   computed,
   DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 
 import {
   ReactiveFormsModule,
@@ -71,7 +72,8 @@ import {
   FilterValues,
   DropdownAction,
   IconComponent,
-  PaginationComponent} from '../../../../shared/components/index';
+  PaginationComponent,
+  ConfirmationModalComponent} from '../../../../shared/components/index';
 import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 /** Period the organization cards are loaded with (QUI-1035). */
@@ -117,6 +119,7 @@ const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
     ResponsiveDataViewComponent,
     OptionsDropdownComponent,
     PaginationComponent,
+    ConfirmationModalComponent,
   ],
   template: `
     <div class="space-y-4">
@@ -314,6 +317,19 @@ const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
         (cancel)="onCreateModalCancel()"
       ></app-store-create-modal>
 
+      <!-- QUI-1451 · Con un NIT de la organización, la tienda nueva necesita su
+           propia numeración para facturar. -->
+      @if (newEstablishment(); as store) {
+        <app-confirmation-modal
+          title="¿Agregarla como establecimiento?"
+          [message]="newEstablishmentMessage()"
+          confirmText="Agregar establecimiento"
+          cancelText="Más tarde"
+          (confirm)="goToNewEstablishment(store.id)"
+          (cancel)="newEstablishment.set(null)"
+        ></app-confirmation-modal>
+      }
+
       <!-- Edit Store Modal -->
       <app-store-edit-modal
         [(isOpen)]="isEditModalOpen"
@@ -357,6 +373,14 @@ export class StoresComponent implements OnInit {
   private toastService = inject(ToastService);
   private environmentSwitchService = inject(EnvironmentSwitchService);
   private authFacade = inject(AuthFacade);
+  private router = inject(Router);
+
+  /** Tienda recién creada que falta agregar como establecimiento. */
+  readonly newEstablishment = signal<{ id: number; name: string } | null>(null);
+  readonly newEstablishmentMessage = computed(
+    () =>
+      `«${this.newEstablishment()?.name ?? ''}» factura con el NIT de tu organización. Asígnale su numeración para que pueda emitir.`,
+  );
 
   readonly stores = signal<StoreListItem[]>([]);
   readonly isLoading = signal(false);
@@ -644,6 +668,24 @@ openCreateStoreModal(): void {
       state: 'active'});
   }
 
+  /** Solo si las tiendas facturan con el NIT de la organización. */
+  private offerEstablishment(store: { id: number; name: string }): void {
+    if (
+      this.authFacade.fiscalScope() !== 'ORGANIZATION' ||
+      !this.authFacade.hasPermission('organization:invoicing:dian:read')
+    ) {
+      return;
+    }
+    this.newEstablishment.set({ id: store.id, name: store.name });
+  }
+
+  goToNewEstablishment(storeId: number): void {
+    this.newEstablishment.set(null);
+    void this.router.navigate(['/admin/invoicing/establishments'], {
+      queryParams: { establishment_store_id: storeId },
+    });
+  }
+
   onCreateModalCancel(): void {
     this.isCreateModalOpen.set(false);
   }
@@ -684,6 +726,7 @@ openCreateStoreModal(): void {
             this.loadStores();
             this.loadStats();
             this.toastService.success('Tienda creada exitosamente');
+            this.offerEstablishment(response.data);
           } else {
             this.toastService.error('Respuesta inválida al crear la tienda');
           }

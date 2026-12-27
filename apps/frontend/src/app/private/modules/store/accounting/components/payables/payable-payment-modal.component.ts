@@ -1,9 +1,10 @@
 import {Component, input, output, model, signal, OnChanges, SimpleChanges, inject, DestroyRef} from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 
 import { CarteraService } from '../../services/cartera.service';
+import { PurchaseWithholdingNoticeComponent } from '../../../withholding-tax/components/purchase-withholding-notice.component';
 import { AccountPayable } from '../../interfaces/cartera.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
@@ -25,6 +26,7 @@ import {
     InputComponent,
     SelectorComponent,
     TextareaComponent,
+    PurchaseWithholdingNoticeComponent,
   ],
   template: `
     <app-modal
@@ -57,6 +59,16 @@ import {
               }}</span>
             </div>
           </div>
+
+          <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
+          @if (isOpen()) {
+            <app-purchase-withholding-notice
+              [source]="payableData.source_type"
+              [sourceId]="payableData.source_id"
+              [balance]="payableData.balance"
+              [payment]="paymentAmount()"
+            />
+          }
 
           <form [formGroup]="form" class="space-y-4">
             <!-- Amount -->
@@ -151,6 +163,9 @@ export class PayablePaymentModalComponent implements OnChanges {
     bank_export_ref: [''],
     notes: [''],
   });
+
+  /** Monto escrito: el aviso de retención dice lo que descuenta ese pago. */
+  readonly paymentAmount = toSignal(this.form.controls.amount.valueChanges, { initialValue: null });
 
   get formatted_balance(): string {
     const pay = this.payable();

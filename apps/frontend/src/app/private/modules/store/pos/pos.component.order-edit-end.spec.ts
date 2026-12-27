@@ -23,6 +23,10 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
     const cart = signal<any>(cartOf(orderA));
     const tableSession = signal<any>(session);
     const cancelOrder = jasmine.createSpy('cancelOrder');
+    const savedTotalDiffers$ = new Subject<any>();
+    const saleTotalChanged$ = new Subject<any>();
+    const showServerTotals = jasmine.createSpy('showServerTotals');
+    const syncWithSavedOrder = jasmine.createSpy('sync').and.returnValue(false);
     let params: Record<string, string> = { editOrder: '22' };
     const navigate = jasmine.createSpy('navigate').and.callFake(() => {
       params = {};
@@ -34,6 +38,8 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
         getCurrentState: cart,
         loading: signal(false),
         applyingTier: signal(false),
+        couponChecking: signal(false),
+        couponBlocksCharge: () => false,
         restoreEditAfterUpdate: () => false,
         loadFromOrder: (order: { id: number }) => {
           cart.set(cartOf(order));
@@ -49,6 +55,13 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
           return of(cart());
         },
         addToCart: () => of(cart()),
+        syncWithSavedOrder,
+        showServerTotals,
+      },
+      paymentService: {
+        savedTotalDiffers$,
+        saleTotalChanged$,
+        whenOrderSaved: (_cart: unknown, _id: unknown, pay: () => unknown) => pay(),
       },
       cartState: cart,
       cartSummary: () => ({ subtotal: 100, taxAmount: 0, discountAmount: 0, total: 100 }),
@@ -102,9 +115,12 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
     Object.defineProperty(component, 'isEmpty', { get: () => cart().items.length === 0 });
     component.editingOrderIdAsNumber = () =>
       component.editingOrderId() == null ? null : Number(component.editingOrderId());
-    TestBed.runInInjectionContext(() => component.setupOrderEditEnd());
+    TestBed.runInInjectionContext(() => {
+      component.setupOrderEditEnd();
+      component.setupSavedOrderGuard();
+    });
     TestBed.tick();
-    return { component, cart, cancelOrder, navigate, tableSession };
+    return { component, cart, cancelOrder, navigate, tableSession, savedTotalDiffers$, syncWithSavedOrder, saleTotalChanged$, showServerTotals };
   };
 
   /** Agrega un producto y pulsa el botón grande: abre un cobro nuevo, no una edición. */
@@ -231,6 +247,123 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
     expect(pos.component.isEditMode()).toBeFalse();
   });
 
+  describe('QUI-1435: salir de la caja sin guardar, volver y cobrar', () => {
+    const saved = { ...orderA, subtotal_amount: '17900', tax_amount: '0' };
+    /** La caja se creó de nuevo: el carrito sigue con la orden, sin modo edición. */
+    const returning = (order: object, unsaved = true) => {
+      const pos = editing();
+      pos.component.resetEditState();
+      pos.component.showCheckoutModal.set(false);
+      pos.cart.set({ ...cartOf(orderA), hasUnsavedChanges: unsaved, savedTipBase: 17900, appliedCoupon: { code: 'DIEZ' } });
+      pos.component.ordersService.getOrderById.and.returnValue(of(order));
+      TestBed.tick();
+      return pos;
+    };
+
+    it('retoma la edición: el cobro pide «Actualizar» y conserva el cupón', () => {
+      const pos = returning(saved);
+      pos.component.onCheckout();
+      TestBed.tick();
+      expect(pos.component.showCheckoutModal()).toBeTrue();
+      expect(pos.component.mode()).toBe('edit');
+      expect(pos.component.isEditMode()).toBeTrue();
+      expect(pos.component.editingOrderId()).toBe('22');
+      expect(pos.cart().appliedCoupon).toEqual({ code: 'DIEZ' });
+      expect(pos.cart().hasUnsavedChanges).toBeTrue();
+    });
+
+    it('sin cambios pendientes cobra como siempre', () => {
+      const pos = returning(saved, false);
+      pos.component.onCheckout();
+      expect(pos.component.ordersService.getOrderById).not.toHaveBeenCalled();
+      expect(pos.component.mode()).toBe('create-payment');
+      expect(pos.component.showCheckoutModal()).toBeTrue();
+    });
+
+    it('si la orden cambia con el cobro abierto, el cobro pide «Actualizar»', () => {
+      const pos = returning(saved, false);
+      pos.component.onCheckout();
+      expect(pos.component.mode()).toBe('create-payment');
+      pos.cart.update((state) => ({ ...state, customer: { id: 8 }, hasUnsavedChanges: true }));
+      TestBed.tick();
+      expect(pos.component.mode()).toBe('edit');
+      expect(pos.component.isEditMode()).toBeTrue();
+      expect(pos.component.editingOrderId()).toBe('22');
+      expect(pos.component.showCheckoutModal()).toBeTrue();
+      expect(pos.cart().customer).toEqual({ id: 8 });
+    });
+
+    it('si la orden no se puede leer con el cobro abierto, lo dice una vez y no insiste solo', () => {
+      const pos = returning(saved, false);
+      pos.component.onCheckout();
+      pos.component.ordersService.getOrderById.and.returnValue(throwError(() => new Error('red')));
+      pos.cart.update((state) => ({ ...state, hasUnsavedChanges: true }));
+      TestBed.tick();
+      TestBed.tick();
+      expect(pos.component.ordersService.getOrderById).toHaveBeenCalledTimes(1);
+      expect(pos.component.toastService.error).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el cobro encontró otro total guardado, pone la orden al día y solo avisa si la recargó', () => {
+      const pos = returning(saved, false);
+      pos.savedTotalDiffers$.next(saved);
+      expect(pos.syncWithSavedOrder).toHaveBeenCalledOnceWith(saved);
+      expect(pos.component.toastService.warning).not.toHaveBeenCalled();
+      pos.syncWithSavedOrder.and.returnValue(true);
+      pos.savedTotalDiffers$.next(saved);
+      expect(pos.component.toastService.warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('venta nueva: si para el servidor vale otra cosa, la caja muestra sus montos', () => {
+      const pos = editing();
+      const sale = { total: 15300 };
+      pos.saleTotalChanged$.next(sale);
+      expect(pos.showServerTotals).toHaveBeenCalledOnceWith(sale);
+    });
+
+    it('orden guardada: si el servidor calcula otro total, queda en «Actualizar» con las promociones al día', () => {
+      const pos = returning(saved, false);
+      const reloadPromotions = jasmine.createSpy('reloadPromotions');
+      pos.component.desktopCart = () => ({ reloadPromotions });
+      pos.showServerTotals.and.callFake(() =>
+        pos.cart.update((state) => ({ ...state, hasUnsavedChanges: true })));
+      pos.component.onCheckout();
+      pos.saleTotalChanged$.next({ total: 11900, order_id: 22 });
+      TestBed.tick();
+      expect(reloadPromotions).toHaveBeenCalledTimes(1);
+      expect(pos.component.mode()).toBe('edit');
+      expect(pos.component.showCheckoutModal()).toBeTrue();
+    });
+
+    it('si otra persona cambió la orden, la recarga y no abre el cobro', () => {
+      const pos = returning({ ...saved, subtotal_amount: '25000' });
+      pos.component.onCheckout();
+      TestBed.tick();
+      expect(pos.component.showCheckoutModal()).toBeFalse();
+      expect(pos.component.toastService.warning).toHaveBeenCalled();
+      expect(pos.component.isEditMode()).toBeTrue();
+      expect(pos.cart().hasUnsavedChanges).toBeUndefined();
+    });
+
+    it('si la orden ya no se puede editar, no abre el cobro y lleva a su detalle', () => {
+      const pos = returning({ ...saved, state: 'processing' });
+      pos.component.onCheckout();
+      expect(pos.component.showCheckoutModal()).toBeFalse();
+      expect(pos.navigate).toHaveBeenCalledWith(['/admin/orders', 22]);
+    });
+
+    it('si no se puede leer la orden, no abre el cobro y deja reintentar', () => {
+      const pos = returning(saved);
+      pos.component.ordersService.getOrderById.and.returnValue(throwError(() => new Error('red')));
+      pos.component.onCheckout();
+      expect(pos.component.showCheckoutModal()).toBeFalse();
+      expect(pos.component.loading()).toBeFalse();
+      pos.component.ordersService.getOrderById.and.returnValue(of(saved));
+      pos.component.onCheckout();
+      expect(pos.component.showCheckoutModal()).toBeTrue();
+    });
+  });
+
   describe('«Cobrar saldo» desde la confirmación', () => {
     const collecting = () => {
       const pos = editing();
@@ -242,6 +375,18 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
     };
     const pay = (pos: ReturnType<typeof editing>) =>
       pos.component.onPaymentSubmitted({ storePaymentMethodId: 3, methodType: 'cash', amount: 50 });
+
+    it('si el carrito es de esa misma orden, pasa por la puerta común', () => {
+      const pos = collecting();
+      const cart = { ...cartOf(orderA), hasUnsavedChanges: true };
+      pos.component.cartService.getCurrentState = () => cart;
+      pos.component.ordersService.flowPayOrder = jasmine.createSpy('pay').and.returnValue(of({}));
+      const gate = jasmine.createSpy('gate').and.returnValue(throwError(() => new Error('sin guardar')));
+      pos.component.paymentService.whenOrderSaved = gate;
+      pay(pos);
+      expect(gate).toHaveBeenCalledOnceWith(cart, 22, jasmine.any(Function));
+      expect(pos.component.ordersService.flowPayOrder).not.toHaveBeenCalled();
+    });
 
     it('cerrarlo sin pagar no deja la orden anterior para cobrar en la venta siguiente', () => {
       const pos = collecting();

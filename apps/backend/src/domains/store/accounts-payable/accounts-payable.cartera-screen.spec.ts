@@ -186,6 +186,22 @@ describe('Cuentas por pagar: lo que lee la pantalla de Cartera', () => {
     expect(dashboard.total_pending.amount + dashboard.total_overdue.amount).toBe(report.total);
     expect(sumOf(list.data, 'balance')).toBe(report.total);
   });
+
+  it.each([
+    ['a las 8 p. m. del día del vencimiento', '2027-03-02T01:00:00.000Z', 'current'],
+    ['al día siguiente', '2027-03-02T05:00:01.000Z', 'days_1_30'],
+  ])('Edades: %s queda en su rango, en hora de la tienda', async (_name, now, bucket) => {
+    jest.useFakeTimers({ now: new Date(now), doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const due = payable({ id: 9, supplier_id: 5, supplier: supplier(5, 'PW-Proveedor'), balance: '1000', due_date: new Date('2027-03-01T00:00:00.000Z') });
+      const one = await buildPrisma({ accounts_payable: [due] });
+      const report = await asStore(70, () => new ApAgingService(one).getAgingReport());
+      expect(report.buckets).toMatchObject({ [bucket]: 1000 });
+      expect(report.bucket_counts).toMatchObject({ [bucket]: 1 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('Cuentas por pagar: qué cuotas cuentan en las tarjetas y en «Próximos vencimientos»', () => {
