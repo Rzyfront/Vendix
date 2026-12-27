@@ -282,8 +282,54 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
         of(settings({ enabled: true, mode: 'auto', auto: { enabled_at: '2026-12-08T15:04:00.000Z', enabled_by: 'Ana' } })),
       );
       await fixture.componentInstance.selectMode('auto');
-      expect(api.update).toHaveBeenCalledOnceWith({ mode: 'auto', acknowledge_auto_risk: true });
+      expect(api.update).toHaveBeenCalledOnceWith({
+        mode: 'auto', acknowledge_auto_risk: true, auto_threshold: 80, auto_max_amount: 2_000_000,
+      });
       expect(fixture.componentInstance.autoActiveText()).toContain('Activa desde 08/12/2026 10:04 por Ana.');
+    });
+
+    it('the confirmation shows the figures on screen, and those are the ones saved', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      const page = fixture.componentInstance;
+      page.form.controls.auto_threshold.setValue(90);
+      page.form.controls.auto_max_amount.setValue(500_000);
+      page.form.controls.auto_max_amount.markAsDirty();
+      dialog.confirm.and.resolveTo(true);
+      api.update.and.returnValue(
+        of(settings({ enabled: true, mode: 'auto', auto_threshold: 90, auto_max_amount: 500_000 })),
+      );
+      await page.selectMode('auto');
+      const message = dialog.confirm.calls.mostRecent().args[0].message;
+      expect(message).toContain('hasta $ 500000 con puntaje de 90 o más');
+      expect(api.update).toHaveBeenCalledOnceWith({
+        mode: 'auto', acknowledge_auto_risk: true, auto_threshold: 90, auto_max_amount: 500_000,
+      });
+      expect(page.pristine()).toBeTrue();
+      expect(page.form.controls.auto_max_amount.value).toBe(500_000);
+    });
+
+    it('activating keeps the other unsaved fields', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      const page = fixture.componentInstance;
+      page.form.controls.pos_window_minutes.setValue(20);
+      page.form.controls.pos_window_minutes.markAsDirty();
+      dialog.confirm.and.resolveTo(true);
+      api.update.and.returnValue(of(settings({ enabled: true, mode: 'auto' })));
+      await page.selectMode('auto');
+      expect(page.form.controls.pos_window_minutes.value).toBe(20);
+      expect(page.pristine()).toBeFalse();
+    });
+
+    it('an out-of-range threshold blocks activating, without asking', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      fixture.componentInstance.form.controls.auto_threshold.setValue(10);
+      await fixture.componentInstance.selectMode('auto');
+      expect(toast.error).toHaveBeenCalled();
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.update).not.toHaveBeenCalled();
     });
 
     it('turning it off is immediate, without a question', async () => {

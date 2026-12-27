@@ -5,6 +5,7 @@ import { VendixHttpException } from '../../../../common/errors/vendix-http.excep
 import { NotificationsService } from '../../notifications/notifications.service';
 import { NoticeCandidate, ResolvedAssistantSettings } from '../payment-validation.types';
 import { isPendingByRecord, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
+import { amountRangeForNotice } from '../services/payment-scoring';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation, rowsOfReceipt } from './payment-auto-rules';
 import { storeScopedTx } from './store-scoped-tx';
@@ -14,6 +15,9 @@ interface Evaluation {
   payment: LoadedPayment;
   candidate: NoticeCandidate | null;
 }
+
+/** Valores de cobro a los que el aviso les podría servir (`amountRangeForNotice`). */
+type AmountRange = { gte: number; lte: number };
 
 /** Lo que cambió entre el barrido y el bloqueo: no es un error, el pago sigue como estaba. */
 class NoLongerEligible extends Error {}
@@ -243,34 +247,40 @@ export class PaymentAutoValidationService {
         amount: row.amount == null ? null : Number(row.amount),
       },
       other_payment_same_amount:
-        !!row.occurred_at && (await this.hasTwinWithoutNotice(db, storeId, payment, row.occurred_at, settings)),
+        !!row.occurred_at &&
+        row.amount != null &&
+        (await this.hasTwinWithoutNotice(
+          db, storeId, payment, row.occurred_at, amountRangeForNotice(Number(row.amount), settings), settings,
+        )),
       repeated_notice: !!repeated,
       notice_released: !!released,
     };
   }
 
   /**
-   * ¿Hay otra transferencia del mismo valor a la que este aviso también le
-   * sirve, sin un aviso propio? Pasa al registrar el pago en la orden, al validar
-   * a mano sin enlazar el aviso, o si el dinero llega cuando ese pago sigue en
-   * espera, fue rechazado o se canceló: el aviso no puede validar un segundo pago.
-   * Cuenta aunque después se devuelva, y aunque se registre mucho después del
-   * aviso: la persona suele anotar el cobro cuando ya vio llegar el dinero.
+   * ¿Hay otra transferencia a la que este aviso también le sirve, sin un aviso
+   * propio? `amount` es el rango de valores que cruzan con él, no solo el igual.
+   * Pasa al registrar el pago en la orden, al validar a mano sin enlazar el
+   * aviso, o si el dinero llega cuando ese pago sigue en espera, fue rechazado o
+   * se canceló: el aviso no puede validar un segundo pago. Cuenta aunque después
+   * se devuelva, y aunque se registre mucho después del aviso: la persona suele
+   * anotar el cobro cuando ya vio llegar el dinero.
    */
   private async hasTwinWithoutNotice(
     db: StorePrismaService,
     storeId: number,
     payment: LoadedPayment,
     occurredAt: Date,
+    amount: AmountRange,
     settings: ResolvedAssistantSettings,
   ): Promise<boolean> {
     const at = occurredAt.getTime();
     const from = new Date(at - Math.max(settings.window_after_minutes, settings.pos_window_minutes) * 60_000);
-    if (await this.hasTransferOutsideOrders(db, storeId, payment, from)) return true;
+    if (await this.hasTransferOutsideOrders(db, storeId, payment, amount, from)) return true;
     const others = await db.payments.findMany({
       where: {
         id: { not: payment.source_id },
-        amount: payment.amount,
+        amount,
         state: { in: [...PAID_STATES, ...UNPAID_STATES] as any },
         created_at: { gte: from },
         orders: { store_id: storeId },
@@ -304,7 +314,7 @@ export class PaymentAutoValidationService {
     const requests = await db.payment_requests.findMany({
       where: {
         store_id: storeId,
-        amount: payment.amount,
+        amount,
         // Cualquier estado: rechazado vuelve a `pending`, y también vence o se cancela.
         transfer_submitted_at: { gte: from },
       },
@@ -334,9 +344,10 @@ export class PaymentAutoValidationService {
     db: StorePrismaService,
     storeId: number,
     payment: LoadedPayment,
+    amount: AmountRange,
     from: Date,
   ): Promise<boolean> {
-    const base = { amount: payment.amount, created_at: { gte: from } };
+    const base = { amount, created_at: { gte: from } };
     const select = { id: true };
     const sameAccount = { OR: [{ bank_account_id: null }, { bank_account_id: payment.bank_account_id }] };
 
@@ -373,10 +384,10 @@ export class PaymentAutoValidationService {
         dispatch_note: { store_id: storeId, order_id: null },
         OR: [
           {
-            collected_amount: payment.amount,
+            collected_amount: amount,
             OR: [{ payment_method: null }, { payment_method: { notIn: ['cash', 'card', 'mixed'] } }],
           },
-          { payment_breakdown: { path: ['transfer'], equals: payment.amount } },
+          { payment_breakdown: { path: ['transfer'], ...amount } },
         ],
       },
       select,
@@ -387,7 +398,7 @@ export class PaymentAutoValidationService {
     const lodging = await db.lodging_reservation_payments.findFirst({
       where: {
         store_id: storeId,
-        amount: payment.amount,
+        amount,
         status: 'completed',
         method: 'bank_transfer',
         paid_at: { gte: from },

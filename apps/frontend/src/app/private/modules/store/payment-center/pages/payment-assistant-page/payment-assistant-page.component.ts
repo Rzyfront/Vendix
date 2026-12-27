@@ -350,11 +350,20 @@ export class PaymentAssistantPageComponent {
     const option = s?.mode_options.find((o) => o.value === mode);
     if (!s || !option || !this.canPickMode(option)) return;
     const auto = mode === 'auto';
+    const { auto_threshold: threshold, auto_max_amount: cap } = this.form.controls;
+    // The figures on screen are the ones the person accepts, so they are saved with the mode.
+    const figures = { auto_threshold: toInt(threshold.value), auto_max_amount: toNumber(cap.value) };
     if (auto) {
+      if (threshold.invalid || cap.invalid) {
+        threshold.markAsTouched();
+        cap.markAsTouched();
+        this.toast.error('Revisa el umbral y el tope antes de activarla.');
+        return;
+      }
       const ok = await this.dialog.confirm({
         title: 'Activar la validación automática (en pruebas)',
         message:
-          `El asistente dará por recibidas, sin que nadie las revise, las transferencias de hasta ${this.formatMoney(s.auto_max_amount)} con puntaje de ${s.auto_threshold} o más. ` +
+          `El asistente dará por recibidas, sin que nadie las revise, las transferencias de hasta ${this.formatMoney(figures.auto_max_amount)} con puntaje de ${figures.auto_threshold} o más. ` +
           'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura. ' +
           (s.ai.enabled ? '' : 'Con la IA apagada no se revisa el comprobante. ') +
           'Al activarla aceptas ese riesgo y la responsabilidad de revisar cada pago que valide. Aplica a los pagos que se registren desde ahora.',
@@ -366,7 +375,11 @@ export class PaymentAssistantPageComponent {
     }
     this.savingToggle.set(true);
     try {
-      const saved = await firstValueFrom(this.api.update(auto ? { mode, acknowledge_auto_risk: true } : { mode }));
+      const saved = await firstValueFrom(this.api.update(auto ? { mode, acknowledge_auto_risk: true, ...figures } : { mode }));
+      if (auto) {
+        threshold.reset(saved.auto_threshold);
+        cap.reset(saved.auto_max_amount);
+      }
       this.apply(saved, { keepForm: true });
       this.toast.success(auto ? 'Validación automática activada' : 'Validación automática apagada');
     } catch (error) {

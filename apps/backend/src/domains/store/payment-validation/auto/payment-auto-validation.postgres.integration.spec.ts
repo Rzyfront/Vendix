@@ -320,6 +320,31 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     expect(decision?.reasons.map((reason) => reason.code)).toEqual(['other_payment_same_amount']);
   });
 
+  describe.each([
+    ['tolerancia de $100', 100, 50, 102],
+    ['tolerancia 0 y centavos', 0, 0.4, 2],
+  ])('valor parecido, %s', (_name, tolerance, inside, beyond) => {
+    const setTolerance = (value: number) =>
+      db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { amount_tolerance_abs: value } });
+    beforeAll(() => setTolerance(tolerance));
+    afterAll(() => setTolerance(0));
+
+    it.each(origins)('frena dentro del rango y no fuera: %s', async (_origin, charge) => {
+      for (const [difference, validates] of [[inside, false], [-inside, false], [beyond, true], [-beyond, true]] as const) {
+        const amount = nextAmount();
+        await bankNotice(amount);
+        await charge(amount + difference, `T${run % 1_000_000}-${sequence}`);
+        const { paymentId, ref } = await pendingTransfer(amount);
+        if (!validates) {
+          const decision = await asOwner(() => server().explain(ref));
+          expect(decision?.reasons.map((reason) => reason.code)).toEqual(['other_payment_same_amount']);
+        }
+        expect(await asOwner(() => server().validateOne(ref))).toBe(validates);
+        expect(await paymentState(paymentId)).toBe(validates ? 'succeeded' : 'pending');
+      }
+    });
+  });
+
   it('dos tiendas con la misma cuenta: el dinero de una no valida el pago de la otra', async () => {
     const amount = nextAmount();
     await bankNotice(amount);

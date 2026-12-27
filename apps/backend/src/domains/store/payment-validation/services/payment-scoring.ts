@@ -90,11 +90,10 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-/** Tolerancia en pesos: max(abs, valor × pct/100), cada parte dentro de su tope. */
-export function amountTolerance(
-  paymentAmount: number,
+/** Tolerancia de la tienda, cada parte dentro de su tope. */
+function toleranceParts(
   settings: Pick<ResolvedAssistantSettings, 'amount_tolerance_abs' | 'amount_tolerance_pct'>,
-): number {
+): { abs: number; pct: number } {
   const abs = clamp(
     Number(settings.amount_tolerance_abs),
     0,
@@ -105,7 +104,31 @@ export function amountTolerance(
     0,
     ASSISTANT_LIMITS.max_amount_tolerance_pct,
   );
+  return { abs, pct };
+}
+
+/** Tolerancia en pesos: max(abs, valor × pct/100). */
+export function amountTolerance(
+  paymentAmount: number,
+  settings: Pick<ResolvedAssistantSettings, 'amount_tolerance_abs' | 'amount_tolerance_pct'>,
+): number {
+  const { abs, pct } = toleranceParts(settings);
   return Math.max(abs, (Math.abs(paymentAmount) * pct) / 100);
+}
+
+/**
+ * Valores de cobro a los que un aviso les podría servir: todo lo que
+ * `amountMatches` acepta y, como mínimo, $1 a cada lado por los centavos.
+ * El porcentaje se calcula sobre el cobro, no sobre el aviso: por eso se mide
+ * en el cobro más alto que todavía coincide, aviso ÷ (1 − pct).
+ */
+export function amountRangeForNotice(
+  noticeAmount: number,
+  settings: Pick<ResolvedAssistantSettings, 'amount_tolerance_abs' | 'amount_tolerance_pct'>,
+): { gte: number; lte: number } {
+  const highest = noticeAmount / (1 - toleranceParts(settings).pct / 100);
+  const margin = Math.max(1, amountTolerance(highest, settings)) + AMOUNT_EPSILON;
+  return { gte: noticeAmount - margin, lte: noticeAmount + margin };
 }
 
 export function amountDifference(paymentAmount: number, noticeAmount: number): number {

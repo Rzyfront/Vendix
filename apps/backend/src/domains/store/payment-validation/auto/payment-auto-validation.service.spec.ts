@@ -29,6 +29,9 @@ const OWNED_TABLES: Record<string, string> = {
 };
 const OUTSIDE_ORDERS = [...Object.keys(OWNED_TABLES), 'service_deposits', 'lodging_deposits', 'lodging_reservation_payments'];
 
+/** Aplica el filtro de valor de la consulta, como lo haría la base. */
+const fits = (filter: any, amount = 150_000) => amount >= filter.gte && amount <= filter.lte;
+
 /** Tienda en memoria: cruce y acciones REALES; solo el confirmador de órdenes es falso. */
 function build() {
   const state = {
@@ -57,6 +60,7 @@ function build() {
     couponUse: null as any,
     /** Tabla con una transferencia igual cobrada fuera de una orden. */
     outside: null as string | null,
+    outsideAmount: 150_000,
     order: { active_financial_split_id: null } as any,
     otherPayments: [] as any[],
     uses: [] as any[],
@@ -76,10 +80,10 @@ function build() {
       findFirst: async () => state.payment,
       findMany: async ({ where }: any) =>
         where.state === 'pending' ? (state.payment.state === 'pending' ? [state.payment] : [])
-          : state.twins.filter((row) => where.state.in.includes(row.state) && !(row.state === where.NOT.state && row.order_id === where.NOT.order_id)),
+          : state.twins.filter((row) => fits(where.amount, row.amount) && where.state.in.includes(row.state) && !(row.state === where.NOT.state && row.order_id === where.NOT.order_id)),
     },
     payment_requests: {
-      findMany: async ({ where }: any) => state.requests.filter((row) => (JSON.stringify(where).includes('awaiting_confirmation') ? row.status === 'awaiting_confirmation' : !where.status || row.status === where.status)),
+      findMany: async ({ where }: any) => state.requests.filter((row) => (!where.transfer_submitted_at || fits(where.amount, row.amount)) && (JSON.stringify(where).includes('awaiting_confirmation') ? row.status === 'awaiting_confirmation' : !where.status || row.status === where.status)),
     },
     coupons: { findFirst: async () => state.coupon },
     coupon_uses: { findFirst: async () => state.couponUse },
@@ -124,7 +128,12 @@ function build() {
     },
     payment_ai_analyses: { findMany: async () => state.analyses },
     ...Object.fromEntries(
-      OUTSIDE_ORDERS.map((name) => [name, { findFirst: async () => (state.outside === name ? { id: 77 } : null) }]),
+      OUTSIDE_ORDERS.map((name) => [name, {
+        findFirst: async ({ where }: any) => {
+          const filter = name === 'dispatch_route_stops' ? where.OR[0].collected_amount : where.amount;
+          return state.outside === name && fits(filter, state.outsideAmount) ? { id: 77 } : null;
+        },
+      }]),
     ),
   };
   const wrap = (check: (name: string, args: any) => void) =>
@@ -306,6 +315,33 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     expect(await t.sweep()).toBe(0);
     expect(t.orderFlow.confirmPayment).not.toHaveBeenCalled();
     expect(t.state.payment.state).toBe('pending');
+  });
+
+  // El aviso de Ana ($150.000) también cruza con su cobro si vale casi lo mismo.
+  const near: Array<[string, Record<string, number>, number, number]> = [
+    ['tolerancia de $100', { amount_tolerance_abs: 100 }, 150_050, 150_101],
+    ['tolerancia 0 y centavos', {}, 150_000.4, 150_002],
+    ['tolerancia de 0,5 % sobre el valor del otro cobro', { amount_tolerance_pct: 0.5 }, 150_753, 150_755],
+  ];
+  describe.each(near)('otro cobro de valor parecido, %s', (_name, tolerance, inside, beyond) => {
+    it.each<[string, (s: ReturnType<typeof build>['state'], amount: number) => void]>([
+      ['confirmado sin su aviso', (s, amount) => {
+        s.twins = [{ id: 11, order_id: 911, state: 'succeeded', amount, created_at: REGISTERED, bank_account_id: 3, orders: { channel: 'ecommerce' } }];
+      }],
+      ['anticipo con comprobante enviado', (s, amount) => { s.requests = [{ id: 21, status: 'pending', amount }]; }],
+      ...OUTSIDE_ORDERS.map((name): [string, (s: ReturnType<typeof build>['state'], amount: number) => void] => [
+        `cobrado en ${name}`, (s, amount) => { Object.assign(s, { outside: name, outsideAmount: amount }); },
+      ]),
+    ])('%s: frena dentro del rango y no fuera', async (_origin, charge) => {
+      const t = build();
+      Object.assign(t.state.settings, tolerance);
+      charge(t.state, inside);
+      expect(await t.sweep()).toBe(0);
+      expect(await t.run(() => t.service.explain(REF))).toMatchObject({ reasons: [{ code: 'other_payment_same_amount' }] });
+      expectUntouched(t);
+      charge(t.state, beyond);
+      expect(await t.sweep()).toBe(1);
+    });
   });
 
   it('confirmar tarde la transferencia de una mesa no libera su aviso para el pago de otro cliente', async () => {
