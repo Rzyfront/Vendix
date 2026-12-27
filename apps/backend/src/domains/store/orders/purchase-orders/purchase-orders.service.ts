@@ -112,6 +112,10 @@ import {
   orderPaymentStatus,
   writtenOffForOrder,
 } from '../../accounts-payable/utils/ap-order-payable.util';
+import {
+  newPurchaseDueColumns,
+  refreshInstallmentDueDate,
+} from '../../accounts-payable/utils/ap-due-date.util';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import {
   differsByAtLeastCents,
@@ -3055,6 +3059,12 @@ export class PurchaseOrdersService {
         // 400 to keep legacy clients working. The receive() flow is the
         // authoritative validator when the order is actually received.
         const isIngredient = orderType === 'ingredient';
+        // QUI-1453 — la compra nace con la regla de vencimiento que la tienda
+        // tiene hoy: cambiarla después no mueve esta compra sin preguntar.
+        const dueColumns = await newPurchaseDueColumns(
+          tx,
+          createPurchaseOrderDto.location_id,
+        );
         const purchaseOrder = await tx.purchase_orders.create({
           data: {
             ...orderDataRest,
@@ -3070,6 +3080,7 @@ export class PurchaseOrdersService {
             // input HTML; Prisma exige `Date`. Conversión defensiva antes de
             // persistir para no reventar contra la columna DateTime.
             payment_due_date: toDate(rawPaymentDueDate),
+            ...dueColumns,
             created_by_user_id: user_id,
             organization_id,
             order_number,
@@ -8768,7 +8779,7 @@ export class PurchaseOrdersService {
         // pagos simultáneos (o un pago y la recepción que materializa el plan)
         // se esperan uno al otro, y el segundo suma ya el pago del primero.
         // Sin el bloqueo ambos leían la misma suma y ambos confirmaban.
-        await lockPurchaseOrderRow(tx, purchaseOrderId);
+        const dueTerms = await lockPurchaseOrderRow(tx, purchaseOrderId);
         // Overpay guard — runs INSIDE the tx and after the row lock, so a
         // concurrent registerPayment can't slip past the check.
         // El total también se lee con el bloqueo tomado: una edición simultánea
@@ -8858,6 +8869,8 @@ export class PurchaseOrdersService {
             notes: dto.notes,
             user_id: userId ?? undefined,
           });
+          // QUI-1453 — pagada la cuota, la cuenta vence con la que sigue.
+          await refreshInstallmentDueDate(tx, ap.id, dueTerms);
         }
 
         const status = await this.recalculatePaymentStatus(purchaseOrderId, tx);
@@ -9967,7 +9980,10 @@ export class PurchaseOrdersService {
       await consumeApproval(tx, gate);
       // Se vuelve a revisar con la orden bloqueada: otra persona o pestaña pudo
       // configurar el plan, pagar o editar el total después de la primera lectura.
-      await lockPurchaseOrderRow(tx as unknown as Prisma.TransactionClient, orderId);
+      const dueTerms = await lockPurchaseOrderRow(
+        tx as unknown as Prisma.TransactionClient,
+        orderId,
+      );
       const locked = await tx.purchase_orders.findUniqueOrThrow({
         where: { id: orderId },
         select: { status: true, total_amount: true, payment_due_date: true },
@@ -10073,6 +10089,7 @@ export class PurchaseOrdersService {
             purchase_order_id: orderId,
             due_date: newDueDate ? new Date(newDueDate) : null,
             had_due_date: locked.payment_due_date != null,
+            due_terms: dueTerms,
             today: new Date(todayLocal),
           },
           tx,

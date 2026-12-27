@@ -11,6 +11,12 @@ import { RequestContextService } from '../../../common/context/request-context.s
 import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
 import { apDueWindow } from './utils/ap-due-window.util';
 import {
+  dueAfterDays,
+  linkPoSchedulesToAp,
+  PurchaseDueTerms,
+  refreshInstallmentDueDate,
+} from './utils/ap-due-date.util';
+import {
   findOrderPayable,
   orderPaymentStatus,
   writtenOffForOrder,
@@ -333,9 +339,10 @@ export class AccountsPayableService {
       // QUI-714 — una CxP que nace de una OC bloquea primero la orden, igual
       // que el pago desde la OC y la recepción: mismo orden de bloqueo
       // (orden → CxP) en los tres caminos, sin abrazo mortal entre ellos.
-      if (ap.source_type === 'purchase_order' && ap.source_id != null) {
-        await lockPurchaseOrderRow(tx, ap.source_id);
-      }
+      const due_terms =
+        ap.source_type === 'purchase_order' && ap.source_id != null
+          ? await lockPurchaseOrderRow(tx, ap.source_id)
+          : undefined;
       // QUI-1382 — el saldo se vuelve a leer con la fila bloqueada: una nota de
       // ajuste u otro pago pudo bajarlo después de la primera lectura.
       const current = await this.lockPayable(tx, ap_id);
@@ -361,7 +368,7 @@ export class AccountsPayableService {
       const new_status = new_balance <= 0 ? 'paid' : 'partial';
 
       // 3. Update AP
-      const updated_ap = await tx.accounts_payable.update({
+      let updated_ap = await tx.accounts_payable.update({
         where: { id: ap_id },
         data: {
           paid_amount: new_paid,
@@ -405,6 +412,9 @@ export class AccountsPayableService {
         if (touchedSchedules.length > 0) {
           await syncApSchedulesFromPoInTx(tx, ap_id, touchedSchedules);
         }
+        // QUI-1453 — pagada la cuota, la cuenta vence con la que sigue.
+        const moved = await refreshInstallmentDueDate(tx, ap_id, due_terms);
+        if (moved) updated_ap = { ...updated_ap, ...moved };
 
         // R9 · DT-76 — misma regla que el pago desde la OC: la retención
         // pendiente de la compra (o una diferida del proveedor) se descuenta
@@ -554,8 +564,7 @@ export class AccountsPayableService {
     organization_id: number;
     store_id?: number;
   }) {
-    const due_date =
-      data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const due_date = data.due_date || dueAfterDays(new Date());
 
     return this.prisma.accounts_payable.create({
       data: {
@@ -658,9 +667,8 @@ export class AccountsPayableService {
             // QUI-1421 — vence el día escogido en la compra, leído ahora y no
             // en el aviso: el plan pudo cambiar después de recibir. Es una
             // fecha a medianoche UTC; pasarla a hora local correría el día.
-            due_date:
-              order?.payment_due_date ??
-              new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+            // Sin fecha, 30 días; si es a cuotas, su regla la ajusta abajo.
+            due_date: order?.payment_due_date ?? dueAfterDays(new Date()),
             status: 'open',
             days_overdue: 0,
             priority: 'normal',
@@ -761,6 +769,8 @@ export class AccountsPayableService {
           gross_amount: contribution,
         },
       });
+      // QUI-1453 — con las cuotas ya copiadas, la fecha que dice su regla.
+      await refreshInstallmentDueDate(tx, result_ap.id, order);
 
       return result_ap;
     });
@@ -863,40 +873,13 @@ export class AccountsPayableService {
   /**
    * QUI-1421 — cancela en Cartera las cuotas que vinieron del plan anterior de
    * la compra. Las que alguien programó a mano en la cuenta no se tocan.
-   *
-   * Las copiadas antes de QUI-714 no tienen enlace: primero se enlazan por fecha
-   * y monto, con la misma regla de `syncApSchedulesFromPoInTx`.
    */
   async cancelPoSchedulesInAp(
     purchase_order_id: number,
     accounts_payable_id: number,
     tx: any,
   ): Promise<void> {
-    const unlinked = await tx.purchase_order_payment_schedules.findMany({
-      where: {
-        purchase_order_id,
-        status: 'materialized',
-        ap_payment_schedule_id: null,
-      },
-      orderBy: { id: 'asc' },
-    });
-    for (const s of unlinked) {
-      const match = await tx.ap_payment_schedules.findFirst({
-        where: {
-          accounts_payable_id,
-          scheduled_date: s.scheduled_date,
-          amount: s.amount,
-          purchase_order_schedule: { is: null },
-        },
-        orderBy: { id: 'asc' },
-        select: { id: true },
-      });
-      if (!match) continue;
-      await tx.purchase_order_payment_schedules.update({
-        where: { id: s.id },
-        data: { ap_payment_schedule_id: match.id },
-      });
-    }
+    await linkPoSchedulesToAp(tx, purchase_order_id, accounts_payable_id);
     await tx.ap_payment_schedules.updateMany({
       where: { status: 'scheduled', purchase_order_schedule: { purchase_order_id } },
       data: { status: 'cancelled' },
@@ -916,6 +899,8 @@ export class AccountsPayableService {
       due_date: Date | null;
       /** El plan anterior tenía fecha escogida. */
       had_due_date: boolean;
+      /** QUI-1453 — la regla que guarda la compra. */
+      due_terms?: PurchaseDueTerms;
       /** Hoy en la tienda, a medianoche UTC. */
       today: Date;
     },
@@ -927,15 +912,15 @@ export class AccountsPayableService {
       tx,
     );
     // Sin fecha antes ni ahora, el vencimiento no cambia.
-    if (!params.due_date && !params.had_due_date) return;
+    // Con una regla guardada sí: el plan anterior pudo ser a cuotas.
+    const has_rule = !!params.due_terms?.payment_due_rule;
+    if (!params.due_date && !params.had_due_date && !has_rule) return;
     const ap = await tx.accounts_payable.findUnique({
       where: { id: params.accounts_payable_id },
       select: { issue_date: true, status: true, paid_amount: true },
     });
     // Se quitó la fecha escogida: vuelve a los 30 días de siempre.
-    const due_date =
-      params.due_date ??
-      new Date(ap.issue_date.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const due_date = params.due_date ?? dueAfterDays(ap.issue_date);
     await tx.accounts_payable.update({
       where: { id: params.accounts_payable_id },
       data: {
@@ -948,6 +933,12 @@ export class AccountsPayableService {
           : {}),
       },
     });
+    if (has_rule) {
+      await refreshInstallmentDueDate(tx, params.accounts_payable_id, {
+        ...params.due_terms,
+        payment_due_date: params.due_date,
+      });
+    }
   }
 
   /**

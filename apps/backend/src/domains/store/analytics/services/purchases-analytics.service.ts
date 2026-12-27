@@ -16,13 +16,18 @@ import {
 } from '../utils/date.util';
 import {
   assertSafeTimezone,
+  dateOnlyString,
+  daysBetweenDateStrings,
   localBucketSql,
+  localDateString,
   localPeriodSql,
   resolveLocalDateRange,
   resolveStoreTimezone,
   rangeCalendarDay,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { plannedDueDate } from '../../accounts-payable/utils/ap-due-date.util';
+import { PO_SCHEDULE_PENDING_STATUSES } from '../../orders/purchase-orders/purchase-order-schedule-payment';
 import {
   PURCHASE_COMMITTED_STATES,
   computeGrowth,
@@ -798,6 +803,11 @@ export class PurchasesAnalyticsService {
         total_amount: true,
         order_date: true,
         payment_due_date: true,
+        payment_due_rule: true,
+        payment_schedules: {
+          select: { scheduled_date: true, amount: true, paid_amount: true, status: true },
+          orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
+        },
         created_at: true,
         supplier_id: true,
         suppliers: {
@@ -819,6 +829,40 @@ export class PurchasesAnalyticsService {
       orderBy: { payment_due_date: 'asc' },
       take: 10000,
     });
+
+    // QUI-1453 — una compra a cuotas vence el día que dice Cuentas por Pagar,
+    // guarde o no una regla. Sin cuenta todavía (o ya pagado lo que llegó), vence
+    // con la cuota de su regla; con «días» o sin regla el plazo empieza al
+    // recibir y no está vencida. Las demás se miden como siempre.
+    const installmentIds = new Set(
+      orders
+        .filter((o) => !o.payment_due_date && o.payment_schedules.length > 0)
+        .map((o) => o.id),
+    );
+    const payables =
+      installmentIds.size === 0
+        ? []
+        : await this.prisma.accounts_payable.findMany({
+            where: {
+              source_type: 'purchase_order',
+              source_id: { in: [...installmentIds] },
+              status: { not: 'paid' },
+            },
+            select: { source_id: true, due_date: true, status: true },
+          });
+    // Castigada una cuenta, lo que llega después va en otra: manda la que se debe.
+    payables.sort(
+      (a, b) => Number(b.status === 'written_off') - Number(a.status === 'written_off'),
+    );
+    const payableDueDates = new Map(
+      payables.map((ap): [number, Date] => [ap.source_id as number, ap.due_date]),
+    );
+
+    // Las fechas de vencimiento no tienen hora: se comparan por día de la tienda,
+    // y lo que vence hoy sigue al día hasta que el día termina.
+    const asOfDay = localDateString(asOfDate, tz);
+    const daysPastDue = (due: Date) =>
+      daysBetweenDateStrings(dateOnlyString(due), asOfDay);
 
     const supplierBuckets = new Map<number, PayableAgingRow>();
 
@@ -862,17 +906,31 @@ export class PurchasesAnalyticsService {
 
       bucket.total_paid = round2(bucket.total_paid + paidAmount);
 
-      if (order.payment_due_date) {
-        if (!bucket.due_date || order.payment_due_date < bucket.due_date) {
-          bucket.due_date = order.payment_due_date;
+      const byInstallments = installmentIds.has(order.id);
+      const dueDate =
+        order.payment_due_date ??
+        payableDueDates.get(order.id) ??
+        (byInstallments
+          ? plannedDueDate(
+              order.payment_due_rule,
+              order.payment_schedules.filter((s) =>
+                PO_SCHEDULE_PENDING_STATUSES.includes(s.status),
+              ),
+            )
+          : null);
+      if (dueDate) {
+        if (!bucket.due_date || dueDate < bucket.due_date) {
+          bucket.due_date = dueDate;
         }
       }
 
-      const effectiveDueDate =
-        order.payment_due_date ?? order.order_date ?? order.created_at ?? asOfDate;
-      const daysOverdue = Math.floor(
-        (asOfDate.getTime() - effectiveDueDate.getTime()) / 86400000,
-      );
+      let daysOverdue = 0;
+      if (dueDate) {
+        daysOverdue = daysPastDue(dueDate);
+      } else if (!byInstallments) {
+        const since = order.order_date ?? order.created_at ?? asOfDate;
+        daysOverdue = Math.floor((asOfDate.getTime() - since.getTime()) / 86400000);
+      }
 
       if (daysOverdue <= 0) {
         bucket.current = round2(bucket.current + balance);
@@ -923,10 +981,8 @@ export class PurchasesAnalyticsService {
 
     for (const bucket of supplierBuckets.values()) {
       if (bucket.due_date) {
-        const diffDays =
-          (bucket.due_date.getTime() - asOfDate.getTime()) / 86_400_000;
-        const days = Math.ceil(diffDays);
-        bucket.due_in_days = days === 0 ? 0 : days;
+        // `|| 0`: sin él, lo que vence hoy sería -0.
+        bucket.due_in_days = -daysPastDue(bucket.due_date) || 0;
       } else {
         bucket.due_in_days = null;
       }

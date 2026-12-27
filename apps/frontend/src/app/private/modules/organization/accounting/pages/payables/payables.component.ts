@@ -59,7 +59,7 @@ import type {
   DropdownAction,
 } from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
-import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accounting/utils/cartera-response.util';
+import { NO_SUPPLIER_NAME, installmentDue, installmentRemaining } from '../../../../store/accounting/utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-org-payables',
@@ -293,6 +293,14 @@ import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accoun
                         </div>
                       </div>
                       <div class="flex items-center gap-2">
+                        @let due = installmentDue(schedule);
+                        @if (due) {
+                          <span
+                            class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
+                            [class]="due === 'overdue' ? 'bg-error-light text-error' : 'bg-success-light text-success'"
+                            >{{ due === 'overdue' ? 'Vencida' : 'Al día' }}</span
+                          >
+                        }
                         <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full" [class]="getScheduleStatusClass(schedule.status)">
                           {{ getScheduleStatusLabel(schedule.status) }}
                         </span>
@@ -778,6 +786,7 @@ export class OrgPayablesComponent {
   }
 
   readonly installmentRemaining = installmentRemaining;
+  readonly installmentDue = installmentDue;
 
   /** QUI-714 — lo abonado a una cuota; con abono sigue programada. */
   schedulePaid(schedule: { paid_amount?: number | string | null }): number {
