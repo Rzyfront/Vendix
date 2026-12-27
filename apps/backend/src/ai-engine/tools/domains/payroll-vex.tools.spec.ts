@@ -447,6 +447,22 @@ describe('create_payroll_run · empleados y totales antes de confirmar', () => {
       expect(empty.confirmations.issue).not.toHaveBeenCalled();
     }));
 
+  it('QUI-1416: avisa si el año del periodo no tiene sus valores legales', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      deps.payrollRulesService.getRulesForYear.mockResolvedValue({
+        minimum_wage: 1_750_905,
+        transport_subsidy: 249_095,
+      });
+      const { preview } = await proposal(registry, 'create_payroll_run', {
+        ...ARGS,
+        period_start: '2027-01-01',
+        period_end: '2027-01-31',
+      });
+      expect(preview.status).toBe('warning');
+      expect(preview.message).toMatch(/Falta cargar el salario mínimo y el auxilio de transporte de 2027/);
+    }));
+
   it('es una escritura de nómina sin deshacer automático: nunca entra en un lote de varios', () => {
     const { registry } = build();
     for (const name of ['create_employee', 'update_employee_fiscal_profile', 'create_payroll_run', 'update_payroll_settings']) {

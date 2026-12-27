@@ -9,6 +9,7 @@ import {
   entryFilterConditions,
 } from '../../../store/accounting/journal-entries/journal-entries.service';
 import { JournalEntryFlowService } from '../../../store/accounting/journal-entries/journal-entry-flow.service';
+import { storedEntryType } from '../../../store/accounting/source-documents/source-document-registry';
 import { CreateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { UpdateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/update-journal-entry.dto';
 import { OrgQueryJournalEntryDto } from './dto/org-query-journal-entry.dto';
@@ -139,7 +140,7 @@ export class OrgJournalEntriesService {
         ],
       }),
       ...(fiscal_period_id && { fiscal_period_id }),
-      ...(entry_type && { entry_type: entry_type as any }),
+      ...(entry_type && { entry_type: storedEntryType(entry_type) as any }),
       ...(status && { status: status as any }),
     };
 

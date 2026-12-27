@@ -29,6 +29,7 @@ describe('payroll.tools · contrato canónico T4', () => {
       },
       payrollFlowService: {
         getDianStatus: jest.fn(),
+        getLegalValuesNotice: jest.fn().mockResolvedValue({ notice: null }),
         calculate: jest.fn(),
         approve: jest.fn(),
         pay: jest.fn(),
@@ -758,6 +759,19 @@ describe('payroll.tools · contrato canónico T4', () => {
       ]);
       expect(card.message).toMatch(/borrador/);
       expect(card.domain).toBe('payroll');
+    });
+
+    it('QUI-1416: avisa antes de calcular si faltan los valores del año', async () => {
+      const { deps, tools } = buildTools();
+      deps.payrollRunsService.findOne.mockResolvedValue(draftRun);
+      deps.payrollFlowService.getLegalValuesNotice.mockResolvedValue({
+        notice: 'Falta cargar el salario mínimo.',
+      });
+
+      const card = await preview(tools, 'calculate_payroll', { payroll_run_id: 12 });
+
+      expect(card.status).toBe('warning');
+      expect(card.message).toMatch(/^Falta cargar el salario mínimo\. La nómina está en borrador/);
     });
 
     it('(e) preview error cuando la nómina no está en draft', async () => {

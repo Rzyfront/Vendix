@@ -40,6 +40,7 @@ const IMPORT_MODELS = [
   'import_run_items',
   'import_run_effects',
   'import_reverts',
+  'import_row_outcomes',
   'import_mapping_cache',
 ] as const;
 

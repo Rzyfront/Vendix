@@ -52,6 +52,11 @@ export interface ImportValidateScope {
    * `{ duplicate: 'keep_first' }`). Absent kinds count as unresolved.
    */
   decisions?: Partial<Record<ImportDecisionKind, string>>;
+  /**
+   * What the handler read of the other tables of the run, kept by it while one
+   * pass validates the pages of this table.
+   */
+  pass?: Map<string, unknown>;
 }
 
 /**
@@ -100,6 +105,43 @@ export interface ApplyRowResult {
 }
 
 /**
+ * A record a handler writes in its catalog phase ({@link
+ * ImportTargetHandler.prepareReferences}); the runner persists it as an
+ * `import_run_items` row of the run, like the items of a page.
+ */
+export interface PreparedRunItem {
+  entity: string;
+  entity_id: number;
+  action: 'created' | 'updated';
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown>;
+  after_hash: string;
+  /** Staging rows that use it. */
+  row_ids: number[];
+  group_key: string | null;
+}
+
+/** Rows of a table that make one record (a product and its variants). */
+export interface RowGroup {
+  /** Row of the record itself: without it the others have no parent. */
+  head_row_id: number;
+  /** `row_ref` of the head row (§4.6). */
+  group_key: string;
+  row_ids: number[];
+  /** `store_parent_id`: the parent is a record of the store, not the head row. */
+  node?: { store_parent_id?: number | null };
+}
+
+/** A row a handler derives for another target (e.g. «Cantidad» → stock). */
+export interface DerivedTargetRow {
+  /** Source staging row: the runner keeps its `row_ref` and `group_key`. */
+  row_id: number;
+  row_ref: string;
+  group_key: string;
+  data: Record<string, unknown>;
+}
+
+/**
  * An importable module (§3.5). Wraps the writer the legacy path already uses
  * (C1): a new business rule goes into the writer and both paths get it.
  *
@@ -131,10 +173,34 @@ export interface ImportTargetHandler {
   readonly revertPermission: readonly string[] | null;
   /** `'table'` for chart of accounts, opening balances and journal entries (D9). */
   readonly atomicity: 'page' | 'table';
+  /**
+   * Most rows a page of this target may carry, when 100
+   * (`IMPORT_LIMITS.applyPageSize`) do not fit in the page transaction. The
+   * runner takes the lower of the two. A group is never split: one bigger
+   * than the page travels alone.
+   */
+  readonly maxRowsPerPage?: number;
   /** Declared per target in §5.3.1. */
   readonly undo: 'exact' | 'best_effort';
 
   impact(movement: MovementKind): 'low' | 'high';
+
+  /**
+   * Required fields that «Datos del documento» supplies for this table, so
+   * the preview does not ask for a column (`required_missing`, `can_confirm`).
+   * Only for handlers that fold a document (header + lines) into one record
+   * (e.g. a receipt → one expense); their `validateRows` must then enforce
+   * those fields from the header. Absent = every required field needs a column.
+   */
+  headerCoveredFields?(table: { document_header: unknown; column_map: unknown }): readonly string[];
+
+  /**
+   * Why a confirmed table can no longer be continued, or `null`. The header of
+   * a document is erased 7 days after the run was created (§4.4), which may be
+   * before «Continuar» closes: its lines would then load as a list. Only for
+   * handlers with `headerCoveredFields`; «Continuar» answers 409 with this text.
+   */
+  documentHeaderErased?(table: { document_header: unknown; column_map: unknown }): string | null;
 
   /**
    * Revalidates an edited subset of staging rows (pages of ≤ 500), plus the
@@ -157,7 +223,43 @@ export interface ImportTargetHandler {
     scope: ImportValidateScope,
   ): Promise<ImportRowValidation[]>;
 
+  /**
+   * Groups the rows of a whole table form, for a target where several rows
+   * make one record. The runner stores each `group_key` on its staging rows
+   * before the first page, so a page always carries whole groups.
+   */
+  previewTree?(rows: ImportStagingRow[]): Promise<readonly RowGroup[]>;
+
+  /**
+   * Catalog phase of a page, for a target whose writer runs on its own
+   * connection (`undo: 'best_effort'`, e.g. products): creates or reactivates
+   * the references the page needs (categories, brands, a record an import
+   * undo archived) and returns one item per record it wrote.
+   *
+   * Runner contract when present: call it with the page's rows in its OWN
+   * transaction, persist the returned items in it, and COMMIT before
+   * `applyPage` — the writer only sees committed rows, and a reference left
+   * uncommitted in the page transaction makes the writer wait on it. The
+   * handler checks it and fails those rows closed otherwise.
+   */
+  prepareReferences?(
+    rows: ImportStagingRow[],
+    ctx: ApplyCtx,
+    decisions?: ImportValidateScope['decisions'],
+  ): Promise<PreparedRunItem[]>;
+
+  /**
+   * The page runs in READ COMMITTED when the handler has `prepareReferences`
+   * (it reads back what its writer committed through `ctx.tx`).
+   */
   applyPage(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ApplyRowResult[]>;
+
+  /**
+   * Rows this page derives for the stock target (`inventory_adjustments`,
+   * §5.4): the runner loads them right after the page, with that target's
+   * handler, the same `group_key` and `source_module = imports:<run>`.
+   */
+  stockRows?(rows: ImportStagingRow[], results: ApplyRowResult[]): DerivedTargetRow[];
 
   /** Reads the fields about to change, inside `ctx.tx`, before `applyPage`. */
   snapshotBefore(

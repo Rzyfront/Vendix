@@ -434,6 +434,22 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       cmp.openCreateModalForType('credit_note');
       expect(cmp.resolutionForm.controls.store_id.hasError('required')).toBeTrue();
     });
+
+    it('QUI-1431: al cambiar de tienda vuelve el prefijo por defecto, salvo el escrito a mano', () => {
+      const { cmp } = setup();
+      cmp.openCreateModalForType('credit_note');
+      const { store_id, prefix } = cmp.resolutionForm.controls;
+      store_id.setValue(11);
+      cmp.onNotePrefixTaken({ prefix: 'NCVS', suggestedPrefix: 'NC3U' });
+      expect(prefix.value).toBe('NC3U');
+
+      store_id.setValue(12);
+      expect(prefix.value).toBe('NCVS');
+
+      prefix.setValue('NCAB');
+      store_id.setValue(11);
+      expect(prefix.value).toBe('NCAB');
+    });
   });
 
   describe('P2-2 · tienda elegida en el selector', () => {

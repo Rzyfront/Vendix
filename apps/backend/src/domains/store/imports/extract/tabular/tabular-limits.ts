@@ -1,4 +1,5 @@
 import {
+  IMPORT_ENABLED_SCOPE,
   IMPORT_LIMITS,
   IMPORT_MAX_ROWS,
   IMPORT_SPLIT_MAX_ROWS,
@@ -114,61 +115,67 @@ const toMb = (bytes: number): number => Math.ceil(bytes / 1024 / 1024);
 
 export type ImportRowLimit = NonNullable<ImportSourceView['row_limit']>;
 
-/** Label of the offer whose execution belongs to u2-10 (`POST …/split`). */
-export const IMPORT_SPLIT_OFFER_LABEL = 'Dividir en 2 importaciones';
 export const IMPORT_REMOVE_FILE_LABEL = 'Quitar archivo';
+/** The way out of any `row_limit` card: a smaller file (§14.9). */
+export const IMPORT_ROW_LIMIT_OPTIONS = [{ value: 'remove_file', label: IMPORT_REMOVE_FILE_LABEL }] as const;
+
+/** What the card of `limit` offers: «Dividir» too while it may be possible (§12.1 point 5). */
+export function importRowLimitOptions(limit: ImportRowLimit): { value: string; label: string }[] {
+  const split = limit.can_split === null ? [{ value: 'split', label: 'Dividir en 2 importaciones' }] : [];
+  return [...split, ...IMPORT_ROW_LIMIT_OPTIONS];
+}
 
 /**
- * §12.1 · The `row_limit` published by the source verification in
- * `uploaded`, or `undefined` when the rows fit (`≤ IMPORT_MAX_ROWS`).
- * `can_split` is `null` while the rows fit two parts (u2-10 decides it when
- * stage 5 closes) and `false`, with its reason, above `IMPORT_SPLIT_MAX_ROWS`.
+ * «Dividir en 2 importaciones» (§12.1, u2-10) opens with the delivery that
+ * loads 50.000 rows per import (O5, §16.1): with a lower `max_rows` neither
+ * part could be loaded, so there is nothing to offer.
+ */
+export function importSplitOn(): boolean {
+  return IMPORT_ENABLED_SCOPE.max_rows >= IMPORT_MAX_ROWS;
+}
+
+/** The person asked to divide this run and it is still whole or its first part. */
+export function importSplitAsked(run: { split_group_id?: string | null; split_part?: number | null }): boolean {
+  return importSplitOn() && !!run.split_group_id && run.split_part === 1;
+}
+
+const rowLimit = (rows: number, max: number, reason: string, splittable: boolean): ImportRowLimit => ({
+  rows,
+  max,
+  split_max: IMPORT_SPLIT_MAX_ROWS,
+  // `null`: «Dividir» is offered; the cut says whether it was possible.
+  ...(splittable && importSplitOn() && rows <= IMPORT_SPLIT_MAX_ROWS ? { can_split: null } : { can_split: false, reason }),
+});
+
+/**
+ * Reading cap (§12.1, §18.1): rows of the files, before classifying. The
+ * `row_limit` the source verification publishes, or `undefined` when the
+ * rows fit (`≤ IMPORT_MAX_ROWS`). A sheet cut by its read cap whose non-blank
+ * rows still fit does not: its data goes on past the last row read.
  */
 export function importRowLimit(
   rows: number,
   count: ImportRowCount = {},
 ): ImportRowLimit | undefined {
   if (!Number.isFinite(rows)) return undefined;
-  if (rows <= IMPORT_MAX_ROWS) {
-    // A sheet cut by its read cap whose non-blank rows still fit: the data
-    // goes on past the last row read (blank rows in between), so the real
-    // count is unknown and the file cannot be split blindly.
-    if (!count.atLeast || rows > (count.max ?? IMPORT_MAX_ROWS)) return undefined;
-    return {
-      rows,
-      max: IMPORT_MAX_ROWS,
-      split_max: IMPORT_SPLIT_MAX_ROWS,
-      can_split: false,
-      reason: importRowLimitMessage(rows, count),
-    };
-  }
-  if (rows <= IMPORT_SPLIT_MAX_ROWS) {
-    // Cut by its read cap with blank rows in between: the real count is
-    // unknown and may exceed two parts, so the split is never offered (its
-    // extraction would hit the same cap).
-    if (count.atLeast) {
-      return {
-        rows,
-        max: IMPORT_MAX_ROWS,
-        split_max: IMPORT_SPLIT_MAX_ROWS,
-        can_split: false,
-        reason: importRowLimitMessage(rows, count),
-      };
-    }
-    return {
-      rows,
-      max: IMPORT_MAX_ROWS,
-      split_max: IMPORT_SPLIT_MAX_ROWS,
-      can_split: null,
-    };
-  }
-  return {
+  if (rows <= IMPORT_MAX_ROWS && (!count.atLeast || rows > (count.max ?? IMPORT_MAX_ROWS))) return undefined;
+  // A lower bound is not a count: nobody knows whether two parts would hold it.
+  return rowLimit(rows, IMPORT_MAX_ROWS, importRowLimitMessage(rows, count), !count.atLeast);
+}
+
+/**
+ * Loading cap (`IMPORT_ENABLED_SCOPE.max_rows`): rows of the tables that
+ * load, once classified. What does not load never counts.
+ */
+export function importLoadRowLimit(rows: number): ImportRowLimit | undefined {
+  const max = IMPORT_ENABLED_SCOPE.max_rows;
+  if (rows <= max) return undefined;
+  return rowLimit(
     rows,
-    max: IMPORT_MAX_ROWS,
-    split_max: IMPORT_SPLIT_MAX_ROWS,
-    can_split: false,
-    reason: importRowLimitMessage(rows, count),
-  };
+    max,
+    `Hay ${formatImportCount(rows)} filas por cargar y el máximo por importación es ${formatImportCount(max)}. Divide el archivo y súbelo por partes`,
+    true,
+  );
 }
 
 /**
@@ -182,8 +189,10 @@ export function importRunRowLimit(
 ): ImportRowLimit | undefined {
   let total = 0;
   let atLeast = false;
+  let files = 0;
   for (const source of rowsBySource) {
     if (source == null) continue;
+    if ((typeof source === 'number' ? source : source.rows) > 0) files++;
     if (typeof source === 'number') {
       total += source;
     } else {
@@ -191,7 +200,7 @@ export function importRunRowLimit(
       atLeast ||= !!source.atLeast;
     }
   }
-  return importRowLimit(total, { atLeast });
+  return importRowLimit(total, { atLeast, files });
 }
 
 /** How a row count was obtained. */
@@ -200,6 +209,8 @@ export interface ImportRowCount {
   atLeast?: boolean;
   /** Cap shown in the message; `IMPORT_MAX_ROWS` by default. */
   max?: number;
+  /** Files with rows the count adds up; 1 by default. */
+  files?: number;
 }
 
 /** Copy of §14.9 (`row_limit`), with the real count. */
@@ -210,29 +221,20 @@ export function importRowLimitMessage(rows: number, count: ImportRowCount = {}):
   if (count.atLeast && rows <= IMPORT_SPLIT_MAX_ROWS) {
     return `Tu archivo tiene datos más allá de la fila ${formatImportCount(IMPORT_SPLIT_MAX_ROWS)}, con muchas filas en blanco en medio. Quita las filas en blanco (o divide el archivo) y vuelve a subirlo`;
   }
-  if (rows > IMPORT_SPLIT_MAX_ROWS) {
-    return `Tu archivo tiene ${shown} filas; es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo`;
+  if ((count.files ?? 1) > 1) {
+    return `Tus ${count.files} archivos suman ${shown} filas y podemos leer hasta ${formatImportCount(count.max ?? IMPORT_MAX_ROWS)} por importación. Quita alguno y súbelo en otra importación`;
   }
-  return `Tu archivo tiene ${shown} filas; el máximo por importación es ${formatImportCount(count.max ?? IMPORT_MAX_ROWS)}`;
-}
-
-/** Offers that go with the message: split (≤ 100.000) and remove the file. */
-export function importRowLimitOffers(rows: number, count: ImportRowCount = {}): string[] {
-  const unknownTotal = !!count.atLeast && rows <= IMPORT_SPLIT_MAX_ROWS;
-  return rows > IMPORT_SPLIT_MAX_ROWS || unknownTotal
-    ? [IMPORT_REMOVE_FILE_LABEL]
-    : [IMPORT_SPLIT_OFFER_LABEL, IMPORT_REMOVE_FILE_LABEL];
+  return `Tu archivo tiene ${shown} filas y podemos leer hasta ${formatImportCount(count.max ?? IMPORT_MAX_ROWS)}. Divide el archivo y súbelo por partes`;
 }
 
 /**
  * Extraction found more rows than the run admits. It is a safety net: the
- * verification in `uploaded` already published `row_limit` and `analyze`
- * answers 409 `IMPORT_RUN_ROW_LIMIT` (u2-10) before an extractor runs.
+ * verification in `uploaded` already published `row_limit` before an
+ * extractor runs.
  */
 export class ImportRowLimitError extends Error {
   readonly code = 'IMPORT_RUN_ROW_LIMIT' as const;
   readonly row_limit: ImportRowLimit;
-  readonly offers: string[];
 
   constructor(
     readonly rows: number,
@@ -242,13 +244,7 @@ export class ImportRowLimitError extends Error {
   ) {
     super(importRowLimitMessage(rows, { atLeast, max }));
     this.name = 'ImportRowLimitError';
-    this.row_limit = importRowLimit(rows, { atLeast, max }) ?? {
-      rows,
-      max,
-      split_max: IMPORT_SPLIT_MAX_ROWS,
-      can_split: null,
-    };
-    this.offers = importRowLimitOffers(rows, { atLeast, max });
+    this.row_limit = importRowLimit(rows, { atLeast, max }) ?? rowLimit(rows, max, this.message, false);
   }
 }
 
@@ -300,14 +296,14 @@ export function zipUncompressedTooLargeError(declared: number): ImportExtractErr
 export function tooManyZipEntriesError(entries: number): ImportExtractError {
   return new ImportExtractError(
     'too_many_entries',
-    `Este archivo comprimido trae demasiados archivos (${formatImportCount(entries)}; el máximo son ${formatImportCount(IMPORT_ZIP_MAX_ENTRIES)}). Descomprímelo y sube solo los archivos que necesitas.`,
+    `Este archivo comprimido trae demasiados archivos (${formatImportCount(entries)}; el máximo son ${formatImportCount(IMPORT_ZIP_MAX_ENTRIES)}), contando las carpetas. Divídelo en varios ZIP más pequeños o sube solo los archivos que necesitas.`,
   );
 }
 
 export function tooManySheetsError(sheets: number): ImportExtractError {
   return new ImportExtractError(
     'too_many_sheets',
-    `El libro tiene ${sheets} hojas y el máximo son ${IMPORT_LIMITS.maxSheetsPerWorkbook}. Guarda solo las hojas que necesitas e inténtalo otra vez.`,
+    `El libro tiene ${sheets} hojas y el máximo son ${IMPORT_LIMITS.maxSheetsPerWorkbook}. Divide el libro en varios archivos`,
   );
 }
 

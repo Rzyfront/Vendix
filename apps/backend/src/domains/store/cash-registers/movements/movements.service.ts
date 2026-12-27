@@ -252,15 +252,73 @@ export class MovementsService {
     context: ReturnType<typeof RequestContextService.getContext>,
     opened_by?: number | null,
   ): void {
+    if (opened_by !== context?.user_id && !this.canUseForeignSessions(context)) {
+      throw new VendixHttpException(ErrorCodes.CASH_MOVEMENT_FOREIGN_SESSION_001);
+    }
+  }
+
+  private canUseForeignSessions(
+    context: ReturnType<typeof RequestContextService.getContext>,
+  ): boolean {
     const roles = context?.roles ?? [];
-    const can_use_foreign =
+    return !!(
       context?.is_owner ||
       context?.is_super_admin ||
       roles.includes('owner') ||
-      roles.includes('admin');
-    if (opened_by !== context?.user_id && !can_use_foreign) {
-      throw new VendixHttpException(ErrorCodes.CASH_MOVEMENT_FOREIGN_SESSION_001);
-    }
+      roles.includes('admin')
+    );
+  }
+
+  /** `pos.cash_register.enabled` of the store. */
+  async isCashRegisterEnabled(
+    db: Pick<Prisma.TransactionClient, 'store_settings'>,
+    store_id: number,
+  ): Promise<boolean> {
+    const row = await db.store_settings.findUnique({
+      where: { store_id },
+      select: { settings: true },
+    });
+    return !!(
+      row?.settings as {
+        pos?: { cash_register?: { enabled?: boolean } };
+      } | null
+    )?.pos?.cash_register?.enabled;
+  }
+
+  /**
+   * QUI-1423 — open drawers the current person may operate (same rule as
+   * `assertOwnCashSession`): their own first; owner and admin see them all.
+   */
+  async operableOpenSessions(
+    db: Pick<Prisma.TransactionClient, 'cash_register_sessions'>,
+    store_id: number,
+  ) {
+    const context = RequestContextService.getContext();
+    const user_id = context?.user_id;
+    if (!user_id) return [];
+    const rows = await db.cash_register_sessions.findMany({
+      where: {
+        store_id,
+        status: 'open',
+        ...(!this.canUseForeignSessions(context) && { opened_by: user_id }),
+      },
+      select: {
+        id: true,
+        opened_by: true,
+        register: { select: { name: true } },
+        opened_by_user: { select: { first_name: true, last_name: true } },
+      },
+      orderBy: [{ opened_at: 'desc' }, { id: 'desc' }],
+    });
+    return rows
+      .map((row) => ({
+        id: row.id,
+        name: row.register.name,
+        opened_by_name:
+          `${row.opened_by_user.first_name ?? ''} ${row.opened_by_user.last_name ?? ''}`.trim(),
+        is_own: row.opened_by === user_id,
+      }))
+      .sort((a, b) => Number(b.is_own) - Number(a.is_own));
   }
 
   /**
@@ -495,6 +553,11 @@ export class MovementsService {
        * (the closing sums only `cash`), carrying the real method.
        */
       include_non_cash?: boolean;
+      /**
+       * Drawer chosen by the person (QUI-1423). Must be open, of this store and
+       * one they may operate. Default: their own latest open session.
+       */
+      session_id?: number;
     },
   ) {
     const method = data.payment_method;
@@ -521,13 +584,21 @@ export class MovementsService {
       where: {
         store_id: data.store_id,
         status: 'open',
-        opened_by: data.user_id,
+        ...(data.session_id
+          ? { id: data.session_id }
+          : { opened_by: data.user_id }),
       },
       orderBy: [{ opened_at: 'desc' }, { id: 'desc' }],
-      select: { id: true },
+      select: { id: true, opened_by: true },
     });
     if (!session) {
       throw new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001);
+    }
+    if (data.session_id) {
+      this.assertOwnCashSession(
+        RequestContextService.getContext(),
+        session.opened_by,
+      );
     }
     await this.assertOpenSessionLocked(tx, session.id, data.store_id);
 

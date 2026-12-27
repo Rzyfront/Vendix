@@ -24,12 +24,14 @@ import {
   TextareaComponent,
   ToastService,
   ToggleComponent,
+  toCustomerSelectOption,
 } from '../../../../../../shared/components';
+import { customerVisibleName } from '../../../../../../shared/utils/customer-display-name.util';
 import type { StoreUserOption } from '../../../../../../shared/services/store-user-lookup.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from './crm.service';
-import { CrmOpenOpportunity, CrmPerson, CrmTask, SaveCrmTask, personName } from './crm.interface';
+import { CrmCustomer, CrmOpenOpportunity, CrmTask, SaveCrmTask, personName } from './crm.interface';
 import {
   CRM_TASK_MAX_SUPPORTERS,
   crmCanSeeAllTasks,
@@ -106,6 +108,7 @@ import {
           <app-customer-select
             label="Cliente (opcional)"
             [allowCreate]="false"
+            [showProfileLink]="!!task()"
             [disabled]="supportOnly()"
             [selected]="customer()"
             (selectedChange)="customer.set($event)"
@@ -244,7 +247,7 @@ export class TaskFormModalComponent {
   /** Task to edit; null creates a new one. */
   readonly task = input<CrmTask | null>(null);
   /** Customer the task belongs to when opened from the customer profile. */
-  readonly fixedCustomer = input<CrmPerson | null>(null);
+  readonly fixedCustomer = input<CrmCustomer | null>(null);
   /**
    * Open opportunity a new task starts linked to (opened from a pipeline
    * card). Ignored when it is no longer open for the customer.
@@ -261,7 +264,7 @@ export class TaskFormModalComponent {
   protected readonly customer = signal<CustomerSelectOption | null>(null);
   protected readonly saving = signal(false);
   protected readonly canSeeAll = () => crmCanSeeAllTasks(this.auth);
-  protected readonly fixedCustomerName = () => personName(this.fixedCustomer());
+  protected readonly fixedCustomerName = () => customerVisibleName(this.fixedCustomer());
 
   /** Open opportunities of the customer (create) or the linked one (edit). */
   protected readonly opportunities = signal<CrmOpenOpportunity[]>([]);
@@ -363,9 +366,7 @@ export class TaskFormModalComponent {
           task ? personName(task.assigned_user) || null : this.auth.userName(),
         );
         this.customer.set(
-          task?.customer
-            ? { id: task.customer.id, name: personName(task.customer) }
-            : null,
+          task?.customer ? toCustomerSelectOption(task.customer) : null,
         );
         const support = task?.support_users ?? [];
         this.knownSupporters.set(

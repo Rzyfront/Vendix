@@ -19,6 +19,8 @@ export interface PrintFormatDefinitionSeed {
     enabled: boolean;
     order: number;
     show_sku?: boolean;
+    /** QUI-1443: la comanda de fábrica usa el diseño nuevo. */
+    layout?: 'sheet';
     fields?: Array<{
       id: string;
       key: string;
@@ -485,7 +487,7 @@ export const SYSTEM_PRINT_TEMPLATES: Array<{
   {
     format_type: 'kitchen_ticket',
     name: 'Comanda de Cocina Térmica (80mm KDS)',
-    description: 'Ticket para cocina/bar con modificadores, notas de preparación y mesa',
+    description: 'Comanda para cocina o barra: mesa en grande, nota de la orden y cada plato en su bloque',
     definition: {
       paper: {
         format: 'thermal_80',
@@ -504,8 +506,8 @@ export const SYSTEM_PRINT_TEMPLATES: Array<{
       sections: [
         { id: 'sec_header', type: 'header', title: 'Encabezado Comanda', enabled: true, order: 1 },
         { id: 'sec_table_info', type: 'table_info', title: 'Mesa, Mesero y Turno', enabled: true, order: 2 },
-        { id: 'sec_items', type: 'kitchen_items', title: 'Platos y Modificadores', enabled: true, order: 3, show_sku: false },
-        { id: 'sec_notes', type: 'custom_notes', title: 'Observaciones de Cocina', enabled: true, order: 4 },
+        { id: 'sec_notes', type: 'custom_notes', title: 'Observaciones de Cocina', enabled: true, order: 3 },
+        { id: 'sec_items', type: 'kitchen_items', title: 'Platos y Modificadores', enabled: true, order: 4, show_sku: false, layout: 'sheet' },
       ],
       columns: [
         { id: 'col_qty', key: 'quantity', label: 'Cant.', enabled: true, width_percent: 25, align: 'center', format: 'number' },

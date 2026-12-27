@@ -794,8 +794,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             message: `${gate.message} ${gate.next_step}`,
           };
         }
+        const { notice } = await payrollFlowService.getLegalValuesNotice(runId);
         return {
-          status: 'ok',
+          status: notice ? 'warning' : 'ok',
           target: `Calcular ${runSubject(gate.run)}`,
           changes: [
             { field: 'estado', label: 'Estado', from: 'draft', to: 'calculated' },
@@ -806,8 +807,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               to: 'IBC, salud/pensión/ARL, provisiones y retefuente por empleado',
             },
           ],
-          message:
-            'La nómina está en borrador. Al calcularla quedan guardadas las reglas del año usadas, como soporte.',
+          message: `${notice ? `${notice} ` : ''}La nómina está en borrador. Al calcularla quedan guardadas las reglas del año usadas, como soporte.`,
           domain: 'payroll',
         };
       },

@@ -5,7 +5,7 @@ import {
   IconComponent,
 } from '../../../../../../../shared/components';
 import {
-  DIAN_ENABLEMENT_STATUS_LABELS,
+  dianAxisStatusLabel,
   type DianConfigurationType,
 } from '../../../../../../../shared/components/dian';
 import { TenantDianConsoleStore } from './tenant-dian-console.store';
@@ -101,9 +101,7 @@ export class TenantDianAxisPickerComponent {
         // Certificado o Numeración un eje sin `config_id` sólo puede terminar en
         // un formulario que no tiene dónde escribir.
         disabled: !configured,
-        statusLabel:
-          DIAN_ENABLEMENT_STATUS_LABELS[axis.enablement_status] ??
-          axis.enablement_status,
+        statusLabel: dianAxisStatusLabel(axis),
         classes: this.classesFor(selected, configured),
       };
     }),

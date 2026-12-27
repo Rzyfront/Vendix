@@ -2,6 +2,7 @@ import { VendixHttpException } from 'src/common/errors';
 import { computeNitDv } from '@common/utils/nit.util';
 import {
   assertNoCrossTenantNumberingOverlap,
+  findNumberingRegisteredElsewhere,
   issuerNitsOf,
   normalizeIssuerNit,
   rangesOverlap,
@@ -429,5 +430,41 @@ describe('D10: series internas de notas sin guarda entre cuentas', () => {
     await expect(
       assertNoCrossTenantNumberingOverlap(prisma, params),
     ).rejects.toBeInstanceOf(VendixHttpException);
+  });
+});
+
+describe('findNumberingRegisteredElsewhere (QUI-1429)', () => {
+  it('busca en las otras entidades del mismo NIT, de cualquier tipo, sin exponer ids ni nombres', async () => {
+    const rows = [{ prefix: 'VEDS', document_type: 'support_document', range_from: 1, range_to: 100 }];
+    const invoice_resolutions = { findMany: jest.fn(async () => rows) };
+    const prisma = {
+      ...buildPrisma(
+        [
+          target,
+          { ...target, id: 2, tax_id: '900.123.456-7', name: 'other' },
+          { ...target, id: 3, tax_id: '800999888', name: 'stranger' },
+        ],
+        [],
+      ),
+      invoice_resolutions,
+    };
+
+    await expect(
+      findNumberingRegisteredElsewhere(prisma, { accounting_entity_id: 1, prefixes: ['VEDS'] }),
+    ).resolves.toEqual(rows);
+    const args = (invoice_resolutions.findMany.mock.calls as any)[0][0];
+    expect(args.where).toEqual({
+      accounting_entity_id: { in: [2] },
+      prefix: { in: ['VEDS'], mode: 'insensitive' },
+    });
+    expect(Object.keys(args.select).sort()).toEqual(['document_type', 'prefix', 'range_from', 'range_to']);
+  });
+
+  it('sin otra cuenta con el NIT no consulta numeraciones', async () => {
+    const prisma = buildPrisma([target], []);
+    await expect(
+      findNumberingRegisteredElsewhere(prisma, { accounting_entity_id: 1, prefixes: ['VEDS'] }),
+    ).resolves.toEqual([]);
+    expect(prisma.invoice_resolutions.findMany).not.toHaveBeenCalled();
   });
 });

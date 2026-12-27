@@ -66,6 +66,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { transactionGateRoot } from '../../expenses/expenses.service';
 import {
   ApprovalGateInput,
   consumeApproval,
@@ -2553,7 +2554,20 @@ export class PurchaseOrdersService {
     };
   }
 
-  async create(createPurchaseOrderDto: CreatePurchaseOrderDto) {
+  /**
+   * Con `options.tx` (importador universal, u4-07) la orden se escribe entera
+   * en la transacción del llamador: este método no abre otra. Ese cliente no
+   * trae alcance de tienda, así que la tienda se comprueba aquí
+   * ({@link assertCallerTxScope}). Lo que hoy ocurre tras el commit cambia así:
+   * la auditoría y la solicitud de aprobación van en la misma transacción, y el
+   * aviso al personal no se emite (la orden aún puede deshacerse). Nunca acepta
+   * anticipo ni plan de pago. Sin `tx`, todo sigue igual.
+   */
+  async create(
+    createPurchaseOrderDto: CreatePurchaseOrderDto,
+    options: { tx?: Prisma.TransactionClient } = {},
+  ) {
+    const callerTx = options.tx;
     // ===== C.7 — la regla de flete e impuesto se valida en el SERVICIO =====
     //
     // `IsValidFreightAndTax` protege la puerta HTTP de tienda, pero hay una
@@ -2593,6 +2607,9 @@ export class PurchaseOrdersService {
     // validar (deferred/installments) — un plan immediate/partial o una orden
     // sin plan no paga la consulta de settings.
     const ctxStoreId = RequestContextService.getStoreId();
+    if (callerTx) {
+      await this.assertCallerTxScope(callerTx, createPurchaseOrderDto);
+    }
     const planNeedsDateValidation =
       createPurchaseOrderDto.payment_plan === 'deferred' ||
       createPurchaseOrderDto.payment_plan === 'installments' ||
@@ -2614,7 +2631,8 @@ export class PurchaseOrdersService {
 
     // La transacción devuelve la orden + (si hubo abono) el pago de anticipo
     // registrado: el evento contable se emite por FUERA, después del commit.
-    const txResult = await this.prisma.$transaction(
+    const txResult = await this.runInTransaction(
+      callerTx,
       async (
         tx,
       ): Promise<{
@@ -2991,7 +3009,7 @@ export class PurchaseOrdersService {
 
         // Generate order number
         const date = new Date();
-        const order_number = `PO-${date.getFullYear()}${(date.getMonth() + 1)
+        let order_number = `PO-${date.getFullYear()}${(date.getMonth() + 1)
           .toString()
           .padStart(
             2,
@@ -3001,6 +3019,13 @@ export class PurchaseOrdersService {
         )
           .toString()
           .padStart(3, '0')}`;
+        if (callerTx) {
+          order_number = await this.freeOrderNumber(
+            callerTx,
+            organization_id,
+            order_number,
+          );
+        }
 
         const {
           items,
@@ -3266,6 +3291,22 @@ export class PurchaseOrdersService {
     const result = txResult.order;
     const advanceRegistered = txResult.advance;
 
+    if (callerTx) {
+      await this.auditInTx(callerTx, 'PO_CREATED', result.id, {
+        order_number: result.order_number,
+        items_count: createPurchaseOrderDto.items?.length ?? 0,
+        ...(await this.callerTxFiscalContext(result.id)),
+        shipping_cost: txResult.freight.total,
+        shipping_cost_allocation_requested: txResult.freight.requested,
+        shipping_cost_allocation_applied: txResult.freight.applied,
+      });
+      const heldInput = await this.approvalGateInput(result.id, callerTx);
+      if (heldInput) {
+        await requestApproval(transactionGateRoot(callerTx), heldInput);
+      }
+      return result;
+    }
+
     // QUI-647 Paso 2 — el evento contable del anticipo se emite DESPUÉS del
     // commit: el handler de `purchase_order.payment` corre async y debe ver la
     // fila de pago ya persistida (misma convención que registerPayment).
@@ -3299,19 +3340,10 @@ export class PurchaseOrdersService {
         result.organization_id ?? undefined,
         auditStoreId,
       );
-      let costingMethodLabel: string | undefined;
-      try {
-        costingMethodLabel = toPublicCostingMethod(
-          await this.costingMethodResolver.resolveCostingMethod(
-            result.organization_id,
-            auditStoreId,
-          ),
-        );
-      } catch {
-        // El método de costeo es contexto de la auditoría, no su razón de ser:
-        // no poder resolverlo no puede impedir que la fila se escriba.
-        costingMethodLabel = undefined;
-      }
+      const costingMethodLabel = await this.auditCostingMethod(
+        result.organization_id,
+        auditStoreId,
+      );
 
       await this.auditService.log({
         userId: user_id ?? 0,
@@ -3386,16 +3418,215 @@ export class PurchaseOrdersService {
   }
 
   /**
+   * El método de costeo es contexto de la auditoría, no su razón de ser: no
+   * poder resolverlo no puede impedir que la fila se escriba.
+   */
+  private async auditCostingMethod(organization_id: number, store_id?: number) {
+    try {
+      return toPublicCostingMethod(
+        await this.costingMethodResolver.resolveCostingMethod(
+          organization_id,
+          store_id,
+        ),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * C.11 con `{ tx }`: la misma decisión fiscal que sella el camino normal. Son
+   * lecturas de configuración por la conexión del servicio; si fallan, la orden
+   * y su auditoría se escriben igual.
+   */
+  private async callerTxFiscalContext(
+    purchase_order_id: number,
+  ): Promise<Record<string, unknown>> {
+    const { store_id, organization_id } = this.callerTxTenant();
+    try {
+      const vatOutcome = await this.resolveVatResponsibility(
+        organization_id,
+        store_id,
+      );
+      return {
+        costing_method: await this.auditCostingMethod(organization_id, store_id),
+        fiscal_explanation: this.buildFiscalExplanation(vatOutcome),
+      };
+    } catch (error) {
+      this.logger.error(
+        `Failed to read the fiscal context of PO #${purchase_order_id}: ${(error as Error).message}`,
+      );
+      return {};
+    }
+  }
+
+  /** `work` en la transacción del llamador, o en una propia si no la hay. */
+  private runInTransaction<T>(
+    callerTx: Prisma.TransactionClient | undefined,
+    work: (tx: any) => Promise<T>,
+    options: { timeout?: number; maxWait?: number },
+  ): Promise<T> {
+    return callerTx ? work(callerTx) : this.prisma.$transaction(work, options);
+  }
+
+  /** Tienda y organización del contexto; obligatorias con `{ tx }`. */
+  private callerTxTenant(): { store_id: number; organization_id: number } {
+    const store_id = RequestContextService.getStoreId();
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!store_id || !organization_id) {
+      throw new BadRequestException(
+        'La orden de compra necesita la tienda y la organización en el contexto.',
+      );
+    }
+    return { store_id, organization_id };
+  }
+
+  /**
+   * Lo que el cliente con alcance de tienda garantiza en el camino normal: la
+   * bodega, el proveedor y los productos son de esta tienda. Con `{ tx }` toda
+   * línea trae su producto (aquí no se crea catálogo) y no se admite anticipo
+   * ni plan de pago (el evento contable del anticipo sale tras el commit).
+   */
+  private async assertCallerTxScope(
+    tx: Prisma.TransactionClient,
+    dto: CreatePurchaseOrderDto,
+  ): Promise<void> {
+    const { store_id, organization_id } = this.callerTxTenant();
+    if (
+      dto.payment_plan ||
+      dto.payment_due_date ||
+      Number(dto.down_payment_amount ?? 0) > 0 ||
+      (dto.payment_installments?.length ?? 0) > 0
+    ) {
+      throw new BadRequestException(
+        'Una orden creada dentro de otra transacción no admite anticipo ni plan de pago.',
+      );
+    }
+    const location = await tx.inventory_locations.findFirst({
+      where: { id: dto.location_id, store_id, organization_id, is_active: true },
+      select: { id: true },
+    });
+    if (!location) {
+      throw new BadRequestException(
+        `La bodega con ID ${dto.location_id} no existe o no está activa.`,
+      );
+    }
+    const supplier = await tx.suppliers.findFirst({
+      where: {
+        id: dto.supplier_id,
+        organization_id,
+        state: 'active',
+        OR: [{ store_id: null }, { store_id }],
+      },
+      select: { id: true },
+    });
+    if (!supplier) {
+      throw new BadRequestException(
+        `El proveedor con ID ${dto.supplier_id} no existe o no está activo.`,
+      );
+    }
+    const items = dto.items ?? [];
+    const productIds = [...new Set(items.map((item) => Number(item.product_id)))];
+    const products = productIds.every((id) => id > 0)
+      ? await tx.products.count({ where: { id: { in: productIds }, store_id } })
+      : -1;
+    const pairs = new Map<number, number>();
+    for (const item of items) {
+      if (item.product_variant_id) {
+        pairs.set(Number(item.product_variant_id), Number(item.product_id));
+      }
+    }
+    const variants = pairs.size
+      ? await tx.product_variants.findMany({
+          where: { id: { in: [...pairs.keys()] }, products: { store_id } },
+          select: { id: true, product_id: true },
+        })
+      : [];
+    if (
+      products !== productIds.length ||
+      variants.filter((v) => pairs.get(v.id) === v.product_id).length !== pairs.size
+    ) {
+      throw new BadRequestException(
+        'Un producto de la orden no existe en esta tienda.',
+      );
+    }
+  }
+
+  /**
+   * Número libre del día. El consecutivo es aleatorio (0-999) y único por
+   * organización: una importación de muchas facturas chocaría, y un choque
+   * tumba la transacción del llamador.
+   */
+  private async freeOrderNumber(
+    tx: Prisma.TransactionClient,
+    organization_id: number,
+    candidate: string,
+  ): Promise<string> {
+    const prefix = candidate.slice(0, candidate.lastIndexOf('-') + 1);
+    const taken = new Set(
+      (
+        await tx.purchase_orders.findMany({
+          where: { organization_id, order_number: { startsWith: prefix } },
+          select: { order_number: true },
+        })
+      ).map((order) => order.order_number),
+    );
+    if (!taken.has(candidate)) return candidate;
+    const start = Number(candidate.slice(prefix.length));
+    for (let step = 1; step < 1000; step++) {
+      const next = `${prefix}${String((start + step) % 1000).padStart(3, '0')}`;
+      if (!taken.has(next)) return next;
+    }
+    let extra = 1000;
+    while (taken.has(`${prefix}${extra}`)) extra++;
+    return `${prefix}${extra}`;
+  }
+
+  /** Auditoría en la transacción del llamador: si esta se deshace, no queda huella. */
+  private async auditInTx(
+    tx: Prisma.TransactionClient,
+    action: 'PO_CREATED' | 'PO_CANCELLED',
+    id: number,
+    metadata: Record<string, unknown>,
+  ): Promise<void> {
+    const { store_id, organization_id } = this.callerTxTenant();
+    await tx.audit_logs.create({
+      data: {
+        user_id: RequestContextService.getUserId() ?? null,
+        store_id,
+        organization_id,
+        action,
+        resource: 'purchase_orders',
+        resource_id: id,
+        request_id: RequestContextService.getRequestId()?.slice(0, 100) ?? null, // VarChar(100)
+        // Sin valores `undefined`, como los deja `AuditService.log`.
+        metadata: JSON.parse(
+          JSON.stringify({ purchase_order_id: id, ...metadata }),
+        ) as Prisma.InputJsonValue,
+      },
+    });
+  }
+
+  /**
    * Flujos P1.3: the approval gate input of a purchase order (operation
    * `purchase_order.approve`, amount = total). Null when it does not exist in
-   * this store.
+   * this store. With `tx` it reads in the caller's transaction.
    */
-  private async approvalGateInput(id: number): Promise<ApprovalGateInput | null> {
-    if (!(await operationIsGoverned(this.prisma, 'purchase_order.approve'))) {
-      return null;
-    }
-    const po = await this.prisma.purchase_orders.findFirst({
-      where: { id },
+  private async approvalGateInput(
+    id: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<ApprovalGateInput | null> {
+    const governed = await operationIsGoverned(
+      tx ? { withoutScope: () => tx } : this.prisma,
+      'purchase_order.approve',
+    );
+    if (!governed) return null;
+    const db = (tx ?? this.prisma) as StorePrismaService;
+    const po = await db.purchase_orders.findFirst({
+      where: {
+        id,
+        ...(tx ? { location: { store_id: this.callerTxTenant().store_id } } : {}),
+      },
       select: {
         id: true,
         order_number: true,
@@ -3411,7 +3642,7 @@ export class PurchaseOrdersService {
     if (!po) return null;
     const userId = RequestContextService.getUserId();
     const requester = userId
-      ? await this.prisma.users.findFirst({
+      ? await db.users.findFirst({
           where: { id: userId },
           select: { first_name: true, last_name: true },
         })
@@ -5286,7 +5517,16 @@ export class PurchaseOrdersService {
     return result;
   }
 
-  async cancel(id: number, reason?: string) {
+  /**
+   * Con `options.tx` (deshacer una importación, u4-07) anula en la transacción
+   * del llamador y no abre otra; ver {@link cancelInTx}. Sin `tx`, igual que hoy.
+   */
+  async cancel(
+    id: number,
+    reason?: string,
+    options: { tx?: Prisma.TransactionClient } = {},
+  ) {
+    if (options.tx) return this.cancelInTx(options.tx, id, reason);
     // Schema has no `cancelled_date` column — cancellation timestamp is
     // captured by the audit log entry below.
     // El guard rechaza `partial` y `received` con PO_CANCEL_RECEIVED_001: esa
@@ -5346,6 +5586,66 @@ export class PurchaseOrdersService {
     }
 
     return result;
+  }
+
+  /**
+   * Anula en la transacción del llamador, cuyo cliente no trae alcance: la
+   * tienda va explícita. La escritura es condicional al estado leído, así que
+   * una aprobación simultánea nunca queda pisada.
+   */
+  private async cancelInTx(
+    tx: Prisma.TransactionClient,
+    id: number,
+    reason?: string,
+  ) {
+    const { store_id, organization_id } = this.callerTxTenant();
+    const where = { id, organization_id, location: { store_id } };
+    const order = await tx.purchase_orders.findFirst({
+      where,
+      select: { id: true, status: true, order_number: true, internal_notes: true },
+    });
+    if (!order) {
+      throw new VendixHttpException(
+        ErrorCodes.PO_FIND_001,
+        `La orden de compra ${id} no existe.`,
+        { purchase_order_id: id },
+      );
+    }
+    this.assertTransition(order, purchase_order_status_enum.cancelled);
+    const note = reason?.trim()
+      ? `Anulada: ${reason.trim().slice(0, 500)}`
+      : null;
+    const changed = await tx.purchase_orders.updateMany({
+      where: { ...where, status: order.status },
+      data: {
+        status: purchase_order_status_enum.cancelled,
+        ...(note && {
+          internal_notes: order.internal_notes
+            ? `${order.internal_notes}\n${note}`
+            : note,
+        }),
+      },
+    });
+    if (changed.count !== 1) {
+      throw new VendixHttpException(
+        ErrorCodes.PO_STATUS_001,
+        `La orden ${order.order_number} cambió de estado mientras se anulaba.`,
+        { current_status: order.status, target_status: 'cancelled' },
+      );
+    }
+    await this.auditInTx(tx, 'PO_CANCELLED', id, {
+      order_number: order.order_number,
+    });
+    return tx.purchase_orders.findFirst({
+      where,
+      include: {
+        suppliers: true,
+        location: true,
+        purchase_order_items: {
+          include: { products: true, product_variants: true },
+        },
+      },
+    });
   }
 
   /**

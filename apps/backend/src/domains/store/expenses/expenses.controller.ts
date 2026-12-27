@@ -43,6 +43,7 @@ import { QueryExpenseDto } from './dto/query-expense.dto';
 import { CreateExpenseCategoryDto } from './dto/create-category.dto';
 import { UpdateExpenseCategoryDto } from './dto/update-category.dto';
 import { RefundExpenseDto } from './dto/refund-expense.dto';
+import { PayExpenseDto } from './dto/pay-expense.dto';
 
 @Controller('store/expenses')
 @UseGuards(PermissionsGuard)
@@ -122,6 +123,14 @@ export class ExpensesController {
       date_from,
       date_to,
     );
+    return this.response_service.success(result);
+  }
+
+  /** QUI-1423: cajas abiertas y cuentas bancarias de las que puede salir un pago. */
+  @Get('payment-sources')
+  @Permissions('store:expenses:pay')
+  async getPaymentSources() {
+    const result = await this.expense_flow_service.paymentSources();
     return this.response_service.success(result);
   }
 
@@ -294,8 +303,8 @@ export class ExpensesController {
   @Post(':id/pay')
   @Permissions('store:expenses:pay')
   @HttpCode(HttpStatus.OK)
-  async pay(@Param('id') id: string) {
-    const result = await this.expense_flow_service.pay(+id);
+  async pay(@Param('id') id: string, @Body() pay_dto: PayExpenseDto) {
+    const result = await this.expense_flow_service.pay(+id, pay_dto);
     return this.response_service.success(
       result,
       'Expense marked as paid successfully',

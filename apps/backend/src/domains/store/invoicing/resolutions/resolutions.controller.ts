@@ -28,6 +28,7 @@ import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { CreateResolutionDto } from './dto/create-resolution.dto';
 import { UpdateResolutionDto } from './dto/update-resolution.dto';
 import { ArchiveResolutionDto } from './dto/archive-resolution.dto';
+import { CheckNotePrefixQueryDto } from './dto/check-note-prefix-query.dto';
 import { ListResolutionsQueryDto } from './dto/list-resolutions-query.dto';
 
 /** Accepted by the scanner; anything else is rejected before touching the AI. */
@@ -81,6 +82,17 @@ export class ResolutionsController {
   @Permissions('invoicing:read')
   async findInUse() {
     const result = await this.resolutions_service.findInUse();
+    return this.response_service.success(result);
+  }
+
+  /**
+   * QUI-1431 · Aviso del formulario: si otra cuenta con el mismo NIT ya usa ese
+   * prefijo de notas. Declarado ANTES de `:id`, como `in-use`.
+   */
+  @Get('note-prefix')
+  @Permissions('invoicing:read')
+  async checkNotePrefix(@Query() query: CheckNotePrefixQueryDto) {
+    const result = await this.resolutions_service.checkNotePrefix(query);
     return this.response_service.success(result);
   }
 

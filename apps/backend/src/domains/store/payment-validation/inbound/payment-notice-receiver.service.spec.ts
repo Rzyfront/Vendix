@@ -155,7 +155,9 @@ describe('PaymentNoticeReceiverService', () => {
   it('stores a trusted parsed notice as unassigned with amount, last4 and payer', async () => {
     const h = build();
     expect(await h.service.receive(delivery(bankMail()))).toEqual({ status: 'accepted', notice_id: 50, kind: 'notice' });
-    expect(h.verifier.verify).toHaveBeenCalledWith(expect.any(Buffer), { allowed_domains: ['notificacionesbancolombia.com'] });
+    expect(h.verifier.verify).toHaveBeenCalledWith(expect.any(Buffer), {
+      allowed_domains: ['notificacionesbancolombia.com', 'an.notificacionesbancolombia.com'],
+    });
     expect(h.created[0]).toMatchObject({
       store_id: 3, status: 'unassigned', bank: 'bancolombia', amount: 150000, currency: 'COP',
       occurred_at: new Date('2026-12-08T19:32:00.000Z'), destination_account_last4: '1234', payer_name: 'JUAN PEREZ GOMEZ',

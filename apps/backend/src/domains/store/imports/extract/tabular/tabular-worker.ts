@@ -1,7 +1,6 @@
 import { setFlagsFromString } from 'node:v8';
 import { Worker } from 'node:worker_threads';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
-import type { RawTableChunk } from '../../contracts/imports-contract';
 import { ImportParseSemaphore, importParseSemaphore } from './parse-semaphore';
 import {
   IMPORT_EXTRACT_CHUNK_ROWS,
@@ -9,7 +8,7 @@ import {
   ImportExtractReason,
   ImportRowLimitError,
 } from './tabular-limits';
-import type { TabularExtractWarning } from './tabular-extract.types';
+import type { TabularChunk, TabularExtractWarning } from './tabular-extract.types';
 import { TABULAR_WORKER_SOURCE } from './tabular-worker.source';
 
 export type TabularWorkerMode =
@@ -43,7 +42,7 @@ export interface TabularWorkerOutcome {
 }
 
 type WorkerMessage =
-  | { type: 'chunk'; chunk: RawTableChunk }
+  | { type: 'chunk'; chunk: TabularChunk }
   | { type: 'warning'; warning: TabularExtractWarning }
   | { type: 'row_limit'; rows: number; at_least?: boolean }
   | { type: 'fail'; reason: ImportExtractReason; message: string }
@@ -113,7 +112,7 @@ function resolveLibraries(): Record<string, string> {
 export async function* runTabularWorker(
   job: TabularWorkerJob,
   onDone?: (outcome: TabularWorkerOutcome) => void,
-): AsyncGenerator<RawTableChunk> {
+): AsyncGenerator<TabularChunk> {
   const semaphore = job.semaphore ?? importParseSemaphore;
   const release = await semaphore.acquire(job.signal);
   let worker: Worker | null = null;

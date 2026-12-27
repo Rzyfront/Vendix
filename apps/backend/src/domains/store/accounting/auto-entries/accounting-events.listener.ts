@@ -754,6 +754,8 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    payment_source?: string | null;
+    bank_account_id?: number | null;
     expense_kind?: ExpenseEventKind;
   }) {
     try {
@@ -771,6 +773,8 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        payment_source: event.payment_source,
+        bank_account_id: event.bank_account_id,
         expense_kind: event.expense_kind,
       });
       this.logger.log(
@@ -2910,6 +2914,67 @@ export class AccountingEventsListener {
     }
   }
 
+  // ===== ACCOUNTS RECEIVABLE PAYMENTS (u3-21 · Q23 = B) =====
+
+  /**
+   * Abono registrado en Cartera (sin `payment_id`). Mismo flujo contable que
+   * el castigo de CxC y el pago de CxP (`ar_ap`); con el flujo apagado no hay
+   * asiento ni error. Un fallo nunca vuelve al usuario: el abono ya quedó
+   * guardado y `createAutoEntry` deja la fila en el informe de fallas.
+   */
+  @OnEvent('ar.payment_registered')
+  async handleArPaymentRegistered(event: {
+    ar_id: number;
+    ar_payment_id: number;
+    organization_id: number;
+    store_id: number;
+    customer_id: number;
+    customer?: { id: number; name?: string; tax_id?: string } | null;
+    amount: number;
+    payment_method?: string | null;
+    payment_date?: Date | string | null;
+    source_type: string;
+    source_id?: number | null;
+    document_number?: string | null;
+    user_id?: number;
+  }) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'ar_ap',
+          event.organization_id,
+        ))
+      )
+        return;
+      const entry = await this.auto_entry_service.onArPaymentRegistered({
+        ar_id: event.ar_id,
+        ar_payment_id: event.ar_payment_id,
+        organization_id: event.organization_id,
+        store_id: event.store_id,
+        customer_id: event.customer_id,
+        customer: event.customer ?? null,
+        amount: Number(event.amount),
+        payment_method: event.payment_method,
+        payment_date: event.payment_date,
+        source_type: event.source_type,
+        source_id: event.source_id,
+        document_number: event.document_number,
+        user_id: event.user_id,
+      });
+      this.logger.log(
+        entry
+          ? `Auto-entry created for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}`
+          : `Auto-entry skipped for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   // ===== ACCOUNTS PAYABLE =====
 
   @OnEvent('ap.payment_registered')
@@ -3117,6 +3182,8 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    payment_source?: string | null;
+    bank_account_id?: number | null;
   }) {
     try {
       if (
@@ -3133,6 +3200,8 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        payment_source: event.payment_source,
+        bank_account_id: event.bank_account_id,
       });
       this.logger.log(
         `Auto-entry created for expense.refunded #${event.expense_id}`,

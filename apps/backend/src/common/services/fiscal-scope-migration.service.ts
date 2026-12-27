@@ -436,7 +436,7 @@ export class FiscalScopeMigrationService {
     if (documentsThisMonth > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.NOT_PERIOD_START,
-        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. Programa el cambio para el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.`,
+        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. Vuelve a hacerlo el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.`,
         details: { count: documentsThisMonth },
       });
     }
