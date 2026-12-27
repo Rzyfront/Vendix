@@ -215,6 +215,20 @@ describe('u3-12 · doble conteo del balance que llega después (§6.4)', () => {
     expect(messages(p)[0]).toEqual([expect.stringContaining('El archivo trae 0')]);
   });
 
+  it('«Reemplazar» un balance cuando todo lo del archivo ya está registrado: se frena y dice qué hacer, no queda en silencio', () => {
+    const file = [dc('130505', 100), dc('370505', null, 100)];
+    const own = { kind: 'import' as const, entry_id: 41, entry_number: 'AE-2026-000041', entry_date: '2026-12-31', status: 'posted' as const, source_id: 9, account_count: 2, replaceable: true, run_number: 120 };
+    const base = { recorded: [recorded('130505', 100, { source: 'portfolio' }), recorded('370505', -100, { source: 'portfolio' })], openings: [own] };
+    const decisions = { opening_exists: OPENING_VALUES.replace(41), [DOUBLE]: OPENING_VALUES.discount };
+    const p = plan(file, { ...base, decisions });
+    expect([p.pending, p.lines]).toEqual([null, []]);
+    expect(p.table_errors).toEqual([expect.stringContaining('los saldos de la importación #120 seguirían vigentes. Para quitarlos, deshaz esa importación')]);
+    expect([...p.rows.values()].map((r) => r.action)).toEqual(['error', 'skip']);
+    // With something left to load it replaces as always, and without an opening to replace nothing is wrong.
+    expect(plan([dc('130505', 100), dc('110505', 50), dc('370505', null, 150)], { ...base, decisions }).table_errors).toEqual([]);
+    expect(plan(file, { ...base, openings: [], decisions: { [DOUBLE]: OPENING_VALUES.discount } }).table_errors).toEqual([]);
+  });
+
   it('entre una subcuenta en cero y otra con saldo, responde la que tiene saldo', () => {
     const [only] = attributeRecorded([recorded('1435', 120)], ['143510'], () => null, () => null, ['143505']);
     expect(only).toMatchObject({ leaf: '143510', how: 'only_below' });
@@ -298,6 +312,13 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
       '«pronto» no es una fecha en Fecha de vencimiento.', 'El vencimiento (01/10/2026) es anterior a la emisión (01/11/2026).', 'Falta el cliente: escribe su NIT o su nombre.',
     ]);
     expect([...p.rows.values()].every((r) => r.action === 'error')).toBe(true);
+  });
+
+  it('un saldo con más de dos decimales dice cuánto se carga; menos de un centavo no es «cero»', () => {
+    const p = portfolio([{ ...DOC, balance: 1000.456 }, { ...DOC, balance: 0.004 }, { ...DOC, balance: 1000.45 }]);
+    expect(said(p)).toEqual(['El saldo se redondea a dos decimales: se carga $1.000,46.', 'El saldo es menor que un centavo: no hay nada que cargar.']);
+    expect([...p.rows.values()].map((r) => r.action)).toEqual(['create', 'error', 'create']);
+    expect(p.total.toNumber()).toBe(2000.91);
   });
 
   it('un cliente que no existe: tarjeta, y dejar fuera sus documentos carga el resto', () => {

@@ -2261,6 +2261,12 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           ref: { ref_table: 'ap_payment_schedules', ref_id: schedule },
         },
       ]);
+      // A scheduled payment that was cancelled is no payment.
+      await h.tx.$executeRaw(Prisma.sql`UPDATE ap_payment_schedules SET status = 'cancelled' WHERE id = ${schedule}`);
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE accounts_payable SET status = 'open' WHERE id = ${ap} AND organization_id = ${h.a.organization_id}`,
+      );
+      expect(await (await ctx.probe()).payablesOpening([item])).toEqual([]);
     });
   });
 

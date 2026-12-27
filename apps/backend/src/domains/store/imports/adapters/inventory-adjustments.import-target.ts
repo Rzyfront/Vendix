@@ -168,9 +168,9 @@ export const INVENTORY_NO_ENTRY_DECISION = {
   value: 'yes',
 } as const;
 
-/** An opening balance appeared after the review and D17 has no answer. */
 const STOCK_DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando este inventario: si lo deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
+/** An opening balance appeared after the review and D17 has no answer. */
 export const INVENTORY_OPENING_UNANSWERED = 'opening_unanswered';
 const OPENING_UNANSWERED_MESSAGE =
   'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario: vuelve a intentar esta fila y responde la pregunta';

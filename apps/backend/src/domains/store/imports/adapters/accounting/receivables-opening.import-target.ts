@@ -77,7 +77,7 @@ import {
   type SubledgersCard,
 } from './opening-balances.import-target';
 import { discountedByOpening } from './opening-discount';
-import { OPENING_VALUES, formatDay, isIsoDay, mappingError, monthPeriodOf, type OpeningCutoff } from './opening-balances.plan';
+import { OPENING_VALUES, formatAmount, formatDay, isIsoDay, mappingError, monthPeriodOf, type OpeningCutoff } from './opening-balances.plan';
 
 /**
  * Opening receivables and payables of the universal importer
@@ -228,7 +228,6 @@ const issue = (field: string | undefined, code: string, message: string, severit
 const chosenIn = (card: ImportTargetCard, value: string | undefined): boolean => value !== undefined && card.options.some((o) => o.value === value);
 const list = (names: readonly string[], max = 5): string => `${names.slice(0, max).join(', ')}${names.length > max ? ` y ${names.length - max} más` : ''}`;
 
-/** The party a row names: by its tax id, else by its exact name when nobody else has it. */
 /** Number and check digit, also when it comes stuck to it («9001234568»): only for a company NIT whose digit is right. */
 export function partyTaxId(tax_id: string | null): { digits: string; dv: string | null } {
   const { digits, dv } = splitStoredTaxId(tax_id);
@@ -236,6 +235,7 @@ export function partyTaxId(tax_id: string | null): { digits: string; dv: string 
   return dv === null && /^[89]\d{9}$/.test(digits) && computeNitDv(number) === digits[9] ? { digits: number, dv: digits[9] } : { digits, dv };
 }
 
+/** The party a row names: by its tax id, else by its exact name when nobody else has it. */
 function matchParty(tax_id: string | null, name: string | null, byDigits: ReadonlyMap<string, PortfolioParty[]>, byName: ReadonlyMap<string, PortfolioParty[]>): PortfolioParty[] {
   const { digits } = partyTaxId(tax_id);
   const own = digits ? byDigits.get(digits) ?? [] : [];
@@ -315,9 +315,12 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
     if (text(raw) === null) issues.push(issue('balance', 'required', 'Falta el saldo pendiente.'));
     else if (value === null || !Number.isFinite(value)) issues.push(issue('balance', 'invalid_amount', `«${text(raw)}» no es un valor en Saldo pendiente.`));
     else {
-      balance = D(String(value)).toDecimalPlaces(2);
-      if (balance.lte(0)) issues.push(issue('balance', 'balance_not_positive', 'El saldo debe ser mayor que cero.'));
+      const written = D(String(value));
+      balance = written.toDecimalPlaces(2);
+      if (written.gt(0) && balance.isZero()) issues.push(issue('balance', 'balance_not_positive', 'El saldo es menor que un centavo: no hay nada que cargar.'));
+      else if (balance.lte(0)) issues.push(issue('balance', 'balance_not_positive', 'El saldo debe ser mayor que cero.'));
       else if (balance.gt(ENTRY_TOTAL_MAX)) issues.push(issue('balance', 'amount_too_large', 'El saldo supera el máximo de un documento (9.999.999.999,99).'));
+      else if (!written.eq(balance)) issues.push(issue('balance', 'amounts_rounded', `El saldo se redondea a dos decimales: se carga $${formatAmount(balance)}.`, 'warning'));
     }
     const due_date = day('due_date', 'Fecha de vencimiento');
     if (!due_date && !text(data.due_date)) issues.push(issue('due_date', 'required', 'Falta la fecha de vencimiento.'));
@@ -412,6 +415,8 @@ export interface NewPortfolioDocument {
   original_amount: number;
   issue_date: Date;
   due_date: Date;
+  /** Absent: the default of the service. */
+  currency?: string;
   organization_id: number;
   store_id: number;
 }
@@ -712,6 +717,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
 
     const skipped = rows.filter((r) => plan.rows.get(r.id)?.action === 'skip').map((r): ImportApplyRowResult => ({ row_id: BigInt(r.id), status: 'skipped' }));
     const run = await tx.import_runs.findFirstOrThrow({ where: { public_id: ctx.run_public_id, store_id: tenant.store_id }, select: { id: true } });
+    const currency = await this.currencyOf(tx, tenant.store_id);
     const written: { row: ImportStagingRow; document: PortfolioDocument; id: number }[] = [];
     for (const row of rows) {
       const outcome = plan.rows.get(row.id);
@@ -725,6 +731,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
         original_amount: document.balance.toNumber(),
         issue_date: new Date(`${document.issue_date}T00:00:00Z`),
         due_date: new Date(`${document.due_date}T00:00:00Z`),
+        ...(currency ? { currency } : {}),
         ...tenant,
       });
       written.push({ row, document, id });
@@ -767,6 +774,15 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       }),
       ...skipped,
     ];
+  }
+
+  /** The one the store sells in («Configuración general»). */
+  private async currencyOf(tx: Db, store_id: number): Promise<string | null> {
+    const [found] = await query<{ currency: string | null }>(
+      tx,
+      importScopedSql`SELECT s."settings" -> 'general' ->> 'currency' AS currency FROM "store_settings" s WHERE ${tenantSql({ store_id }, 's')}`,
+    );
+    return text(found?.currency);
   }
 
   private linesOf(document: PortfolioDocument, accounts: { portfolio: number; equity: number }): ImportedJournalLine[] {

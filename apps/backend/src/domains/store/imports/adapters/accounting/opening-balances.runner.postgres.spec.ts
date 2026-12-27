@@ -1133,6 +1133,14 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect([await booked(store, '2205'), await booked(store, '1305')]).toEqual([-(await owed(store, 'accounts_payable')), await owed(store, 'accounts_receivable')]);
   });
 
+  it('los documentos quedan en la moneda de la tienda', async () => {
+    const { store, customer, supplier } = await ready();
+    await db().store_settings.create({ data: { store_id: store.store_id, settings: { general: { currency: 'USD' } } } });
+    expect(await errorsOf(await run(store, [receivables([doc('FV-1', customer.document_number, 100)]), payables([doc('FC-1', supplier.tax_id, 40)])]))).toEqual([]);
+    const currencies = [...(await documents(store, 'accounts_receivable')), ...(await documents(store, 'accounts_payable'))].map((d) => d.currency);
+    expect(currencies).toEqual(['USD', 'USD']);
+  });
+
   it('un abono de 300.000 a una CxC de apertura baja 1305 en 300.000, sin aviso de recaudo', async () => {
     const { store, customer } = await ready();
     await period(store, 'Todo 2027', '2027-01-01', '2027-12-31');
