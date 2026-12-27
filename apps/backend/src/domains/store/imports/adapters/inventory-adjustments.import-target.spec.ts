@@ -208,7 +208,7 @@ const uid = () => `${process.pid}-${Date.now().toString(36)}-${++seq}`;
 
 async function world(
   h: TwoStoreHarness,
-  options: { method?: Method; store?: HarnessStore } = {},
+  options: { method?: Method; store?: HarnessStore; opening?: () => { subledgersCard: jest.Mock } } = {},
 ): Promise<World> {
   const store = options.store ?? h.a;
   const tx = h.tx;
@@ -267,6 +267,8 @@ async function world(
     prisma,
     adjustments,
     reversal as never,
+    undefined,
+    options.opening as never,
   );
   const run = await h.createRun(store);
   const context = {
@@ -683,6 +685,31 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         }),
       );
       expect(w.emitter.emitAsync).not.toHaveBeenCalledWith('inventory.adjusted', expect.anything());
+    });
+  });
+
+  it('un balance publicado después de revisar, sin respuesta de D17: la fila falla con la pregunta y no escribe; respondida, carga', async () => {
+    await withTwoStores(async (h) => {
+      const subledgersCard = jest.fn(async () => ({ subject: 'live:1' }));
+      const w = await world(h, { opening: () => ({ subledgersCard }) });
+      const sku = `SKU-${uid()}`;
+      const productId = await w.product({ sku });
+      const other = `SKU-${uid()}`;
+      await w.product({ sku: other });
+      const rows = [{ sku, quantity: 3, unit_cost: 5 }, { sku: other, quantity: 1, unit_cost: 5 }];
+      const { results } = await w.load('initial_stock', rows);
+      expect(results.map((r) => r.status)).toEqual(['error', 'error']);
+      expect(JSON.stringify(results, (_key, value) => (typeof value === 'bigint' ? String(value) : value))).toContain('opening_unanswered');
+      expect(subledgersCard).toHaveBeenCalledTimes(1);
+      expect(await w.all(Prisma.sql`SELECT id FROM inventory_adjustments WHERE product_id = ${productId}`)).toEqual([]);
+
+      await h.insert('import_decisions', {
+        run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'no' },
+      });
+      const answered = await w.load('initial_stock', rows);
+      expect(answered.results.map((r) => r.status)).toEqual(['created', 'created']);
+      expect(subledgersCard).toHaveBeenCalledTimes(1);
     });
   });
 
