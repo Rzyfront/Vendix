@@ -11,7 +11,7 @@ import {
 } from '../../kitchen-fire/kitchen-station-document.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
-import { pickPrintRoute } from '../utils/print-routing.util';
+import { onlyPrinterRoute, pickPrintRoute } from '../utils/print-routing.util';
 import { ActivePrintRoute, PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
 
 export interface PrintTarget {
@@ -119,10 +119,10 @@ export class PrintDestinationsService {
                 select: { items: ITEMS },
               })
             ).flatMap((t) => t.items);
-      const stations = new Set<number>(
+      const pending = new Set<number>(
         items.filter(isLive).map((i) => kitchenItemStationId(i, ticket.kds_id)),
       );
-      sheets = [...stations]
+      sheets = [...pending]
         .sort((a, b) => a - b)
         .map((kdsId) => ({
           document_id: kitchenStationDocumentId(ticket.id, kdsId),
@@ -131,14 +131,24 @@ export class PrintDestinationsService {
       if (sheets.length === 0) sheets = [{ document_id, kds_id: ticket.kds_id }];
     }
 
-    const names = new Map(
+    const stations = new Map(
       (
         await this.prisma.kds.findMany({
-          where: { id: { in: sheets.map((s) => s.kds_id) } },
-          select: { id: true, name: true },
+          where: { OR: [{ id: { in: sheets.map((s) => s.kds_id) } }, { is_default: true }] },
+          select: { id: true, name: true, is_active: true, is_default: true },
         })
-      ).map((k) => [k.id, k.name]),
+      ).map((k) => [k.id, k]),
     );
+    const defaultStation = [...stations.values()].find((k) => k.is_default);
+    // La de su área o la general. Un área apagada sigue recibiendo platos pero no
+    // sale en «Qué imprime cada una»: usa la del área principal. Si todas las
+    // comandas de la tienda van a una sola impresora, también esta.
+    const routeOf = (kdsId: number) =>
+      pickPrintRoute(routes, { kds_id: kdsId }) ??
+      (stations.get(kdsId)?.is_active === false && defaultStation
+        ? pickPrintRoute(routes, { kds_id: defaultStation.id })
+        : null) ??
+      onlyPrinterRoute(routes);
     const number = `#${ticket.daily_number ?? ticket.id}`;
 
     return Promise.all(
@@ -148,13 +158,13 @@ export class PrintDestinationsService {
         cash_register_id: null,
         title: [
           `${correction ? 'Corrección de comanda' : 'Comanda'} ${number}`,
-          names.get(sheet.kds_id),
+          stations.get(sheet.kds_id)?.name,
         ]
           .filter(Boolean)
           .join(' · '),
         target:
           (correction && (await this.originalTarget(ticket.id, sheet.kds_id))) ||
-          targetOf(pickPrintRoute(routes, { kds_id: sheet.kds_id })),
+          targetOf(routeOf(sheet.kds_id)),
       })),
     );
   }
@@ -223,7 +233,11 @@ export class PrintDestinationsService {
       kds_id: null,
       cash_register_id: registerId,
       title: title.slice(0, 160),
-      target: targetOf(pickPrintRoute(routes, { cash_register_id: registerId })),
+      target: targetOf(
+        pickPrintRoute(routes, { cash_register_id: registerId }) ??
+          // Sin saber la caja: si la tienda tiene una sola impresora de tickets, es esa.
+          (registerId === null ? onlyPrinterRoute(routes) : null),
+      ),
     };
   }
 

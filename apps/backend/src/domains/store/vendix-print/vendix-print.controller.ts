@@ -112,13 +112,23 @@ export class VendixPrintController {
   @Put('routes')
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
   async saveRoute(@Body() dto: SavePrintRouteDto) {
-    return this.responseService.updated(await this.routes.save(dto), 'Regla guardada');
+    const route = await this.routes.save(dto);
+    this.announceRoutes(dto.printer_id);
+    return this.responseService.updated(route, 'Regla guardada');
   }
 
   @Delete('routes/:id')
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
   async removeRoute(@Param('id', ParseIntPipe) id: number) {
-    return this.responseService.success(await this.routes.remove(id), 'Regla eliminada');
+    const removed = await this.routes.remove(id);
+    this.announceRoutes(id);
+    return this.responseService.success(removed, 'Regla eliminada');
+  }
+
+  /** Los demás equipos de la tienda dejan de usar las reglas viejas al instante. */
+  private announceRoutes(id: number): void {
+    const storeId = RequestContextService.getStoreId();
+    if (storeId) this.hub.notifyPanel(storeId, { type: 'print_agent.updated', data: { id } });
   }
 
   // --------------------------------------------------------------- impresiones

@@ -127,7 +127,7 @@ export class PrintRulesComponent {
           {
             title: 'Comandas',
             icon: 'chef-hat',
-            hint: 'Al darle impresora a un área, esa área recibe solo sus platos.',
+            hint: 'Cada área recibe solo sus platos. Con una sola impresora asignada, todas salen por esa.',
             field: 'kds_id',
             formats: ['kitchen_ticket'],
           },
@@ -164,13 +164,18 @@ export class PrintRulesComponent {
         .filter((r) => r[base.field] !== null && !known.has(r[base.field]!))
         .map((r) => [r[base.field]!, `${r.kds_name ?? r.cash_register_name} (inactiva)`]),
     );
-    const hasGeneral = general.printerId !== NONE;
+    // Con todas las comandas en una sola impresora, el área sin asignar también sale ahí.
+    const sharedPrinter =
+      base.field === 'kds_id' && new Set(routes.map((r) => r.printer_id)).size === 1;
+    const inherits = (scopeId: number) =>
+      general.printerId !== NONE ||
+      (sharedPrinter && routes.some((r) => r[base.field] !== scopeId));
     return {
       ...base,
       rows: [
         general,
-        ...own.map((s) => this.row(base, routes, s.id, s.name, hasGeneral)),
-        ...[...inactive].map(([id, name]) => this.row(base, routes, id, name, hasGeneral)),
+        ...own.map((s) => this.row(base, routes, s.id, s.name, inherits(s.id))),
+        ...[...inactive].map(([id, name]) => this.row(base, routes, id, name, inherits(id))),
       ],
     };
   }
@@ -180,7 +185,7 @@ export class PrintRulesComponent {
     all: PrintRoute[],
     scopeId: number | null,
     label: string,
-    hasGeneral: boolean,
+    inherits: boolean,
   ): RuleRow {
     const routes = all.filter((r) => r[field] === scopeId);
     const agreed = (value: (route: PrintRoute) => number) => {
@@ -193,9 +198,9 @@ export class PrintRulesComponent {
     const options: RuleRow['options'] = [
       {
         value: NONE,
-        label: hasGeneral
+        label: inherits
           ? field === 'kds_id'
-            ? 'La misma de todas las áreas'
+            ? 'La misma de las demás áreas'
             : 'La misma de todas las cajas'
           : 'Sin impresora (cuadro del navegador)',
       },

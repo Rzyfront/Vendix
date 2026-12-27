@@ -85,6 +85,9 @@ export class DirectPrintService {
           ),
       );
       this.unresolved.delete(key);
+      if (format === 'kitchen_ticket' && browser_documents.length > 0) {
+        this.live.announceMissingPrinter();
+      }
       if (jobs.length === 0) return null;
       const announced = await this.live.announceSent(
         jobs,

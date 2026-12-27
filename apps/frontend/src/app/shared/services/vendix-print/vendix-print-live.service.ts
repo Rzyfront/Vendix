@@ -46,6 +46,7 @@ export class VendixPrintLiveService {
   private started = false;
   private firstLoad: Promise<void> = Promise.resolve();
   private lastCheck = 0;
+  private missingPrinterAt = 0;
   private watchers = 0;
   /** Cambia al parar o reconectar: lo que llegue de antes se ignora. */
   private generation = 0;
@@ -111,8 +112,9 @@ export class VendixPrintLiveService {
   async printsDirect(format: DirectPrintFormat): Promise<boolean> {
     if (!this.started) return false;
     if (!this._summary()) {
+      // Si la primera consulta falló se repite aquí: no saber no es «sin impresora».
       await Promise.race([
-        this.firstLoad,
+        this.firstLoad.then(() => (this._summary() ? undefined : this.refresh())),
         new Promise((resolve) => setTimeout(resolve, FIRST_SUMMARY_WAIT_MS)),
       ]);
     }
@@ -154,6 +156,17 @@ export class VendixPrintLiveService {
     }
     if (message) this.toast.success(message);
     return message !== null;
+  }
+
+  /** Explica por qué se abrió el cuadro del navegador en una tienda que imprime directo. */
+  announceMissingPrinter(): void {
+    if (Date.now() - this.missingPrinterAt < RECHECK_MS) return;
+    this.missingPrinterAt = Date.now();
+    this.toast.warning(
+      'Hay un área sin impresora: su comanda se imprime desde el navegador. Asígnale una en Configuración → Plantillas → Impresoras.',
+      'Área sin impresora',
+      6000,
+    );
   }
 
   private announceIssues(): void {

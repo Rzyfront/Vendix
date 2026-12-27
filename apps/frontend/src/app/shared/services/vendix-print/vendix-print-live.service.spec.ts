@@ -207,6 +207,14 @@ describe('VendixPrintLiveService', () => {
       expect(answer).toBeFalse();
     });
 
+    it('si la primera consulta falló, la repite antes de mandar al navegador', async () => {
+      api.summary.and.returnValue(throwError(() => new Error('sin internet')));
+      live.start();
+      await settle();
+      api.summary.and.returnValue(of(direct));
+      expect(await live.printsDirect('kitchen_ticket')).toBeTrue();
+    });
+
     it('una pantalla abierta desde antes de vincular se entera sin recargar', async () => {
       jasmine.clock().mockDate(new Date('2026-12-24T15:00:00Z'));
       live.start();

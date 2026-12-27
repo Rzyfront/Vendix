@@ -16,7 +16,7 @@ describe('DirectPrintService', () => {
   const TICKET = { formatType: 'pos_sale_ticket', documentId: 81, automatic: false };
   const COMANDA = { formatType: 'kitchen_ticket', documentId: 10, automatic: true };
   let api: { send: jasmine.Spy };
-  let live: { printsDirect: jasmine.Spy; announceSent: jasmine.Spy };
+  let live: Record<'printsDirect' | 'announceSent' | 'announceMissingPrinter', jasmine.Spy>;
   let direct: DirectPrintService;
 
   const settle = async () => {
@@ -32,6 +32,7 @@ describe('DirectPrintService', () => {
     live = {
       printsDirect: jasmine.createSpy('printsDirect').and.resolveTo(true),
       announceSent: jasmine.createSpy('announceSent').and.resolveTo(true),
+      announceMissingPrinter: jasmine.createSpy('announceMissingPrinter'),
     };
     TestBed.configureTestingModule({
       providers: [
@@ -85,6 +86,13 @@ describe('DirectPrintService', () => {
     api.send.and.returnValue(of({ jobs: [], browser_documents: ['81'] }));
     expect(await direct.send(TICKET)).toBeNull();
     expect(live.announceSent).not.toHaveBeenCalled();
+    expect(live.announceMissingPrinter).not.toHaveBeenCalled();
+  });
+
+  it('una comanda de un área sin impresora dice por qué se abre el navegador', async () => {
+    api.send.and.returnValue(of({ jobs: [], browser_documents: ['10'] }));
+    expect(await direct.send(COMANDA)).toBeNull();
+    expect(live.announceMissingPrinter).toHaveBeenCalledTimes(1);
   });
 
   for (const status of [400, 403, 404, 500]) {
