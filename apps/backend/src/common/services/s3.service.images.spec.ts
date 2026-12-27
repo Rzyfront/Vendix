@@ -37,6 +37,15 @@ describe('S3Service · imágenes', () => {
     expect((await sharp(saved['a/logos/y.webp']).metadata()).exif).toBeUndefined();
   });
 
+  it('QUI-1442 · el logo de la tienda, cuadrado, vertical u horizontal, guarda 640 px en su lado más largo', async () => {
+    const { service, saved } = setup();
+    for (const [w, h, expected] of [[1000, 1000, [640, 640]], [800, 1200, [427, 640]], [1800, 600, [640, 213]]] as const) {
+      await service.uploadImage(await photo(w, h).png().toBuffer(), 'a/logos/z.png', { context: ImageContext.STORE_LOGO });
+      const stored = await sharp(saved['a/logos/z.webp']).metadata();
+      expect([stored.width, stored.height]).toEqual(expected);
+    }
+  });
+
   it('avisa al subir una imagen y al borrar un archivo', async () => {
     const { service, events } = setup();
     await service.uploadImage(await photo(10, 10).png().toBuffer(), 'a/products/x.png');

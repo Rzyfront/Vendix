@@ -50,7 +50,7 @@ export async function assertOwnTestSetId(
   if (!other) return;
   throw new VendixHttpException(
     ErrorCodes.DIAN_SUPPORT_SET_005,
-    'Este identificador del set de pruebas también está en otro documento electrónico de la empresa, y cada documento tiene el suyo. Compáralos con el portal de la DIAN y corrige el equivocado. Si es el de documento soporte y todavía no tienes el correcto, borra el campo y guarda. No se envió nada ni se gastó numeración.',
+    'Este identificador del set de pruebas también está en otro documento electrónico de la empresa, y cada documento tiene el suyo. Compáralos con el portal de la DIAN y corrige el equivocado. Si es el de documento soporte o el de nómina y todavía no tienes el correcto, borra el campo y guarda. No se envió nada ni se gastó numeración.',
     { dian_configuration_id: config.id },
   );
 }

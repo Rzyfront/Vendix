@@ -275,6 +275,14 @@ export const accountingReducer = createReducer(
     }),
   ),
 
+  on(AccountingActions.clearReports, (state) => ({
+    ...state,
+    trial_balance: null,
+    balance_sheet: null,
+    income_statement: null,
+    general_ledger: null,
+  })),
+
   // ── Filters ──────────────────────────────────────────────────────
   on(AccountingActions.setSearch, (state, { search }) => ({
     ...state,

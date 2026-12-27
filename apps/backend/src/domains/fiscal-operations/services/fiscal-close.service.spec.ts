@@ -496,6 +496,14 @@ describe('FiscalCloseService evaluateChecks — inventory valuation', () => {
     return checks.find((c: any) => c.check_key === 'inventory_valuation_complete');
   };
 
+  it('QUI-1421: las cuentas por pagar ya vencidas también avisan', async () => {
+    const { service, prisma } = build(0, 0);
+    await (service as any).evaluateChecks(session);
+    expect(prisma.accounts_payable.count.mock.calls[0][0].where.status).toEqual({
+      in: ['open', 'partial', 'overdue'],
+    });
+  });
+
   it('passes for a service business with no inventory-tracked products', async () => {
     expect((await inventoryCheck(0, 0)).status).toBe('passed');
   });

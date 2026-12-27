@@ -128,10 +128,12 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       'getLibraryTemplate',
       'previewFormat',
       'updateFormat',
+      'useNewKitchenDesign',
       'updateLibraryTemplate',
       'listFormats',
       'getRecentDocuments',
       'listLibraryTemplates',
+      'applyTicketLogoSize',
     ]);
     client.getFormatDetail.and.callFake(() => of(detail()));
     client.getLibraryTemplate.and.callFake(() => of(libraryTemplate()));
@@ -775,6 +777,74 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(facade().selectedFormatDetail()).toBeNull();
   });
 
+  describe('QUI-1442 · «Aplicar a todos mis tickets»', () => {
+    const ticketDetail = (): StorePrintFormatDetail => ({
+      ...detail(),
+      format_type: 'dispatch_ticket',
+      name: 'Tiquete de despacho',
+      definition: {
+        ...definition(),
+        paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 0, copies: 1 },
+      } as unknown as PrintFormatDefinition,
+    });
+
+    async function openTicket(): Promise<void> {
+      await setup({ formatType: 'dispatch_ticket' }, () => {
+        client.getFormatDetail.and.callFake(() => of(ticketDetail()));
+        client.updateFormat.and.callFake(() => of(ticketDetail()));
+        client.applyTicketLogoSize.and.returnValue(
+          of({ updated: [{ format_type: 'dispatch_ticket', name: 'Tiquete de despacho' }], skipped: [], failed: [] }),
+        );
+      });
+      client.getFormatDetail.calls.reset();
+    }
+
+    async function chooseLargeForAll(): Promise<void> {
+      (root().querySelector('[data-testid="ticket-logo-large"]') as HTMLElement).click();
+      await settle();
+      button('Aplicar a todos mis tickets').click();
+      await afterValidation();
+    }
+
+    it('pide confirmar; guarda lo pendiente, aplica el tamaño y reabre el ticket', async () => {
+      await openTicket();
+      await chooseLargeForAll();
+      expect(client.applyTicketLogoSize).not.toHaveBeenCalled();
+      expect(page()['applyLogoMessage']()).toContain('También se guardan los cambios de esta plantilla');
+
+      await page()['confirmApplyLogo']();
+      await settle();
+
+      expect(client.updateFormat).toHaveBeenCalledBefore(client.applyTicketLogoSize);
+      expect(client.applyTicketLogoSize).toHaveBeenCalledOnceWith({ preset: 'large' });
+      expect(client.getFormatDetail).toHaveBeenCalledOnceWith('dispatch_ticket');
+      expect(page()['logoSizeToApply']()).toBeNull();
+    });
+
+    it('si lo pendiente no se pudo guardar, no cambia los demás tickets', async () => {
+      await openTicket();
+      client.updateFormat.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+      await chooseLargeForAll();
+
+      await page()['confirmApplyLogo']();
+      await settle();
+
+      expect(client.updateFormat).toHaveBeenCalledTimes(1);
+      expect(client.applyTicketLogoSize).not.toHaveBeenCalled();
+      expect(page().hasUnsavedChanges()).toBeTrue();
+    });
+
+    it('cerrar la confirmación no cambia nada', async () => {
+      await openTicket();
+      await chooseLargeForAll();
+      page()['onApplyLogoOpenChange'](false);
+      await page()['confirmApplyLogo']();
+
+      expect(client.updateFormat).not.toHaveBeenCalled();
+      expect(client.applyTicketLogoSize).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Diseñar con Vex (QUI-1199 P13)', () => {
     /** What Vex proposes: the same format with a bigger base font. */
     const proposal = () => ({
@@ -1097,6 +1167,64 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       await setup({ id: '7' });
       const factory = page()['menuActions']().find((action) => action.id === 'factory');
       expect(factory?.label).toBe('Volver a la primera versión');
+    });
+  });
+
+  /**
+   * QUI-1443 · Como dueño de un restaurante que ya había personalizado su
+   * comanda, quiero ver que hay una nueva y pasarme con un botón, para no
+   * perder la mía hasta que yo decida.
+   */
+  describe('QUI-1443: usar la nueva comanda', () => {
+    const kitchen = (available: boolean): StorePrintFormatDetail => ({
+      ...detail(),
+      format_type: 'kitchen_ticket',
+      name: 'Comanda de cocina',
+      new_design_available: available,
+    });
+    const banner = () => fixture.debugElement.query(By.css('[data-testid="print-editor-new-kitchen-design"]'));
+
+    it('la tienda con su comanda anterior ve el botón; al usarlo queda con la nueva y el aviso desaparece', async () => {
+      await setup({ formatType: 'kitchen_ticket' }, () => {
+        client.getFormatDetail.and.returnValue(of(kitchen(true)));
+        client.useNewKitchenDesign.and.returnValue(of(kitchen(false)));
+      });
+      expect(banner().nativeElement.textContent).toContain('Usar la nueva comanda');
+
+      banner().query(By.css('button')).nativeElement.click();
+      await settle();
+
+      expect(client.useNewKitchenDesign).toHaveBeenCalledTimes(1);
+      expect(banner()).toBeNull();
+    });
+
+    it('con la comanda nueva no hay pestaña «Columnas»: ahí no cambiaría nada', async () => {
+      const columnsTab = () => fixture.debugElement.query(By.css('[data-testid="print-editor-tab-columns"]'));
+      const sheet = kitchen(false);
+      sheet.definition.sections[0].layout = 'sheet';
+      await setup({ formatType: 'kitchen_ticket' }, () => {
+        client.getFormatDetail.and.returnValue(of(kitchen(true)));
+        client.useNewKitchenDesign.and.returnValue(of(sheet));
+      });
+      page()['editTab'].set('columns');
+      await settle();
+      expect(columnsTab()).not.toBeNull();
+
+      banner().query(By.css('button')).nativeElement.click();
+      await settle();
+      expect(columnsTab()).toBeNull();
+      expect(page()['activeEditTab']()).toBe('blocks');
+    });
+
+    it('sin comanda anterior no hay aviso', async () => {
+      await setup({ formatType: 'kitchen_ticket' }, () => client.getFormatDetail.and.returnValue(of(kitchen(false))));
+      expect(banner()).toBeNull();
+    });
+
+    it('quien no puede cambiar plantillas no ve el aviso', async () => {
+      permissions = ['store:templates:read'];
+      await setup({ formatType: 'kitchen_ticket' }, () => client.getFormatDetail.and.returnValue(of(kitchen(true))));
+      expect(banner()).toBeNull();
     });
   });
 });

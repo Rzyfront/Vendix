@@ -6,8 +6,15 @@ import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import {
+  DEFAULT_VEX_PREFERENCES,
+  VexAvatarSize,
+  VexPreferencesService,
+} from '../../../../../../core/services/vex-preferences.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { VexFabClearanceService } from '../../../../../../shared/components/vex-floating-avatar/vex-fab-clearance.service';
+import { VexFabPositionService } from '../../../../../../shared/components/vex-floating-avatar/vex-fab-position.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { ProductsService } from '../../../products/services/products.service';
 import { WithholdingTaxService } from '../../../withholding-tax/services/withholding-tax.service';
@@ -539,5 +546,101 @@ describe('Compra en tabla (QUI-1224)', () => {
     // Con ventana (lote): tampoco propone el precio de venta.
     host.search().onAddToCart({ ...bread, id: 5, requires_batch_tracking: true });
     expect(host.search().configModalProduct().cost).toBe(0);
+  });
+
+  describe('el muñequito de Vex no tapa los botones de la compra (QUI-1446)', () => {
+    // La pantalla de compra: el documento dentro de su tarjeta, con el margen del panel.
+    const PAGE = 'position:fixed;inset:0;padding:12px;z-index:1;background:#fff';
+    const frame = window.frameElement as HTMLElement | null;
+    let frameStyle = '';
+    let page: HTMLElement;
+    const preferences = signal(DEFAULT_VEX_PREFERENCES);
+
+    beforeEach(() => {
+      frameStyle = frame?.getAttribute('style') ?? '';
+      page = document.createElement('div');
+      page.setAttribute('style', PAGE);
+      document.body.appendChild(page);
+      TestBed.overrideProvider(VexPreferencesService, { useValue: { preferences } });
+    });
+    afterEach(() => {
+      page.remove();
+      frame?.setAttribute('style', frameStyle);
+    });
+
+    const paint = async (): Promise<void> => {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        TestBed.tick();
+      }
+    };
+
+    async function open(width: number, height: number, size: VexAvatarSize) {
+      frame?.setAttribute('style', `width:${width}px;height:${height}px;border:0`);
+      expect([window.innerWidth, window.innerHeight]).toEqual([width, height]);
+      preferences.set({ ...DEFAULT_VEX_PREFERENCES, size_desktop: size, size_mobile: size });
+      const purchase = await mount();
+      const { el, fixture, host } = purchase;
+      el.className = `h-full flex flex-col overflow-y-auto ${width >= 1024 ? 'overflow-hidden' : ''}`;
+      const doc = el.querySelector<HTMLElement>('app-pop-document')!;
+      doc.style.flex = '1 1 0%';
+      if (width >= 1024) doc.style.minHeight = '0';
+      page.appendChild(el);
+      const vex = TestBed.inject(VexFabPositionService);
+      vex.restore();
+      for (const code of ['770001', '770002']) {
+        scan(host.search(), code);
+        await settle(fixture);
+      }
+      await paint();
+      return { ...purchase, vex };
+    }
+
+    const covered = (el: HTMLElement, vex: VexFabPositionService): string[] => {
+      const { x, y } = vex.position();
+      const size = vex.size();
+      return Array.from(el.querySelectorAll<HTMLElement>('.doc__actions button, .doc__totals-box input'))
+        .filter((control) => {
+          const box = control.getBoundingClientRect();
+          return box.right > x && box.left < x + size && box.bottom > y && box.top < y + size;
+        })
+        .map((control) => control.textContent?.trim() || control.tagName);
+    };
+
+    for (const [device, width, height] of [
+      ['celular', 390, 844],
+      ['tableta', 820, 1180],
+      ['computador', 1440, 900],
+    ] as const) {
+      for (const size of ['medium', 'xlarge'] as const) {
+        it(`${device}, ${size}: ni al abrir ni al bajar hasta el final`, async () => {
+          const { el, vex, fixture } = await open(width, height, size);
+          expect(covered(el, vex)).toEqual([]);
+          for (const box of [el, el.querySelector('app-pop-document')!]) box.scrollTop = box.scrollHeight;
+          await paint();
+          const create = Array.from(el.querySelectorAll('.doc__actions button')).at(-1)!;
+          // Los botones de verdad están a la vista: la prueba no pasa por estar fuera de pantalla.
+          expect(create.getBoundingClientRect().bottom).toBeLessThanOrEqual(height);
+          expect(create.getBoundingClientRect().top).toBeGreaterThan(0);
+          expect(covered(el, vex)).toEqual([]);
+          fixture.destroy();
+          expect(TestBed.inject(VexFabClearanceService).height()).toBe(0);
+        });
+      }
+    }
+
+    it('en el celular vuelve a su esquina mientras los botones están fuera de la pantalla', async () => {
+      const { el, vex, fixture } = await open(390, 500, 'xlarge');
+      const corner = vex.position().y;
+      expect(TestBed.inject(VexFabClearanceService).height()).toBe(0);
+      for (const box of [el, el.querySelector('app-pop-document')!]) box.scrollTop = box.scrollHeight;
+      await paint();
+      expect(vex.position().y).toBeLessThan(corner);
+      expect(covered(el, vex)).toEqual([]);
+      for (const box of [el, el.querySelector('app-pop-document')!]) box.scrollTop = 0;
+      await paint();
+      expect(vex.position().y).toBe(corner);
+      fixture.destroy();
+    });
   });
 });

@@ -28,6 +28,7 @@ import { PrintGatewayService } from '../services/print-gateway.service';
 // documentos recientes del editor con documentos REALES de la tienda.
 import { DocumentIndexService } from '../services/document-index.service';
 import {
+  ApplyTicketLogoSizeDto,
   UpdatePrintFormatConfigDto,
   PrintPreviewRequestDto,
 } from '../dto/print-format-config.dto';
@@ -126,6 +127,24 @@ export class PrintFormatsController {
     return this.responseService.success(updated, 'Formato de impresión actualizado correctamente.');
   }
 
+  /** QUI-1442: un solo tamaño de logo para todos los tickets de la tienda. */
+  @Post('tickets/logo-size')
+  @Permissions('store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)
+  @ApiOperation({ summary: 'Apply one logo size to every roll format of the store' })
+  async applyTicketLogoSize(@Body() dto: ApplyTicketLogoSizeDto) {
+    const context = RequestContextService.getContext();
+    const storeId = context?.store_id;
+    const orgId = context?.organization_id;
+
+    if (!storeId || !orgId) {
+      throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
+    }
+
+    return this.responseService.success(
+      await this.printFormatsService.applyTicketLogoSize(storeId, orgId, dto),
+    );
+  }
+
   @Delete(':formatType')
   @Permissions('store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)
   @ApiOperation({ summary: 'Reset print format to system defaults' })
@@ -139,6 +158,23 @@ export class PrintFormatsController {
 
     const result = await this.printFormatsService.resetStoreFormatToDefault(storeId, formatType);
     return this.responseService.success(result);
+  }
+
+  /** QUI-1443: la tienda deja su comanda anterior y usa el diseño nuevo, con su mismo papel. */
+  @Post('kitchen_ticket/new-design')
+  @Permissions('store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)
+  @ApiOperation({ summary: 'Switch the kitchen ticket to the new factory design keeping its paper' })
+  async useNewKitchenDesign() {
+    const context = RequestContextService.getContext();
+    const storeId = context?.store_id;
+    const orgId = context?.organization_id;
+
+    if (!storeId || !orgId) {
+      throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
+    }
+
+    const result = await this.printFormatsService.useNewKitchenDesign(storeId, orgId);
+    return this.responseService.success(result, 'Listo: tu comanda usa el diseño nuevo.');
   }
 
   @Post(':formatType/preview')

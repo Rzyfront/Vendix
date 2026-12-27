@@ -27,6 +27,7 @@ import {
   writeSessionOrderTotals,
 } from '../service-sessions/utils/session-order-lines.util';
 import type { BookingDepositDto, DepositDecisionDto } from './dto';
+import { withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from './booking-order-paid.util';
 import {
@@ -158,6 +159,7 @@ export class ReservationDepositsService {
         state: true,
         start_at: true,
         expires_at: true,
+        station_terms: true,
         station: {
           select: {
             id: true,
@@ -181,7 +183,10 @@ export class ReservationDepositsService {
         },
       },
     });
-    return allocation ?? null;
+    if (!allocation) return null;
+    // QUI-1413: the booking keeps the rules it was made with, even if the station changed them later.
+    const { station_terms, ...rest } = allocation;
+    return rest.station ? { ...rest, station: withStationTerms(rest.station, station_terms) } : rest;
   }
 
   /** Admin alert, best effort: a notification must never break the money flow. */

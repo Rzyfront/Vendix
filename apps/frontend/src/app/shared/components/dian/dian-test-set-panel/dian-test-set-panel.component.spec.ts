@@ -182,7 +182,7 @@ describe('DianTestSetPanelComponent · candado del set', () => {
         expect(
           host.querySelector('[data-testid="dian-test-set-blocked"]')
             ?.textContent,
-        ).toContain('todavía no puede enviar el set de pruebas');
+        ).toContain(testSetBlockedReason(type)!);
       }),
     );
 });

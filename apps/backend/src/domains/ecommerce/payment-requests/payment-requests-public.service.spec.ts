@@ -167,6 +167,15 @@ describe('PaymentRequestsPublicService', () => {
       expect(prisma.service_allocations.findFirst.mock.calls[0][0].where).toEqual({ store_id: 7, booking_id: 77 });
     });
 
+    it('QUI-1413: explains the terms the booking was made with, not the ones of today', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow());
+      prisma.service_allocations.findFirst.mockResolvedValue({
+        station_terms: { product_id: 3, rules: { deposit_policy: 'required', leftover_policy: 'refund_or_credit', accumulates_consumption: true } },
+        station: { deposit_policy: 'optional', leftover_policy: 'minimum_spend', accumulates_consumption: true },
+      });
+      expect((await service.get('t')).station_deposit).toMatchObject({ optional: false, leftover_policy: 'refund_or_credit' });
+    });
+
     it('marks an optional deposit as optional', async () => {
       prisma.payment_requests.findFirst.mockResolvedValue(baseRow());
       prisma.service_allocations.findFirst.mockResolvedValue({

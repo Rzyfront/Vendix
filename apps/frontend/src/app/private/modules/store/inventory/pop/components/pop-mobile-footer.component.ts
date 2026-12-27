@@ -6,15 +6,16 @@ import {
 } from '@angular/core';
 
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { VexFabClearDirective } from '../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { PopCartSummary } from '../services/pop-cart.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
 @Component({
   selector: 'app-pop-mobile-footer',
   standalone: true,
-  imports: [IconComponent],
+  imports: [IconComponent, VexFabClearDirective],
   template: `
-    <div class="pop-mobile-footer">
+    <div class="pop-mobile-footer" appVexFabClear>
       <!-- Row 1: Cart Summary + View Order Button -->
       <div class="summary-row">
         <div class="cart-summary">

@@ -117,7 +117,7 @@ describe('ProductCreatePageComponent · foto reintentada con el editor abierto',
       applyIntakeDraft: () => undefined,
       loadSerialSummary: () => undefined,
       ...Object.fromEntries(
-        ['loadedCostSource', 'savedServicePricingType', 'lodgingUnitType', 'productMinStockLevel', 'onlinePurchaseProduct', 'productLoaded']
+        ['loadedCostSource', 'savedServicePricingType', 'lodgingUnitType', 'bookingStations', 'productMinStockLevel', 'onlinePurchaseProduct', 'productLoaded']
           .map((name) => [name, signal<unknown>(null)]),
       ),
     });

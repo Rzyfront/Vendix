@@ -1766,6 +1766,9 @@ export class ProductCreatePageComponent {
    * Su nombre, tipo y estado se gestionan desde Hotelería → Habitaciones.
    */
   readonly lodgingUnitType = signal<{ id: number; name: string } | null>(null);
+  /** QUI-1413: the service of a station is read-only here. */
+  readonly bookingStations = signal<Array<{ id: number; name: string }>>([]);
+  readonly bookingStationNames = computed(() => this.bookingStations().map((station) => station.name).join(', '));
   readonly onlinePurchaseProduct = signal<Product | null>(null);
   readonly isGeneratingOnlinePurchaseLink = signal(false);
   /**
@@ -2339,6 +2342,7 @@ export class ProductCreatePageComponent {
 
   readonly productHeaderActions = computed<StickyHeaderActionButton[]>(() => {
     this.formUpdateTrigger(); // Dependency
+    if (this.bookingStations().length) return [];
     return [
       {
         id: 'photos',
@@ -3657,6 +3661,7 @@ export class ProductCreatePageComponent {
         this.savedServicePricingType.set(product?.service_pricing_type ?? null);
         this.loadedArrivalTime = product?.service_arrival_time ?? null;
         this.lodgingUnitType.set(product?.lodging_unit_type ?? null);
+        this.bookingStations.set(product?.booking_stations ?? []);
         this.productMinStockLevel.set(product?.min_stock_level ?? null);
         this.onlinePurchaseProduct.set(product);
         this.patchForm(product);
@@ -6148,7 +6153,7 @@ export class ProductCreatePageComponent {
   }
 
   onSubmit(stockUomConversion?: 'convert'): void {
-    if (this.isSubmitting()) return;
+    if (this.isSubmitting() || this.bookingStations().length) return;
     this.productForm.markAllAsTouched();
     const requirements = this.collectSaveRequirements();
     if (requirements.length > 0) {

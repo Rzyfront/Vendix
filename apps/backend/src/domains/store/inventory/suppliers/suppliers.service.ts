@@ -28,6 +28,12 @@ import {
 // un tercer desacuerdo — que es exactamente el bug de QUI-625.
 import { PURCHASE_COMMITTED_STATES } from '../../analytics/analytics-metrics.contract';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import {
+  AP_OWED_STATUSES,
+  apDaysOverdue,
+  apDueWindow,
+} from '../../accounts-payable/utils/ap-due-window.util';
+import { fullyWrittenOffOrders } from '../../accounts-payable/utils/ap-order-payable.util';
 
 @Injectable()
 export class SuppliersService {
@@ -379,9 +385,11 @@ export class SuppliersService {
             organization_id: organizationId,
             supplier_id: supplierId,
             ...(storeId !== null ? { store_id: storeId } : {}),
-            status: 'open',
+            // Una compra con abono queda «parcial» y una sin pagar a tiempo,
+            // «vencida»: las dos se siguen debiendo.
+            status: { in: AP_OWED_STATUSES },
           },
-          select: { balance: true, days_overdue: true, due_date: true },
+          select: { balance: true, due_date: true },
         }),
         // Compromiso sin CxP: aprobadas/parciales que aún no formalizaron deuda.
         this.prisma.purchase_orders.aggregate({
@@ -407,15 +415,17 @@ export class SuppliersService {
     const totalPurchased = Number(committed._sum.subtotal_amount ?? 0);
     const round2 = (n: number) => Math.round(n * 100) / 100;
 
+    const { gte: today } = await apDueWindow(this.prisma, 0);
     let outstanding = 0;
     let overdue = 0;
     let maxDaysOverdue = 0;
     for (const ap of payables) {
       const balance = Number(ap.balance ?? 0);
       outstanding += balance;
-      if ((ap.days_overdue ?? 0) > 0) {
+      const daysOverdue = apDaysOverdue(ap.due_date, today);
+      if (daysOverdue > 0) {
         overdue += balance;
-        maxDaysOverdue = Math.max(maxDaysOverdue, ap.days_overdue ?? 0);
+        maxDaysOverdue = Math.max(maxDaysOverdue, daysOverdue);
       }
     }
 
@@ -512,7 +522,11 @@ export class SuppliersService {
    * batched (status='planned' ASC), con fallback a `payment_due_date`.
    */
   private async decorateSupplierPOsWithNextPayment<
-    T extends { id: number; payment_due_date?: Date | null }
+    T extends {
+      id: number;
+      payment_due_date?: Date | null;
+      total_amount?: unknown;
+    }
   >(
     rows: T[],
   ): Promise<
@@ -541,10 +555,20 @@ export class SuppliersService {
         });
       }
     }
+    const writtenOff = await fullyWrittenOffOrders(this.prisma, rows);
     const today = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
     return rows.map((row) => {
-      // QUI-1087 (D13): una OC cancelada no tiene próximo pago.
-      if ((row as { status?: string }).status === 'cancelled') {
+      // QUI-1087 (D13): una OC cancelada no tiene próximo pago. Tampoco una
+      // pagada ni una castigada completa (QUI-1421).
+      const { status, payment_status } = row as {
+        status?: string;
+        payment_status?: string;
+      };
+      if (
+        status === 'cancelled' ||
+        payment_status === 'paid' ||
+        writtenOff.has(row.id)
+      ) {
         return { ...row, next_payment_date: null, next_payment_due_in_days: null };
       }
       let next = map.get(row.id);
@@ -668,7 +692,11 @@ export class SuppliersService {
       }
     }
 
-    const enriched = data.map((ap) => {
+    const { gte: today } = await apDueWindow(this.prisma, 0);
+    const enriched = data.map((row) => {
+      const ap = AP_OWED_STATUSES.includes(row.status)
+        ? { ...row, days_overdue: apDaysOverdue(row.due_date, today) }
+        : row;
       if (ap.source_type !== 'purchase_order' || !ap.source_id) {
         return { ...ap, installment_info: null };
       }
