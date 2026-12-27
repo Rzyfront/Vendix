@@ -7,14 +7,18 @@ import {
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 import { TransferShortageFormComponent } from './transfer-shortage-form.component';
 import {
+  CENTRAL_LOSS_NOTE,
   EVENT_LABELS,
   ShortageDecision,
+  ShortageRow,
   TransferEvent,
   TransferShortageRequest,
   TransferShortageView,
   canDecideShortage,
   personName,
   recoverable,
+  recoverableSerials,
+  resendSerialOptions,
   rowsMissing,
   shortageRow,
   transferSides,
@@ -87,7 +91,7 @@ type MissingWere = 'at_origin' | 'lost';
                     </label>
                   </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    @for (option of origins; track option.value) {
+                    @for (option of origins(); track option.value) {
                       <button
                         type="button"
                         class="min-h-[44px] px-3 py-2 rounded-lg border text-left"
@@ -114,6 +118,32 @@ type MissingWere = 'at_origin' | 'lost';
                       </button>
                     }
                   </div>
+                  @if (serialsToChoose(row); as options) {
+                    @if (options.length > 0) {
+                      <p class="mt-3 mb-1 text-sm text-text-secondary">
+                        ¿Cuáles se perdieron? ({{ chosenSerials(row).length }} de
+                        {{ resendQuantity(row) }})
+                      </p>
+                      <div
+                        class="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1"
+                        [attr.data-testid]="'resend-serials-' + row.id"
+                      >
+                        @for (serial of options; track serial) {
+                          <label
+                            class="flex items-center gap-2 min-h-[44px] px-2 text-sm text-text-primary break-all"
+                          >
+                            <input
+                              type="checkbox"
+                              class="w-5 h-5 shrink-0"
+                              [checked]="chosenSerials(row).includes(serial)"
+                              (change)="toggleResendSerial(row, serial)"
+                            />
+                            {{ serial }}
+                          </label>
+                        }
+                      </div>
+                    }
+                  }
                 </div>
               }
             </div>
@@ -155,6 +185,8 @@ type MissingWere = 'at_origin' | 'lost';
           [senderOnly]="senderOnly()"
           [senderName]="t.from_location?.name"
           [receiverName]="t.to_location?.name"
+          [senderCentral]="t.from_location?.store_id == null"
+          [receiverCentral]="t.to_location?.store_id == null"
           [isProcessing]="isProcessing()"
           (decided)="onDecided($event)"
           (back)="deciding.set(false)"
@@ -258,7 +290,7 @@ type MissingWere = 'at_origin' | 'lost';
                       la pérdida.
                     </p>
                     @if (event.serial_numbers?.length) {
-                      @for (serial of event.serial_numbers; track serial) {
+                      @for (serial of serialsLeft(event); track serial) {
                         <label
                           class="flex items-center gap-2 min-h-[44px] text-sm text-text-primary break-all"
                         >
@@ -333,23 +365,28 @@ export class TransferShortagePanelComponent {
   readonly request = output<TransferShortageRequest>();
 
   readonly labels = EVENT_LABELS;
-  readonly origins: Array<{ value: MissingWere; label: string; hint: string }> =
-    [
-      {
-        value: 'at_origin',
-        label: 'No habían salido',
-        hint: 'Seguían en tu bodega. Ya estaban descontadas: no se descuentan otra vez.',
-      },
-      {
-        value: 'lost',
-        label: 'Salieron y se perdieron',
-        hint: 'Envías otras de tu inventario y las perdidas quedan como gasto tuyo.',
-      },
-    ];
+  readonly origins = computed<
+    Array<{ value: MissingWere; label: string; hint: string }>
+  >(() => [
+    {
+      value: 'at_origin',
+      label: 'No habían salido',
+      hint: 'Seguían en tu bodega. Ya estaban descontadas: no se descuentan otra vez.',
+    },
+    {
+      value: 'lost',
+      label: 'Salieron y se perdieron',
+      hint:
+        this.transfer()?.from_location?.store_id == null
+          ? `Salen otras de la bodega. ${CENTRAL_LOSS_NOTE}`
+          : 'Envías otras de tu inventario y las perdidas quedan como gasto tuyo.',
+    },
+  ]);
 
   readonly deciding = signal(false);
   readonly resendQty = signal<Record<number, number>>({});
   readonly missingWere = signal<Record<number, MissingWere>>({});
+  readonly resendSerials = signal<Record<number, string[]>>({});
   readonly resendError = signal<string | null>(null);
   readonly recovering = signal<number | null>(null);
   readonly recoverQty = signal(1);
@@ -419,6 +456,7 @@ export class TransferShortagePanelComponent {
         this.deciding.set(false);
         this.resendQty.set({});
         this.missingWere.set({});
+        this.resendSerials.set({});
         this.resendError.set(null);
         this.recovering.set(null);
       });
@@ -426,6 +464,10 @@ export class TransferShortagePanelComponent {
   }
 
   readonly left = recoverable;
+
+  serialsLeft(event: TransferEvent): string[] {
+    return recoverableSerials(event, this.events());
+  }
 
   person(event: TransferEvent): string {
     return personName(event.created_by);
@@ -461,15 +503,44 @@ export class TransferShortagePanelComponent {
     this.missingWere.update((all) => ({ ...all, [id]: value }));
   }
 
+  resendQuantity(row: ShortageRow): number {
+    return this.resendQty()[row.id] ?? row.missing;
+  }
+
+  /** Vacío: no hay nada que elegir (o el servidor ya sabe cuáles son). */
+  serialsToChoose(row: ShortageRow): string[] {
+    return this.missingWere()[row.id] === 'lost'
+      ? resendSerialOptions(row, this.resendQuantity(row), this.events())
+      : [];
+  }
+
+  /** Solo las que siguen a la vista: al cambiar la cantidad cambian las opciones. */
+  chosenSerials(row: ShortageRow): string[] {
+    const options = this.serialsToChoose(row);
+    return (this.resendSerials()[row.id] ?? []).filter((serial) =>
+      options.includes(serial),
+    );
+  }
+
+  toggleResendSerial(row: ShortageRow, serial: string): void {
+    this.resendError.set(null);
+    const chosen = this.chosenSerials(row);
+    this.resendSerials.update((all) => ({
+      ...all,
+      [row.id]: chosen.includes(serial)
+        ? chosen.filter((s) => s !== serial)
+        : [...chosen, serial],
+    }));
+  }
+
   confirmResend(): void {
     if (this.isProcessing()) return;
-    const items: Array<{
-      id: number;
-      quantity: number;
-      missing_were: MissingWere;
-    }> = [];
+    const items: Extract<
+      TransferShortageRequest,
+      { path: 'resend' }
+    >['body']['items'] = [];
     for (const row of this.requested()) {
-      const quantity = this.resendQty()[row.id] ?? row.missing;
+      const quantity = this.resendQuantity(row);
       if (quantity === 0) continue;
       if (
         !Number.isInteger(quantity) ||
@@ -486,7 +557,21 @@ export class TransferShortagePanelComponent {
         this.resendError.set(`Di dónde estaban las que faltaron de ${row.name}.`);
         return;
       }
-      items.push({ id: row.id, quantity, missing_were });
+      const asksSerials = this.serialsToChoose(row).length > 0;
+      const serial_numbers = this.chosenSerials(row);
+      if (asksSerials && serial_numbers.length !== quantity) {
+        this.resendError.set(
+          `Elige ${quantity} serial(es) de ${row.name}: son los que se perdieron.`,
+        );
+        return;
+      }
+      items.push({
+        id: row.id,
+        quantity,
+        missing_were,
+        expected_requested: row.missing,
+        ...(asksSerials ? { serial_numbers } : {}),
+      });
     }
     if (items.length === 0) {
       this.resendError.set('Escribe cuántas vas a enviar.');
@@ -532,6 +617,7 @@ export class TransferShortagePanelComponent {
           {
             event_id: event.id,
             quantity,
+            expected_outstanding: max,
             ...(serialized ? { serial_numbers } : {}),
           },
         ],

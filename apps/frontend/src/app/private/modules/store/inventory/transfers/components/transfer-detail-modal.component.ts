@@ -255,6 +255,8 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
             [sameStore]="sides().sameStore"
             [senderName]="transfer()!.from_location.name"
             [receiverName]="transfer()!.to_location?.name"
+            [senderCentral]="transfer()!.from_location.store_id == null"
+            [receiverCentral]="transfer()!.to_location?.store_id == null"
             [intro]="receptionWarning()"
             confirmLabel="Confirmar recepción"
             [allowEmpty]="receivedTotal() > 0"
@@ -470,6 +472,9 @@ export class TransferDetailModalComponent {
 
   constructor() {
     effect(() => {
+      // Al abrir y cada vez que llega el traslado actualizado: lo que se estaba
+      // recibiendo o decidiendo ya se guardó o quedó viejo.
+      this.transfer();
       if (this.isOpen()) {
         this.isCompleting.set(false);
         this.confirmingReception.set(false);

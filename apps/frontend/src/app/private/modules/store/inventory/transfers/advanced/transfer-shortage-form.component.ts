@@ -2,6 +2,7 @@ import { Component, computed, input, output, signal } from '@angular/core';
 
 import { ButtonComponent } from '../../../../../../shared/components/index';
 import {
+  CENTRAL_LOSS_NOTE,
   LossBearer,
   ShortageAction,
   ShortageChoice,
@@ -31,7 +32,7 @@ const OPTIONS: Array<{ value: ShortageAction; label: string; hint: string }> = [
   {
     value: 'lost',
     label: 'Se perdió o se dañó',
-    hint: 'Queda como gasto de la tienda que lo asume.',
+    hint: 'Queda como gasto de quien lo asume.',
   },
 ];
 
@@ -183,6 +184,14 @@ const OPTIONS: Array<{ value: ShortageAction; label: string; hint: string }> = [
                   }
                 </div>
               }
+              @if (assumedByCentral(row)) {
+                <p
+                  class="mt-2 text-xs text-text-secondary"
+                  [attr.data-testid]="'shortage-central-' + row.id"
+                >
+                  {{ centralNote }}
+                </p>
+              }
             }
 
             @if (needsSerials(row)) {
@@ -242,6 +251,9 @@ export class TransferShortageFormComponent {
   readonly senderOnly = input(false);
   readonly senderName = input<string | null | undefined>(null);
   readonly receiverName = input<string | null | undefined>(null);
+  /** Lados que son una bodega central, sin tienda. */
+  readonly senderCentral = input(false);
+  readonly receiverCentral = input(false);
   readonly intro = input('Elige por producto o para todos.');
   readonly confirmLabel = input('Guardar');
   /** Al recibir se puede confirmar sin elegir: todo queda pendiente. */
@@ -253,6 +265,7 @@ export class TransferShortageFormComponent {
 
   private readonly choices = signal<Record<number, ShortageChoice>>({});
   readonly error = signal<string | null>(null);
+  readonly centralNote = CENTRAL_LOSS_NOTE;
 
   readonly options = computed(() =>
     this.senderOnly()
@@ -278,6 +291,17 @@ export class TransferShortageFormComponent {
 
   needsSerials(row: ShortageRow): boolean {
     return asksSerials(row, this.choiceOf(row));
+  }
+
+  assumedByCentral(row: ShortageRow): boolean {
+    const bearer =
+      this.sameStore() || this.senderOnly()
+        ? 'sender'
+        : this.choiceOf(row).loss_bearer;
+    return (
+      (bearer === 'sender' && this.senderCentral()) ||
+      (bearer === 'receiver' && this.receiverCentral())
+    );
   }
 
   toggle(row: ShortageRow, action: ShortageAction): void {

@@ -42,6 +42,8 @@ export interface TransferEvent {
   reason?: string | null;
   serial_numbers?: string[] | null;
   quantity_recovered?: number | null;
+  /** En una llegada: la pérdida que corrige. */
+  recovers_event_id?: number | null;
   created_at: string;
   created_by?: { first_name: string; last_name: string } | null;
   dispatch_note?: { id: number; dispatch_number: string } | null;
@@ -83,8 +85,9 @@ export interface ShortageRow {
   /** Variante y lote, para saber exactamente cuál falta. */
   detail: string;
   missing: number;
-  /** Pendiente que se le mostró a la persona; el servidor lo compara. */
+  /** Pendiente y reenviado que se le mostró a la persona; el servidor los compara. */
   expected_pending: number;
+  expected_resent: number;
   serial_options: string[];
 }
 
@@ -101,6 +104,7 @@ export interface ShortageDecision {
   action: ShortageAction;
   quantity: number;
   expected_pending: number;
+  expected_resent: number;
   reason?: string;
   loss_bearer?: LossBearer;
   serial_numbers?: string[];
@@ -116,7 +120,9 @@ export type TransferShortageRequest =
           id: number;
           quantity: number;
           missing_were: 'at_origin' | 'lost';
+          expected_requested: number;
           reason?: string;
+          serial_numbers?: string[];
         }>;
       };
     }
@@ -126,6 +132,7 @@ export type TransferShortageRequest =
         items: Array<{
           event_id: number;
           quantity: number;
+          expected_outstanding: number;
           serial_numbers?: string[];
         }>;
       };
@@ -188,6 +195,7 @@ export function shortageRow(item: ShortageItem, missing: number): ShortageRow {
       .join(' · '),
     missing,
     expected_pending: itemPending(item),
+    expected_resent: num(item.quantity_resent),
     serial_options: item.serial_options ?? [],
   };
 }
@@ -201,6 +209,10 @@ export function rowsMissing(
     .map((item) => shortageRow(item, itemPending(item) - received(item.id)))
     .filter((row) => row.missing > 0);
 }
+
+/** Una bodega central no es de ninguna tienda, así que su pérdida tampoco. */
+export const CENTRAL_LOSS_NOTE =
+  'Una bodega central no es de ninguna tienda: el gasto queda a nombre de la empresa, o sin registrar si cada tienda lleva su propia contabilidad.';
 
 export interface TransferSides {
   /** Bodegas de la misma tienda: no hay a quién más cobrarle la pérdida. */
@@ -271,6 +283,30 @@ export const asksSerials = (
   row.serial_options.length >= choice.quantity;
 
 /**
+ * Al reponer lo perdido hay que saber cuáles se perdieron. Si se reponen todas
+ * las que señaló el destino, ya se sabe; si es una parte, se elige entre ellas.
+ */
+export function resendSerialOptions(
+  row: ShortageRow,
+  quantity: number,
+  events: TransferEvent[],
+): string[] {
+  const request = events
+    .filter(
+      (event) =>
+        event.event_type === 'resend_requested' &&
+        event.stock_transfer_item_id === row.id,
+    )
+    .at(-1);
+  const asked = (request?.serial_numbers ?? []).filter((serial) =>
+    row.serial_options.includes(serial),
+  );
+  if (quantity < 1 || asked.length === quantity) return [];
+  const options = asked.length > quantity ? asked : row.serial_options;
+  return options.length >= quantity ? options : [];
+}
+
+/**
  * Las líneas sin elegir no se envían: siguen pendientes. Devuelve el primer
  * problema en palabras de la persona.
  */
@@ -295,6 +331,7 @@ export function buildShortageDecisions(
       action,
       quantity,
       expected_pending: row.expected_pending,
+      expected_resent: row.expected_resent,
     };
     if (action === 'lost') {
       const reason = choice.reason.trim();
@@ -359,6 +396,17 @@ export const personName = (
   person ? `${person.first_name} ${person.last_name}`.trim() : '';
 
 /** De esa pérdida, lo que todavía podría llegar. */
+/** Seriales de una pérdida que todavía no han llegado. */
+export const recoverableSerials = (
+  event: TransferEvent,
+  events: TransferEvent[],
+): string[] => {
+  const back = events
+    .filter((other) => other.recovers_event_id === event.id)
+    .flatMap((other) => other.serial_numbers ?? []);
+  return (event.serial_numbers ?? []).filter((serial) => !back.includes(serial));
+};
+
 export const recoverable = (event: TransferEvent): number =>
   event.event_type === 'lost' && event.stock_transfer_item_id != null
     ? event.quantity - num(event.quantity_recovered)

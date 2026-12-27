@@ -474,7 +474,7 @@ export class OrgTransfersComponent implements OnInit {
       });
   }
 
-  /** D4 — cierra el pendiente como pérdida (solo tras la fecha límite). */
+  /** Decidir lo que falta, envío de ajuste o llegada de algo perdido (QUI-1452). */
   onShortage(request: TransferShortageRequest): void {
     const transfer = this.selectedTransfer();
     const allowed =

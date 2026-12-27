@@ -357,6 +357,8 @@ const STATUS_ICONS: Record<
             [sameStore]="sameStore()"
             [senderName]="t.from_location?.name"
             [receiverName]="t.to_location?.name"
+            [senderCentral]="t.from_location?.store_id == null"
+            [receiverCentral]="t.to_location?.store_id == null"
             intro="El destino sumará lo que registres como recibido."
             confirmLabel="Confirmar recepción"
             [allowEmpty]="receivedTotal() > 0"
@@ -610,7 +612,9 @@ export class OrgTransferDetailModalComponent {
 
   constructor() {
     effect(() => {
-      // Reset transient state on open / when transfer changes.
+      // Al abrir y cada vez que llega el traslado actualizado: lo que se estaba
+      // recibiendo o decidiendo ya se guardó o quedó viejo.
+      this.transfer();
       if (this.isOpen()) {
         this.isCompleting.set(false);
         this.confirmReception.set(false);

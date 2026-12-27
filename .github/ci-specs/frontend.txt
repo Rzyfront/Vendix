@@ -335,6 +335,7 @@
 **/organization/inventory/pages/adjustments/**/*.spec.ts
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
+**/organization/inventory/pages/transfers/components/transfer-detail-modal.component.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
@@ -762,6 +763,7 @@
 **/store/inventory/operations/adjustment-stock-wording.spec.ts
 **/store/inventory/pop/**/*.spec.ts
 **/store/inventory/pop/services/pop-cart.service.spec.ts
+**/store/inventory/transfers/advanced/transfer-flow-panel.component.spec.ts
 **/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts
 **/store/inventory/utils/inventory-control-prompt.spec.ts
 **/store/invoicing/components/activation-wizard/steps/activation-company-step.component.spec.ts

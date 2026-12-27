@@ -119,6 +119,7 @@ describe('TransferFlowPanelComponent', () => {
               action: 'lost',
               quantity: 3,
               expected_pending: 3,
+              expected_resent: 0,
               reason: 'Se rompió en el camino',
               loss_bearer: 'receiver',
             },
@@ -154,7 +155,71 @@ describe('TransferFlowPanelComponent', () => {
     expect(sent).toEqual([
       {
         path: 'resend',
-        body: { items: [{ id: 11, quantity: 3, missing_were: 'at_origin' }] },
+        body: {
+          items: [
+            {
+              id: 11,
+              quantity: 3,
+              missing_were: 'at_origin',
+              expected_requested: 3,
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('QUI-1452: al reponer solo una parte se elige cuál serial se perdió', () => {
+    const sent: any[] = [];
+    component.shortage.subscribe((v) => sent.push(v));
+    const view = transfer({
+      from_location: { name: 'Bodega Norte', store_id: 3 },
+      to_location: { name: 'Bodega Sur', store_id: 4 },
+      stock_transfer_events: [
+        {
+          id: 1,
+          stock_transfer_item_id: 11,
+          event_type: 'resend_requested',
+          quantity: 2,
+          serial_numbers: ['S1', 'S2'],
+          created_at: '2026-11-12T10:00:00Z',
+        },
+      ],
+    });
+    Object.assign(view.stock_transfer_items[0], {
+      quantity_resend_requested: 2,
+      serial_options: ['S1', 'S2', 'S3'],
+    });
+    const el = render(view, { surface: 'store', currentStoreId: 3 });
+    const press = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    press('resend-11-lost');
+    // Las 2 que pidieron ya vienen señaladas: no hay nada que elegir.
+    expect(q(el, 'resend-serials-11')).toBeNull();
+
+    const quantity = q(el, 'resend-qty-11') as HTMLInputElement;
+    quantity.value = '1';
+    quantity.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const boxes = q(el, 'resend-serials-11')!.querySelectorAll('input');
+    expect(boxes.length).toBe(2);
+    press('resend-confirm');
+    expect(sent).toEqual([]);
+    expect(el.textContent).toContain('Elige 1 serial(es)');
+
+    boxes[1].click();
+    fixture.detectChanges();
+    press('resend-confirm');
+    expect(sent[0].body.items).toEqual([
+      {
+        id: 11,
+        quantity: 1,
+        missing_were: 'lost',
+        expected_requested: 2,
+        serial_numbers: ['S2'],
       },
     ]);
   });
@@ -238,6 +303,67 @@ describe('TransferFlowPanelComponent', () => {
     );
     expect(q(el, 'flow-receipt-store-block')?.textContent).toContain('Centro');
     expect(q(el, 'flow-receipt-note')?.textContent).toContain('REM261119-0001');
+  });
+
+  it('QUI-1452: si la pérdida la asume una bodega central, avisa que no es gasto de una tienda', () => {
+    const el = render(
+      transfer({
+        from_location: { name: 'Bodega central', store_id: null },
+        to_location: { name: 'Bodega Sur', store_id: 4 },
+      }),
+      { surface: 'store', currentStoreId: 4 },
+    );
+    const click = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    click('shortage-open');
+    click('shortage-11-lost');
+    expect(q(el, 'shortage-central-11')).toBeNull();
+    click('shortage-bearer-11-sender');
+    expect(q(el, 'shortage-central-11')?.textContent).toContain(
+      'no es de ninguna tienda',
+    );
+    click('shortage-bearer-11-receiver');
+    expect(q(el, 'shortage-central-11')).toBeNull();
+  });
+
+  it('QUI-1452: «Llegó después» solo ofrece los seriales que siguen perdidos', () => {
+    const el = render(
+      transfer({
+        from_location: { name: 'Bodega Norte', store_id: 3 },
+        to_location: { name: 'Bodega Sur', store_id: 4 },
+        stock_transfer_events: [
+          {
+            id: 1,
+            stock_transfer_item_id: 11,
+            event_type: 'lost',
+            quantity: 2,
+            quantity_recovered: 1,
+            serial_numbers: ['S1', 'S2'],
+            created_at: '2026-11-12T10:00:00Z',
+          },
+          {
+            id: 2,
+            stock_transfer_item_id: 11,
+            event_type: 'recovered',
+            quantity: 1,
+            recovers_event_id: 1,
+            serial_numbers: ['S1'],
+            created_at: '2026-11-13T10:00:00Z',
+          },
+        ],
+      }),
+      { surface: 'store', currentStoreId: 4 },
+    );
+    const open = q(el, 'recover-open-1') as HTMLElement;
+    (open.querySelector('button') ?? open).click();
+    fixture.detectChanges();
+    const labels = Array.from(
+      q(el, 'shortage-history')!.querySelectorAll('label'),
+    ).map((label) => label.textContent?.trim());
+    expect(labels).toEqual(['S2']);
   });
 
   it('emite la remisión al pulsarla', () => {
