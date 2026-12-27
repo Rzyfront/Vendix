@@ -69,6 +69,11 @@ import { StorefrontPriceService, type StorefrontLineProduct } from '../shared/se
 import { Logger, BadRequestException, NotFoundException } from '@nestjs/common';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { isValuelessOrder } from '../../store/orders/order-flow/order-action-policy.util';
+import {
+  assertNotPaidInPreviousAccount,
+  wompiAccounts,
+  wompiLookup,
+} from '../../store/payments/processors/wompi/wompi-accounts';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { WompiProcessor } from '../../store/payments/processors/wompi/wompi.processor';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
@@ -4972,9 +4977,20 @@ export class CheckoutService {
 
     let reference: string;
     if (existingPayment?.gateway_reference) {
+      await assertNotPaidInPreviousAccount(
+        this.wompiClientFactory,
+        `store-${storeId}`,
+        wompiAccounts(wompiMethod.custom_config, this.paymentEncryption),
+        existingPayment,
+      );
       // Reuse — don't overwrite. The widget + webhook + force-confirm will
       // all key off this same reference.
       reference = existingPayment.gateway_reference;
+      // Conectores keeps the keys by the last attempt (QUI-1405).
+      await this.store_prisma.payments.updateMany({
+        where: { id: existingPayment.id, state: 'pending' },
+        data: { updated_at: new Date() },
+      });
     } else {
       reference = `vendix_${storeId}_${dto.order_id}_${Date.now()}`;
       // Persist on the existing pending payment row (don't overwrite
@@ -5182,41 +5198,22 @@ export class CheckoutService {
       };
     }
 
-    // Resolve Wompi credentials for this store. We use the store's enabled
-    // Wompi method (same lookup as `prepareWompiPayment`).
-    const wompiMethod = await this.store_prisma.store_payment_methods.findFirst(
-      {
-        where: {
-          state: 'enabled',
-          system_payment_method: { type: 'wompi' },
-        },
-        include: { system_payment_method: true },
-      },
-    );
-
-    if (!wompiMethod?.custom_config) {
+    // The keys of the payment's own method, even if it was turned off or
+    // disconnected meanwhile: the customer already paid (QUI-1405).
+    const customConfig = payment.store_payment_method?.custom_config;
+    if (!customConfig) {
       throw new BadRequestException(
         'Wompi no está configurado para esta tienda',
       );
     }
 
-    const config = this.paymentEncryption.decryptConfig(
-      wompiMethod.custom_config as Record<string, any>,
-      'wompi',
-    );
-
-    const wompiConfig = {
-      public_key: config.public_key,
-      private_key: config.private_key,
-      events_secret: config.events_secret || '',
-      integrity_secret: config.integrity_secret || '',
-      environment:
-        (config.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-
     const storeId = RequestContextService.getStoreId();
-    const cacheKey = `store-${storeId ?? 'unknown'}`;
-    const client = this.wompiClientFactory.getClient(cacheKey, wompiConfig);
+    const client = wompiLookup(
+      this.wompiClientFactory,
+      `store-${storeId ?? 'unknown'}`,
+      wompiAccounts(customConfig, this.paymentEncryption),
+      payment.created_at,
+    );
 
     // Try to fetch the Wompi transaction:
     //   1. By real transaction id if we already have it

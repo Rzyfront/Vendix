@@ -23,6 +23,8 @@ import { resolvePrintGeometry } from '../../lib/print-geometry';
 import {
   PRINT_LOGO_DEFAULT_SIZE_MM,
   resolveExactLogoWidthMm,
+  ticketLogoPresets,
+  withTicketLogoDefault,
 } from '../../lib/print-logo-size';
 
 const LOGO_URL = 'https://cdn.vendix.test/stores/22/logo.png';
@@ -139,5 +141,58 @@ describe('resolveExactLogoWidthMm', () => {
     // r2 N5 — the editor's range 5..80 mm even when the schema let 100 or 3 in.
     expect(resolveExactLogoWidthMm({ size_mm: 100, sizing: 'exact' }, 196)).toBe(80);
     expect(resolveExactLogoWidthMm({ size_mm: 3, sizing: 'exact' }, 196)).toBe(5);
+  });
+});
+
+/**
+ * QUI-1442 · Como dueño, quiero que mi logo salga grande en los tickets sin
+ * configurar nada, y que el tamaño que yo elegí no cambie.
+ */
+describe('QUI-1442 · tamaño del logo en los tickets', () => {
+  const composer = new PrintLayoutComposerService(new PrintTemplateCompilerService());
+  const printed = (def: PrintFormatDefinition, formatType = 'pos_sale_ticket', logoUrl: string | null = LOGO_URL) =>
+    withTicketLogoDefault(def, formatType, logoUrl);
+
+  it('sin tamaño elegido: 28 mm en papel de 80 mm y 20 mm en 58 mm, sin pasar de ese alto', () => {
+    const wide = logoImgStyle(composer.compose(printed(definition('thermal_80', undefined)), data));
+    expect(wide).toContain('width: 28mm; height: auto; max-width: 100%');
+    expect(wide).toContain('max-height: 28mm');
+    expect(wide).toContain('object-fit: contain');
+    const narrow = logoImgStyle(composer.compose(printed(definition('thermal_58', undefined)), data));
+    expect(narrow).toContain('width: 20mm');
+  });
+
+  it('cambiar solo la posición o la opacidad no es elegir tamaño', () => {
+    expect(printed(definition('thermal_80', { position: 'left', opacity: 60 })).logo).toEqual({
+      position: 'left',
+      opacity: 60,
+      size_mm: 28,
+      sizing: 'fit',
+    });
+  });
+
+  it.each([
+    ['tamaño anterior', { size_mm: 14 }],
+    ['tamaño exacto', { size_mm: 40, sizing: 'exact' as const }],
+    ['Ancho', { position: 'full' as const }],
+  ])('conserva lo que la tienda eligió: %s', (_name, logo) => {
+    const def = definition('thermal_80', logo);
+    expect(printed(def)).toBe(def);
+  });
+
+  it.each<Paper>(['letter', 'a4', 'half_letter'])('%s no cambia', (paper) => {
+    const def = definition(paper, undefined);
+    expect(printed(def)).toBe(def);
+  });
+
+  it('la comanda de cocina y el logo de Vendix (tienda sin logo) no cambian', () => {
+    const def = definition('thermal_80', undefined);
+    expect(printed(def, 'kitchen_ticket')).toBe(def);
+    expect(printed(def, 'pos_sale_ticket', null)).toBe(def);
+  });
+
+  it('Pequeño, Mediano y Grande son proporcionales al papel', () => {
+    expect(ticketLogoPresets({ format: 'thermal_80', is_roll: true })).toEqual({ small: 14, medium: 28, large: 42 });
+    expect(ticketLogoPresets({ format: 'thermal_58', is_roll: true })).toEqual({ small: 10, medium: 20, large: 30 });
   });
 });

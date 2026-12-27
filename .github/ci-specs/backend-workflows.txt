@@ -123,11 +123,14 @@ src/domains/store/accounting/bank-reconciliation/statement-reconciliation.servic
 src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
 src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
 src/domains/store/accounts-payable/accounts-payable.cartera-screen.spec.ts
+src/domains/store/accounts-payable/accounts-payable.late-withholding.spec.ts
+src/domains/store/accounts-payable/accounts-payable.schedules.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
+src/domains/store/ai-chat/turn-announcement.util.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts
@@ -215,6 +218,7 @@ src/domains/store/inventory/shared/services/stock-level-manager-negative-availab
 src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
+src/domains/store/inventory/suppliers/suppliers.service.summary.spec.ts
 src/domains/store/invoicing/credit-notes/credit-note-refund-options.util.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
@@ -345,6 +349,7 @@ src/domains/store/payment-validation/services/payment-matching.service.spec.ts
 src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
 src/domains/store/payment-validation/services/payment-scoring.spec.ts
 src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
+src/domains/store/payments/connectors/payment-connectors.service.spec.ts
 src/domains/store/payments/counter-charge-balance.spec.ts
 src/domains/store/payments/counter-charge-taxes.spec.ts
 src/domains/store/payments/guards/payment-confirm.guard.spec.ts
@@ -355,11 +360,13 @@ src/domains/store/payments/payments.service.credit-replacement.spec.ts
 src/domains/store/payments/payments.service.find-all.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
+src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
 src/domains/store/payments/services/payment-gateway-pos-reserved.spec.ts
 src/domains/store/payments/services/payment-gateway.bank-account.spec.ts
 src/domains/store/payments/services/payment-gateway.history.spec.ts
+src/domains/store/payments/services/store-payment-methods.service.spec.ts
 src/domains/store/payments/services/webhook-credit-table.spec.ts
 src/domains/store/payments/services/webhook-handler.service.spec.ts
 src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
@@ -536,5 +543,6 @@ src/email/email.service.spec.ts
 src/email/outbound-log/delivery-reason.spec.ts
 src/email/outbound-log/email-send-sites.audit.spec.ts
 src/email/outbound-log/outbound-email-recorder.service.spec.ts
+src/jobs/ap-aging-update.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts

@@ -379,6 +379,13 @@ export class PaymentGatewayService {
               ...(methodType === 'wallet' ? { wallet_id: input.wallet_id } : {}) },
             updated_at: new Date() },
         });
+      } else if (isPending && methodType === 'wompi') {
+        // Before asking Wompi, which may charge without answering: Conectores
+        // keeps the keys by the last attempt (QUI-1405).
+        await tx.payments.updateMany({
+          where: { id: payment.id, state: 'pending' },
+          data: { updated_at: new Date() },
+        });
       }
       return { payment, methodType, ref };
     });
@@ -420,6 +427,15 @@ export class PaymentGatewayService {
     const processor = this.getProcessor(methodType);
     if (!processor.isEnabled()) {
       throw new PaymentError(PaymentErrorCodes.PAYMENT_METHOD_DISABLED, 'Payment method is disabled');
+    }
+    // `payment` was read before reserving: with a reference, this is a retry.
+    if (methodType === 'wompi' && payment.gateway_reference) {
+      await (processor as WompiProcessor).assertRetryable({
+        store_id: storeId,
+        gateway_reference: payment.gateway_reference,
+        created_at: payment.created_at,
+        custom_config: payment.store_payment_method!.custom_config,
+      });
     }
     const result = await processor.processPayment(data);
     // A Wompi callback can win while the HTTP provider call is in flight.
@@ -587,7 +603,7 @@ export class PaymentGatewayService {
     }
     const claimed = await this.prisma.payments.updateMany({
       where: { id: payment.id, state: 'pending', financial_account_id: account.id, gateway_reference: null },
-      data: { gateway_reference: reference },
+      data: { gateway_reference: reference, updated_at: new Date() },
     });
     if (!claimed.count) {
       return { success: true, status: 'pending', transactionId: payment.transaction_id ?? undefined,

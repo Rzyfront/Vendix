@@ -107,6 +107,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
           @case ('logo') {
             <app-print-logo-panel
               [definition]="definition()"
+              [formatType]="formatType()"
               (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-logo-panel>
           }

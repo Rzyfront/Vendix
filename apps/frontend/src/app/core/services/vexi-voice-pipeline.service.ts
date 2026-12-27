@@ -158,6 +158,8 @@ export class VexiVoicePipelineService {
   readonly speaking = computed(() => this.state() === 'speaking');
   /** Stream or message turn id currently active for playback, or null when idle. */
   readonly activeTurnId = signal<string | null>(null);
+  /** Turn the browser refused to play until the person touches the page. */
+  readonly blockedTurnId = signal<string | null>(null);
 
   /**
    * Loudness of the microphone while recording, 0 (quiet) to 1 (loud). `null`
@@ -491,7 +493,9 @@ export class VexiVoicePipelineService {
       this.acceptingStreamId = null;
       this.activeTurnId.set(null);
       if (this.state() === 'speaking') this.state.set('idle');
-      if (!result.ok && result.reason === 'no_spanish_voice') {
+      if (!result.ok && result.reason === 'blocked') {
+        this.blockedTurnId.set(turnId);
+      } else if (!result.ok && result.reason === 'no_spanish_voice') {
         this.notice(NO_SPANISH_VOICE_MESSAGE);
       } else if (!result.ok && result.reason === 'unsupported') {
         this.notice(UNSUPPORTED_BROWSER_SPEECH_MESSAGE);
@@ -728,7 +732,12 @@ export class VexiVoicePipelineService {
 
     const playResult = audio.play();
     if (playResult && typeof playResult.catch === 'function') {
-      void playResult.catch(() => {
+      void playResult.catch((error: unknown) => {
+        if (
+          generation === this.generation &&
+          (error as DOMException | null)?.name === 'NotAllowedError'
+        )
+          this.blockedTurnId.set(this.activeTurnId());
         // Autoplay refused, or the format is not decodable here. Skipping keeps
         // the rest of the answer audible instead of stalling the queue on it.
         finish();

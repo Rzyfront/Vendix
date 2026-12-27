@@ -223,6 +223,20 @@ type LoadTab = 'paste' | 'csv';
               </div>
             }
 
+            @if (repeatedWarning(); as warning) {
+              <div
+                class="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 p-3"
+                role="status"
+              >
+                <app-icon
+                  name="alert-triangle"
+                  [size]="16"
+                  class="text-amber-500 mt-0.5"
+                ></app-icon>
+                <p class="text-xs text-amber-700 break-words min-w-0">{{ warning }}</p>
+              </div>
+            }
+
             @if (parseWarning()) {
               <div
                 class="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 p-3"
@@ -401,6 +415,27 @@ export class SerialBulkLoadModalComponent {
     return this.parsePastedSerials(this.pasteText());
   });
 
+  /** Pegar un serial dos veces lo cuenta una sola: dice cuál se repitió. */
+  readonly repeatedWarning = computed<string | null>(() => {
+    if (this.activeTab() !== 'paste') return null;
+    const typed = this.pasteText()
+      .split(/\r?\n/)
+      .map((raw) => raw.trim())
+      .filter(Boolean);
+    return this.repeatedMessage(typed);
+  });
+
+  private repeatedMessage(typed: string[]): string | null {
+    const seen = new Set<string>();
+    const repeated = [
+      ...new Set(typed.filter((s) => seen.size === seen.add(s).size)),
+    ];
+    if (repeated.length === 0) return null;
+    const shown = repeated.slice(0, 5).map((s) => `«${s}»`).join(', ');
+    const more = repeated.length > 5 ? ` y ${repeated.length - 5} más` : '';
+    return `Repetidos en la lista: ${shown}${more}. Cada uno se cuenta una sola vez.`;
+  }
+
   /** Soft hint: parsed count differs from the expected (maxCount) quantity. */
   readonly exceedsMax = computed<boolean>(() => {
     const max = this.maxCount();
@@ -518,15 +553,14 @@ export class SerialBulkLoadModalComponent {
 
     const seen = new Set<string>();
     const items: BulkBackfillItem[] = [];
-    let skipped = 0;
+    const listed: string[] = [];
 
     for (let i = 1; i < lines.length; i++) {
       const cols = this.splitCsvLine(lines[i]);
       const serial_number = (cols[idxSerial] ?? '').trim();
-      if (!serial_number || seen.has(serial_number)) {
-        if (serial_number) skipped++;
-        continue;
-      }
+      if (!serial_number) continue;
+      listed.push(serial_number);
+      if (seen.has(serial_number)) continue;
       seen.add(serial_number);
 
       const item: BulkBackfillItem = { serial_number };
@@ -553,8 +587,8 @@ export class SerialBulkLoadModalComponent {
     let warning = '';
     if (items.length === 0) {
       warning = 'No se encontraron seriales válidos en el archivo.';
-    } else if (skipped > 0) {
-      warning = `Se omitieron ${skipped} fila(s) duplicada(s).`;
+    } else {
+      warning = this.repeatedMessage(listed) ?? '';
     }
 
     return { items, warning };

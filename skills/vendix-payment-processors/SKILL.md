@@ -79,7 +79,9 @@ Webhook handlers run without normal tenant context. Use `prisma.withoutScope()` 
 Wompi specifics:
 
 - Store id is extracted from references shaped like `vendix_{storeId}_{orderId}_{timestamp}`.
-- Signature validation loads enabled Wompi store payment methods and decrypts config.
+- Signature validation loads the store's Wompi method in any state (enabled first) and decrypts config: a payment started before turning it off or disconnecting still has to be confirmed.
+- After connecting another account, `custom_config.previous_keys` keeps the earlier keys while a payment or refund is on its way. To ask Wompi about an existing payment use `wompiLookup`/`wompiOwner` (`processors/wompi/wompi-accounts.ts`), never the current keys alone, and pass its `created_at`: a previous account is only asked for payments that could have started in it; new charges only use the current ones. A reference issued before the change is checked there first (`assertNotPaidInPreviousAccount`, in every channel that can retry it) and is not charged again while it is alive or cannot be checked.
+- Another public key is another account: no saved secret is inherited. Wompi cannot confirm the events and integrity secrets, so never report them as verified.
 - Wompi webhook endpoint must return HTTP 200 even on validation/processing failure to avoid unwanted provider retry behavior.
 - Handler deduplicates through `webhook_event_dedup`.
 - Lookup priority is `payments.gateway_reference`, then `payments.transaction_id`, then legacy transaction reference.
@@ -110,7 +112,7 @@ Current behavior:
 5. Add Prisma enum/migration if introducing a new `payment_methods_type_enum` value; load `vendix-prisma-migrations` first.
 6. Add credential validator and sensitive-key entries when the provider has secrets.
 7. Add webhook route/handler only if the provider sends async events.
-8. Update frontend config UI only if store admins must configure the provider.
+8. If the store connects its own account, add the gateway to `PAYMENT_GATEWAYS` (`connectors/payment-gateways.ts`): fields, environments, key check. Conectores › Pagos paints it from there; no screen changes (QUI-1405). There is one configuration per gateway, the `store_payment_methods` row; connecting never turns the method on.
 
 ## Pitfalls
 

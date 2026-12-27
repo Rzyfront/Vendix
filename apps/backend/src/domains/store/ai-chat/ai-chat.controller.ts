@@ -32,6 +32,7 @@ import {
   MuteFollowupsDto,
   SynthesizeChatSpeechDto,
   TurnRefDto,
+  TurnVoiceDto,
 } from './dto';
 import { SkipSubscriptionGate } from '../subscriptions/decorators/skip-subscription-gate.decorator';
 import { VexFollowupService } from './vex-followup.service';
@@ -133,6 +134,24 @@ export class AIChatController {
   ) {
     await this.chatService.markTurnSeen(id, dto.stream_id);
     return this.responseService.success(null, 'Turn seen');
+  }
+
+  /**
+   * QUI-1446 · Resumen corto para leer en voz alta cómo terminó. Solo la
+   * primera pestaña o equipo que lo pide lo recibe: así suena una sola vez.
+   */
+  @Post('conversations/:id/turn/voice')
+  @SkipSubscriptionGate()
+  async claimTurnVoice(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: TurnVoiceDto,
+  ) {
+    const result = await this.chatService.claimTurnVoice(
+      id,
+      dto.stream_id,
+      dto.discreet === true,
+    );
+    return this.responseService.success(result, 'Turn voice');
   }
 
   @Get('conversations/:id')

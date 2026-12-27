@@ -37,6 +37,7 @@ import { SwitchEnvironmentDto } from './dto/switch-environment.dto';
 import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
 import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
 import { SaveReadingPreferencesDto } from './dto/save-reading-preferences.dto';
+import { SaveVexPreferencesDto } from './dto/save-vex-preferences.dto';
 import { SavePanelOrderDto } from './dto/save-panel-order.dto';
 import { SavePanelHiddenDto } from './dto/save-panel-hidden.dto';
 import { SaveStartMenuDto } from './dto/save-start-menu.dto';
@@ -419,6 +420,21 @@ export class AuthController {
   ) {
     const reading = await this.authService.saveReadingPreferences(req.user.id, body);
     return this.responseService.success({ reading }, 'Preferencias guardadas');
+  }
+
+  /**
+   * QUI-1446 · Tamaño y voz del muñequito de Vex para quien inició sesión. El
+   * usuario sale del token: nadie cambia los de otra persona.
+   */
+  @Patch('vex-preferences')
+  @ApiOperation({ summary: 'Guardar cómo veo y oigo a Vex' })
+  @ApiBearerAuth()
+  async saveVexPreferences(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SaveVexPreferencesDto,
+  ) {
+    const vex = await this.authService.saveVexPreferences(req.user.id, body);
+    return this.responseService.success({ vex }, 'Preferencias guardadas');
   }
 
   /**
