@@ -2461,13 +2461,33 @@ export interface ImportRevertRecords {
   /** Undone, or about to be. */
   reverted: number;
   blocked: number;
-  /** They stay until somebody approves undoing their stock. */
+  /** They stay until somebody approves undoing their stock; a rejected one is `blocked`. */
   approval: number;
   failed: number;
   /** They no longer existed. */
   gone: number;
   /** Of `reverted`, the ones whose stock goes with them. */
   with_stock: number;
+}
+
+/** Approvals of an undo somebody rejected, the same person and reason together (u5-22). */
+export interface ImportRevertRejection {
+  /** `null` when the request does not say who. */
+  by: string | null;
+  reason: string | null;
+  /** Adjustments that stay because of it. */
+  count: number;
+}
+
+/**
+ * What an undo wrote instead of deleting (u5-22): the compensating adjustments
+ * or the reversal entries, only for who can open them. `first` = the newest ones.
+ */
+export interface ImportRevertDocuments {
+  kind: 'adjustment' | 'entry';
+  total: number;
+  /** `number`: the one of the entry; an adjustment only has its id. */
+  first: { id: number; number: string | null }[];
 }
 
 /** Undo preview (u3-13, §9.5). */
@@ -2479,6 +2499,8 @@ export interface ImportRevertPreview {
     label: string;
     revert_reason: RevertBlockReason;
     effect_kind?: EffectKind;
+    /** The reason in words, when it says more than `revert_reason` («XL quedó en 0…»). */
+    message?: string;
   }[];
   blocked_total: number;
   already_reverted: number;
@@ -2497,7 +2519,11 @@ export interface ImportRevertPreview {
     pending: number;
     /** Adjustments nobody has asked for yet; absent when it cannot be told. */
     unrequested?: number;
+    /** Who rejected the ones that no longer wait, and why; also the ones somebody else asked for, which `rejected` leaves out. */
+    rejections?: ImportRevertRejection[];
   };
+  /** Of `to_revert`, what the last undo left blocked or failed and can be tried again now. */
+  retryable?: { blocked: number; failed: number };
   /** What this selection does, by module and in records (`to_revert` and `blocked_total` count items). */
   records?: ImportRevertRecords[];
   /** The records that stay (the first ones), one line each; without the ones that wait for an approval. */

@@ -39,7 +39,7 @@ import { ImportApplyApi } from '../../../services/apply.api';
 import type { ImportReviewTable } from '../../../services/review.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
-import { ApplyRevertComponent } from './apply-revert.component';
+import { ApplyRevertComponent, type ImportRevertFigures } from './apply-revert.component';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
 
 type ResultKind = 'done' | 'saved' | 'partial' | 'closed' | 'reverted' | 'partially_reverted';
@@ -423,7 +423,7 @@ export class ApplyResultComponent {
   });
 
   /** The same figures «Deshacer» says in words; without them, no card. */
-  private undoneStats(figures: { reverted: number; stays: number } | null) {
+  private undoneStats(figures: ImportRevertFigures | null) {
     if (!figures) return [];
     const texts = IMPORT_REVERT_COPY.stats;
     return [
@@ -443,6 +443,30 @@ export class ApplyResultComponent {
         color: 'text-text-secondary',
         value: importThousands(figures.stays),
       },
+      ...(figures.waiting > 0
+        ? [
+            {
+              title: texts.waiting,
+              hint: texts.waitingHint,
+              icon: 'clock',
+              background: 'bg-warning/10',
+              color: 'text-warning',
+              value: importThousands(figures.waiting),
+            },
+          ]
+        : []),
+      ...(figures.settled > 0
+        ? [
+            {
+              title: texts.settled,
+              hint: texts.waitingHint,
+              icon: 'clock',
+              background: 'bg-text-secondary/10',
+              color: 'text-text-secondary',
+              value: importThousands(figures.settled),
+            },
+          ]
+        : []),
     ];
   }
 

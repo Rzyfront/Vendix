@@ -1,5 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
+import { ActivatedRoute, convertToParamMap } from '@angular/router';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Store } from '@ngrx/store';
@@ -25,7 +26,7 @@ import * as AccountingActions from '../../state/actions/accounting.actions';
  * (igual que Libro auxiliar y Excel) y filtra por código de centro sin mostrar ids.
  */
 describe('JournalEntriesComponent · columna y filtro Centro de costo (FV6 P2-4)', () => {
-  function setup() {
+  function setup(query: Record<string, string> = {}) {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -43,10 +44,12 @@ describe('JournalEntriesComponent · columna y filtro Centro de costo (FV6 P2-4)
         {
           provide: AccountingService,
           useValue: {
+            getJournalEntry: (id: number) => of({ data: { id, entry_number: `AC-${id}` } }),
             getEntrySourceSummary: () => of({ data: { total: 0, without_source: 0, manual: 0 } }),
             getSourceDocumentTypes: () => of({ data: [{ value: 'invoice', label: 'Factura' }] }),
           },
         },
+        { provide: ActivatedRoute, useValue: { queryParamMap: of(convertToParamMap(query)) } },
         {
           provide: CurrencyFormatService,
           useValue: { format: (v: number) => `$${v}` },
@@ -62,6 +65,17 @@ describe('JournalEntriesComponent · columna y filtro Centro de costo (FV6 P2-4)
 
   afterEach(() => {
     TestBed.inject(HttpTestingController).verify();
+  });
+
+  it('`?entryId=` abre ese asiento, como lo enlaza el deshacer de una importación; sin él, solo la lista (u5-22)', () => {
+    const linked = setup({ entryId: '55' });
+    linked.httpMock.expectOne((r) => r.url.endsWith('/store/payroll/cost-centers')).flush({ data: [] });
+    expect(linked.component.selected_entry()?.id).toBe(55);
+    expect(linked.component.is_detail_modal_open()).toBeTrue();
+    TestBed.resetTestingModule();
+    const plain = setup();
+    plain.httpMock.expectOne((r) => r.url.endsWith('/store/payroll/cost-centers')).flush({ data: [] });
+    expect(plain.component.is_detail_modal_open()).toBeFalse();
   });
 
   it('expone la columna «Centro de costo» en tabla y tarjeta móvil, deduplicando por código sin ids', () => {
