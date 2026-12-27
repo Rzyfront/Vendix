@@ -87,6 +87,7 @@ import {
   normalizeTechnicalKey,
   TECHNICAL_KEY_LENGTHS,
   TECHNICAL_KEY_LENGTHS_LABEL,
+  type DianConfigurationType,
 } from '../fiscal-document-requirements';
 import {
   DianTestSetJob,
@@ -434,6 +435,8 @@ export class DianTestService {
      */
     config_environment: 'production' | 'test';
     accounting_entity_id: number | null;
+    /** El eje de la configuración: decide el tipo de lo que se sincroniza. */
+    configuration_type: DianConfigurationType;
     queried_at: string;
     raw_response: string;
   }> {
@@ -491,6 +494,7 @@ export class DianTestService {
       environment: queried_environment,
       config_environment,
       accounting_entity_id: config.accounting_entity_id ?? null,
+      configuration_type: config.configuration_type,
       queried_at: new Date().toISOString(),
       raw_response: response.raw_response,
     };

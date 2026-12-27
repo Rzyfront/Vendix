@@ -574,6 +574,7 @@
 **/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
 **/settings/imports/**/*.spec.ts
+**/settings/payments/payments-settings.component.spec.ts
 **/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
 **/settings/templates/email/email-template-draft.spec.ts
@@ -592,6 +593,7 @@
 **/shared/components/date-range-filter/date-range-filter.component.spec.ts
 **/shared/components/date-range-picker/date-range-picker.component.spec.ts
 **/shared/components/dialog/dialog.service.confirm-choice.spec.ts
+**/shared/components/dian/dian-numbering-range-panel/dian-numbering-range-panel.component.spec.ts
 **/shared/components/dropdown/dropdown.component.spec.ts
 **/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts
 **/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts
