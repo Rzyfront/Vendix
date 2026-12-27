@@ -83,13 +83,14 @@
         "id": "resolve",
         "section": "steps",
         "tool": "import_resolve",
-        "instruction": "Solo las de in_chat; sin ellas, omitir.",
+        "instruction": "Solo las de in_chat, si hay.",
         "depends_on": [
           "review"
         ],
         "approval": "individual",
         "arguments": {
-          "public_id": "${inputs.public_id}"
+          "public_id": "${inputs.public_id}",
+          "decisions": "${steps.review.decisions}"
         }
       },
       {
@@ -231,7 +232,7 @@
 - Cambió la revision: repite `review` y la aprobación.
 - Adjunto perdido: pídelo.
 - `blocked_by_permission`: di cuáles; no confirmes.
-- «Aún no se importa aquí»: no se carga; queda guardado.
+- «Aún no se importa aquí»: no se carga.
 - Sin pasos: aún no está disponible o falta permiso; usa `carga-masiva-*` o el Importador.
 
 ## activation
