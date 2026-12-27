@@ -104,7 +104,9 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
+src/domains/store/accounting/auto-entries/accounting-entry-failure.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.employee-advance.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.intercompany-receivable.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
@@ -388,6 +390,7 @@ src/domains/store/payments/utils/payment-sale-share.util.spec.ts
 src/domains/store/payments/utils/pos-order-lines.util.spec.ts
 src/domains/store/payments/utils/pos-sale-total-guard.util.spec.ts
 src/domains/store/payments/webhook-handler.service.spec.ts
+src/domains/store/payroll/advances/advances.service.spec.ts
 src/domains/store/payroll/calculation/novelty-valuation.spec.ts
 src/domains/store/payroll/calculation/payroll-calculation.service.spec.ts
 src/domains/store/payroll/calculation/payroll-legal-year.spec.ts

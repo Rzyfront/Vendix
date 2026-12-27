@@ -232,7 +232,7 @@ export class ExpenseFlowService {
   }
 
   /** La cuenta de la que salió el pago; obligatoria si la tienda tiene cuentas. */
-  private async resolveBankAccount(
+  async resolveBankAccount(
     bank_account_id: number | undefined,
   ): Promise<number | null> {
     const { store_id, organization_id } = this.getContext();
@@ -266,7 +266,7 @@ export class ExpenseFlowService {
    * la única que la persona puede operar. Con varias ajenas hay que elegir.
    * `null` = la tienda no usa cajas: no hay movimiento que registrar.
    */
-  private async resolveCashSession(
+  async resolveCashSession(
     chosen?: number,
     preferred?: number,
   ): Promise<number | null> {
