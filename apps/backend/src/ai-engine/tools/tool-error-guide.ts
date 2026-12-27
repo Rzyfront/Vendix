@@ -33,6 +33,10 @@ const PENDING_CASH_NEXT_STEP =
 const BLOCKED_NEXT_STEP =
   'Dile a la persona que su usuario o su plan no lo permite y que un administrador puede revisarlo. No lo intentes por otro camino.';
 
+/** QUI-1451 · Los dos caminos cuando dos tiendas quieren el mismo NIT. */
+export const SAME_NIT_NEXT_STEP =
+  'Pregunta si las tiendas de verdad usan el mismo NIT. Si es así, se configura una sola vez en la organización: panel de la organización › Configuración › Modo fiscal, y pide que el modo operativo también sea de organización. Lo hace el dueño o un administrador de la organización. Avísale antes que el cambio solo se puede al inicio del mes y que el certificado, la habilitación y la numeración de la tienda que ya factura no se trasladan: hay que configurarlos en la organización antes de volver a facturar. Desde la organización todavía no se habilitan documento soporte ni nómina electrónica: si una tienda ya los emite, que no cambie aún. Si esta tienda tiene otro NIT, se corrige en Fiscal › Identidad fiscal.';
+
 /** Next step of a Vendix error code. Every tool named here must exist. */
 export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   CASH_SESSION_REQUIRED_001: OPEN_CASH_NEXT_STEP,
@@ -60,6 +64,7 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   FISCAL_PERIOD_HAS_DRAFT_ENTRIES:
     'Busca los borradores con get_recent_journal_entries y publícalos con post_journal_entry, o pregunta qué hacer con ellos.',
 
+  FISCAL_NIT_DUPLICATE: SAME_NIT_NEXT_STEP,
   DIAN_CONFIG_001: DIAN_NEXT_STEP,
   DIAN_CERT_001: DIAN_NEXT_STEP,
   DIAN_CERT_002: DIAN_NEXT_STEP,

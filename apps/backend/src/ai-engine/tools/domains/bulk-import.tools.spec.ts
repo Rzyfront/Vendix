@@ -1,3 +1,4 @@
+import { useImportScope } from '../../../domains/store/imports/contracts/testing/import-scope.testing';
 import { createBulkImportTools } from './bulk-import.tools';
 
 describe('createBulkImportTools (F3)', () => {
@@ -108,5 +109,46 @@ describe('createBulkImportTools (F3)', () => {
       await statusTool.handler!({ session_id: 'bi_abc123' }, {} as any),
     );
     expect(statusOut.status).toBe('completed');
+  });
+});
+
+describe('u5-14 · bulk_* como respaldo del Importador', () => {
+  const dryRun = jest.fn();
+  const deps = {
+    bulkImport: {
+      dryRun,
+      formatSessionForAgent: (session: unknown) => session,
+    } as any,
+  };
+  const loaders = () =>
+    createBulkImportTools(deps).filter((t) => t.name !== 'bulk_session_status');
+
+  it('antes de O5 las descripciones son las de hoy', () => {
+    for (const tool of createBulkImportTools(deps))
+      expect(tool.description).not.toMatch(/import_start|Respaldo/);
+  });
+
+  describe('con el Importador abierto a Vex', () => {
+    useImportScope();
+
+    it('cada una manda las cargas nuevas a import_start', () => {
+      expect(loaders()).toHaveLength(9);
+      for (const tool of loaders())
+        expect(tool.description).toMatch(/^Respaldo: para cargar un archivo o un listado usa import_start/);
+    });
+
+    it('siguen respondiendo igual si se invocan', async () => {
+      dryRun.mockResolvedValue({
+        session_id: 'bi_1',
+        apply_endpoint: 'store/bulk-import/customers/apply',
+        summary: { valid_rows: 3, invalid_rows: 0 },
+        pending_decisions: [],
+        untrusted_warnings: [],
+      });
+      const tool = loaders().find((t) => t.name === 'bulk_customers')!;
+      const out = JSON.parse(await tool.handler!({ attachment_id: 'att_1' }, {} as any));
+      expect(out.session_id).toBe('bi_1');
+      expect(out.note).toMatch(/store\/bulk-import\/customers\/apply/);
+    });
   });
 });

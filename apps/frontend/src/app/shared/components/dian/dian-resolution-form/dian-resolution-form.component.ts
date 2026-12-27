@@ -720,6 +720,7 @@ export class DianResolutionFormComponent {
    */
   private internalSeriesSeed: {
     prefix: string;
+    resolution_date: string;
     range_from: number;
     range_to: number;
     valid_from: string;
@@ -752,7 +753,7 @@ export class DianResolutionFormComponent {
       }
     });
 
-    // Series internas: pre-llena prefijo, rango y vigencia al elegir el tipo.
+    // Series internas: pre-llena prefijo, fecha, rango y vigencia al elegir el tipo.
     // Sólo en alta; en edición nunca se toca una resolución existente. Depende
     // únicamente de `isEdit` y del tipo; el formulario se lee/escribe sin rastrear.
     effect(() => {
@@ -863,6 +864,10 @@ export class DianResolutionFormComponent {
       // Salida de una serie interna: limpiar lo sembrado que nadie tocó.
       if (!previous) return;
       if (controls.prefix.value === previous.prefix) controls.prefix.setValue('');
+      // La fecha de una resolución de la DIAN la pone la persona, no el código.
+      if (controls.resolution_date.value === previous.resolution_date) {
+        controls.resolution_date.setValue('');
+      }
       if (controls.range_from.value === previous.range_from) {
         controls.range_from.setValue(null);
       }
@@ -884,6 +889,9 @@ export class DianResolutionFormComponent {
     end.setFullYear(now.getFullYear() + INTERNAL_SERIES_FORM_VALIDITY_YEARS);
     const seed = {
       prefix,
+      // QUI-1432: no hay resolución que fechar; el backend exige una fecha y él
+      // mismo usa la de hoy cuando abre la serie solo.
+      resolution_date: toLocalDateString(now),
       range_from: 1,
       range_to: INTERNAL_SERIES_INITIAL_RANGE,
       valid_from: toLocalDateString(now),
@@ -892,6 +900,9 @@ export class DianResolutionFormComponent {
 
     if (isUntouched(controls.prefix.value, previous?.prefix)) {
       controls.prefix.setValue(seed.prefix);
+    }
+    if (isUntouched(controls.resolution_date.value, previous?.resolution_date)) {
+      controls.resolution_date.setValue(seed.resolution_date);
     }
     if (isUntouched(controls.range_from.value, previous?.range_from)) {
       controls.range_from.setValue(seed.range_from);

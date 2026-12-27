@@ -34,6 +34,10 @@ describe('DianTestService — test set requirements (F5-R7)', () => {
         findFirst: jest.fn(),
         updateMany: jest.fn(),
       },
+      // Ningún otro documento usa el mismo identificador de set.
+      withoutScope: () => ({
+        dian_configurations: { findFirst: jest.fn().mockResolvedValue(null) },
+      }),
     };
     const soap_client: any = {
       sendTestSetAsync: jest.fn(),

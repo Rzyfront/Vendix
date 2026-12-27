@@ -25,6 +25,7 @@ import {
   type PersonType,
   type TaxRegime,
 } from '../../../../../../../shared/components/forms/legal-data-form/legal-data-form.component';
+import type { SameNitContext } from '../../../../../../../shared/components/same-nit-notice/same-nit.model';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { extractSettingsWarnings } from '../../../../../../../shared/utils/settings-warnings.util';
@@ -112,6 +113,7 @@ const REGIME_LABELS: Record<string, string> = {
               [showVatPeriodicity]="true"
               [showLocationHelpers]="true"
               [requireMunicipalityCode]="true"
+              [sameNitContext]="sameNitContext()"
               (validityChange)="valid.set($event)"
             ></app-legal-data-form>
 
@@ -183,6 +185,11 @@ export class ActivationCompanyStepComponent {
   private readonly legalForm = viewChild<LegalDataFormComponent>('legalForm');
 
   private readonly apiScope = computed<FiscalApiScope>(() => this.context().scope);
+
+  /** QUI-1451: solo la tienda que configura su propio NIT. */
+  readonly sameNitContext = computed<SameNitContext | null>(() =>
+    this.context().scope === 'store' && !this.context().readOnly ? { scope: 'store' } : null,
+  );
 
   readonly showForm = computed(() => !this.context().legalDataComplete || this.editing());
 

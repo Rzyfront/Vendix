@@ -23,6 +23,8 @@ import type {
 import type {
   FieldSpec,
   FieldSpecType,
+  ImportLookupEntity,
+  ImportProvisioningReceipt,
   ImportRowIssue,
   ImportRowValidation,
   ImportRunEffect,
@@ -35,12 +37,8 @@ import type {
   RevertBlockReason,
   RevertOutcome as RevertOutcomeV2,
 } from '../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  ImportTargetHandlerF0 as ImportTargetHandler,
-  RevertOutcomeF0 as RevertOutcome,
-} from '../contracts/imports-f0-legacy.types';
 import { tenantWhere, type ImportTenantScope } from '../common/import-tenant-sql';
+import { idsByText, MANY_VALUES, requestReadScope, type ExistingRawClient } from '../match/import-existing.reader';
 
 /** A row elsewhere that makes a created record "already used" (§9.2). */
 export interface ImportTargetDependent {
@@ -89,6 +87,8 @@ export interface BulkImportTargetAdapterConfig {
    * analysis already set.
    */
   matchColumns?: Readonly<Record<string, string>>;
+  /** Tenant column of `model` for the lookup of `matchColumns`: `store_id` unless it is of the organization. */
+  matchTenant?: 'store_id' | 'organization_id';
   /**
    * Data that withdraws a created record on undo (archive or soft delete,
    * e.g. `() => ({ state: 'archived' })`). `null`: creations are not undone.
@@ -131,6 +131,32 @@ const TENANT_FILTERED_METHODS: ReadonlySet<string> = new Set([
   'updateMany',
   'count',
 ]);
+
+/** `import_run_items` row as the per-item undo of the adapters reads it. */
+export interface BulkImportUndoItem {
+  id?: number;
+  run_id: number;
+  store_id: number;
+  entity: ImportTargetKey | ImportLookupEntity;
+  entity_id: number;
+  action: 'created' | 'updated' | 'stock_moved' | 'posted' | 'provisioned';
+  /** Only for `updated`: the changed fields before the import. */
+  before: Record<string, unknown> | null;
+  after_hash: string | null;
+  /** Only for `provisioned`. */
+  receipt: ImportProvisioningReceipt | null;
+  reverted_at: string | null;
+}
+
+/** Outcome of the per-item undo, before it is told in the v2 vocabulary. */
+export interface BulkImportUndoOutcome {
+  status: 'reverted' | 'skipped' | 'blocked' | 'failed';
+  reason?: RevertBlockReason;
+  /** Spanish explanation for the history screen. */
+  message?: string;
+  /** Compensating record created instead of deleting (stock, accounting). */
+  compensation?: { entity: string; entity_id: number };
+}
 
 /** v2 undo surface (§9.3, contract of u0-03) the base adapter serves. */
 type ImportTargetUndoV2 = Pick<
@@ -268,7 +294,9 @@ function matchesType(type: FieldSpecType, value: unknown): boolean {
 
 /**
  * Base adapter of the universal importer (T0.4, S4 · S7): turns an existing
- * `BulkImportEntityHandler` (the legacy writer) into an `ImportTargetHandler`.
+ * `BulkImportEntityHandler` (the legacy writer) into the preview, the capture
+ * and the undo of a target. The registry holds the v2 handler that wraps it
+ * (`BulkImportTarget`, `PartyImportTarget`), never the adapter.
  *
  * - `dryRun` / `applyPage` are delegated untouched (§9.1 regla 1).
  * - `validateRows` revalidates an edited subset plus its siblings by
@@ -286,14 +314,14 @@ function matchesType(type: FieldSpecType, value: unknown): boolean {
  *   transaction (its client and store depend on how it was opened), so every
  *   read and write of the target model carries an explicit `store_id`
  *   (`tenantWhere`, u0-03). Organization-level targets (u3-04) override
- *   `tenantClient` with their own predicate. The F0 shape (`revert(item)`) stays
- *   until u3-04 ports the party adapters and the registry drops `registerF0`.
+ *   `tenantClient` with their own predicate. `revert(item)` undoes one item in
+ *   a transaction of its own.
  *
  * Concrete adapters (products, customers, …) extend this class with their
  * config and may override `validateRowData` for target-specific rules.
  */
 export class BulkImportTargetAdapter
-  implements ImportTargetHandler, ImportTargetUndoV2
+  implements Omit<BulkImportEntityHandler, 'entity'>, ImportTargetUndoV2
 {
   readonly key: ImportTargetKey;
   readonly entity: ImportTargetKey;
@@ -735,7 +763,7 @@ export class BulkImportTargetAdapter
     for (const key of usableKeys) {
       for (const field of key) select[columns[field]] = true;
     }
-    const keyFilter = { OR: [...clauses.values()] };
+    const keyFilter = clauses.size < MANY_VALUES ? { OR: [...clauses.values()] } : { id: { in: await this.idsOfKeys(rows, usableKeys, columns) } };
     const records = await this.delegate(this.config.model).findMany({
       where: this.config.matchWhere
         ? { AND: [{ ...this.config.matchWhere }, keyFilter] }
@@ -762,6 +790,24 @@ export class BulkImportTargetAdapter
       result.set(row.id, match);
     }
     return result;
+  }
+
+  /** Records that may carry a key of `rows`, archived or not: the filters of the target come next. */
+  private idsOfKeys(
+    rows: readonly ImportStagingRow[],
+    keys: readonly (readonly string[])[],
+    columns: Readonly<Record<string, string>>,
+  ): Promise<number[]> {
+    const tenant = requestReadScope(this.key);
+    return idsByText(
+      (this.prisma as unknown as { withoutScope(): unknown }).withoutScope() as ExistingRawClient,
+      this.config.matchTenant === 'organization_id' ? { organization_id: tenant.organization_id } : { store_id: tenant.store_id },
+      this.config.model,
+      keys.map((key) => {
+        const complete = rows.filter((row) => this.keyOf(row, key) !== null);
+        return key.map((field) => ({ column: columns[field], values: complete.map((row) => String(row.data[field]).trim()) }));
+      }),
+    );
   }
 
   // ─── Undo capture (§9.1) ──────────────────────────────────────────────────
@@ -864,36 +910,36 @@ export class BulkImportTargetAdapter
   }
 
   /**
-   * F0: undoes one item in a serializable transaction of its own.
+   * `revert(item)`: undoes one item in a serializable transaction of its own.
    * v2 (§9.3): undoes `items` inside `ctx.tx` — the undo engine's transaction —
    * without opening another one; only without `ctx.tx` it opens its own
    * serializable transaction. Database errors propagate so the engine rolls
    * the transaction back and retries (`P2034`).
    */
-  revert(item: ImportRunItem): Promise<RevertOutcome>;
+  revert(item: BulkImportUndoItem): Promise<BulkImportUndoOutcome>;
   revert(
     items: ImportRunItemV2[],
     effects: ImportRunEffect[],
     ctx: RevertCtx,
   ): Promise<RevertOutcomeV2[]>;
   revert(
-    itemOrItems: ImportRunItem | ImportRunItemV2[],
+    itemOrItems: BulkImportUndoItem | ImportRunItemV2[],
     _effects?: ImportRunEffect[],
     ctx?: RevertCtx,
-  ): Promise<RevertOutcome | RevertOutcomeV2[]> {
+  ): Promise<BulkImportUndoOutcome | RevertOutcomeV2[]> {
     if (!Array.isArray(itemOrItems)) return this.revertOne(itemOrItems);
     const items = itemOrItems;
     if (ctx?.tx) {
-      return this.revertItems(items, ctx.tx as unknown as ScopedClient);
+      return this.revertItemsInTx(items, ctx.tx as unknown as ScopedClient);
     }
     return this.prisma.$transaction(
-      (tx: ScopedClient) => this.revertItems(items, tx),
+      (tx: ScopedClient) => this.revertItemsInTx(items, tx),
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
   }
 
   /** v2 items inside `tx`; the target model always filtered by store. */
-  private async revertItems(
+  private async revertItemsInTx(
     items: ImportRunItemV2[],
     tx: ScopedClient,
   ): Promise<RevertOutcomeV2[]> {
@@ -930,7 +976,7 @@ export class BulkImportTargetAdapter
   private precheckV2(
     item: ImportRunItemV2,
     scope: { store_id: number },
-  ): RevertOutcome | null {
+  ): BulkImportUndoOutcome | null {
     if (item.revert_status === 'reverted') {
       return { status: 'skipped', reason: 'already_reverted' };
     }
@@ -1024,7 +1070,7 @@ export class BulkImportTargetAdapter
   }
 
   /** v2 item in the shape the per-item hooks (`revertCreated`…) take. */
-  private toHookItem(item: ImportRunItemV2): ImportRunItem {
+  private toHookItem(item: ImportRunItemV2): BulkImportUndoItem {
     return {
       id: item.id,
       run_id: item.run_id,
@@ -1045,7 +1091,7 @@ export class BulkImportTargetAdapter
    * (nothing of the store to undo); changed after the import → `blocked`.
    * Text is a copy key; the screen builds it (§4.4 regla 3).
    */
-  private toOutcomeV2(itemId: number, outcome: RevertOutcome): RevertOutcomeV2 {
+  private toOutcomeV2(itemId: number, outcome: BulkImportUndoOutcome): RevertOutcomeV2 {
     let status: RevertOutcomeV2['status'];
     if (outcome.status !== 'skipped') status = outcome.status;
     else if (outcome.reason === 'already_reverted') status = 'reverted';
@@ -1067,7 +1113,7 @@ export class BulkImportTargetAdapter
     };
   }
 
-  private async revertOne(item: ImportRunItem): Promise<RevertOutcome> {
+  private async revertOne(item: BulkImportUndoItem): Promise<BulkImportUndoOutcome> {
     if (item.reverted_at) {
       return {
         status: 'skipped',
@@ -1126,9 +1172,9 @@ export class BulkImportTargetAdapter
 
   /** Archive or soft delete, unless the record was already used (§9.2). */
   protected async revertCreated(
-    item: ImportRunItem,
+    item: BulkImportUndoItem,
     tx: ScopedClient,
-  ): Promise<RevertOutcome> {
+  ): Promise<BulkImportUndoOutcome> {
     const model = this.delegate(this.config.model, tx);
     const found = await model.findMany({
       where: { id: { in: [item.entity_id] } },
@@ -1165,9 +1211,9 @@ export class BulkImportTargetAdapter
 
   /** Restore `before`, only while nobody changed the record after (§9.2). */
   protected async revertUpdated(
-    item: ImportRunItem,
+    item: BulkImportUndoItem,
     tx: ScopedClient,
-  ): Promise<RevertOutcome> {
+  ): Promise<BulkImportUndoOutcome> {
     if (!item.before) {
       return {
         status: 'blocked',
@@ -1217,7 +1263,7 @@ export class BulkImportTargetAdapter
 
   // ─── Helpers ──────────────────────────────────────────────────────────────
 
-  private notFound(): RevertOutcome {
+  private notFound(): BulkImportUndoOutcome {
     return {
       status: 'skipped',
       reason: 'not_found',
@@ -1262,7 +1308,7 @@ export class BulkImportTargetAdapter
   }
 
   /** Client of the capture: the runner's `tx` with the run store, or scoped. */
-  private applyClient(ctx?: ApplyCtx): ScopedClient {
+  protected applyClient(ctx?: ApplyCtx): ScopedClient {
     if (!ctx?.tx) return this.scopedClient();
     return this.tenantClient(ctx.tx as unknown as ScopedClient, {
       store_id: ctx.snapshot.store_id,

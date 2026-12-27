@@ -37,3 +37,33 @@ export function customerDisplayName(
 
   return fallback;
 }
+
+/** Último recurso: el número interno del cliente nunca se muestra (QUI-1445). */
+export const UNNAMED_CUSTOMER_LABEL = 'Cliente sin nombre';
+
+export interface CustomerContactLike {
+  phone?: string | null;
+  email?: string | null;
+}
+
+/** Lo que identifica a un cliente sin nombre: teléfono, correo o «Cliente sin nombre». */
+export function customerContactLabel(customer: CustomerContactLike | null | undefined): string {
+  return customer?.phone?.trim() || customer?.email?.trim() || UNNAMED_CUSTOMER_LABEL;
+}
+
+/**
+ * Nombre que ve la persona (QUI-1445): razón social si es empresa, nombre y
+ * apellido si es persona natural y, sin nombre, su teléfono o correo.
+ */
+export function customerVisibleName(
+  customer:
+    | (CustomerNameLike & CustomerContactLike & { person_type?: string | null })
+    | null
+    | undefined,
+): string {
+  const natural =
+    customer?.person_type === 'NATURAL'
+      ? customerDisplayName({ first_name: customer.first_name, last_name: customer.last_name }, '')
+      : '';
+  return natural || customerDisplayName(customer, '') || customerContactLabel(customer);
+}

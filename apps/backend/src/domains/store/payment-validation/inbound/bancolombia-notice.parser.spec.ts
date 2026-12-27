@@ -31,6 +31,17 @@ describe('parseMoney', () => {
 });
 
 describe('parseBancolombiaNotice (reconstructed templates)', () => {
+  it('(f) structure of a real notice: provider wrapper, **1234 and two-digit year', async () => {
+    expect(parseBancolombiaNotice(await fixtureText('bancolombia-f-an-subdomain.eml'))).toMatchObject({
+      amount: 2500,
+      occurred_at: at('2026-12-08T19:32:00.000Z'),
+      destination_account_last4: '1234',
+      payer_name: 'ANA RUIZ',
+      reference: null,
+      issues: [],
+    });
+  });
+
   it('(a) Transferencia recibida, US amount, 24 h time, from fixture', async () => {
     expect(parseBancolombiaNotice(await fixtureText('bancolombia-a-text.eml'))).toEqual({
       amount: 150000,

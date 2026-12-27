@@ -6,6 +6,16 @@ export interface CrmPerson {
   last_name: string | null;
 }
 
+/** Customer of a task or opportunity; a company only has `legal_name`. */
+export interface CrmCustomer extends CrmPerson {
+  legal_name?: string | null;
+  person_type?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  document_type?: string | null;
+  document_number?: string | null;
+}
+
 export type CrmConsent = 'unknown' | 'opted_in' | 'opted_out';
 export type CrmConsentKind = 'whatsapp' | 'sms' | 'email' | 'ai_ads';
 
@@ -110,7 +120,7 @@ export interface CrmAdOrigin {
 }
 
 export interface CustomerCrmProfile {
-  customer: CrmPerson | null;
+  customer: CrmCustomer | null;
   owner: CrmPerson | null;
   source: CrmCustomerSource | null;
   stage: CrmStage | null;
@@ -238,7 +248,7 @@ export interface CrmTask {
   due_at: string | null;
   is_overdue: boolean;
   completed_at: string | null;
-  customer: CrmPerson | null;
+  customer: CrmCustomer | null;
   assigned_user: CrmPerson | null;
   created_by: CrmPerson | null;
   opportunity: { id: number; title: string } | null;
@@ -416,7 +426,7 @@ export interface CrmOpportunity {
   pipeline_id: number;
   stage_id: number;
   stage: CrmStage | null;
-  customer: CrmPerson | null;
+  customer: CrmCustomer | null;
   owner: CrmPerson | null;
   quotation: { id: number; quotation_number: string; status: string } | null;
   order_id: number | null;

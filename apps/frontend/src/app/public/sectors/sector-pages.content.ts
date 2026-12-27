@@ -376,7 +376,7 @@ const MIGRACION: SectorPageContent = {
     },
     {
       title: 'Descarga la plantilla de Vendix',
-      text: 'En Productos, menú Acciones, Carga masiva, descargas la plantilla vigente. Usa siempre la del día y no cambies los nombres de las columnas.',
+      text: 'En Productos, menú Acciones, Carga con plantilla, descargas la plantilla vigente. Usa siempre la del día y no cambies los nombres de las columnas.',
       evidence: 'apps/backend/src/domains/store/products/products-bulk.controller.ts (template/download); ' + QA_13_NOV,
     },
     {

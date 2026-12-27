@@ -94,7 +94,7 @@ export interface BulkCustomerSelectedEntry {
 
         @if (hasPending()) {
           <p class="border-t border-border px-3 py-1.5 text-[10px] text-text-secondary">
-            Los nombres en cursiva todavía se están cargando; los ids ya están
+            Los nombres en cursiva todavía se están cargando; ya están
             seleccionados y se editarán igual.
           </p>
         }

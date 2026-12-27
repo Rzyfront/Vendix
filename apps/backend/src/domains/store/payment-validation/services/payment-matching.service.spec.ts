@@ -222,6 +222,22 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
     expect(candidates[0].ambiguous).toBe(false);
   });
 
+  it('T154: la cuenta declarada que coincide suma 25; sin declararla no suma y lo explica', async () => {
+    const accountItem = (c: any) => c.breakdown.items.find((i: any) => i.key === 'account');
+    const { prisma, service } = build();
+    prisma.bank_accounts.findMany.mockResolvedValue([{ id: 5, account_number: '123-456-781234', bank_name: 'Bancolombia' }]);
+    const noName = [noticeRow(1, { payer_name: null, bank: 'bancolombia' })];
+    arrange(prisma, [orderPaymentRow(10, { bank_account_id: 5 })], noName);
+    const declared = (await service.candidatesForPayment('order_payment:10')).candidates[0];
+    expect(declared).toMatchObject({ score: 100, band: 'verified' });
+    expect(accountItem(declared)).toMatchObject({ state: 'ok', points: 25 });
+
+    arrange(prisma, [orderPaymentRow(10)], noName);
+    const undeclared = (await service.candidatesForPayment('order_payment:10')).candidates[0];
+    expect(undeclared).toMatchObject({ score: 75, band: 'review' });
+    expect(accountItem(undeclared)).toMatchObject({ state: 'missing', points: 0 });
+  });
+
   it('pago declarado a una cuenta que no está configurada: sin candidatos', async () => {
     const { prisma, service } = build();
     arrange(prisma, [orderPaymentRow(10, { bank_account_id: 77 })]);
@@ -579,12 +595,13 @@ describe('PaymentMatchingService con IA (QUI-1197 F4, H4, H10)', () => {
     const args = prisma.bank_payment_notices.findMany.mock.calls[0][0];
     expect(args.where.parse_status).toBe('template');
     expect(args.select).toEqual({
-      id: true, status: true, amount: true, occurred_at: true, destination_account_last4: true, payer_name: true, reference: true,
+      id: true, status: true, amount: true, occurred_at: true, destination_account_last4: true, payer_name: true, reference: true, bank: true,
     });
     expect(prisma.payment_ai_analyses).toBeUndefined();
     expect(candidates[0]).toEqual({
       notice_id: 1, payment_ref: 'order_payment:10', score: 90, band: 'verified',
       explanation: 'Valor exacto, 3 minutos de diferencia, nombre coincide', ambiguous: false, trusted: true, trust_label: null,
+      breakdown: expect.any(Object),
     });
   });
 
