@@ -106,6 +106,8 @@ export class HeroCarouselComponent implements OnInit, OnDestroy {
   };
 
   readonly currentSlideIndex = signal(0);
+  /** Fotos ya pedidas: la primera al abrir y, cuando carga la visible, la que sigue. */
+  readonly requested = signal<ReadonlySet<number>>(new Set([0]));
   private autoplayInterval: any;
 
   ngOnInit() {
@@ -116,18 +118,33 @@ export class HeroCarouselComponent implements OnInit, OnDestroy {
   }
 
   nextSlide() {
-    this.currentSlideIndex.set((this.currentSlideIndex() + 1) % this.slides.length);
+    this.show((this.currentSlideIndex() + 1) % this.slides.length);
   }
 
   previousSlide() {
-    this.currentSlideIndex.set(
-      (this.currentSlideIndex() - 1 + this.slides.length) % this.slides.length
-    );
+    this.show((this.currentSlideIndex() - 1 + this.slides.length) % this.slides.length);
   }
 
   goToSlide(index: number) {
-    this.currentSlideIndex.set(index);
+    this.show(index);
     this.resetAutoplay();
+  }
+
+  /** Con la foto visible ya cargada, adelanta la siguiente para que no aparezca en blanco. */
+  requestNext(index: number) {
+    if (index === this.currentSlideIndex()) this.request((index + 1) % this.slides.length);
+  }
+
+  private show(index: number) {
+    const loaded = this.requested().has(index);
+    this.request(index);
+    this.currentSlideIndex.set(index);
+    // Si ya estaba pedida, su `load` pudo pasar antes de mostrarse.
+    if (loaded) this.request((index + 1) % this.slides.length);
+  }
+
+  private request(index: number) {
+    this.requested.update((requested) => new Set(requested).add(index));
   }
 
   private startAutoplay() {

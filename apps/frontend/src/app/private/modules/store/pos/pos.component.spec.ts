@@ -116,6 +116,19 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     expect(component.completedOrder().kitchenExpected).toBeTrue();
   });
 
+  it('QUI-1436: la confirmación usa los montos guardados, con propina, también tras pagar con Wompi', () => {
+    const totals = { grand_total: '19900', tax_amount: '1900', tip_amount: '2000' };
+    const saved = createCallbackHarness().component;
+    saved.onPaymentCompleted({ success: true, order: { ...settledOrder(), ...totals, subtotal_amount: '16000' } });
+    const wompi = createCallbackHarness();
+    wompi.component.onPaymentCompleted({ success: true, saleTotals: { ...totals, subtotal: '16000' } });
+
+    for (const component of [saved, wompi.component]) {
+      expect(component.completedOrder()).toEqual(jasmine.objectContaining({ ...totals, subtotal: '16000' }));
+    }
+    expect(wompi.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
+  });
+
   it('una venta para recoger no avisa que va con envío', () => {
     const { component } = createCallbackHarness();
 

@@ -33,12 +33,14 @@ export interface PaymentAiComparisonRow {
   payment: string | number | null;
   notice: string | number | null;
   match: PaymentAiMatch;
+  /** Plain-language note: «Pagó desde Nequi», «Bancolombia no la envía» (T154). */
+  note?: string | null;
 }
 
 export interface PaymentAiVerdict {
   value: PaymentAiVerdictValue;
   label: string;
-  /** 0..1 or 0..100: `confidencePercent` handles both. Null when the rules changed the model's verdict. */
+  /** Never shown (T154): the score is the only number on the screen. */
   confidence: number | null;
   explanation: string;
 }
@@ -65,6 +67,10 @@ export interface PaymentAi {
   rules_explanation: string | null;
   reuse: PaymentAiReuse;
   can_reanalyze: boolean;
+  /** Why the reading failed, in plain words and without a final period (`status = 'unread'`). */
+  unread_reason?: string | null;
+  /** An attempt failed and another one is on its way. */
+  retrying?: boolean;
 }
 
 export interface PaymentAiReanalyzeResult {
@@ -153,6 +159,17 @@ export const PAYMENT_AI_STATUS_HINT: Record<PaymentAiStatus, string> = {
   no_receipt: 'Este pago no tiene comprobante para leer.',
 };
 
+export const PAYMENT_AI_RETRYING_TEXT = 'Reintentando';
+export const PAYMENT_AI_RETRYING_HINT = 'El intento anterior no terminó bien. Estamos reintentando; no tienes que hacer nada.';
+
+/** «No se pudo leer: <reason>.», with the way out for who can re-analyze. */
+export function unreadHint(reason: string | null | undefined, canReanalyze: boolean): string {
+  if (!reason) return PAYMENT_AI_STATUS_HINT.unread;
+  return `No se pudo leer el comprobante: ${reason}. ${
+    canReanalyze ? 'Usa «Volver a analizar» o valida el pago a mano.' : 'Puedes revisarlo a mano.'
+  }`;
+}
+
 /** The reading is done but the AI balance ran out before the verdict (H2 r4). */
 export const PAYMENT_AI_ANALYSIS_NO_BALANCE_TEXT =
   'Sin saldo de IA para comparar el comprobante: el asistente sigue solo con reglas.';
@@ -175,14 +192,6 @@ export const PAYMENT_AI_REUSE_REASON_TEXT: Record<PaymentAiReuseReason, string> 
   same_image: 'misma imagen',
   same_reference_amount: 'misma referencia y valor',
 };
-
-/** Confidence as a whole percent from either a 0..1 or a 0..100 value. */
-export function confidencePercent(value: number | null | undefined): number {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 0;
-  const pct = n <= 1 ? n * 100 : n;
-  return Math.max(0, Math.min(100, Math.round(pct)));
-}
 
 /** Footnote about the engine path used (never says «IA validó»). */
 export function engineFootnote(engine: PaymentAi['engine']): string {

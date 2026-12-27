@@ -54,7 +54,13 @@ const buildPrisma = (config: any, candidates: any[]) => {
     },
     dian_audit_logs: { create: jest.fn().mockResolvedValue({}) },
     invoice_resolutions: { findFirst: jest.fn(), updateMany: jest.fn() },
-    withoutScope: () => ({ dian_configurations: { findMany } }),
+    withoutScope: () => ({
+      dian_configurations: {
+        findMany,
+        // Ningún otro documento usa el mismo identificador de set.
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+    }),
   };
   return { prisma, findMany };
 };

@@ -1,0 +1,31 @@
+Return-Path: <b-100-cliente=example.com@trans.an.notificacionesbancolombia.com>
+Reply-To: Alertas y Notificaciones
+ <alertasynotificaciones@an.notificacionesbancolombia.com>
+MIME-Version: 1.0
+From: Alertas y Notificaciones
+ <alertasynotificaciones@an.notificacionesbancolombia.com>
+To: tienda@example.com
+Subject: Alertas y Notificaciones
+Message-ID: <fx-f@mta.example.com>
+Date: Tue, 08 Dec 2026 19:33:00 +0000
+X-Fixture: INVENTED data, structure of a real notice
+Content-Type: multipart/alternative;
+ boundary="----sm-b=_-?=_1-1"
+
+------sm-b=_-?=_1-1
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+
+Logo [https://example.com/img/logo.png]=20
+=C2=A1Listo! Todo sali=C3=B3 bien con tus movimientos Bancolombia: Recibiste una
+transferencia por $2,500.00 de ANA RUIZ en tu cuenta **1234, el 08/12/26
+a las 14:32. Si tienes dudas, hablemos. Siempre a tu lado.=20
+Esto es un mensaje autom=C3=A1tico. Por favor, no contestes.
+------sm-b=_-?=_1-1
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>=C2=A1Listo! Todo sali=C3=B3 bien con tus movimientos Bancolom=
+bia: Recibiste una transferencia por $2,500.00 de ANA RUIZ en tu cuenta **123=
+4, el 08/12/26 a las 14:32.</p></body></html>
+------sm-b=_-?=_1-1--

@@ -350,6 +350,30 @@ describe('VendorSupportFiscalService', () => {
     });
   });
 
+  it('guardar la configuración no detiene la consulta de un set en validación', async () => {
+    const statusAfterSaving = async (last_test_result: unknown) => {
+      const { service, mocks } = createService();
+      const configs = mocks.dianConfigurations;
+      configs.findUnique.mockResolvedValue({
+        id: DIAN_CONFIG_ID,
+        enablement_status: 'testing',
+        enablement_evidence: null,
+        last_test_result,
+      });
+      jest.spyOn(service, 'getConfig').mockResolvedValue({} as any);
+      await service.patchConfig(
+        { is_enabled: false, auto_transmit: false, environment: 'test' } as any,
+        1,
+      );
+      return configs.update.mock.calls[0][0].data.enablement_status;
+    };
+    expect(await statusAfterSaving({ pending: true, zip_key: 'z' })).toBe('testing');
+    expect(
+      await statusAfterSaving({ pending: true, abandoned: true }),
+    ).toBe('not_started');
+    expect(await statusAfterSaving(null)).toBe('not_started');
+  });
+
   describe('transmit', () => {
     it('skips when feature is disabled', async () => {
       const { service, mocks } = createService({
