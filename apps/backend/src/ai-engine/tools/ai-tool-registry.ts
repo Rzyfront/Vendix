@@ -21,6 +21,7 @@ import {
 } from './tool-result.normalizer';
 import { VendixHttpException, ErrorCodes } from '../../common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
+import { runAsAgentTool } from './bridge/internal-http';
 import { VexiConfirmationService } from '../../domains/store/vexi/vexi-confirmation.service';
 import { validateToolArgs } from './tool-args.validator';
 import { auditedScheduling } from './parallel-reads';
@@ -163,6 +164,11 @@ export interface ToolExecutionOptions {
    * Absent or an open agent: unchanged behavior.
    */
   agentKey?: string;
+  /**
+   * Agent that invokes the tool, for the tool itself and for the calls it
+   * makes to the API (u5-12a). It changes no catalog: that is `agentKey`.
+   */
+  invokingAgentKey?: string;
 }
 
 /** FV0 · TV0.9 (DT-58): fiscal tools of Vex run only inside a store. */
@@ -757,7 +763,11 @@ export class AIToolRegistry {
   }
 
   /** G re-reads the SAME domain preview; it cannot execute or mint approval. */
-  async previewForConsent(name: string, args: Record<string, unknown>) {
+  async previewForConsent(
+    name: string,
+    args: Record<string, unknown>,
+    options: Pick<ToolExecutionOptions, 'conversationId' | 'invokingAgentKey'> = {},
+  ) {
     const canonicalName = this.canonicalName(name);
     const tool = this.get(canonicalName);
     const context = RequestContextService.asyncLocalStorage.getStore();
@@ -784,7 +794,11 @@ export class AIToolRegistry {
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
-    const raw = await tool.preview(args, context);
+    const raw = await tool.preview(args, {
+      ...context,
+      ...(options.conversationId != null ? { conversation_id: options.conversationId } : {}),
+      ...(options.invokingAgentKey ? { agent_key: options.invokingAgentKey } : {}),
+    });
     const preview = bindApprovedState(
       args,
       raw ? stampFiscalResponsibility(tool, raw) : raw,
@@ -799,6 +813,30 @@ export class AIToolRegistry {
       preview,
       toolVersion: tool.version ?? DEFAULT_TOOL_VERSION,
     };
+  }
+
+  /**
+   * What the person pasted never reaches the log, only its length; neither
+   * inside the steps of a batch or a plan.
+   */
+  private loggedArgs(
+    tool: Pick<RegisteredTool, 'unloggedArgs'> | undefined,
+    args: Record<string, any>,
+  ): Record<string, any> {
+    const step = (item: any) =>
+      typeof item?.tool === 'string' && item.arguments && typeof item.arguments === 'object'
+        ? { ...item, arguments: this.loggedArgs(this.get(this.canonicalName(item.tool)), item.arguments) }
+        : item;
+    return Object.fromEntries(
+      Object.entries(args).map(([key, value]) => [
+        key,
+        tool?.unloggedArgs?.includes(key)
+          ? `[${String(value).length} caracteres]`
+          : Array.isArray(value)
+            ? value.map(step)
+            : value,
+      ]),
+    );
   }
 
   /** Opt-in consumer API. Legacy handlers, aliases and MCP strings stay intact. */
@@ -895,6 +933,9 @@ export class AIToolRegistry {
       roles: requestContext?.roles,
       ...(options?.conversationId != null
         ? { conversation_id: options.conversationId }
+        : {}),
+      ...((options?.invokingAgentKey ?? options?.agentKey)
+        ? { agent_key: options?.invokingAgentKey ?? options?.agentKey }
         : {}),
       ...(agentDeadlineContext.getStore()
         ? {
@@ -993,7 +1034,7 @@ export class AIToolRegistry {
 
     try {
       this.logger.log(
-        `Executing tool: ${name} with args: ${JSON.stringify(publicSandboxArgs(tool.name, args)).substring(0, 200)}`,
+        `Executing tool: ${name} with args: ${JSON.stringify(this.loggedArgs(tool, publicSandboxArgs(tool.name, args))).substring(0, 200)}`,
       );
       agentDeadlineContext.getStore()?.assertCanStart();
       // FV0 · TV0.3: the "before" of a fiscal write is its preview, taken
@@ -1002,7 +1043,8 @@ export class AIToolRegistry {
         ? await this.safeFiscalPreview(tool, args, context)
         : null;
       onHandlerStart?.();
-      const result = await tool.handler(args, context);
+      const { handler } = tool;
+      const result = await runAsAgentTool(context, () => handler(args, context));
       if (tool.fiscalResponsibility && isAppliedOutput(result)) {
         await this.emitFiscalWriteApplied(tool, args, context, {
           preview: fiscalBefore,
@@ -1193,7 +1235,7 @@ export class AIToolRegistry {
     args: Record<string, any>,
     context: ToolExecutionContext,
   ): Promise<ToolPreview | undefined> {
-    const preview = await tool.preview!(args, context);
+    const preview = await runAsAgentTool(context, () => tool.preview!(args, context));
     return preview ? stampFiscalResponsibility(tool, preview) : preview;
   }
 

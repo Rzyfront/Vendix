@@ -601,6 +601,11 @@ export class ImportRunViewService {
     };
   }
 
+  /** Whether any row that would load has a value in `field` (§10.3, effective movements). */
+  async fieldHasValues(run: StagingRunRecord, tableId: string, field: string): Promise<boolean> {
+    return (await this.repo.distinctValues(this.access.tenantOf(run), run.id, BigInt(tableId), field, 1)).length > 0;
+  }
+
   // ─── Columns with 3 samples ─────────────────────────────────────────────
 
   async columns(run: StagingRunRecord, tableId: bigint): Promise<StagingColumnsView> {

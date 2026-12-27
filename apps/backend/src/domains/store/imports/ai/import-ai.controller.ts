@@ -26,6 +26,7 @@ import { AiPauseService } from '../analysis/ai-pause.service';
 import { PageRereadService } from '../extract/document/page-reread.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { AiConsentService } from './ai-consent.service';
+import { AgentImportGuard } from '../vex/agent-import.guard';
 
 export class AiReadRangeDto {
   @ApiProperty({ minimum: 1 })
@@ -155,6 +156,7 @@ export class ImportAiController {
   ) {}
 
   @Post(':public_id/ai-read')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   @ApiOperation({ summary: 'Aceptar (todo o por páginas) o saltar la lectura con IA' })
@@ -185,6 +187,7 @@ export class ImportAiController {
    * only when it fits the draft. It reads only the pages still pending.
    */
   @Post(':public_id/ai-resume')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   @ApiOperation({ summary: 'Reanudar la lectura con IA pausada por saldo' })
@@ -209,6 +212,7 @@ export class ImportAiController {
    * with it, the pages are read again.
    */
   @Post(':public_id/pages/reread')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   @ApiOperation({ summary: 'Volver a leer páginas con IA (en seco o confirmado)' })

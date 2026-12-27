@@ -6,6 +6,7 @@ import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { IMPORT_PERMISSIONS } from '../../contracts/imports-contract';
 import { ImportRunViewService } from '../../staging/import-run-view.service';
 import { ImportDocumentLinesService } from './import-document-lines.service';
+import { AgentImportGuard } from '../../vex/agent-import.guard';
 
 /**
  * «Llevar al asistente» of POP and Remisiones (u3-16, §5.3, §11.1). The
@@ -30,6 +31,7 @@ export class ImportDocumentLinesController {
 
   @ApiOperation({ summary: 'El asistente tomó las líneas: cierra la importación sin escribir (handed_off)' })
   @Post(':public_id/tables/:table_id/handed-off')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async handedOff(@Param('public_id') publicId: string, @Param('table_id') tableId: string) {
