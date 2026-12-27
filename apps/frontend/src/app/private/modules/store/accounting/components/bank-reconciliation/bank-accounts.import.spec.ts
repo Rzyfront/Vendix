@@ -66,6 +66,7 @@ describe('BankAccountsComponent · Importar y Carga con plantilla (u5-19)', () =
           useValue: {
             getBankAccounts: () => of({ success: true, data: [account] }),
             getBankAccountScopeContext: () => of({ success: true, data: scope }),
+            getCapabilities: () => of({ success: true, data: { enabled: false, basis: null } }),
           },
         },
         { provide: Store, useValue: { select: () => of(null), dispatch: () => undefined } },

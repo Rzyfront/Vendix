@@ -20,6 +20,7 @@ import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { ImportRunViewService } from '../../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../../staging/import-staging-decisions.service';
+import type { StagingRunRecord } from '../../staging/staging.types';
 import {
   MemoryDb,
   MemoryStagingRepository,
@@ -449,7 +450,7 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       expect(source.ai_batches.map((b: any) => b.pages.length)).toEqual(Array(18).fill(2));
       expect(source.ai_batches.flatMap((b: any) => b.pages)).toEqual(all);
       expect(w.queue.add).toHaveBeenCalledTimes(1);
-      expect((await asUser(AUTHOR, () => w.view.view(run))).can_confirm).toBe(false);
+      expect((await asUser(AUTHOR, () => w.view.view(run as StagingRunRecord))).can_confirm).toBe(false);
     });
 
     it('dos páginas que juntas salieron cortadas se piden por separado la siguiente vez', async () => {
@@ -542,7 +543,7 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       const run = seedRun(w);
       const source = seedPdf(w, run, ['image', 'image'], { pages_failed_ai: failed([1, 2]) });
       const seen = async () => {
-        const view = await asUser(AUTHOR, () => w.view.view(run));
+        const view = await asUser(AUTHOR, () => w.view.view(run as StagingRunRecord));
         const ids = view.available_actions;
         return [view.sources[0].pages_failed_ai.map((p) => p.page), ids.includes('retry_pages'), ids.includes('exclude_pages')];
       };
@@ -571,7 +572,7 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       const run = seedRun(w);
       const lost = { pages: [1, 2], mode: 'reread', status: 'failed', reason: 'provider_error', dedup_id: 'x', calls: 1 };
       const source = seedPdf(w, run, ['text', 'image'], { ai_batches: [lost], pages_failed_ai: failed([2]) });
-      const view = async () => (await asUser(AUTHOR, () => w.view.view(run))).sources[0];
+      const view = async () => (await asUser(AUTHOR, () => w.view.view(run as StagingRunRecord))).sources[0];
       expect((await view()).pages_reread_failed).toEqual([{ page: 1, code: 'provider_error' }]);
       source.ai_batches = [lost, { ...lost, pages: [1], status: 'saved' }];
       expect(await view()).not.toHaveProperty('pages_reread_failed');

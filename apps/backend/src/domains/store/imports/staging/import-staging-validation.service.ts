@@ -427,7 +427,7 @@ export class ImportStagingValidationService {
     await this.syncFileRepeats(run, ctx.table);
     await this.syncLocationCard(ctx);
     await this.syncCounts(ctx);
-    if (ctx.table.target_key === 'products' || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+    if (['products', 'customers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
     if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
   }
 
@@ -533,6 +533,29 @@ export class ImportStagingValidationService {
       await this.validateTable(run, sheet.id, checkpoint);
     }
     await this.revalidateOpeningBalances(run, table, checkpoint);
+    await this.revalidateSegmentSheets(run, table, checkpoint);
+  }
+
+  /**
+   * Segment sheets of the run after its customers changed or left the load
+   * (u3-22): the people they name may be the ones that sheet creates,
+   * whichever sheet comes first.
+   */
+  private async revalidateSegmentSheets(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    if (table && table.target_key !== 'customers') return;
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: SEGMENT_TARGET },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
   }
 
   /**

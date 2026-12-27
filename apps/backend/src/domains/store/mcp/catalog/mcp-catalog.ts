@@ -498,6 +498,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'compute',
     'finish_turn',
     'forget',
+    // Importador: trabajan con los adjuntos y las tarjetas del chat de Vex.
     'import_confirm',
     'import_resolve',
     'import_start',

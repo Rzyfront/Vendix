@@ -8,6 +8,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import {
@@ -47,6 +48,10 @@ import {
   type FiscalDocumentType,
   type FiscalRequirementViolation,
 } from '../fiscal-document-requirements';
+import {
+  NotePrefixNoticeComponent,
+  type NotePrefixTaken,
+} from '../note-prefix-notice/note-prefix-notice.component';
 import type { FiscalReadinessResolution } from '../fiscal-readiness.interface';
 
 /**
@@ -133,6 +138,7 @@ interface ResolutionFormControls {
     ButtonComponent,
     IconComponent,
     InputComponent,
+    NotePrefixNoticeComponent,
     SelectorComponent,
     ToggleComponent,
     DianResolutionScannerModalComponent,
@@ -258,6 +264,12 @@ interface ResolutionFormControls {
             formControlName="range_to"
           ></app-input>
         </div>
+
+        <app-note-prefix-notice
+          [documentType]="selectedDocumentType()"
+          [prefix]="isUsedSeries() ? null : formValue().prefix"
+          (taken)="onNotePrefixTaken($event)"
+        ></app-note-prefix-notice>
 
         @if (usedSeriesNotice(); as notice) {
           <div
@@ -474,7 +486,7 @@ export class DianResolutionFormComponent {
    * formulario. Es el fallo silencioso más caro de este repo y por eso el puente
    * es explícito.
    */
-  private readonly formValue = toSignal(
+  readonly formValue = toSignal(
     this.form.valueChanges.pipe(
       // getRawValue: los controles bloqueados (serie usada) no están en `value`.
       map(() => this.form.getRawValue()),
@@ -679,6 +691,10 @@ export class DianResolutionFormComponent {
     });
   });
 
+  private readonly notePrefixNotice = viewChild(NotePrefixNoticeComponent);
+  /** El aviso de prefijo aún no llega: «Guardar» lo espera. */
+  readonly checkingPrefix = computed(() => this.notePrefixNotice()?.checking() ?? false);
+
   readonly canSave = computed(
     () =>
       this.formStatus() === 'VALID' &&
@@ -686,6 +702,7 @@ export class DianResolutionFormComponent {
       !this.rangeError() &&
       !this.validityError() &&
       !this.saving() &&
+      !this.checkingPrefix() &&
       this.capabilities().writeConfig,
   );
 
@@ -893,6 +910,19 @@ export class DianResolutionFormComponent {
       controls.resolution_number.setValue('');
     }
     this.internalSeriesSeed = seed;
+  }
+
+  /**
+   * QUI-1431 · El prefijo que sembró el formulario ya lo usa otra cuenta con el
+   * mismo NIT: se propone el libre. Lo que escribió la persona no se toca, solo
+   * se avisa.
+   */
+  onNotePrefixTaken({ prefix, suggestedPrefix }: NotePrefixTaken): void {
+    const control = this.form.controls.prefix;
+    const seed = this.internalSeriesSeed;
+    if (!suggestedPrefix || seed?.prefix !== prefix || control.value !== prefix) return;
+    this.internalSeriesSeed = { ...seed, prefix: suggestedPrefix };
+    control.setValue(suggestedPrefix);
   }
 
   /**

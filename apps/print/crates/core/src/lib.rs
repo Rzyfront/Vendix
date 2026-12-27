@@ -15,5 +15,6 @@ pub mod net;
 pub mod paper;
 pub mod queue;
 pub mod report;
+pub mod route;
 pub mod server;
 pub mod sse;

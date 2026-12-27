@@ -708,7 +708,9 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
         for (const amount of itemAmounts) {
           expect(amount.length).toBeLessThanOrEqual(itemAmtBudget);
         }
-        expect('1x'.length).toBeLessThanOrEqual(qtyBudget);
+        expect('12,5x'.length).toBeLessThanOrEqual(qtyBudget);
+        const headFont = cssNumber(html, /\n  th \{ font-size: ([\d.]+)px/);
+        expect('Cant.'.length).toBeLessThanOrEqual(budget(content, pct('items \\.qty'), headFont, 4));
         // El nombre largo no cabe en una línea: se reparte en varias, completo.
         expect(prodBudget).toBeGreaterThanOrEqual(10);
         expect(longName.length).toBeGreaterThan(prodBudget);

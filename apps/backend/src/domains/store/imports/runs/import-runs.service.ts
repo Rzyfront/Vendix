@@ -10,14 +10,12 @@ import {
   type RequestContext,
 } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
-import { withJobOrigin } from '@common/queue/job-origin';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_PERMISSIONS,
   checkImportRunTransition,
   importCancelKey,
-  importRunRequestId,
   isNeedsInputReason,
   type ImportRunContext,
   type ImportRunFailureCode,
@@ -25,17 +23,8 @@ import {
   type NeedsInputReason,
   type StageProgress,
 } from '../contracts/imports-contract';
-import type {
-  ImportRunOriginF0 as ImportRunOrigin,
-  ImportRunViewF0 as ImportRunView,
-} from '../contracts/imports-f0-legacy.types';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
-import {
-  IMPORT_ANALYZE_JOB_NAME,
-  IMPORT_ANALYZE_JOB_RETENTION_SECONDS,
-  importAnalyzeJobId,
-  type ImportAnalyzeJobData,
-} from '../analysis/import-analyze.types';
+import { importAnalyzeJobId } from '../analysis/import-analyze.types';
 import { ImportRunLimitsService } from './import-run-limits.service';
 import { ImportRunTransitionHooks } from './import-run-hooks';
 import { nextImportRunNumber } from './import-run-number';
@@ -47,7 +36,9 @@ import {
 import {
   toImportRunStatus,
   toImportRunView,
+  type ImportRunCreatedView,
   type ImportRunRow,
+  type ImportRunStoredOrigin,
   type ImportSourceRow,
 } from './import-run.view';
 
@@ -64,13 +55,7 @@ export const IMPORT_AUDIT_ACTIONS = {
 
 export interface CreateImportRunInput {
   context?: ImportRunContext;
-  origin: ImportRunOrigin;
-  /**
-   * `false` = the caller stores its files first and then asks for the analysis
-   * (`ImportRunLifecycleService.analyze`). An analysis enqueued before any
-   * file exists fails the run as soon as a worker takes it.
-   */
-  analyze?: boolean;
+  origin: ImportRunStoredOrigin;
 }
 
 export interface ImportRunTransitionOptions {
@@ -135,8 +120,11 @@ export class ImportRunsService {
 
   // ─── HTTP flows ─────────────────────────────────────────────────────────
 
-  /** Creates the run (`uploaded`) and enqueues its analysis, unless `analyze: false`. */
-  async create(input: CreateImportRunInput): Promise<ImportRunView> {
+  /**
+   * Creates the run (`uploaded`), without its analysis: the files come after,
+   * and `ImportRunLifecycleService.analyze` enqueues it once they are stored.
+   */
+  async create(input: CreateImportRunInput): Promise<ImportRunCreatedView> {
     const ctx = this.requireTenant();
 
     if (!(await this.limits.consumeHourlyRun(ctx.store_id))) {
@@ -157,8 +145,6 @@ export class ImportRunsService {
       ),
     }));
 
-    if (input.analyze !== false) await this.enqueueFirstAnalysis(ctx, run, input.origin);
-
     await this.audit.log({
       userId: ctx.user_id,
       storeId: ctx.store_id,
@@ -176,50 +162,8 @@ export class ImportRunsService {
     return toImportRunView(run);
   }
 
-  /** A queue failure leaves the run `failed` and answers `IMPORT_RUN_ENQUEUE_FAILED`. */
-  private async enqueueFirstAnalysis(
-    ctx: RequestContext & { store_id: number; organization_id: number; user_id: number },
-    run: ImportRunRow,
-    origin: ImportRunOrigin,
-  ): Promise<void> {
-    const data: ImportAnalyzeJobData = {
-      run_id: run.id,
-      public_id: run.public_id,
-      store_id: ctx.store_id,
-      organization_id: ctx.organization_id,
-      user_id: ctx.user_id,
-      roles: ctx.roles ?? [],
-      permissions: ctx.permissions ?? [],
-      request_id: importRunRequestId(run.public_id),
-      revision: run.revision,
-      enqueued_at: new Date().toISOString(),
-    };
-
-    try {
-      await this.queue.add(
-        IMPORT_ANALYZE_JOB_NAME,
-        withJobOrigin(data, `http:importador/${origin}`),
-        {
-          jobId: importAnalyzeJobId(run.public_id, run.revision),
-          attempts: 1,
-          removeOnComplete: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
-          removeOnFail: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
-        },
-      );
-    } catch (error) {
-      this.logger.error(
-        `Import run ${run.public_id} could not be enqueued: ${(error as Error)?.message ?? error}`,
-      );
-      await this.transition(run.id, 'failed', {
-        from: ['uploaded'],
-        failure_code: 'analysis_infra',
-      });
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
-    }
-  }
-
   /** `GET store/imports/:public_id` (polling). */
-  async getView(publicId: string): Promise<ImportRunView> {
+  async getView(publicId: string): Promise<ImportRunCreatedView> {
     const run = await this.findVisible(publicId);
     return toImportRunView(run, await this.loadSources(run.id));
   }
@@ -243,7 +187,7 @@ export class ImportRunsService {
    * The load statuses (`queued`, `applying`, `needs_input(approval)`) are
    * `ImportRunControlService`'s. Cancelling a cancelled run answers its view.
    */
-  async cancel(publicId: string, retried = false): Promise<ImportRunView> {
+  async cancel(publicId: string, retried = false): Promise<ImportRunCreatedView> {
     const ctx = this.requireTenant();
     const run = await this.findVisible(publicId);
     const from = toImportRunStatus(run.status);

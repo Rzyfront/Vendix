@@ -93,7 +93,7 @@ describeDestructiveE2E('u3-20 · the segment card through the real review (Postg
     return { organization_id: org.id, store_id: store.id, user_id: owner.id };
   }
   async function customers(store: SpecStore, count: number): Promise<{ id: number; email: string; document_number: string }[]> {
-    const out = [];
+    const out: { id: number; email: string; document_number: string }[] = [];
     for (let i = 0; i < count; i++) {
       const person = await user(store.organization_id, { document_number: `7${Date.now() % 10_000_000}${++sequence}` });
       await db().store_users.create({ data: { store_id: store.store_id, user_id: person.id } });

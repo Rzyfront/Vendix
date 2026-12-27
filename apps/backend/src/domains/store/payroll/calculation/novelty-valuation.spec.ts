@@ -104,14 +104,14 @@ describe('valuateNovelty', () => {
     expect(result.date_end).toBe('2026-06-20');
   });
 
-  it('values incapacity_general: 3 días ⇒ (2.300.000/30)×3×0,6667 = 153.341', () => {
+  it('values incapacity_general: 2 días al 66,67% + 1 día al piso SMMLV/30 = 160.590,83', () => {
     const result = valuateNovelty(
       novelty({ novelty_type: 'incapacity_general', days: 3 }),
       BASE_SALARY,
       rules,
     );
     expect(result.kind).toBe('earning');
-    expect(result.amount).toBe(153_341);
+    expect(result.amount).toBe(160_590.83);
     expect(result.percentage).toBe(0.6667);
   });
 
@@ -215,9 +215,9 @@ describe('valuateNovelty', () => {
       rules,
     );
     expect(result.employer_amount).toBe(102_227.33); // 2 días × 51.113,67
-    expect(result.reimbursable_amount).toBe(51_113.67); // 1 día EPS
+    expect(result.reimbursable_amount).toBe(58_363.5); // 1 día EPS: piso SMMLV/30
     expect(result.reimbursed_by).toBe('eps');
-    expect(result.amount).toBe(153_341); // employer + EPS
+    expect(result.amount).toBe(160_590.83); // employer + EPS
   });
 
   it('applies the 1 SMMLV/30 daily floor to the EPS portion of a low-salary incapacity', () => {

@@ -322,7 +322,7 @@ export class SuppliersExistingWriter {
   private isPartialAddress(written: Record<AddressField, unknown>, now: (field: AddressField) => string | null): boolean {
     if (!isEmptyValue(written.address_line1)) return false;
     // «Reemplazar» with the street empty.
-    if (written.address_line1 === null) return (['address_line2', 'city', 'state_province', 'postal_code'] as const).some((field) => !isEmptyValue(written[field]));
+    if (written.address_line1 === null) return (['address_line2', 'city', 'state_province', 'country_code', 'postal_code'] as const).some((field) => !isEmptyValue(written[field]));
     return !isEmptyValue(written.city) && (!now('address_line1') || nameKey(written.city) !== nameKey(now('city')));
   }
 }

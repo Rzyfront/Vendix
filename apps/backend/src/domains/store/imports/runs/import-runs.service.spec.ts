@@ -209,7 +209,7 @@ describe('ImportRunsService', () => {
   });
 
   describe('crear (POST store/imports)', () => {
-    it('crea el run en «uploaded», encola el análisis con el snapshot del usuario y audita import.started', async () => {
+    it('crea el run en «uploaded», audita import.started y no encola nada: los archivos llegan después', async () => {
       const view = await as({}, () =>
         service.create({ context: { module: 'products' }, origin: 'ui' }),
       );
@@ -238,21 +238,7 @@ describe('ImportRunsService', () => {
         status: 'uploaded',
       });
 
-      expect(queue.add).toHaveBeenCalledTimes(1);
-      const [name, data, opts] = queue.add.mock.calls[0];
-      expect(name).toBe('analyze');
-      expect(data).toMatchObject({
-        run_id: run.id,
-        public_id: PUBLIC_ID,
-        store_id: STORE,
-        organization_id: ORG,
-        user_id: OWNER_USER,
-        roles: ['owner'],
-        permissions: [IMPORT_PERMISSIONS.use],
-        request_id: `import-run-${PUBLIC_ID}`,
-        revision: 0,
-      });
-      expect(opts.jobId).toBe(`analyze-${PUBLIC_ID}-r0`);
+      expect(queue.add).not.toHaveBeenCalled();
 
       expect(audit.log).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -270,8 +256,8 @@ describe('ImportRunsService', () => {
       );
     });
 
-    it('con analyze: false (Vex, que sube sus archivos después) no encola nada; el run queda «uploaded» y auditado', async () => {
-      const view = await as({}, () => service.create({ origin: 'vex', analyze: false }));
+    it('desde Vex tampoco encola nada; el run queda «uploaded» y auditado', async () => {
+      const view = await as({}, () => service.create({ origin: 'vex' }));
 
       expect(view).toMatchObject({ status: 'uploaded', revision: 0, origin: 'vex' });
       expect(queue.add).not.toHaveBeenCalled();
@@ -301,18 +287,6 @@ describe('ImportRunsService', () => {
       expect(limits.consumeHourlyRun).toHaveBeenCalledWith(STORE);
       expect(state.runs).toHaveLength(0);
       expect(queue.add).not.toHaveBeenCalled();
-      expect(audit.log).not.toHaveBeenCalled();
-    });
-
-    it('si la cola falla, el run queda «failed» y responde IMPORT_RUN_ENQUEUE_FAILED sin auditar el inicio', async () => {
-      queue.add.mockRejectedValueOnce(new Error('redis down'));
-
-      await expect(
-        as({}, () => service.create({ origin: 'ui' })),
-      ).rejects.toMatchObject({
-        errorCode: 'IMPORT_RUN_ENQUEUE_FAILED',
-      });
-      expect(state.runs[0].status).toBe('failed');
       expect(audit.log).not.toHaveBeenCalled();
     });
 
@@ -356,7 +330,7 @@ describe('ImportRunsService', () => {
         [STORE, 2],
         [STORE + 1, 1],
       ]);
-      expect(queue.add).toHaveBeenCalledTimes(3);
+      expect(queue.add).not.toHaveBeenCalled();
     });
 
     it('si el alta falla dentro de la transacción, el error sube y no se encola nada', async () => {

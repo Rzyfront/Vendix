@@ -6,7 +6,7 @@ import { assertFileFormat, assertImportUndoOn, declaredFormatRefusal } from './i
 describe('compuerta única del importador (§16.1)', () => {
   const setup = () => {
     const consent = { read: jest.fn(async () => ({ status: 'analyzing' })) };
-    const controller = new ImportAiController(consent as never, { success: (data: unknown) => data } as never);
+    const controller = new ImportAiController(consent as never, { success: (data: unknown) => data } as never, {} as never, {} as never, {} as never);
     return { consent, read: (mode: 'all' | 'range' | 'skip') => controller.aiRead('p', { mode, revision: 1 }) };
   };
 

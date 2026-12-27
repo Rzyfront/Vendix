@@ -1,4 +1,5 @@
-import * as AdmZip from 'adm-zip';
+// La imagen compila con swc: `import * as` no sirve con `new AdmZip()` (ver zip-guard.ts).
+import AdmZip = require('adm-zip');
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-unsafe-assignment -- same import as products-bulk-image.service.ts (sharp 0.35 types are ESM-only)
@@ -137,6 +138,10 @@ const text = (value: unknown): string => (value === null || value === undefined 
 /** Name the writer gives to what it creates: `<slug>-bulk-<ms>-<i>.webp`. */
 const WRITER_KEY = /-bulk-\d+-\d+\.webp$/;
 
+/** The table and the ZIP keep a SKU with single spaces: the one of the product is compared the same way. */
+const skuKey = (sku: string): string => imagePathKey(sku).toLowerCase();
+const skuKeySql = (table: 'p' | 'v') => Prisma.sql`lower(btrim(regexp_replace(${Prisma.raw(`${table}."sku"`)}, '\\s+', ' ', 'g')))`;
+
 /** A folder name the writer reads whole: it splits by «/» and ignores hidden ones. */
 const isFolderName = (sku: string): boolean => !/[\\/]/.test(sku) && !sku.startsWith('.') && sku !== '__MACOSX';
 
@@ -235,7 +240,7 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     storeId: number,
     skus: readonly string[],
   ): Promise<{ products: Map<string, ProductRef>; variants: Set<string> }> {
-    const wanted = [...new Set(skus.map((sku) => sku.toLowerCase()).filter(Boolean))];
+    const wanted = [...new Set(skus.map(skuKey).filter(Boolean))];
     const products = new Map<string, ProductRef>();
     if (wanted.length === 0) return { products, variants: new Set() };
     const store = { store_id: storeId };
@@ -253,20 +258,23 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
           ORDER BY o."state" ASC, o."updated_at" DESC
           LIMIT 1
         ) w ON true
-        WHERE ${tenantSql(store, 'p')} AND lower(p."sku") = ANY(${wanted}::text[])
+        WHERE ${tenantSql(store, 'p')} AND ${skuKeySql('p')} = ANY(${wanted}::text[])
         ORDER BY p."state" ASC, p."updated_at" DESC, p."id"`,
     );
     for (const row of found) {
-      const key = row.sku.toLowerCase();
-      if (!products.has(key)) products.set(key, { ...row, id: Number(row.id), images: Number(row.images) });
+      const key = skuKey(row.sku);
+      const first = products.get(key);
+      if (!first) products.set(key, { ...row, id: Number(row.id), images: Number(row.images) });
+      // «A  1» and «A 1» are two products, and the folder cannot tell which one.
+      else if (first.sku.toLowerCase() !== row.sku.toLowerCase() && row.state !== 'archived') first.taken_by ??= row.sku;
     }
     const missing = wanted.filter((sku) => !products.has(sku));
     const variants = missing.length
       ? await query<{ sku: string }>(
           db,
           importScopedSql`
-            SELECT lower(v."sku") AS sku FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id"
-            WHERE ${tenantSql(store, 'p')} AND lower(v."sku") = ANY(${missing}::text[])`,
+            SELECT ${skuKeySql('v')} AS sku FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id"
+            WHERE ${tenantSql(store, 'p')} AND ${skuKeySql('v')} = ANY(${missing}::text[])`,
         )
       : [];
     return { products, variants: new Set(variants.map((v) => v.sku)) };
@@ -278,14 +286,14 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     const issues: ImportRowIssue[] = [];
     if (!path) issues.push(issue('zip_path', 'required', 'Falta la imagen del ZIP'));
     else if (!imageExtension(path)) issues.push(issue('zip_path', 'invalid_format', 'El archivo no es una imagen que se pueda cargar'));
-    const product = products.get(sku.toLowerCase());
+    const product = products.get(skuKey(sku));
     if (!sku) issues.push(issue('folder_sku', 'required', 'Falta el SKU del producto'));
     else if (!product) {
       issues.push(
         issue(
           'folder_sku',
           'not_found',
-          variants.has(sku.toLowerCase())
+          variants.has(skuKey(sku))
             ? `«${sku}» es el SKU de una variante; usa el SKU del producto`
             : `No hay un producto con el SKU «${sku}» en la tienda`,
         ),
@@ -333,7 +341,7 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
     scope: ImportValidateScope,
     storeId: number,
   ): Promise<Pick<ImportStagingRow, 'id' | 'data'>[]> {
-    const skus = [...new Set(rows.map((row) => text(row.data.folder_sku).toLowerCase()).filter(Boolean))];
+    const skus = [...new Set(rows.map((row) => skuKey(text(row.data.folder_sku))).filter(Boolean))];
     if (skus.length === 0 || !/^\d+$/.test(String(scope.table_id ?? ''))) return [];
     const known = new Set(rows.map((row) => row.id));
     const found = await query<{ id: string; folder_sku: string | null; zip_path: string | null }>(
@@ -343,7 +351,7 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
         FROM "import_staging_rows" r
         WHERE r."table_id" = ${BigInt(scope.table_id as string)} AND ${tenantSql({ store_id: storeId }, 'r')}
           AND r."excluded" = false AND r."action" <> 'skip'
-          AND lower(btrim(r."data"->>'folder_sku')) = ANY(${skus}::text[])
+          AND lower(btrim(regexp_replace(r."data"->>'folder_sku', '\\s+', ' ', 'g'))) = ANY(${skus}::text[])
         ORDER BY r."id"`,
     );
     return found.flatMap(({ id, ...data }) => (known.has(Number(id)) ? [] : [{ id: Number(id), data }]));
@@ -899,10 +907,16 @@ export class ProductImagesZipImportTarget implements ImportTargetHandler, Import
       await new Promise<void>((resolve) => setTimeout(resolve, delay).unref());
       try {
         // The row itself, or another image with the same object.
-        const inUse = await this.prisma.withoutScope().product_images.count({
+        const db = this.prisma.withoutScope();
+        const inUse = await db.product_images.count({
           where: { products: { store_id: storeId }, OR: [{ id }, { image_url: key }] },
         });
         if (inUse > 0) continue;
+        // An order keeps the key of the photo it was sold with: the photo stays with it.
+        const sold =
+          (await db.order_items.findFirst({ where: { variant_image_url: key, orders: { store_id: storeId } }, select: { id: true } })) ??
+          (await db.sales_order_items.findFirst({ where: { variant_image_url: key }, select: { id: true } }));
+        if (sold) return;
         const slash = key.lastIndexOf('/') + 1;
         await this.s3.deleteFile(key);
         await this.s3.deleteFile(`${key.slice(0, slash)}thumb_${key.slice(slash)}`);

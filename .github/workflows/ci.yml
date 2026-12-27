@@ -403,6 +403,7 @@ jobs:
             src/domains/store/bulk-import/handlers/memberships-bulk-import.handler.spec.ts
             src/domains/store/bulk-import/handlers/menu-items-bulk-import.handler.spec.ts
             src/domains/store/accounting/journal-entries/journal-entries.import-entries.spec.ts
+            src/domains/store/accounting/journal-entries/journal-entries.import-entries-options.spec.ts
             src/domains/store/accounting/chart-of-accounts/chart-of-accounts.import-for-entity.spec.ts
             src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts
           )
@@ -502,9 +503,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.workflows == 'true'
-    # 14 min en develop (dic-2026) con 30 pruebas contra la base (~10 s cada una);
-    # las 23 del Importador suman al menos 4 min más, sin medir: 20 no alcanzaba.
-    timeout-minutes: 30
+    # 14 min en develop (dic-2026) con 30 pruebas contra la base (~10 s cada una).
+    # Medido el 26-dic con las 36 del Importador (~27 s cada una): 8 min 30 s antes
+    # de la base, 15 min 39 s para las primeras 50 y unos 8 min para el resto, ~32.
+    timeout-minutes: 45
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg15
