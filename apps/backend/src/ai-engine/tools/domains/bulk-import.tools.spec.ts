@@ -131,10 +131,10 @@ describe('u5-14 · bulk_* como respaldo del Importador', () => {
   describe('con el Importador abierto a Vex', () => {
     useImportScope();
 
-    it('cada una manda las cargas nuevas a import_start', () => {
+    it('cada una manda las cargas nuevas a import_start, y sin él sigue sirviendo', () => {
       expect(loaders()).toHaveLength(9);
       for (const tool of loaders())
-        expect(tool.description).toMatch(/^Respaldo: para cargar un archivo o un listado usa import_start/);
+        expect(tool.description).toMatch(/^Respaldo: si tienes import_start, úsalo para cargar un archivo o un listado; si no, sigue con esta herramienta\./);
     });
 
     it('siguen respondiendo igual si se invocan', async () => {
