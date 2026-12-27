@@ -291,13 +291,20 @@ export class ImportSourceRemoveService {
     const uploaded = new Set(importPendingAnalysis(run));
     const counted = sources.filter((s) => s.row_count_estimate != null || !uploaded.has(s.id));
     const wasCounted = liveSources(counted, [], failed).some((s) => s.id === removed.id && counts(s));
-    const limit = this.sameNotice(
-      detail.row_limit,
-      wasCounted,
-      importRunRowLimit(live.filter(counts).map((s) => s.row_count_estimate)) ??
-        this.loadLimitLeft(detail.row_limit, wasCounted ? removed.row_count_estimate : 0) ??
-        (await this.stagedLimitLeft(tx, run)),
-    );
+    // With everything read, what loads decides, as when cutting: a sheet left
+    // out also counts in the rows of its file.
+    const staged = await this.stagedLeft(tx, run);
+    const allRead = !waiting.length && !live.some((s) => counts(s) && (s.pages_pending ?? []).length > 0);
+    const fits = staged !== null && allRead && !importLoadRowLimit(staged);
+    const limit = fits
+      ? undefined
+      : this.sameNotice(
+          detail.row_limit,
+          wasCounted,
+          importRunRowLimit(live.filter(counts).map((s) => s.row_count_estimate)) ??
+            this.loadLimitLeft(detail.row_limit, wasCounted ? removed.row_count_estimate : 0) ??
+            (staged === null ? undefined : importLoadRowLimit(staged)),
+        );
     await this.syncRowLimitCard(tx, run, limit);
     const { sources: _sources, row_limit: _limit, ...others } = detail;
     const error_detail = {
@@ -338,15 +345,15 @@ export class ImportSourceRemoveService {
   }
 
   /**
-   * An impossible cut leaves every row in the preview, also the ones the AI
-   * read, which no file counted.
+   * Rows that load of a run marked to divide (`null` otherwise). An impossible
+   * cut leaves every row in the preview, also the ones the AI read, which no
+   * file counted.
    */
-  private async stagedLimitLeft(tx: Prisma.TransactionClient, run: StagingRunRecord): Promise<ImportRowLimit | undefined> {
-    if (!run.split_group_id) return undefined;
-    const staged = await tx.import_staging_rows.count({
+  private async stagedLeft(tx: Prisma.TransactionClient, run: StagingRunRecord): Promise<number | null> {
+    if (!run.split_group_id) return null;
+    return tx.import_staging_rows.count({
       where: { run_id: run.id, store_id: run.store_id, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } } } },
     });
-    return importLoadRowLimit(staged);
   }
 
   /**

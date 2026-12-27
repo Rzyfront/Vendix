@@ -44,6 +44,7 @@ import {
 } from '../../extract/tabular/bank-statement.fields';
 import { cellText, parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
+import { STAGING_IGNORED_TABLE_STATUSES } from '../../staging/staging.types';
 import { contextStoreId } from '../import-adapter.helpers';
 
 /**
@@ -415,6 +416,16 @@ export class BankStatementImportTarget implements ImportTargetHandler {
     return 'high';
   }
 
+  /**
+   * What makes two movements without a file id identical, before knowing their
+   * account; `null` when the row has its own id or is not a movement yet.
+   * «Dividir en 2» (§12.1) keeps the rows with the same key in one part.
+   */
+  twinKey(data: Record<string, unknown>): string | null {
+    const { parsed } = this.parse(data);
+    return parsed && parsed.file_external_id === null ? tupleKey(0, parsed) : null;
+  }
+
   // ── Parsing ────────────────────────────────────────────────────────────────
 
   parse(data: Record<string, unknown>): { parsed?: ParsedBankRow; issues: ImportRowIssue[] } {
@@ -617,6 +628,11 @@ export class BankStatementImportTarget implements ImportTargetHandler {
    * property of the file, so reloading it gives the same ids, and two equal
    * movements on both sides of a page break never share one. Without a run
    * only the given rows count.
+   *
+   * In part 2 of «Dividir en 2» the rows of part 1 of the same file count in
+   * their place too, also the ones of a sheet left out. The cut leaves
+   * identical rows in one part; when some became identical afterwards (a cell
+   * or a column changed in Revisar), the ordinals part 1 loads with are taken.
    */
   private async ordinals(
     db: unknown,
@@ -626,17 +642,20 @@ export class BankStatementImportTarget implements ImportTargetHandler {
   ): Promise<Map<number, number>> {
     const pending = planned.filter((p) => p.parsed.file_external_id === null);
     if (pending.length === 0) return new Map();
-    type Entry = { id: number; position: FilePosition; key: string; own: boolean };
-    let ownTable: { table_key: string; source_id: number } | undefined;
+    type Entry = { id: number; position: FilePosition; key: string; own: boolean; previous?: boolean; loads?: boolean };
+    let ownTable: { table_key: string; source_id: number; split_part: number | null } | undefined;
+    let previous: { run_id: number; source_id: number }[] = [];
     if (target.runId !== null) {
-      [ownTable] = await rowsOf<{ table_key: string; source_id: number }>(
+      [ownTable] = await rowsOf<{ table_key: string; source_id: number; split_part: number | null }>(
         db,
         importScopedSql`
-          SELECT t."table_key", t."source_id"
+          SELECT t."table_key", t."source_id", r."split_part"
           FROM "import_tables" t
+          JOIN "import_runs" r ON r."id" = t."run_id" AND r."store_id" = t."store_id"
           WHERE ${tenantSql({ store_id: target.storeId }, 't')}
             AND t."run_id" = ${target.runId} AND t."id"::text = ${target.tableId}`,
       );
+      if ((ownTable?.split_part ?? 1) > 1) previous = await this.previousPart(db, target.storeId, (ownTable as { source_id: number }).source_id);
     }
     const ownTablePosition = ownTable ? tableFilePosition(ownTable.table_key) : [0, 0];
     const timeline: Entry[] = pending.map((p) => ({
@@ -654,15 +673,19 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         id: string;
         row_number: number;
         table_key: string;
+        source_id: number;
+        table_status: string;
+        excluded: boolean;
         data: Record<string, unknown> | null;
       }>(
         db,
         importScopedSql`
-          SELECT s."id"::text AS id, s."row_number", t."table_key", s."data"
+          SELECT s."id"::text AS id, s."row_number", t."table_key", t."source_id", t."status" AS table_status, s."excluded", s."data"
           FROM "import_staging_rows" s
           JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
           WHERE ${tenantSql({ store_id: target.storeId }, 's')}
-            AND s."run_id" = ${target.runId} AND t."source_id" = ${ownTable.source_id}
+            AND s."run_id" = ANY(${[target.runId, ...previous.map((p) => p.run_id)]}::int[])
+            AND t."source_id" = ANY(${[ownTable.source_id, ...previous.map((p) => p.source_id)]}::int[])
             AND (t."id"::text = ${target.tableId} OR t."target_key" = ${BANK_STATEMENT_TARGET_KEY})
             AND btrim(regexp_replace(s."data"->>'description', ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')) = ANY(${descriptions}::text[])`,
       );
@@ -680,17 +703,57 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         if (!parsed || parsed.file_external_id !== null) continue;
         const account = await resolveOther(data);
         if (!account) continue;
-        timeline.push({ id, position, key: tupleKey(account.id, parsed), own: false });
+        timeline.push({
+          id,
+          position,
+          key: tupleKey(account.id, parsed),
+          own: false,
+          previous: Number(row.source_id) !== Number(ownTable.source_id),
+          loads: !row.excluded && !STAGING_IGNORED_TABLE_STATUSES.includes(row.table_status),
+        });
       }
     }
-    const counts = new Map<string, number>();
+    timeline.sort((a, b) => compareFilePositions(a.position, b.position) || a.id - b.id);
+    const counter = () => {
+      const counts = new Map<string, number>();
+      return (key: string): number => {
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        return counts.get(key) as number;
+      };
+    };
+    // Part 1 counted its own rows alone: those ordinals are already its movements.
+    const taken = new Set<string>();
+    const inPrevious = counter();
+    for (const entry of timeline) {
+      if (!entry.previous) continue;
+      const ordinal = inPrevious(entry.key);
+      if (entry.loads) taken.add(`${ordinal}|${entry.key}`);
+    }
     const out = new Map<number, number>();
-    for (const entry of timeline.sort((a, b) => compareFilePositions(a.position, b.position) || a.id - b.id)) {
-      const next = (counts.get(entry.key) ?? 0) + 1;
-      counts.set(entry.key, next);
-      if (entry.own) out.set(entry.id, next);
+    const inFile = counter();
+    for (const entry of timeline) {
+      let ordinal = inFile(entry.key);
+      if (entry.previous) continue;
+      while (taken.has(`${ordinal}|${entry.key}`)) ordinal += 1;
+      taken.add(`${ordinal}|${entry.key}`);
+      if (entry.own) out.set(entry.id, ordinal);
     }
     return out;
+  }
+
+  /** The same file in the parts of «Dividir en 2» before this one: they copy it with its hash and its upload time. */
+  private previousPart(db: unknown, storeId: number, sourceId: number): Promise<{ run_id: number; source_id: number }[]> {
+    return rowsOf<{ run_id: number; source_id: number }>(
+      db,
+      importScopedSql`
+        SELECT o."run_id", o."id" AS source_id
+        FROM "import_sources" f
+        JOIN "import_runs" r ON r."id" = f."run_id" AND r."store_id" = f."store_id"
+        JOIN "import_runs" p ON p."store_id" = r."store_id" AND p."split_group_id" = r."split_group_id" AND p."split_part" < r."split_part"
+        JOIN "import_sources" o ON o."run_id" = p."id" AND o."store_id" = p."store_id" AND o."sha256" = f."sha256"
+          AND date_trunc('milliseconds', o."created_at") = date_trunc('milliseconds', f."created_at")
+        WHERE ${tenantSql({ store_id: storeId }, 'f')} AND f."id" = ${sourceId}`,
+    );
   }
 
   /** `external_id`s of `ids` that already exist in each account. */
