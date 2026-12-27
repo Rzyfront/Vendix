@@ -138,20 +138,38 @@ const STATUS_LABELS_ES: Record<string, string> = {
   cancelled: 'Cancelada',
 };
 
+/** Concepto de retefuente laboral sembrado por withholding-tax.seed.ts */
+const LABOR_WITHHOLDING_CONCEPT_CODE = 'RTE_SALARIOS';
+/** Name the notices ask for; a concept created by hand is recognized by it. */
+const LABOR_WITHHOLDING_CONCEPT_NAME = 'Salarios y pagos laborales';
+const WITHHOLDING_CONCEPTS_PLACE_ES =
+  'Contabilidad → Retenciones y declaraciones → Tipos de retención';
+
+/** QUI-1417: what is missing, and where, when no labor concept can be used. */
+const LABOR_CONCEPT_MISSING_ES = `Falta el concepto «${LABOR_WITHHOLDING_CONCEPT_NAME}»: créalo con ese mismo nombre, tipo «Retefuente» y aplica a «Otros», en ${WITHHOLDING_CONCEPTS_PLACE_ES}.`;
+const LABOR_CONCEPT_AMBIGUOUS_ES = `Hay más de un concepto activo llamado «${LABOR_WITHHOLDING_CONCEPT_NAME}»: deja activo solo uno en ${WITHHOLDING_CONCEPTS_PLACE_ES}.`;
+const laborConceptInactiveEs = (name: string) =>
+  `El concepto «${name}» está inactivo: edítalo y actívalo en ${WITHHOLDING_CONCEPTS_PLACE_ES}.`;
+const LABOR_WITHHOLDING_UNEXPECTED_ES =
+  'Ocurrió un error al guardarla; si se repite, contacta a soporte.';
+
 /**
  * FQ3 r1 · P2-1: shown when the labor withholding could not be recorded for
  * the withholding declaration. It is retried when the run is marked as paid.
  */
-const PAYROLL_WITHHOLDINGS_PENDING_WARNING =
-  'La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones; se vuelve a intentar al marcar la nómina como pagada.';
-/** QUI-1125 · DT-88: the labor withholding concept is missing. */
-const PAYROLL_WITHHOLDINGS_CONCEPT_MISSING_ES =
-  'No se pudo registrar la retención: falta el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones. Créalo y vuelve a intentar.';
-const PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING =
-  'La nómina quedó pagada, pero su retención en la fuente sigue sin llegar a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y pide a tu contador que la registre.';
+const withholdingsPendingWarning = (problem: string) =>
+  `La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} Se vuelve a intentar al marcar la nómina como pagada.`;
+/** Nothing retries a paid run: the accountant adds it to the declaration. */
+const withholdingsFailedOnPayWarning = (problem: string) =>
+  `La nómina quedó pagada, pero su retención en la fuente sigue sin llegar a la declaración de retenciones. ${problem} La retención de esta nómina debe sumarla tu contador al presentar la declaración.`;
 
-/** Concepto de retefuente laboral sembrado por withholding-tax.seed.ts */
-const LABOR_WITHHOLDING_CONCEPT_CODE = 'RTE_SALARIOS';
+const normalizeConceptName = (name: string | null | undefined) =>
+  (name ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
 
 const PAYROLL_RUN_INCLUDE = {
   store: {
@@ -632,22 +650,25 @@ export class PayrollFlowService {
    *
    * Failures are logged and swallowed: the DIAN acceptance already happened
    * and must never be rolled back because of a fiscal bookkeeping error.
+   *
+   * Returns null when nothing is left to record, or (QUI-1417) what prevented
+   * it, in Spanish, for the notice.
    */
   private async persistAcceptedRunWithholdings(
     run: any,
     previous_dian_status: string | null | undefined,
-  ): Promise<boolean> {
-    if (previous_dian_status === 'accepted') return true;
+  ): Promise<string | null> {
+    if (previous_dian_status === 'accepted') return null;
     // Already booked (on approval for a store that does not transmit,
     // P-FQ3.1 = A, or regularized): the rows exist, do not repeat. The run's
     // own marker is the key — the accrual entry can exist without
     // withholdings (pay before DIAN) or be missing while withholdings exist
     // (accrual flow disabled).
-    if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return true;
+    if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return null;
     const has_retention = (run.payroll_items || []).some(
       (item: any) => Number(item?.deductions?.retention || 0) > 0,
     );
-    if (!has_retention) return true;
+    if (!has_retention) return null;
 
     try {
       await this.prisma.$transaction(async (tx: any) => {
@@ -677,7 +698,7 @@ export class PayrollFlowService {
           },
         });
       });
-      return true;
+      return null;
     } catch (error) {
       // Never revert the DIAN acceptance because of this side effect.
       this.logger.error(
@@ -685,7 +706,10 @@ export class PayrollFlowService {
           `they will be missing from the withholding declaration until backfilled. ${(error as Error).message}`,
         (error as Error).stack,
       );
-      return false;
+      return error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.WHT_CONCEPT_NOT_FOUND.code
+        ? error.message
+        : LABOR_WITHHOLDING_UNEXPECTED_ES;
     }
   }
 
@@ -705,33 +729,7 @@ export class PayrollFlowService {
 
     const year = new Date(run.period_start).getUTCFullYear();
 
-    // Labor concept: prefer the entity-specific concept, fall back to the
-    // organization-level default (accounting_entity_id=null, seeded).
-    const concept =
-      (await client.withholding_concepts.findFirst({
-        where: {
-          organization_id: run.organization_id,
-          accounting_entity_id: run.accounting_entity_id,
-          code: LABOR_WITHHOLDING_CONCEPT_CODE,
-          is_active: true,
-        },
-      })) ??
-      (await client.withholding_concepts.findFirst({
-        where: {
-          organization_id: run.organization_id,
-          accounting_entity_id: null,
-          code: LABOR_WITHHOLDING_CONCEPT_CODE,
-          is_active: true,
-        },
-      }));
-
-    if (!concept) {
-      throw new VendixHttpException(
-        ErrorCodes.WHT_CONCEPT_NOT_FOUND,
-        `Labor withholding concept '${LABOR_WITHHOLDING_CONCEPT_CODE}' not found for organization #${run.organization_id}. ` +
-          'Run the withholding-tax seed to create it.',
-      );
-    }
+    const concept = await this.resolveLaborConcept(client, run);
 
     // UVT of the period year, resolved by the same rule the calculation used.
     const uvt = await resolveUvt(client, {
@@ -788,6 +786,65 @@ export class PayrollFlowService {
       `Payroll run #${run.id}: persisted ${items.length} labor withholding calculation(s) for year ${year}`,
     );
     return booked_ids;
+  }
+
+  /**
+   * Labor concept of the run: the seeded code first (entity-specific, then the
+   * organization default with accounting_entity_id=null). QUI-1417: without it,
+   * the active retefuente concept created by hand with the name the notice
+   * asks for. Two of them are never guessed. Throws saying what is missing.
+   */
+  private async resolveLaborConcept(client: any, run: any): Promise<any> {
+    const seeded =
+      (await client.withholding_concepts.findFirst({
+        where: {
+          organization_id: run.organization_id,
+          accounting_entity_id: run.accounting_entity_id,
+          code: LABOR_WITHHOLDING_CONCEPT_CODE,
+          is_active: true,
+        },
+      })) ??
+      (await client.withholding_concepts.findFirst({
+        where: {
+          organization_id: run.organization_id,
+          accounting_entity_id: null,
+          code: LABOR_WITHHOLDING_CONCEPT_CODE,
+          is_active: true,
+        },
+      }));
+    if (seeded) return seeded;
+
+    const concepts: any[] = await client.withholding_concepts.findMany({
+      where: {
+        organization_id: run.organization_id,
+        withholding_type: 'retefuente',
+        OR: [
+          { accounting_entity_id: run.accounting_entity_id ?? null },
+          { accounting_entity_id: null },
+        ],
+      },
+      orderBy: { id: 'asc' },
+    });
+    const expected_name = normalizeConceptName(LABOR_WITHHOLDING_CONCEPT_NAME);
+    const named = concepts.filter(
+      (concept) => normalizeConceptName(concept.name) === expected_name,
+    );
+    const active = named.filter((concept) => concept.is_active);
+    if (active.length === 1) return active[0];
+
+    const inactive =
+      concepts.find(
+        (concept) =>
+          concept.code === LABOR_WITHHOLDING_CONCEPT_CODE && !concept.is_active,
+      ) ?? named.find((concept) => !concept.is_active);
+    throw new VendixHttpException(
+      ErrorCodes.WHT_CONCEPT_NOT_FOUND,
+      active.length > 1
+        ? LABOR_CONCEPT_AMBIGUOUS_ES
+        : inactive
+          ? laborConceptInactiveEs(inactive.name)
+          : LABOR_CONCEPT_MISSING_ES,
+    );
   }
 
   /** Read-only check shown before «Calcular»: figures of the period's year. */
@@ -922,7 +979,7 @@ export class PayrollFlowService {
     const can_transmit = await this.canTransmitPayroll(updated);
     if (can_transmit) return { ...updated, can_transmit };
 
-    const withholdings_booked = await this.persistAcceptedRunWithholdings(
+    const withholdings_problem = await this.persistAcceptedRunWithholdings(
       updated,
       null,
     );
@@ -939,8 +996,8 @@ export class PayrollFlowService {
     return {
       ...booked,
       can_transmit,
-      ...(!withholdings_booked && {
-        accounting_warnings: [PAYROLL_WITHHOLDINGS_PENDING_WARNING],
+      ...(withholdings_problem && {
+        accounting_warnings: [withholdingsPendingWarning(withholdings_problem)],
       }),
     };
   }
@@ -1046,8 +1103,8 @@ export class PayrollFlowService {
     // its approval could not book (or an approval from before this release).
     // The marker keeps it idempotent; the DIAN path books on acceptance.
     const can_transmit = await this.canTransmitPayroll(run);
-    const withholdings_booked = can_transmit
-      ? true
+    const withholdings_problem = can_transmit
+      ? null
       : await this.persistAcceptedRunWithholdings(run, run.dian_status);
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -1097,8 +1154,10 @@ export class PayrollFlowService {
     return {
       ...updated,
       can_transmit,
-      ...(!withholdings_booked && {
-        accounting_warnings: [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING],
+      ...(withholdings_problem && {
+        accounting_warnings: [
+          withholdingsFailedOnPayWarning(withholdings_problem),
+        ],
       }),
     };
   }
@@ -1186,7 +1245,7 @@ export class PayrollFlowService {
       ) {
         throw new VendixHttpException(
           ErrorCodes.WHT_CONCEPT_NOT_FOUND,
-          PAYROLL_WITHHOLDINGS_CONCEPT_MISSING_ES,
+          `No se pudo registrar la retención. ${error.message}`,
         );
       }
       throw error;

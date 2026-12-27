@@ -111,6 +111,8 @@ describe('PayrollFlowService fiscal accounting gate', () => {
           name: 'Salarios y pagos laborales',
           rate: 0.01,
         }),
+        // QUI-1417: read only when the seeded code is not there.
+        findMany: jest.fn().mockResolvedValue([]),
       },
       uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
       official_uvt_values: {
@@ -633,6 +635,115 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       expect(paid.accounting_warnings).toEqual([
         expect.stringContaining('sigue sin llegar a la declaración'),
       ]);
+    });
+
+    describe('QUI-1417 ($17): el concepto que pide el aviso, creado a mano', () => {
+      const manual = (overrides: any = {}) => ({
+        id: 41,
+        code: '365',
+        name: 'Salarios y pagos laborales',
+        rate: 0.01,
+        withholding_type: 'retefuente',
+        is_active: true,
+        ...overrides,
+      });
+      const setup = (concepts: any[]) => {
+        const created = createService(
+          withRetention({ status: 'approved', accounting_entry_id: 321 }),
+          null,
+          blockedPlan(),
+        );
+        created.prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+        created.prisma.withholding_concepts.findMany.mockResolvedValue(concepts);
+        return created;
+      };
+      const pay = (service: PayrollFlowService): Promise<any> =>
+        RequestContextService.run(ctx, () => service.pay(50));
+
+      it('se reconoce por su nombre aunque tenga otro código, y guarda la retención una vez', async () => {
+        const { service, prisma } = setup([
+          manual({ id: 40, name: 'Compras generales' }),
+          manual({ name: '  salarios y  Pagos Laborales ' }),
+        ]);
+
+        const paid = await pay(service);
+
+        expect(paid.accounting_warnings).toBeUndefined();
+        expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+        expect(prisma.withholding_calculations.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            concept_id: 41,
+            accounting_entity_id: 77,
+            role: 'practiced',
+            counterparty_type: 'employee',
+            withholding_type: 'retefuente',
+          }),
+        });
+        // Only this organization and entity (or its shared concepts).
+        expect(prisma.withholding_concepts.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              organization_id: 1,
+              withholding_type: 'retefuente',
+              OR: [{ accounting_entity_id: 77 }, { accounting_entity_id: null }],
+            },
+          }),
+        );
+      });
+
+      it('pagar dos veces no la repite', async () => {
+        const { service, prisma } = setup([manual()]);
+        let row: any = withRetention({ status: 'approved', accounting_entry_id: 321 });
+        prisma.payroll_runs.findFirst = jest.fn(async () => ({ ...row }));
+        prisma.payroll_runs.update = jest.fn(async ({ data }: any) => {
+          row = { ...row, ...data };
+          return { ...row };
+        });
+
+        await pay(service);
+        await expect(pay(service)).rejects.toMatchObject({
+          errorCode: 'PAYROLL_STATUS_001',
+        });
+
+        expect(row.applied_rules).toMatchObject({ withholdings_booked: true });
+        expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('una nómina anulada no guarda retención', async () => {
+        const { service, prisma } = setup([manual()]);
+        prisma.payroll_runs.findFirst.mockResolvedValue(
+          withRetention({ status: 'cancelled' }),
+        );
+
+        await expect(pay(service)).rejects.toMatchObject({
+          errorCode: 'PAYROLL_STATUS_001',
+        });
+        expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['sin concepto', [], 'Falta el concepto «Salarios y pagos laborales»: créalo con ese mismo nombre'],
+        ['inactivo', [manual({ is_active: false })], 'está inactivo: edítalo y actívalo'],
+        [
+          'el de la semilla inactivo',
+          [manual({ code: 'RTE_SALARIOS', is_active: false })],
+          'está inactivo: edítalo y actívalo',
+        ],
+        ['dos activos con el mismo nombre', [manual(), manual({ id: 42 })], 'Hay más de un concepto activo'],
+      ])('%s: no adivina y el aviso dice qué falta y dónde', async (_case, concepts, text) => {
+        const { service, prisma } = setup(concepts as any[]);
+
+        const paid = await pay(service);
+
+        expect(paid.status).toBe('paid');
+        expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+        expect(paid.accounting_warnings).toHaveLength(1);
+        expect(paid.accounting_warnings[0]).toContain(text);
+        expect(paid.accounting_warnings[0]).toContain(
+          'Contabilidad → Retenciones y declaraciones → Tipos de retención',
+        );
+        expect(paid.accounting_warnings[0]).not.toMatch(/RTE_SALARIOS|#\d/);
+      });
     });
 
     it('una tienda que transmite no reintenta retenciones al pagar (las registra la aceptación DIAN)', async () => {
