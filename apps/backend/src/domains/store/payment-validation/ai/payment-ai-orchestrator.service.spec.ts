@@ -240,7 +240,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       engine_path: 'primary',
       confidence: 0.91,
     });
-    expect(cls.explanation).toMatch(/^Coinciden el valor, la hora/);
+    expect(cls.explanation).toBe('No coincide el pagador. Coinciden el valor, la fecha y la cuenta de destino. Pagó desde Bancolombia.');
     expect(t.classifier.classify).toHaveBeenCalledWith(
       expect.objectContaining({ dedup_id: `payval:${STORE}:cls:order_payment:10:${SHA}:none` }),
     );
@@ -270,7 +270,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     t.classifier.classify.mockResolvedValue(clsOk('CONSISTENT', 'fallback', injected));
     await t.service.analyzePayment('order_payment:10');
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
-    expect(cls.explanation).toMatch(/^Coinciden el valor, la hora/);
+    expect(cls.explanation).toBe('No coincide el pagador. Coinciden el valor, la fecha y la cuenta de destino. Pagó desde Bancolombia.');
     expect(cls.explanation).not.toContain(injected);
     expect(cls.result.model_reason).toBe(injected);
   });
@@ -298,7 +298,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     await t.service.analyzePayment('order_payment:10');
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
     expect(cls.verdict).toBe('INCONSISTENT');
-    expect(cls.explanation).toMatch(/^No coincide el valor\./);
+    expect(cls.explanation).toMatch(/^No coinciden el valor y el pagador\./);
     expect(cls.result.model_verdict).toBe('CONSISTENT');
   });
 
@@ -403,7 +403,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(out).toEqual({ status: 'done', classification: 'failed', retryable: true });
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
     expect(cls).toMatchObject({ status: 'failed', engine_path: 'rules_only', verdict: null, error_code: 'provider_error' });
-    expect(cls.explanation).toMatch(/^Coinciden el valor, la hora/);
+    expect(cls.explanation).toBe('No coincide el pagador. Coinciden el valor, la fecha y la cuenta de destino. Pagó desde Bancolombia.');
     expect(t.analyses.rows.find((r) => r.kind === 'receipt_read').status).toBe('done');
   });
 

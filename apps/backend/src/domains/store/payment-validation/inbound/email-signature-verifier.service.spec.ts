@@ -265,7 +265,7 @@ describe('EmailSignatureVerifierService ARC', () => {
 /** T153: el banco firma con `an.`, y el proveedor que envía agrega su propia firma. */
 describe('Aviso real de Bancolombia: lo firma an.notificacionesbancolombia.com', () => {
   const AN = `an.${BANK}`;
-  const bank = { allowed_domains: SUPPORTED_BANKS.find((b) => b.key === 'bancolombia')!.sender_domains };
+  const bank = { allowed_domains: [...SUPPORTED_BANKS.find((b) => b.key === 'bancolombia')!.sender_domains] };
   const anKey = rsaKey();
   const senderKey = rsaKey();
   const h = ['from', 'reply-to', 'subject', 'to', 'mime-version', 'content-type'];
@@ -290,13 +290,13 @@ describe('Aviso real de Bancolombia: lo firma an.notificacionesbancolombia.com',
   });
 
   it('alterado, o firmado con otra llave a nombre del banco, no vale', async () => {
-    const altered = byBank(bySender(real)).replaceAll('$2,500.00', '$9,000.00');
+    const altered = byBank(bySender(real)).split('$2,500.00').join('$9,000.00');
     expect(await run(altered, bank)).toMatchObject({ verified: false });
     expect(await run(byBank(real, evilKey), bank)).toMatchObject({ verified: false, reason: 'dkim_signature_mismatch' });
   });
 
   it('otro subdominio, aunque firme bien, no se acepta', async () => {
-    const from = real.replaceAll(`@${AN}`, `@otro.${BANK}`);
+    const from = real.split(`@${AN}`).join(`@otro.${BANK}`);
     const msg = dkimSign(from, { d: `otro.${BANK}`, s: 'x', key: evilKey, h });
     expect(await run(msg, bank)).toMatchObject({ verified: false, reason: 'dkim_domain_not_allowed' });
   });
