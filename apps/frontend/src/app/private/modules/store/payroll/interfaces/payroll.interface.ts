@@ -565,6 +565,14 @@ export interface DianItemResult {
   /** Número y fecha con los que salió: los que cita su nota de ajuste. */
   document_number?: string;
   generation_date?: string;
+  /** Última nota aceptada: el documento vigente, que cita la siguiente nota. */
+  last_adjustment?: {
+    cune: string;
+    document_number: string;
+    generation_date: string;
+    /** '1' = reemplaza, '2' = elimina. */
+    adjustment_type: '1' | '2';
+  };
 }
 
 /** Envelope returned by POST runs/:id/send-dian. */
@@ -596,6 +604,8 @@ export interface DianAdjustmentProviderResult {
   cune?: string;
   xml?: string;
   message?: string;
+  document_number?: string;
+  generation_date?: string;
 }
 
 /** Envelope returned by the send-adjustment endpoint. */

@@ -127,6 +127,14 @@ export class PlatformPayrollDianService {
     return this.onConfig(id, () => this.test_set.requestCheck(id));
   }
 
+  confirmTestSet(id: number) {
+    return this.onConfig(id, () => this.test_set.confirmPortalApproval(id));
+  }
+
+  reopenTestSet(id: number) {
+    return this.onConfig(id, () => this.test_set.reopen(id));
+  }
+
   /** Only a payroll row of the platform: any other id is a 404. */
   private onConfig<T>(id: number, fn: (config: any) => Promise<T>): Promise<T> {
     return this.asPlatform(async () => {

@@ -237,7 +237,7 @@ export const PAYROLL_PLAN_NOTICE =
                   <div class="mt-2">
                     <app-button variant="primary" size="sm" (clicked)="onSendDian()" [loading]="dianLoading()">
                       <app-icon slot="icon" name="send" [size]="14" class="mr-1"></app-icon>
-                      {{ dianStatusView() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
+                      {{ dianVerdict() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
                     </app-button>
                   </div>
                 }
@@ -593,6 +593,7 @@ export const PAYROLL_PLAN_NOTICE =
       [isOpen]="employeeDetailOpen()"
       [item]="selectedItem"
       [runId]="payrollRun()?.id ?? null"
+      [runStatus]="payrollRun()?.status ?? null"
       (isOpenChange)="employeeDetailOpen.set($event)"
     ></vendix-payroll-item-detail>
   `,
@@ -650,16 +651,26 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return id != null ? (this.dianStatusByRun()[id] ?? null) : null;
   });
 
-  readonly dianAccepted = computed(
-    () => this.dianStatusView()?.dian_status?.status === 'accepted',
-  );
+  /**
+   * Veredicto de TODA la nómina, guardado en la corrida. La consulta a la DIAN
+   * habla de un solo documento: con un envío parcial no basta.
+   */
+  protected readonly dianVerdict = computed(() => {
+    const saved = this.payrollRun()?.dian_status;
+    return saved === 'accepted' || saved === 'rejected'
+      ? saved
+      : this.dianStatusView()?.dian_status?.status;
+  });
+
+  readonly dianAccepted = computed(() => this.dianVerdict() === 'accepted');
 
   readonly dianCune = computed<string | null>(
-    () => this.dianStatusView()?.dian_status?.cune ?? null,
+    () =>
+      this.dianStatusView()?.dian_status?.cune ?? this.payrollRun()?.cune ?? null,
   );
 
   readonly dianBadge = computed<{ label: string; variant: BadgeVariant }>(() => {
-    const status = this.dianStatusView()?.dian_status?.status;
+    const status = this.dianVerdict();
     switch (status) {
       case 'accepted':
         return { label: 'Aceptado', variant: 'success' };

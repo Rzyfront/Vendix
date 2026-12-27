@@ -20,7 +20,7 @@ const SETTINGS = {
   start_number: 1,
 };
 
-type Verdict = 'accept' | 'reject' | 'wait' | 'set_accepted';
+type Verdict = 'accept' | 'reject' | 'wait' | 'set_accepted' | 'set_rejected';
 
 function setup() {
   const row: any = {
@@ -76,9 +76,18 @@ function setup() {
     dian_configurations: {
       findFirst: jest.fn(async () => structuredClone(row)),
       update: jest.fn(async ({ data }: any) =>
-        Object.assign(row, structuredClone(data)),
+        Object.assign(row, data, { enablement_evidence: null }),
       ),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const open =
+          row.environment === where.environment &&
+          row.test_set_id === where.test_set_id &&
+          !where.enablement_status.notIn.includes(row.enablement_status);
+        if (open) Object.assign(row, structuredClone(data));
+        return { count: open ? 1 : 0 };
+      }),
     },
+    dian_audit_logs: { findFirst: jest.fn(async (): Promise<any> => null) },
   };
   const prisma: any = {
     withoutScope: () => unscoped,
@@ -115,7 +124,7 @@ function setup() {
         error_messages: [
           verdict === 'reject'
             ? 'Regla: NIE024, Rechazo: CUNE no corresponde'
-            : `Set de prueba con identificador ${UUID} se encuentra Aceptado.`,
+            : `Set de prueba con identificador ${UUID} se encuentra ${verdict === 'set_accepted' ? 'Aceptado' : 'Rechazado'}.`,
         ],
       };
     }),
@@ -167,7 +176,7 @@ function setup() {
   const send = (settings = SETTINGS) =>
     service.advance({ config_id: 7, settings });
   const numbers = () => row.last_test_result.documents.map((d: any) => d.number);
-  return { row, soap, sent, verdicts, service, dian_config, queue, events, send, numbers };
+  return { row, unscoped, soap, sent, verdicts, service, dian_config, queue, events, send, numbers };
 }
 
 describe('PayrollTestSetService', () => {
@@ -178,7 +187,7 @@ describe('PayrollTestSetService', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it('sends what the portal asks with fictional data and its own consecutive, and activates', async () => {
+  it('sends what the portal asks with fictional data and its own consecutive', async () => {
     const t = setup();
     await t.send();
 
@@ -199,10 +208,14 @@ describe('PayrollTestSetService', () => {
     // The invoice re-poll acts on rows with a top-level ZipKey.
     expect(t.row.last_test_result.zip_key).toBeUndefined();
 
-    expect(t.row.enablement_evidence).toMatchObject({ success: true });
-    expect(t.row.enablement_evidence.history).toBeUndefined();
-    expect(t.dian_config.promoteToProduction).toHaveBeenCalledWith(7);
-    expect(t.row.enablement_status).toBe('enabled');
+    // Accepted documents are not the approval of the set.
+    expect(t.dian_config.promoteToProduction).not.toHaveBeenCalled();
+    expect(t.row.enablement_status).toBe('testing');
+    expect((await t.service.getView(7)).run).toMatchObject({
+      awaiting_portal: true,
+      waiting: false,
+      stop_reason: expect.stringContaining('Habilitado'),
+    });
 
     // Local aid: PAYROLL_XML_DIR=/tmp/x leaves the XML to check with the XSD.
     if (process.env.PAYROLL_XML_DIR) {
@@ -233,7 +246,6 @@ describe('PayrollTestSetService', () => {
 
     await t.send();
     expect(t.numbers().slice(1, 5)).toEqual(['NEP2', 'NEP3', 'NEP4', 'NEP5']);
-    expect(t.row.enablement_status).toBe('enabled');
   });
 
   it('keeps what was accepted: a resend only completes what is missing', async () => {
@@ -257,7 +269,6 @@ describe('PayrollTestSetService', () => {
     t.verdicts[0] = 'accept';
     await t.service.advance({ config_id: 7 });
     expect(t.numbers()).toHaveLength(8);
-    expect(t.row.enablement_status).toBe('enabled');
   });
 
   it('the set already accepted by the DIAN counts as approved', async () => {
@@ -266,6 +277,87 @@ describe('PayrollTestSetService', () => {
     await t.send();
     expect(t.numbers()).toEqual(['NEP1']);
     expect(t.dian_config.promoteToProduction).toHaveBeenCalled();
+    expect(t.row.enablement_status).toBe('enabled');
+    expect(t.row.enablement_evidence).toMatchObject({ success: true });
+    expect(t.row.enablement_evidence.history).toBeUndefined();
+    // The DIAN said it: nobody can undo it by hand.
+    await expect(t.service.reopen(7)).rejects.toMatchObject({
+      errorCode: 'DIAN_TEST_SET_006',
+    });
+  });
+
+  it('M1: lowering the quantities approves nothing without the DIAN or the portal', async () => {
+    const t = setup();
+    t.verdicts.push('accept', 'reject', 'reject', 'reject');
+    await t.send();
+    await t.send({ ...SETTINGS, required_payrolls: 1, required_adjustments: 0 });
+    expect(t.dian_config.promoteToProduction).not.toHaveBeenCalled();
+    expect(t.numbers()).toHaveLength(4);
+
+    // The portal asks for more: the rest can still be sent.
+    await t.send();
+    expect(t.numbers()).toHaveLength(11);
+  });
+
+  it('M1: a set the DIAN rejected stays rejected until there is another TestSetId', async () => {
+    const t = setup();
+    t.verdicts.push('set_rejected');
+    await t.send();
+    await t.send({ ...SETTINGS, required_payrolls: 1, required_adjustments: 0 });
+    expect(t.numbers()).toHaveLength(1);
+    expect(t.row.last_test_result.set_verdict).toBe('rejected');
+    await expect(t.service.requestSend(7, SETTINGS)).rejects.toMatchObject({
+      errorCode: 'DIAN_TEST_SET_004',
+    });
+    await expect(t.service.confirmPortalApproval(7)).rejects.toMatchObject({
+      errorCode: 'DIAN_TEST_SET_004',
+    });
+
+    t.row.test_set_id = OTHER_UUID;
+    await t.send();
+    expect(t.row.last_test_result.set_verdict).toBeNull();
+    expect(t.numbers()).toHaveLength(8);
+  });
+
+  it('M1: the person confirms the portal, and a mistake can be undone', async () => {
+    const t = setup();
+    await expect(t.service.confirmPortalApproval(7)).rejects.toMatchObject({
+      errorCode: 'DIAN_TEST_SET_004',
+    });
+    await t.send();
+    const approved = await t.service.confirmPortalApproval(7);
+    expect(approved.activation).toMatchObject({
+      enabled: true,
+      confirmed_by_person: true,
+    });
+    expect(t.row.enablement_evidence).toMatchObject({ success: true });
+
+    t.unscoped.dian_audit_logs.findFirst.mockResolvedValueOnce({ id: 1 });
+    await expect(t.service.reopen(7)).rejects.toMatchObject({
+      errorCode: 'DIAN_TEST_SET_006',
+    });
+
+    const reopened = await t.service.reopen(7);
+    expect(reopened).toMatchObject({
+      environment: 'test',
+      activation: { passed: false, confirmed_by_person: false },
+      run: { awaiting_portal: true },
+    });
+    expect(t.row.last_test_result.success).toBeUndefined();
+  });
+
+  it('m1: an enablement inherited during the send is not overwritten', async () => {
+    const t = setup();
+    t.soap.sendTestSetAsync.mockImplementationOnce(async () => {
+      Object.assign(t.row, {
+        environment: 'production',
+        enablement_status: 'enabled',
+      });
+      return { success: true, zip_key: 'zip-1', status_message: '' };
+    });
+    await t.send();
+    expect(t.row.enablement_status).toBe('enabled');
+    expect(t.soap.sendTestSetAsync).toHaveBeenCalledTimes(1);
   });
 
   it('another TestSetId starts over without repeating numbers', async () => {
@@ -284,9 +376,10 @@ describe('PayrollTestSetService', () => {
     const t = setup();
     t.dian_config.promoteToProduction.mockRejectedValueOnce(new Error('faltan'));
     await t.send();
-    expect((await t.service.getView(7)).activation).toEqual({
+    expect((await t.service.confirmPortalApproval(7)).activation).toEqual({
       passed: true,
       enabled: false,
+      confirmed_by_person: true,
       missing: [{ key: 'certificate_expiry', label: 'Certificado vigente' }],
     });
   });

@@ -49,6 +49,8 @@ export interface PayrollTestSetView {
         pending: number;
         waiting: boolean;
         set_verdict: 'accepted' | 'rejected' | null;
+        /** Todo aceptado: falta confirmar que el portal muestra «Habilitado». */
+        awaiting_portal: boolean;
         stop_reason: string | null;
         executed_at: string | null;
         checked_at: string | null;
@@ -59,6 +61,8 @@ export interface PayrollTestSetView {
     passed: boolean;
     enabled: boolean;
     missing: Array<{ key: string; label: string }>;
+    /** Aprobada por confirmación de una persona: se puede reabrir. */
+    confirmed_by_person: boolean;
   };
 }
 
@@ -625,6 +629,22 @@ export class DianConfigApiService {
   checkPayrollTestSet(config_id: number): Observable<ApiResponse<PayrollTestSetView>> {
     return this.http.post<ApiResponse<PayrollTestSetView>>(
       this.getApiUrl(`dian-config/${config_id}/payroll-test-set/check`),
+      {},
+    );
+  }
+
+  /** La persona confirma que el portal de la DIAN ya muestra «Habilitado». */
+  confirmPayrollTestSet(config_id: number): Observable<ApiResponse<PayrollTestSetView>> {
+    return this.http.post<ApiResponse<PayrollTestSetView>>(
+      this.getApiUrl(`dian-config/${config_id}/payroll-test-set/confirm`),
+      {},
+    );
+  }
+
+  /** Deshace esa confirmación. */
+  reopenPayrollTestSet(config_id: number): Observable<ApiResponse<PayrollTestSetView>> {
+    return this.http.post<ApiResponse<PayrollTestSetView>>(
+      this.getApiUrl(`dian-config/${config_id}/payroll-test-set/reopen`),
       {},
     );
   }

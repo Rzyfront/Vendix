@@ -36,7 +36,7 @@ function view(over: Partial<PayrollTestSetView> = {}): PayrollTestSetView {
     },
     running: false,
     run: null,
-    activation: { passed: false, enabled: false, missing: [] },
+    activation: { passed: false, enabled: false, missing: [], confirmed_by_person: false },
     ...over,
   };
 }
@@ -54,6 +54,7 @@ const RUN: NonNullable<PayrollTestSetView['run']> = {
   pending: 0,
   waiting: false,
   set_verdict: null,
+  awaiting_portal: false,
   stop_reason: 'La DIAN rechazó documentos.',
   executed_at: null,
   checked_at: null,
@@ -81,6 +82,7 @@ describe('DianPayrollEnablementComponent', () => {
         'getDianConfigs',
         'getPayrollTestSet',
         'sendPayrollTestSet',
+        'confirmPayrollTestSet',
         'createPayrollDianConfig',
         'capabilities',
         'getEnablementInheritance',
@@ -91,6 +93,7 @@ describe('DianPayrollEnablementComponent', () => {
     api.getDianConfigs.and.returnValue(of({ data: configs }));
     api.getPayrollTestSet.and.returnValue(of({ success: true, data }));
     api.sendPayrollTestSet.and.returnValue(of({ success: true, data }));
+    api.confirmPayrollTestSet.and.returnValue(of({ success: true, data }));
     api.getEnablementInheritance.and.returnValue(
       of({ success: true, data: { available: false } as DianEnablementInheritance }),
     );
@@ -175,10 +178,22 @@ describe('DianPayrollEnablementComponent', () => {
   it('once approved it offers activation and no more tests', async () => {
     await mount(
       [CONFIG],
-      view({ run: RUN, activation: { passed: true, enabled: false, missing: [] } }),
+      view({ run: RUN, activation: { passed: true, enabled: false, missing: [], confirmed_by_person: false } }),
     );
     expect(text()).toContain('Activar nómina electrónica');
     expect(el().querySelector('[data-testid="payroll-test-set"] form')).toBeNull();
+  });
+
+  it('with everything accepted it asks what the portal says before activating', async () => {
+    await mount([CONFIG], view({ run: { ...RUN, awaiting_portal: true } }));
+    el().querySelector<HTMLElement>('[data-testid="payroll-confirm-portal"] button')!.click();
+    await settle();
+    expect(api.confirmPayrollTestSet).not.toHaveBeenCalled();
+    expect(text()).toContain('Confirma solo si en el portal');
+
+    (fixture.componentInstance as unknown as { runConfirmed: (a: string) => void })
+      .runConfirmed('portal');
+    expect(api.confirmPayrollTestSet).toHaveBeenCalledOnceWith(9);
   });
 
   it('creates the payroll configuration with the NIT already registered', async () => {

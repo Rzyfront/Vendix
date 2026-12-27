@@ -66,6 +66,21 @@ const DOCUMENT_STATUS: Readonly<
   send_error: { label: 'No llegó', variant: 'error' },
 };
 
+const CONFIRM_TEXTS = {
+  portal: {
+    title: 'Confirmar habilitación',
+    message:
+      'Confirma solo si en el portal de la DIAN tu nómina electrónica aparece «Habilitado». Vendix la activa y tus nóminas reales se envían a la DIAN.',
+    button: 'Sí, está habilitada',
+  },
+  reopen: {
+    title: 'Reabrir el set de pruebas',
+    message:
+      'La nómina electrónica se desactiva y podrás enviar las pruebas que falten. Si aprobaste nóminas mientras estuvo activa, revierte su aprobación y apruébalas de nuevo para que se registre su asiento.',
+    button: 'Reabrir',
+  },
+} as const;
+
 /** Prefijos de la nómina real: una prueba nunca los usa. */
 const REAL_PREFIXES = ['NE', 'NA', 'NEA'];
 
@@ -211,7 +226,7 @@ function quantity(min: number, max: number) {
             (uploaded)="onConfigChanged()"
           />
           <!-- Sólo aparece si otro software del mismo NIT ya está habilitado. -->
-          @if (!passed()) {
+          @if (!passed() && !view()?.running) {
             <app-dian-enablement-inheritance-panel
               [configId]="row.id"
               (inherited)="onConfigChanged()"
@@ -273,9 +288,25 @@ function quantity(min: number, max: number) {
                   </div>
                 </dl>
                 @if (!passed() && !v.running && run.stop_reason) {
-                  <app-alert-banner variant="warning" icon="alert-triangle">
+                  <app-alert-banner
+                    [variant]="run.awaiting_portal ? 'info' : 'warning'"
+                    [icon]="run.awaiting_portal ? 'info' : 'alert-triangle'"
+                  >
                     {{ run.stop_reason }}
                   </app-alert-banner>
+                }
+                @if (run.awaiting_portal && !v.running && canActivate()) {
+                  <div>
+                    <app-button
+                      size="sm"
+                      customClasses="w-full sm:w-auto"
+                      data-testid="payroll-confirm-portal"
+                      [disabled]="busy()"
+                      (clicked)="confirming.set('portal')"
+                    >
+                      El portal ya muestra «Habilitado»
+                    </app-button>
+                  </div>
                 }
               }
 
@@ -460,8 +491,22 @@ function quantity(min: number, max: number) {
                 }
               } @else {
                 <p class="text-xs text-[var(--color-text-secondary)]">
-                  Se activa sola cuando la DIAN apruebe el set de pruebas.
+                  Se activa cuando la DIAN apruebe el set de pruebas.
                 </p>
+              }
+              @if (v.activation.confirmed_by_person && canActivate()) {
+                <div>
+                  <app-button
+                    size="sm"
+                    variant="outline"
+                    customClasses="w-full sm:w-auto"
+                    data-testid="payroll-reopen"
+                    [disabled]="busy()"
+                    (clicked)="confirming.set('reopen')"
+                  >
+                    Reabrir el set de pruebas
+                  </app-button>
+                </div>
               }
             </div>
           </app-card>
@@ -480,6 +525,17 @@ function quantity(min: number, max: number) {
         (cancel)="confirmingSend.set(false)"
       />
     }
+    @if (confirming(); as action) {
+      <app-confirmation-modal
+        [isOpen]="true"
+        [title]="confirmTexts[action].title"
+        [message]="confirmTexts[action].message"
+        [confirmText]="confirmTexts[action].button"
+        cancelText="Cancelar"
+        (confirm)="runConfirmed(action)"
+        (cancel)="confirming.set(null)"
+      />
+    }
   `,
 })
 export class DianPayrollEnablementComponent implements OnInit {
@@ -493,6 +549,7 @@ export class DianPayrollEnablementComponent implements OnInit {
   readonly changed = output<void>();
 
   protected readonly documentStatus = DOCUMENT_STATUS;
+  protected readonly confirmTexts = CONFIRM_TEXTS;
 
   protected readonly loading = signal(true);
   protected readonly loadError = signal<string | null>(null);
@@ -506,6 +563,7 @@ export class DianPayrollEnablementComponent implements OnInit {
   protected readonly sending = signal(false);
   protected readonly activating = signal(false);
   protected readonly confirmingSend = signal(false);
+  protected readonly confirming = signal<'portal' | 'reopen' | null>(null);
   private readonly submittedData = signal(false);
 
   protected readonly dataForm = new FormGroup({
@@ -715,6 +773,21 @@ export class DianPayrollEnablementComponent implements OnInit {
     );
   }
 
+  protected runConfirmed(action: 'portal' | 'reopen'): void {
+    this.confirming.set(null);
+    const config = this.config();
+    if (!config || this.busy()) return;
+    this.request(
+      action === 'portal'
+        ? this.api.confirmPayrollTestSet(config.id)
+        : this.api.reopenPayrollTestSet(config.id),
+      action === 'portal'
+        ? 'No se pudo confirmar la habilitación.'
+        : 'No se pudo reabrir el set de pruebas.',
+      () => this.changed.emit(),
+    );
+  }
+
   protected activate(): void {
     const config = this.config();
     if (!config || this.busy()) return;
@@ -752,12 +825,14 @@ export class DianPayrollEnablementComponent implements OnInit {
   private request(
     request$: Observable<{ data: PayrollTestSetView }>,
     fallback: string,
+    done?: () => void,
   ): void {
     this.sending.set(true);
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (response) => {
         this.sending.set(false);
         this.applyView(response.data);
+        done?.();
       },
       error: (error: unknown) => {
         this.sending.set(false);

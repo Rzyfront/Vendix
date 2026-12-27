@@ -98,6 +98,8 @@ describe('PayrollFlowService fiscal accounting gate', () => {
             ...data,
           }),
         ),
+        // The run is free to be sent (`withSendClaim`).
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       payroll_items: {
         update: jest.fn().mockResolvedValue({}),
@@ -148,6 +150,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     };
     const dianProvider = {
       sendPayroll: jest.fn(),
+      sendAdjustment: jest.fn(),
       checkStatus: jest.fn(),
     };
 
@@ -171,6 +174,130 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       dianConfigurations,
     };
   };
+
+  describe('QUI-1427: sending again to the DIAN', () => {
+    const inStore = <T>(fn: () => Promise<T>) =>
+      RequestContextService.run(
+        { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+        fn,
+      );
+    const employee = (id: number, document: string, over: any = {}) => {
+      const [base] = runFixture().payroll_items;
+      return {
+        ...base,
+        id,
+        employee: { ...base.employee, id, document_number: document },
+        ...over,
+      };
+    };
+    const accepted = employee(1, '111', {
+      dian_status: 'accepted',
+      cune: 'cune-1',
+      provider_response: {
+        employee_document: '111',
+        success: true,
+        cune: 'cune-1',
+        document_number: 'NE1',
+        generation_date: '2026-12-01',
+      },
+    });
+
+    it('M3: only what the DIAN has not accepted goes out, and the acceptance stays', async () => {
+      const run = runFixture({
+        dian_status: 'rejected',
+        send_status: 'sent_error',
+        cune: 'cune-1',
+        payroll_items: [accepted, employee(2, '222', { dian_status: 'rejected' })],
+      });
+      const { service, dianProvider, prisma } = createService(run);
+      const result = { employee_document: '222', success: true, cune: 'cune-2' };
+      dianProvider.sendPayroll.mockImplementation(async ({ on_result }: any) => {
+        await on_result(result);
+        return { success: true, tracking_id: 't', cune: 'cune-2', raw_response: { results: [result] } };
+      });
+
+      const response = await inStore(() => service.sendToDian(run.id));
+
+      const [{ items }] = dianProvider.sendPayroll.mock.calls[0];
+      expect(items.map((i: any) => i.document_number)).toEqual(['222']);
+      expect(prisma.payroll_items.update).toHaveBeenCalledTimes(1);
+      expect(prisma.payroll_items.update.mock.calls[0][0].where).toEqual({ id: 2 });
+      expect(response.payroll_run).toMatchObject({ status: 'sent', dian_status: 'accepted', cune: 'cune-1' });
+      expect(response.dian_summary).toMatchObject({ total_items: 2, sent: 2, failed: 0 });
+    });
+
+    it('M3: a partial rejection is saved with a status that exists', async () => {
+      const run = runFixture();
+      const { service, dianProvider } = createService(run);
+      dianProvider.sendPayroll.mockResolvedValue({
+        success: false,
+        tracking_id: '',
+        raw_response: { results: [{ employee_document: '123', success: false, message: 'x' }] },
+      });
+      const { payroll_run } = await inStore(() => service.sendToDian(run.id));
+      expect(payroll_run).toMatchObject({ status: 'approved', send_status: 'sent_error' });
+    });
+
+    it('M3: a second send at the same time, or of an accepted run, sends nothing', async () => {
+      const busy = createService(runFixture());
+      busy.prisma.payroll_runs.updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(inStore(() => busy.service.sendToDian(50))).rejects.toMatchObject({
+        errorCode: 'PAYROLL_STATUS_001',
+      });
+      expect(busy.dianProvider.sendPayroll).not.toHaveBeenCalled();
+
+      const done = createService(runFixture({ status: 'paid', dian_status: 'accepted' }));
+      await expect(inStore(() => done.service.sendToDian(50))).rejects.toMatchObject({
+        errorCode: 'PAYROLL_STATUS_001',
+      });
+      expect(done.dianProvider.sendPayroll).not.toHaveBeenCalled();
+    });
+
+    it('M3: a send that breaks gives the run back', async () => {
+      const { service, dianProvider, prisma } = createService(runFixture({ send_status: 'not_applicable' }));
+      dianProvider.sendPayroll.mockRejectedValue(new Error('sin certificado'));
+      await expect(inStore(() => service.sendToDian(50))).rejects.toThrow('sin certificado');
+      expect(prisma.payroll_runs.updateMany).toHaveBeenLastCalledWith({
+        where: { id: 50, send_status: 'sending' },
+        data: { send_status: 'not_applicable' },
+      });
+    });
+
+    it('m3: the second note cites the first one, and a deleted payment takes no more', async () => {
+      const run = runFixture({ status: 'sent', send_status: 'sent_ok', payroll_items: [accepted] });
+      const { service, dianProvider, prisma } = createService(run);
+      const typed = {
+        cune: 'cune-1',
+        document_number: 'otro',
+        generation_date: '2020-01-01',
+        adjustment_type: '1' as const,
+      };
+      dianProvider.sendAdjustment.mockResolvedValue({
+        success: true,
+        cune: 'cune-note',
+        document_number: 'NA101',
+        generation_date: '2026-12-05',
+      });
+      await inStore(() => service.sendAdjustment(50, 1, typed));
+      expect(dianProvider.sendAdjustment.mock.calls[0][2]).toMatchObject({ document_number: 'NE1' });
+
+      const { provider_response } = prisma.payroll_items.update.mock.calls[0][0].data;
+      expect(provider_response).toMatchObject({ cune: 'cune-1', document_number: 'NE1' });
+      run.payroll_items = [{ ...accepted, provider_response }];
+      await inStore(() => service.sendAdjustment(50, 1, typed));
+      expect(dianProvider.sendAdjustment.mock.calls[1][2]).toMatchObject({
+        cune: 'cune-note',
+        document_number: 'NA101',
+        generation_date: '2026-12-05',
+      });
+
+      provider_response.last_adjustment.adjustment_type = '2';
+      await expect(inStore(() => service.sendAdjustment(50, 1, typed))).rejects.toMatchObject({
+        errorCode: 'PAYROLL_STATUS_001',
+      });
+      expect(dianProvider.sendAdjustment).toHaveBeenCalledTimes(2);
+    });
+  });
 
   it('does not create fiscal accounting entries when payroll is only approved internally', async () => {
     const run = runFixture({ status: 'calculated' });

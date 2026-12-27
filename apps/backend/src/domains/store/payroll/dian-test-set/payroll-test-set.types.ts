@@ -89,6 +89,8 @@ export interface PayrollTestSetState {
   stop_reason: string | null;
   /** What the DIAN said about the whole set, when it said so. */
   set_verdict: 'accepted' | 'rejected' | null;
+  /** Who said the DIAN portal already shows the company as «Habilitado». */
+  portal_confirmation?: { user_id: number | null; confirmed_at: string };
   documents: PayrollTestDocumentRecord[];
   /** Previous sets of this configuration (another TestSetId). */
   history: unknown[];

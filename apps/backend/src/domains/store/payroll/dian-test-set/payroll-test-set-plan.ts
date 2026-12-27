@@ -34,9 +34,12 @@ export function countPayrollTestSet(
   };
 }
 
-/** The portal approves on ACCEPTED documents, so resends add up. */
-export function isPayrollTestSetPassed(state: PayrollTestSetState): boolean {
-  if (state.set_verdict) return state.set_verdict === 'accepted';
+/**
+ * Everything the person asked for was accepted; resends add up. It is NOT an
+ * approval: the quantities are typed by hand, and only the DIAN (its verdict on
+ * the set, or its portal) says whether the company is enabled.
+ */
+export function isPayrollTestSetComplete(state: PayrollTestSetState): boolean {
   const counts = countPayrollTestSet(state);
   return (
     counts.accepted_payrolls >= state.required_payrolls &&
@@ -76,11 +79,11 @@ export function startPayrollTestRun(
     run: (stored?.run ?? 0) + 1,
     auto_continue: true,
     stop_reason: null,
-    set_verdict: null,
     executed_at: null,
     checked_at: null,
   };
   if (stored?.test_set_id === test_set_id) {
+    // A verdict of the DIAN on this TestSetId stands: only another one clears it.
     return { ...stored, ...base, executed_at: stored.executed_at };
   }
   const { history = [], ...archived } = (stored ??
@@ -88,6 +91,7 @@ export function startPayrollTestRun(
   const had_result = stored ? stored.documents.length > 0 : previous != null;
   return {
     ...base,
+    set_verdict: null,
     documents: [],
     history: had_result ? [...history, stored ? archived : previous] : history,
   };

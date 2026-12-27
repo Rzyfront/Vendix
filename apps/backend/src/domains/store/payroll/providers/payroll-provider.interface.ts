@@ -21,6 +21,17 @@ export interface PayrollStatusResponse {
   raw_response?: Record<string, any>;
 }
 
+/** What the DIAN answered about one employee's document. */
+export interface PayrollItemResult {
+  employee_document: string;
+  success: boolean;
+  cune?: string;
+  message?: string;
+  /** Number and date an adjustment note must cite. */
+  document_number?: string;
+  generation_date?: string;
+}
+
 /** One payroll item as the provider receives it. */
 export interface PayrollProviderItem {
   /** Own, permanent consecutive of the electronic document. */
@@ -53,6 +64,8 @@ export interface PayrollProviderAdapter {
     period_start: Date;
     period_end: Date;
     items: PayrollProviderItem[];
+    /** Called after each document, so an interruption loses no answer. */
+    on_result?: (result: PayrollItemResult) => Promise<void>;
   }): Promise<PayrollProviderResponse>;
 
   /**

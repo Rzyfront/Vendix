@@ -111,6 +111,7 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 
 - A test set never sends sales invoices for another configuration type, and never spends real numbering, even unused. `BE/dian-config/test-set/dian-test-set.registry.ts` enforces it on enqueue AND in the worker (`DIAN_TEST_SET_011` type without a set, `DIAN_TEST_SET_012` numbering not of that document or not a test range).
 - New type: add `<type>-test-set.executor.ts` in that folder, register it in `DIAN_TEST_SET_EXECUTORS` and mirror its rule in `shared/components/dian/dian-test-set-rules.ts`. Do not touch the invoice set. The executor reserves its own numbering and writes its own result; common guards already ran.
+- **Payroll is the exception (QUI-1427):** it uses no resolution, so it is NOT in the registry. Its set lives in `apps/backend/src/domains/store/payroll/dian-test-set/` (own queue, documents and consecutive) with the guide `app-dian-payroll-enablement`. Accepted documents never approve the set by themselves: only the DIAN verdict or a person confirming that the portal shows «Habilitado» (`confirm`, undone with `reopen`).
 - "Test numbering" is decided by the RANGE (`isWithinHabilitationRange`), not by the resolution number or prefix.
 
 ## Review

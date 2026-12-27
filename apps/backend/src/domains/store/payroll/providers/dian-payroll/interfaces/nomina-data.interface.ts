@@ -120,6 +120,8 @@ export interface NominaDeduccionesData {
   subsistence_fund_pct?: number;
   subsistence_fund_amount?: number;
   retention?: number;
+  /** Payroll advances discounted in this payment (`Anticipos`). */
+  advances?: number;
   /** Other deductions */
   other_deductions?: Array<{
     description: string;

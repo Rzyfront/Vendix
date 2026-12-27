@@ -138,6 +138,48 @@ describe('DianPayrollProvider', () => {
     });
   });
 
+  it('M2: an advance goes to the DIAN as a deduction, and a different net pay is not sent', async () => {
+    const item = {
+      payroll_item_id: 302,
+      employee_id: 1,
+      employee_code: 'E1',
+      document_type: 'CC',
+      document_number: '123456',
+      first_name: 'Ana',
+      last_name: 'Ruiz',
+      hire_date: '2025-01-01',
+      base_salary: 2000000,
+      worked_days: 30,
+      earnings: {},
+      deductions: { health: 80000, pension: 80000, advance_deduction: 100000 },
+      employer_costs: {},
+      net_pay: 1740000,
+    };
+    const run = {
+      payroll_run_id: 5,
+      payroll_number: 'NOM-2026-0001',
+      period_start: new Date('2026-11-01T00:00:00Z'),
+      period_end: new Date('2026-11-30T00:00:00Z'),
+    };
+    const on_result = jest.fn(async () => undefined);
+    const ok = await provider.sendPayroll({ ...run, items: [item], on_result });
+    expect(ok.xml_document).toContain('<Anticipo>100000.00</Anticipo>');
+    expect(ok.xml_document).toContain('<DeduccionesTotal>260000.00</DeduccionesTotal>');
+    expect(ok.xml_document).toContain('<ComprobanteTotal>1740000.00</ComprobanteTotal>');
+    expect(on_result).toHaveBeenCalledWith(
+      expect.objectContaining({ employee_document: '123456', success: true }),
+    );
+
+    soap.sendNominaSync.mockClear();
+    const bad = await provider.sendPayroll({
+      ...run,
+      items: [{ ...item, net_pay: 1700000 }],
+    });
+    expect(bad.success).toBe(false);
+    expect(bad.raw_response?.results[0].message).toContain('no se envió');
+    expect(soap.sendNominaSync).not.toHaveBeenCalled();
+  });
+
   it('adjustment: own consecutive that moves on with each note of the same payment', async () => {
     auditFind.mockResolvedValue([
       { document_number: 'NA30101' },

@@ -366,6 +366,10 @@ function appendDeducciones(
     node.ele('FondoSP').att(fund);
   }
 
+  if (deductions.advances) {
+    node.ele('Anticipos').ele('Anticipo').txt(money(deductions.advances));
+  }
+
   if (deductions.other_deductions?.length) {
     const group = node.ele('OtrasDeducciones');
     for (const other of deductions.other_deductions) {

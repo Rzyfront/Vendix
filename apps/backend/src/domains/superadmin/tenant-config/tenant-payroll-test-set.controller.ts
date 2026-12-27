@@ -90,6 +90,36 @@ export class TenantPayrollTestSetController {
     );
   }
 
+  @Post('confirm')
+  @Permissions('superadmin:tenants:dian:promote')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Confirmar que el portal muestra «Habilitado»' })
+  async confirm(
+    @Req() req: RequestWithUser,
+    @Param('scope') scope: TenantScopeSegment,
+    @Param('tenantId', ParseIntPipe) tenantId: number,
+    @Param('configId', ParseIntPipe) configId: number,
+  ) {
+    return this.run(req, scope, tenantId, () =>
+      this.service.confirmPortalApproval(configId),
+    );
+  }
+
+  @Post('reopen')
+  @Permissions('superadmin:tenants:dian:promote')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reabrir un set confirmado por error' })
+  async reopen(
+    @Req() req: RequestWithUser,
+    @Param('scope') scope: TenantScopeSegment,
+    @Param('tenantId', ParseIntPipe) tenantId: number,
+    @Param('configId', ParseIntPipe) configId: number,
+  ) {
+    return this.run(req, scope, tenantId, () =>
+      this.service.reopen(configId),
+    );
+  }
+
   private async run<T>(
     req: RequestWithUser,
     scope: string,

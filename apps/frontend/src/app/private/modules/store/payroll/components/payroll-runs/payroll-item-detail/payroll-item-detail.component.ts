@@ -27,6 +27,7 @@ import {
   RetentionDetails,
   DianItemResult,
   DianAdjustmentPayload,
+  PayrollRun,
 } from '../../../interfaces/payroll.interface';
 import { sendAdjustment } from '../../../state/actions/payroll.actions';
 import {
@@ -172,6 +173,10 @@ const EMPTY_DERIVED: DerivedEntries = {
                 </div>
               } @else {
                 <div class="mt-2 space-y-2">
+                  <p class="text-[11px] text-[var(--color-text-secondary)]">
+                    La nota reemplaza el documento en la DIAN con los valores que
+                    tiene hoy este pago. No cambia los montos.
+                  </p>
                   <div>
                     <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">CUNE predecesor</label>
                     <input type="text"
@@ -180,7 +185,7 @@ const EMPTY_DERIVED: DerivedEntries = {
                            class="w-full px-2 py-1.5 text-xs rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-primary)]" />
                   </div>
                   <div>
-                    <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">Número de la nómina original</label>
+                    <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">Número del documento que reemplaza</label>
                     <input type="text"
                            [value]="adjPredecessorDoc()"
                            (input)="adjPredecessorDoc.set($any($event.target).value)"
@@ -441,6 +446,8 @@ export class PayrollItemDetailComponent {
   readonly item = input<PayrollItem | null>(null);
   /** Run id — required to dispatch a per-item adjustment note. */
   readonly runId = input<number | null>(null);
+  /** El servidor solo admite notas en una nómina enviada, aceptada o pagada. */
+  readonly runStatus = input<PayrollRun['status'] | null>(null);
   readonly isOpenChange = output<boolean>();
 
   private currencyService = inject(CurrencyFormatService);
@@ -545,11 +552,19 @@ export class PayrollItemDetailComponent {
     return id != null ? (this.adjustmentLoadingByItem()[id] ?? false) : false;
   });
 
+  /**
+   * El documento vigente ante la DIAN: la nota que acaba de ser aceptada, la
+   * última guardada o la nómina original. Es el que cita la siguiente nota.
+   */
+  private readonly currentDocument = computed(() => {
+    const adjusted = this.adjustmentResult()?.adjustment_result;
+    const result = this.dianItemResult();
+    return adjusted?.success ? adjusted : (result?.last_adjustment ?? result);
+  });
+
   readonly itemCune = computed<string | null>(
     () =>
-      this.adjustmentResult()?.adjustment_result?.cune ??
-      this.dianItemResult()?.cune ??
-      null,
+      this.currentDocument()?.cune ?? null,
   );
 
   readonly itemRejected = computed(() => {
@@ -559,7 +574,11 @@ export class PayrollItemDetailComponent {
 
   /** Una nómina aceptada se corrige con una nota; una rechazada ya la ofrecía. */
   readonly canAdjust = computed(
-    () => this.runId() != null && (this.itemRejected() || !!this.dianItemResult()?.cune),
+    () =>
+      this.runId() != null &&
+      ['sent', 'accepted', 'paid'].includes(this.runStatus() ?? '') &&
+      this.dianItemResult()?.last_adjustment?.adjustment_type !== '2' &&
+      (this.itemRejected() || !!this.dianItemResult()?.cune),
   );
 
   readonly hasDianInfo = computed(
@@ -605,10 +624,11 @@ export class PayrollItemDetailComponent {
   }
 
   openAdjustForm(): void {
-    this.adjPredecessorCune.set(this.dianItemResult()?.cune ?? '');
-    this.adjPredecessorDoc.set(this.dianItemResult()?.document_number ?? '');
+    const current = this.currentDocument();
+    this.adjPredecessorCune.set(current?.cune ?? '');
+    this.adjPredecessorDoc.set(current?.document_number ?? '');
     this.adjPredecessorDate.set(
-      this.dianItemResult()?.generation_date ?? toUTCDateString(new Date()),
+      current?.generation_date ?? toUTCDateString(new Date()),
     );
     this.showAdjustForm.set(true);
   }

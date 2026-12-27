@@ -114,4 +114,18 @@ export class PlatformPayrollDianController {
   async checkTestSet(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(await this.service.checkTestSet(id));
   }
+
+  @Post(':id/payroll-test-set/confirm')
+  @Permissions('superadmin:subscriptions:fiscal:write')
+  @HttpCode(HttpStatus.OK)
+  async confirmTestSet(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.service.confirmTestSet(id));
+  }
+
+  @Post(':id/payroll-test-set/reopen')
+  @Permissions('superadmin:subscriptions:fiscal:write')
+  @HttpCode(HttpStatus.OK)
+  async reopenTestSet(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.service.reopenTestSet(id));
+  }
 }

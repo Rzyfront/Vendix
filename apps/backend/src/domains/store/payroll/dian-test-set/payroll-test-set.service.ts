@@ -24,7 +24,7 @@ import {
 import { buildFictionalPayroll } from './payroll-test-set-documents';
 import {
   countPayrollTestSet,
-  isPayrollTestSetPassed,
+  isPayrollTestSetComplete,
   isStalled,
   planPayrollTestDocuments,
   PlannedPayrollTestDocument,
@@ -49,8 +49,20 @@ const POLLS_WHEN_CHECKING = 1;
 
 const SET_REJECTED =
   'La DIAN cerró este set de pruebas como rechazado. En el portal de la DIAN reinicia el set, copia el nuevo TestSetId en los datos y vuelve a enviar.';
+const AWAITING_PORTAL =
+  'La DIAN aceptó todos los documentos que pediste. Entra al portal de la DIAN: si la nómina electrónica ya aparece «Habilitado», confírmalo aquí. Si el portal pide más documentos, cambia las cantidades y envía lo que falta.';
 const STALLED =
   'La DIAN lleva más de seis horas sin responder por algunos documentos. Puedes volver a enviar: saldrán otros con números nuevos.';
+
+class SetNoLongerOpenError extends VendixHttpException {
+  constructor(config_id: number) {
+    super(
+      ErrorCodes.DIAN_TEST_SET_006,
+      'La configuración de la nómina electrónica cambió mientras tanto. Recarga la página.',
+      { dian_configuration_id: config_id },
+    );
+  }
+}
 
 /**
  * Test set of the ELECTRONIC PAYROLL. Own queue, own documents and own
@@ -100,6 +112,7 @@ export class PayrollTestSetService {
         ...countPayrollTestSet(state),
         waiting: state.auto_continue && !passed,
         set_verdict: state.set_verdict,
+        awaiting_portal: !passed && this.awaitsPortal(config, state),
         stop_reason: state.stop_reason,
         executed_at: state.executed_at,
         checked_at: state.checked_at,
@@ -119,6 +132,8 @@ export class PayrollTestSetService {
         passed,
         enabled,
         missing: passed && !enabled ? await this.missingToActivate(config_id) : [],
+        // Approved on the word of a person: it can be undone.
+        confirmed_by_person: passed && Boolean(state?.portal_confirmation),
       },
     };
   }
@@ -132,6 +147,13 @@ export class PayrollTestSetService {
         'Las nóminas y las notas de ajuste de prueba necesitan prefijos distintos.',
       );
     }
+    const state = this.readState(config);
+    if (
+      state?.set_verdict === 'rejected' &&
+      state.test_set_id === config.test_set_id
+    ) {
+      throw new VendixHttpException(ErrorCodes.DIAN_TEST_SET_004, SET_REJECTED);
+    }
     const pending = this.pendingRequirements(config);
     if (pending.length) {
       throw new VendixHttpException(
@@ -142,13 +164,7 @@ export class PayrollTestSetService {
         { pending },
       );
     }
-    if (await this.isRunning(config_id)) {
-      throw new VendixHttpException(
-        ErrorCodes.DIAN_TEST_SET_002,
-        'El set de pruebas de nómina ya se está enviando. Espera el resultado.',
-        { dian_configuration_id: config_id },
-      );
-    }
+    await this.assertNotRunning(config_id);
     await this.enqueue(config_id, settings);
     return this.getView(config_id);
   }
@@ -163,6 +179,74 @@ export class PayrollTestSetService {
       );
     }
     await this.enqueue(config_id);
+    return this.getView(config_id);
+  }
+
+  /**
+   * The person confirms that the DIAN portal shows «Habilitado». Needed because
+   * accepted documents alone do not prove the whole set was approved.
+   */
+  async confirmPortalApproval(config_id: number) {
+    const config = await this.requireOpenSet(config_id);
+    const state = this.readState(config);
+    if (!state || !this.awaitsPortal(config, state)) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_TEST_SET_004,
+        'Todavía no se puede confirmar: primero la DIAN debe aceptar todas las nóminas y notas de ajuste del set.',
+      );
+    }
+    await this.assertNotRunning(config_id);
+    state.portal_confirmation = {
+      user_id: RequestContextService.getContext()?.user_id ?? null,
+      confirmed_at: new Date().toISOString(),
+    };
+    await this.approve(config, state);
+    return this.getView(config_id);
+  }
+
+  /** Undoes a confirmation made by mistake, before anything real is accepted. */
+  async reopen(config_id: number) {
+    const config = await this.requirePayrollConfig(config_id);
+    const state = this.readState(config);
+    if (!this.isClosed(config) || !state?.portal_confirmation) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_TEST_SET_006,
+        'Solo se puede reabrir un set que una persona confirmó a mano.',
+      );
+    }
+    const real = await this.prisma.withoutScope().dian_audit_logs.findFirst({
+      where: {
+        dian_configuration_id: config.id,
+        action: { in: ['send_payroll', 'send_payroll_adjustment'] },
+        status: 'success',
+        created_at: { gte: new Date(state.portal_confirmation.confirmed_at) },
+      },
+      select: { id: true },
+    });
+    if (real) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_TEST_SET_006,
+        'La DIAN ya aceptó nóminas reales con esta configuración: la habilitación es válida y no se puede reabrir.',
+      );
+    }
+
+    const {
+      portal_confirmation: _confirmation,
+      success: _success,
+      dian_response: _response,
+      ...open
+    } = state;
+    this.stop(open, AWAITING_PORTAL);
+    await this.prisma.withoutScope().dian_configurations.update({
+      where: { id: config.id },
+      data: {
+        environment: 'test',
+        enablement_status: 'testing',
+        enabled_at: null,
+        enablement_evidence: Prisma.DbNull,
+        last_test_result: open as unknown as Prisma.InputJsonValue,
+      },
+    });
     return this.getView(config_id);
   }
 
@@ -225,6 +309,14 @@ export class PayrollTestSetService {
     try {
       await this.sendAndWait(config, state, Boolean(job.settings));
     } catch (error: any) {
+      // Enabled by inheritance or moved to another TestSetId meanwhile: that
+      // newer state rules, and nothing else is written or sent.
+      if (error instanceof SetNoLongerOpenError) {
+        this.logger.warn(
+          `Set de pruebas de nómina config=${config.id}: la configuración cambió durante el envío`,
+        );
+        return;
+      }
       this.logger.error(
         `Set de pruebas de nómina config=${config.id} falló: ${error?.message}`,
         error?.stack,
@@ -233,9 +325,11 @@ export class PayrollTestSetService {
         state,
         error instanceof VendixHttpException
           ? error.message
-          : 'No se pudo completar el envío. Revisa el certificado y los datos del software, y vuelve a enviar.',
+          : 'Vendix no pudo completar el envío. Revisa los datos del software, el certificado y tus datos fiscales (NIT y dirección), y vuelve a enviar. Si se repite, escribe a soporte.',
       );
-      await this.save(config.id, state);
+      await this.save(config.id, state).catch((failure: any) =>
+        this.logger.warn(failure?.message),
+      );
       throw error;
     }
   }
@@ -263,7 +357,7 @@ export class PayrollTestSetService {
       await this.poll(config.id, session, state, polls);
       polls = POLLS_AFTER_SENDING;
 
-      if (isPayrollTestSetPassed(state)) {
+      if (state.set_verdict === 'accepted') {
         await this.approve(config, state);
         return;
       }
@@ -278,6 +372,8 @@ export class PayrollTestSetService {
         );
       } else if (current.some((d) => isStalled(d, now))) {
         this.stop(state, STALLED);
+      } else if (isPayrollTestSetComplete(state)) {
+        this.stop(state, AWAITING_PORTAL);
       }
       await this.save(config.id, state);
 
@@ -378,7 +474,7 @@ export class PayrollTestSetService {
       ? response.error_messages.slice(0, 10)
       : [response.status_message || 'La DIAN no recibió el documento.'];
     state.set_verdict = readSetVerdict(response) ?? state.set_verdict;
-    if (isPayrollTestSetPassed(state)) {
+    if (state.set_verdict === 'accepted') {
       await this.approve(config, state);
       return false;
     }
@@ -404,16 +500,12 @@ export class PayrollTestSetService {
     state.dian_response = {
       success: true,
       status_code: '00',
-      status_message: `Set de pruebas de nómina aceptado: ${accepted_payrolls} nóminas y ${accepted_adjustments} notas de ajuste aceptadas.`,
+      status_message: `${state.portal_confirmation ? 'Habilitación confirmada en el portal de la DIAN' : 'Set de pruebas de nómina aceptado'}: ${accepted_payrolls} nóminas y ${accepted_adjustments} notas de ajuste aceptadas.`,
     };
     const { history: _history, ...evidence } = state;
-    await this.prisma.withoutScope().dian_configurations.update({
-      where: { id: config.id },
-      data: {
-        last_test_result: state as unknown as Prisma.InputJsonValue,
-        enablement_evidence: evidence as unknown as Prisma.InputJsonValue,
-        enablement_status: 'test_set_passed',
-      },
+    await this.updateOpenSet(config.id, state, {
+      enablement_evidence: evidence as unknown as Prisma.InputJsonValue,
+      enablement_status: 'test_set_passed',
     });
     emitFiscalOnboardingTransition(this.events, {
       event_type: 'test_set_passed',
@@ -440,14 +532,52 @@ export class PayrollTestSetService {
     state.stop_reason = reason;
   }
 
-  private async save(id: number, state: PayrollTestSetState): Promise<void> {
-    await this.prisma.withoutScope().dian_configurations.update({
-      where: { id },
-      data: {
-        last_test_result: state as unknown as Prisma.InputJsonValue,
-        enablement_status: 'testing',
-      },
-    });
+  private save(id: number, state: PayrollTestSetState): Promise<void> {
+    return this.updateOpenSet(id, state, { enablement_status: 'testing' });
+  }
+
+  /** Writes only while the set is open and still the one of these documents. */
+  private async updateOpenSet(
+    id: number,
+    state: PayrollTestSetState,
+    data: Prisma.dian_configurationsUpdateManyMutationInput,
+  ): Promise<void> {
+    const { count } = await this.prisma
+      .withoutScope()
+      .dian_configurations.updateMany({
+        where: {
+          id,
+          environment: 'test',
+          test_set_id: state.test_set_id,
+          enablement_status: { notIn: ['test_set_passed', 'enabled'] },
+        },
+        data: {
+          ...data,
+          last_test_result: state as unknown as Prisma.InputJsonValue,
+        },
+      });
+    if (!count) throw new SetNoLongerOpenError(id);
+  }
+
+  /** Everything asked was accepted and the DIAN said nothing about the set. */
+  private awaitsPortal(
+    config: { test_set_id: string | null },
+    state: PayrollTestSetState,
+  ): boolean {
+    return (
+      state.test_set_id === config.test_set_id &&
+      state.set_verdict === null &&
+      isPayrollTestSetComplete(state)
+    );
+  }
+
+  private async assertNotRunning(config_id: number): Promise<void> {
+    if (!(await this.isRunning(config_id))) return;
+    throw new VendixHttpException(
+      ErrorCodes.DIAN_TEST_SET_002,
+      'El set de pruebas de nómina ya se está enviando. Espera el resultado.',
+      { dian_configuration_id: config_id },
+    );
   }
 
   private async missingToActivate(config_id: number) {

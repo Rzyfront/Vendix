@@ -48,4 +48,20 @@ export class StorePayrollTestSetController {
   async check(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(await this.service.requestCheck(id));
   }
+
+  @Post('confirm')
+  @Permissions('invoicing:write')
+  @HttpCode(HttpStatus.OK)
+  async confirm(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(
+      await this.service.confirmPortalApproval(id),
+    );
+  }
+
+  @Post('reopen')
+  @Permissions('invoicing:write')
+  @HttpCode(HttpStatus.OK)
+  async reopen(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.service.reopen(id));
+  }
 }

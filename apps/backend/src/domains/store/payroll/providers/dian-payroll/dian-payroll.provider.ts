@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { dian_configurations } from '@prisma/client';
 import * as zlib from 'zlib';
 import {
+  PayrollItemResult,
   PayrollProviderAdapter,
   PayrollProviderItem,
   PayrollProviderResponse,
@@ -63,6 +64,9 @@ export interface PayrollDocumentResult {
   document_number?: string;
   generation_date?: string;
 }
+
+/** Above this, in pesos, the difference is not rounding. */
+const NET_PAY_TOLERANCE = 1;
 
 /** The payroll document an adjustment note replaces or deletes. */
 export interface PayrollPredecessor {
@@ -139,6 +143,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     period_start: Date;
     period_end: Date;
     items: PayrollProviderItem[];
+    on_result?: (result: PayrollItemResult) => Promise<void>;
   }): Promise<PayrollProviderResponse> {
     const start_time = Date.now();
     const config = await this.loadPayrollConfig();
@@ -150,14 +155,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       // Download certificate once for all items
       const cert_buffer = await this.downloadCertificate(config);
 
-      const results: Array<{
-        employee_document: string;
-        success: boolean;
-        cune?: string;
-        message?: string;
-        document_number?: string;
-        generation_date?: string;
-      }> = [];
+      const results: PayrollItemResult[] = [];
 
       let first_tracking_id = '';
       let first_cune = '';
@@ -201,6 +199,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
             message: error.message,
           });
         }
+        await payroll_data.on_result?.(results[results.length - 1]);
       }
 
       const all_success = results.every((r) => r.success);
@@ -274,6 +273,10 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       prefix: REAL_ADJUSTMENT_PREFIX,
       consecutive: await this.nextAdjustmentConsecutive(item.payroll_item_id),
     });
+    // A deletion states no amounts.
+    if (predecessor.adjustment_type !== '2') {
+      this.assertSameNetPay(item, nomina_data);
+    }
     return this.signAndSend(nomina_data, config, cert_buffer, predecessor);
   }
 
@@ -343,7 +346,22 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       prefix: REAL_PAYROLL_PREFIX,
       consecutive: String(item.payroll_item_id),
     });
+    this.assertSameNetPay(item, nomina_data);
     return this.signAndSend(nomina_data, config, cert_buffer);
+  }
+
+  /** The DIAN must be told exactly what the employee was paid. */
+  private assertSameNetPay(
+    item: PayrollProviderItem,
+    document: NominaDocumentData,
+  ): void {
+    if (Math.abs(document.net_amount - item.net_pay) <= NET_PAY_TOLERANCE) {
+      return;
+    }
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_STATUS_001,
+      `El pago de ${item.first_name} ${item.last_name} no se envió: el documento para la DIAN daría un neto de ${document.net_amount.toFixed(2)} y en la nómina se pagan ${item.net_pay.toFixed(2)}. Revisa sus deducciones.`,
+    );
   }
 
   /** Maps one payroll item to the document the DIAN receives. */
@@ -1027,6 +1045,9 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
         : undefined,
       retention: deductions.retention
         ? Number(deductions.retention)
+        : undefined,
+      advances: deductions.advance_deduction
+        ? Number(deductions.advance_deduction)
         : undefined,
       other_deductions: deductions.other_deductions || undefined,
     };

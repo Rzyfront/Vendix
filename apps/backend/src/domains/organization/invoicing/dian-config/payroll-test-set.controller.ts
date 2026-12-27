@@ -53,4 +53,22 @@ export class OrgPayrollTestSetController {
     await this.org_config.assertOrgOwnedConfig(id);
     return this.response.success(await this.service.requestCheck(id));
   }
+
+  @Post('confirm')
+  @Permissions('organization:invoicing:dian:write')
+  @HttpCode(HttpStatus.OK)
+  async confirm(@Param('id', ParseIntPipe) id: number) {
+    await this.org_config.assertOrgOwnedConfig(id);
+    return this.response.success(
+      await this.service.confirmPortalApproval(id),
+    );
+  }
+
+  @Post('reopen')
+  @Permissions('organization:invoicing:dian:write')
+  @HttpCode(HttpStatus.OK)
+  async reopen(@Param('id', ParseIntPipe) id: number) {
+    await this.org_config.assertOrgOwnedConfig(id);
+    return this.response.success(await this.service.reopen(id));
+  }
 }
