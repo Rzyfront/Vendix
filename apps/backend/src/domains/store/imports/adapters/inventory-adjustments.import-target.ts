@@ -310,9 +310,9 @@ const APPROVAL_ERROR_CODES: ReadonlySet<string> = new Set([
 
 const BATCH_WARNING =
   'El lote y el vencimiento no se cargan en esta versión; el stock entra sin lote';
-/** §14.9 «Existencias de un producto ya cargado». */
+/** Existencias de un producto ya cargado: since O2 the person can count it from Revisar. */
 export const STOCK_OF_EXISTING_MESSAGE =
-  'Este producto ya existe: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla';
+  'Este producto ya existe: su inventario no cambia. Para que quede la cantidad de tu archivo, elige «Conteo» en Revisar';
 /** The file brings the stock of a product twice for one warehouse. */
 const STOCK_ALREADY_LOADED = 'stock_already_loaded';
 const stockAlreadyLoadedMessage = (quantity: number) =>

@@ -16,7 +16,7 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   stock_no_time: 'No alcanzó el tiempo para cargar su cantidad. Cárgala en Inventario → Ajustes → Carga con plantilla.',
   [IMPORT_APPLY_INTERRUPTED.code]: 'La carga se interrumpió antes de registrar su cantidad.',
   [IMPORT_OUTCOME_CODES.stockOfExisting]:
-    'El producto ya estaba en la tienda: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla.',
+    'El producto ya estaba en la tienda: su inventario no cambia. Para que quede la cantidad de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar.',
 };
 
 export const importStockReasonText = (reason: string): string =>
@@ -92,7 +92,7 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   [IMPORT_EXISTING_CODES.possible]: 'Posible repetido: ya hay un registro muy parecido.',
   [IMPORT_EXISTING_CODES.otherStore]: 'Ya está registrado en otra tienda de tu organización.',
   [IMPORT_OUTCOME_CODES.stockOfExisting]:
-    'Este producto ya existe: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla.',
+    'Este producto ya existe: su inventario no cambia. Para que quede la cantidad de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar.',
   [IMPORT_OUTCOME_CODES.duplicateInFile]: 'Se repite en el archivo y se dejó otra fila en su lugar.',
   [IMPORT_OUTCOME_CODES.tableSkipped]: 'Elegiste no importar esta hoja.',
   [IMPORT_OUTCOME_CODES.notWritten]: 'La fila no se cargó.',
