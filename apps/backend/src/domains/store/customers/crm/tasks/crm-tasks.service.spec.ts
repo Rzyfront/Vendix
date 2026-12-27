@@ -219,6 +219,7 @@ describe('CrmTasksService', () => {
   });
 
   it('brings what identifies the customer besides the personal name (QUI-1445)', async () => {
+    as('seller');
     const { service, prisma } = setup();
     await service.list({});
     const { include } = prisma.crm_tasks.findMany.mock.calls[0][0];
