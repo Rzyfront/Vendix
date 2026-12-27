@@ -15,6 +15,8 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     status: 'practiced',
     amount: 107000,
     paid_on_document: 0,
+    paid_on_order: 0,
+    purchase_balance: 0,
     has_adjustments: false,
     only_withholding_left: false,
     ...over,
@@ -73,6 +75,17 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     expect(adjusted).not.toContain('págale');
   });
 
+  it('recepción parcial: no le resta al saldo la retención de toda la compra', async () => {
+    get.and.returnValue(of(notice({ purchase_balance: 2380000 })));
+    for (const received of [238000, 50000]) {
+      const message = text(await render(received));
+      expect(message).toContain('este saldo es solo de una parte');
+      expect(message).toContain('por la compra completa faltan $2273000');
+      expect(message).not.toContain('págale');
+      expect(message).not.toContain('ya no le debes nada');
+    }
+  });
+
   it('estimada: es de toda la compra y dice dónde se practica', async () => {
     get.and.returnValue(of(notice({ status: 'estimated' })));
     const message = text(await render());
@@ -97,6 +110,17 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     expect(text(fixture)).toContain('mayor que el saldo. Este pago no la descuenta');
     get.and.returnValue(of(notice({ status: 'late', amount: 0 })));
     expect(text(await render())).toContain('falta la UVT del año');
+  });
+
+  it('tardía o sin retención: dice lo ya pagado en el documento soporte', async () => {
+    get.and.returnValue(of(notice({ status: 'late', paid_on_document: 2380000 })));
+    const late = text(await render());
+    expect(late).toContain('se descuenta sola la retención pendiente de esta compra: $107000');
+    expect(late).toContain('ya se pagaron $2380000 en la cuenta del documento soporte');
+    get.and.returnValue(of(notice({ status: 'paid_on_document', amount: 2380000 })));
+    expect(text(await render())).toContain(
+      'ya se pagaron $2380000 en la cuenta del documento soporte',
+    );
   });
 
   it('distingue «falló» de «no hay retención»', async () => {
@@ -136,6 +160,13 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     get.and.returnValue(of(notice({ status: 'paid_on_order', amount: 2273000 })));
     expect(text(await open('support_document'))).toContain('ya se pagaron $2273000 en la orden');
     expect(get).toHaveBeenCalledOnceWith('support_document', 3);
+
+    // Con la retención tardía, el pago de esa cuenta no la descuenta.
+    get.and.returnValue(of(notice({ status: 'late', paid_on_order: 50000 })));
+    const late = text(await open('support_document'));
+    expect(late).toContain('retención pendiente de $107000. El pago de esta cuenta no la descuenta');
+    expect(late).toContain('ya se pagaron $50000 en la orden de compra');
+    expect(late).not.toContain('se descuenta sola');
 
     // Las que no son de una compra no consultan nada.
     get.calls.reset();

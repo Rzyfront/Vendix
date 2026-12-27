@@ -18,6 +18,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
   const service = new WithholdingTaxService(
     {
       purchase_orders: { findFirst: orderFind },
+      withoutScope: () => ({ purchase_orders: { findFirst: orderFind } }),
       late_withholdings: { findFirst: lateFind },
       invoices: { findMany: invoicesFind, findFirst: documentFind },
       accounts_payable: { findMany: payablesFind },
@@ -68,6 +69,8 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       status: 'estimated',
       amount: 107_000,
       paid_on_document: 0,
+      paid_on_order: 0,
+      purchase_balance: 2_380_000,
       has_adjustments: false,
       only_withholding_left: false,
     });
@@ -94,6 +97,8 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       status: 'practiced',
       amount: 106_500,
       paid_on_document: 300_000,
+      paid_on_order: 0,
+      purchase_balance: 2_380_000,
       has_adjustments: false,
       only_withholding_left: false,
     });
@@ -187,6 +192,55 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       expect(lateList).not.toHaveBeenCalled();
     },
   );
+
+  it('tardía y pagada en el documento soporte: lo dice, con o sin retención pendiente', async () => {
+    documents = [{ id: 9, withholding_amount: dec(0) }];
+    payablesFind.mockResolvedValue([{ source_id: 9, paid_amount: dec(2_380_000) }]);
+    lateFind.mockResolvedValue({ status: 'pending' });
+    lateList.mockResolvedValue([{ status: 'pending', estimated_amount: 107_000 }]);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'late',
+      amount: 107_000,
+      paid_on_document: 2_380_000,
+    });
+    lateFind.mockResolvedValue({ status: 'absorbed' });
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'paid_on_document',
+      amount: 2_380_000,
+    });
+  });
+
+  it('cuenta del documento soporte con tardía pendiente: su pago no la descuenta', async () => {
+    documentFind.mockResolvedValue({ purchase_order_id: 3 });
+    orderFind.mockResolvedValue({ payments: [] });
+    lateFind.mockResolvedValue({ status: 'pending' });
+    lateList.mockResolvedValue([{ status: 'pending', estimated_amount: 107_000 }]);
+    await expect(service.getSupportDocumentNotice(9)).resolves.toMatchObject({
+      status: 'late',
+      amount: 107_000,
+      paid_on_order: 0,
+    });
+    orderFind.mockResolvedValue({ payments: [{ amount: dec(50_000) }] });
+    await expect(service.getSupportDocumentNotice(9)).resolves.toMatchObject({
+      status: 'late',
+      paid_on_order: 50_000,
+    });
+    // Ya descontada en la orden: queda avisar lo pagado allá.
+    lateFind.mockResolvedValue({ status: 'applied' });
+    await expect(service.getSupportDocumentNotice(9)).resolves.toMatchObject({
+      status: 'paid_on_order',
+      amount: 50_000,
+    });
+  });
+
+  it('lee las compras de la tienda y de la bodega central, nunca las de otra tienda', async () => {
+    await service.getPurchaseNotice(3);
+    expect(orderFind.mock.calls[0][0].where).toEqual({
+      id: 3,
+      organization_id: 1,
+      location: { OR: [{ store_id: 2 }, { store_id: null }] },
+    });
+  });
 
   it('cuenta del documento soporte: avisa lo ya pagado en la orden', async () => {
     documentFind.mockResolvedValue({ purchase_order_id: 3 });

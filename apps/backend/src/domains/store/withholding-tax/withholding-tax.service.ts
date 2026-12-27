@@ -92,6 +92,27 @@ const assertCivilDate = (value?: string): void => {
   }
 };
 
+const sumAmounts = (values: Array<Prisma.Decimal | null>) =>
+  values.reduce<Prisma.Decimal>(
+    (total, value) => total.plus(value ?? 0),
+    new Prisma.Decimal(0),
+  );
+
+const toMoney = (value: Prisma.Decimal) => value.toDecimalPlaces(2).toNumber();
+
+const buildNotice = (
+  notice: Partial<PurchaseWithholdingNotice>,
+): PurchaseWithholdingNotice => ({
+  status: 'none',
+  amount: 0,
+  paid_on_document: 0,
+  paid_on_order: 0,
+  purchase_balance: 0,
+  has_adjustments: false,
+  only_withholding_left: false,
+  ...notice,
+});
+
 @Injectable()
 export class WithholdingTaxService {
   constructor(
@@ -828,27 +849,18 @@ export class WithholdingTaxService {
   async getPurchaseNotice(
     purchase_order_id: number,
   ): Promise<PurchaseWithholdingNotice> {
-    const notice = (
-      status: PurchaseWithholdingNotice['status'],
-      amount = new Prisma.Decimal(0),
-      paid_on_document = new Prisma.Decimal(0),
-      has_adjustments = false,
-      only_withholding_left = false,
-    ): PurchaseWithholdingNotice => ({
-      status,
-      amount: amount.toDecimalPlaces(2).toNumber(),
-      paid_on_document: paid_on_document.toDecimalPlaces(2).toNumber(),
-      has_adjustments,
-      only_withholding_left,
-    });
-    const sum = (values: Array<Prisma.Decimal | null>) =>
-      values.reduce<Prisma.Decimal>(
-        (total, value) => total.plus(value ?? 0),
-        new Prisma.Decimal(0),
-      );
-
-    const order = await this.prisma.purchase_orders.findFirst({
-      where: { id: purchase_order_id },
+    const context = RequestContextService.getContext()!;
+    // Las compras cuya cuenta por pagar ve la tienda: las suyas y las de la
+    // bodega central (`store_id` null), que el alcance de tienda no trae.
+    // Nunca las de otra tienda ni las de otra organización.
+    const order = await this.prisma.withoutScope().purchase_orders.findFirst({
+      where: {
+        id: purchase_order_id,
+        organization_id: context.organization_id!,
+        location: {
+          OR: [{ store_id: context.store_id ?? null }, { store_id: null }],
+        },
+      },
       select: {
         supplier_id: true,
         subtotal_amount: true,
@@ -872,12 +884,15 @@ export class WithholdingTaxService {
         { purchase_order_id },
       );
     }
+    // El saldo de la ORDEN: el de la cuenta por pagar puede ser de una
+    // recepción parcial y no dice cuánto falta de toda la compra.
+    const balance = new Prisma.Decimal(order.total_amount ?? 0).minus(
+      sumAmounts(order.payments.map((payment) => payment.amount)),
+    );
+    const purchase_balance = toMoney(balance);
 
     const [late, documents] = await Promise.all([
-      this.prisma.late_withholdings.findFirst({
-        where: { purchase_order_id },
-        select: { status: true },
-      }),
+      this.lateNotice(purchase_order_id),
       this.prisma.invoices.findMany({
         where: {
           purchase_order_id,
@@ -887,53 +902,58 @@ export class WithholdingTaxService {
         select: { id: true, withholding_amount: true },
       }),
     ]);
-    if (late?.status === 'pending') {
-      // El mismo cálculo que hará el pago, y el que muestra la tarjeta de la orden.
-      const pending = (
-        (await this.lateWithholding?.list({ purchase_order_id })) ?? []
-      ).find((row) => row.status === 'pending');
-      if (!pending) return notice('unknown');
-      return pending.estimated_amount === 0
-        ? notice('none')
-        : notice('late', new Prisma.Decimal(pending.estimated_amount ?? 0));
-    }
-    if (late) return notice('none');
-
-    if (documents.length > 0) {
-      const ids = documents.map((document) => document.id);
-      const [payables, notes] = await Promise.all([
-        this.prisma.accounts_payable.findMany({
+    const ids = documents.map((document) => document.id);
+    const payables = ids.length
+      ? await this.prisma.accounts_payable.findMany({
           where: { source_type: 'support_document', source_id: { in: ids } },
           select: { source_id: true, paid_amount: true },
-        }),
-        this.prisma.invoices.findMany({
-          where: {
-            related_invoice_id: { in: ids },
-            invoice_type: 'support_adjustment_note',
-            status: 'accepted',
-          },
-          select: { withholding_amount: true },
-        }),
-      ]);
+        })
+      : [];
+    const paid_on_document = toMoney(
+      sumAmounts(payables.map((row) => row.paid_amount)),
+    );
+    // Sin retención por avisar, lo pagado por la otra cuenta sí importa.
+    const without_withholding = buildNotice(
+      paid_on_document > 0
+        ? { status: 'paid_on_document', amount: paid_on_document, purchase_balance }
+        : { purchase_balance },
+    );
+
+    if (late) {
+      return late.status === 'none'
+        ? without_withholding
+        : buildNotice({ ...late, paid_on_document, purchase_balance });
+    }
+
+    if (ids.length > 0) {
       // La cuenta nace en la misma transacción que guarda la retención: sin
       // ella, el valor del documento todavía no es el definitivo.
       if (ids.some((id) => !payables.some((row) => row.source_id === id))) {
-        return notice('unknown');
+        return buildNotice({ status: 'unknown', purchase_balance });
       }
-      const practiced = sum(documents.map((row) => row.withholding_amount)).minus(
-        sum(notes.map((row) => row.withholding_amount)),
-      );
-      if (practiced.lessThanOrEqualTo(0)) return notice('none');
-      return notice(
-        'practiced',
-        practiced,
-        sum(payables.map((row) => row.paid_amount)),
-        notes.length > 0,
-      );
+      const notes = await this.prisma.invoices.findMany({
+        where: {
+          related_invoice_id: { in: ids },
+          invoice_type: 'support_adjustment_note',
+          status: 'accepted',
+        },
+        select: { withholding_amount: true },
+      });
+      const practiced = sumAmounts(
+        documents.map((row) => row.withholding_amount),
+      ).minus(sumAmounts(notes.map((row) => row.withholding_amount)));
+      if (practiced.lessThanOrEqualTo(0)) return without_withholding;
+      return buildNotice({
+        status: 'practiced',
+        amount: toMoney(practiced),
+        paid_on_document,
+        purchase_balance,
+        has_adjustments: notes.length > 0,
+      });
     }
 
     const base = Number(order.subtotal_amount ?? 0);
-    if (!order.supplier_id || base <= 0) return notice('none');
+    if (!order.supplier_id || base <= 0) return without_withholding;
     const { total_withholding } = await this.previewWithholding({
       role: 'practiced',
       supplier_id: order.supplier_id,
@@ -945,56 +965,67 @@ export class WithholdingTaxService {
         ivaAmount: Number(item.tax_amount ?? 0),
       })),
     });
-    if (total_withholding <= 0) return notice('none');
-    // Con el saldo de la ORDEN: el de la cuenta por pagar puede ser de una
-    // recepción parcial y no dice si el neto de la compra ya se pagó.
-    const purchase_balance = new Prisma.Decimal(order.total_amount ?? 0).minus(
-      sum(order.payments.map((payment) => payment.amount)),
-    );
-    return notice(
-      'estimated',
-      new Prisma.Decimal(total_withholding),
-      undefined,
-      false,
-      purchase_balance.lessThanOrEqualTo(total_withholding),
-    );
+    if (total_withholding <= 0) return without_withholding;
+    return buildNotice({
+      status: 'estimated',
+      amount: toMoney(new Prisma.Decimal(total_withholding)),
+      purchase_balance,
+      only_withholding_left: balance.lessThanOrEqualTo(total_withholding),
+    });
   }
 
   /**
    * QUI-1422 — la cuenta por pagar de un documento soporte ya viene neta, pero
-   * no descuenta lo pagado en la orden de la misma compra. No guarda nada.
+   * no descuenta lo pagado en la orden de la misma compra. Si la retención
+   * quedó tardía nació por el total, y su pago tampoco la descuenta. No guarda
+   * nada.
    */
   async getSupportDocumentNotice(
     invoice_id: number,
   ): Promise<PurchaseWithholdingNotice> {
-    const notice = (
-      status: PurchaseWithholdingNotice['status'],
-      amount = 0,
-    ): PurchaseWithholdingNotice => ({
-      status,
-      amount,
-      paid_on_document: 0,
-      has_adjustments: false,
-      only_withholding_left: false,
-    });
     const document = await this.prisma.invoices.findFirst({
       where: { id: invoice_id, invoice_type: 'support_document' },
       select: { purchase_order_id: true },
     });
-    if (!document) return notice('unknown');
-    if (!document.purchase_order_id) return notice('none');
-    const order = await this.prisma.purchase_orders.findFirst({
-      where: { id: document.purchase_order_id },
-      select: { payments: { select: { amount: true } } },
-    });
-    if (!order) return notice('unknown');
-    const paid = order.payments.reduce(
-      (total, payment) => total.plus(payment.amount),
-      new Prisma.Decimal(0),
+    if (!document) return buildNotice({ status: 'unknown' });
+    if (!document.purchase_order_id) return buildNotice({});
+    const [order, late] = await Promise.all([
+      this.prisma.purchase_orders.findFirst({
+        where: { id: document.purchase_order_id },
+        select: { payments: { select: { amount: true } } },
+      }),
+      this.lateNotice(document.purchase_order_id),
+    ]);
+    if (!order) return buildNotice({ status: 'unknown' });
+    const paid_on_order = toMoney(
+      sumAmounts(order.payments.map((payment) => payment.amount)),
     );
-    return paid.greaterThan(0)
-      ? notice('paid_on_order', paid.toDecimalPlaces(2).toNumber())
-      : notice('none');
+    if (late && late.status !== 'none') {
+      return buildNotice({ ...late, paid_on_order });
+    }
+    return paid_on_order > 0
+      ? buildNotice({ status: 'paid_on_order', amount: paid_on_order })
+      : buildNotice({});
+  }
+
+  /** Retención tardía de la compra; `null` si no tiene, `none` si ya se resolvió. */
+  private async lateNotice(
+    purchase_order_id: number,
+  ): Promise<Pick<PurchaseWithholdingNotice, 'status' | 'amount'> | null> {
+    const late = await this.prisma.late_withholdings.findFirst({
+      where: { purchase_order_id },
+      select: { status: true },
+    });
+    if (!late) return null;
+    if (late.status !== 'pending') return { status: 'none', amount: 0 };
+    // El mismo cálculo que hará el pago, y el que muestra la tarjeta de la orden.
+    const pending = (
+      (await this.lateWithholding?.list({ purchase_order_id })) ?? []
+    ).find((row) => row.status === 'pending');
+    if (!pending) return { status: 'unknown', amount: 0 };
+    return pending.estimated_amount === 0
+      ? { status: 'none', amount: 0 }
+      : { status: 'late', amount: pending.estimated_amount ?? 0 };
   }
 
   /** Nombre de cada concepto, para mostrarlo en la compra. */

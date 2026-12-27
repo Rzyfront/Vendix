@@ -14,6 +14,8 @@ const UNKNOWN: PurchaseWithholdingNotice = {
   status: 'unknown',
   amount: 0,
   paid_on_document: 0,
+  paid_on_order: 0,
+  purchase_balance: 0,
   has_adjustments: false,
   only_withholding_left: false,
 };
@@ -92,9 +94,13 @@ export class PurchaseWithholdingNoticeComponent {
       case 'practiced':
         return this.practicedText(notice, money);
       case 'late':
-        return this.lateText(notice.amount, money);
+        return this.source() === 'support_document'
+          ? this.lateOnDocumentText(notice, money)
+          : this.lateText(notice, money);
       case 'paid_on_order':
         return `Por esta misma compra ya se pagaron ${money(notice.amount)} en la orden de compra. Esta cuenta no los descuenta: réstalos para no pagarle dos veces al proveedor.`;
+      case 'paid_on_document':
+        return `Por esta misma compra ya se pagaron ${money(notice.amount)} en la cuenta del documento soporte. Este saldo no los descuenta: réstalos para no pagarle dos veces al proveedor.`;
       case 'unknown':
         if (this.source() === 'support_document') {
           return 'No pudimos confirmar si esta compra ya se pagó en la orden de compra. Revísala antes de pagar.';
@@ -106,14 +112,37 @@ export class PurchaseWithholdingNoticeComponent {
   });
 
   /** La tardía la descuenta el pago solo, entera o nada: el pago debe cubrirla. */
-  private lateText(amount: number, money: (value: number) => string): string {
+  private lateText(
+    { amount, paid_on_document }: PurchaseWithholdingNotice,
+    money: (value: number) => string,
+  ): string {
+    const paid =
+      paid_on_document > 0
+        ? ` Además, ya se pagaron ${money(paid_on_document)} en la cuenta del documento soporte y este saldo no los descuenta: réstalos para no pagarle dos veces al proveedor.`
+        : '';
     if (amount <= 0) {
-      return 'Esta compra tiene una retención pendiente que todavía no se puede calcular porque falta la UVT del año. Este pago no la descuenta: confirma con tu contador antes de pagar.';
+      return `Esta compra tiene una retención pendiente que todavía no se puede calcular porque falta la UVT del año. Este pago no la descuenta: confirma con tu contador antes de pagar.${paid}`;
     }
     if ((Number(this.balance()) || 0) < amount) {
-      return `Esta compra tiene una retención pendiente de ${money(amount)}, mayor que el saldo. Este pago no la descuenta: confirma con tu contador antes de pagar.`;
+      return `Esta compra tiene una retención pendiente de ${money(amount)}, mayor que el saldo. Este pago no la descuenta: confirma con tu contador antes de pagar.${paid}`;
     }
-    return `Al registrar el pago se descuenta sola la retención pendiente de esta compra: ${money(amount)}. Entrégale al proveedor el monto del pago menos ese valor. Si pagas menos de ${money(amount)}, no se descuenta.`;
+    return `Al registrar el pago se descuenta sola la retención pendiente de esta compra: ${money(amount)}. Entrégale al proveedor el monto del pago menos ese valor. Si pagas menos de ${money(amount)}, no se descuenta.${paid}`;
+  }
+
+  /** El pago del documento soporte nunca descuenta la tardía; el de la orden sí. */
+  private lateOnDocumentText(
+    { amount, paid_on_order }: PurchaseWithholdingNotice,
+    money: (value: number) => string,
+  ): string {
+    const pending =
+      amount > 0
+        ? `una retención pendiente de ${money(amount)}`
+        : 'una retención pendiente que todavía no se puede calcular porque falta la UVT del año';
+    const paid =
+      paid_on_order > 0
+        ? ` Además, ya se pagaron ${money(paid_on_order)} en la orden de compra y esta cuenta no los descuenta: réstalos para no pagarle dos veces al proveedor.`
+        : '';
+    return `Esta compra tiene ${pending}. El pago de esta cuenta no la descuenta: confirma con tu contador antes de pagar.${paid}`;
   }
 
   private practicedText(
@@ -131,15 +160,26 @@ export class PurchaseWithholdingNoticeComponent {
     if (notice.has_adjustments) {
       parts.push('Tiene notas de ajuste: confirma con tu contador cuánto falta pagarle al proveedor.');
     } else {
+      // Con recepción parcial la cuenta trae solo lo recibido y la retención es
+      // de toda la compra: se dice lo que falta de la compra, no de este saldo.
+      const balance = Number(this.balance()) || 0;
+      const partial = balance < notice.purchase_balance;
       const left =
         Math.round(
-          ((Number(this.balance()) || 0) - notice.amount - notice.paid_on_document) * 100,
+          ((partial ? notice.purchase_balance : balance) -
+            notice.amount -
+            notice.paid_on_document) *
+            100,
         ) / 100;
-      parts.push(
-        left > 0
-          ? `Del saldo completo, págale ${money(left)} al proveedor.`
-          : 'De este saldo ya no le debes nada al proveedor.',
-      );
+      if (left <= 0) {
+        parts.push('De este saldo ya no le debes nada al proveedor.');
+      } else if (partial) {
+        parts.push(
+          `La retención es de toda la compra y este saldo es solo de una parte: por la compra completa faltan ${money(left)} para el proveedor.`,
+        );
+      } else {
+        parts.push(`Del saldo completo, págale ${money(left)} al proveedor.`);
+      }
     }
     return parts.join(' ');
   }

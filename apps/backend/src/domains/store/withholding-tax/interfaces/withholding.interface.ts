@@ -89,6 +89,8 @@ export interface EmployeeIncomeCertificateData {
  *  - `unknown`: el documento fue aceptado pero sus efectos siguen pendientes.
  *  - `paid_on_order`: solo en la cuenta del documento soporte; `amount` es lo ya
  *    pagado en la orden de la misma compra, que esa cuenta no descuenta.
+ *  - `paid_on_document`: sin retención por avisar; `amount` es lo ya pagado en
+ *    la cuenta del documento soporte, que el saldo de la orden no descuenta.
  */
 export interface PurchaseWithholdingNotice {
   status:
@@ -97,10 +99,15 @@ export interface PurchaseWithholdingNotice {
     | 'practiced'
     | 'late'
     | 'paid_on_order'
+    | 'paid_on_document'
     | 'unknown';
   amount: number;
   /** Ya pagado en la cuenta por pagar propia del documento soporte. */
   paid_on_document: number;
+  /** `late` en la cuenta del documento soporte: ya pagado en la orden. */
+  paid_on_order: number;
+  /** Lo que falta de toda la compra; la cuenta puede traer solo lo recibido. */
+  purchase_balance: number;
   /** Con notas de ajuste el saldo de la compra no dice cuánto falta pagar. */
   has_adjustments: boolean;
   /** `estimated`: ya se pagó el neto; lo que queda de la compra es la retención. */

@@ -159,10 +159,21 @@ export type PurchaseNoticeSource = 'purchase_order' | 'support_document';
 /** QUI-1422 — aviso de retención al pagar una compra (`GET purchase-notice/:id`). */
 export interface PurchaseWithholdingNotice {
   /** `unknown`: no se pudo saber; no es lo mismo que «no hay retención». */
-  status: 'none' | 'estimated' | 'practiced' | 'late' | 'paid_on_order' | 'unknown';
-  /** En `late`, 0 = aún no se puede calcular. En `paid_on_order`, lo pagado. */
+  status:
+    | 'none'
+    | 'estimated'
+    | 'practiced'
+    | 'late'
+    | 'paid_on_order'
+    | 'paid_on_document'
+    | 'unknown';
+  /** En `late`, 0 = aún no se puede calcular. En `paid_on_*`, lo pagado. */
   amount: number;
   paid_on_document: number;
+  /** `late` en la cuenta del documento soporte: ya pagado en la orden. */
+  paid_on_order: number;
+  /** Lo que falta de toda la compra; la cuenta puede traer solo lo recibido. */
+  purchase_balance: number;
   has_adjustments: boolean;
   /** `estimated`: lo que queda de la compra es solo la retención. */
   only_withholding_left: boolean;

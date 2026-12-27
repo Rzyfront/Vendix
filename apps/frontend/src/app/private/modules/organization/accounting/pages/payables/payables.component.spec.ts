@@ -50,6 +50,12 @@ describe('OrgPayablesComponent — aviso de retención al pagar', () => {
     });
     const fixture = TestBed.createComponent(OrgPayablesComponent);
     await fixture.whenStable();
+    // Mientras carga, la tabla agrega su propio `@defer` antes de los modales.
+    const http = TestBed.inject(HttpTestingController);
+    http
+      .expectOne((r) => r.url.endsWith('/organization/accounts-payable'))
+      .flush({ data: [], meta: { total: 0, page: 1, limit: 10, totalPages: 0 } });
+    await fixture.whenStable();
     fixture.componentInstance.openPaymentModal({
       id: 50,
       source_type,
