@@ -80,6 +80,7 @@ import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-o
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { assertCanChangeOverbooking } from '../hospitality/unit-types/overbooking-permission';
 import { RntSettings, storeRnt } from '../hospitality/compliance/rnt';
+import { TYPED_RNT_PREFIX } from '../print-formats/lib/print-rnt';
 import {
   SETTINGS_TRANSITION_GUARDS,
   findSettingsStateViolation,
@@ -714,6 +715,9 @@ export class SettingsService {
         // (`inventory.low_stock_threshold`, `hospitality.guest_email_*`)
         // under this lock: the ones this PATCH did not send keep what is stored.
         keepNotificationFlowSettingsNotSent(settings, fresh?.settings, sent);
+        // QUI-1441: el RNT también se edita en Datos fiscales (`saveRnt`). Si esta
+        // petición no lo trae, se conserva el guardado; vacío sí lo borra.
+        keepNotificationFlowSettingsNotSent(settings, fresh?.settings, sent, ['hospitality.rnt_number']);
         // Dos guardados casi a la vez: los interruptores de asientos parten de lo
         // guardado ahora, no de lo leído antes del candado, aunque este guardado
         // sea de otra sección. Si no, volvería a encender uno recién apagado.
@@ -1480,7 +1484,7 @@ export class SettingsService {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
 
-    const rnt_number = value.trim();
+    const rnt_number = value.trim().replace(TYPED_RNT_PREFIX, '');
     await this.ensureDefaults(store_id);
     const previous = await this.prisma.$transaction(async (tx: any) => {
       await lockStoreSettings(tx, store_id);

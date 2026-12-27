@@ -25,7 +25,7 @@ export const RNT_PRINT_FORMATS: ReadonlySet<string> = new Set([
 const HEADER_SECTION_TYPES: ReadonlySet<string> = new Set(['header', 'fiscal_header']);
 
 /** "RNT" typed as part of the number: every print already puts it in front. */
-const TYPED_RNT_PREFIX = /^RNT[\s:.#-]*/i;
+export const TYPED_RNT_PREFIX = /^RNT[\s:.#-]*/i;
 
 /** RNT to print from a `store_settings.settings` JSON; `null` when the store has none. */
 export function rntFromSettings(settings: unknown): string | null {
