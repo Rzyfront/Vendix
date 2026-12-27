@@ -27,7 +27,7 @@ Ocho límites no se cumplen y uno no se midió:
 
 El modelo de las pruebas es simulado. Los 309,8 s de la primera ronda son 25 lotes por los 12 s escritos en el script (la mediana de `invoice_ocr`, otra tarea), más 0,4 s propios por lote. No dicen cuánto tarda un modelo real. Medirlo cuesta dinero y sale a internet: necesita autorización.
 
-**Valor único para §3.2 y §7.4: se quedan los 20 min provisionales**, como supuesto. Admiten 48 s por llamada. Lo que sí está medido es la parte de Vendix: con esperas de 0,3 s, leer las 50 páginas le tomó 6,5 s, y guardar sus 2.000 filas al elegir el módulo de cada página, 8,8 s más.
+**Valor único para §3.2 y §7.4: se quedan los 20 min provisionales**, como supuesto. Admiten 48 s por llamada. Lo que sí está medido es la parte de Vendix: con esperas de 0,3 s, leer las 50 páginas le tomó 6,5 s, y guardar sus 2.000 filas al elegir el módulo de cada página, 8,8 s más. En otra corrida fueron 7,5 y 14 s.
 
 ## Memoria (tope: 2.253 MiB)
 
@@ -74,7 +74,7 @@ La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000
 | Lista de segmentos de 10.000: editar una celda | 1,5 s | 60 s: se acepta |
 | Cargarla y deshacerla | 15,2 s y 196,6 s, en segundo plano | 30 min: cumple, pero deshacer tarda 13 veces más que cargar. Ver abajo |
 | Huella de 10 archivos de 5 MB a la vez | hasta 7,2 s; el proceso de la API, que también es el cliente de la prueba, de 1.239 a 1.627 MiB. Un archivo solo, 0,6 s | 60 s: se acepta. No hace falta moverla al análisis: diez subidas a la vez son el máximo de una importación y la memoria extra incluye al cliente |
-| PDF de 500 páginas sin IA | 5,9 s | 3 min: cumple |
+| PDF escaneado de 500 páginas, sin IA | 5,9 s; ② 3,3 s, con **0 miniaturas guardadas** antes de aceptar la lectura. El mismo conteo da 50 después de leer con IA el PDF de 50 páginas | 3 min: cumple |
 | Factura de 300 líneas | transacción mayor de 1,1 s | 15 s: cumple |
 | ② La misma en 1, 5, 10 y 50 páginas | elegir el módulo de una página: hasta 0,1, 0,2, 0,6 y 2,9 s; editar una celda con 50 páginas, 1,9 s; una sola orden y 300 filas recibidas en el resumen | 60 s: cumple. Son 1.275 revisiones para 50 páginas (14,4 s en total): conviene revisar solo la página elegida y las que compartan factura |
 | Segunda conexión de `callerTxFiscalContext` | 6 a 27 ms por orden; hasta 48 con 4 facturas a la vez | Se acepta |

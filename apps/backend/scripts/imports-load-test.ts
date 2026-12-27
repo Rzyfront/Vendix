@@ -82,14 +82,24 @@ const S3_CADENA = path.join(DIR, `s3-cadena${ESCALA < 1 ? '-ensayo' : ''}`);
 let enMarcha: WorkerMedido | undefined;
 /** Lo medido hasta ahora por la fase en curso: si el worker muere, se anota con la muerte. */
 let aMedias: (() => Record<string, unknown>) | undefined;
-/** Si el worker muere a mitad de una fase, lo anota con su última memoria y la fase falla ahí. */
+/** Las fases que existen, para rechazar un nombre mal escrito en vez de no correr nada y salir en verde. */
+const CONOCIDAS: string[] = [];
+let murioEn = '';
+/** Si el worker muere a mitad de una fase, lo anota con su última memoria y la fase falla ahí; las que siguen no corren. */
 const fase = (id: string, fn: () => Promise<void>): void => {
+  CONOCIDAS.push(id);
   if (!FASES.includes(id)) return;
   it(id, async () => {
+    // `anchos` no usa el worker: ahí no hay muerte que vigilar.
+    const worker = id === 'anchos' ? undefined : enMarcha;
+    // Sin línea en la evidencia: esta fase no midió nada.
+    if (worker && murioEn) throw new Error(`No corrió: el worker murió en la fase «${murioEn}»`);
     aMedias = undefined;
-    // `anchos` no levanta el worker: ahí no hay muerte que vigilar.
-    await (enMarcha ? Promise.race([fn(), enMarcha.muerte]) : fn()).catch((error) => {
-      if (enMarcha?.muerto) anotar('worker-muerto', { fase: id, motivo: String(error), ...aMedias?.(), ...enMarcha.ultimos() });
+    await (worker ? Promise.race([fn(), worker.muerte]) : fn()).catch((error) => {
+      if (worker && !worker.vive()) {
+        murioEn = id;
+        anotar('worker-muerto', { fase: id, motivo: String(error), ...aMedias?.(), ...worker.ultimos() });
+      }
       throw error;
     });
   });
@@ -261,8 +271,11 @@ class WorkerMedido {
   private hijos: ChildProcess[] = [];
   /** Falla cuando el worker muere, para no esperar un trabajo que nadie va a terminar. */
   muerte: Promise<never> = new Promise(() => undefined);
-  muerto = false;
   private vigia?: NodeJS.Timeout;
+
+  vive(): boolean {
+    try { return docker('inspect', '-f', '{{.State.Running}}', WORKER) === 'true'; } catch { return false; }
+  }
 
   /** Lo último que se supo de la memoria, para cuando ya no se le puede preguntar. */
   ultimos(): Record<string, unknown> {
@@ -276,7 +289,7 @@ class WorkerMedido {
     const ip = docker('run', '--rm', '--add-host', 'host.docker.internal:host-gateway', 'node:20-alpine', 'getent', 'hosts', 'host.docker.internal').split(/\s+/)[0];
     const afuera = (url: string): string => url.replace('127.0.0.1', ip);
     const variables: Record<string, string> = {
-      VENDIX_PROCESS_ROLE: 'worker', PORT: '3000', DATABASE_URL: `postgresql://vendix:vendix@${PG}:5432/vendix_e2e`,
+      VENDIX_PROCESS_ROLE: 'worker', PORT: '3000', DATABASE_URL: `postgresql://vendix:vendix@${PG}:5432${new URL(process.env.DATABASE_URL!).pathname}`,
       REDIS_HOST: REDIS, REDIS_PORT: '6379', AWS_ENDPOINT_URL: afuera(process.env.AWS_ENDPOINT_URL!), U515_MODELO: afuera(modelo), U515_SRC: process.env.U515_SRC ?? '',
     };
     for (const k of ['NODE_ENV', 'REDIS_PASSWORD', 'REDIS_DB', 'JWT_SECRET', 'JWT_REFRESH_SECRET', 'JWT_EXPIRES_IN', 'JWT_REFRESH_EXPIRES_IN', 'PAYMENT_ENCRYPTION_KEY', 'BASE_DOMAIN', 'FRONTEND_URL', 'STORE_GATE_ENFORCE', 'AWS_REGION', 'AWS_S3_BUCKET', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'EMAIL_PROVIDER', 'MESSAGING_DRY_RUN', 'MONITOR_ENABLED']) variables[k] = process.env[k] ?? '';
@@ -305,7 +318,6 @@ class WorkerMedido {
       this.vigia = setInterval(() => {
         execFile('docker', ['inspect', '-f', '{{.State.Running}} {{.State.OOMKilled}} {{.State.ExitCode}}', WORKER], (error, salida) => {
           if (error || !salida.startsWith('false')) return;
-          this.muerto = true;
           rechazar(new Error(`El worker murió (sin memoria: ${salida.trim().split(' ')[1]}, salida ${salida.trim().split(' ')[2]})`));
         });
       }, 5_000);
@@ -527,6 +539,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
   let dist = '';
 
   beforeAll(async () => {
+    const ajenas = FASES.filter((f) => !CONOCIDAS.includes(f));
+    if (!FASES.length || ajenas.length) throw new Error(`${ajenas.length ? `U515_FASES pide fases que no existen: ${ajenas.join(', ')}` : 'Falta U515_FASES'}. Las que hay: ${CONOCIDAS.join(', ')}`);
     process.env.B1_ROL = 'api';
     fs.cpSync(process.env.B1_PRISMA_CLIENT!, CLIENTE, { recursive: true, dereference: true });
     dist = compilar(process.env.U515_SRC ?? path.join(BACKEND, 'src'));
@@ -1226,10 +1240,13 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
 
   // ── F7: PDF ──
 
+  /** Las páginas dibujadas (`…/pages/<archivo>-<n>.jpg`) que la importación dejó guardadas. */
+  const miniaturas = async (imp: Importacion): Promise<number> => (await e.s3.control()).keys.filter((k) => k.includes(`/${imp.id}/pages/`) && k.endsWith('.jpg')).length;
+
   fase('pdf', async () => {
     const quinientas = await abrir(await crearTienda(e), { nombre: 'quinientas.pdf', contenido: await escaneado(500, 98 * 1024) });
     const m = w.marcar();
-    anotar('pdf-e1-500', { paginas: 500, mb: Math.round((await e.sql.query('SELECT size_bytes FROM import_sources s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1', [quinientas.id])).rows[0].size_bytes / MIB), analisis_s: await analizar(quinientas), estado: [quinientas.vista.status, quinientas.vista.needs_input_reason], ...m() });
+    anotar('pdf-e1-500', { paginas: 500, mb: Math.round((await e.sql.query('SELECT size_bytes FROM import_sources s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1', [quinientas.id])).rows[0].size_bytes / MIB), analisis_s: await analizar(quinientas), estado: [quinientas.vista.status, quinientas.vista.needs_input_reason], miniaturas_antes_de_aceptar: await miniaturas(quinientas), ...m() });
   });
 
   // El modelo es simulado: esto NO dice cuánto tarda leer 50 páginas, solo cuánto pone Vendix. Las tablas
@@ -1245,7 +1262,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const lotes = modelo.llamadas - llamadas;
     const sinModulo = cincuenta.vista.tables.filter((x: any) => !x.target);
     const elegir = await elegirModulo(cincuenta, 'products', 'create');
-    anotar('pdf-ia-50', { paginas: 50, lotes, modelo: 'simulado', tiempo_con_modelo_real: 'no medido', latencia_simulada_s: modelo.latencia_ms / 1000, total_simulado_s: seg(total), propio_leer_s: seg(total - lotes * modelo.latencia_ms), propio_elegir_modulo_s: seg(elegir.reduce((a, x) => a + x, 0)), elegir_mas_lento_s: seg(Math.max(0, ...elegir)), estado: [cincuenta.vista.status, cincuenta.vista.needs_input_reason], tablas: cincuenta.vista.tables.length, sin_modulo: sinModulo.length,
+    anotar('pdf-ia-50', { paginas: 50, lotes, modelo: 'simulado', tiempo_con_modelo_real: 'no medido', latencia_simulada_s: modelo.latencia_ms / 1000, total_simulado_s: seg(total), propio_leer_s: seg(total - lotes * modelo.latencia_ms), propio_elegir_modulo_s: seg(elegir.reduce((a, x) => a + x, 0)), elegir_mas_lento_s: seg(Math.max(0, ...elegir)), estado: [cincuenta.vista.status, cincuenta.vista.needs_input_reason], miniaturas_despues_de_leer: await miniaturas(cincuenta), tablas: cincuenta.vista.tables.length, sin_modulo: sinModulo.length,
       filas: Number((await e.sql.query('SELECT count(*) FROM import_staging_rows s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1', [cincuenta.id])).rows[0].count), ...m2() });
   });
 
