@@ -673,7 +673,7 @@ interface PersistedTestResult {
                     <span class="text-sm font-medium text-text-primary">Pruebas (Habilitacion)</span>
                   </div>
                   <p class="text-xs text-text-secondary pl-6">
-                    Envía facturas al ambiente de pruebas de la DIAN. Use este modo durante la habilitación.
+                    Envía {{ isSupportSet() ? 'documentos soporte' : 'facturas' }} al ambiente de pruebas de la DIAN. Use este modo durante la habilitación.
                   </p>
                 </button>
                 <button
@@ -702,7 +702,7 @@ interface PersistedTestResult {
                     <span class="text-sm font-medium text-text-primary">Producción</span>
                   </div>
                   <p class="text-xs text-text-secondary pl-6">
-                    Envía facturas reales a la DIAN. Solo active después de completar la habilitación.
+                    Envía {{ isSupportSet() ? 'documentos soporte reales' : 'facturas reales' }} a la DIAN. Solo active después de completar la habilitación.
                   </p>
                   @if (!testSetPassed()) {
                     <p class="text-xs text-warning pl-6 mt-2 flex items-start gap-1">
@@ -2359,7 +2359,9 @@ export class DianConfigWizardComponent {
           this.selectedEnvironment.set('production');
           this.promoting.set(false);
           this.toast.success(
-            'Facturación electrónica activada en producción. Ya puedes emitir facturas reales.',
+            this.isSupportSet()
+              ? 'Documento soporte activado en producción. Ya puedes emitir documentos soporte reales.'
+              : 'Facturación electrónica activada en producción. Ya puedes emitir facturas reales.',
           );
           this.saved.emit(persisted);
           this.loadReadiness();

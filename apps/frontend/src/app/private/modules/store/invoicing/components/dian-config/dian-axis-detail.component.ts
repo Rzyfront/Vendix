@@ -9,7 +9,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
-import { map } from 'rxjs';
+import { Subscription, map } from 'rxjs';
 
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
@@ -570,6 +570,8 @@ export class DianAxisDetailComponent {
     return CONFIGURATION_TYPES.find((type) => type === raw) ?? null;
   });
 
+  private readinessSubscription: Subscription | null = null;
+
   readonly loading = signal(true);
   readonly loadError = signal<string | null>(null);
   readonly axis = signal<FiscalReadinessAxis | null>(null);
@@ -679,13 +681,18 @@ export class DianAxisDetailComponent {
 
   reload(): void {
     const type = this.configurationType();
+    this.readinessSubscription?.unsubscribe();
     if (!type) {
       this.loading.set(false);
       return;
     }
 
-    this.loading.set(true);
-    this.api
+    // Con la habilitación ya en pantalla se recarga en silencio: quitarla
+    // destruye los paneles, y con ellos el motivo de un envío que falló y lo que
+    // la persona lleva escrito.
+    const silent = this.axis()?.configuration_type === type;
+    if (!silent) this.loading.set(true);
+    this.readinessSubscription = this.api
       .getFiscalReadiness()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -710,11 +717,15 @@ export class DianAxisDetailComponent {
           this.loadTestResults(configId);
         },
         error: (err: any) => {
-          this.axis.set(null);
-          this.loadError.set(
+          const message =
             extractApiErrorMessage(err) ||
-              'No se pudo leer el estado de esta habilitación.',
-          );
+            'No se pudo leer el estado de esta habilitación.';
+          if (silent) {
+            this.toast.error(message);
+            return;
+          }
+          this.axis.set(null);
+          this.loadError.set(message);
           this.loading.set(false);
         },
       });
