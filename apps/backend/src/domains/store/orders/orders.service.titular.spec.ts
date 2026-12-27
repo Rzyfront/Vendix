@@ -578,6 +578,13 @@ describe('OrdersService — contrato titular (BE-2)', () => {
       );
     });
 
+    it('el detalle no pide la configuración de la pasarela (QUI-1405)', async () => {
+      prisma.orders.findFirst.mockResolvedValue({ ...draftOrder });
+      await service.findOne(924);
+      const { payments } = prisma.orders.findFirst.mock.calls[0][0].include;
+      expect(payments.include.store_payment_method.omit).toEqual({ custom_config: true });
+    });
+
     it('proyecta users con identidad fiscal en el detalle', async () => {
       prisma.orders.findFirst.mockResolvedValue({ ...draftOrder });
       await service.findOne(924);

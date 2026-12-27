@@ -29,7 +29,7 @@ describe('StorePurchaseOrderDetailComponent — números de serie antes de recib
     });
 
   const phone = { id: 7, name: 'Celular', requires_serial_numbers: true };
-  const items = [
+  const items: any[] = [
     { id: 11, product_id: 7, quantity_ordered: 2, quantity_received: 0, unit_cost: 10, products: phone },
     { id: 12, product_id: 8, quantity_ordered: 5, quantity_received: 0, unit_cost: 1, products: { id: 8, name: 'Funda' } },
     { id: 13, product_id: 7, quantity_ordered: 1, quantity_received: 0, unit_cost: 12, products: phone },
@@ -100,6 +100,25 @@ describe('StorePurchaseOrderDetailComponent — números de serie antes de recib
     );
     expect(component.serialModalOpen()).toBeTrue();
     expect(component.serialModalMaxCount()).toBe(2);
+  });
+
+  it('comprado por docena pide 12 seriales por docena', () => {
+    items[0].purchase_factor = 12;
+    try {
+      build();
+      setQuantity(11, 1);
+      component.confirmReception();
+      expect(dn['createPurchaseReceipt']).not.toHaveBeenCalled();
+      expect(warning).toHaveBeenCalledWith('Faltan números de serie: 12 de «Celular».');
+      expect(component.serialModalMaxCount()).toBe(12);
+
+      const typed = Array.from({ length: 12 }, (_, i) => `S${i}`);
+      component.serialsByLine.set(new Map([[11, typed]]));
+      component.confirmReception();
+      expect(dn['confirm'].calls.mostRecent().args[1].item_serials[0].serial_numbers).toEqual(typed);
+    } finally {
+      delete items[0].purchase_factor;
+    }
   });
 
   it('dos líneas del mismo producto llevan cada una sus seriales', () => {

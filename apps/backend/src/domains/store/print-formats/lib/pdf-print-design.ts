@@ -39,7 +39,7 @@ import {
   type PrintImageSource,
   type PrintWatermarkPosition,
 } from './print-image';
-import { resolveExactLogoWidthMm } from './print-logo-size';
+import { resolveExactLogoWidthMm, resolveLogoMaxHeightMm } from './print-logo-size';
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, CJS runtime exports the function
 
@@ -76,6 +76,8 @@ export interface PdfPrintWatermarkPlan {
 export interface PdfPrintDesignPlan {
   /** Exact logo width in mm (`logo.sizing: 'exact'`); absent = legacy logo box. */
   logo_width_mm?: number;
+  /** Height cap in mm of a `sizing: 'fit'` logo (QUI-1442). */
+  logo_max_height_mm?: number;
   /** `logo.position` of an exact logo (r2 H4); absent = the paper's default. */
   logo_position?: PdfLogoPosition;
   before: PdfPrintImagePlan[];
@@ -90,6 +92,8 @@ export type PdfPrintWatermark = PdfPrintWatermarkPlan & { buffer?: Buffer };
 /** What a pdfkit builder receives (`InvoicePdfData.print_design`, `DispatchNotePdfData.print_design`). */
 export interface PdfPrintDesign {
   logo_width_mm?: number;
+  /** Height cap in mm of a `sizing: 'fit'` logo (QUI-1442). */
+  logo_max_height_mm?: number;
   logo_position?: PdfLogoPosition;
   images_before: PdfPrintImage[];
   images_after: PdfPrintImage[];
@@ -118,6 +122,8 @@ export function planPdfPrintDesign(
   const plan: PdfPrintDesignPlan = { before: [], after: [] };
   if (logo_width_mm !== undefined) {
     plan.logo_width_mm = logo_width_mm;
+    const max_height = resolveLogoMaxHeightMm(definition.logo, PRINT_IMAGE_MAX_WIDTH_MM);
+    if (max_height !== null) plan.logo_max_height_mm = max_height;
     const position = definition.logo?.position;
     if (position === 'left' || position === 'center' || position === 'right' || position === 'full') {
       plan.logo_position = position;
@@ -231,6 +237,7 @@ export function attachPdfPrintDesignMedia(
     images_after: plan.after.map(withBytes).filter((image): image is PdfPrintImage => !!image),
   };
   if (plan.logo_width_mm !== undefined) design.logo_width_mm = plan.logo_width_mm;
+  if (plan.logo_max_height_mm !== undefined) design.logo_max_height_mm = plan.logo_max_height_mm;
   if (plan.logo_position !== undefined) design.logo_position = plan.logo_position;
   const watermark = plan.watermark ? withBytes(plan.watermark) : null;
   if (watermark) design.watermark = watermark;
@@ -309,6 +316,7 @@ export async function withPdfPrintDesign<
   T extends {
     company_logo_buffer?: Buffer;
     company_logo_width_mm?: number;
+    company_logo_max_height_mm?: number;
     company_logo_position?: PdfLogoPosition;
     print_design?: PdfPrintDesign;
   },
@@ -330,6 +338,7 @@ export async function withPdfPrintDesign<
     ...data,
     ...(logo && logo !== data.company_logo_buffer ? { company_logo_buffer: logo } : {}),
     ...(prepared.logo_width_mm !== undefined ? { company_logo_width_mm: prepared.logo_width_mm } : {}),
+    ...(prepared.logo_max_height_mm !== undefined ? { company_logo_max_height_mm: prepared.logo_max_height_mm } : {}),
     ...(prepared.logo_position !== undefined ? { company_logo_position: prepared.logo_position } : {}),
     print_design,
   };

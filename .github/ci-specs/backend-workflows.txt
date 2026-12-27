@@ -130,6 +130,7 @@ src/domains/store/accounts-receivable/jobs/credit-installment-reminders.job.spec
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
+src/domains/store/ai-chat/turn-announcement.util.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts
@@ -348,6 +349,7 @@ src/domains/store/payment-validation/services/payment-matching.service.spec.ts
 src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
 src/domains/store/payment-validation/services/payment-scoring.spec.ts
 src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
+src/domains/store/payments/connectors/payment-connectors.service.spec.ts
 src/domains/store/payments/counter-charge-balance.spec.ts
 src/domains/store/payments/counter-charge-taxes.spec.ts
 src/domains/store/payments/guards/payment-confirm.guard.spec.ts
@@ -358,11 +360,13 @@ src/domains/store/payments/payments.service.credit-replacement.spec.ts
 src/domains/store/payments/payments.service.find-all.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
+src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
 src/domains/store/payments/services/payment-gateway-pos-reserved.spec.ts
 src/domains/store/payments/services/payment-gateway.bank-account.spec.ts
 src/domains/store/payments/services/payment-gateway.history.spec.ts
+src/domains/store/payments/services/store-payment-methods.service.spec.ts
 src/domains/store/payments/services/webhook-credit-table.spec.ts
 src/domains/store/payments/services/webhook-handler.service.spec.ts
 src/domains/store/payments/utils/emptied-order-payment.util.spec.ts

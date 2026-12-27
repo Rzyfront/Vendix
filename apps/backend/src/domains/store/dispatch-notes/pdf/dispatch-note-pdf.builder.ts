@@ -57,6 +57,8 @@ export interface DispatchNotePdfData {
    * definición de impresión). Ausente: logo 60×60 como siempre.
    */
   company_logo_width_mm?: number;
+  /** QUI-1442 — alto máximo del logo en mm (`logo.sizing: 'fit'`). */
+  company_logo_max_height_mm?: number;
   /** QUI-1200 (r2 H4) — `logo.position` of an exact logo, as the HTML preview places it. */
   company_logo_position?: PdfLogoPosition;
 
@@ -245,7 +247,7 @@ export class DispatchNotePdfBuilder {
     const header_y = MARGIN;
 
     const exact_logo = data.company_logo_buffer
-      ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, CONTENT_WIDTH)
+      ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, CONTENT_WIDTH, data.company_logo_max_height_mm)
       : null;
     // A wide exact logo leaves no room beside it, and a centred one has none
     // at its sides: the issuer text goes below. A right logo leaves the text

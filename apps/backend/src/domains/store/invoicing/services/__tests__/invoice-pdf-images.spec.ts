@@ -193,6 +193,13 @@ describe('QUI-1200 P8 · imágenes, contramarca y logo exacto en pdfkit', () => 
         planPdfPrintDesign({ ...base, logo: { size_mm: 33, position: 'full', sizing: 'exact' } } as PrintFormatDefinition, { fiscal: true })
           ?.logo_width_mm,
       ).toBe(200);
+      // QUI-1442 — `fit` also caps the height, so a vertical logo keeps its size.
+      expect(planPdfPrintDesign({ ...base, logo: { size_mm: 28, sizing: 'fit' } } as PrintFormatDefinition, { fiscal: true })).toEqual({
+        logo_width_mm: 28,
+        logo_max_height_mm: 28,
+        before: [],
+        after: [],
+      });
       // Without `sizing: 'exact'` the logo keeps its legacy box (D1).
       expect(planPdfPrintDesign({ ...base, logo: { size_mm: 33 } } as PrintFormatDefinition, { fiscal: true })).toBeNull();
       // r2 H4 — an exact logo carries its position to the builder.

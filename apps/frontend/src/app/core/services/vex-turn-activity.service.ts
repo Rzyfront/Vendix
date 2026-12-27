@@ -4,6 +4,7 @@ import { Router } from '@angular/router';
 import { firstValueFrom, map } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { ToastService } from '../../shared/components/toast/toast.service';
+import { VexPreferencesService } from './vex-preferences.service';
 
 export type VexTurnStatus =
   | 'running'
@@ -19,7 +20,27 @@ export interface VexTurnActivity {
   title: string | null;
   stream_id: string;
   status: VexTurnStatus;
+  /** With `needs_approval`: a card to approve or a question to answer. */
+  needs?: 'approval' | 'answer';
+  /** While it works, when the task has known steps. */
+  progress?: { step: number; total: number };
 }
+
+/** How the floating Vex looks: what matters most among the chats going on. */
+export type VexMood = 'working' | 'ready' | 'needs' | 'failed';
+
+/** Who goes first, for the figure and for where a tap leads. */
+const MOODS: readonly VexMood[] = ['needs', 'failed', 'ready', 'working'];
+const MOOD_OF: Record<VexTurnStatus, VexMood> = {
+  running: 'working',
+  done: 'ready',
+  needs_approval: 'needs',
+  failed: 'failed',
+  interrupted: 'failed',
+  stopped: 'failed',
+};
+/** Chats left with the voice on, in this tab: they survive a reload. */
+const LEFT_IN_VOICE_KEY = 'vendix:vex-left-in-voice';
 
 const VEX_ROUTE = '/admin/vex';
 const vexChatRoute = (conversation_id: number) =>
@@ -38,23 +59,45 @@ const NOTICES: Partial<
   failed: { title: 'Vex no pudo terminar', variant: 'warning' },
   interrupted: { title: 'Vex se interrumpió', variant: 'warning' },
 };
+const ANSWER_NOTICE = {
+  title: 'Vex necesita tu respuesta',
+  variant: 'warning',
+} as const;
+
+function readLeftInVoice(): Set<number> {
+  try {
+    const saved: unknown = JSON.parse(
+      sessionStorage.getItem(LEFT_IN_VOICE_KEY) ?? '[]',
+    );
+    return new Set(
+      Array.isArray(saved) ? saved.filter((id) => Number.isInteger(id)) : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
 
 /**
  * What Vex does while the person is outside its window: feeds the discreet
- * mark on the header button and the notice when it ends. Asks the server only
- * while something works (or on returning to the tab), never while hidden.
+ * mark on the header button, the floating Vex and the notice when it ends. Asks
+ * the server only while something works (or on returning to the tab), and while
+ * hidden only if the end of that work will be said aloud.
  */
 @Injectable({ providedIn: 'root' })
 export class VexTurnActivityService {
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly preferences = inject(VexPreferencesService).preferences;
   private readonly base = `${environment.apiUrl}/store/ai-chat`;
 
   private readonly _turns = signal<VexTurnActivity[]>([]);
   private readonly _open_id = signal<number | null>(null);
   /** Turns to announce when they end: seen working, or left by this page. */
   private readonly awaited = new Map<number, number>();
+  private readonly left_in_voice = readLeftInVoice();
+  /** Outcomes still to be said aloud: conversation and the turn that ended. */
+  private readonly _unsaid = signal<ReadonlyMap<number, string>>(new Map());
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Who needs it now: the header of the panel, the Vex window. */
   private users = 0;
@@ -71,8 +114,10 @@ export class VexTurnActivityService {
   );
   readonly label = computed(() =>
     this.attention()
-      ? this.elsewhere().some((turn) => turn.status === 'needs_approval')
-        ? 'Vex necesita tu aprobación'
+      ? this.lead()?.status === 'needs_approval'
+        ? this.lead()?.needs === 'answer'
+          ? ANSWER_NOTICE.title
+          : 'Vex necesita tu aprobación'
         : 'Vex tiene una respuesta para ti'
       : this.working()
         ? 'Vex está trabajando'
@@ -80,17 +125,42 @@ export class VexTurnActivityService {
   );
 
   /**
-   * Where the Vex buttons lead: the chat waiting for the person (an approval
-   * first, then an outcome, then the one still working), or Vex itself.
+   * The chat that matters most: one waiting for the person, then one that
+   * could not finish, then a finished one, then the one still working.
    */
-  readonly target = computed(() => {
+  readonly lead = computed<VexTurnActivity | null>(() => {
     const turns = this.elsewhere();
-    const turn =
-      turns.find((item) => item.status === 'needs_approval') ??
-      turns.find((item) => item.status !== 'running') ??
-      turns[0];
+    for (const mood of MOODS) {
+      const turn = turns.find((item) => MOOD_OF[item.status] === mood);
+      if (turn) return turn;
+    }
+    return null;
+  });
+  readonly mood = computed<VexMood | null>(() => {
+    const lead = this.lead();
+    return lead ? MOOD_OF[lead.status] : null;
+  });
+  /** How many chats are in each state. */
+  readonly tally = computed<Record<VexMood, number>>(() => {
+    const tally = { working: 0, ready: 0, needs: 0, failed: 0 };
+    for (const turn of this.elsewhere()) tally[MOOD_OF[turn.status]]++;
+    return tally;
+  });
+
+  /** Where the Vex buttons lead: the chat that matters most, or Vex itself. */
+  readonly target = computed(() => {
+    const turn = this.lead();
     return turn ? vexChatRoute(turn.conversation_id) : VEX_ROUTE;
   });
+
+  /** Ended turns this tab has to say aloud, by the person's choice. */
+  readonly unsaid = computed(() =>
+    this.elsewhere().filter(
+      (turn) =>
+        turn.status !== 'running' &&
+        this._unsaid().get(turn.conversation_id) === turn.stream_id,
+    ),
+  );
 
   private readonly onVisible = () => {
     if (document.visibilityState === 'visible') void this.refresh();
@@ -119,10 +189,14 @@ export class VexTurnActivityService {
   /** The conversation on screen speaks for itself: no mark, no notice. */
   setOpen(conversation_id: number | null): void {
     this._open_id.set(conversation_id);
+    if (conversation_id === null) return;
+    this.said(conversation_id);
+    this.leaveInVoice(conversation_id, false);
   }
 
   /** The person left a turn working: follow it from outside. */
-  watch(conversation_id: number): void {
+  watch(conversation_id: number, in_voice = false): void {
+    this.leaveInVoice(conversation_id, in_voice);
     this.awaited.set(conversation_id, Date.now() + EXPECT_MS);
     void this.refresh();
   }
@@ -132,6 +206,26 @@ export class VexTurnActivityService {
       this._turns().find((turn) => turn.conversation_id === conversation_id)
         ?.status ?? null
     );
+  }
+
+  /** True while the end of that very turn still waits for the person. */
+  isWaiting(turn: VexTurnActivity): boolean {
+    return this.elsewhere().some(
+      (item) =>
+        item.conversation_id === turn.conversation_id &&
+        item.stream_id === turn.stream_id &&
+        item.status !== 'running',
+    );
+  }
+
+  /** Its outcome was said, or nobody has to hear it anymore. */
+  said(conversation_id: number): void {
+    if (!this._unsaid().has(conversation_id)) return;
+    this._unsaid.update((unsaid) => {
+      const next = new Map(unsaid);
+      next.delete(conversation_id);
+      return next;
+    });
   }
 
   /** «Detener». Resolves when the server confirms, or rejects if it did not get there. */
@@ -186,7 +280,7 @@ export class VexTurnActivityService {
     const pending =
       this.awaited.size > 0 ||
       this._turns().some((turn) => turn.status === 'running');
-    if (pending && document.visibilityState === 'visible')
+    if (pending && (document.visibilityState === 'visible' || this.willSpeak()))
       this.timer = setTimeout(
         () => void this.refresh(),
         failed ? POLL_MS * 3 : POLL_MS,
@@ -200,14 +294,50 @@ export class VexTurnActivityService {
         this.awaited.set(id, Date.now() + EXPECT_MS);
         continue;
       }
-      if (!this.awaited.delete(id) || id === this._open_id()) continue;
-      this.announce(turn);
+      const awaited = this.awaited.delete(id);
+      if (id === this._open_id()) continue;
+      const speaks = this.speaks(id, awaited);
+      this.leaveInVoice(id, false);
+      if (speaks)
+        this._unsaid.update((all) => new Map(all).set(id, turn.stream_id));
+      if (awaited) this.announce(turn);
     }
     this._turns.set(turns);
   }
 
+  /** An outcome from before, that nobody here was waiting for, stays silent. */
+  private speaks(conversation_id: number, awaited: boolean): boolean {
+    const notice = this.preferences().voice_notice;
+    return notice === 'always'
+      ? awaited || this.left_in_voice.has(conversation_id)
+      : notice === 'voice_mode' && this.left_in_voice.has(conversation_id);
+  }
+
+  private willSpeak(): boolean {
+    const notice = this.preferences().voice_notice;
+    return (
+      notice === 'always' ||
+      (notice === 'voice_mode' && this.left_in_voice.size > 0)
+    );
+  }
+
+  private leaveInVoice(conversation_id: number, in_voice: boolean): void {
+    if (in_voice === this.left_in_voice.has(conversation_id)) return;
+    if (in_voice) this.left_in_voice.add(conversation_id);
+    else this.left_in_voice.delete(conversation_id);
+    try {
+      sessionStorage.setItem(
+        LEFT_IN_VOICE_KEY,
+        JSON.stringify([...this.left_in_voice]),
+      );
+    } catch {
+      // Storage bloqueado: la marca solo dura hasta recargar.
+    }
+  }
+
   private announce(turn: VexTurnActivity): void {
-    const notice = NOTICES[turn.status];
+    const notice =
+      turn.needs === 'answer' ? ANSWER_NOTICE : NOTICES[turn.status];
     if (!notice) return;
     this.toast.show({
       ...notice,

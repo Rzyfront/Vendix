@@ -74,6 +74,7 @@ import {
 } from '../../../../common/utils/store-timezone.util';
 import { mapFiscalDocumentToPrintData } from '../../print-formats/providers/fiscal-document-print.mapper';
 import { PrintLayoutComposerService } from '../../print-formats/services/print-layout-composer.service';
+import { withTicketLogoDefault } from '../../print-formats/lib/print-logo-size';
 import { resolvePrintsVatBreakdownForPrint } from '../../print-formats/services/print-vat-breakdown.resolver';
 
 /**
@@ -608,7 +609,12 @@ export class ProfilePreviewService {
           'Zona horaria del preview no resuelta: se usa la zona por defecto.',
         );
       }
-      return composer.compose(definition, data, 'dummy', tz);
+      return composer.compose(
+        withTicketLogoDefault(definition, 'fiscal_electronic_invoice', data.store?.logo_url),
+        data,
+        'dummy',
+        tz,
+      );
     } catch (error) {
       this.logger.warn(
         'Representación gráfica del preview omitida: se devuelve sólo el XML.',
