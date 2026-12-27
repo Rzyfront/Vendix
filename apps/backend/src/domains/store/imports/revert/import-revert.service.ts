@@ -336,6 +336,10 @@ export type ImportRevertPlanEffect = Pick<
  *   dependiente declara qué registros referencia»), read-only;
  * - `requestRevertApprovals` / `revertApprovalState`: «Solicitar aprobación de
  *   la reversión» (u3-05) and how those requests are going.
+ * - `scopeActivity`: what only shows with every item the undo takes at once
+ *   (`laterActivity` gets them by pages), read-only;
+ * - `revertPermissions`: permissions this undo asks for besides the ones of
+ *   its target, by what else it moves, read-only.
  * A handler that must undo what it wrote throws an error with a typed
  * `reason` (`RevertBlockReason`); the item rolls back and stays `blocked`.
  */
@@ -355,10 +359,12 @@ export interface ImportRevertHandler {
   requestRevertApprovals?(items: ImportRunItem[]): Promise<ImportRevertApprovalCounts>;
   /** State of those requests, read-only; `required` counts what needs one, asked for or not. */
   revertApprovalState?(items: ImportRunItem[], db: ImportApplyDb): Promise<ImportRevertApprovalCounts>;
+  scopeActivity?(items: readonly ImportRevertItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<LaterActivity[]>;
+  revertPermissions?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb): Promise<string[]>;
   /** What the preview says of undoing `undoing` (items that will go), read-only. */
   revertNotices?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb): Promise<string[]>;
   /** Last step of an undo, once its items are done and before the run leaves `reverting`. Idempotent. */
-  settle?(run: { id: number; store_id: number }): Promise<unknown>;
+  settle?(run: { id: number; store_id: number }): Promise<{ restored: number; waiting: number }>;
 }
 
 export interface ImportRevertApprovalCounts {
@@ -1631,7 +1637,37 @@ export class ImportRevertEngine {
         this.logger.warn(`[ImportRevert] pre-pass run=${run.public_id}: ${(error as Error)?.message ?? error}`);
       }
     }
+    const held = new Set(signals.map((s) => s.item_id));
+    for (const target of new Set(targets.values())) {
+      const handler = this.handler(target);
+      if (!handler?.scopeActivity) continue;
+      const going = items.filter((i) => i.target === target && !held.has(i.id));
+      try {
+        const read = async (tx: ImportApplyDb) => signals.push(...((await handler.scopeActivity?.(going, { tx })) ?? []));
+        await (db ? read(db) : this.tx.run(read, IMPORT_LIMITS.tx.revertItem));
+      } catch (error) {
+        if (strict) throw error;
+        this.logger.warn(`[ImportRevert] pre-pass ${target} run=${run.public_id}: ${(error as Error)?.message ?? error}`);
+      }
+    }
     return signals;
+  }
+
+  /** {@link importRevertMissingPermissions} and the ones each module asks for by what else its undo moves. */
+  async missingPermissions(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    scope: readonly ImportRevertItem[],
+    granted: readonly string[] | 'all',
+  ): Promise<ImportTargetKey[]> {
+    if (granted === 'all') return [];
+    const missing = new Set(importRevertMissingPermissions(scope, granted));
+    for (const target of new Set(scope.map((i) => i.target))) {
+      if (missing.has(target)) continue;
+      const asked = (await this.handler(target)?.revertPermissions?.(run, scope.filter((i) => i.target === target).map((i) => i.id), db)) ?? [];
+      if (!asked.every((permission) => granted.includes(permission))) missing.add(target);
+    }
+    return [...missing];
   }
 
   /**
@@ -2081,7 +2117,7 @@ export class ImportRevertService {
       already_reverted: already,
       dragged: plan.dragged,
       soft_dependencies: plan.soft_dependencies,
-      missing_permissions: importRevertMissingPermissions(plan.scope, caller.granted).map((target) => ({ target })),
+      missing_permissions: (await this.engine.missingPermissions(db, run, plan.scope, caller.granted)).map((target) => ({ target })),
       ...(approvalRequired > 0 ? { approval: await this.approvalView(db, run, plan.scope, approvalRequired) } : {}),
       records: importRevertRecordRows(records),
       blocked_records: staying.map(line),
@@ -2206,7 +2242,7 @@ export class ImportRevertService {
   ): Promise<PlannedStart> {
     const data = await this.engine.planData(db, run);
     const plan = this.engine.plan(data, request);
-    assertRevertPermissions(plan.scope, caller);
+    assertRevertPermissions(await this.engine.missingPermissions(db, run, plan.scope, caller.granted));
     if (plan.scope.length === 0) {
       const rest = toCheck > 0
         ? ` La carga se interrumpió y ${toCheck === 1 ? 'quedó 1 fila para revisar' : `quedaron ${toCheck} filas para revisar`} a mano en la tienda.`
@@ -2390,7 +2426,7 @@ export class ImportRevertService {
     const wanted = new Set(items.map((i) => i.id));
     const plan = this.engine.plan(data, { scope: 'items', item_ids: [...wanted] });
     const own = plan.scope.filter((i) => wanted.has(i.id));
-    const missing = importRevertMissingPermissions(own, granted);
+    const missing = await this.engine.missingPermissions(db, run, own, granted);
     if (missing.length > 0) {
       throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, undefined, { targets: missing });
     }
@@ -2721,11 +2757,7 @@ function unavailableOf(data: ImportRevertPlanData, request: ImportRevertRequest)
 }
 
 /** 403 with the modules of the scope the person may not undo. */
-function assertRevertPermissions(
-  scope: readonly Pick<ImportRevertItem, 'node' | 'action'>[],
-  caller: Pick<Caller, 'granted'>,
-): void {
-  const missing = importRevertMissingPermissions(scope, caller.granted);
+function assertRevertPermissions(missing: readonly ImportTargetKey[]): void {
   if (missing.length === 0) return;
   throw new VendixHttpException(
     ErrorCodes.AUTH_PERM_001,
