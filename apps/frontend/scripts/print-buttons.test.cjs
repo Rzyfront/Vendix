@@ -54,6 +54,16 @@ function browserPrints(source) {
   for (const m of code.matchAll(/([\w$]+)\s*(?:\)|\])?\s*(?:\?\.|!?\.)\s*print\s*(?:\?\.)?\(\s*\)/g)) {
     if (m[1] !== 'this') calls.push(m[0]);
   }
+  // Sin llamarlo ahí mismo (`setTimeout(window.print, 0)`), con corchetes o por `execCommand`.
+  for (const re of [
+    /\b(?:window|contentWindow)\s*(?:\?\.|!?\.)\s*print\b(?!\s*(?:\?\.)?\()/g,
+    /[\w$)\]]\s*(?:\?\.|!)?\s*\[\s*['"`]print['"`]\s*\]/g,
+    /\bexecCommand\s*\(\s*['"`]print['"`]/g,
+    // Un visor de PDF: la persona imprime desde ahí, siempre con el navegador.
+    /<app-[\w-]*pdf-viewer\b/g,
+  ]) {
+    for (const m of code.matchAll(re)) calls.push(m[0]);
+  }
   // Nombres con los que este archivo tiene a `DocumentPrintService`.
   const engines = new Set(
     [...code.matchAll(/([\w$]+)\s*(?::|=\s*(?:this\.)?(?:inject|injector\.get)\s*\()\s*DocumentPrintService\b/g)].map((m) => m[1]),
@@ -71,7 +81,8 @@ function browserPrints(source) {
       const isEngine = engines.has(m[1]) || /documentPrint/i.test(m[1] ?? '');
       if (!isEngine && !/^\s*\{[\s\S]*\bdocument\s*[:,}]/.test(args)) continue;
     }
-    if (!/\bdirect\s*[:,}]/.test(args)) calls.push(m[0]);
+    const direct = /\bdirect\s*(?:[,}]|:(?!\s*(?:undefined|null|false)\b))/;
+    if (!direct.test(args)) calls.push(m[0]);
   }
   return calls;
 }
@@ -94,6 +105,13 @@ test('reconoce un botón que se salta Vendix Print', () => {
     count("this.documentPrint.print({ document: 'x', body: f(a), direct: { document: 'layaway' } });"),
     0,
   );
+  assert.equal(count('setTimeout(window.print, 0);'), 1);
+  assert.equal(count("window['print']();"), 1);
+  assert.equal(count("document.execCommand('print');"), 1);
+  assert.equal(count("document.execCommand('copy'); const actions = ['print'];"), 0);
+  assert.equal(count('<app-planilla-pdf-viewer [routeId]="1"></app-planilla-pdf-viewer>'), 1);
+  assert.equal(count("this.documentPrint.print({ document: 'x', body, direct: undefined });"), 1);
+  assert.equal(count("this.documentPrint.print({ document: 'x', body, direct });"), 0);
   assert.equal(count('// window.print();\nthis.reportPrint.print(report);\nthis.print();'), 0);
 });
 

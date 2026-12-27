@@ -31,7 +31,11 @@ export const KITCHEN_CORRECTION_UNANSWERED =
   'No sabemos si la corrección para cocina salió. Mira la impresora; si no está, avísale a cocina las unidades canceladas.';
 
 /** Aviso de una comanda que no salió o de la que no hubo respuesta. */
-const failureText = (error: unknown, failed: string, unanswered = KITCHEN_PRINT_UNANSWERED) =>
+export const kitchenPrintFailureText = (
+  error: unknown,
+  failed: string,
+  unanswered = KITCHEN_PRINT_UNANSWERED,
+): string =>
   error instanceof PrintUnansweredError ? unanswered : failed;
 
 type PrintFailureHandler = (ticketId: number, error?: unknown) => void;
@@ -150,7 +154,7 @@ export class KitchenTicketPrintService {
           if (warned) return;
           warned = true;
           this.toast.warning(
-            failureText(
+            kitchenPrintFailureText(
               error,
               'Se envió a cocina, pero no se pudo imprimir la comanda. Imprímela con «Imprimir comanda».',
             ),
@@ -168,7 +172,7 @@ export class KitchenTicketPrintService {
     this.enqueue(ticketId, 'automatic', {
       onFailure: (_ticketId, error) =>
         this.toast.warning(
-          failureText(
+          kitchenPrintFailureText(
             error,
             `El ticket #${ticketId} pasó a preparación, pero no se pudo imprimir la comanda. Reimprímela desde el detalle del ticket.`,
           ),
@@ -197,7 +201,7 @@ export class KitchenTicketPrintService {
       this.enqueue(Number(match[1]), 'explicit', {
         onFailure: (_ticketId, error) =>
           this.toast.warning(
-            failureText(error, KITCHEN_CORRECTION_PRINT_FAILED, KITCHEN_CORRECTION_UNANSWERED),
+            kitchenPrintFailureText(error, KITCHEN_CORRECTION_PRINT_FAILED, KITCHEN_CORRECTION_UNANSWERED),
           ),
         documentId,
         quiet: true,
@@ -321,7 +325,7 @@ export class KitchenTicketPrintService {
     error?: unknown,
   ): void {
     if (onFailure) onFailure(ticketId, error);
-    else this.toast.error(failureText(error, 'No se pudo imprimir la comanda'));
+    else this.toast.error(kitchenPrintFailureText(error, 'No se pudo imprimir la comanda'));
   }
 
   private isDuplicateAutoPrint(ticketId: number): boolean {

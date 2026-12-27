@@ -482,7 +482,7 @@ describe('DocumentPrintService Print Formats gates', () => {
     it('la comanda sale directo en cada área, sin cuadro ni armarla aquí', async () => {
       sendDirect.and.resolveTo({ jobs: [job(1), job(2, 2)], browserDocuments: [], announced: true });
       expect(await kitchen()).toEqual({
-        documents: 1, pages: 3, copies: 1, format: 'kitchen_ticket' as any, announced: true,
+        documents: 1, pages: 3, copies: 1, format: 'kitchen_ticket' as any, announced: true, direct: true,
       });
       expect(sendDirect).toHaveBeenCalledOnceWith({
         formatType: 'kitchen_ticket', documentId: 10, automatic: false, quiet: false,

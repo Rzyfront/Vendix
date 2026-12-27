@@ -1748,7 +1748,7 @@ export class PosTicketService {
     await this.documentPrint.print({
       document: 'pos_ticket',
       body: html,
-      title: 'Ticket',
+      title: 'Pre-cuenta',
       styles: TICKET_PRINT_STYLES,
       overrides: { copies },
       direct: { document: 'pre_bill', documentId: 'cart' },

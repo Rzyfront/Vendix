@@ -57,7 +57,10 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
-import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import {
+  KitchenTicketPrintService,
+  kitchenPrintFailureText,
+} from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import {
   summarizeOrderKitchen,
   kitchenProgressLabel,
@@ -331,11 +334,14 @@ export class OrdersListComponent {
           let printFailureReported = false;
           this.kitchenTicketPrint.printAfterFire(
             result.kitchen_ticket_ids ?? [result.kitchen_ticket_id],
-            () => {
+            (_ticketId, error) => {
               if (printFailureReported) return;
               printFailureReported = true;
               this.toastService.warning(
-                `${order.order_number} ya fue enviada a cocina. Abre el detalle de la orden e imprime la comanda; no vuelvas a enviarla.`,
+                kitchenPrintFailureText(
+                  error,
+                  `${order.order_number} ya fue enviada a cocina. Abre el detalle de la orden e imprime la comanda; no vuelvas a enviarla.`,
+                ),
               );
             },
           );

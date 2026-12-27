@@ -147,6 +147,7 @@
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/item-picker-step.component.import-run.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
+**/dispatch-notes/pages/dispatch-note-detail-page/dispatch-note-detail-page.component.spec.ts
 **/dispatch-notes/services/dispatch-note-print.service.spec.ts
 **/dispatch-notes/services/dispatch-note-wizard.service.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts

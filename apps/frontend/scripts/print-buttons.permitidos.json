@@ -3,6 +3,10 @@
     "veces": 1,
     "motivo": "El cliente imprime su pedido en su propio equipo."
   },
+  "private/modules/store/dispatch-notes/pages/dispatch-note-detail-page/dispatch-note-detail-page.component.ts": {
+    "veces": 1,
+    "motivo": "Visor de PDF de la remisión: solo se abre si la remisión no tiene impresora."
+  },
   "private/modules/store/invoicing/components/invoice-detail/invoice-detail.component.ts": {
     "veces": 1,
     "motivo": "Factura electrónica en hoja carta: Vendix Print hoy solo imprime en rollo."
@@ -18,6 +22,10 @@
   "private/modules/store/orders/purchase-orders/services/purchase-order-print.service.ts": {
     "veces": 1,
     "motivo": "Orden de compra en hoja carta: Vendix Print hoy solo imprime en rollo."
+  },
+  "private/modules/store/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.component.ts": {
+    "veces": 1,
+    "motivo": "Guía de ruta en hoja carta, en un visor de PDF: Vendix Print hoy solo imprime en rollo."
   },
   "private/modules/store/pos/components/pos-customer-modal.component.ts": {
     "veces": 1,
