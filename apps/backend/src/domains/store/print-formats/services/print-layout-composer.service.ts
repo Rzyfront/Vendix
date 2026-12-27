@@ -1385,8 +1385,9 @@ export class PrintLayoutComposerService {
   private rollThirdsStyles(
     titles: string[],
     rows: string[][],
-    definition: PrintFormatDefinition,
+    definition?: PrintFormatDefinition,
   ): Array<{ th: string; td: string }> {
+    if (!definition) return titles.map(() => ({ th: '', td: '' }));
     const base = definition.styles?.font_size_base_pt || 9;
     const styles = this.rollColumnStyles(
       titles.map((title, i) => ({
@@ -1816,7 +1817,7 @@ export class PrintLayoutComposerService {
    */
   // m6 fix-forward: sin param `mode` — la sección es idéntica en ambos
   // modos (los data-token ya viajan siempre en el HTML).
-  private renderRefundsSection(data: StandardPrintDataModel, definition: PrintFormatDefinition): string {
+  private renderRefundsSection(data: StandardPrintDataModel, definition?: PrintFormatDefinition): string {
     const refunds = (data.custom_variables as any)?.refunds as
       | ComposerRefundsSection
       | undefined;
@@ -2014,7 +2015,7 @@ export class PrintLayoutComposerService {
    * el del wrapper `.vx-print-root`; nombres largos con `anywhere`, nunca
    * `overflow: hidden` (corta en silencio).
    */
-  private renderCreditSection(data: StandardPrintDataModel, definition: PrintFormatDefinition): string {
+  private renderCreditSection(data: StandardPrintDataModel, definition?: PrintFormatDefinition): string {
     const credit = (data.custom_variables as any)?.credit as
       | ComposerCreditSection
       | undefined;
