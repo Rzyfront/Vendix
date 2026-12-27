@@ -16133,9 +16133,22 @@ export class AutoEntryService {
       });
     }
 
+    // Con contabilidad por tienda, lo que sale de una bodega central no está en
+    // los libros de ninguna (su traslado tampoco se registra): la pérdida no se
+    // registra, la asuma quien la asuma. Si no, la tienda descontaría un
+    // inventario que nunca entró a sus libros. La pantalla lo avisa.
+    const shared_books =
+      (await this.fiscal_scope_service.getFiscalScope(organization_id)) ===
+      'ORGANIZATION';
+    if (from_store_id == null && !shared_books) {
+      this.logger.debug(
+        `Skipping transfer loss #${data.event_id}: it left a central warehouse and each store keeps its own books`,
+      );
+      return null;
+    }
+
     // Una bodega central no es de ninguna tienda: lo que asume es gasto de la
-    // organización, nunca de la tienda del otro lado. Con contabilidad por
-    // tienda no hay libros donde ponerlo (tampoco su traslado) y no se registra.
+    // organización, nunca de la tienda del otro lado.
     const bearer = data.loss_bearer === 'sender' ? from_store_id : to_store_id;
     if (
       !(await this.fiscal_gate.isSubflowEnabled(
@@ -16155,11 +16168,7 @@ export class AutoEntryService {
     // sin tienda y solo el gasto lleva la de quien lo asume.
     const holder = lost ? from_store_id : to_store_id;
     const header_store_id =
-      holder == null &&
-      (await this.fiscal_scope_service.getFiscalScope(organization_id)) ===
-        'ORGANIZATION'
-        ? undefined
-        : bearer;
+      holder == null && shared_books ? undefined : bearer;
 
     const post = async () => {
       const [expense, inventory] = await Promise.all([

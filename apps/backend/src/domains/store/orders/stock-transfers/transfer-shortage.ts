@@ -155,30 +155,31 @@ export async function transferClosingData(
 ): Promise<Record<string, unknown>> {
   const now = new Date();
   if (status === 'received') return { status, completed_date: now };
+  if (status !== 'cancelled' && status !== 'closed_with_loss') {
+    return { status, completed_date: null };
+  }
+  const loss = await tx.stock_transfer_events.findFirst({
+    where: { stock_transfer_id: transfer_id, event_type: 'lost' },
+    orderBy: { id: 'desc' },
+    select: { reason: true },
+  });
   if (status === 'cancelled') {
     return {
       status,
       cancelled_at: now,
       cancelled_by_user_id: user_id,
-      cancellation_reason:
-        'Nada salió: todo volvió al inventario de la bodega de origen',
+      cancellation_reason: loss
+        ? 'Nada llegó: una parte se perdió y el resto volvió al inventario de la bodega de origen'
+        : 'Nada salió: todo volvió al inventario de la bodega de origen',
     };
   }
-  if (status === 'closed_with_loss') {
-    const loss = await tx.stock_transfer_events.findFirst({
-      where: { stock_transfer_id: transfer_id, event_type: 'lost' },
-      orderBy: { id: 'desc' },
-      select: { reason: true },
-    });
-    return {
-      status,
-      completed_date: null,
-      loss_closed_at: now,
-      loss_closed_by_user_id: user_id,
-      loss_reason: loss?.reason ?? null,
-    };
-  }
-  return { status, completed_date: null };
+  return {
+    status,
+    completed_date: null,
+    loss_closed_at: now,
+    loss_closed_by_user_id: user_id,
+    loss_reason: loss?.reason ?? null,
+  };
 }
 
 export function recordTransferEvent(
@@ -456,7 +457,13 @@ export async function applyShortageDecisions(
   const lines = decisions.map((d) => lineById(transfer, d.id));
   const exitCosts = await transferExitCosts(tx, transfer, lines);
 
-  for (const decision of decisions) {
+  // «Viene en camino» baja lo pedido de nuevo: va primero para no borrar un
+  // pedido hecho en esta misma petición.
+  const ordered = [
+    ...decisions.filter((d) => d.action === 'in_transit'),
+    ...decisions.filter((d) => d.action !== 'in_transit'),
+  ];
+  for (const decision of ordered) {
     const line = lineById(transfer, decision.id);
     const { quantity } = decision;
     const requested = num(line.quantity_resend_requested);
@@ -501,6 +508,15 @@ export async function applyShortageDecisions(
 
     if (decision.action === 'returned') {
       if (!legacy) {
+        // Vuelven al costo con el que salieron, aunque el origen haya comprado
+        // a otro precio: las existencias suben lo mismo que dicen los libros.
+        const arrival = await transferArrivalCosts(
+          tx,
+          line,
+          transfer.from_location_id,
+          quantity,
+          unit_cost,
+        );
         await inStore(ctx.from_store_id, () =>
           stock.updateStock(
             {
@@ -514,8 +530,7 @@ export async function applyShortageDecisions(
               create_movement: true,
               from_location_id: transfer.from_location_id,
               to_location_id: transfer.to_location_id ?? undefined,
-              // Valora el movimiento sin cambiar el costo vigente del origen.
-              movement_unit_cost: unit_cost,
+              ...arrival,
             },
             tx,
           ),

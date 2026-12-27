@@ -186,8 +186,9 @@ async function transferEntries(
 }
 
 /**
- * Costos con los que entra al destino algo que puede valer distinto de lo que ya
- * hay (unidades repuestas, o perdidas que aparecieron). El movimiento lleva su
+ * Costos con los que entra a una bodega algo que puede valer distinto de lo que
+ * ya hay (unidades repuestas, perdidas que aparecieron, o que vuelven al origen
+ * porque nunca salieron). El movimiento lleva su
  * costo real y las existencias quedan al promedio: su valor sube exactamente lo
  * que dice el asiento.
  */

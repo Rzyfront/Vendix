@@ -694,6 +694,24 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
     expect(await book(id)).toEqual([]);
   });
 
+  it('en una misma petición, «viene en camino» no borra lo que se pide de nuevo', async () => {
+    const north = await openShop();
+    const south = await openShop();
+    const { id, line } = await send(north, south.locationId);
+    await org(() =>
+      transfers.receive(
+        id,
+        receive(line, 8, [
+          { id: line, action: 'resend', quantity: 1 },
+          { id: line, action: 'in_transit', quantity: 1 },
+        ]) as any,
+      ),
+    );
+    const { quantity_resend_requested } =
+      await db.stock_transfer_items.findUniqueOrThrow({ where: { id: line } });
+    expect(quantity_resend_requested).toBe(1);
+  });
+
   it('desde la organización, repetir la misma decisión no registra dos veces la pérdida ni la devolución', async () => {
     const north = await openShop();
     const south = await openShop();
@@ -868,6 +886,37 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
     };
   }
 
+  it('lo que nunca salió vuelve al origen al costo con el que salió, aunque el origen haya comprado más caro', async () => {
+    const north = await openShop();
+    const south = await openShop();
+    const { id, line, product_id } = await send(north, south.locationId, 10);
+    // Salieron las 10 a $50.000 y el origen compra otras 10 a $80.000.
+    await db.stock_levels.updateMany({
+      where: { product_id, location_id: north.locationId },
+      data: {
+        quantity_on_hand: 10,
+        quantity_available: 10,
+        cost_per_unit: 80_000,
+      },
+    });
+    await org(() =>
+      transfers.receive(
+        id,
+        receive(line, 8, [
+          { id: line, action: 'returned', quantity: 2 },
+        ]) as any,
+      ),
+    );
+    // Libros: 500.000 + 800.000 − 400.000 = 900.000 = 12 × 75.000.
+    expect(await valuation(product_id, north.locationId)).toMatchObject({
+      units: 12,
+      cost: 75_000,
+    });
+    expect(await book(id)).toEqual(
+      (await transferBook(north, south, 400_000)).sort(),
+    );
+  });
+
   it('si lo repuesto salió a otro costo, las existencias del destino valen lo mismo que los asientos', async () => {
     const north = await openShop();
     const south = await openShop();
@@ -1031,7 +1080,7 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
     }
   }
 
-  it('dos tiendas con la misma contabilidad: un asiento de pérdida y ninguna cuenta entre tiendas', () =>
+  it('dos tiendas con la misma contabilidad: el traslado y la pérdida, sin cuentas entre tiendas', () =>
     withSharedBooks(async () => {
       const north = await openShop();
       const south = await openShop();
@@ -1056,7 +1105,31 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
         destination: 8,
       });
       // El gasto queda en la tienda que lo asume; no hay deuda entre las dos.
-      expect(await book(id)).toEqual([await lossBook(south, 100_000)]);
+      const arrived = await code(
+        'stock_transfer.completed.inventory_destination',
+        south.storeId,
+      );
+      const left = await code(
+        'stock_transfer.completed.inventory_origin',
+        south.storeId,
+      );
+      expect(await book(id)).toEqual(
+        [
+          `stock_transfer@null: ${arrived} D 400000, ${left} C 400000`,
+          await lossBook(south, 100_000),
+        ].sort(),
+      );
+      // Cada línea lleva su tienda: lo que llegó sale de una y entra a la otra.
+      expect(
+        await entryLines({ source_type: 'stock_transfer', source_id: id }),
+      ).toEqual([
+        `${arrived} D 400000 @${south.storeId}`,
+        `${left} C 400000 @${north.storeId}`,
+      ]);
+      expect(await lossLines(id)).toEqual([
+        `${await shrinkage(south)} D 100000 @${south.storeId}`,
+        `${left} C 100000 @${north.storeId}`,
+      ]);
       expect(
         await db.intercompany_transactions.count({
           where: { organization_id: organizationId },
@@ -1092,21 +1165,23 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
     return id;
   }
 
-  /** Líneas de las pérdidas y llegadas del traslado: «cuenta lado valor @tienda». */
+  /** Líneas de las pérdidas y llegadas del traslado. */
   async function lossLines(id: number) {
-    await settle();
     const losses = await db.stock_transfer_events.findMany({
       where: { stock_transfer_id: id },
       select: { id: true },
     });
+    return entryLines({
+      source_type: { startsWith: 'stock_transfer.' },
+      source_id: { in: losses.map((event) => event.id) },
+    });
+  }
+
+  /** Líneas de esos asientos: «cuenta lado valor @tienda». */
+  async function entryLines(source: Record<string, unknown>) {
+    await settle();
     const lines = await db.accounting_entry_lines.findMany({
-      where: {
-        entry: {
-          organization_id: organizationId,
-          source_type: { startsWith: 'stock_transfer.' },
-          source_id: { in: losses.map((event) => event.id) },
-        },
-      },
+      where: { entry: { organization_id: organizationId, ...source } },
       include: { account: { select: { code: true } } },
       orderBy: { id: 'asc' },
     });
@@ -1157,7 +1232,7 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
       ]);
     }));
 
-  it('bodega central con contabilidad por tienda: lo que asume la central no entra en los libros de ninguna', async () => {
+  it('bodega central con contabilidad por tienda: la pérdida no entra en los libros de ninguna, la asuma quien la asuma', async () => {
     const south = await openShop();
     await openShop();
     const id = await loseFromCentral(south, 'sender');
@@ -1169,8 +1244,20 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
     });
     expect(await book(id)).toEqual([]);
 
+    // Esa mercancía nunca entró a los libros de la tienda: no se le descuenta.
     const own = await loseFromCentral(south, 'receiver');
-    expect(await book(own)).toEqual([await lossBook(south, 100_000)]);
+    expect(await book(own)).toEqual([]);
+    const loss = await db.stock_transfer_events.findFirstOrThrow({
+      where: { stock_transfer_id: own, event_type: 'lost' },
+    });
+    await inContext(south.storeId, () =>
+      fromStore.recoverLoss(own, [{ event_id: loss.id, quantity: 2 }]),
+    );
+    expect(await state(own)).toMatchObject({
+      status: 'received',
+      destination: 10,
+    });
+    expect(await book(own)).toEqual([]);
   });
 
   it('variante con lote y serial: se repone una parte eligiendo cuál se perdió', async () => {
