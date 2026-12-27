@@ -429,7 +429,6 @@ interface LodgingDepositProjection {
   created_at: Date | string | null;
 }
 
-/** Anticipos de una reserva, solo los de la tienda: los leen `findOne` y el historial. */
 /** QUI-1458 — el costo de lo entregado es dato interno: no sale en el historial. */
 const withoutStockCost = <T>(payload: T): T | Record<string, unknown> | null => {
   if (payload == null || typeof payload !== 'object' || !(DELIVERED_STOCK_COST_KEY in payload)) {
@@ -439,6 +438,7 @@ const withoutStockCost = <T>(payload: T): T | Record<string, unknown> | null => 
   return Object.keys(rest).length > 0 ? rest : null;
 };
 
+/** Anticipos de una reserva, solo los de la tienda: los leen `findOne` y el historial. */
 const lodgingDepositsArgs = (store_id: number | undefined) =>
   ({
     ...(store_id ? { where: { store_id } } : {}),
