@@ -1,3 +1,7 @@
+import type {
+  FiscalEstablishmentsResponse,
+  StoreEstablishmentResponse,
+} from './fiscal-establishments.interface';
 import { HttpClient } from '@angular/common/http';
 import { Injectable, InjectionToken, inject } from '@angular/core';
 import { Observable } from 'rxjs';
@@ -188,6 +192,8 @@ export interface DianNumberingRangeLocal {
   document_type: string;
   /** ISO; no nulo cuando la resolución local fue archivada (solo lectura). */
   archived_at?: string | null;
+  /** Tiendas que usan esta numeración. Solo en el panel de la organización. */
+  stores?: Array<{ id: number; name: string }>;
 }
 
 export type DianNumberingRangeStatus = 'in_sync' | 'differs' | 'missing_local';
@@ -323,6 +329,8 @@ export interface DianNumberingRangesResponse {
 export interface DianNumberingRangeApplyItem {
   resolution_number: string;
   prefix: string;
+  /** Tienda que recibe ESTE rango; gana sobre la del lote. */
+  store_id?: number;
 }
 
 /**
@@ -423,6 +431,20 @@ export class DianConfigApiService {
   getResolutionsInUse(): Observable<ApiResponse<ResolutionsInUseResponse>> {
     return this.http.get<ApiResponse<ResolutionsInUseResponse>>(
       this.getApiUrl('resolutions/in-use'),
+    );
+  }
+
+  /** QUI-1451 · Los tres documentos y cada tienda (solo organización). */
+  getEstablishments(): Observable<ApiResponse<FiscalEstablishmentsResponse>> {
+    return this.http.get<ApiResponse<FiscalEstablishmentsResponse>>(
+      this.getApiUrl('establishments'),
+    );
+  }
+
+  /** QUI-1451 · Lo mismo para la tienda del contexto, en solo lectura. */
+  getOwnEstablishment(): Observable<ApiResponse<StoreEstablishmentResponse>> {
+    return this.http.get<ApiResponse<StoreEstablishmentResponse>>(
+      this.getApiUrl('establishment'),
     );
   }
 

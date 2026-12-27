@@ -13,6 +13,8 @@ export type FiscalDocumentNextStep =
 
 export interface FiscalDocumentStatus {
   axis: FiscalDocumentAxis;
+  /** Configuración de la organización para ese documento, si ya existe. */
+  config_id: number | null;
   status: 'not_configured' | 'testing' | 'enabled' | 'attention';
   /** `null` = no falta nada. */
   next_step: FiscalDocumentNextStep | null;

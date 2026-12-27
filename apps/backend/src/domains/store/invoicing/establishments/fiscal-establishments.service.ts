@@ -44,6 +44,7 @@ const NUMBERED: ReadonlyArray<{
 const STORE_CHUNK = 5;
 
 interface AxisConfig {
+  id: number;
   configuration_type: string;
   environment: string;
   enablement_status: string;
@@ -179,6 +180,7 @@ export class FiscalEstablishmentsService {
         // Mismo desempate que el resto de Facturación: la predeterminada.
         orderBy: [{ is_default: 'desc' }, { created_at: 'asc' }],
         select: {
+          id: true,
           configuration_type: true,
           environment: true,
           enablement_status: true,
@@ -306,7 +308,14 @@ export function describeAxis(
   config: AxisConfig | null,
   now: Date,
 ): FiscalDocumentStatus {
-  if (!config) return { axis, status: 'not_configured', next_step: 'start' };
+  if (!config) {
+    return {
+      axis,
+      config_id: null,
+      status: 'not_configured',
+      next_step: 'start',
+    };
+  }
   const { enablement_status } = config;
   const live =
     config.environment === 'production' && enablement_status === 'enabled';
@@ -331,6 +340,7 @@ export function describeAxis(
 
   return {
     axis,
+    config_id: config.id,
     // Con el certificado vencido la emisión se detiene: no se anuncia «listo».
     status:
       live && next_step === 'renew_certificate' ? 'attention' : status,

@@ -249,6 +249,7 @@
 **/invoice-sections/invoice-section-aiu.component.spec.ts
 **/invoice-sections/invoice-section-aiu.logic.spec.ts
 **/invoicing-not-configured/invoicing-not-configured.component.spec.ts
+**/invoicing/components/managed-invoicing/managed-invoicing.component.spec.ts
 **/invoicing/components/support-documents/support-document-create.component.spec.ts
 **/invoicing/components/support-documents/support-document-detail.component.spec.ts
 **/invoicing/components/support-documents/support-document-list.component.spec.ts
@@ -333,7 +334,10 @@
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
+**/organization/invoicing/invoicing.component.spec.ts
+**/organization/invoicing/invoicing.routes.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
+**/organization/invoicing/pages/establishments/org-establishments.component.spec.ts
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
 **/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
