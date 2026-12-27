@@ -79,6 +79,7 @@ import { PANEL_ORDER_KEY, type PanelOrder } from '@common/access/panel-order';
 import { toStoredPanelOrder, type StoredPanelOrder } from '@common/utils/panel-order.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { assertCanChangeOverbooking } from '../hospitality/unit-types/overbooking-permission';
+import { RntSettings, storeRnt } from '../hospitality/compliance/rnt';
 import {
   SETTINGS_TRANSITION_GUARDS,
   findSettingsStateViolation,
@@ -1441,6 +1442,77 @@ export class SettingsService {
     }
 
     return mergeStoreSettingsWithDefaults(result.settings);
+  }
+
+  /**
+   * QUI-1441 — RNT de la tienda (`hospitality.rnt_number`, vacío si no tiene) y
+   * si su industria es turística: entonces la pantalla muestra el campo de una.
+   */
+  async getRnt(): Promise<{ rnt_number: string; is_tourism: boolean }> {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const [row, store] = await Promise.all([
+      this.prisma.store_settings.findUnique({
+        where: { store_id },
+        select: { settings: true },
+      }),
+      this.prisma.withoutScope().stores.findUnique({
+        where: { id: store_id },
+        select: { industries: true },
+      }),
+    ]);
+    return {
+      rnt_number: storeRnt((row?.settings as { hospitality?: RntSettings } | null)?.hospitality) ?? '',
+      is_tourism: (store?.industries ?? []).includes('hospitality'),
+    };
+  }
+
+  /**
+   * QUI-1441 — escribe SOLO `hospitality.rnt_number`, el mismo dato que edita
+   * Hotelería, sobre lo guardado ahora por las demás pantallas.
+   */
+  async saveRnt(value: string): Promise<string> {
+    const context = RequestContextService.getContext();
+    const store_id = context?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+
+    const rnt_number = value.trim();
+    await this.ensureDefaults(store_id);
+    const previous = await this.prisma.$transaction(async (tx: any) => {
+      await lockStoreSettings(tx, store_id);
+      const row = await tx.store_settings.findUnique({
+        where: { store_id },
+        select: { settings: true },
+      });
+      const settings = (row?.settings ?? {}) as { hospitality?: RntSettings };
+      await tx.store_settings.update({
+        where: { store_id },
+        data: {
+          settings: { ...settings, hospitality: { ...settings.hospitality, rnt_number } },
+          updated_at: new Date(),
+        },
+      });
+      return storeRnt(settings.hospitality) ?? '';
+    });
+    this.emitSettingsUpdated(store_id);
+
+    try {
+      await this.auditService.logUpdate(
+        context.user_id!,
+        AuditResource.SETTINGS,
+        store_id,
+        { hospitality: { rnt_number: previous } },
+        { hospitality: { rnt_number } },
+        { action: 'update_rnt', store_id },
+      );
+    } catch (error) {
+      this.logger.error(`Failed to create audit log for RNT: ${(error as Error).message}`);
+    }
+    return rnt_number;
   }
 
   /**

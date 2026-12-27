@@ -31,6 +31,8 @@ const HEADER_FIELDS: SectionFieldCatalogEntry[] = [
   { id: 'f_name', key: 'store.name', label: 'Nombre Comercial', format: 'text', position: 'center' },
   { id: 'f_legal', key: 'store.legal_name', label: 'Razón Social', format: 'text', position: 'center' },
   { id: 'f_nit', key: 'store.tax_id', label: 'NIT / RUT', format: 'text', position: 'center' },
+  // QUI-1441 — encendido por defecto; solo sale si la tienda tiene RNT.
+  { id: 'f_rnt', key: 'store.rnt', label: 'RNT', format: 'text', position: 'center' },
   // `f_regime` conserva su id para no invalidar las plantillas ya guardadas
   // (el toggle sigue siendo el mismo), pero su contenido cambió: ya no es el
   // régimen —leyenda derogada con el art. 506 E.T.— sino el renglón de
@@ -110,7 +112,8 @@ const FOOTER_FIELDS: SectionFieldCatalogEntry[] = [
 ];
 
 const PARTIES_FIELDS: SectionFieldCatalogEntry[] = [
-  ...HEADER_FIELDS,
+  // El RNT va solo en el encabezado.
+  ...HEADER_FIELDS.filter((f) => f.id !== 'f_rnt'),
   ...CUSTOMER_FIELDS,
   ...DOCUMENT_INFO_FIELDS.filter((f) =>
     ['f_num', 'f_prefix', 'f_date', 'f_state', 'f_valid_until', 'f_payment'].includes(f.id),

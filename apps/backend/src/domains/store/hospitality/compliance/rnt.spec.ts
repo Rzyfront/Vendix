@@ -1,4 +1,4 @@
-import { notesWithRnt, rntLine, rntRenewalNotice, RNT_MISSING_REASON, storeRnt } from './rnt';
+import { rntLine, rntRenewalNotice, RNT_MISSING_REASON, storeRnt } from './rnt';
 import { VatExemptionGuest, vatExemptionBlockers } from '../reservations/guests/lodging-vat-exemption';
 
 /**
@@ -18,19 +18,6 @@ describe('RNT (H4.3)', () => {
       expect(storeRnt(undefined)).toBeNull();
       expect(storeRnt({ rnt_number: 12345 })).toBeNull();
       expect(rntLine(null)).toBeNull();
-    });
-  });
-
-  describe('notesWithRnt (invoice footer)', () => {
-    it('appends the RNT to the invoice notes', () => {
-      expect(notesWithRnt('Reserva R-0001', '12345')).toBe('Reserva R-0001 · RNT 12345');
-      expect(notesWithRnt(null, '12345')).toBe('RNT 12345');
-    });
-
-    it('leaves the notes untouched without an RNT and never repeats it', () => {
-      expect(notesWithRnt('Reserva R-0001', '')).toBe('Reserva R-0001');
-      expect(notesWithRnt(null, null)).toBeUndefined();
-      expect(notesWithRnt('RNT 12345', '12345')).toBe('RNT 12345');
     });
   });
 

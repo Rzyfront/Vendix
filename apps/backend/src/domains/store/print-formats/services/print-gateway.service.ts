@@ -60,6 +60,7 @@ import {
 import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
 import { withTicketLogoDefault } from '../lib/print-logo-size';
+import { RNT_PRINT_FORMATS, rntFromSettings, withStoreRnt } from '../lib/print-rnt';
 import { resolveKitchenSheetMerge } from '../lib/kitchen-sheet-definition';
 import { projectPrintSampleToFormat } from '../../templates/variables/print-variables.catalog';
 
@@ -197,14 +198,37 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     preview = false,
     timezone = this.resolveGatewayTimezone(storeId),
   ): Promise<string> {
-    const [tz, images] = await Promise.all([
+    const [tz, images, printData] = await Promise.all([
       timezone,
       this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string)),
+      this.withCurrentRnt(storeId, formatType, data),
     ]);
-    const printed = withTicketLogoDefault(definition, formatType, data?.store?.logo_url);
+    const printed = withTicketLogoDefault(definition, formatType, printData?.store?.logo_url);
     return images
-      ? this.composer.compose(printed, data, mode, tz, images)
-      : this.composer.compose(printed, data, mode, tz);
+      ? this.composer.compose(printed, printData, mode, tz, images)
+      : this.composer.compose(printed, printData, mode, tz);
+  }
+
+  /**
+   * QUI-1441 — puts the store's current RNT on the print data. A failed read
+   * prints the document without it: the RNT never stops a ticket.
+   */
+  private async withCurrentRnt(
+    storeId: number,
+    formatType: print_format_type_enum,
+    data: StandardPrintDataModel,
+  ): Promise<StandardPrintDataModel> {
+    if (!RNT_PRINT_FORMATS.has(formatType)) return data;
+    try {
+      const row = await this.prisma.store_settings.findFirst({
+        where: { store_id: storeId },
+        select: { settings: true },
+      });
+      return withStoreRnt(data, rntFromSettings(row?.settings));
+    } catch (error) {
+      this.logger.warn(`PrintGateway: no se pudo leer el RNT de la tienda ${storeId}: ${(error as Error)?.message}`);
+      return withStoreRnt(data, null);
+    }
   }
 
   /**

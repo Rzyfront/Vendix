@@ -20,6 +20,7 @@ import {
 import { PaperDefinition } from '../print-templates/paper-definitions';
 import { resolvePaperDefinition } from '../print-templates/paper-defaults';
 import { PdfPrintDesign, withPdfPrintDesign } from '../lib/pdf-print-design';
+import { rntFromSettings } from '../lib/print-rnt';
 import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
@@ -171,6 +172,7 @@ export function buildFiscalInvoicePdfData(
     // Emisor
     company_name: issuer.legal_name,
     company_nit: issuer.nit_display,
+    company_rnt: rntFromSettings(store.store_settings?.settings) ?? undefined,
     company_address: issuer.address_line,
     company_phone: issuer.phone,
     company_email: issuer.email,
