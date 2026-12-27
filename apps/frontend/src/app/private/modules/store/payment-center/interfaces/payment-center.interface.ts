@@ -128,6 +128,7 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
     currency: string | null;
     occurred_at: string | null;
     payer_name: string | null;
+    payer_bank?: string | null;
     destination_account_last4: string | null;
     reference: string | null;
     used_at: string | null;
@@ -155,6 +156,8 @@ export interface BankNotice {
   occurred_at?: string | null;
   destination_account_last4?: string | null;
   payer_name?: string | null;
+  /** Bank the money came from, when the notice says it (Nequi). */
+  payer_bank?: string | null;
   reference?: string | null;
   parse_status?: string;
   suggestion_only?: boolean;
