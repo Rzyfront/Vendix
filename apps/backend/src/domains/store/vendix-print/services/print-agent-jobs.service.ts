@@ -44,7 +44,7 @@ export class PrintAgentJobsService {
         content_html: true,
         content_meta: true,
         created_at: true,
-        printer: { select: { printer_key: true, paper_width_mm: true } },
+        printer: { select: { printer_key: true, paper_width_mm: true, dpi: true } },
       },
     });
 
@@ -68,6 +68,7 @@ export class PrintAgentJobsService {
         lease_expires_at,
         printer_key: printer.printer_key,
         paper_width_mm: printer.paper_width_mm,
+        dpi: printer.dpi,
         html: content_html,
         layout,
       });

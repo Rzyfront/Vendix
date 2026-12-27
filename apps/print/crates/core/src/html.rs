@@ -22,7 +22,8 @@ pub const MEASURE_JS: &str = "document.querySelector('.print-container').getBoun
 
 /// Ajusta en el WebView una hoja que llega armada desde Vendix al papel real y
 /// devuelve su alto, como `MEASURE_JS`. Si es más ancha que el cabezal la reduce
-/// completa; nunca la agranda. `name` es el nombre del trabajo en Windows.
+/// completa; nunca la agranda. Todo queda dentro del ancho del cabezal, también los
+/// rótulos que van fuera del contenedor («Copia informativa»). `name` es el nombre del trabajo en Windows.
 pub fn fit_js(layout: PageLayout, name: &str) -> String {
     let px = |mm: f64| mm / 25.4 * 96.0;
     let name = serde_json::Value::from(name);
@@ -32,8 +33,9 @@ pub fn fit_js(layout: PageLayout, name: &str) -> String {
   const room = {room:.3}, left = {left:.3};
   const css = document.createElement('style');
   css.textContent = '@page{{size:auto !important;margin:0 !important}}'
-    + 'html,body{{display:block !important;margin:0 !important;border:0 !important;width:auto !important;max-width:none !important;height:auto !important;min-height:0 !important}}'
-    + 'html{{padding:0 !important}}body{{padding:1.5mm 0 !important}}';
+    + 'html,body{{display:block !important;margin:0 !important;border:0 !important;max-width:none !important;height:auto !important;min-height:0 !important}}'
+    + 'html{{width:auto !important;padding:0 !important}}'
+    + 'body{{box-sizing:content-box !important;width:' + room + 'px !important;padding:1.5mm 0 1.5mm ' + left + 'px !important}}';
   document.head.append(css);
   let box = document.querySelector('.print-container');
   if (!box) {{
@@ -47,7 +49,7 @@ pub fn fit_js(layout: PageLayout, name: &str) -> String {
   const need = Math.max(box.offsetWidth, box.scrollWidth);
   const zoom = need > room + 1 ? room / need : 1;
   if (zoom < 1) box.style.zoom = zoom;
-  const side = (left + Math.max(0, room - need * zoom) / 2) / zoom;
+  const side = Math.max(0, room - need * zoom) / 2 / zoom;
   box.style.setProperty('margin-left', side + 'px', 'important');
   return document.body.getBoundingClientRect().height;
 }})()"#,
@@ -282,6 +284,8 @@ mod tests {
         let js = fit_js(page_layout(Roll::Mm80, None), "Mesa \"4\" \\");
         assert!(js.contains(r#"document.title = "Mesa \"4\" \\";"#));
         assert!(js.contains("room = 272.126, left = 15.118;"));
+        // El cuerpo mide lo que imprime el cabezal, no lo que mide el papel.
+        assert!(js.contains("width:' + room + 'px !important;padding:1.5mm 0 1.5mm ' + left + 'px"));
         assert!(js.contains("'@page{size:auto !important;margin:0 !important}'"));
     }
 
