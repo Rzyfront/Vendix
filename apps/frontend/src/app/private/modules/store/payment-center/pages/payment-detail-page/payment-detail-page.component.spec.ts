@@ -254,14 +254,17 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
 
   it('fraud signals are subtracted after the 100 cap and the note says so', () => {
     const fixture = setup(detail());
-    const fraud = { key: 'fraud', state: 'against', text: 'El comprobante tiene señales de fraude', points: -30, max: 0, optional: false };
     api.paymentCandidates.and.returnValue(
       of({
         assistant_enabled: true,
         candidates: [
           {
             notice_id: 4, payment_ref: 'order_payment:10', score: 70, band: 'review', explanation: 'x', ambiguous: false, trusted: true,
-            breakdown: { conclusion: 'El comprobante tiene señales de fraude.', verified_from: 80, items: [fraud] },
+            breakdown: {
+              conclusion: 'El comprobante tiene señales de fraude.',
+              verified_from: 80,
+              items: [{ key: 'fraud', state: 'against', text: 'El comprobante tiene señales de fraude', points: -30, max: 0, optional: false }],
+            },
           },
         ],
       }),
