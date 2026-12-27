@@ -3,6 +3,7 @@ import {
   buildPaymentMethodsWhere,
   canCollectOnPage,
   listOnlinePageMethods,
+  onlyAddiCollects,
   ONLINE_PAGE_PROCESSING_MODES,
   toPublicPaymentMethod,
 } from './online-payment-methods.util';
@@ -138,6 +139,13 @@ describe('online-payment-methods.util', () => {
       expect(canCollectOnPage([{ kind: 'wompi', name: 'w', logo_url: null }])).toBe(true);
       expect(canCollectOnPage([{ kind: 'info', name: 'i', logo_url: null }])).toBe(false);
       expect(canCollectOnPage([])).toBe(false);
+    });
+
+    it('says when only Addi can collect', () => {
+      const addi = { kind: 'addi' as const, name: 'a', logo_url: null };
+      expect(onlyAddiCollects([addi, { kind: 'info', name: 'i', logo_url: null }])).toBe(true);
+      expect(onlyAddiCollects([addi, { kind: 'wompi', name: 'w', logo_url: null }])).toBe(false);
+      expect(onlyAddiCollects([])).toBe(false);
     });
   });
 });

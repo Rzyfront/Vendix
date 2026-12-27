@@ -187,6 +187,7 @@ function build() {
   const events = { emit: jest.fn() };
   const runner = { runInStoreContext: jest.fn(async (_id: number, fn: () => unknown) => fn()) };
   const s3 = { signUrl: jest.fn(async (key: string) => `https://s3/${key}`) };
+  const addi = { availability: jest.fn(async () => ({ available: true })) };
   const service = new LodgingBookingEngineService(
     prisma as any,
     reservations as any,
@@ -197,9 +198,11 @@ function build() {
     runner as any,
     // Flow on, no store template: the sender asks for the default email.
     { send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }) } as any,
+    { get: () => addi } as any,
   );
   return {
     service,
+    addi,
     prisma,
     reservations,
     paymentRequests,
@@ -368,6 +371,19 @@ describe('LodgingBookingEngineService (H6.6)', () => {
       prisma.store_payment_methods.findMany.mockResolvedValueOnce([method('bank_transfer')]);
       await expect(service.hold(272, HOLD)).resolves.toMatchObject({ payment_path: '/pagar/tok-1' });
       expect(paymentRequests.createInTx).toHaveBeenCalledTimes(1);
+    });
+
+    it('con solo Addi reserva si Addi acepta el valor; si no, no aparta la habitación (QUI-1406)', async () => {
+      const { service, prisma, addi, reservations } = build();
+      prisma.store_payment_methods.findMany.mockResolvedValue([method('addi')]);
+      addi.availability.mockResolvedValueOnce({ available: false });
+
+      const error = await service.hold(272, HOLD).catch((e) => e);
+
+      expect(error.message).toBe(ONLINE_PAYMENT_UNAVAILABLE);
+      expect(addi.availability).toHaveBeenCalledWith(10, 225000);
+      expect(reservations.create).not.toHaveBeenCalled();
+      await expect(service.hold(272, HOLD)).resolves.toMatchObject({ payment_path: '/pagar/tok-1' });
     });
 
     it('usa el mismo filtro de la página de pago: métodos en línea activos, sin efectivo ni wallet', async () => {
