@@ -126,6 +126,7 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
   const prisma: any = {
     payment_ai_analyses: analyses,
     payment_assistant_ai_usage: {
+      findFirst: jest.fn(async ({ where }: any) => ledgerRows.find((r) => r.dedup_id === where.dedup_id) ?? null),
       create: jest.fn(async ({ data }: any) => {
         if (ledgerRows.some((r) => r.dedup_id === data.dedup_id)) throw Object.assign(new Error('unique'), { code: 'P2002' });
         ledgerRows.push(data);
@@ -239,7 +240,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       engine_path: 'primary',
       confidence: 0.91,
     });
-    expect(cls.explanation).toMatch(/^Consistente: /);
+    expect(cls.explanation).toMatch(/^Coinciden el valor, la hora/);
     expect(t.classifier.classify).toHaveBeenCalledWith(
       expect.objectContaining({ dedup_id: `payval:${STORE}:cls:order_payment:10:${SHA}:none` }),
     );
@@ -269,7 +270,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     t.classifier.classify.mockResolvedValue(clsOk('CONSISTENT', 'fallback', injected));
     await t.service.analyzePayment('order_payment:10');
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
-    expect(cls.explanation).toMatch(/^Consistente: /);
+    expect(cls.explanation).toMatch(/^Coinciden el valor, la hora/);
     expect(cls.explanation).not.toContain(injected);
     expect(cls.result.model_reason).toBe(injected);
   });
@@ -297,7 +298,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     await t.service.analyzePayment('order_payment:10');
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
     expect(cls.verdict).toBe('INCONSISTENT');
-    expect(cls.explanation).toMatch(/^Inconsistente: /);
+    expect(cls.explanation).toMatch(/^No coincide el valor\./);
     expect(cls.result.model_verdict).toBe('CONSISTENT');
   });
 
@@ -402,7 +403,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(out).toEqual({ status: 'done', classification: 'failed', retryable: true });
     const cls = t.analyses.rows.find((r) => r.kind === 'classification');
     expect(cls).toMatchObject({ status: 'failed', engine_path: 'rules_only', verdict: null, error_code: 'provider_error' });
-    expect(cls.explanation).toMatch(/^Solo reglas: /);
+    expect(cls.explanation).toMatch(/^Coinciden el valor, la hora/);
     expect(t.analyses.rows.find((r) => r.kind === 'receipt_read').status).toBe('done');
   });
 
@@ -796,5 +797,23 @@ describe('PaymentAiOrchestratorService.parseNotice (H10)', () => {
     t.extractor.extract.mockResolvedValue(failed());
     expect(await t.service.parseNotice(5)).toEqual({ status: 'failed', retryable: true });
     expect(t.prisma.bank_payment_notices.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('T153: los reintentos no chocan con las llaves únicas', () => {
+  it('dos fallos y un acierto: una sola fila y ningún intento de duplicar análisis ni consumo', async () => {
+    const t = build();
+    const cut = { ...failed('extraction_truncated'), calls: [trace({ ok: true, tokens: 1200 })] };
+    t.vision.read.mockResolvedValueOnce(cut).mockResolvedValueOnce(cut).mockResolvedValue(readOk());
+    await t.service.analyzePayment('order_payment:10');
+    await t.service.analyzePayment('order_payment:10');
+    const out = await t.service.analyzePayment('order_payment:10');
+    expect(out.status).toBe('done');
+    const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toMatchObject({ status: 'done', attempts: 3 });
+    // Una creación por la lectura y otra por el análisis: ninguna repetida.
+    expect(t.analyses.create).toHaveBeenCalledTimes(2);
+    expect(t.prisma.payment_assistant_ai_usage.create).toHaveBeenCalledTimes(2);
   });
 });

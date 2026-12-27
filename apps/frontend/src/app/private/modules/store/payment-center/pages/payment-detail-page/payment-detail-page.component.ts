@@ -25,6 +25,8 @@ import {
   PAYMENTS_VALIDATE_PERMISSION,
   PaymentCenterDetail,
   PaymentHistoryItem,
+  ScoreItemState,
+  UNTRUSTED_WHY,
   VALIDATION_LABELS,
   VALIDATION_VARIANTS,
   bankLabel,
@@ -32,6 +34,7 @@ import {
   originLabel,
   orderStateLabel,
   originRoute,
+  scorePointsText,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
@@ -323,6 +326,39 @@ export class PaymentDetailPageComponent implements OnInit {
       default:
         return 'circle-minus';
     }
+  }
+
+  readonly scorePoints = scorePointsText;
+
+  scoreIcon(state: ScoreItemState): string {
+    switch (state) {
+      case 'ok':
+        return 'check-circle';
+      case 'against':
+        return 'x-circle';
+      case 'neutral':
+        return 'minus';
+      default:
+        return 'alert-circle';
+    }
+  }
+
+  scoreClass(state: ScoreItemState): string {
+    switch (state) {
+      case 'ok':
+        return 'text-success';
+      case 'against':
+        return 'text-error';
+      case 'neutral':
+        return 'text-text-secondary';
+      default:
+        return 'text-warning';
+    }
+  }
+
+  /** Plain reason of an untrusted notice; empty when the notice detail did not load. */
+  untrustedWhy(view: CandidateView): string {
+    return UNTRUSTED_WHY[view.notice?.trust?.reason ?? ''] ?? '';
   }
 
   private loadCandidates(detail: PaymentCenterDetail): void {

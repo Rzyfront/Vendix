@@ -15,7 +15,15 @@ import {
   ReceiptReading,
   parseValidatableRef,
 } from '../payment-validation.types';
-import { EMPTY_REUSE, ReuseSummary, compareReceipt, jobIdFor, manualReadKey } from './payment-ai-signals';
+import {
+  EMPTY_REUSE,
+  ReuseSummary,
+  annotateRows,
+  compareReceipt,
+  jobIdFor,
+  manualReadKey,
+  rulesExplanation,
+} from './payment-ai-signals';
 import { PaymentAiOrchestratorService } from './payment-ai-orchestrator.service';
 import { PaymentAiQueueService } from './payment-ai-queue.service';
 import { PaymentReceiptSourceService } from './payment-receipt-source.service';
@@ -44,7 +52,25 @@ export interface PaymentAiView {
   rules_explanation: string | null;
   reuse: { reused: boolean; matches: Array<{ ref: string; reason: 'same_image' | 'same_reference_amount' }> };
   can_reanalyze: boolean;
+  /** Solo con `status = 'unread'`: por qué no se leyó, en lenguaje simple y sin punto final (T153). */
+  unread_reason: string | null;
+  /** Un intento falló y hay otro en camino: la pantalla dice «Reintentando» (T154). */
+  retrying: boolean;
 }
+
+/** Motivo visible por código. Nunca se muestra el código ni el mensaje del proveedor. */
+const UNREAD_REASONS: Readonly<Record<string, string>> = Object.freeze({
+  extraction_truncated: 'la lectura quedó incompleta',
+  not_configured: 'la lectura con IA no está disponible en este momento',
+  unsupported_file: 'el archivo no es una imagen o un PDF que podamos leer',
+  receipt_too_large: 'el archivo es demasiado grande',
+  unreadable: 'el archivo no se pudo abrir',
+  enqueue_failed: 'no se pudo iniciar la lectura',
+  interrupted: 'la lectura se interrumpió',
+  too_old: `la lectura automática solo cubre comprobantes de los últimos ${PAYMENT_AI_LIMITS.auto_receipt_max_age_days} días`,
+  already_resolved: 'el pago se resolvió antes de leerlo',
+});
+const UNREAD_REASON_DEFAULT = 'el servicio de lectura no respondió bien';
 
 const ROW_SELECT = {
   kind: true,
@@ -55,6 +81,9 @@ const ROW_SELECT = {
   verdict: true,
   confidence: true,
   explanation: true,
+  error_code: true,
+  manual: true,
+  updated_at: true,
   completed_at: true,
 } satisfies Prisma.payment_ai_analysesSelect;
 
@@ -74,6 +103,8 @@ const EMPTY_VIEW = (enabled: boolean, status: PaymentAiUiStatus): PaymentAiView 
   rules_explanation: null,
   reuse: { reused: false, matches: [] },
   can_reanalyze: false,
+  unread_reason: null,
+  retrying: false,
 });
 
 /**
@@ -136,6 +167,21 @@ export class PaymentAiQueryService {
     view.analysis_status = this.analysisStatusOf(doneRead, latestRead, latestCls);
     // Solo pagos por validar (H8 r1): reanalizar uno validado o cobrado gasta saldo sin servir.
     view.can_reanalyze = await this.matching.isPendingValidation(ref);
+    if (!latestRead) {
+      // Sin fila y sin nadie que la vaya a crear: el barrido solo toma pagos por validar con comprobante reciente.
+      const since = receipt.uploaded_at ?? (await this.matching.loadMatchablePayment(ref)).registered_at;
+      const tooOld = Date.now() - since.getTime() > PAYMENT_AI_LIMITS.auto_receipt_max_age_days * 24 * 3600_000;
+      if (!view.can_reanalyze || tooOld) {
+        view.status = 'unread';
+        view.unread_reason = UNREAD_REASONS[view.can_reanalyze ? 'too_old' : 'already_resolved'];
+      }
+    } else if (view.status === 'unread') {
+      const cut = latestRead.status === 'pending' || latestRead.status === 'running';
+      view.unread_reason = UNREAD_REASONS[cut ? 'interrupted' : (latestRead.error_code ?? '')] ?? UNREAD_REASON_DEFAULT;
+    }
+    view.retrying =
+      (view.status === 'pending' && this.isRetry(latestRead)) ||
+      (view.analysis_status === 'pending' && this.isRetry(latestCls));
 
     let reading: ReceiptReading | null = null;
     let reuse: ReuseSummary = EMPTY_REUSE;
@@ -155,9 +201,25 @@ export class PaymentAiQueryService {
       const path = shownCls.engine_path;
       view.engine.classifier = path === 'primary' || path === 'fallback' || path === 'rules_only' ? path : null;
     }
-    const clsResult = (shownCls?.result ?? null) as { comparison?: AiComparisonRow[]; notice_id?: number | null } | null;
+    const clsResult = (shownCls?.result ?? null) as {
+      comparison?: AiComparisonRow[];
+      notice_id?: number | null;
+      reuse?: ReuseSummary;
+      scheduled?: boolean;
+      edit_signals?: number;
+    } | null;
+    // El motivo se arma al leer con los datos guardados: un análisis anterior a
+    // T154 también se explica con las reglas y palabras de hoy.
+    let explanation = shownCls?.explanation ?? null;
     if (clsResult?.comparison?.length) {
-      view.comparison = clsResult.comparison;
+      view.comparison = annotateRows(clsResult.comparison);
+      explanation = rulesExplanation({
+        verdict: (shownCls?.verdict as AiVerdict | null) ?? null,
+        rows: view.comparison,
+        reuse: clsResult.reuse ?? null,
+        scheduled: !!clsResult.scheduled,
+        edit_signals: clsResult.edit_signals ?? 0,
+      });
     } else if (reading) {
       // Sin análisis todavía: solo comprobante contra pago registrado.
       const payment = await this.matching.loadMatchablePayment(ref);
@@ -184,21 +246,36 @@ export class PaymentAiQueryService {
         label: withoutNotice ? CONSISTENT_WITHOUT_NOTICE_LABEL : AI_VERDICT_LABELS[value],
         // H3 r3: null cuando las reglas cambiaron el veredicto del modelo (la UI oculta el porcentaje).
         confidence: shownCls.confidence == null ? null : Number(shownCls.confidence),
-        explanation: shownCls.explanation ?? '',
+        explanation: explanation ?? '',
       };
     }
     if (view.analysis_status === 'failed' && shownCls?.engine_path === 'rules_only') {
-      view.rules_explanation = shownCls.explanation ?? null;
+      view.rules_explanation = explanation;
     }
     const times = [doneRead?.completed_at, shownCls?.completed_at].filter((d): d is Date => !!d).map((d) => d.getTime());
     view.analyzed_at = times.length ? new Date(Math.max(...times)).toISOString() : null;
     return view;
   }
 
-  /** Corriendo, o fallido con intentos por gastar (el trabajo lo reintenta). */
+  /**
+   * ¿Alguien la va a terminar? (T153: nada queda «Pendiente» para siempre.)
+   * - Corriendo o pedida: mientras no se dé por cortada. El barrido retoma las
+   *   automáticas pasado `stale_claim_ms` (por eso el doble); las manuales no.
+   * - Fallida con intentos por gastar: solo mientras el reintento pueda llegar.
+   */
   private inFlight(row: Row): boolean {
-    if (row.status === 'pending' || row.status === 'running') return true;
-    return row.status === 'failed' && row.attempts < PAYMENT_AI_LIMITS.job_attempts;
+    if (row.status === 'pending' || row.status === 'running') {
+      const limit = PAYMENT_AI_LIMITS.stale_claim_ms * (row.manual ? 1 : 2);
+      return Date.now() - row.updated_at.getTime() < limit;
+    }
+    if (row.status !== 'failed' || row.attempts >= PAYMENT_AI_LIMITS.job_attempts) return false;
+    const failedAt = row.completed_at ?? row.updated_at;
+    return Date.now() - failedAt.getTime() < PAYMENT_AI_LIMITS.retry_grace_ms;
+  }
+
+  /** Ya falló al menos una vez y espera (o corre) otro intento. */
+  private isRetry(row: Row | null): boolean {
+    return !!row && (row.status === 'failed' || row.attempts > 1);
   }
 
   /**
@@ -212,7 +289,8 @@ export class PaymentAiQueryService {
       if (this.inFlight(cls)) return 'pending';
       if (cls.status === 'done') return 'done';
       if (cls.status === 'no_balance') return 'no_balance';
-      return cls.status === 'failed' ? 'failed' : null;
+      // Fallido sin reintento por venir, o cortado a mitad: el asistente sigue solo con reglas.
+      return cls.status === 'skipped' ? null : 'failed';
     }
     const recent = !!doneRead.completed_at && Date.now() - doneRead.completed_at.getTime() < PAYMENT_AI_LIMITS.stale_claim_ms;
     return latestRead === doneRead && recent ? 'pending' : null;
@@ -225,13 +303,10 @@ export class PaymentAiQueryService {
         return 'read';
       case 'no_balance':
         return 'no_balance';
-      case 'failed':
-        // Con intentos por gastar el trabajo sigue reintentando.
-        return read.attempts >= PAYMENT_AI_LIMITS.job_attempts ? 'unread' : 'pending';
       case 'skipped':
         return 'unread';
       default:
-        return 'pending';
+        return this.inFlight(read) ? 'pending' : 'unread';
     }
   }
 

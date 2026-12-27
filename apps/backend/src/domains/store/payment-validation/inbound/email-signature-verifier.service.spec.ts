@@ -4,6 +4,8 @@ import {
   type EmailTxtResolver,
 } from './email-signature-verifier.service';
 import { canonBody, canonHeader } from './email-headers.util';
+import { SUPPORTED_BANKS } from '../payment-validation.types';
+import { readFixture } from './__tests__/fixtures';
 import { arcSeal, dkimSign, ed25519Key, message, rsaKey, type TestKey } from './__tests__/mail-signing';
 
 const BANK = 'notificacionesbancolombia.com';
@@ -257,5 +259,54 @@ describe('EmailSignatureVerifierService ARC', () => {
     const down = new EmailSignatureVerifierService(jest.fn().mockRejectedValue(new Error('timeout')));
     const result = await down.verify(Buffer.from(seal1(base()), 'latin1'), ALLOWED);
     expect(result).toMatchObject({ method: 'arc', verified: false, reason: 'arc_ams_dns_failure' });
+  });
+});
+
+/** T153: el banco firma con `an.`, y el proveedor que envía agrega su propia firma. */
+describe('Aviso real de Bancolombia: lo firma an.notificacionesbancolombia.com', () => {
+  const AN = `an.${BANK}`;
+  const bank = { allowed_domains: SUPPORTED_BANKS.find((b) => b.key === 'bancolombia')!.sender_domains };
+  const anKey = rsaKey();
+  const senderKey = rsaKey();
+  const h = ['from', 'reply-to', 'subject', 'to', 'mime-version', 'content-type'];
+  const real = readFixture('bancolombia-f-an-subdomain.eml').toString('latin1');
+  const bySender = (msg: string) => dkimSign(msg, { d: 'proveedor.example', s: 's1', key: senderKey, h });
+  const byBank = (msg: string, key = anKey) => dkimSign(msg, { d: AN, s: 'sctrans', key, h });
+  const seal = (msg: string, results: string) =>
+    arcSeal(msg, { i: 1, d: 'google.com', s: 'arc-20160816', key: googleKey, cv: 'none', results, h });
+
+  beforeAll(() => {
+    records[`sctrans._domainkey.${AN}`] = anKey.txt;
+    records['s1._domainkey.proveedor.example'] = senderKey.txt;
+    records[`x._domainkey.otro.${BANK}`] = evilKey.txt;
+  });
+
+  it('con las dos firmas es confiable, y el dominio que cuenta es el del banco', async () => {
+    expect(await run(byBank(bySender(real)), bank)).toEqual({ method: 'dkim', verified: true, signing_domain: AN, reason: 'ok' });
+  });
+
+  it('solo con la firma del proveedor de envío no vale', async () => {
+    expect(await run(bySender(real), bank)).toMatchObject({ verified: false, reason: 'dkim_domain_not_allowed' });
+  });
+
+  it('alterado, o firmado con otra llave a nombre del banco, no vale', async () => {
+    const altered = byBank(bySender(real)).replaceAll('$2,500.00', '$9,000.00');
+    expect(await run(altered, bank)).toMatchObject({ verified: false });
+    expect(await run(byBank(real, evilKey), bank)).toMatchObject({ verified: false, reason: 'dkim_signature_mismatch' });
+  });
+
+  it('otro subdominio, aunque firme bien, no se acepta', async () => {
+    const from = real.replaceAll(`@${AN}`, `@otro.${BANK}`);
+    const msg = dkimSign(from, { d: `otro.${BANK}`, s: 'x', key: evilKey, h });
+    expect(await run(msg, bank)).toMatchObject({ verified: false, reason: 'dkim_domain_not_allowed' });
+  });
+
+  it('ARC: Gmail vio pasar la firma de an. → vale; solo la del proveedor → no', async () => {
+    const both = `mx.google.com; dkim=pass header.i=@proveedor.example header.s=s1; dkim=pass header.i=@${AN} header.s=sctrans`;
+    expect(await run(seal(real, both), bank)).toMatchObject({ method: 'arc', verified: true, signing_domain: AN });
+    expect(await run(seal(real, 'mx.google.com; dkim=pass header.i=@proveedor.example header.s=s1'), bank)).toMatchObject({
+      verified: false,
+      reason: 'arc_no_bank_dkim_pass',
+    });
   });
 });

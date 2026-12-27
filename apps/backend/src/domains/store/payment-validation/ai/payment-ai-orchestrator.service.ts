@@ -654,29 +654,36 @@ export class PaymentAiOrchestratorService {
    * (H1 r3): el barrido solo la re-encola cuando la tienda vuelve a tener saldo.
    */
   private async claim(storeId: number, input: ClaimInput): Promise<{ row: AnalysisRow; mine: boolean }> {
-    try {
-      const created = await this.prisma.payment_ai_analyses.create({
-        data: {
-          store_id: storeId,
-          kind: input.kind,
-          dedup_key: input.dedup_key,
-          source_type: input.source_type ?? null,
-          source_id: input.source_id ?? null,
-          notice_id: input.notice_id ?? null,
-          receipt_sha256: input.receipt_sha256 ?? null,
-          status: 'running',
-          attempts: 1,
-          manual: !!input.manual,
-          requested_by_user_id: input.requested_by ?? null,
-        },
-      });
-      return { row: created as AnalysisRow, mine: true };
-    } catch (e) {
-      if (!isUniqueViolation(e)) throw e;
+    // Un reintento encuentra su fila: se busca antes de crear para no chocar con
+    // la llave única en cada vuelta (T153). La única sigue cubriendo la carrera.
+    const find = async () =>
+      (await this.prisma.payment_ai_analyses.findFirst({
+        where: { store_id: storeId, dedup_key: input.dedup_key },
+      })) as AnalysisRow | null;
+    let existing = await find();
+    if (!existing) {
+      try {
+        const created = await this.prisma.payment_ai_analyses.create({
+          data: {
+            store_id: storeId,
+            kind: input.kind,
+            dedup_key: input.dedup_key,
+            source_type: input.source_type ?? null,
+            source_id: input.source_id ?? null,
+            notice_id: input.notice_id ?? null,
+            receipt_sha256: input.receipt_sha256 ?? null,
+            status: 'running',
+            attempts: 1,
+            manual: !!input.manual,
+            requested_by_user_id: input.requested_by ?? null,
+          },
+        });
+        return { row: created as AnalysisRow, mine: true };
+      } catch (e) {
+        if (!isUniqueViolation(e)) throw e;
+        existing = await find();
+      }
     }
-    const existing = (await this.prisma.payment_ai_analyses.findFirst({
-      where: { store_id: storeId, dedup_key: input.dedup_key },
-    })) as AnalysisRow | null;
     if (!existing) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
 
     const staleBefore = new Date(Date.now() - STALE_CLAIM_MS);
@@ -733,13 +740,20 @@ export class PaymentAiOrchestratorService {
     // H8 r3: un paso que la IA respondió cuenta en el consumo aunque el
     // proveedor no reporte tokens (decisions sin `usage`): fila con 0 tokens.
     if (!answered && !(tokens > 0)) return;
+    const dedup_id = ledgerDedupId(key);
     try {
+      // Un reintento con la misma llave ya está contado: no se intenta duplicar.
+      const counted = await this.prisma.payment_assistant_ai_usage.findFirst({
+        where: { store_id: storeId, dedup_id },
+        select: { id: true },
+      });
+      if (counted) return;
       await this.prisma.payment_assistant_ai_usage.create({
         data: {
           store_id: storeId,
           kind: kind === 'classification' ? 'analysis' : kind,
           tokens: tokens > 0 ? Math.floor(tokens) : 0,
-          dedup_id: ledgerDedupId(key),
+          dedup_id,
           source_type: source?.source_type ?? null,
           source_id: source?.source_id ?? null,
         },
