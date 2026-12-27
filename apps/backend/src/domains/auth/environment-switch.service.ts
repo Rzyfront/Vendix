@@ -40,6 +40,17 @@ import {
   STORE_ADMIN_APP_TYPE,
 } from './services/concurrent-sessions.service';
 
+/** Roles that open the store panel. */
+const STORE_ENTRY_ROLES = [
+  'store_admin',
+  'owner',
+  'manager',
+  'admin',
+  'super_admin',
+];
+/** Of those, the ones that enter any store of the organization; the rest need `store_users`. */
+const ANY_STORE_ROLES = ['owner', 'admin', 'super_admin'];
+
 @Injectable()
 export class EnvironmentSwitchService {
   constructor(
@@ -51,6 +62,50 @@ export class EnvironmentSwitchService {
     private readonly s3Service: S3Service,
     private readonly concurrentSessions: ConcurrentSessionsService,
   ) {}
+
+  /**
+   * Active stores this person can enter with `switchEnvironment('STORE_ADMIN')`,
+   * by its same rule: every store of the organization for `ANY_STORE_ROLES`,
+   * only the assigned ones for the rest. Read-only: it grants nothing, and the
+   * switch checks the access again.
+   */
+  async listEnterableStores(
+    userId: number,
+  ): Promise<{ slug: string; name: string }[]> {
+    const user = await this.prismaService.users.findUnique({
+      where: { id: userId },
+      select: {
+        state: true,
+        organization_id: true,
+        organizations: { select: { account_type: true } },
+        user_roles: { select: { roles: { select: { name: true } } } },
+      },
+    });
+    if (!user || isSessionBlockedState(user.state)) {
+      throw new UnauthorizedException('Usuario no encontrado');
+    }
+
+    const role_names = user.user_roles.map((ur) => ur.roles?.name ?? '');
+    if (
+      !user.organization_id ||
+      isApiPartnerOrg(user.organizations) ||
+      !role_names.some((name) => STORE_ENTRY_ROLES.includes(name))
+    ) {
+      return [];
+    }
+
+    return this.prismaService.stores.findMany({
+      where: {
+        organization_id: user.organization_id,
+        is_active: true,
+        ...(role_names.some((name) => ANY_STORE_ROLES.includes(name))
+          ? {}
+          : { store_users: { some: { user_id: userId } } }),
+      },
+      select: { slug: true, name: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+  }
 
   async switchEnvironment(
     userId: number,
@@ -137,12 +192,9 @@ export class EnvironmentSwitchService {
 
     // 1. Lógica para STORE_ADMIN
     if (targetEnvironment === 'STORE_ADMIN') {
-      const has_store_role =
-        user_role_names.includes('store_admin') ||
-        user_role_names.includes('owner') ||
-        user_role_names.includes('manager') ||
-        user_role_names.includes('admin') ||
-        user_role_names.includes('super_admin');
+      const has_store_role = user_role_names.some((name) =>
+        STORE_ENTRY_ROLES.includes(name),
+      );
 
       if (!has_store_role) {
         throw new UnauthorizedException(
@@ -152,10 +204,9 @@ export class EnvironmentSwitchService {
 
       // Auto-selección de tienda si no se proporciona slug
       let effective_store_slug = storeSlug;
-      const has_high_privilege =
-        user_role_names.includes('owner') ||
-        user_role_names.includes('admin') ||
-        user_role_names.includes('super_admin');
+      const has_high_privilege = user_role_names.some((name) =>
+        ANY_STORE_ROLES.includes(name),
+      );
 
       if (!effective_store_slug) {
         // Estrategia 1: Main Store

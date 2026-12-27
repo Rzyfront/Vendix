@@ -9,6 +9,7 @@ import { CarteraService } from '../../services/cartera.service';
 import { AccountReceivable, AgreementInstallment } from '../../interfaces/cartera.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { DialogService, ToastService } from '../../../../../../shared/components/index';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
  * Como cajero en Cartera, quiero leer en español una venta a crédito cancelada
@@ -44,6 +45,7 @@ describe('Cartera de la tienda: cuenta cancelada', () => {
       imports: [component],
       providers: [
         provideZonelessChangeDetection(),
+        { provide: AuthFacade, useValue: { userPermissions: () => [] } },
         { provide: CarteraService, useValue: service },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => String(v) } },
         { provide: DialogService, useValue: {} },
