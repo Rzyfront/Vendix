@@ -11,6 +11,8 @@ import { NEVER, Subject, of } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { StoreOfficialFiscalService } from '../../../../../shared/official-fiscal/store-official-fiscal.service';
+import { ManufacturingPlantsService } from '../../manufacturing/services/manufacturing-plants.service';
 import { UomService } from '../../inventory/services/uom.service';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { KdsStationsService } from '../../restaurant-ops/kds/services';
@@ -104,11 +106,10 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
       fixture.componentInstance.onStateChange('active');
       await tap('1');
       expect(filters()).toEqual({
+        ...EMPTY_BULK_SELECTION_FILTERS,
         search: 'café',
         state: 'active',
-        product_type: '',
         category_ids: [1],
-        without_category: false,
       });
 
       const clear = Array.from(root.querySelectorAll('button')).find(
@@ -161,9 +162,10 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
     const service = TestBed.inject(ProductsBulkEditService);
     const http = TestBed.inject(HttpTestingController);
     const query = buildBulkSelectionQuery({
+      ...EMPTY_BULK_SELECTION_FILTERS,
       search: 'café',
       state: 'active',
-      product_type: 'physical',
+      product_types: ['physical'],
       category_ids: [3, 7],
       without_category: true,
     });
@@ -242,6 +244,14 @@ describe('Edición masiva · filtro por categorías (QUI-1364)', () => {
             useValue: { getActiveTiers: () => NEVER },
           },
           { provide: KdsStationsService, useValue: { listStations: () => NEVER } },
+          {
+            provide: ManufacturingPlantsService,
+            useValue: { list: () => NEVER },
+          },
+          {
+            provide: StoreOfficialFiscalService,
+            useValue: { getTable: () => NEVER },
+          },
           { provide: ToastService, useValue: { error: () => undefined } },
           { provide: Router, useValue: {} },
           { provide: ActivatedRoute, useValue: {} },
