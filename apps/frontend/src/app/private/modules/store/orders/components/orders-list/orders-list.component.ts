@@ -7,7 +7,7 @@ import {Component,
   input,
   output,
   signal,
-  computed, effect, inputBinding, outputBinding, viewChild,
+  computed, effect, inputBinding, outputBinding, untracked, viewChild,
   ViewContainerRef } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -1087,6 +1087,15 @@ export class OrdersListComponent {
             : o,
         ),
       );
+      // QUI-1460 — al pasar a un estado despachable (p. ej. se pagó), la fila
+      // aún trae la respuesta vieja del servidor: se relee solo esa orden.
+      const row = untracked(this.orders).find((o) => o.id === order_id);
+      if (
+        (new_state === 'processing' || new_state === 'pending_payment') &&
+        row && untracked(this.dispatchMethods).length > 0 && !canSendOrder(row)
+      ) {
+        untracked(() => this.queueKitchenHydration(order_id));
+      }
       // Limpiar el signal para que el próximo evento vuelva a disparar el effect.
       this.ordersListSse.lastRelevantEvent.set(null);
     });

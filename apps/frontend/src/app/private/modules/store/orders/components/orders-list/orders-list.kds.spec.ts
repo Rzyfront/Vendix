@@ -279,6 +279,17 @@ describe('OrdersListComponent semantic mobile actions', () => {
     fire.next({ kitchen_ticket_id: 55 }); get.next(preparedOrder('ready'));
     expect(ticketPrint.printAfterFire).not.toHaveBeenCalled(); expect(component.orders()[0]).toBe(item);
   });
+  it('QUI-1460: al pagarse en vivo, la fila se relee y muestra «Enviar» sin recargar', async () => {
+    fixture.componentRef.setInput('dispatchMethods', ['with-note']);
+    component.orders.set([{ ...order('created'), can_send: false }]);
+    service.getOrderById.and.returnValue(of({
+      ...order('processing'), available_actions: [{ code: 'dispatch_order', label_key: 'x', enabled: true }],
+    }));
+    sse.lastRelevantEvent.set({ data: { order_id: 12, new_state: 'processing' } });
+    await fixture.whenStable();
+    expect(service.getOrderById).toHaveBeenCalledOnceWith('12');
+    expect(component.sendAction.show!(component.orders()[0])).toBeTrue();
+  });
   it('recovered SSE connection reconciles once without firing or changing action references', async () => {
     await enableKitchen(); const mobile = component.mobileActions();
     sse.recoveredConnection.set(1); await fixture.whenStable(); await fixture.whenStable();
