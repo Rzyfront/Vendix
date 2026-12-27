@@ -6,9 +6,12 @@ Responde en el idioma del usuario.
 
 ## Repo
 
+Qué es cada app, quién la usa y qué no tocar: `apps/README.md`. Léelo antes de elegir dónde trabajar.
+
 - `apps/backend`: NestJS 11 + Prisma 7, corre en Docker (`vendix_backend`, worker `vendix_backend_worker`).
 - `apps/frontend`: Angular 20 zoneless + signals. `npm run dev:fe` (nativo, :4200), pero se usa por el vhost `https://vendix.com` y sus subdominios (el `app_type` se resuelve por hostname).
 - `apps/mobile`: **prohibido tocarlo** salvo que la tarea lo nombre explícitamente; entonces carga `mobile-dev` y edita solo ahí.
+- `apps/print`: Vendix Print, app de Windows en Rust que imprime en silencio. No es un workspace de npm y no se compila en la Mac: solo en GitHub Actions (`.github/workflows/print.yml`). Ver `apps/print/README.md`.
 - `libs/` (`shared-types`, `print-formats`), `scripts/`, `skills/`.
 
 ## Flujo (ODD)

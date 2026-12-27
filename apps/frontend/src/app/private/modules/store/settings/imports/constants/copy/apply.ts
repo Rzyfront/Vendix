@@ -14,10 +14,21 @@ export const IMPORT_CONFIRM_COPY = {
   title: (n: number): string => `Cargar ${plural(n, 'registro', 'registros')}`,
   back: 'Volver a revisar',
   linesLabel: 'Lo que va a pasar',
-  line: (module: string, create: number, update: number): string =>
+  /** «Crear 51 · Actualizar 28 · Dejar 1» */
+  tally: (n: { create: number; update: number; replace: number; keep: number }): string =>
+    [
+      n.create && `Crear ${importThousands(n.create)}`,
+      n.update && `Actualizar ${importThousands(n.update)}`,
+      n.replace && `Reemplazar ${importThousands(n.replace)}`,
+      n.keep && `Dejar ${importThousands(n.keep)}`,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  line: (module: string, create: number, update: number, replace: number): string =>
     `${module}: ${[
       create && `${plural(create, 'se crea', 'se crean')}`,
       update && `${plural(update, 'se actualiza', 'se actualizan')}`,
+      replace && `${plural(replace, 'se reemplaza', 'se reemplazan')}`,
     ]
       .filter(Boolean)
       .join(' · ')}`,
@@ -30,6 +41,10 @@ export const IMPORT_CONFIRM_COPY = {
   leftOut: (n: number): string =>
     plural(n, 'fila queda por fuera: solo se guarda en tu archivo', 'filas quedan por fuera: solo se guardan en tu archivo'),
   stock: 'Se cargan existencias: cambia tu inventario',
+  stockCounts: 'En los productos que ya tienes, la cantidad queda como en tu archivo',
+  replaceConfirm: (n: number): string =>
+    `Entiendo que ${plural(n, 'registro se reemplaza', 'registros se reemplazan')} y que una celda vacía de mi archivo borra ese dato`,
+  replaceMissing: 'Marca la casilla para reemplazar, o vuelve a revisar y elige otra opción',
   get stockEntriesStay(): string {
     return IMPORT_ENABLED_SCOPE.undo ? 'Si deshaces la carga, también se anulan' : 'Esta versión todavía no los anula en bloque';
   },
@@ -91,6 +106,7 @@ export const IMPORT_APPLY_COPY = {
   reverting: 'Deshaciendo la importación',
   partiallyReverted: 'Deshiciste una parte',
   reverted: 'Deshiciste esta importación',
+  replacedBy: (n: number): string => `Saldos iniciales reemplazados por la importación #${n}`,
   continue: 'Continuar',
   continueError: 'No pudimos continuar la carga; intenta de nuevo',
   back: 'Volver',

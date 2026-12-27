@@ -113,7 +113,7 @@
       ></app-empty-state>
     }
   } @else {
-    <div class="product-list">
+    <div class="product-list" [class.product-list--table]="tableLayout()">
       @for (row of visibleProducts(); track trackById($index, row)) {
         <div
           class="product-row"
@@ -126,23 +126,28 @@
           (keydown.enter)="onRowBodyClick(row)"
           [attr.aria-label]="rowAriaLabel(row)"
         >
-          <div class="product-thumb">
-            @if (row.image_url) {
-              <img
-                [src]="row.image_url"
-                [alt]="row.name"
-                loading="lazy"
-                (error)="onThumbError($event)"
-              />
-            } @else {
-              <app-icon name="image" [size]="20"></app-icon>
-            }
-          </div>
+          @if (tableLayout()) {
+            <span class="product-code" data-testid="add-items-row-code">{{ row.sku || '—' }}</span>
+          } @else {
+            <div class="product-thumb">
+              @if (row.image_url) {
+                <img
+                  [appImage]="row.image_url"
+                  display="112px"
+                  [alt]="row.name"
+                  loading="lazy"
+                  (error)="onThumbError($event)"
+                />
+              } @else {
+                <app-icon name="image" [size]="20"></app-icon>
+              }
+            </div>
+          }
           <div class="info">
             <div class="name">{{ row.name }}</div>
             <div class="meta">
               @if (row.product_type) {
-                <span class="type">{{ row.product_type }}</span>
+                <span class="type">{{ productTypeLabel(row.product_type) }}</span>
               }
               <!-- Con dos o más variantes distintas elegidas: «desde» la menor. -->
               @let listPromo = rowListPromoPrice(row);
@@ -170,9 +175,9 @@
               #rowQty
               size="sm"
               [min]="0"
-              [value]="quantityOf(row.id)"
+              [value]="shownQuantityOf(row.id)"
               [editable]="true"
-              (valueChange)="setQty(row, $event); rowQty.syncToValue()"
+              (valueChange)="onRowQuantity(row, $event, rowQty)"
             ></app-quantity-control>
           </div>
 
@@ -324,7 +329,7 @@
         [ctaLabel]="submitLabel()"
         ctaIcon="plus"
         [ctaLoading]="loading()"
-        [ctaDisabled]="!hasItems() || hasMissingVariant()"
+        [ctaDisabled]="!hasItems() || hasMissingVariant() || hasPendingAdds()"
         (quantityChange)="onDetailQuantity($event)"
         (remove)="onDetailRemove($event)"
         (closed)="closeDetails()"
@@ -388,7 +393,7 @@
             [fullWidth]="true"
             customClasses="!h-12 sm:!h-[3.25rem]"
             [loading]="loading()"
-            [disabled]="!hasItems() || hasMissingVariant()"
+            [disabled]="!hasItems() || hasMissingVariant() || hasPendingAdds()"
             (clicked)="onSubmit()"
           >
             <app-icon slot="icon" name="plus" [size]="18"></app-icon>

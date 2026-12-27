@@ -1,4 +1,5 @@
 import { isDateOnlyBooking, isDayLongService } from '../../../../../shared/utils/service-rules.util';
+import { panelClock } from '../../../../../shared/utils/panel-reading.util';
 
 /** Minimal service shape needed to decide how a booking is asked (QUI-1090 F8/F9). */
 export interface ServiceDurationInfo {
@@ -45,7 +46,7 @@ export function formatArrivalTime(service: ServiceDurationInfo | null | undefine
   if (!value) return null;
   const [hours, minutes] = value.split(':').map(Number);
   const suffix = hours >= 12 ? 'p. m.' : 'a. m.';
-  return `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${suffix}`;
+  return panelClock(value, `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${suffix}`);
 }
 
 /**
@@ -111,5 +112,5 @@ export function scheduledLineTimeLabel(
     const arrival = formatArrivalTime(product);
     return arrival ? `Inicio · llegada ${arrival}` : 'Inicio';
   }
-  return `${block?.start_time ?? ''} – ${block?.end_time ?? ''}`;
+  return `${panelClock(block?.start_time ?? '')} – ${panelClock(block?.end_time ?? '')}`;
 }

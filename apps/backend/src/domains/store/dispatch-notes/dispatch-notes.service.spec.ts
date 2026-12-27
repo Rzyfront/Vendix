@@ -164,6 +164,37 @@ describe('DispatchNotesService — flete (shipping_cost) en la remisión', () =>
     });
   });
 
+  it('I17 — la devolución a mano vale lo que valen esas unidades en la remisión original', async () => {
+    const line = (product_id: number, over: object) => ({
+      product_id, product_variant_id: null, discount_amount: 0, tax_amount: 0, location_id: 3, ...over,
+    });
+    const run = async (egg_total: number) => {
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue({
+        id: 900,
+        dispatch_location_id: 3,
+        dispatch_note_items: [
+          line(2, { dispatched_quantity: 20, unit_price: 6000, total_price: egg_total }),
+          line(4, { dispatched_quantity: 3, unit_price: 5000, total_price: 15000 }),
+        ],
+        customer: null,
+      });
+      prismaMock.dispatch_notes.create.mockResolvedValue({ id: 1 });
+      await service.createReturn({
+        direction: 'inbound', subtype: 'customer_return', reason: 'defective', customer_id: 42, related_dispatch_id: 900,
+        items: [
+          { product_id: 2, dispatched_quantity: 10, unit_price: 6000 },
+          { product_id: 4, dispatched_quantity: 1, unit_price: 5000 },
+        ],
+      } as any);
+      const data = prismaMock.dispatch_notes.create.mock.calls.at(-1)[0].data;
+      expect(data.dispatch_note_items.create[0]).not.toHaveProperty('line_base');
+      return [data.dispatch_note_items.create.map((l: any) => l.total_price), data.grand_total];
+    };
+    expect(await run(10000)).toEqual([[5000, 5000], 10000]);
+    // Remisión vieja inflada: la devolución queda como hoy.
+    expect(await run(120000)).toEqual([[60000, 5000], 65000]);
+  });
+
   describe('createFromOrder', () => {
     it('suma el flete de la orden al grand_total y persiste shipping_cost', async () => {
       const SHIPPING = 500;
@@ -411,6 +442,57 @@ describe('DispatchNotesService — flete (shipping_cost) en la remisión', () =>
         expect(prismaMock.$transaction).not.toHaveBeenCalled();
       },
     );
+
+    describe('I17 — borrador de una orden por docena', () => {
+      const eggs = {
+        id: 22, quantity: 12, unit_price: 5555.55, total_price: 5555.55, weight: null,
+        price_unit_quantity: 12, products: { price_unit_quantity: 12 },
+      };
+      const rice = { id: 24, quantity: 3, unit_price: 5000, total_price: 15000, weight: null, price_unit_quantity: null, products: null };
+      const edit = async (items: object[], sent: object[] = []) => {
+        jest.spyOn(service, 'findOne').mockResolvedValue({
+          id: 902, status: 'draft', customer_id: 42, order_id: 5, shipping_cost: 2000,
+          dispatch_note_items: [
+            { product_id: 2, product_variant_id: null, sales_order_item_id: 22 },
+            { product_id: 4, product_variant_id: null, sales_order_item_id: 24 },
+          ],
+        } as any);
+        prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([eggs, rice]) };
+        prismaMock.dispatch_notes.findMany = jest.fn().mockResolvedValue(sent);
+        const txMock = {
+          dispatch_note_items: { deleteMany: jest.fn().mockResolvedValue({}) },
+          dispatch_notes: { update: jest.fn(async ({ data }: any) => data) },
+        };
+        prismaMock.$transaction.mockImplementation(async (cb: any) => cb(txMock));
+        const out: any = await service.update(902, { items } as any);
+        return {
+          lines: out.dispatch_note_items.create.map((l: any) => l.total_price),
+          subtotal: out.subtotal_amount,
+          total: out.grand_total,
+        };
+      };
+      const egg_line = { product_id: 2, ordered_quantity: 12, dispatched_quantity: 5, unit_price: 5555.55 };
+
+      it('cambiar la cantidad conserva el precio por docena; lo que va por unidad, igual', async () => {
+        const out = await edit([
+          egg_line,
+          { product_id: 4, sales_order_item_id: 24, ordered_quantity: 3, dispatched_quantity: 2, unit_price: 5000 },
+        ]);
+        expect(out).toEqual({ lines: [2314.81, 10000], subtotal: 12314.81, total: 14314.81 });
+      });
+
+      it('la que completa la línea toma los centavos y no se cuenta a sí misma', async () => {
+        const out = await edit([{ ...egg_line, dispatched_quantity: 7 }], [
+          { dispatch_note_items: [{ sales_order_item_id: 22, dispatched_quantity: 5, total_price: 2314.81 }] },
+        ]);
+        expect(out.lines).toEqual([3240.74]);
+        expect(prismaMock.dispatch_notes.findMany.mock.calls[0][0].where).toMatchObject({ id: { not: 902 } });
+      });
+
+      it('un precio nuevo sigue siendo por docena', async () => {
+        expect((await edit([{ ...egg_line, dispatched_quantity: 6, unit_price: 6000 }])).lines).toEqual([3000]);
+      });
+    });
 
     it('una remisión de venta normal con precio se sigue editando igual', async () => {
       jest.spyOn(service, 'findOne').mockResolvedValue({

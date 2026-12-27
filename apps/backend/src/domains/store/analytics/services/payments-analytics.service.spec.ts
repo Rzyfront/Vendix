@@ -198,8 +198,8 @@ describe('PaymentsAnalyticsService', () => {
       prisma.$queryRaw.mockResolvedValueOnce([{ total: 1 }]).mockResolvedValueOnce([]);
       await service.getPayments(QUERY);
       const rows = capturedSql()[1];
-      expect(rows.text).toContain('SUM(r.amount - r.withholding_reversed) AS refunded');
-      expect(rows.text).not.toMatch(/SUM\(r\.amount\) AS refunded/);
+      expect(rows.text).toContain('SELECT SUM(r.amount - r.withholding_reversed)');
+      expect(rows.text).not.toMatch(/SUM\(r\.amount\)/);
     });
 
     it('getSummary usa el mismo neto en total_refunded', async () => {
@@ -210,7 +210,26 @@ describe('PaymentsAnalyticsService', () => {
         .mockResolvedValueOnce([]);
       await service.getSummary(QUERY);
       const totals = capturedSql()[0];
-      expect(totals.text).toContain('SUM(r.amount - r.withholding_reversed) AS refunded');
+      expect(totals.text).toContain('SELECT SUM(r.amount - r.withholding_reversed)');
+    });
+  });
+
+  describe('QUI-1360 — el sobrante devuelto al cliente también es dinero que salió', () => {
+    it('la lista y el resumen lo suman a lo reembolsado; lo abonado a otra venta no', async () => {
+      prisma.$queryRaw.mockResolvedValueOnce([{ total: 1 }]).mockResolvedValueOnce([]);
+      await service.getPayments(QUERY);
+      await service.getSummary(QUERY);
+
+      const refunded = capturedSql().filter(({ text }) => /FROM refunds r/.test(text));
+      expect(refunded).toHaveLength(2);
+      for (const { text } of refunded) {
+        expect(text).toMatch(/\+ COALESCE\(\(\s+SELECT SUM\(surplus\.amount\)/);
+        expect(text).toContain("p.gateway_response -> 'surplus_resolutions'");
+        expect(text).toContain("sr.item ->> 'kind' = 'returned'");
+        // Un cobro anulado no suma como recaudo: su salida tampoco se resta.
+        const surplus = text.slice(text.indexOf('surplus_resolutions'));
+        expect(surplus).toMatch(/p\.state IN \('succeeded', ?'captured', ?'refunded', ?'partially_refunded'\)/);
+      }
     });
   });
 

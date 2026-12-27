@@ -154,7 +154,7 @@ export class OrderFlowController {
     // `orderRow` — the SAME predicate `OrderFlowService.payOrder`'s internal
     // guard (and `getAvailableActions`'s own `pay` row) agree with, so this
     // gate can never diverge from what the service actually allows.
-    const orderRow = await this.orderFlowService.getOrder(orderId);
+    const orderRow = await this.orderFlowService.getOrderForPayment(orderId);
     const isDraft = orderRow?.state === 'draft';
     const payDecision = canPay(orderRow);
     const payEnabled = isDraft || payDecision.enabled;
@@ -169,6 +169,10 @@ export class OrderFlowController {
         if (isOrderFullyPaid(orderRow)) {
           throw new VendixHttpException(ErrorCodes.ORD_PAY_ALREADY_PAID_001);
         }
+      }
+      // Pantalla abierta desde antes de cerrar la ruta: la orden ya no debe nada.
+      if (payDecision.reason === ErrorCodes.ORD_PAY_ALREADY_PAID_001.code) {
+        throw new VendixHttpException(ErrorCodes.ORD_PAY_ALREADY_PAID_001);
       }
       // Mirror the canonical error shape so the cashier sees the same code
       // the editor / order-detail pages already handle, AND the timeline is
@@ -228,10 +232,13 @@ export class OrderFlowController {
 
       const result = dto?.seller_code
         ? await this.orderFlowService.payOrderWithSeller(orderId, dto, dto.seller_code)
-        : await this.orderFlowService.payOrder(orderId, dto);
+        : await this.orderFlowService.payOrder(orderId, dto, { allowCodPromise: true });
+      // Contra entrega queda por cobrar: todavía no entró plata.
+      const leftPending =
+        (result as { payment_recorded?: boolean }).payment_recorded === false;
       await this.auditService.logCustom(
         ctxUser?.id,
-        'payment.succeeded',
+        leftPending ? 'payment.pending' : 'payment.succeeded',
         AuditResource.PAYMENTS,
         {
           order_id: orderId,
@@ -245,7 +252,10 @@ export class OrderFlowController {
         },
         orderId,
       );
-      return this.responseService.success(result, 'Order paid successfully');
+      return this.responseService.success(
+        result,
+        leftPending ? 'Order left pending collection' : 'Order paid successfully',
+      );
     } catch (error) {
       // DO NOT swallow: the filter still owns the HTTP shape (typed code
       // preserved when `error instanceof VendixHttpException`, generic 500
@@ -632,6 +642,32 @@ export class OrderFlowController {
       refund,
       'Refund resolved successfully',
     );
+  }
+
+  /**
+   * Vuelve a pedirle a la pasarela el dinero de una venta ya cancelada cuya
+   * devolución sigue pendiente. Misma política de permisos que `resolve`.
+   */
+  @Post('refunds/:refundId/retry-gateway')
+  @Permissions('store:orders:order_flow:create')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RolesGuard)
+  @Roles('owner', 'admin', 'OWNER', 'ADMIN')
+  async retryGatewayRefund(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Param('refundId', ParseIntPipe) refundId: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const userId = req.user?.id;
+    if (!userId) {
+      throw new BadRequestException('Authenticated user id missing');
+    }
+    const refund = await this.refundFlowService.retryCancellationGatewayRefund(
+      orderId,
+      refundId,
+      userId,
+    );
+    return this.responseService.success(refund, 'Gateway refund requested');
   }
 
   @Post('refund/preview')

@@ -32,7 +32,7 @@ import { PaginationComponent } from '../../../../../../shared/components/paginat
 import { DateRangeFilterComponent } from '../../../../../../shared/components/date-range-filter/date-range-filter.component';
 import { DateRangeFilter } from '../../../../../../shared/interfaces/date-range-filter.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
-import { formatStoreDateTime, storeToday } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -69,7 +69,10 @@ import {
   readPinnedFilters,
 } from '../../../shared/utils/pinned-filters.util';
 import { StoreUserLookupService } from '../../../../../../shared/services/store-user-lookup.service';
-import { ReportExportService } from '../../services/report-export.service';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../analytics/components/export-button/export-button.component';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_LIMIT = 25;
 
@@ -119,6 +122,7 @@ interface PaymentViewRow {
   imports: [
     CardComponent,
     DateRangeFilterComponent,
+    ExportButtonComponent,
     ListSearchBarComponent,
     OptionsDropdownComponent,
     PaginationComponent,
@@ -135,14 +139,15 @@ export class PaymentsReportPageComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly currencyService = inject(CurrencyFormatService);
-  private readonly exportService = inject(ReportExportService);
+  private readonly downloads = inject(ReportDownloadService);
+  private readonly dateRangeSync = inject(DateRangeSyncService);
   private readonly toast = inject(ToastService);
   private readonly userLookup = inject(StoreUserLookupService);
 
   // ── Estado ──────────────────────────────────────────────────────────────
   readonly state = signal<PaymentsFilterState>(defaultPaymentsFilterState());
   readonly page = signal(1);
-  readonly limit = PAGE_LIMIT;
+  readonly limit = initialPageSize(PAGE_LIMIT);
   readonly sortBy = signal<PaymentsSortBy | null>(null);
   readonly sortOrder = signal<'asc' | 'desc'>('desc');
   readonly pinned = signal(false);
@@ -189,13 +194,6 @@ export class PaymentsReportPageComponent {
       variant: 'outline',
       disabled: this.loading(),
     },
-    {
-      label: this.exporting() ? 'Exportando…' : 'Exportar XLSX',
-      icon: 'download',
-      action: 'export-xlsx',
-      variant: 'outline',
-      disabled: this.exporting() || this.loading(),
-    },
   ]);
 
   readonly viewRows = computed<PaymentViewRow[]>(() =>
@@ -241,7 +239,7 @@ export class PaymentsReportPageComponent {
       sortable: true,
       priority: 1,
       transform: (v) =>
-        v ? formatStoreDateTime(v, this.settingsFacade.timezone()) : '—',
+        v ? formatPanelDateTime(v, this.settingsFacade.timezone()) : '—',
     },
     { key: 'order_number', label: '# Orden', priority: 1, transform: this.dash },
     { key: 'customer_name', label: 'Cliente', priority: 2, transform: this.dash },
@@ -285,7 +283,7 @@ export class PaymentsReportPageComponent {
         label: 'Fecha',
         icon: 'calendar',
         transform: (v) =>
-          v ? formatStoreDateTime(v, this.settingsFacade.timezone()) : '—',
+          v ? formatPanelDateTime(v, this.settingsFacade.timezone()) : '—',
       },
       { key: 'net_amount', label: 'Neto', icon: 'receipt', transform: this.money },
     ],
@@ -410,10 +408,10 @@ export class PaymentsReportPageComponent {
         next = this.sanitizePinned(saved);
         restored = true;
       } else {
-        next = queryParamsToState(qp);
+        next = queryParamsToState(qp, this.dateRangeSync.dateRange());
       }
     } else {
-      next = queryParamsToState(qp);
+      next = queryParamsToState(qp, this.dateRangeSync.dateRange());
     }
 
     const key = JSON.stringify(next);
@@ -421,6 +419,7 @@ export class PaymentsReportPageComponent {
     this.lastUrlKey = key;
 
     this.state.set(next);
+    this.dateRangeSync.setDateRange(next.date_range);
     if (restored) this.pinned.set(true);
     this.filterValues.set({
       ...stateToFilterValues(next),
@@ -534,7 +533,6 @@ export class PaymentsReportPageComponent {
   }
 
   onActionClick(action: string): void {
-    if (action === 'export-xlsx') this.exportXlsx();
     if (action === 'refresh') this.refresh();
   }
 
@@ -546,31 +544,16 @@ export class PaymentsReportPageComponent {
     this.openOrder(row.order_id);
   }
 
-  private exportXlsx(): void {
-    if (this.exporting()) return;
-    this.exporting.set(true);
+  exportReport(): void {
     // Dataset completo: sin page/limit (el export trae todo el rango con tope).
     const query = this.currentQuery();
     delete query.page;
     delete query.limit;
-    this.service
-      .exportPayments(query)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          this.exporting.set(false);
-          this.exportService.downloadBlob(
-            blob,
-            `reporte_pagos_${storeToday(this.settingsFacade.timezone())}`,
-          );
-        },
-        error: (err) => {
-          this.exporting.set(false);
-          this.toast.error(
-            extractApiErrorMessage(err) || 'No se pudo exportar el reporte',
-          );
-        },
-      });
+    this.downloads.download(
+      this.service.exportPayments(query),
+      { base: 'pagos', range: this.state().date_range },
+      this.exporting,
+    );
   }
 
   formatMoney(v: number | null | undefined): string {

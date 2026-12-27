@@ -16,6 +16,10 @@ import { Params, RouterLink, RouterLinkActive } from '@angular/router';
 import { IconComponent } from '../icon/icon.component';
 import { ButtonComponent } from '../button/button.component';
 import { BadgeComponent, type BadgeVariant } from '../badge/badge.component';
+import { EMBEDDED_FRAME } from './embedded-frame.token';
+import { ListUrlStateService } from '../../services/list-url-state.service';
+import { PanelHistoryService } from '../../services/panel-history.service';
+import { prefersReducedMotion } from '../../utils/panel-reading.util';
 
 export interface StickyHeaderActionButton {
   id: string;
@@ -79,20 +83,38 @@ export type StickyHeaderBadgeColor =
   ],
   templateUrl: './sticky-header.component.html',
   styleUrls: ['./sticky-header.component.scss'],
+  host: { '[class.is-embedded]': 'embedded' },
 })
 export class StickyHeaderComponent implements AfterViewInit {
+  /** Inside a screen with its own header: only the tabs and the actions. */
+  protected readonly embedded = inject(EMBEDDED_FRAME, { optional: true }) === true;
   title = input.required<string>();
   subtitle = input<string>('');
   icon = input<string>('box');
   variant = input<StickyHeaderVariant>('glass');
   showBackButton = input<boolean>(false);
+  /**
+   * QUI-1374 — destino de respaldo: el botón vuelve a la pantalla anterior real
+   * y solo usa este cuando no hay (enlace directo, pestaña nueva).
+   */
   backRoute = input<string | string[]>('/');
+  /** El destino lo pidió quien abrió la pantalla (`return_to`…): manda sobre el camino. */
+  backExplicit = input<boolean>(false);
   /**
    * Release-853 paso 12 — queryParams opcionales del botón back (p. ej.
    * `{ page: fromPage }` para volver al listado en la misma página).
    * Aditivo: `undefined` = sin queryParams, igual que antes.
    */
   backQueryParams = input<Params | undefined>(undefined);
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly panelHistory = inject(PanelHistoryService);
+  /** QUI-1331 — sin `backQueryParams`, se vuelve al listado con sus últimos filtros. */
+  readonly backParams = computed<Params | undefined>(() => {
+    const explicit = this.backQueryParams();
+    if (explicit) return explicit;
+    const route = this.backRoute();
+    return typeof route === 'string' ? this.listUrl.returnParams(route) : undefined;
+  });
   metadataContent = input<string>('');
   badgePulse = input<boolean>(false);
   badgeText = input<string>('');
@@ -133,6 +155,10 @@ export class StickyHeaderComponent implements AfterViewInit {
     this.tabs().filter((tab) => tab.visible !== false),
   );
 
+  protected readonly hasVisibleActions = computed(() =>
+    this.actions().some((action) => action.visible !== false),
+  );
+
   constructor() {
     effect(() => {
       const activeTab = this.activeTab();
@@ -162,6 +188,13 @@ export class StickyHeaderComponent implements AfterViewInit {
     queueMicrotask(() => this.scrollActiveTabIntoView(this.activeTab()));
   }
 
+  goBack(): void {
+    this.panelHistory.back(this.backRoute(), {
+      queryParams: this.backParams(),
+      explicit: this.backExplicit(),
+    });
+  }
+
   onActionClick(id: string): void {
     this.actionClicked.emit(id);
   }
@@ -176,7 +209,7 @@ export class StickyHeaderComponent implements AfterViewInit {
 
     if (event?.currentTarget instanceof HTMLElement) {
       event.currentTarget.scrollIntoView({
-        behavior: 'smooth',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         block: 'nearest',
         inline: 'nearest',
       });
@@ -194,7 +227,7 @@ export class StickyHeaderComponent implements AfterViewInit {
     const chunk = Math.max(el.clientWidth * 0.72, 120);
     el.scrollBy({
       left: direction === 'left' ? -chunk : chunk,
-      behavior: 'smooth',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
     });
   }
 
@@ -273,10 +306,7 @@ export class StickyHeaderComponent implements AfterViewInit {
     // ISSUE-09: honor the user's reduced-motion preference (WCAG 2.1
     // and vendix-ui-ux rule). Auto behavior snaps instantly to the
     // new position; smooth gives the polished feel on capable devices.
-    const reduceMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduceMotion = prefersReducedMotion();
 
     tabEl.scrollIntoView({
       behavior: reduceMotion ? 'auto' : 'smooth',

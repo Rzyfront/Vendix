@@ -114,6 +114,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       // Missing/null must resolve to `true` (see mergeStoreSettingsWithDefaults
       // and StockValidatorService.resolveInventoryPolicy) — never `?? false`.
       allow_ingredient_overuse: true,
+      // QUI-1224 (35A) — el punto de compra arranca en tabla en todas las
+      // tiendas; `graphic` es la vista con tarjetas de siempre.
+      purchase_layout_mode: 'table',
     },
     checkout: {
       require_customer_data: true,
@@ -191,6 +194,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         track_non_cash_payments: true,
         blind_close: false,
         include_products_in_close: false,
+        reversals_detail_in_close: true,
       },
       // `enabled` se OMITE a propósito: sin valor la tienda resuelve por
       // industria (restaurante=true, resto=false). Un `enabled` aquí lo
@@ -215,6 +219,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       // before #1794). New stores created from the organization panel save
       // `false` explicitly, so they start without it.
       show_onscreen_keypad: true,
+      // QUI-1224 — el POS conserva la vista gráfica salvo que la tienda elija
+      // la vista en tabla.
+      layout_mode: 'graphic',
     },
     receipts: {
       print_receipt: true,
@@ -736,7 +743,8 @@ export function mergeStoreSettingsWithDefaults(raw: unknown): StoreSettings {
   ) as unknown as StoreSettings;
 }
 
-function deepMergeSettings(
+/** Key by key: what `overrides` does not name (or names `undefined`) stays. */
+export function deepMergeSettings(
   defaults: SettingsRecord,
   overrides: SettingsRecord,
 ): SettingsRecord {
@@ -767,7 +775,7 @@ function isPlainObject(value: unknown): value is SettingsRecord {
   );
 }
 
-type SettingsRecord = Record<string, unknown>;
+export type SettingsRecord = Record<string, unknown>;
 
 function getDefaultBusinessHours(): Record<
   string,

@@ -15,6 +15,11 @@ import { isPaperAutoPrintOn, requiresPosAutoEmit } from './pos-auto-print-policy
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
 import {
+  DirectPrintRequest,
+  DirectPrintService,
+} from '../vendix-print/direct-print.service';
+import { PrintJob, PrintNotice } from '../vendix-print/vendix-print.models';
+import {
   PrintGeometryMargins,
   resolvePrintGeometry,
 } from '../../../core/lib/print-geometry';
@@ -194,6 +199,8 @@ export interface PrintResult {
   copies: number;
   /** Format the job was rendered for. */
   format: PrintFormat;
+  /** Vendix Print already told the person how the job went; do not repeat it. */
+  announced?: boolean;
 }
 
 /**
@@ -267,6 +274,7 @@ export class DocumentPrintService {
   private readonly gatewayClient = inject(PrintGatewayClientService);
   private readonly mmToPx = inject(MmToPxService);
   private readonly printDialogDetector = inject(PrintDialogDetectorService);
+  private readonly directPrint = inject(DirectPrintService);
 
   /** Gateway copy metadata is normalized before body expansion. */
   normalizeGatewayCopies(copies: unknown): number {
@@ -532,6 +540,8 @@ export class DocumentPrintService {
     fallbackRequest?: PrintRequest;
     /** Limit for each gateway request; past it the print counts as failed. */
     timeoutMs?: number;
+    /** Vendix Print: no confirmation notice when everything goes well. */
+    quiet?: boolean;
   }): Promise<PrintResult | null> {
     if (
       params.trigger === 'automatic' &&
@@ -543,6 +553,30 @@ export class DocumentPrintService {
         copies: 0,
         format: params.formatType as unknown as PrintFormat,
       };
+    }
+
+    try {
+      const direct = await this.sendDirect({
+        formatType: params.formatType,
+        documentId: params.documentId,
+        automatic: params.trigger === 'automatic',
+        quiet: params.quiet ?? params.trigger === 'automatic',
+      });
+      if (direct) {
+        if (!direct.browserDocuments.length) return direct.result;
+        // Areas without a printer still print here, only with their own dishes.
+        const rest = await this.printGatewayBatch({
+          formatType: params.formatType,
+          documentIds: direct.browserDocuments,
+          timeoutMs: params.timeoutMs,
+        });
+        return rest && !rest.failedIds.length ? direct.result : null;
+      }
+    } catch (err) {
+      // Nobody answered: the sheet may be queued already, so the browser must
+      // not print it too. The caller reports it as a failed print.
+      console.error(`[DocumentPrintService] Vendix Print sin respuesta (${params.formatType}):`, err);
+      return null;
     }
 
     try {
@@ -607,6 +641,7 @@ export class DocumentPrintService {
     formatType: PrintFormatType;
     documentIds: readonly (number | string)[];
     title?: string;
+    timeoutMs?: number;
   }): Promise<{ printedIds: (number | string)[]; failedIds: (number | string)[] } | null> {
     const printedIds: (number | string)[] = [];
     const failedIds: (number | string)[] = [];
@@ -616,7 +651,9 @@ export class DocumentPrintService {
     for (const documentId of params.documentIds) {
       try {
         const response = await firstValueFrom(
-          this.gatewayClient.renderDocument(params.formatType, documentId, 'html'),
+          this.gatewayClient
+            .renderDocument(params.formatType, documentId, 'html')
+            .pipe(this.requestLimit(params.timeoutMs)),
         );
         const html = response?.html;
         const parts = html ? this.splitGatewayBody(html) : null;
@@ -739,6 +776,27 @@ export class DocumentPrintService {
       };
     }
 
+    // QUI-1324 — cuenta sin pagar: «Pre-cuenta» pequeño al inicio del tiquete
+    // (encima del recuadro de copia informativa cuando la tienda tiene FE).
+    const isPreBill =
+      params.markPreBill === true &&
+      resolved.payment_pending === true &&
+      resolved.format_type === 'pos_sale_ticket';
+    const notices: PrintNotice[] = [];
+    if (resolved.reason === 'fe_pending_emission') notices.push('fe_pending');
+    if (isPreBill) notices.push('pre_bill');
+
+    // One document, one sheet: it goes whole to Vendix Print or to the browser.
+    // If nobody answers this rejects, like any other failure of this method.
+    const direct = await this.sendDirect({
+      formatType: resolved.format_type,
+      documentId: resolved.document_id,
+      automatic: params.trigger === 'automatic',
+      quiet: params.trigger === 'automatic',
+      notices,
+    });
+    if (direct) return direct.result;
+
     const response = await firstValueFrom(
       this.gatewayClient.renderDocument(
         resolved.format_type,
@@ -761,12 +819,6 @@ export class DocumentPrintService {
       // puede apagar el comercio en el Hub.
       response.html = this.withPendingFeNotice(response.html);
     }
-    // QUI-1324 — cuenta sin pagar: «Pre-cuenta» pequeño al inicio del tiquete
-    // (encima del recuadro de copia informativa cuando la tienda tiene FE).
-    const isPreBill =
-      params.markPreBill === true &&
-      resolved.payment_pending === true &&
-      resolved.format_type === 'pos_sale_ticket';
     if (isPreBill) {
       response.html = this.withPreBillNotice(response.html);
     }
@@ -779,6 +831,28 @@ export class DocumentPrintService {
       pages: copies,
       copies,
       format: requestedFormat,
+    };
+  }
+
+  /**
+   * Vendix Print: sends the document to the printer the store assigned to it.
+   * `null` = print it here with the browser, as always.
+   */
+  private async sendDirect(
+    request: DirectPrintRequest,
+  ): Promise<{ result: PrintResult; browserDocuments: string[] } | null> {
+    const sent = await this.directPrint.send(request);
+    if (!sent) return null;
+    const copies = (job: PrintJob) => this.normalizeGatewayCopies(job.copies);
+    return {
+      result: {
+        documents: 1,
+        pages: sent.jobs.reduce((sum, job) => sum + copies(job), 0),
+        copies: copies(sent.jobs[0]),
+        format: request.formatType as PrintFormat,
+        announced: sent.announced,
+      },
+      browserDocuments: sent.browserDocuments,
     };
   }
 

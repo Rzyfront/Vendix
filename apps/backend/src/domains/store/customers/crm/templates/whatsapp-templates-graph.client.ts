@@ -133,6 +133,29 @@ export class WhatsappTemplatesGraphClient {
     return handle;
   }
 
+  /**
+   * `POST /{phone_number_id}/media`: a file to attach to a message. Only its id
+   * travels in the message, so the file never needs a public URL.
+   */
+  async uploadMessageMedia(
+    creds: WhatsappGraphCredentials,
+    phone_number_id: string,
+    file: { buffer: Buffer; mimetype: string; filename: string },
+  ): Promise<string> {
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', file.mimetype);
+    form.append('file', new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }), file.filename);
+    const uploaded = await this.request(
+      creds,
+      `${GRAPH_BASE}/${creds.graph_version}/${phone_number_id}/media`,
+      { method: 'POST', body: form },
+    );
+    const id = uploaded?.id ? String(uploaded.id) : '';
+    if (!id) throw new WhatsappGraphError('Meta no devolvió el identificador del archivo.');
+    return id;
+  }
+
   private async submit(
     creds: WhatsappGraphCredentials,
     url: string,
@@ -153,7 +176,7 @@ export class WhatsappTemplatesGraphClient {
   private async request(
     creds: WhatsappGraphCredentials,
     url: string,
-    init: { method: string; headers?: Record<string, string>; body?: string | Buffer },
+    init: { method: string; headers?: Record<string, string>; body?: string | Buffer | FormData },
     timeoutMs = GRAPH_TIMEOUT_MS,
   ): Promise<any> {
     const controller = new AbortController();

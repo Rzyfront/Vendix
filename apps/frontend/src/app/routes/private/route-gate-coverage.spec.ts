@@ -101,6 +101,14 @@ describe('apps-f4 S3: cobertura de rutas del panel con key', () => {
     service = TestBed.inject(MenuFilterService);
   });
 
+  it('«Mi perfil» es de la persona: ningún módulo la cierra', () => {
+    for (const app of ['STORE_ADMIN', 'ORG_ADMIN'] as const) {
+      for (const url of ['/admin/mi-perfil', '/admin/mi-perfil/seguridad']) {
+        expect(service.resolveGateKeysForRoute(url, app)).withContext(`${app} ${url}`).toEqual([]);
+      }
+    }
+  });
+
   it('toda ruta de store_admin.routes.ts resuelve al menos una key con regla de industria', () => {
     const urls = adminUrls(storeAdminRoutes).filter(
       (url) => !OPEN_STAFF_URLS.has(url),

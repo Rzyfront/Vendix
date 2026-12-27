@@ -80,6 +80,29 @@ describe('ProductsBulkEditController — refuerzo de permisos', () => {
     });
   });
 
+  describe('impuestos en la edición masiva (T37.5)', () => {
+    const dto = {
+      ids: [1],
+      changes: { tax_category_action: { action: 'ADD', ids: [3] } },
+    } as any;
+    const BULK = activePerm('store:products:bulk_update');
+
+    it('rechaza todo el cambio si solo tiene la edición masiva', async () => {
+      await expect(
+        controller.apply(dto, requestWith([BULK], ['manager'])),
+      ).rejects.toMatchObject({ errorCode: 'PROD_TAX_APPROVE_001' });
+      expect(bulkEditService.apply).not.toHaveBeenCalled();
+    });
+
+    it('deja pasar a quien también aprueba impuestos', async () => {
+      await controller.apply(
+        dto,
+        requestWith([BULK, activePerm('store:products:taxes:approve')]),
+      );
+      expect(bulkEditService.apply).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('archivado masivo', () => {
     it('rechaza si el usuario tiene bulk_update pero no admin_delete', async () => {
       // El escenario de fuga concreto: `/bulk-edit/archive` cuelga del prefijo

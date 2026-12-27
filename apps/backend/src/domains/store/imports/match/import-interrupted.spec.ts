@@ -1,5 +1,5 @@
 import type { ApplyCtx } from '../contracts/import-target-handler.types';
-import { isWhole, nextPageMark, readPageMark, reconcileInterrupted, remainingMark } from './import-interrupted';
+import { isWhole, nextPageMark, readPageMark, reconcileInterrupted, reconcileUpdated, remainingMark, withoutOriginals } from './import-interrupted';
 import type { ImportMatchRow } from './import-existing.types';
 
 /** u6-26 · the mark of a page (§13.4). The adoption runs in `import-apply.interrupted.postgres.spec.ts`. */
@@ -61,5 +61,32 @@ describe('u6-26 · marca de una página', () => {
     const { adopted, rejected } = await reconcileInterrupted({}, [row(1), row(9)], mark, {} as ApplyCtx);
     expect([...rejected]).toEqual([1]);
     expect(adopted.size).toBe(0);
+  });
+
+  describe('una página que solo actualizaba (u6-34)', () => {
+    const changed = { updates: [2, 3, 4], originals: { suppliers: { 9: { phone: '6011234567' } } } };
+    const mark = nextPageMark(null, [], {}, '1', at, changed);
+    const update = (id: number, existing_id: number | null = 9) => ({ ...row(id), action: 'update', existing_id }) as ImportMatchRow;
+
+    it('sin los datos de los registros la marca conserva los ids y las horas', () => {
+      const left = withoutOriginals(JSON.parse(JSON.stringify(mark)));
+      expect(left).toEqual({ last_row_id: '1', at: [at.toISOString()], missing: [], keyless: [], updates: [2, 3, 4] });
+      expect(readPageMark(left)).toMatchObject({ updates: [2, 3, 4], originals: {} });
+    });
+
+    it('cada fila sale como el destino la reconoce: cambiada, por revisar o sin tocar', async () => {
+      const done = { row_id: 2n, status: 'updated' as const, entity_id: 9 };
+      const adoptUpdated = jest.fn().mockResolvedValue(new Map<number, unknown>([[2, done], [3, null]]));
+      const { adopted, rejected } = await reconcileUpdated({ adoptUpdated }, [update(2), update(3), update(4), update(8)], mark, {} as ApplyCtx);
+      expect([...adopted]).toEqual([[2, done]]);
+      expect([...rejected]).toEqual([3]);
+      expect(adoptUpdated.mock.calls[0][0].map((u: { record_id: number; row: { id: number } }) => [u.row.id, u.record_id])).toEqual([[2, 9], [3, 9], [4, 9]]);
+      expect(adoptUpdated.mock.calls[0][1]).toEqual(changed.originals);
+    });
+
+    it('un destino que no sabe reconocer lo que cambió las deja todas por revisar', async () => {
+      const { adopted, rejected } = await reconcileUpdated({}, [update(2), update(3)], mark, {} as ApplyCtx);
+      expect([adopted.size, [...rejected]]).toEqual([0, [2, 3]]);
+    });
   });
 });

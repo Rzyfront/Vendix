@@ -9,6 +9,7 @@ import {
   HttpCode,
   HttpStatus,
   ParseIntPipe,
+  UseGuards,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -19,6 +20,8 @@ import {
 } from '@nestjs/swagger';
 
 import { StoreShippingZonesService } from '../services/store-shipping-zones.service';
+import { Permissions } from '../../../auth/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 import {
   CreateZoneDto,
@@ -31,10 +34,16 @@ import {
  * Handlers sin try/catch (QUI-571): el servicio lanza VendixHttpException y el
  * filtro global emite el status real (403/404) con su error_code, en vez de un
  * 200/201 con `success:false` y el status escondido en el cuerpo.
+ *
+ * Permisos (QUI-1373): toda escritura exige UNO de los permisos de
+ * Configuración que ya tienen los roles base que administran envíos. Las
+ * lecturas siguen abiertas al personal de la tienda: las usan POS, órdenes,
+ * planillas y reservas.
  */
 @ApiTags('Store Shipping Zones')
 @Controller('store/shipping-zones')
 @ApiBearerAuth()
+@UseGuards(PermissionsGuard)
 export class StoreShippingZonesController {
   constructor(
     private readonly service: StoreShippingZonesService,
@@ -74,6 +83,7 @@ export class StoreShippingZonesController {
   }
 
   @Post('system/:zoneId/duplicate')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({
     summary: 'Duplicate a system zone to create an editable copy',
     description:
@@ -94,6 +104,7 @@ export class StoreShippingZonesController {
   }
 
   @Post('system/rates/:rateId/duplicate')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({
     summary: 'Duplicate a system rate to a store zone',
     description: 'Copies a specific rate from a system zone to a store zone.',
@@ -188,7 +199,33 @@ export class StoreShippingZonesController {
     );
   }
 
+  // Antes de las rutas con `:id`. Todo lo que pinta «Gestionar zonas».
+  @Get('with-rates')
+  @ApiOperation({ summary: 'List store zones with the rates of every method' })
+  @ApiResponse({ status: 200, description: 'Zones retrieved successfully' })
+  async getStoreZonesWithRates() {
+    const data = await this.service.getStoreZonesWithRates();
+    return this.responseService.success(
+      data,
+      'Zonas y tarifas obtenidas correctamente',
+    );
+  }
+
+  @Post(':id/duplicate')
+  @Permissions('store:settings:write', 'store:settings:update')
+  @ApiOperation({
+    summary: 'Duplicate a store zone with its rates (the copy starts inactive)',
+  })
+  @ApiParam({ name: 'id', description: 'Zone ID' })
+  @ApiResponse({ status: 201, description: 'Zone duplicated successfully' })
+  @ApiResponse({ status: 404, description: 'Zone not found' })
+  async duplicateZone(@Param('id', ParseIntPipe) id: number) {
+    const data = await this.service.duplicateStoreZone(id);
+    return this.responseService.created(data, 'Zona duplicada correctamente');
+  }
+
   @Post()
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({ summary: 'Create a shipping zone for the store' })
   @ApiResponse({
     status: 201,
@@ -201,6 +238,7 @@ export class StoreShippingZonesController {
   }
 
   @Patch(':id')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({ summary: 'Update a store shipping zone' })
   @ApiParam({ name: 'id', description: 'Zone ID' })
   @ApiResponse({
@@ -221,6 +259,7 @@ export class StoreShippingZonesController {
   }
 
   @Delete(':id')
+  @Permissions('store:settings:write', 'store:settings:update')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Delete a store shipping zone' })
   @ApiParam({ name: 'id', description: 'Zone ID' })
@@ -264,6 +303,7 @@ export class StoreShippingZonesController {
   }
 
   @Post(':id/sync')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({
     summary: 'Sync store zone with system zone',
     description:
@@ -308,6 +348,7 @@ export class StoreShippingZonesController {
   }
 
   @Post('rates')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({ summary: 'Create a rate in a store zone' })
   @ApiResponse({
     status: 201,
@@ -324,15 +365,16 @@ export class StoreShippingZonesController {
   }
 
   @Patch('rates/:id')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({ summary: 'Update a store rate' })
   @ApiParam({ name: 'id', description: 'Rate ID' })
   @ApiResponse({
     status: 200,
     description: 'Rate updated successfully',
   })
-  @ApiResponse({ status: 400, description: 'Zone change requested or tax category not eligible' })
+  @ApiResponse({ status: 400, description: 'Invalid data or tax category not eligible' })
   @ApiResponse({ status: 403, description: 'Cannot edit system rates' })
-  @ApiResponse({ status: 404, description: 'Rate or tax category not found' })
+  @ApiResponse({ status: 404, description: 'Rate, target zone or tax category not found' })
   @ApiResponse({ status: 412, description: 'IVA on shipping without O-48 (FISCAL_VAT_NOT_RESPONSIBLE_001)' })
   async updateRate(
     @Param('id', ParseIntPipe) id: number,
@@ -347,6 +389,7 @@ export class StoreShippingZonesController {
   }
 
   @Delete('rates/:id')
+  @Permissions('store:settings:write', 'store:settings:update')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Delete a store rate' })
   @ApiParam({ name: 'id', description: 'Rate ID' })

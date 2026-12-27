@@ -89,7 +89,7 @@ describe('B1 · mediciones de la carga', () => {
     }
   }, 3_000_000);
 
-  // Página de 100 productos con existencias (tope 15 s) y de 25 clientes nuevos (tope 8 s); borrador de 10.000 con inventario.
+  // Página de 50 productos con existencias (tope 15 s) y de 25 clientes nuevos (tope 8 s); borrador de 10.000 con inventario.
   medir('M4')('M4 · páginas de la carga y borrador grande con dos bodegas', async () => {
     const t = await crearTienda(e, { bodegas: ['Principal', 'Norte'] });
     const imp = await new Importacion(e, t).crear();

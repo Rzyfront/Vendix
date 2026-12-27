@@ -26,6 +26,39 @@ describe('AssistantGuideComponent (QUI-1197 F3 guía)', () => {
     expect(text(f)).toContain('pagos-abc@in.vendix.com');
   });
 
+  it('Outlook asks to redirect, warns against forwarding and tests with a new transfer', () => {
+    const f = setup();
+    f.componentInstance.select('outlook');
+    f.detectChanges();
+    const content = text(f).replace(/\s+/g, ' ');
+    expect(content).toContain('Acción: Redirigir a la dirección de Vendix');
+    expect(content).toContain('No elijas «Reenviar a»');
+    expect(content).toContain('pide una transferencia pequeña');
+    expect(content).not.toContain('Acción: Reenviar a');
+  });
+
+  it('without a code shows the Google link for the person to open, and never opens it', () => {
+    const open = spyOn(window, 'open');
+    const link = 'https://mail-settings.google.com/mail/vf-abc';
+    const f = setup({ gmailCode: { available: true, code: null, link, expires_at: '2999-01-01T00:00:00.000Z' } });
+    f.componentInstance.select('gmail');
+    f.detectChanges();
+    const anchor = f.nativeElement.querySelector('[data-testid="gmail-confirm-link"]') as HTMLAnchorElement;
+    expect(anchor.getAttribute('href')).toBe(link);
+    expect(anchor.target).toBe('_blank');
+    expect(anchor.rel).toContain('noopener');
+    expect(text(f)).toContain('Ábrelo solo si fuiste tú');
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('with a code there is no link button', () => {
+    const f = setup({ gmailCode: { available: true, code: '123456789', link: null, expires_at: null } });
+    f.componentInstance.select('gmail');
+    f.detectChanges();
+    expect(text(f)).toContain('123456789');
+    expect(f.nativeElement.querySelector('[data-testid="gmail-confirm-link"]')).toBeNull();
+  });
+
   it('opening Gmail looks for the code once and shows it while it is valid', () => {
     const f = setup({ gmailCode: null });
     const refresh = jasmine.createSpy('refresh');
@@ -45,7 +78,7 @@ describe('AssistantGuideComponent (QUI-1197 F3 guía)', () => {
     f.componentInstance.select('gmail');
     f.detectChanges();
     expect(text(f)).not.toContain('123456789');
-    expect(text(f)).toContain('Aún no llega el código');
+    expect(text(f)).toContain('Aún no llega la confirmación');
   });
 
   it('without the validate permission the code is never shown nor fetched', () => {
@@ -56,6 +89,6 @@ describe('AssistantGuideComponent (QUI-1197 F3 guía)', () => {
     f.detectChanges();
     expect(refresh).not.toHaveBeenCalled();
     expect(text(f)).not.toContain('123456789');
-    expect(text(f)).toContain('Solo quien puede validar pagos ve el código');
+    expect(text(f)).toContain('Solo quien puede validar pagos ve esta confirmación');
   });
 });

@@ -1032,7 +1032,11 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
     const real = new StockValidatorService(
       {} as any,
       {} as any,
-      { getSellableLevels: jest.fn().mockResolvedValue([{ location_id: 3, quantity_available: available }]) } as any,
+      {
+        getSellableLevelsByIdentity: jest.fn(async (_store: number, ids: number[]) =>
+          new Map(ids.map((id) => [`${id}-null`, [{ location_id: 3, quantity_available: available }]])),
+        ),
+      } as any,
     );
     // QUI-1000 R4: ingredient overuse ON must not matter — the add-on follows the oversell policy.
     jest.spyOn(real, 'resolveInventoryPolicy').mockResolvedValue({ allowOversell, allowIngredientOveruse: true } as any);

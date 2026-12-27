@@ -39,6 +39,7 @@ import {
   ManualSignals,
   SavepointTransactions,
 } from './import-apply.fakes-spec';
+import { ImportTableError } from './import-apply.types';
 import type {
   ImportApplyHandler,
   ImportApplyJobData,
@@ -103,6 +104,7 @@ interface HandlerOptions {
   onPage?: (rows: ImportStagingRow[], ctx: ImportApplyPageCtx) => Promise<void> | void;
   requestApprovals?: ImportApplyHandler['requestApprovals'];
   prepareTable?: ImportApplyHandler['prepareTable'];
+  finishTable?: ImportApplyHandler['finishTable'];
   affectedStoreIds?: (rows: ImportStagingRow[]) => Promise<number[]>;
   undo?: 'exact' | 'best_effort';
   maxRowsPerPage?: number;
@@ -147,6 +149,7 @@ function widgetHandler(env: Pick<Env, 'order'>, key: ImportTargetKey, options: H
     revert: async () => [],
     ...(options.requestApprovals ? { requestApprovals: options.requestApprovals } : {}),
     ...(options.prepareTable ? { prepareTable: options.prepareTable } : {}),
+    ...(options.finishTable ? { finishTable: options.finishTable } : {}),
     ...(options.affectedStoreIds ? { affectedStoreIds: options.affectedStoreIds } : {}),
     async applyPage(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
       env.order.push(key);
@@ -432,7 +435,9 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       const env = await makeEnv(h, (e) => [
         widgetHandler(e, 'chart_of_accounts', {
           atomicity: 'table',
-          prepareTable: async (snapshot) => {
+          prepareTable: async (snapshot, _decisions, granted) => {
+            // The permissions read when the job starts, never the ones it was queued with.
+            expect(granted).toBe('all');
             calls.push(`prepare:${snapshot.store_id}`);
             if (down) throw new Error('siembra caída');
           },
@@ -483,6 +488,44 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       const rows = await h.tx.$queryRawUnsafe<any[]>(`SELECT errors FROM import_staging_rows WHERE table_id = $1`, twice.tables[0]);
       for (const row of rows) {
         expect(row.errors).toEqual([expect.objectContaining({ code: 'IMPORT_TABLE_CODE_CONFLICT', message: 'Otra operación creó la cuenta 1105 a la vez' })]);
+      }
+    });
+  });
+
+  it('u3-10: finishTable es el último paso de la tabla; si pierde el número, la tabla se repite hasta 3 veces y luego dice por qué', async () => {
+    await withTwoStores(async (h) => {
+      let left = 2;
+      const calls: string[] = [];
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'opening_balances', {
+          atomicity: 'table',
+          onPage: () => void calls.push('page'),
+          finishTable: async (ctx) => {
+            // Its writes are already there, in the same transaction.
+            const [{ n }] = await ctx.tx.$queryRawUnsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM spec_widgets WHERE sku LIKE 'FIN-%'`);
+            calls.push(`finish:${n}`);
+            if (left-- > 0) {
+              throw new ImportTableError('IMPORT_TABLE_NUMBER_CONFLICT', 'Otra operación numeró asientos a la vez; vuelve a intentar', { retries: 3 });
+            }
+          },
+        }),
+      ]);
+      const table = { target: 'opening_balances' as const, movement: 'opening_balance' };
+      const ok = await setupRun(h, h.a, [{ ...table, rows: skus('FIN', 2) }]);
+      expect(await env.runner.execute(ok.job, JOB)).toBe('completed');
+      expect(calls).toEqual(['page', 'finish:2', 'page', 'finish:2', 'page', 'finish:2']);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'FIN-%'`)).toBe(2);
+
+      left = 99;
+      calls.length = 0;
+      const ko = await setupRun(h, h.a, [{ ...table, rows: skus('LOST', 2) }]);
+      await env.runner.execute(ko.job, JOB);
+      expect(calls.filter((c) => c === 'page')).toHaveLength(4);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'LOST-%'`)).toBe(0);
+      const rows = await h.tx.$queryRawUnsafe<any[]>(`SELECT errors FROM import_staging_rows WHERE table_id = $1`, ko.tables[0]);
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.errors).toEqual([expect.objectContaining({ code: 'IMPORT_TABLE_NUMBER_CONFLICT', message: 'Otra operación numeró asientos a la vez; vuelve a intentar' })]);
       }
     });
   });

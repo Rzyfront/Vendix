@@ -10,6 +10,7 @@ import { FormBuilder, FormControl, FormsModule } from '@angular/forms';
 
 import {
   CardComponent,
+  DateRangePickerComponent,
   EmptyStateComponent,
   InputComponent,
   ItemListCardConfig,
@@ -62,6 +63,7 @@ interface StatsConfig {
     FormsModule,
     CurrencyPipe,
     CardComponent,
+    DateRangePickerComponent,
     EmptyStateComponent,
     InputComponent,
     ResponsiveDataViewComponent,

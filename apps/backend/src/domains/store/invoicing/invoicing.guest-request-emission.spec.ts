@@ -135,6 +135,9 @@ function build(customer: typeof ANA, order_extra: Record<string, unknown> = {}) 
     fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
     store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     products: { findMany: jest.fn().mockResolvedValue([]) },
+    // QUI-1396: the invoice is born with the order row locked.
+    $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
+    $queryRaw: jest.fn().mockResolvedValue([]),
     withoutScope: () => ({
       dian_configurations: { findFirst: jest.fn().mockResolvedValue({ id: 900 }) },
       // QUI-1261: an order's invoice is validated with the order row locked.

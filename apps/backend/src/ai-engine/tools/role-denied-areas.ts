@@ -18,6 +18,11 @@ const SCOPE_PREFIXES = new Set(['store', 'organization', 'org', 'platform']);
 /** Keeps the fragment short even for a very restricted role. */
 const MAX_AREAS = 15;
 
+/** Said apart: the area list is cut and `settings` does not name shipping. */
+const SHIPPING_SETUP = ['store:settings:write', 'store:settings:update'];
+const SHIPPING_SETUP_DENIED =
+  ' Su rol tampoco permite cambiar los métodos, las zonas ni las tarifas de envío: si lo pide, díselo así de simple y que se lo pida al dueño o a un administrador.';
+
 function parsePermission(permission: string): { area: string; action?: string } {
   const parts = permission.split(':').filter((p) => p.length > 0);
   if (parts.length === 0) return { area: '' };
@@ -53,5 +58,8 @@ export function roleDeniedAreasPrompt(
     .map((a) => (a.actions.length ? `${a.area} (${a.actions.join(', ')})` : a.area));
   const extra = areas.length - shown.length;
   const list = extra > 0 ? `${shown.join(', ')} y ${extra} más` : shown.join(', ');
-  return `Áreas que el rol de este usuario no permite: ${list}. Si pide algo de estas áreas, responde «tu rol no permite <acción>; pídeselo al dueño», sin proponer tarjeta ni llamar herramientas.`;
+  const shipping = SHIPPING_SETUP.every((p) => deniedPermissions.includes(p))
+    ? SHIPPING_SETUP_DENIED
+    : '';
+  return `Áreas que el rol de este usuario no permite: ${list}. Si pide algo de estas áreas, responde «tu rol no permite <acción>; pídeselo al dueño», sin proponer tarjeta ni llamar herramientas.${shipping}`;
 }

@@ -154,6 +154,25 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     });
   });
 
+  it('QUI-1349 — el motivo elegido en cocina queda en las líneas de la orden', async () => {
+    const { service, orderSync } = harness('ready');
+    await service.cancelTicket(55, 'waste', 'Demora: esperó mucho');
+    expect(orderSync.cancelItemsFromKitchenInTx).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ reason: 'Demora: esperó mucho' }),
+    );
+  });
+
+  it('QUI-1349 — avisa a la orden qué platos ya estaban listos en un ticket a medias', async () => {
+    const { service, tx, orderSync } = harness('in_preparation');
+    tx.kitchen_ticket_items.findMany.mockImplementation(async ({ where }: any) =>
+      where.status === 'ready' ? [{ order_item_id: 77 }] : [],
+    );
+    await service.cancelTicket(55, 'waste');
+    expect(orderSync.cancelItemsFromKitchenInTx).toHaveBeenCalledWith(
+      tx, expect.objectContaining({ readyOrderItemIds: [77] }),
+    );
+  });
+
   it('R1 — si todas las líneas ya estaban canceladas en la orden no se vuelve a cancelar nada', async () => {
     const { service, tx, orderSync } = harness('pending');
     tx.order_items.findMany.mockResolvedValue([]);
@@ -1923,6 +1942,8 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     expect(outcomes.filter((outcome) => outcome.status === 'rejected')).toHaveLength(1);
     const rejected = outcomes.find((outcome) => outcome.status === 'rejected') as PromiseRejectedResult;
     expect(rejected.reason).toMatchObject({ errorCode: 'KITCHEN_FIRE_ALL_ALREADY_CONSUMED' });
+    // M7: es lo que lee el mesero cuando otro equipo se le adelanta.
+    expect(rejected.reason.message).toBe('Este plato ya se envió a cocina');
     expect(claim).toHaveBeenCalledTimes(2);
     expect(stockLevelManager.updateStock).toHaveBeenCalledTimes(1);
     expect(ticketCreate).toHaveBeenCalledTimes(1);
@@ -2684,11 +2705,11 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
         cb({
           store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
           kitchen_tickets: {
-            update: jest.fn().mockResolvedValue({}),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
           },
           kitchen_ticket_items: {
-            // QUI-1366: `markReady` also looks for «Por entregar» lines.
-            findMany: jest.fn().mockResolvedValue([]),
+            // QUI-1366: `markReady` also claims «Por entregar» lines.
+            updateManyAndReturn: jest.fn().mockResolvedValue([]),
             updateMany: jest.fn().mockResolvedValue({}),
           },
         }),

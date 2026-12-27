@@ -63,6 +63,7 @@ describe('CreditNotesService — source tax typing', () => {
       invoice_items: ['createMany', 'findMany'],
       invoice_taxes: ['createMany'],
       dian_document_events: ['findFirst'],
+      dispatch_route_stops: ['findMany'],
       fiscal_transmissions: ['findFirst'],
       tax_rates: ['findMany'],
     });
@@ -74,6 +75,7 @@ describe('CreditNotesService — source tax typing', () => {
       return { ...(createdData ?? {}), id: 8001, invoice_items: [], invoice_taxes: persistedTaxes };
     });
     prisma.dian_document_events.findFirst.mockResolvedValue(null);
+    prisma.dispatch_route_stops.findMany.mockResolvedValue([]);
     prisma.invoice_items.findMany.mockResolvedValue([{ id: 8101, source_invoice_item_id: SOURCE_ITEM_ID }]);
     prisma.invoice_taxes.createMany.mockImplementation(async ({ data }: { data: Array<Record<string, unknown>> }) => {
       persistedTaxes.push(...data);

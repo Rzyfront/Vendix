@@ -33,6 +33,7 @@ import {
   type AddressPayload,
 } from '../../../../../../../shared/components/index';
 import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 import { CustomersService } from '../../../../customers/services/customers.service';
 import {
@@ -79,6 +80,7 @@ export class MembershipFormPageComponent implements OnInit {
   private readonly customersService = inject(CustomersService);
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -201,8 +203,11 @@ export class MembershipFormPageComponent implements OnInit {
   }
 
   onHeaderAction(actionId: string): void {
-    if (actionId === 'cancel') this.router.navigate(['/admin/memberships/members']);
-    else if (actionId === 'save') this.submit();
+    if (actionId === 'cancel') {
+      this.router.navigate(['/admin/memberships/members'], {
+        queryParams: this.listUrl.returnParams('/admin/memberships/members'),
+      });
+    } else if (actionId === 'save') this.submit();
   }
 
   submit(): void {

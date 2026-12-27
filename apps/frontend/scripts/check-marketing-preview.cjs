@@ -62,6 +62,15 @@ for (const page of PAGES) {
   assert.ok(title && title !== homeTitle, `/${page}: own title`);
   assert.ok((doc.match(/<a\b[^>]*href=/gi) || []).length >= 3, `/${page}: navigable links`);
   assert.doesNotMatch(doc, /<app-vendix-landing[\s>]/i, `/${page}: renders its own page, not the home`);
+  if (page.startsWith('guias/')) {
+    const blocks = [...doc.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.equal(blocks.length, 1, `/${page}: exactly one JSON-LD block`);
+    const article = JSON.parse(blocks[0][1]);
+    assert.equal(article['@type'], 'Article', `/${page}: JSON-LD is an Article`);
+    assert.equal(article.url, `https://vendix.online/${page}`, `/${page}: JSON-LD describes this guide`);
+    for (const role of ['author', 'publisher'])
+      assert.ok(article[role]['@id'] === org['@id'] && article[role].name === org.name, `/${page}: ${role} is the Organization of the home`);
+  }
   if (page === 'pricing') {
     const offers = doc.match(/<script[^>]*id="vendix-pricing-offers"[^>]*>([\s\S]*?)<\/script>/i);
     assert.ok(offers, '/pricing carries the offers JSON-LD in the served HTML');
@@ -74,4 +83,9 @@ const neutral = fs.readFileSync(path.join(root, 'dist/vendix/browser/index.html'
 assert.doesNotMatch(neutral, /<app-vendix-landing[\s>]/i, 'Shared production root must remain neutral');
 assert.doesNotMatch(neutral, /application\/ld\+json/i, 'Shared shell (also served to tenants) carries no Vendix JSON-LD');
 assert.doesNotMatch(neutral, /data-marketing-prerender/i, 'Shared shell never selects the commercial entry');
-console.log('Marketing HTML (home + ' + PAGES.length + ' pages) is indexable; home is hydratable (marker, ngh, plans in ng-state) with one H1, canonical, OG, Vendix JSON-LD and links; shared shell remains neutral.');
+// SEO-TECH-04 (resto): la shell compartida es neutra (la reciben todas las tiendas): ni título ni OG de Vendix.
+assert.match(neutral, /<title>Tienda en línea<\/title>/, 'Shared shell has a neutral title');
+assert.doesNotMatch(neutral, /<meta[^>]+(property="og:|name="twitter:|name="description")/i, 'Shared shell carries no description, Open Graph or Twitter');
+const guidePages = PAGES.filter((p) => p.startsWith('guias/'));
+assert.ok(guidePages.length >= 1, 'Published guides are prerendered (SEO-TECH-04)');
+console.log('Marketing HTML (home + ' + PAGES.length + ' pages, ' + guidePages.length + ' guides) is indexable; home is hydratable (marker, ngh, plans in ng-state) with one H1, canonical, OG, Vendix JSON-LD and links; shared shell remains neutral.');

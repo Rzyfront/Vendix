@@ -19,6 +19,8 @@ import {
 import { IconComponent } from '../icon/icon.component';
 import { TooltipComponent } from '../tooltip/tooltip.component';
 import { FormStyleVariant } from '../../types/form.types';
+import { normalizeText } from '../../utils/highlight-parts';
+import { OPTIONS_BATCH } from '../selector/selector.component';
 
 export interface MultiSelectorOption {
   value: string | number;
@@ -112,6 +114,7 @@ export type MultiSelectorSize = 'sm' | 'md' | 'lg';
         @if (isOpen()) {
           <div
             class="absolute z-[10000] w-full mt-1 bg-[var(--color-surface)] border border-border shadow-lg max-h-60 overflow-auto"
+            (scroll)="onListScroll($event)"
             style="border-radius: var(--radius-sm);"
             >
             <!-- Search input -->
@@ -129,7 +132,7 @@ export type MultiSelectorSize = 'sm' | 'md' | 'lg';
             </div>
             <!-- Options -->
             <div class="py-1">
-              @for (option of filteredOptions(); track option.value) {
+              @for (option of renderedOptions(); track option.value) {
                 <button
                   type="button"
                   [disabled]="option.disabled"
@@ -241,13 +244,26 @@ export class MultiSelectorComponent implements ControlValueAccessor {
   readonly searchTerm = signal<string>('');
 
   readonly filteredOptions = computed(() => {
-    const term = this.searchTerm().toLowerCase();
+    const term = normalizeText(this.searchTerm());
     if (!term) return this.options();
-    return this.options().filter(
-      o => o.label.toLowerCase().includes(term) ||
-        (o.description && o.description.toLowerCase().includes(term))
+    return this.options().filter((o) =>
+      [o.label, o.description].some((text) => normalizeText(text).includes(term)),
     );
   });
+
+  /** Opciones pintadas: las listas largas crecen al desplazarse. */
+  private readonly renderLimit = signal(OPTIONS_BATCH);
+  readonly renderedOptions = computed(() =>
+    this.filteredOptions().slice(0, this.renderLimit()),
+  );
+
+  onListScroll(event: Event): void {
+    if (this.renderLimit() >= this.filteredOptions().length) return;
+    const list = event.target as HTMLElement;
+    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 200) {
+      this.renderLimit.update((limit) => limit + OPTIONS_BATCH);
+    }
+  }
 
   private onChange: (value: (string | number)[]) => void = () => { };
   private onTouched: () => void = () => { };
@@ -285,6 +301,7 @@ export class MultiSelectorComponent implements ControlValueAccessor {
     if (this.disabled()) return;
     if (!this.isOpen()) {
       this.searchTerm.set('');
+      this.renderLimit.set(OPTIONS_BATCH);
     }
     this.isOpen.update(v => !v);
   }
@@ -314,7 +331,9 @@ export class MultiSelectorComponent implements ControlValueAccessor {
   }
 
   getOptionLabel(value: string | number): string {
-    const option = this.options().find(o => o.value === value);
+    // Igualdad laxa como `isSelected`: el dropdown de filtros guarda textos y
+    // las opciones pueden traer ids numéricos; con `===` el chip mostraba el id.
+    const option = this.options().find(o => o.value == value);
     // Fallback deliberadamente neutro. NO prefijar con "ID: " — este
     // componente lo consumen 18 archivos, y sus opciones casi siempre se
     // cargan de forma asíncrona: durante esa ventana `options()` está vacío
@@ -328,6 +347,7 @@ export class MultiSelectorComponent implements ControlValueAccessor {
 
   onSearch(term: string): void {
     this.searchTerm.set(term);
+    this.renderLimit.set(OPTIONS_BATCH);
   }
 
   private emitChange(): void {

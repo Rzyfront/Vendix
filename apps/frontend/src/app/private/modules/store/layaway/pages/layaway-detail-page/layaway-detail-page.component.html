@@ -120,7 +120,7 @@
                     </div>
                     <div class="flex-1 min-w-0">
                       <p class="text-base font-bold text-[var(--color-text-primary)]">{{ payment.amount | currency }}</p>
-                      <p class="text-xs text-[var(--color-text-secondary)]">{{ payment.paid_at | date:'dd MMM yyyy, HH:mm' }}</p>
+                      <p class="text-xs text-[var(--color-text-secondary)]">{{ payment.paid_at | panelDate: 'dd MMM yyyy, HH:mm' }}</p>
                     </div>
                     @if (payment.store_payment_methods) {
                       <span class="text-xs text-[var(--color-text-secondary)] bg-[var(--color-background)] px-2 py-1 rounded-lg border border-[var(--color-border)] shrink-0">

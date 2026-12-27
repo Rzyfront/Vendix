@@ -37,6 +37,7 @@ describe('EmployeesBulkService — sesion paginada y tope', () => {
       {} as any,
       mockS3 as any,
       {} as any,
+      {} as any,
     );
     uploadSpy = jest
       .spyOn(service, 'uploadEmployees')
@@ -202,6 +203,7 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
   const createOrAssociate = jest.fn();
   const assertEmailAvailableForStaff = jest.fn();
   const provisionStaffMembership = jest.fn();
+  const sendAccessLink = jest.fn();
   let service: EmployeesBulkService;
 
   const row = (over: Record<string, unknown> = {}) => ({
@@ -226,6 +228,7 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
     userRolesFindMany.mockResolvedValue([]);
     assertEmailAvailableForStaff.mockResolvedValue(undefined);
     provisionStaffMembership.mockResolvedValue(undefined);
+    sendAccessLink.mockResolvedValue(true);
     createOrAssociate.mockImplementation(async (dto: any) => ({
       employee: { id: 1, ...dto },
       action: 'created',
@@ -245,6 +248,7 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
       {} as any,
       {} as any,
       { assertEmailAvailableForStaff, provisionStaffMembership } as any,
+      { sendAccessLink } as any,
     );
     jest
       .spyOn(RequestContextService, 'getContext')
@@ -365,7 +369,7 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
       ]);
     });
 
-    it('legacy path creates the user active with the fixed password and predictable username', async () => {
+    it('creates the user active with nombre.apellido and sends the access link', async () => {
       const result = await upload([
         row({
           first_name: 'María José',
@@ -396,10 +400,15 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         state: 'active',
         updated_at: expect.any(Date),
       });
-      // Fixed password: the stored hash is bcrypt('Vendix2024!').
-      expect(data.password).not.toBe('Vendix2024!');
-      expect(await bcrypt.compare('Vendix2024!', data.password)).toBe(true);
-      expect(await bcrypt.compare('otra-clave', data.password)).toBe(false);
+      expect(data.password).toMatch(/^\$2[aby]\$10\$/);
+      expect(sendAccessLink).toHaveBeenCalledTimes(1);
+      expect(sendAccessLink).toHaveBeenCalledWith({
+        id: 900,
+        email: 'ana@mail.com',
+        first_name: 'María José',
+        organization_id: 1,
+        store_id: 3,
+      });
 
       expect(assertEmailAvailableForStaff).toHaveBeenCalledWith(' Ana@Mail.com ', {
         excludeUserId: undefined,
@@ -422,9 +431,52 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         users_linked: 0,
       });
       expect(result.results[0]).toMatchObject({
-        message: 'Empleado creado y usuario del sistema generado',
+        message:
+          'Empleado creado y usuario del sistema generado. Se envió a ana@mail.com el enlace para crear su contraseña',
         user_created: true,
         user_linked: false,
+      });
+    });
+
+    it('hashes a different random value for each created account', async () => {
+      const hash = jest.spyOn(bcrypt, 'hash');
+      await upload([
+        row({ document_number: '1001', is_user: true, email: 'a@mail.com' }),
+        row({ document_number: '1002', is_user: true, email: 'b@mail.com' }),
+      ]);
+      const secrets = hash.mock.calls.map(([secret]) => secret);
+      expect(secrets).toHaveLength(2);
+      secrets.forEach((secret) => expect(secret).toMatch(/^[0-9a-f]{64}$/));
+      expect(secrets[0]).not.toBe(secrets[1]);
+    });
+
+    it('keeps the employee and says who did not get the link when the email fails', async () => {
+      sendAccessLink.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const result = await upload([
+        row({ document_number: '1001', is_user: true, email: 'a@mail.com' }),
+        row({ document_number: '1002', is_user: true, email: 'b@mail.com' }),
+      ]);
+      expect(createOrAssociate).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        success: true,
+        successful: 2,
+        failed: 0,
+        users_created: 2,
+      });
+      expect(result.results.map((r) => r.message)).toEqual([
+        'Empleado creado y usuario del sistema generado. No se pudo enviar a a@mail.com el enlace para crear su contraseña: puede pedirlo en «¿Olvidaste tu contraseña?» al iniciar sesión',
+        'Empleado creado y usuario del sistema generado. Se envió a b@mail.com el enlace para crear su contraseña',
+      ]);
+    });
+
+    it('reports the link too when the account was created but the employee row failed', async () => {
+      createOrAssociate.mockRejectedValueOnce(new Error('db down'));
+      const result = await upload([row({ is_user: true, email: 'a@mail.com' })]);
+      expect(sendAccessLink).toHaveBeenCalledTimes(1);
+      expect(result.results[0]).toMatchObject({
+        status: 'error',
+        message:
+          'Error al procesar el empleado. Verifique los datos e intente de nuevo. Se envió a a@mail.com el enlace para crear su contraseña',
       });
     });
 
@@ -435,6 +487,7 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         .mockResolvedValueOnce(null); // user already linked to another employee
       const result = await upload([row({ is_user: true, email: 'a@mail.com' })]);
       expect(usersCreate).not.toHaveBeenCalled();
+      expect(sendAccessLink).not.toHaveBeenCalled();
       expect(assertEmailAvailableForStaff).toHaveBeenCalledWith('a@mail.com', {
         excludeUserId: 44,
       });

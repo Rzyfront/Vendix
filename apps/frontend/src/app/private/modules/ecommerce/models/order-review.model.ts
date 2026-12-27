@@ -1,3 +1,5 @@
+import { ImageSizes } from '../../../../shared/utils/image-sizes.util';
+
 export type OrderReviewQuickTag = 'very_easy' | 'normal' | 'difficult';
 export type OrderReviewSource = 'order_confirmation' | 'order_detail';
 
@@ -21,6 +23,8 @@ export interface OrderReviewStatusItem {
   product_id: number;
   product_name: string;
   image_url: string | null;
+  image_url_sizes?: ImageSizes | null;
+  thumbnail_url?: string | null;
   can_review: boolean;
   reason: ProductReviewBlockReason | null;
   review: { id: number; rating: number; state: string } | null;

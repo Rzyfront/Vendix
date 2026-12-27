@@ -42,6 +42,7 @@ Use this skill for `store_settings`, `organization_settings`, hardcoded defaults
 - `default_templates.store_default_settings` is manual/template-based and may lag hardcoded defaults; do not treat it as the only source of defaults.
 - `store_settings` is a scoped singleton row; use `vendix-prisma-scopes` before changing Prisma access patterns for it.
 - Organization settings are simpler full-JSON settings through GET/PUT; do not document branding-only endpoints unless they exist.
+- Personal vs business (QUI-1394): what only affects the signed-in person (`user_settings`: theme, size, own notices, own menu) lives in «Mi perfil» (`apps/frontend/src/app/shared/components/my-profile/README.md`, `/admin/mi-perfil/<section>`); what changes the store, the organization or other people lives in Configuración. Never mix them or link from «Mi perfil» to Configuración.
 - Frontend store settings currently use signals and explicit save through `saveSettingsNow()`, not BehaviorSubject autosave.
 
 ## Adding A Store Settings Section

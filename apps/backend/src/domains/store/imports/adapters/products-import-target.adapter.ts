@@ -8,6 +8,7 @@ import {
   buildProductTree,
   toBulkProductPayload,
   type ParsedProductNode,
+  type ParsedVariantItem,
   type ProductTreeParsers,
   type ProductTreeRawRow,
   type ProductTreeTableFacts,
@@ -52,13 +53,15 @@ import {
 import {
   candidatesOf,
   loadReadScope,
+  idsByText,
+  MANY_VALUES,
   readExistingProducts,
   requestReadScope,
   type ExistingRawClient,
   type ExistingReadScope,
 } from '../match/import-existing.reader';
 import { givesBack, takenKeys, type ImportReturnedKey } from '../match/import-taken-keys';
-import type { AdoptedRows, ImportAdoptionHook, ImportOriginals, InterruptedRows } from '../match/import-interrupted';
+import type { AdoptedRows, ImportAdoptionHook, ImportOriginals, ImportUpdateAdoptionHook, InterruptedRows, InterruptedUpdates } from '../match/import-interrupted';
 import {
   IMPORT_CHOSEN_STOCK_MOVEMENT,
   isChangingChoice,
@@ -1050,6 +1053,14 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     return { ...buildGroups(merged, storeProducts, this.parsers, facts), data: new Map(merged.map((row) => [row.id, row.data])) };
   }
 
+  /** Filter of the products of the store with one of `skus`, ignoring capitals. */
+  private async withSku(skus: string[]): Promise<Prisma.productsWhereInput> {
+    if (skus.length < MANY_VALUES) return { OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' } })) };
+    const { store_id } = requestReadScope(this.key);
+    const db = this.prisma.withoutScope() as unknown as ExistingRawClient;
+    return { id: { in: await idsByText(db, { store_id }, 'products', [[{ column: 'sku', values: skus }]]) } };
+  }
+
   /** Non-archived store products whose SKU some row names as its parent. */
   async storeParents(tableRows: readonly TableRow[]): Promise<Map<string, StoreProductRef>> {
     const skus = [
@@ -1065,7 +1076,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
         ...((await this.prisma.products.findMany({
           where: {
             state: { not: 'archived' },
-            OR: skus.slice(i, i + PARENT_LOOKUP_CHUNK).map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })),
+            ...(await this.withSku(skus.slice(i, i + PARENT_LOOKUP_CHUNK))),
           },
           select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
         })) as StoreProductRow[]),
@@ -1570,10 +1581,22 @@ const savedNumber = (saved: unknown, sent: unknown): boolean =>
 /** The page that commits loads the stock and, with it, the cost the writer did not save. */
 const savedCost = (saved: unknown, sent: unknown): boolean => saved === null || savedNumber(saved, sent);
 
+/** The variant has everything the writer was given for it; one without a SKU is not written. */
+const savedVariant = (saved: Record<string, unknown> | undefined, sent: ParsedVariantItem, cost: unknown): boolean =>
+  saved
+    ? savedText(saved.name, sent.name) &&
+      sameAttributes(saved.attributes, sent.attributes) &&
+      savedText(saved.barcode, sent.barcode) &&
+      savedNumber(saved.price_override, sent.price_override) &&
+      savedNumber(saved.sale_price, sent.sale_price) &&
+      (sent.is_on_sale === undefined || saved.is_on_sale === sent.is_on_sale) &&
+      savedCost(cost, sent.cost_price)
+    : !keyValue(sent.sku);
+
 // ─── Adapter ─────────────────────────────────────────────────────────────────
 
 export class ProductsImportTargetAdapter
-  implements ImportTargetHandler, ImportExistingHooks, ImportAdoptionHook, ImportChoiceHooks, ImportFileRepeatHooks
+  implements ImportTargetHandler, ImportExistingHooks, ImportAdoptionHook, ImportUpdateAdoptionHook, ImportChoiceHooks, ImportFileRepeatHooks
 {
   readonly derivedFields = ['sku'] as const;
   readonly fileRepeatCodes = [SKU_REPEATED_IN_FILE] as const;
@@ -2302,19 +2325,9 @@ export class ProductsImportTargetAdapter
       const added = group.node.store_parent_id !== undefined;
       const stored = new Map([...variants].filter(([, v]) => v.product_id === productId).map(([id, v]) => [keyValue(v.sku), id]));
       const idsOf = (list: readonly { sku?: unknown }[]) => list.flatMap((v) => (keyValue(v.sku) ? [stored.get(keyValue(v.sku))] : []));
-      const variantWhole = (sent: ProductsPreviewGroup['node']['variants'][number]): boolean => {
+      const variantWhole = (sent: ParsedVariantItem): boolean => {
         const id = stored.get(keyValue(sent.sku));
-        const saved = id === undefined ? undefined : variants.get(id);
-        if (!saved) return !keyValue(sent.sku);
-        return (
-          savedText(saved.name, sent.name) &&
-          sameAttributes(saved.attributes, sent.attributes) &&
-          savedText(saved.barcode, sent.barcode) &&
-          savedNumber(saved.price_override, sent.price_override) &&
-          savedNumber(saved.sale_price, sent.sale_price) &&
-          (sent.is_on_sale === undefined || saved.is_on_sale === sent.is_on_sale) &&
-          savedCost(costs.variants.get(id as number), sent.cost_price)
-        );
+        return savedVariant(id === undefined ? undefined : variants.get(id), sent, id === undefined ? null : costs.variants.get(id));
       };
       const results = await this.groupResults(
         group,
@@ -2348,6 +2361,58 @@ export class ProductsImportTargetAdapter
   }
 
   /**
+   * Products of the store an interrupted page changed (u6-34), answered like
+   * {@link applyPage} with what they said before it. The cost is left out: the
+   * writer keeps the one of a product the store has.
+   */
+  async adoptUpdated(updated: InterruptedUpdates, originals: ImportOriginals, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const out: AdoptedRows = new Map();
+    if (updated.length === 0) return out;
+    this.assertTenant(ctx);
+    const storeId = ctx.snapshot.store_id;
+    const recordOf = new Map(updated.map(({ row, record_id }) => [row.id, record_id]));
+    const rowById = new Map<number, ImportStagingRow>(updated.map(({ row }) => [row.id, row]));
+    const productIds = [...new Set(recordOf.values())];
+    const movement = await this.tableMovement(ctx.tx, ctx, [...rowById.values()]);
+    const products = await readProducts(ctx.tx, storeId, productIds);
+    const variants = await readVariants(ctx.tx, storeId, { productIds });
+    const before = {
+      products: new Map(Object.entries(originals.products ?? {}).map(([id, values]) => [Number(id), values])),
+      variants: new Map(
+        Object.entries(originals[PROBE_VARIANT_ENTITY] ?? {}).map(([id, values]) => [Number(id), values as Record<string, unknown> & { product_id: number }]),
+      ),
+    };
+    const variantsOf = (from: ReadonlyMap<number, Record<string, unknown> & { product_id: number }>, id: number) =>
+      Object.fromEntries([...from].filter(([, variant]) => variant.product_id === id));
+    const { groups } = await this.pageTree([...rowById.values()], ctx);
+    for (const group of groups) {
+      const productId = recordOf.get(group.head_row_id) as number;
+      const [was, saved] = [before.products.get(productId), products.get(productId)];
+      const answer = (of: (rowId: number) => ProductsApplyRowResult | null) => group.row_ids.forEach((id) => out.set(id, of(id)));
+      if (!was || !saved || !movement || group.row_ids.some((id) => recordOf.get(id) !== productId)) {
+        answer(() => null);
+        continue;
+      }
+      const stored = variantsOf(variants, productId);
+      const bySku = new Map(Object.values(stored).map((variant) => [keyValue(variant.sku), variant]));
+      const head = rowById.get(group.head_row_id) as ImportStagingRow;
+      const complete =
+        group.node.variants.every((sent) => savedVariant(bySku.get(keyValue(sent.sku)), sent, null)) &&
+        (group.node.store_parent_id !== undefined || (await this.productWhole(group, head, saved, null, ctx, movement, was)));
+      if (complete) {
+        const results = await this.groupResults(group, productId, productId, rowById, before.products, before.variants, movement, ctx);
+        answer((id) => results.get(id) ?? null);
+      } else if (hashOf({ product: was, variants: variantsOf(before.variants, productId) }) !== hashOf({ product: saved, variants: stored })) {
+        answer(() => null);
+      }
+    }
+    // A row of no product cannot be told apart.
+    const grouped = new Set(groups.flatMap((group) => group.row_ids));
+    for (const id of rowById.keys()) if (!grouped.has(id)) out.set(id, null);
+    return out;
+  }
+
+  /**
    * The product has everything the writer was given for it. It is compared
    * with the payload, never with the cells: the writer finds a category by its
    * slug and a tax without its «%», keeps each one once, takes a weight of 0 as
@@ -2359,8 +2424,11 @@ export class ProductsImportTargetAdapter
     saved: Record<string, unknown> | undefined,
     cost: unknown,
     ctx: ApplyCtx,
+    movement: MovementKind = 'create',
+    /** The product as the page found it, when it changes one of the store. */
+    existing?: Record<string, unknown>,
   ): Promise<boolean> {
-    const { payload } = await this.payloadOf(group, head, 'create', undefined, ctx);
+    const { payload } = await this.payloadOf(group, head, movement, existing, ctx);
     if (!saved || !payload) return false;
     const type = parseProductTypeCell(payload.product_type);
     const service = saved.product_type === 'service';

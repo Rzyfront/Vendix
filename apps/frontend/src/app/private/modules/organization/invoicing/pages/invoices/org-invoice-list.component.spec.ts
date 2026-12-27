@@ -53,7 +53,9 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
       'sendInvoice',
       'respondInvoice',
       'createNote',
+      'getRefundOptions',
     ]);
+    service.getRefundOptions.and.returnValue(of({ success: true, data: [] }));
     service.getSummary.and.returnValue(
       of({
         success: true,
@@ -275,6 +277,47 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
       });
       expect(service.getInvoices.calls.count()).toBeGreaterThan(before);
       expect(cmp.actionNotice()).toContain('Nota crédito creada');
+    });
+
+    it('QUI-1370: si la venta tiene reembolsos, pregunta antes de crear la nota crédito', () => {
+      const fixture = configure('ORGANIZATION', {}, {}, WRITE);
+      const cmp = fixture.componentInstance;
+      service.createNote.and.returnValue(of({ success: true, data: {} } as any));
+      service.getRefundOptions.and.returnValue(
+        of({ success: true, data: [{ id: 31, created_at: null, amount: '238.00', items: [], included_in: null }] }),
+      );
+      cmp.selectInvoice(row as any);
+      cmp.runDetailAction('credit');
+      fixture.detectChanges();
+      const confirm = () =>
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="org-invoice-credit-confirm"]',
+        ) as HTMLButtonElement;
+      expect(service.getRefundOptions).toHaveBeenCalledWith(11);
+      expect(service.createNote).not.toHaveBeenCalled();
+      expect(confirm().disabled).toBeTrue();
+      const question = (fixture.nativeElement as HTMLElement).querySelector(
+        'vendix-note-refund-question',
+      ) as HTMLElement & { fullInvoice?: boolean };
+      expect(question.fullInvoice).toBeTrue();
+
+      cmp.refundAnswers.set([{ refund_id: 31, is_included: true }]);
+      fixture.detectChanges();
+      confirm().click();
+      expect(service.createNote).toHaveBeenCalledWith(11, 'credit', {
+        refund_answers: [{ refund_id: 31, is_included: true }],
+      });
+      fixture.detectChanges();
+      expect(confirm()).toBeNull();
+    });
+
+    it('QUI-1370: la nota débito no consulta los reembolsos', () => {
+      const cmp = configure('ORGANIZATION', {}, {}, WRITE).componentInstance;
+      service.createNote.and.returnValue(of({ success: true, data: {} } as any));
+      cmp.selectInvoice(row as any);
+      cmp.runDetailAction('debit');
+      expect(service.getRefundOptions).not.toHaveBeenCalled();
+      expect(service.createNote).toHaveBeenCalledWith(11, 'debit', {});
     });
 
     it('enviada: ofrece Aceptar y Rechazar; el rechazo del plan se muestra y no cambia nada', () => {

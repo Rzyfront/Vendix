@@ -37,7 +37,7 @@ import {
   parseApiErrorAsync,
 } from '../../../../../../core/utils/parse-api-error';
 import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { CrmEmailsService } from '../inbox/crm-emails.service';
 import { CustomersService } from '../../services/customers.service';
 import {
@@ -80,6 +80,7 @@ import {
   sentEmailsEmptyTitle,
   sentEmailsExportTitle,
 } from './sent-emails.config';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
 
@@ -148,6 +149,7 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
           title="Filtrar correos"
           triggerLabel="Filtros"
           triggerIcon="filter"
+          [adaptive]="true"
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"
           [panelFit]="true"
@@ -294,7 +296,7 @@ export class SentEmailsComponent {
     withStoreDateFilter(SENT_EMAILS_FILTERS, this.settings.timezone() ?? null),
   );
   protected readonly toFilters = toSentEmailFilters;
-  protected readonly pageSize = SENT_EMAILS_PAGE_SIZE;
+  protected readonly pageSize = initialPageSize(SENT_EMAILS_PAGE_SIZE);
 
   private readonly filtersState = inject(CrmInboxFiltersState);
   /** Kept across the Bandeja tabs, per store and user (r5 H20, r6 H8, H13). */
@@ -602,7 +604,7 @@ export class SentEmailsComponent {
   }
 
   private dateTime(item: CrmEmailListItem): string {
-    return formatStoreDateTime(item.sent_at ?? item.created_at, this.settings.timezone());
+    return formatPanelDateTime(item.sent_at ?? item.created_at, this.settings.timezone());
   }
 
   private async loadList(): Promise<void> {
@@ -611,7 +613,7 @@ export class SentEmailsComponent {
     this.error.set(null);
     try {
       const result = await firstValueFrom(
-        this.emailsApi.list({ ...this.query(), page: this.page(), limit: SENT_EMAILS_PAGE_SIZE }),
+        this.emailsApi.list({ ...this.query(), page: this.page(), limit: this.pageSize }),
       );
       if (seq !== this.listSeq) return;
       this.emails.set(result.data);

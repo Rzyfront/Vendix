@@ -269,6 +269,11 @@ export const reportsRoutes: Routes = [
           { path: 'payroll-provisions', loadComponent: () => import('./pages/payroll/payroll-provisions-report/payroll-provisions-report.component').then(c => c.PayrollProvisionsReportComponent) },
         ],
       },
+      // QUI-1375 — Asistencia: página propia con su cabecera y sus dos vistas.
+      {
+        path: 'attendance',
+        loadComponent: () => import('../attendance/pages/attendance-report.page').then(c => c.AttendanceReportPage),
+      },
       // Agenda unificada F4 — reportes de hotel, antes en Hotelería → «Reportes
       // de hotel» (pestañas `?tab=`). Cada página se monta tal cual (sus cuatro
       // stats, búsqueda fija, filtros y exportación). Solo tiendas con la

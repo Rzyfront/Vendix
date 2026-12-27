@@ -17,6 +17,7 @@ import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { FiscalActivationWizardService } from '../../../../../../core/services/fiscal-activation-wizard.service';
 import { FiscalPendingService } from '../../../../../../core/services/fiscal-pending.service';
+import { StoreOfficialFiscalService } from '../../../../../../shared/official-fiscal/store-official-fiscal.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { OrganizationStoresService } from '../../../../organization/stores/services/organization-stores.service';
 
@@ -51,6 +52,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
 
   const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('ORGANIZATION');
   const permissions = signal<string[]>([]);
+  const owner = signal(true);
   /** F4-R7: session fiscal status read by the setup band (null = not loaded). */
   const fiscalStatus = signal<unknown>(null);
 
@@ -73,13 +75,14 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: TaxesService, useValue: service },
+        { provide: StoreOfficialFiscalService, useValue: { getDocuments: () => of([]) } },
         ...(config ? [{ provide: TAXES_API_CONFIG, useValue: config }] : []),
         { provide: AuthFacade, useValue: {
             fiscalScope,
             userOrganization: signal({ id: 1 }),
             fiscalStatus,
             activeFiscalAreas: signal([]),
-            isOwner: () => true,
+            isOwner: () => owner(),
             hasAnyRole: () => false,
             hasPermission: (p: string) => permissions().includes(p),
             selectedAppType: () => 'STORE_ADMIN',
@@ -224,7 +227,10 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
     const ORG = { basePath: '/organization/taxes', readOnly: false, scope: 'organization' as const };
     const ALL = ['organization:taxes:create', 'organization:taxes:update', 'organization:taxes:delete'];
 
-    beforeEach(() => permissions.set([]));
+    beforeEach(() => {
+      permissions.set([]);
+      owner.set(true);
+    });
 
     it('fiscal_scope ORGANIZATION: lee las del NIT, sin selector y sin store_id', async () => {
       fiscalScope.set('ORGANIZATION');
@@ -332,8 +338,35 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       expect(fixture.nativeElement.querySelector('[data-testid="org-fiscal-store-select"]')).toBeNull();
       expect(component.readOnly).toBeFalse();
       expect(component.headerActions().map((a) => a.id)).toEqual(['create']);
-      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived', 'seed', 'create']);
+      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived', 'tax-excel', 'seed', 'create']);
       expect(component.tableActions().map((a) => a.label)).toEqual(['Editar', 'Archivar']);
+    });
+
+    it('T37.5 · «Impuestos por Excel» solo en la tienda y con permiso de aprobar; el dueño siempre', async () => {
+      owner.set(false);
+      permissions.set(['store:products:taxes:approve']);
+      setup(page);
+      await fixture.whenStable();
+      const component = fixture.componentInstance;
+      const actions = () => component.dropdownActions().map((a) => a.action);
+      expect(actions()).toContain('tax-excel');
+      component.onActionClick('tax-excel');
+      expect(component.taxExcelOpen()).toBeTrue();
+      component.taxExcelOpen.set(false);
+
+      permissions.set([]);
+      expect(actions()).not.toContain('tax-excel');
+      component.onActionClick('tax-excel');
+      expect(component.taxExcelOpen()).toBeFalse();
+
+      owner.set(true);
+      expect(actions()).toContain('tax-excel');
+
+      TestBed.resetTestingModule();
+      permissions.set(['store:products:taxes:approve']);
+      setup(page, ORG);
+      await fixture.whenStable();
+      expect(fixture.componentInstance.dropdownActions().map((a) => a.action)).not.toContain('tax-excel');
     });
   });
 });

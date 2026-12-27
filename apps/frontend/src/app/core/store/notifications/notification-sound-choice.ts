@@ -13,6 +13,13 @@ export interface NoticeSoundSettings {
   sound_id?: string | null;
 }
 
+/** What the person chose on this device (QUI-1395); `null` = as the store. */
+export interface PersonalNoticeSound {
+  enabled: boolean;
+  volume: number | null;
+  sound_id: string | null;
+}
+
 export interface CatalogSound {
   id: string;
   url: string;
@@ -51,6 +58,10 @@ export function parseNoticeSound(value: unknown): { id: string | null } | undefi
  * What the `playSound$` effect runs for each live notice: picks the
  * sound, finds it in the catalog and plays it at the store volume. Audio
  * never breaks the notice flow: any failure is swallowed.
+ *
+ * The store decides whether a notice rings and which ones have their own tone.
+ * The person may silence this device, change its volume and replace only the
+ * general tone of the store (QUI-1395).
  */
 export async function playNoticeSound(
   event: { sound?: { id: string | null } | null },
@@ -59,13 +70,15 @@ export async function playNoticeSound(
     loadCatalog: () => Promise<readonly CatalogSound[]>;
     play: (id: string, url: string, volume: number) => Promise<unknown>;
   },
+  personal?: PersonalNoticeSound | null,
 ): Promise<void> {
-  const soundId = noticeSoundId(event, settings);
-  if (!settings || !soundId) return;
+  const chosen = noticeSoundId(event, settings);
+  if (!settings || !chosen || personal?.enabled === false) return;
+  const soundId = chosen === settings.sound_id ? (personal?.sound_id ?? chosen) : chosen;
   try {
     const sound = catalogSoundFor(await deps.loadCatalog(), soundId, settings);
     if (!sound) return;
-    await deps.play(sound.id, sound.url, settings.sound_volume ?? 70);
+    await deps.play(sound.id, sound.url, personal?.volume ?? settings.sound_volume ?? 70);
   } catch {
     // Silent fail: never break the notice flow because of audio.
   }

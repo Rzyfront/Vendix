@@ -51,6 +51,7 @@ import {
   OrganizationState,
   OrganizationUpdatePayload,
 } from '../contracts/organization.contract';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * PATCH-source of truth for the super-admin organization edit modal
@@ -80,6 +81,7 @@ import {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelDatePipe,
     CommonModule,
     ReactiveFormsModule,
     ModalComponent,

@@ -149,10 +149,10 @@ describe('ProductsComponent · filtros en la URL (QUI-1331)', () => {
   });
 
   it('respeta los parámetros ajenos al listado', async () => {
-    const list = await open('/admin/products?mi-perfil=perfil');
+    const list = await open('/admin/products?origen=menu');
     list.onSearch('pan');
     await harness.fixture.whenStable();
 
-    expect(router.url).toBe('/admin/products?mi-perfil=perfil&search=pan');
+    expect(router.url).toBe('/admin/products?origen=menu&search=pan');
   });
 });

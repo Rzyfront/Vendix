@@ -8,6 +8,8 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import * as AbandonedCartsActions from './abandoned-carts-analytics.actions';
 import { selectDateRange, selectGranularity } from './abandoned-carts-analytics.selectors';
 import { AbandonedCartsAnalyticsQueryDto } from '../../../interfaces/abandoned-carts-analytics.interface';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
 
 @Injectable()
 export class AbandonedCartsAnalyticsEffects {
@@ -15,6 +17,8 @@ export class AbandonedCartsAnalyticsEffects {
   private store = inject(Store);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
+  private dateRangeSync = inject(DateRangeSyncService);
+  private downloads = inject(ReportDownloadService);
 
   loadSummary$ = createEffect(() =>
     this.actions$.pipe(
@@ -90,6 +94,16 @@ export class AbandonedCartsAnalyticsEffects {
     ),
   );
 
+  /** El período elegido aquí sigue puesto en las demás vistas del módulo. */
+  shareRange$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(AbandonedCartsActions.setDateRange),
+        tap(({ dateRange }) => this.dateRangeSync.setDateRange(dateRange)),
+      ),
+    { dispatch: false },
+  );
+
   filterChanged$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -114,23 +128,12 @@ export class AbandonedCartsAnalyticsEffects {
         const query: AbandonedCartsAnalyticsQueryDto = {
           date_range: dateRange,
         };
-        return this.analyticsService.exportAbandonedCartsAnalytics(query).pipe(
-          tap((blob) => {
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `carritos_abandonados_${new Date().toISOString().split('T')[0]}.xlsx`;
-            a.click();
-            window.URL.revokeObjectURL(url);
-            this.toastService.success('Reporte de carritos abandonados exportado correctamente');
-          }),
-          map(() => AbandonedCartsActions.exportAbandonedCartsReportSuccess()),
-          catchError((error) =>
-            of(AbandonedCartsActions.exportAbandonedCartsReportFailure({
-              error: error.error?.message || error.message || 'Error al exportar el reporte',
-            })),
-          ),
-        );
+        return this.downloads
+          .file(this.analyticsService.exportReport('customers/abandoned-carts', query), {
+            base: 'carritos_abandonados',
+            range: dateRange,
+          })
+          .pipe(map(() => AbandonedCartsActions.exportAbandonedCartsReportSuccess()));
       }),
     ),
   );
@@ -142,7 +145,6 @@ export class AbandonedCartsAnalyticsEffects {
           AbandonedCartsActions.loadAbandonedCartsSummaryFailure,
           AbandonedCartsActions.loadAbandonedCartsTrendsFailure,
           AbandonedCartsActions.loadAbandonedCartsByReasonFailure,
-          AbandonedCartsActions.exportAbandonedCartsReportFailure,
         ),
         tap(({ error }) => this.toastService.error(error)),
       ),

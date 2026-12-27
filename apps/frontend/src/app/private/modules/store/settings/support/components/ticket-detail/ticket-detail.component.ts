@@ -22,6 +22,7 @@ import {
   TicketAttachment,
   TicketStatus,
   TicketPriority} from '../../models/ticket.model';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-ticket-detail',
@@ -655,12 +656,12 @@ loadTicket(id: number) {
   formatDate(dateString?: string): string {
     if (!dateString) return '';
     const date = new Date(dateString);
-    return date.toLocaleDateString('es-ES', {
+    return date.toLocaleDateString('es-ES', panelHour({
       day: '2-digit',
       month: 'short',
       year: 'numeric',
       hour: '2-digit',
-      minute: '2-digit'});
+      minute: '2-digit'}));
   }
 
   formatCommentDate(dateString?: string): string {

@@ -20,7 +20,7 @@ import { ButtonComponent } from '../../../../../../shared/components/button/butt
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   CERTIFICATE_FILE_ACCEPT,
   OrderCertificateStatus,
@@ -147,7 +147,7 @@ export class OrderWithholdingCertificateComponent {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 
   pick(): void {

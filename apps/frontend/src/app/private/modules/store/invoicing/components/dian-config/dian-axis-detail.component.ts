@@ -55,6 +55,7 @@ import {
 
 import { DianSetupGuideComponent } from './dian-setup-guide.component';
 import { ResolutionCreateComponent } from '../resolutions/resolution-create/resolution-create.component';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 const CONFIGURATION_TYPES = Object.keys(
   DIAN_CONFIGURATION_TYPE_LABELS,
@@ -528,6 +529,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
   `,
 })
 export class DianAxisDetailComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private readonly api = inject(DianConfigApiService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
@@ -731,7 +733,9 @@ export class DianAxisDetailComponent {
   }
 
   goBack(): void {
-    void this.router.navigate(['..'], { relativeTo: this.route });
+    // Un nivel arriba dentro del módulo: el botón nombra su destino.
+    const list = this.router.createUrlTree(['..'], { relativeTo: this.route });
+    this.panelHistory.back(this.router.serializeUrl(list), { explicit: true });
   }
 
   openCreate(): void {

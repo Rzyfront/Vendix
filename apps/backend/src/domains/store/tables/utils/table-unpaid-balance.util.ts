@@ -1,6 +1,7 @@
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { getUnpaidBalanceForFinish } from '../../orders/order-flow/order-action-policy.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 
 /**
@@ -39,9 +40,11 @@ export async function outstandingOrderCents(
     select: {
       state: true,
       grand_total: true,
+      tip_amount: true,
       remaining_balance: true,
       payment_form: true,
-      payments: { select: { state: true, amount: true, withheld_amount: true } },
+      payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+      refunds: COMPLETED_REFUNDS_NET_SELECT,
     },
   });
   if (!order || VOID_ORDER_STATES.has(order.state)) return 0;

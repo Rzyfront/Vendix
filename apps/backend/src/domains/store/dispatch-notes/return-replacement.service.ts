@@ -22,12 +22,22 @@ import {
   evaluateReplacementDestinations,
   replacementOrderMarker,
 } from './utils/return-replacement.util';
+import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
+import { loadUndeliveredReturns, takeUnits } from '../invoicing/credit-notes/undelivered-return.util';
+import {
+  loadReturnRefunds,
+  unitsNotRefunded,
+} from '../dispatch-routes/undelivered-returns/undelivered-return-money.util';
 import type { OrdersService } from '../orders/orders.service';
 import type { CreateOrderDto } from '../orders/dto/create-order.dto';
 
 type Client = Pick<
   Prisma.TransactionClient,
-  'dispatch_notes' | 'dispatch_route_stops' | 'orders'
+  | 'dispatch_notes'
+  | 'dispatch_route_stops'
+  | 'invoices'
+  | 'orders'
+  | 'refunds'
 >;
 
 /** Minimal shape of the remisión the detail screen asks about. */
@@ -40,6 +50,23 @@ export interface ReturnReplacementSubject {
 
 const NOTE_REF = { id: true, dispatch_number: true, status: true } as const;
 const ORDER_REF = { id: true, order_number: true, state: true } as const;
+/** What a refund or a credit note already settled of a return. */
+interface SettledUnits {
+  credited: boolean;
+  refunded: boolean;
+  /** Units still owed per return line, in order; null = all of them. */
+  left: number[] | null;
+}
+const NOTHING_SETTLED: SettledUnits = { credited: false, refunded: false, left: null };
+
+/** Return lines with only the units still owed to the customer. */
+function owedLines(chain: Chain): Chain['ret']['dispatch_note_items'] {
+  const { left } = chain.settled;
+  return chain.ret.dispatch_note_items.map((line, index) =>
+    left ? { ...line, dispatched_quantity: Math.floor(left[index] ?? 0) } : line,
+  );
+}
+
 /** Sales-order states that no longer hold a replacement. */
 const CLOSED_ORDER_STATES = ['cancelled', 'refunded'] as const;
 
@@ -69,6 +96,7 @@ export class ReturnReplacementService {
     private readonly prisma: StorePrismaService,
     private readonly dispatchNumberGenerator: DispatchNumberGenerator,
     private readonly moduleRef: ModuleRef,
+    private readonly creditNoteBalance: CreditNoteBalanceService,
   ) {}
 
   /**
@@ -80,7 +108,10 @@ export class ReturnReplacementService {
   ): Promise<ReturnReplacementView | null> {
     const resolved = await this.resolveReturnId(note);
     if (!resolved) return null;
-    const chain = await this.loadChain(this.prisma, resolved.return_id);
+    const chain = await this.loadChain(
+      this.prisma as unknown as Prisma.TransactionClient,
+      resolved.return_id,
+    );
     if (!chain) return null;
     // A manual return (not born from a partial stop) is not part of this flow.
     if (!chain.origin_stop && resolved.role !== 'replacement') return null;
@@ -122,7 +153,16 @@ export class ReturnReplacementService {
           WHERE id = ${return_id} AND store_id = ${store_id}
           FOR UPDATE
         `;
-        const chain = await this.loadChain(tx, return_id);
+        // QUI-1383: then the order, the row every refund and credit note locks,
+        // so none of them slips in while the replacement is created.
+        await tx.$queryRaw`
+          SELECT o.id FROM orders o
+          JOIN dispatch_notes original ON original.order_id = o.id
+          JOIN dispatch_notes ret ON ret.related_dispatch_id = original.id
+          WHERE ret.id = ${return_id} AND o.store_id = ${store_id}
+          FOR UPDATE OF o
+        `;
+        const chain = await this.loadChain(tx, return_id, tx);
         if (!chain) this.throwBlocked('not_from_partial_delivery');
         const option = this.destinationsOf(chain!)[destination];
         if (!option.available) this.throwBlocked(option.blocked_reason!);
@@ -155,7 +195,7 @@ export class ReturnReplacementService {
     const dispatch_location_id =
       original?.dispatch_location_id ?? ret.to_location_id ?? null;
     const lines = buildReplacementLines(
-      ret.dispatch_note_items,
+      owedLines(chain),
       dispatch_location_id,
     );
     if (lines.length === 0) this.throwNoLines();
@@ -237,7 +277,8 @@ export class ReturnReplacementService {
       );
     }
 
-    const returned = ret.dispatch_note_items.filter(
+    // Charged at its price it is a new sale: what was refunded is not in the way.
+    const returned = (free_of_charge ? owedLines(chain) : ret.dispatch_note_items).filter(
       (l) => l.dispatched_quantity > 0,
     );
     if (returned.length === 0) this.throwNoLines();
@@ -406,7 +447,7 @@ export class ReturnReplacementService {
       : null;
   }
 
-  private async loadChain(client: Client, return_id: number) {
+  private async loadChain(client: Client, return_id: number, tx?: Prisma.TransactionClient) {
     const ret = await client.dispatch_notes.findFirst({
       where: {
         id: return_id,
@@ -420,6 +461,7 @@ export class ReturnReplacementService {
         related_dispatch_id: true,
         to_location_id: true,
         currency: true,
+        return_resolution: { select: { credit_note: { select: { status: true } } } },
         dispatch_note_items: {
           select: {
             product_id: true,
@@ -484,15 +526,64 @@ export class ReturnReplacementService {
       origin_stop,
       active_replacement,
       active_replacement_order,
+      settled: original?.order_id
+        ? await this.settledWithoutReplacement(client, original.order_id, ret.id, tx)
+        : NOTHING_SETTLED,
+    };
+  }
+
+  /**
+   * QUI-1383: units whose money already went back (a refund) or that another
+   * credit note already took off the invoice are not sent again for free.
+   * `left` = units of each return line still owed to the customer, in order.
+   */
+  private async settledWithoutReplacement(
+    client: Client,
+    order_id: number,
+    return_id: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<SettledUnits> {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) return NOTHING_SETTLED;
+    const { returns, refunds } = await loadReturnRefunds(client, { store_id, order_id });
+    if (!returns.some((row) => row.id === return_id)) return NOTHING_SETTLED;
+    const open = unitsNotRefunded(
+      refunds,
+      returns.filter((row) => !row.is_unpaid),
+    );
+    const row = (
+      await loadUndeliveredReturns(
+        client,
+        { credited: (id) => this.creditNoteBalance.credited(id, tx) },
+        { store_id, order_ids: [order_id] },
+      )
+    ).find((item) => item.id === return_id);
+    const items = returns.find((item) => item.id === return_id)!.items;
+    const not_refunded = open.get(return_id) ?? items.map((item) => item.quantity);
+    // Una nota vieja sin registrar: sus unidades tampoco se deben.
+    const noted = new Map<number | null, number>(row?.untracked_units ?? []);
+    const left = items.map((item, index) =>
+      takeUnits(noted, item.order_item_id, not_refunded[index]),
+    );
+    return {
+      credited: !!row && (!!row.other_note || row.is_credited),
+      refunded: left.length > 0 && left.every((quantity) => quantity <= 0),
+      left,
     };
   }
 
   private destinationsOf(chain: Chain) {
+    const note_status = chain.ret.return_resolution?.credit_note?.status;
     return evaluateReplacementDestinations({
       return_status: chain.ret.status,
       origin_stop: chain.origin_stop,
       active_replacement: chain.active_replacement,
       active_replacement_order: chain.active_replacement_order,
+      // QUI-1383: una nota sin anular ya sacó estas unidades de la factura.
+      credited:
+        chain.settled.credited ||
+        (!!note_status && !['cancelled', 'voided'].includes(note_status)),
+      refunded: chain.settled.refunded,
       has_original_order: !!chain.original_order,
     });
   }
@@ -537,6 +628,9 @@ export class ReturnReplacementService {
       replacement_order,
       original_order: original_order ? this.orderRef(original_order) : null,
       can_create,
+      ...(chain.settled.left
+        ? { owed_units: owedLines(chain).map((line) => line.dispatched_quantity) }
+        : {}),
       destinations,
       blocked_reason,
       message: blocked_reason ? RETURN_REPLACEMENT_MESSAGES[blocked_reason] : null,

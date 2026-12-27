@@ -39,6 +39,7 @@ import {
   FulfillmentException,
   ScheduledOrderExceptionsService,
 } from '../../services/scheduled-order-exceptions.service';
+import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Lo que este formulario guarda: la sección sin `fulfillment_types` (obsoleto,
@@ -120,7 +121,7 @@ export function timeToMinutes(time: string): number | null {
 /** `08:00` se muestra como `8:00`. */
 export function shortTime(time: string): string {
   const m = /^(\d{2}):(\d{2})$/.exec(String(time ?? ''));
-  return m ? `${Number(m[1])}:${m[2]}` : String(time ?? '');
+  return m ? panelClock(m[0], `${Number(m[1])}:${m[2]}`) : String(time ?? '');
 }
 
 /**
@@ -519,7 +520,7 @@ export class ScheduledOrdersSettingsForm {
   exceptionSummary(e: FulfillmentException): string {
     if (e.is_closed) return 'Cerrado';
     const parts: string[] = [];
-    if (e.start_time && e.end_time) parts.push(`${e.start_time} - ${e.end_time}`);
+    if (e.start_time && e.end_time) parts.push(`${panelClock(e.start_time)} - ${panelClock(e.end_time)}`);
     if (e.slot_capacity != null) parts.push(`${e.slot_capacity} pedidos por franja`);
     return parts.length ? parts.join(' · ') : 'Horario especial';
   }

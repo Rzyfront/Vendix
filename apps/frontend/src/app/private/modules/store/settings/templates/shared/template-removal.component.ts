@@ -13,7 +13,7 @@ import type { TemplateUse } from './templates.model';
 import {
   TEMPLATE_USE_KIND_ICON,
   TEMPLATE_USE_KIND_LABEL,
-  TEMPLATE_USE_KIND_ROUTE,
+  TEMPLATE_USE_KIND_LINK,
 } from './template-uses';
 
 export interface TemplateRemovalTarget {
@@ -78,10 +78,11 @@ export interface TemplateRemovalTarget {
                 <p class="truncate text-sm font-medium text-text-primary">{{ use.label }}</p>
                 <p class="text-xs text-text-secondary">{{ kindLabel[use.kind] }}</p>
               </div>
-              @if (kindRoute[use.kind]; as route) {
+              @if (kindLink[use.kind]; as link) {
                 <a
                   class="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-primary hover:underline"
-                  [routerLink]="route"
+                  [routerLink]="link.route"
+                  [queryParams]="link.queryParams"
                   (click)="usesOpen.set(false)"
                 >
                   Ir a cambiarlo
@@ -119,7 +120,7 @@ export class TemplateRemovalComponent {
 
   protected readonly kindLabel = TEMPLATE_USE_KIND_LABEL;
   protected readonly kindIcon = TEMPLATE_USE_KIND_ICON;
-  protected readonly kindRoute = TEMPLATE_USE_KIND_ROUTE;
+  protected readonly kindLink = TEMPLATE_USE_KIND_LINK;
 
   /** Starts the flow: uses first, then confirmation. */
   async start(target: TemplateRemovalTarget): Promise<void> {

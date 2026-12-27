@@ -212,9 +212,3 @@ export interface RolePermissionsResponse {
   permission_ids: number[];
   total_permissions: number;
 }
-
-export interface PermissionGroupedByDomain {
-  domain: string;
-  label: string;
-  permissions: Permission[];
-}

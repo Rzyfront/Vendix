@@ -49,6 +49,7 @@ import {
   transmissionStatusBadgeClasses,
   transmissionStatusLabel,
 } from '../../platform-invoicing.constants';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Fila del listado. Las filas del riel plataforma (`GET fiscal/invoices`)
@@ -100,7 +101,7 @@ export class PlatformInvoicesComponent {
   readonly retryingTransmissionId = signal<number | null>(null);
   readonly search = signal('');
   readonly filterValues = signal<FilterValues>({});
-  readonly pagination = signal({ page: 1, limit: 20, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(20), total: 0, totalPages: 0 });
 
   readonly showManualIssueModal = signal(false);
   readonly showDetailModal = signal(false);

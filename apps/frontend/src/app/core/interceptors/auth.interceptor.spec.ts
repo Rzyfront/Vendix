@@ -290,6 +290,15 @@ describe('authInterceptorFn', () => {
       );
     });
 
+    it('refresh real 401 AUTH_SESSION_CLOSED_002: avisa que la cerraron desde Seguridad', () => {
+      refreshOverHttp(401, 'AUTH_SESSION_CLOSED_002');
+
+      expect(authServiceSpy.refreshToken).toHaveBeenCalledTimes(1);
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledOnceWith(
+        'session_closed_from_security',
+      );
+    });
+
     it('refresh real 403 AUTH_SESSION_LIMIT_001: avisa el tope del plan', () => {
       refreshOverHttp(403, 'AUTH_SESSION_LIMIT_001');
 

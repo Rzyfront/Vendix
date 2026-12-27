@@ -8,21 +8,21 @@
  * publish, silently, `rule-level.ts`):
  * - `products` comes from the legacy `bulk-column-mapper` profile until the
  *   v2 adapter of u3-03 registers;
- * - `OPENING_BALANCES_SPEC` follows the trial-balance layout of §6.3 until
- *   u3-10 publishes its adapter.
+ * - no other key is a placeholder since u3-10 published the opening balances.
  * A placeholder only fills a key the real catalog lacks. It is NOT replaced
  * automatically: `catalogForSpecs` builds the real catalog without an
  * `ImportTargetRegistry`, so a v2 handler registered later never shows up in
  * it. The tripwire is `placeholderKeysWithRealHandler` («ningún destino de
  * relleno tiene ya un handler real» in `source-profile-catalog.spec.ts`): it
  * fails as soon as production code declares a handler for a placeholder key.
- * Handoff to u3-10: publish exactly the keys its placeholder uses (or update
- * the Siigo / World Office profiles), then replace the placeholder with the
- * real fields, as `CHART_OF_ACCOUNTS_SPEC` does since u3-09.
+ * Whoever publishes the handler keeps the keys its placeholder used (or updates
+ * the Siigo / World Office profiles), then replaces the placeholder with the
+ * real fields, as `CHART_OF_ACCOUNTS_SPEC` and `OPENING_BALANCES_SPEC` do.
  */
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join, relative } from 'path';
 import { CHART_OF_ACCOUNTS_IMPORT_FIELDS } from '../../../adapters/accounting/chart-of-accounts.import-target';
+import { OPENING_BALANCES_IMPORT_FIELDS } from '../../../adapters/accounting/opening-balances.plan';
 import { CUSTOMER_IMPORT_FIELDS } from '../../../adapters/party/customers-import-target.adapter';
 import {
   RegistryCascadeTargetCatalog,
@@ -50,23 +50,14 @@ export const CHART_OF_ACCOUNTS_SPEC: CascadeTargetSpec = {
 
 export const OPENING_BALANCES_SPEC: CascadeTargetSpec = {
   key: 'opening_balances',
-  fields: [
-    { key: 'account_code', label: 'Cuenta', type: 'string', required: true, synonyms: ['cuenta', 'codigo cuenta'] },
-    { key: 'account_name', label: 'Nombre de la cuenta', type: 'string', required: false, synonyms: ['nombre cuenta'] },
-    { key: 'previous_balance', label: 'Saldo anterior', type: 'money', required: false, synonyms: ['saldo anterior', 'saldo inicial'] },
-    { key: 'debit', label: 'Débito', type: 'money', required: false, synonyms: ['debito', 'debitos'] },
-    { key: 'credit', label: 'Crédito', type: 'money', required: false, synonyms: ['credito', 'creditos'] },
-    { key: 'final_balance', label: 'Saldo final', type: 'money', required: false, synonyms: ['saldo final', 'nuevo saldo'] },
-    { key: 'third_party_tax_id', label: 'NIT del tercero', type: 'document', required: false, synonyms: ['nit'] },
-    { key: 'third_party_name', label: 'Tercero', type: 'string', required: false, synonyms: ['tercero'] },
-  ],
+  fields: OPENING_BALANCES_IMPORT_FIELDS,
   required_groups: [['account_code']],
   movements: ['opening_balance'],
   impact: () => 'high',
 };
 
 /** Targets written by this unit while their real handler does not exist. */
-export const PLACEHOLDER_TARGET_SPECS: readonly CascadeTargetSpec[] = [OPENING_BALANCES_SPEC];
+export const PLACEHOLDER_TARGET_SPECS: readonly CascadeTargetSpec[] = [];
 
 /**
  * Production files (`src/`, specs and this catalog excluded) that declare an
@@ -75,6 +66,8 @@ export const PLACEHOLDER_TARGET_SPECS: readonly CascadeTargetSpec[] = [OPENING_B
  * exists: the placeholder must go and the profiles be checked against it.
  */
 export function placeholderKeysWithRealHandler(srcRoot: string): string[] {
+  // Nothing to look for: an empty list would match any empty key.
+  if (PLACEHOLDER_TARGET_SPECS.length === 0) return [];
   const keys = PLACEHOLDER_TARGET_SPECS.map((s) => s.key).join('|');
   const declares = new RegExp(`\\bkey\\s*(?::|=)\\s*['"\`](${keys})['"\`]`);
   const hits: string[] = [];
@@ -101,7 +94,7 @@ export function placeholderKeysWithRealHandler(srcRoot: string): string[] {
  */
 export function catalogForSpecs(): StaticCascadeTargetCatalog {
   const base = new RegistryCascadeTargetCatalog().list();
-  const missing = [CUSTOMERS_SPEC, CHART_OF_ACCOUNTS_SPEC, ...PLACEHOLDER_TARGET_SPECS].filter(
+  const missing = [CUSTOMERS_SPEC, CHART_OF_ACCOUNTS_SPEC, OPENING_BALANCES_SPEC, ...PLACEHOLDER_TARGET_SPECS].filter(
     (e) => !base.some((s) => s.key === e.key),
   );
   return new StaticCascadeTargetCatalog([...base, ...missing]);

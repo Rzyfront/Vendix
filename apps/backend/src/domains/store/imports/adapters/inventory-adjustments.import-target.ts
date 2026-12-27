@@ -29,6 +29,7 @@ import {
   type ImportScopedSql,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import {
   type ImportDecisionOption,
@@ -379,8 +380,6 @@ const CHOSEN_COUNT = Prisma.sql`(r."excluded" = false AND r."action" = 'update' 
   AND r."existing_choice" IN ('update', 'replace') AND r."status" IN ('valid', 'warning')
   AND r."raw" #> '{shown,count}' IS NOT NULL)`;
 
-/** The quantity of a repeated product moves nothing. */
-const STOCK_STAYS = 'stock_not_loaded';
 const COUNT_EXCLUDED = 'count_excluded';
 
 /** What the run says of a stock row besides the row itself. */
@@ -1399,7 +1398,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       else if (!Number.isInteger(quantity) || quantity < 0) {
         out.set(row_id, { issue: issue('stock_quantity', 'invalid', 'La cantidad contada debe ser un número entero mayor o igual a 0') });
       } else if (!product || 'error' in product) {
-        out.set(row_id, { issue: issue('stock_quantity', STOCK_STAYS, `Su inventario no cambia: ${product?.error ?? 'el producto ya no está activo'}`, 'warning') });
+        out.set(row_id, { issue: issue('stock_quantity', IMPORT_STOCK_NOT_LOADED, `Su inventario no cambia: ${product?.error ?? 'el producto ya no está activo'}`, 'warning') });
       } else if (!location) {
         out.set(row_id, { issue: { ...(nowhere as ImportRowIssue), field: 'stock_quantity', severity: 'warning' } });
       } else found.push({ row_id, quantity, sku, product });

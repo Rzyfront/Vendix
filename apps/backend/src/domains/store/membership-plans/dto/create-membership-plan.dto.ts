@@ -17,9 +17,8 @@ import { AccessScheduleWindowDto } from './access-schedule-window.dto';
 /**
  * DTO to create a store-scoped membership plan (membership tariff).
  *
- * `price` persists the BASE value only (no tax computed into it) — see
- * `vendix-currency-formatting`. Any tax-inclusive value is derived on reads,
- * never stored here.
+ * `price` is persisted exactly as typed. Without `tax_category_id` it is what is
+ * charged; with it, `tax_is_inclusive` says whether the tax is inside or on top.
  *
  * `code` is unique per store (`@@unique([store_id, code])`), so two plans with
  * the same code in the same store are rejected with a friendly conflict error.
@@ -42,7 +41,7 @@ export class CreateMembershipPlanDto {
   @MaxLength(2000)
   description?: string;
 
-  /** Base price of the plan (without tax). Persisted as Decimal(12,2). */
+  /** Price of the plan, as typed. Persisted as Decimal(12,2). */
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Type(() => Number)
@@ -96,6 +95,16 @@ export class CreateMembershipPlanDto {
   @IsInt()
   @Type(() => Number)
   product_id?: number;
+
+  /** Impuesto del plan (IVA/INC de la tienda). `null` = sin impuesto. */
+  @IsOptional()
+  @IsInt()
+  tax_category_id?: number | null;
+
+  /** `true` = `price` ya trae el impuesto. Sin él, manda la regla del impuesto. */
+  @IsOptional()
+  @IsBoolean()
+  tax_is_inclusive?: boolean;
 
   @IsOptional()
   @IsBoolean()

@@ -1,0 +1,28 @@
+# «Backend Workflows Postgres», segundo paso, después de backend-workflows-postgres.txt: pruebas del Importador
+# contra la base real, una por una y cada una con la base limpia. Usan la misma base: nunca en paralelo.
+# Sin la regla de nombre de backend-workflows-postgres.txt: sus nombres no se cambian (varias ramas los tocan).
+# Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
+src/domains/store/imports/accounting/import-stock-entry.check.spec.ts
+src/domains/store/imports/adapters/accounting/chart-of-accounts.import-target.spec.ts
+src/domains/store/imports/adapters/accounting/chart-of-accounts.runner.postgres.spec.ts
+src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts
+src/domains/store/imports/adapters/inventory-adjustments.import-target.spec.ts
+src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
+src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
+src/domains/store/imports/adapters/purchases/purchase-orders.import-target.spec.ts
+src/domains/store/imports/analysis/ai-pause.postgres.spec.ts
+src/domains/store/imports/analysis/import-reread.postgres.spec.ts
+src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
+src/domains/store/imports/apply/import-apply.interrupted.postgres.spec.ts
+src/domains/store/imports/apply/import-apply.products.postgres.spec.ts
+src/domains/store/imports/apply/import-apply.runner.spec.ts
+src/domains/store/imports/cleanup/import-retention.service.spec.ts
+src/domains/store/imports/cleanup/import-source-disposal.pg.spec.ts
+src/domains/store/imports/cleanup/import-store-purge.spec.ts
+src/domains/store/imports/ingest/import-source-remove.service.spec.ts
+src/domains/store/imports/match/import-existing.postgres.spec.ts
+src/domains/store/imports/outcomes/import-row-outcomes.postgres.spec.ts
+src/domains/store/imports/revert/import-revert.postgres.spec.ts
+src/domains/store/imports/runs/import-run-control.service.spec.ts
+src/domains/store/imports/split/import-split.load.postgres.spec.ts
+src/domains/store/imports/split/import-split.service.spec.ts

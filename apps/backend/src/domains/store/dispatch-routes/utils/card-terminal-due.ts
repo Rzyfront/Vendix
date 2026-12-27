@@ -1,4 +1,5 @@
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
+import { routeUndeliveredAmount } from '../../payments/utils/route-undelivered-payment.util';
 
 /**
  * Single source of truth for «Por cobrar con datáfono».
@@ -31,6 +32,7 @@ export const CARD_TERMINAL_DUE_ORDER_SELECT = {
       state: true,
       amount: true,
       withheld_amount: true,
+      gateway_response: true,
       store_payment_method: {
         select: { system_payment_method: { select: { type: true } } },
       },
@@ -47,6 +49,7 @@ export interface CardTerminalDueOrder {
     state?: string | null;
     amount?: unknown;
     withheld_amount?: unknown;
+    gateway_response?: unknown;
     store_payment_method?: {
       system_payment_method?: { type?: string | null } | null;
     } | null;
@@ -78,24 +81,69 @@ export function resolveCardTerminalDue(
       0,
     );
   return Math.max(
-    Math.round((Number(order.grand_total ?? 0) - settled) * 100) / 100,
+    Math.round(
+      (Number(order.grand_total ?? 0) -
+        settled -
+        // What a route did not deliver already left the pending payment.
+        routeUndeliveredAmount(payments).toNumber()) *
+        100,
+    ) / 100,
     0,
   );
 }
 
 /**
  * The same amount for ONE remisión: capped by its own total, because a
- * remisión may carry only part of the order (and a $0 replacement owes 0).
+ * remisión may carry only part of the order (and a $0 replacement owes 0),
+ * minus what this remisión did not deliver.
  */
 export function resolveNoteCardTerminalDue(
   note:
-    | { grand_total?: unknown; order?: CardTerminalDueOrder | null }
+    | { id?: number; grand_total?: unknown; order?: CardTerminalDueOrder | null }
     | null
     | undefined,
 ): number {
   if (!note) return 0;
+  const back =
+    note.id === undefined
+      ? 0
+      : routeUndeliveredAmount(note.order?.payments, note.id).toNumber();
   return Math.min(
     resolveCardTerminalDue(note.order),
-    Math.max(Number(note.grand_total ?? 0), 0),
+    Math.max(Math.round((Number(note.grand_total ?? 0) - back) * 100) / 100, 0),
   );
+}
+
+/**
+ * The order as the API returns it: `gateway_response` is read only to compute
+ * the amounts above and never travels.
+ */
+export function withoutPaymentResponses<O>(order: O): O {
+  const payments = (order as { payments?: unknown } | null | undefined)?.payments;
+  if (!Array.isArray(payments)) return order;
+  return {
+    ...order,
+    payments: payments.map(({ gateway_response: _response, ...payment }) => payment),
+  };
+}
+
+/** {@link withoutPaymentResponses} for the order of every stop of a route. */
+export function withoutRoutePaymentResponses<
+  R extends { stops?: ReadonlyArray<any> | null } | null,
+>(route: R): R {
+  if (!Array.isArray(route?.stops)) return route;
+  return {
+    ...route,
+    stops: route.stops.map((stop) =>
+      stop.dispatch_note?.order
+        ? {
+            ...stop,
+            dispatch_note: {
+              ...stop.dispatch_note,
+              order: withoutPaymentResponses(stop.dispatch_note.order),
+            },
+          }
+        : stop,
+    ),
+  };
 }

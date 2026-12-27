@@ -5,8 +5,8 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { S3Service } from '@common/services/s3.service';
 import {
   DEFAULT_STORE_TIMEZONE,
+  localInstantFilter,
   resolveTimezoneCascade,
-  zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
 import { ListPartnerDocumentsQueryDto } from './dto/documents.dto';
 
@@ -70,14 +70,12 @@ export class ApiPartnerDocumentsService {
     if (query.invoice_type) where.invoice_type = query.invoice_type;
     if (query.dian_status) where.dian_status = query.dian_status;
     const db = this.prisma.withoutScope() as any;
-    const issueDate: Record<string, Date> = {};
     if (query.date_from || query.date_to) {
       const tz = await this.filterTimezone(db, organizationId, query.store_id);
-      // Whole civil days, both ends inclusive, in the comercio's timezone.
-      if (query.date_from) issueDate.gte = civilDayBound(query.date_from, tz, 'start');
-      if (query.date_to) issueDate.lte = civilDayBound(query.date_to, tz, 'end');
+      // Whole days (or minutes, with hour), both ends inclusive, in the
+      // comercio's timezone; either end works alone.
+      where.issue_date = localInstantFilter(query.date_from, query.date_to, tz);
     }
-    if (Object.keys(issueDate).length) where.issue_date = issueDate;
 
     const [rows, total] = await Promise.all([
       db.invoices.findMany({
@@ -196,12 +194,4 @@ export class ApiPartnerDocumentsService {
     }
     return organizationId;
   }
-}
-
-/** UTC instant of the first or last millisecond of a `YYYY-MM-DD` civil day in `tz`. */
-function civilDayBound(date: string, tz: string, edge: 'start' | 'end'): Date {
-  const [year, month, day] = date.split('-').map(Number);
-  return edge === 'start'
-    ? zonedWallClockToUtc(year, month, day, 0, 0, 0, 0, tz)
-    : zonedWallClockToUtc(year, month, day, 23, 59, 59, 999, tz);
 }

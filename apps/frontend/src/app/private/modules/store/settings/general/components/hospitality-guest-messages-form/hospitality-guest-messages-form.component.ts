@@ -9,6 +9,7 @@ import {
 
 import { InputComponent } from '../../../../../../../shared/components/input/input.component';
 import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
+import { SettingRowComponent } from '../../../center/components/setting-row.component';
 import { HospitalitySettings } from '../../../../../../../core/models/store-settings.interface';
 
 /** The backend takes the hours as an integer (`@IsInt()`); empty is left to `required`. */
@@ -31,33 +32,26 @@ type GuestEmailFlag =
 @Component({
   selector: 'app-hospitality-guest-messages-form',
   standalone: true,
-  imports: [ReactiveFormsModule, InputComponent, ToggleComponent],
+  imports: [ReactiveFormsModule, InputComponent, SettingRowComponent, ToggleComponent],
+  host: { class: 'block' },
   template: `
-    <div class="grid grid-cols-1 gap-4">
-      <div>
-        <app-toggle
-          [checked]="confirmation()"
-          label="Confirmación de la reserva"
-          (changed)="onFlagChange('guest_email_confirmation', $event)"
-        />
-        <p class="mt-1 text-xs text-text-secondary">
-          Al confirmar una reserva en recepción, el huésped recibe las fechas, la habitación y las horas
-          de llegada y salida. Las reservas pagadas en la tienda en línea ya reciben su confirmación.
-        </p>
-      </div>
-      <div>
-        <app-toggle
-          [checked]="preArrival()"
-          label="Recordatorio antes de llegar, con el pre-registro"
-          (changed)="onFlagChange('guest_email_pre_arrival', $event)"
-        />
-        <p class="mt-1 text-xs text-text-secondary">
-          Incluye el enlace para que el huésped registre sus datos y los de sus acompañantes antes de llegar.
-        </p>
-      </div>
+    <div class="divide-y divide-border">
+      <app-setting-row settingId="guest_email_confirmation" entry="correos-huesped" name="Confirmación de la reserva" hint="Al confirmarla en recepción">
+        <app-toggle [checked]="confirmation()" ariaLabel="Confirmación de la reserva" (changed)="onFlagChange('guest_email_confirmation', $event)" />
+      </app-setting-row>
+      <app-setting-row settingId="guest_email_pre_arrival" entry="correos-huesped" name="Recordatorio antes de llegar, con el pre-registro" hint="Con el enlace para registrar sus datos">
+        <app-toggle [checked]="preArrival()" ariaLabel="Recordatorio antes de llegar, con el pre-registro" (changed)="onFlagChange('guest_email_pre_arrival', $event)" />
+      </app-setting-row>
       @if (preArrival()) {
-        <div class="md:max-w-xs">
+        <app-setting-row
+          settingId="guest_email_pre_arrival_hours"
+          entry="correos-huesped"
+          name="Horas antes de la llegada"
+          hint="De 12 a 168"
+          layout="field"
+        >
           <app-input
+            class="w-full"
             [formControl]="hoursControl"
             [control]="hoursControl"
             [error]="hoursError()"
@@ -65,35 +59,19 @@ type GuestEmailFlag =
             type="number"
             [min]="12"
             [max]="168"
-            label="Horas antes de la llegada"
-            helperText="Cuántas horas antes de la hora de llegada sale el recordatorio (12 a 168)."
+            ariaLabel="Horas antes de la llegada"
             size="sm"
             (inputChange)="emit()"
-          ></app-input>
-        </div>
-      }
-      <div>
-        <app-toggle
-          [checked]="postStay()"
-          label="Agradecimiento al salir"
-          (changed)="onFlagChange('guest_email_post_stay', $event)"
-        />
-        <p class="mt-1 text-xs text-text-secondary">
-          Después del check-out, el huésped recibe un mensaje de gracias por su estadía.
-        </p>
-      </div>
-      @if (postStay()) {
-        <div>
-          <app-toggle
-            [checked]="postStayReview()"
-            label="Pedir una calificación privada"
-            (changed)="onFlagChange('guest_email_post_stay_review', $event)"
           />
-          <p class="mt-1 text-xs text-text-secondary">
-            El agradecimiento incluye un enlace para calificar la estadía de 1 a 5 estrellas. Solo la ve el hotel,
-            en Clientes → Reseñas y en la reserva.
-          </p>
-        </div>
+        </app-setting-row>
+      }
+      <app-setting-row settingId="guest_email_post_stay" entry="correos-huesped" name="Agradecimiento al salir" hint="Después del check-out">
+        <app-toggle [checked]="postStay()" ariaLabel="Agradecimiento al salir" (changed)="onFlagChange('guest_email_post_stay', $event)" />
+      </app-setting-row>
+      @if (postStay()) {
+        <app-setting-row settingId="guest_email_post_stay_review" entry="correos-huesped" name="Pedir una calificación privada" hint="De 1 a 5 estrellas; solo la ve el hotel">
+          <app-toggle [checked]="postStayReview()" ariaLabel="Pedir una calificación privada" (changed)="onFlagChange('guest_email_post_stay_review', $event)" />
+        </app-setting-row>
       }
     </div>
   `,
@@ -101,6 +79,9 @@ type GuestEmailFlag =
 export class HospitalityGuestMessagesForm {
   readonly settings = input.required<HospitalitySettings>();
   readonly settingsChange = output<Partial<HospitalitySettings>>();
+
+  /** `false` while the hours have a value that is not emitted. */
+  readonly validChange = output<boolean>();
 
   /** Signals, so the toggles re-render zoneless. */
   protected readonly confirmation = signal(true);
@@ -157,5 +138,6 @@ export class HospitalityGuestMessagesForm {
     if (hours.dirty) hours.markAsTouched();
     if (hours.valid) patch.guest_email_pre_arrival_hours = Number(hours.value);
     this.settingsChange.emit(patch);
+    this.validChange.emit(hours.valid || !this.preArrival());
   }
 }

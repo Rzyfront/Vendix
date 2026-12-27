@@ -875,6 +875,19 @@ export class PosteriorActivityProbe {
       : Prisma.sql`(${falls} OR i."id" <> ALL(${[...this.keptItemIds]}::bigint[]))`;
   }
 
+  /**
+   * An entry of this run whose record this undo still has to take out: it goes
+   * first (§9.5), so it is no use yet. Once decided, the entry counts unless
+   * it was compensated. `entry` = SQL of the entry id.
+   */
+  ownEntryStillToFall(entry: Prisma.Sql): Prisma.Sql {
+    return Prisma.sql`EXISTS (
+      SELECT 1 FROM "import_run_effects" f JOIN "import_run_items" i ON i."id" = f."item_id"
+      WHERE f."run_id" = ${this.run.run_id} AND f."store_id" = ${this.run.store_id}
+        AND f."kind" = 'accounting_entry' AND f."ref_id" = ${entry}
+        AND i."revert_status" = 'pending')`;
+  }
+
   private get storeScope(): ImportTenantScope {
     return { store_id: this.run.store_id };
   }

@@ -25,7 +25,6 @@ import { DateRangeFilter } from '../../interfaces/analytics.interface';
 import {
   getDefaultStartDate,
   getDefaultEndDate,
-  storeToday,
 } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -42,14 +41,17 @@ import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.
 
 import {
   OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
+import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 @Component({
   selector: 'vendix-stock-movements',
   standalone: true,
 imports: [
+    ExportButtonComponent,
     RouterModule,
     FormsModule,
     CardComponent,
@@ -115,18 +117,16 @@ imports: [
           <span class="results-header__title text-base md:text-lg font-bold text-[var(--color-text-primary)] leading-tight whitespace-nowrap">Historial de Movimientos</span>
         </div>
         <div class="flex items-end gap-2 flex-wrap shrink-0">
+        <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
         <app-options-dropdown
+                    [adaptive]="true"
                     [filters]="filterConfigs()"
                     [filterValues]="dropdownFilterValues()"
-                    [actions]="dropdownActions()"
-                    [showActions]="true"
-                    triggerLabel="Acciones"
-                    triggerIcon="plus"
+                    triggerLabel="Filtros"
+                    triggerIcon="filter"
                     [debounceMs]="350"
-                    [isLoading]="exporting()"
                     (filterChange)="onFiltersDropdownChange($event)"
                     (clearAllFilters)="onClearAllFilters()"
-                    (actionClick)="onActionsDropdownClick($event)"
                   ></app-options-dropdown>
         </div>
       </div>
@@ -190,6 +190,7 @@ imports: [
 
 `})
 export class StockMovementsComponent implements OnInit {
+  private readonly downloads = inject(ReportDownloadService);
   private destroyRef = inject(DestroyRef);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
@@ -202,10 +203,8 @@ export class StockMovementsComponent implements OnInit {
   /** Movements in the period on the server; the table shows the first page. */
   totalRecords = signal(0);
   typeFilter = signal<string>('');
-  dateRange = signal<DateRangeFilter>({
-    start_date: getDefaultStartDate(),
-    end_date: getDefaultEndDate(),
-    preset: 'thisMonth'});
+  /** Rango compartido con las demás vistas de Analíticas y Reportes. */
+  readonly dateRange = inject(DateRangeSyncService).dateRange;
   typeOptions: SelectorOption[] = [
     { value: '', label: 'Todos' },
     { value: 'stock_in', label: 'Entrada' },
@@ -372,35 +371,13 @@ onDateRangeChange(range: DateRangeFilter): void {
   }
 
   exportReport(): void {
-    this.exporting.set(true);
-    // QUI-618: the movements export (XLSX, store-local date and time), not the
-    // stock-levels export this action used to download.
-    this.analyticsService
-      .exportMovementsXlsx(this.buildQuery())
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `movimientos_inventario_${storeToday(this.settingsFacade.timezone())}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.toastService.error('Error al exportar');
-          this.exporting.set(false);
-        }});
+    this.downloads.download(
+      this.analyticsService.exportReport('inventory/movements', this.buildQuery()),
+      { base: 'movimientos_inventario', range: this.dateRange() },
+      this.exporting,
+    );
   }
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
 
   /**
    * Filter configs para el `<app-options-dropdown>` unificado. El primer
@@ -411,7 +388,7 @@ onDateRangeChange(range: DateRangeFilter): void {
   readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
       key: 'date_range',
-      type: 'date-range',
+      type: 'date-range', calendar: true, withTime: true,
       label: 'Período',
     },
     {
@@ -473,11 +450,6 @@ onDateRangeChange(range: DateRangeFilter): void {
     this.loadTableData();
   }
 
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
   getTotalMovements(): number {
     return this.data().length;

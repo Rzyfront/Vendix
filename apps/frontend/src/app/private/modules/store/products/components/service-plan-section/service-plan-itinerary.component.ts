@@ -37,6 +37,7 @@ import {
   PlanActivityInput,
   ServicePlansService,
 } from '../../services/service-plans.service';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 type OwnerKind = 'none' | 'internal' | 'supplier';
 
@@ -81,6 +82,7 @@ const emptyDraft = (day: number): ActivityDraft => ({
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelClockPipe,
     NgTemplateOutlet,
     FormsModule,
     ButtonComponent,
@@ -139,7 +141,7 @@ const emptyDraft = (day: number): ActivityDraft => ({
                   <div class="min-w-0 flex-1 text-sm">
                     <p class="font-medium text-text-primary break-words">
                       @if (act.start_time) {
-                        <span class="text-text-secondary">{{ act.start_time }} ·</span>
+                        <span class="text-text-secondary">{{ act.start_time | panelClock }} ·</span>
                       }
                       {{ act.title }}
                     </p>

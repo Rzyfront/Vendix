@@ -5,6 +5,7 @@ import {
   ParsedTransaction,
   StatementParseResult,
 } from './interfaces/parsed-transaction.interface';
+import { calendarDate } from './statement-date.util';
 
 /**
  * Parser for SWIFT MT940 bank statement files.
@@ -37,15 +38,6 @@ export class Mt940StatementParser {
       const account_match = /:25:(.+)/m.exec(content);
       if (account_match) {
         result.account_number = account_match[1].trim();
-      }
-
-      // Extract statement date from :28C: (informational only)
-      const statement_number_match = /:28C:(.+)/m.exec(content);
-      if (statement_number_match) {
-        // :28C: contains statement number, not date — kept for reference
-        this.logger.debug(
-          `Statement number: ${statement_number_match[1].trim()}`,
-        );
       }
 
       // Extract opening balance from :60F:
@@ -84,15 +76,13 @@ export class Mt940StatementParser {
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unknown error';
           result.errors.push(`Transaction ${i + 1}: ${message}`);
-          this.logger.warn(
-            `Error parsing MT940 transaction ${i + 1}: ${message}`,
-          );
+          this.logger.warn(`Error parsing MT940 transaction ${i + 1}`);
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error';
       result.errors.push(`Failed to parse MT940: ${message}`);
-      this.logger.error(`MT940 parsing failed: ${message}`);
+      this.logger.error('MT940 parsing failed');
     }
 
     return result;
@@ -177,7 +167,7 @@ export class Mt940StatementParser {
     const value_date_str = line61.substring(0, 6);
     const value_date = this.parseMt940Date(value_date_str);
     if (!value_date || isNaN(value_date.getTime())) {
-      throw new Error(`Invalid value date "${value_date_str}"`);
+      throw new Error(`La fecha "${value_date_str}" no existe.`);
     }
 
     // Check for optional entry date (next 4 characters: MMDD)
@@ -185,10 +175,7 @@ export class Mt940StatementParser {
     let entry_date: Date | undefined;
     if (/^\d{4}/.test(line61.substring(pos))) {
       const entry_mmdd = line61.substring(pos, pos + 4);
-      const year = value_date.getFullYear();
-      const month = parseInt(entry_mmdd.substring(0, 2), 10);
-      const day = parseInt(entry_mmdd.substring(2, 4), 10);
-      entry_date = new Date(year, month - 1, day);
+      entry_date = this.nearestDate(entry_mmdd, value_date);
       pos += 4;
     }
 
@@ -279,7 +266,19 @@ export class Mt940StatementParser {
 
     const year = yy < 80 ? 2000 + yy : 1900 + yy;
 
-    return new Date(year, mm - 1, dd);
+    return calendarDate(year, mm, dd) ?? new Date(NaN);
+  }
+
+  /** El día de registro no trae año: es el más cercano a la fecha valor. */
+  private nearestDate(mmdd: string, reference: Date): Date | undefined {
+    const month = parseInt(mmdd.substring(0, 2), 10);
+    const day = parseInt(mmdd.substring(2, 4), 10);
+    const distance = (date: Date) =>
+      Math.abs(date.getTime() - reference.getTime());
+    return [-1, 0, 1]
+      .map((n) => calendarDate(reference.getFullYear() + n, month, day))
+      .filter((date): date is Date => date !== null)
+      .sort((a, b) => distance(a) - distance(b))[0];
   }
 
   /**

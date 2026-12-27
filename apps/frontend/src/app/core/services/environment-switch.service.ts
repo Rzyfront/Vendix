@@ -17,6 +17,7 @@ import {
   readOwnerSessionPrompt,
   sessionErrorCode,
 } from '../utils/session-limit';
+import { hasStoredHomeScreen } from '../utils/panel-session.util';
 
 /**
  * Environments the panel can switch to. `API_PARTNER_ADMIN` is the partner app
@@ -410,7 +411,11 @@ export class EnvironmentSwitchService {
     // The partner app has no dashboard: it starts on its merchants (S18).
     const redirect_path =
       redirectPath ??
-      (targetEnvironment === 'API_PARTNER_ADMIN' ? '/admin/merchants' : '/admin/dashboard');
+      (targetEnvironment === 'API_PARTNER_ADMIN'
+        ? '/admin/merchants'
+        : targetEnvironment === 'STORE_ADMIN' && hasStoredHomeScreen()
+          ? '/admin' // QUI-1395: la pantalla de inicio que eligió la persona.
+          : '/admin/dashboard');
     try {
       // Delay intencional para que la transición sea suave (600ms)
       // Esto da tiempo a que el spinner se vea y el estado de NgRx se asiente

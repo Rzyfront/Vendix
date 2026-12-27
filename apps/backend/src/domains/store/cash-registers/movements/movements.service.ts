@@ -204,6 +204,66 @@ export class MovementsService {
   }
 
   /**
+   * Las mismas reglas con las que se rechaza un movimiento manual, sin
+   * registrarlo: para avisar antes de pedir la aprobación.
+   */
+  async checkManualMovement(
+    session_id: number,
+    data: {
+      type: 'cash_in' | 'cash_out';
+      amount: number | Prisma.Decimal;
+      notes?: string;
+    },
+  ): Promise<void> {
+    const context = RequestContextService.getContext();
+    this.assertManualMovementShape(data);
+    const session = await this.prisma.cash_register_sessions.findFirst({
+      where: { id: session_id },
+      select: { opened_by: true },
+    });
+    this.assertOwnCashSession(context, session?.opened_by);
+  }
+
+  private assertManualMovementShape(data: {
+    type: 'cash_in' | 'cash_out';
+    amount: number | Prisma.Decimal;
+    notes?: string;
+  }): void {
+    const amount_number = Number(data.amount);
+    if (
+      !Number.isFinite(amount_number) ||
+      amount_number <= 0 ||
+      amount_number > MAX_MANUAL_MOVEMENT_AMOUNT ||
+      Math.round(amount_number * 100) / 100 !== amount_number
+    ) {
+      throw new VendixHttpException(ErrorCodes.CASH_MOVEMENT_AMOUNT_INVALID_001);
+    }
+    if (data.type === 'cash_out' && !data.notes?.trim()) {
+      throw new VendixHttpException(ErrorCodes.CASH_MOVEMENT_NOTES_REQUIRED_001);
+    }
+  }
+
+  /**
+   * B13: la sesión debe ser del usuario. Solo dueño/admin operan cajas ajenas:
+   * `close_session` lo tienen cajero, empleado y repartidor, así que no sirve
+   * de compuerta (no existe `close_any`).
+   */
+  private assertOwnCashSession(
+    context: ReturnType<typeof RequestContextService.getContext>,
+    opened_by?: number | null,
+  ): void {
+    const roles = context?.roles ?? [];
+    const can_use_foreign =
+      context?.is_owner ||
+      context?.is_super_admin ||
+      roles.includes('owner') ||
+      roles.includes('admin');
+    if (opened_by !== context?.user_id && !can_use_foreign) {
+      throw new VendixHttpException(ErrorCodes.CASH_MOVEMENT_FOREIGN_SESSION_001);
+    }
+  }
+
+  /**
    * Movimiento manual de caja (`cash_in` / `cash_out`).
    *
    * `amount` acepta `Prisma.Decimal` además de `number` porque hay llamadores
@@ -230,39 +290,15 @@ export class MovementsService {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
 
-    const amount_number = Number(data.amount);
-    if (
-      !Number.isFinite(amount_number) ||
-      amount_number <= 0 ||
-      amount_number > MAX_MANUAL_MOVEMENT_AMOUNT ||
-      Math.round(amount_number * 100) / 100 !== amount_number
-    ) {
-      throw new VendixHttpException(ErrorCodes.CASH_MOVEMENT_AMOUNT_INVALID_001);
-    }
-    if (data.type === 'cash_out' && !data.notes?.trim()) {
-      throw new VendixHttpException(ErrorCodes.CASH_MOVEMENT_NOTES_REQUIRED_001);
-    }
+    this.assertManualMovementShape(data);
 
     const movement = await this.prisma.$transaction(async (tx) => {
       await this.assertOpenSessionLocked(tx, session_id, store_id);
-      // B13: la sesión debe ser del usuario. Solo dueño/admin operan cajas
-      // ajenas: `close_session` lo tienen cajero, empleado y repartidor, así
-      // que no sirve de compuerta (no existe `close_any`).
       const session = await tx.cash_register_sessions.findFirst({
         where: { id: session_id, store_id },
         select: { opened_by: true },
       });
-      const roles = context.roles ?? [];
-      const can_use_foreign =
-        context.is_owner ||
-        context.is_super_admin ||
-        roles.includes('owner') ||
-        roles.includes('admin');
-      if (session?.opened_by !== context.user_id && !can_use_foreign) {
-        throw new VendixHttpException(
-          ErrorCodes.CASH_MOVEMENT_FOREIGN_SESSION_001,
-        );
-      }
+      this.assertOwnCashSession(context, session?.opened_by);
       return tx.cash_register_movements.create({
         data: {
           session_id,

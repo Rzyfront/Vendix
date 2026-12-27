@@ -1,4 +1,4 @@
-import { Injectable, signal, computed } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { Order, OrderItem, Product } from '../../orders/interfaces/order.interface';
 import {
   CreateDispatchFromOrderNewRouteDto,
@@ -9,8 +9,13 @@ import {
   DISPATCH_SUBTYPE_BY_DIRECTION,
   DISPATCH_REASON_BY_SUBTYPE,
 } from '../interfaces/dispatch-note.interface';
+import {
+  dispatchLineValue,
+  dispatchPriceRatio,
+  weighedLineTax,
+} from '../../orders/utils/dispatch-line-value.util';
 import type { DispatchNoteExcelUpload } from '../utils/dispatch-note-bulk-upload.util';
-import type { DocumentLinesNoticeKind } from '../../settings/imports/services/document-lines.api';
+import type { MixedCost } from '../../settings/imports/services/document-lines.api';
 
 // ============================================================================
 // INTERFACES — order-first wizard (ref 2026-06-25)
@@ -38,6 +43,11 @@ export interface WizardItem {
   variant_name?: string;
   requires_serial_numbers: boolean;
   unit_price: number;
+  /**
+   * Unidades de precio por unidad despachada, solo en ítems de una orden que se
+   * venden por peso, volumen o docena (`dispatchPriceRatio`). Ausente = 1.
+   */
+  price_ratio?: number;
   ordered_quantity: number;
   pending_quantity: number;
   dispatched_quantity: number;
@@ -53,6 +63,12 @@ export interface WizardItem {
    * para que no se lo confunda con el campo del DTO.
    */
   tax_amount_unit: number;
+  /**
+   * Impuesto de la línea COMPLETA de la orden, solo en productos pesados al
+   * vender (`weighedLineTax`): reemplaza a `tax_amount_unit` y se reparte por
+   * cantidad.
+   */
+  line_tax_total?: number;
   /** Descuento POR UNIDAD: `totals` lo multiplica por la cantidad despachada. */
   discount_amount: number;
   location_id?: number;
@@ -92,6 +108,9 @@ export interface WizardTotals {
  */
 @Injectable()
 export class DispatchNoteWizardService {
+  /** Vive lo que el asistente, no lo que cada paso (se destruyen al navegar). */
+  readonly destroyRef = inject(DestroyRef);
+
   // --- Bidirectional state (step 0) ---
   readonly direction = signal<DispatchNoteDirection>('outbound');
   readonly subtype = signal<DispatchNoteSubtype>('customer_delivery');
@@ -107,8 +126,13 @@ export class DispatchNoteWizardService {
    * se tomen y cada vez que los ítems se vacían (cambio de tipo, cierre).
    */
   readonly placedImport = signal<string | null>(null);
-  /** u5-20 — avisos de esa importación que la persona ya cerró. */
-  readonly dismissedImportNotices = signal<ReadonlySet<DocumentLinesNoticeKind>>(new Set());
+  /** u5-20 — avisos de esa importación ya cerrados, por línea (`documentLineDismissal`). */
+  readonly dismissedImportNotices = signal<ReadonlySet<string>>(new Set());
+  /**
+   * u5-28 — por `documentLineKey`, unidades que venían sin costo y tomaron el
+   * de otras del mismo producto.
+   */
+  readonly mixedImportCosts = signal<ReadonlyMap<string, MixedCost>>(new Map());
 
   // ── Verificación humana de los ítems precargados por IA (paso 2) ──────────
   // El bloque de verificación vive en el item-picker-step, pero el botón
@@ -196,7 +220,7 @@ export class DispatchNoteWizardService {
     let discount = 0;
     let tax = 0;
     for (const item of this.items()) {
-      subtotal += item.unit_price * item.dispatched_quantity;
+      subtotal += this.lineValue(item);
       discount += item.discount_amount * item.dispatched_quantity;
       // `tax_amount_unit` es POR UNIDAD: el impuesto de la línea se compone acá
       // multiplicando por la cantidad despachada, igual que subtotal y
@@ -204,10 +228,25 @@ export class DispatchNoteWizardService {
       // (`updateItemQuantity`, `acceptAllPending` y `clearAll` sólo tocan
       // `dispatched_quantity`; si el impuesto se guardara ya compuesto quedaría
       // congelado en el valor de la semilla).
-      tax += item.tax_amount_unit * item.dispatched_quantity;
+      tax += this.lineTax(item);
     }
     return { subtotal, discount, tax, grandTotal: subtotal - discount + tax };
   });
+
+  /** Valor de la línea por lo que se despacha, sin impuesto. */
+  lineValue(item: WizardItem): number {
+    return dispatchLineValue(item.unit_price, item.dispatched_quantity, item.price_ratio);
+  }
+
+  /** Impuesto de la línea por lo que se despacha. */
+  private lineTax(item: WizardItem): number {
+    if (item.line_tax_total != null && item.ordered_quantity > 0) {
+      // Misma cuenta y redondeo del servidor al guardar (`shareOfOrderLine`).
+      const share = (item.line_tax_total * item.dispatched_quantity) / item.ordered_quantity;
+      return Math.round(share * 100) / 100;
+    }
+    return dispatchLineValue(item.tax_amount_unit, item.dispatched_quantity, item.price_ratio);
+  }
 
   // canProceed por índice (customer_delivery: 5 pasos; inbound: 4 pasos):
   // 0 Tipo · 1 Party · 2 Ítems y bodega · 3 Ruta|Revisión · 4 Revisión (solo customer_delivery)
@@ -460,6 +499,7 @@ export class DispatchNoteWizardService {
         variant_name: oi.variant_attributes,
         requires_serial_numbers: !!product?.requires_serial_numbers,
         unit_price: oi.unit_price,
+        price_ratio: dispatchPriceRatio(oi),
         ordered_quantity: oi.quantity,
         pending_quantity: pending,
         dispatched_quantity: dispatched,
@@ -468,6 +508,7 @@ export class DispatchNoteWizardService {
         // entre la cantidad una vez de más y el pie mostraba el impuesto de UNA
         // unidad para toda la línea.
         tax_amount_unit: oi.tax_amount_item ?? 0,
+        line_tax_total: weighedLineTax(oi),
         discount_amount: 0,
       };
     });
@@ -490,6 +531,7 @@ export class DispatchNoteWizardService {
     this.items.set([]);
     this.placedImport.set(null);
     this.dismissedImportNotices.set(new Set());
+    this.mixedImportCosts.set(new Map());
   }
 
   updateItemQuantity(orderItemId: number, dispatchedQuantity: number): number {
@@ -604,6 +646,7 @@ export class DispatchNoteWizardService {
     this.items.set([]);
     this.placedImport.set(null);
     this.dismissedImportNotices.set(new Set());
+    this.mixedImportCosts.set(new Map());
     this.details.set({ currency: 'COP' });
     this.routeMode.set('none');
     this.selectedRouteId.set(null);

@@ -1,3 +1,4 @@
+import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../shared/utils/panel-reading.util';
 import { ProductState } from '../interfaces';
 import {
   ProductListUrlState,
@@ -32,6 +33,25 @@ describe('product-list-url.util (QUI-1331)', () => {
       limit: 10,
     });
     expect(toProductListParams(state)).toEqual({});
+  });
+
+  it('QUI-1395: sin `limit` arranca con la cantidad de la persona; el enlace manda', () => {
+    panelReading.set({ ...DEFAULT_READING_PREFERENCES, page_size: 50 });
+    try {
+      expect(readProductListParams({}).limit).toBe(50);
+      expect(readProductListParams({ limit: '25' }).limit).toBe(25);
+      // «Página 3» de un enlace de antes sigue mostrando lo mismo.
+      expect(readProductListParams({ page: '3' }).limit).toBe(10);
+      for (const [page, limit] of [[1, 50], [1, 10], [3, 50], [3, 10]]) {
+        const state = { ...full, page, limit };
+        expect(readProductListParams(toProductListParams(state))).toEqual(state);
+        // Y al salir a editar un producto y volver.
+        const back = readProductListReturnParams(toProductListReturnParams(state))!;
+        expect(readProductListParams(back)).toEqual(state);
+      }
+    } finally {
+      panelReading.set(DEFAULT_READING_PREFERENCES);
+    }
   });
 
   it('todos los filtros sobreviven la ida y vuelta por la URL', () => {

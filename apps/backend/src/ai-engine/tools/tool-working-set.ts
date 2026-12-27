@@ -21,6 +21,15 @@ export const TOOL_WORKING_SET = {
   historyTurns: 3,
   /** Below this ready-index coverage the router serves the full catalog. */
   minCoverage: 0.9,
+  /** No evidence, second look: words this alike count as the same one. */
+  widenLikeness: 0.6,
+  /** No evidence, last look: words this alike point at a business area. */
+  areaLikeness: 0.45,
+  /**
+   * Lexical points from which a message asks for a block by itself. Over the
+   * curated questions, 51 of the 53 that ask for one reach it.
+   */
+  blockEvidence: 15,
   /** Prefetch budget before cascading to the full catalog. */
   prefetchTimeoutMs: 3000,
 } as const;
@@ -34,7 +43,6 @@ export const CORE_DISCOVERY: readonly string[] = [
   'list_capabilities',
   'call_endpoint',
   'write_endpoint',
-  'explain_capability',
 ];
 
 /**

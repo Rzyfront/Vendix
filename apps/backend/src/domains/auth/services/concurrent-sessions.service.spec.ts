@@ -1,6 +1,8 @@
 import {
   ConcurrentSessionsService,
   SESSION_CLOSED_BY_OWNER_REASON,
+  SESSION_CLOSED_FROM_SECURITY_REASON,
+  isClosedFromSecurity,
   SESSION_LIMIT_REASON,
   SESSION_LOGIN_FAILED_REASON,
   checkStoreAdminSession,
@@ -464,12 +466,19 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
           revoked: true,
           revoked_reason: SESSION_LIMIT_REASON,
         })
-        .mockResolvedValueOnce({ revoked: true, revoked_reason: 'logout' });
+        .mockResolvedValueOnce({ revoked: true, revoked_reason: 'logout' })
+        .mockResolvedValueOnce({
+          revoked: true,
+          revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON,
+        });
       await expect(service.endReason('a')).resolves.toBe(
         SESSION_CLOSED_BY_OWNER_REASON,
       );
       await expect(service.endReason('b')).resolves.toBe(SESSION_LIMIT_REASON);
       await expect(service.endReason('c')).resolves.toBeNull();
+      await expect(service.endReason('d')).resolves.toBe(
+        SESSION_CLOSED_FROM_SECURITY_REASON,
+      );
       await expect(service.endReason(null)).resolves.toBeNull();
     });
   });
@@ -523,7 +532,7 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
     const prismaWith = (row: unknown) => ({
       refresh_tokens: {
         findUnique: jest.fn().mockResolvedValue(row),
-        update: jest.fn().mockReturnValue(Promise.resolve({})),
+        updateMany: jest.fn().mockReturnValue(Promise.resolve({ count: 1 })),
       },
     });
 
@@ -537,6 +546,30 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
       await expect(
         checkStoreAdminSession(prisma as never, 'sid', 90, now),
       ).resolves.toBe('closed');
+    });
+
+    it('la sesión cerrada desde Seguridad cae en su próxima petición', async () => {
+      const prisma = prismaWith({
+        id: 5,
+        revoked: true,
+        revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON,
+        last_used: now,
+      });
+      await expect(
+        checkStoreAdminSession(prisma as never, 'sid', 90, now),
+      ).resolves.toBe('closed');
+    });
+
+    it.each([
+      [{ revoked: true, revoked_reason: SESSION_CLOSED_FROM_SECURITY_REASON }, true],
+      [{ revoked: true, revoked_reason: 'logout' }, false],
+      [{ revoked: true, revoked_reason: SESSION_CLOSED_BY_OWNER_REASON }, false],
+      [{ revoked: false, revoked_reason: null }, false],
+      [null, false],
+    ])('reparto y organización: %j → cerrada=%s', async (row, closed) => {
+      await expect(
+        isClosedFromSecurity(prismaWith(row) as never, 'sid'),
+      ).resolves.toBe(closed);
     });
 
     it('la sesión que perdió su cupo por el tope cae en su próxima petición', async () => {
@@ -573,8 +606,14 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
       await expect(
         checkStoreAdminSession(prisma as never, 'sid', 90, now),
       ).resolves.toBe('ok');
-      expect(prisma.refresh_tokens.update).toHaveBeenCalledWith({
-        where: { id: 5 },
+      expect(prisma.refresh_tokens.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 5,
+          OR: [
+            { last_used: null },
+            { last_used: { lt: new Date('2026-12-02T11:59:00Z') } },
+          ],
+        },
         data: { last_used: now },
       });
     });

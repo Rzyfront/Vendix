@@ -6,6 +6,7 @@ import { map, switchMap, catchError, withLatestFrom } from 'rxjs/operators';
 import { CouponsApiService } from '../../services/coupons.service';
 import * as CouponActions from '../actions/coupon.actions';
 import { selectCouponState } from '../selectors/coupon.selectors';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 @Injectable()
 export class CouponEffects {
@@ -21,7 +22,7 @@ export class CouponEffects {
         this.couponsService
           .getAll({
             page: state.page,
-            limit: state.limit,
+            limit: initialPageSize(state.limit),
             search: state.search || undefined,
             sort_by: state.sort_by,
             sort_order: state.sort_order,

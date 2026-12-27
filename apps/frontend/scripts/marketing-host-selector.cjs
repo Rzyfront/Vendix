@@ -10,14 +10,19 @@ const PRERENDERED = {
   '/sectores/restaurantes': '/marketing/sectores/restaurantes/index.html',
   '/implementacion': '/marketing/implementacion/index.html',
   '/migracion': '/marketing/migracion/index.html',
+  '/comparativas/software-pos-colombia': '/marketing/comparativas/software-pos-colombia/index.html',
 };
+// SEO-TECH-04 (resto): las guías publicadas, por prefijo. Una guía que no existe apunta a un
+// objeto que no está en S3 y responde 404 (antes daba 200 con la shell).
+const GUIDE_RE = /^\/guias\/[a-z0-9-]+$/;
 
 function marketingObjectKey(host, uri, method = 'GET') {
   if (typeof host !== 'string' || typeof uri !== 'string') return null;
   if (!['GET', 'HEAD'].includes(method)) return null;
   if (!['vendix.online', 'www.vendix.online'].includes(host.toLowerCase())) return null;
   if (uri === '/') return '/marketing/index.html';
-  return Object.prototype.hasOwnProperty.call(PRERENDERED, uri) ? PRERENDERED[uri] : null;
+  if (Object.prototype.hasOwnProperty.call(PRERENDERED, uri)) return PRERENDERED[uri];
+  return GUIDE_RE.test(uri) ? '/marketing' + uri + '/index.html' : null;
 }
 
-module.exports = { marketingObjectKey, PRERENDERED };
+module.exports = { marketingObjectKey, PRERENDERED, GUIDE_RE };

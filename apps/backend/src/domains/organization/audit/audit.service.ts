@@ -4,11 +4,25 @@ import {
   AuditAction,
   AuditResource,
 } from '../../../common/audit/audit.service';
+import {
+  localInstantFilter,
+  resolveOrganizationTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
+import { RequestContextService } from '@common/context/request-context.service';
 import { redactAuditRows } from '../../../common/audit/audit-redaction.util';
 
 @Injectable()
 export class OrganizationAuditService {
   constructor(private readonly prismaService: OrganizationPrismaService) {}
+
+  /** Día (y hora) locales de la organización, con el último día completo. */
+  private async createdAtRange(from?: string, to?: string) {
+    const tz = await resolveOrganizationTimezoneOrDefault(
+      this.prismaService,
+      RequestContextService.getContext()?.organization_id,
+    );
+    return localInstantFilter(from, to, tz);
+  }
 
   /**
    * Obtiene logs de auditoría con filtros
@@ -20,8 +34,8 @@ export class OrganizationAuditService {
     action?: AuditAction;
     resource?: AuditResource;
     resource_id?: number;
-    from_date?: Date;
-    to_date?: Date;
+    from_date?: string;
+    to_date?: string;
     limit?: number;
     offset?: number;
   }) {
@@ -34,9 +48,10 @@ export class OrganizationAuditService {
     if (filters?.resource_id) where.resource_id = filters.resource_id;
 
     if (filters?.from_date || filters?.to_date) {
-      where.created_at = {};
-      if (filters.from_date) where.created_at.gte = filters.from_date;
-      if (filters.to_date) where.created_at.lte = filters.to_date;
+      where.created_at = await this.createdAtRange(
+        filters.from_date,
+        filters.to_date,
+      );
     }
 
     const [data, total] = await Promise.all([
@@ -78,8 +93,8 @@ export class OrganizationAuditService {
     action?: AuditAction;
     resource?: AuditResource;
     resource_id?: number;
-    from_date?: Date;
-    to_date?: Date;
+    from_date?: string;
+    to_date?: string;
   }) {
     const where: any = {};
 
@@ -90,9 +105,10 @@ export class OrganizationAuditService {
     if (filters?.resource_id) where.resource_id = filters.resource_id;
 
     if (filters?.from_date || filters?.to_date) {
-      where.created_at = {};
-      if (filters.from_date) where.created_at.gte = filters.from_date;
-      if (filters.to_date) where.created_at.lte = filters.to_date;
+      where.created_at = await this.createdAtRange(
+        filters.from_date,
+        filters.to_date,
+      );
     }
 
     const rows = await this.prismaService.audit_logs.findMany({
@@ -120,13 +136,11 @@ export class OrganizationAuditService {
   /**
    * Obtiene estadísticas de auditoría
    */
-  async getAuditStats(fromDate?: Date, toDate?: Date) {
+  async getAuditStats(fromDate?: string, toDate?: string) {
     const where: any = {};
 
     if (fromDate || toDate) {
-      where.created_at = {};
-      if (fromDate) where.created_at.gte = fromDate;
-      if (toDate) where.created_at.lte = toDate;
+      where.created_at = await this.createdAtRange(fromDate, toDate);
     }
 
     // OrganizationPrismaService automatically scopes these queries

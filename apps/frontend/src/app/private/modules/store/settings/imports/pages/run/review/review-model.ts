@@ -1,6 +1,9 @@
 import { IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
 import { IMPORT_REVIEW_COPY, type ImportDecisionText, importDecisionText } from '../../../constants/copy/review';
 import type {
+  ImportExistingChoiceCounts,
+  ImportExistingCounts,
+  ImportExistingGroup,
   ImportMissingPermission,
   ImportReviewColumns,
   ImportReviewTable,
@@ -55,14 +58,24 @@ export function importTableName(table: ImportReviewTable, sources: readonly Impo
   return table.locator || sources.find((source) => source.source_id === table.source_id)?.file_name || '';
 }
 
-/** Rows that repeat a record or another row, whatever they matched. */
-const importRepeatedRows = ({ existing }: ImportReviewTable): number =>
-  (existing?.existing ?? 0) + (existing?.possible ?? 0) + (existing?.other_store ?? 0);
+const EXISTING_GROUPS: readonly ImportExistingGroup[] = ['existing', 'possible', 'other_store'];
+
+/** What happens to the repeated rows of a group; without the detail of the server, all of them stay as they are. */
+export const importGroupChoices = (existing: ImportExistingCounts | undefined, group: ImportExistingGroup): ImportExistingChoiceCounts =>
+  existing?.choices?.[group] ?? { update: 0, replace: 0, create_separate: 0, keep: existing?.[group] ?? 0 };
+
+const repeatedBy = ({ existing }: ImportReviewTable, choice: keyof ImportExistingChoiceCounts): number =>
+  EXISTING_GROUPS.reduce((sum, group) => sum + importGroupChoices(existing, group)[choice], 0);
+
+/** Rows of a table whose record is replaced; `counts.update` includes them. */
+export const importReplacedRows = (table: ImportReviewTable): number => repeatedBy(table, 'replace');
 
 /** The filters worth showing: some of the rows, never none nor all of them. */
 export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
   const { counts, existing } = table;
-  const repeated = importRepeatedRows(table);
+  // A repeated row is a warning too, unless it has something to correct.
+  const replaced = importReplacedRows(table);
+  const repeated = repeatedBy(table, 'keep') + repeatedBy(table, 'update') + replaced;
   const byFilter: [ImportRowFilter, number][] = [
     ['error', counts.error],
     ['warning', Math.max(0, counts.warning - repeated)],
@@ -78,13 +91,15 @@ export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
   if (!some.some(([, count]) => count < counts.total)) return [];
   return [
     { id: 'all', label: labels.all, count: counts.total },
-    ...some.map(([id, count]) => ({ id, label: labels[id], count })),
+    ...some.map(([id, count]) => ({ id, label: id === 'update' && replaced > 0 ? labels.changed : labels[id], count })),
   ];
 }
 
 export interface ImportReviewSummary {
   create: number;
   update: number;
+  replace: number;
+  /** Repeated rows left as they are, by what they matched. */
   existing: number;
   possible: number;
   other_store: number;
@@ -109,6 +124,7 @@ export function importReviewSummary(
   const sum: ImportReviewSummary = {
     create: 0,
     update: 0,
+    replace: 0,
     existing: 0,
     possible: 0,
     other_store: 0,
@@ -131,13 +147,13 @@ export function importReviewSummary(
     if (!table.target) continue;
     const { counts, existing } = table;
     sum.create += counts.create;
-    sum.update += counts.update;
-    sum.existing += existing?.existing ?? 0;
-    sum.possible += existing?.possible ?? 0;
-    sum.other_store += existing?.other_store ?? 0;
+    const replaced = importReplacedRows(table);
+    sum.update += counts.update - replaced;
+    sum.replace += replaced;
+    for (const group of EXISTING_GROUPS) sum[group] += importGroupChoices(existing, group).keep;
     sum.errors += counts.error;
     sum.excluded += counts.excluded;
-    sum.skipped += Math.max(0, counts.skip - importRepeatedRows(table));
+    sum.skipped += Math.max(0, counts.skip - repeatedBy(table, 'keep'));
   }
   return sum;
 }

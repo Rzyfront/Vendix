@@ -13,7 +13,7 @@ import type { DropdownAction, FilterConfig, FilterValues } from '../../../../../
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
-import { formatDateOnlyUTC, formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatDateOnlyUTC, formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
 import { OrgFiscalScopeSelectorComponent } from '../../../organization/shared/components/org-fiscal-scope-selector.component';
 import { ReceivedDocumentImportComponent } from './received-document-import.component';
@@ -32,6 +32,7 @@ import {
   receivedInboxLabel, receivedLegalLabel, receivedOcrLabel, receivedTypeLabel,
   receivedDianLabel, receivedDocumentSourceLabel, receivedIsElectronicPos, receivedMobileInboxLabel,
 } from './received-documents-inbox-projection.util';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-received-documents-page', standalone: true,
@@ -60,7 +61,7 @@ import {
             @if (areaView() === 'invoices') {
             <div class="flex w-full min-w-0 flex-wrap items-center gap-2">
               <app-inputsearch class="min-w-0 flex-1 basis-40" placeholder="Buscar proveedor, NIT o número" ariaLabel="Buscar facturas recibidas" [debounceTime]="300" [ngModel]="searchValue()" (ngModelChange)="searchValue.set($event)" (searchChange)="onSearch($event)" (clear)="onSearch('')" />
-              <app-options-dropdown [filters]="filterConfigs" [filterValues]="filterValues()" [actions]="dropdownActions()" [isLoading]="inbox.refreshing()" (filterChange)="onFilterChange($event)" (clearAllFilters)="clearFilters()" (actionClick)="onDropdownAction($event, xmlInput)" />
+              <app-options-dropdown [adaptive]="true" [filters]="filterConfigs" [filterValues]="filterValues()" [actions]="dropdownActions()" [isLoading]="inbox.refreshing()" (filterChange)="onFilterChange($event)" (clearAllFilters)="clearFilters()" (actionClick)="onDropdownAction($event, xmlInput)" />
             </div>
             }
           </div>
@@ -187,7 +188,7 @@ export class ReceivedDocumentsPageComponent {
   readonly pendingStoreSelection = signal<number | null | undefined>(undefined);
   readonly scopeReady = computed(() => !this.requiresStoreSelector() || (this.storeSelectionReady() && this.storeId() != null && this.pendingStoreSelection() === undefined));
   readonly page = computed(() => this.readStoreId(this.routeQueryParams().get('page')) ?? 1);
-  readonly limit = 25;
+  readonly limit = initialPageSize(25);
   readonly search = computed(() => this.routeQueryParams().get('search')?.trim() ?? '');
   readonly searchValue = signal(this.search());
   readonly inboxState = computed(() => this.readChoice(this.routeQueryParams().get('inbox_state'), RECEIVED_INBOX_LABELS) as ReceivedDocumentInboxState | undefined);
@@ -605,7 +606,7 @@ export class ReceivedDocumentsPageComponent {
     return Number.isFinite(date.getTime()) ? formatDateOnlyUTC(date) : 'Fecha inválida';
   }
   formatTimestamp(value: unknown): string {
-    return value ? formatStoreDateTime(String(value), this.timezone()) || 'Fecha inválida' : 'Sin registro';
+    return value ? formatPanelDateTime(String(value), this.timezone()) || 'Fecha inválida' : 'Sin registro';
   }
   formatMoney(row: ReceivedDocument): string {
     const amount = row?.total_amount;

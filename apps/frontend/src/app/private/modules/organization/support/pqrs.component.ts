@@ -6,7 +6,7 @@ import {
   DestroyRef,
   effect,
 } from '@angular/core';
-import { CommonModule, DatePipe } from '@angular/common';
+import { CommonModule } from '@angular/common';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, of } from 'rxjs';
@@ -24,6 +24,7 @@ import type {
   DropdownAction,
 } from '../../../../shared/components';
 import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sticky-header.component';
+import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Org-admin PQR list page.
@@ -41,8 +42,8 @@ import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sti
   selector: 'app-orgadmin-pqrs',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
-    DatePipe,
     IconComponent,
     StatsComponent,
     StickyHeaderComponent,
@@ -178,7 +179,7 @@ import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sti
                   {{ statusLabel(t.status) }}
                 </span>
               </td>
-              <td class="muted">{{ t.created_at | date: 'shortDate' }}</td>
+              <td class="muted">{{ t.created_at | panelDate: 'shortDate' }}</td>
             </tr>
             } @empty {
             <tr>

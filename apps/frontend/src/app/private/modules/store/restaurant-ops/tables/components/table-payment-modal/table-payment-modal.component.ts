@@ -1,5 +1,4 @@
 import { Component, computed, effect, inject, input, output, signal, viewChild } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import {
   ModalComponent,
   ButtonComponent,
@@ -9,6 +8,7 @@ import {
 import type { PaymentSubmit } from '../../../../../../../shared/components/index';
 import type { PaymentLeg } from '../../../../../../../shared/components/payment-collector/payment-collector.model';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
+import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
 import { PosSellerCodeService } from '../../../../pos/services/pos-seller-code.service';
@@ -17,6 +17,7 @@ import {
   PaymentPendingView,
   TablePaymentLeg,
 } from '../../interfaces/table.interface';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Restaurant Suite — table checkout / payment-confirmation modal.
@@ -127,7 +128,7 @@ export type TablePaymentMode = 'pos' | 'confirm';
   selector: 'app-table-payment-modal',
   standalone: true,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     ModalComponent,
     ButtonComponent,
     IconComponent,
@@ -160,6 +161,10 @@ export class TablePaymentModalComponent {
   private readonly settingsFacade = inject(StoreSettingsFacade);
   /** Política de propina configurada; el `allowTip` del contexto es el techo. */
   protected readonly tipPolicy = this.settingsFacade.tipPolicy;
+  /** «Teclado táctil» de la tienda: la misma regla en todos los cobros. */
+  protected readonly showOnscreenKeypad = computed(() =>
+    isOnscreenKeypadEnabled(this.settingsFacade.pos()),
+  );
   readonly tableName = input<string>('');
   /** Orden de la mesa: muestra su vendedor o pide el código si no tiene. */
   readonly orderId = input<number | null>(null);

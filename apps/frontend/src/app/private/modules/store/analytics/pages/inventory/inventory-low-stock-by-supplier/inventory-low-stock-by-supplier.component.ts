@@ -27,7 +27,6 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import {
   OptionsDropdownComponent} from '../../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
-  DropdownAction,
   FilterConfig,
   FilterValues} from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 
@@ -36,6 +35,8 @@ import { LowStockBySupplierAnalyticsEnvelope } from '../../../interfaces/low-sto
 import { getViewsByCategory, AnalyticsView } from '../../../config/analytics-registry';
 import { AnalyticsCardComponent } from '../../../components/analytics-card/analytics-card.component';
 import { truncateLabel, compactCountAxis } from '../../../../../../../shared/utils/chart-labels.util';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../components/export-button/export-button.component';
 
 type TabId = 'summary' | 'by-supplier' | 'by-category' | 'history';
 
@@ -61,6 +62,7 @@ type TabId = 'summary' | 'by-supplier' | 'by-category' | 'history';
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     FormsModule,
     CardComponent,
@@ -77,6 +79,7 @@ type TabId = 'summary' | 'by-supplier' | 'by-category' | 'history';
   styleUrls: ['./inventory-low-stock-by-supplier.component.scss'],
 })
 export class InventoryLowStockBySupplierComponent {
+  private readonly downloads = inject(ReportDownloadService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
   private readonly toastService = inject(ToastService);
@@ -626,27 +629,11 @@ export class InventoryLowStockBySupplierComponent {
     const categoryId = this.categoryId();
     if (categoryId !== null) query['category_id'] = categoryId;
 
-    this.exporting.set(true);
-    this.analyticsService
-      .exportLowStockBySupplier(query)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `stock_bajo_por_proveedor_${new Date()
-            .toISOString()
-            .slice(0, 10)}.xlsx`;
-          a.click();
-          window.URL.revokeObjectURL(url);
-          this.exporting.set(false);
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toastService.error('No se pudo exportar el reporte');
-        },
-      });
+    this.downloads.download(
+      this.analyticsService.exportReport('inventory/low-stock-by-supplier', query),
+      { base: 'stock_bajo_por_proveedor' },
+      this.exporting,
+    );
   }
 
   // ─── KPI getters ───────────────────────────────────────────────────────────
@@ -713,7 +700,7 @@ export class InventoryLowStockBySupplierComponent {
   readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
       key: 'date_range',
-      type: 'date-range',
+      type: 'date-range', calendar: true, withTime: true,
       label: 'Período',
     },
     {
@@ -762,18 +749,6 @@ export class InventoryLowStockBySupplierComponent {
   });
 
   /**
-   * Acción del dropdown: el botón "Exportar XLSX" suelto del header
-   * original ahora vive aquí.
-   */
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
-
-  /**
    * Handler unificado del dropdown. Reconstruye los signals locales
    * (`dateFrom`, `dateTo`, `supplierId`, `categoryId`) desde las keys
    * emitidas por el componente y refresca el envelope.
@@ -819,9 +794,4 @@ export class InventoryLowStockBySupplierComponent {
     this.refresh();
   }
 
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportXlsx();
-    }
-  }
 }

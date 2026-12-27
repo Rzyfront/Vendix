@@ -3,7 +3,7 @@
   "name": "conciliar-banco",
   "description": "Cruzar automáticamente una conciliación bancaria abierta, explicar la diferencia entre extracto y libros antes de seguir y demostrar el saldo conciliado.",
   "metadata": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "owner": "vendix-domain-maintainers",
     "industry": [
       "all"
@@ -15,7 +15,7 @@
         "version": "1"
       },
       {
-        "name": "get_account_ledger",
+        "name": "get_subsidiary_ledger",
         "version": "1"
       },
       {
@@ -76,13 +76,14 @@
       {
         "id": "ledger",
         "section": "discrepancy-preflight",
-        "tool": "get_account_ledger",
+        "tool": "get_subsidiary_ledger",
         "instruction": "Si queda diferencia: leer el auxiliar del banco para hallar la causa.",
         "depends_on": [
           "list"
         ],
         "approval": "none",
         "arguments": {
+          "view": "balances",
           "account_code": "${inputs.account_code}"
         }
       },

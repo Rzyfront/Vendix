@@ -1210,3 +1210,22 @@ export type _NoMissingBulkEditFields = AssertNever<
 export type _NoExtraBulkEditFields = AssertNever<
   Exclude<CoveredBulkEditFieldKeys, BulkEditableFieldKey>
 >;
+
+/** T37.5 — cambiar impuestos en lista es del dueño y del contador. */
+export const TAX_FIELD_LOCKED_REASON =
+  'Solo el dueño o el contador pueden cambiar impuestos de varios productos.';
+
+export function lockTaxField(
+  groups: readonly BulkEditVisibleGroup[],
+  canApproveTaxes: boolean,
+): BulkEditVisibleGroup[] {
+  if (canApproveTaxes) return [...groups];
+  return groups.map((group) => ({
+    ...group,
+    fields: group.fields.map((field) =>
+      field.key === 'tax_category_action'
+        ? { ...field, lockedReason: TAX_FIELD_LOCKED_REASON }
+        : field,
+    ),
+  }));
+}

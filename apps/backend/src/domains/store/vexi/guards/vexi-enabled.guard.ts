@@ -57,7 +57,7 @@ export class VexiEnabledGuard implements CanActivate {
     if (settings?.vex?.enabled !== true) {
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_004,
-        'Vex está desactivado para esta tienda. Un propietario o administrador puede activarlo en Configuración → Agentes IA.',
+        'Vex está desactivado para esta tienda. Un propietario o administrador puede activarlo en Configuración → Inteligencia artificial.',
       );
     }
 

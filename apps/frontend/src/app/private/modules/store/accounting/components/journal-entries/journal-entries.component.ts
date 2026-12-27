@@ -40,6 +40,7 @@ import {
 } from '../../../../../../shared/components/index';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { openDocumentFromQuery } from '../../../../../../shared/utils/open-document-from-query.util';
+import { reloadOnPageSizeChange } from '../../../../../../shared/utils/panel-reading.util';
 
 interface EntryStats {
   total: number;
@@ -416,6 +417,7 @@ export class JournalEntriesComponent {
     this.store.dispatch(AccountingActions.loadEntries());
     // Deep link of the undo of an import: `?entryId=` opens that entry.
     openDocumentFromQuery('entryId', (id) => this.accountingService.getJournalEntry(id), (entry) => this.viewEntry(entry));
+    reloadOnPageSizeChange(() => this.store.dispatch(AccountingActions.loadEntries()));
     this.accountingService
       .getEntrySourceSummary()
       .pipe(takeUntilDestroyed(this.destroyRef))

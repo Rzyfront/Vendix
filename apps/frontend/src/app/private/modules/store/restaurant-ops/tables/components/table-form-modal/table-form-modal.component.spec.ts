@@ -9,6 +9,7 @@ import {
   StoreUserMultiSelectComponent,
   ToastService,
 } from '../../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import {
   StoreUserLookupService,
   StoreUserOption,
@@ -156,5 +157,80 @@ describe('TableFormModalComponent — editar mesa con meseros asignados', () => 
       'Mesero 21',
       'Mesero 34',
     ]);
+  });
+});
+
+/**
+ * QUI-1386 — como administrador, quiero ver qué mesas se van a crear antes de
+ * crearlas en grupo.
+ */
+describe('TableFormModalComponent — vista previa del grupo', () => {
+  let fixture: ComponentFixture<TableFormModalComponent>;
+  let component: TableFormModalComponent;
+  let service: jasmine.SpyObj<TablesService>;
+
+  beforeEach(async () => {
+    jasmine.clock().install();
+    // `debounceTime` compara con Date.now(): la fecha debe avanzar con el reloj.
+    jasmine.clock().mockDate(new Date('2026-12-24T12:00:00Z'));
+    service = jasmine.createSpyObj<TablesService>('TablesService', ['previewBulk', 'bulkCreate']);
+    service.previewBulk.and.returnValue(
+      of({ first_name: 'Mesa 51', last_name: 'Mesa 60', continues_after: 'Mesa 50' }),
+    );
+    await TestBed.configureTestingModule({
+      imports: [TableFormModalComponent],
+      providers: [
+        { provide: TablesService, useValue: service },
+        { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
+        { provide: StoreUserLookupService, useValue: { search: () => of([]), getById: () => of(null) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyFormatStyle: () => 'comma_dot', currencyDecimals: () => 0 },
+        },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(TableFormModalComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('isOpen', true);
+    settle();
+  });
+
+  afterEach(() => jasmine.clock().uninstall());
+
+  const settle = (): void => {
+    fixture.detectChanges();
+    jasmine.clock().tick(300);
+    fixture.detectChanges();
+  };
+  const preview = (): string | undefined =>
+    fixture.nativeElement
+      .querySelector('[data-testid="bulk-preview"]')
+      ?.textContent.replace(/\s+/g, ' ')
+      .trim();
+
+  it('una sola mesa no pide nombres; un grupo muestra del primero al último', () => {
+    expect(service.previewBulk).not.toHaveBeenCalled();
+    component.form.patchValue({ name: 'Mesa', quantity: 10 });
+    settle();
+    expect(service.previewBulk).toHaveBeenCalledOnceWith(10, 'Mesa');
+    expect(preview()).toBe('Se crearán Mesa 51 a Mesa 60. Ya existe hasta Mesa 50.');
+  });
+
+  it('un doble clic crea un solo grupo, con los nombres que se vieron', () => {
+    const pending = new Subject<never>();
+    service.bulkCreate.and.returnValue(pending);
+    component.form.patchValue({ quantity: 10 });
+    settle();
+    component.onSubmit();
+    component.onSubmit();
+    expect(service.bulkCreate).toHaveBeenCalledTimes(1);
+    expect(service.bulkCreate.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ quantity: 10, expected_first_name: 'Mesa 51' }),
+    );
+
+    // Otra persona creó mesas: se vuelven a pedir los nombres.
+    pending.error('Las mesas de la tienda acaban de cambiar.');
+    settle();
+    expect(service.previewBulk).toHaveBeenCalledTimes(2);
   });
 });

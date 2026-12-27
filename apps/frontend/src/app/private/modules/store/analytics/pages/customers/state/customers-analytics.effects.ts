@@ -8,6 +8,8 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import * as CustomersActions from './customers-analytics.actions';
 import { selectDateRange, selectGranularity } from './customers-analytics.selectors';
 import { CustomersAnalyticsQueryDto } from '../../../interfaces/customers-analytics.interface';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
 
 @Injectable()
 export class CustomersAnalyticsEffects {
@@ -15,6 +17,8 @@ export class CustomersAnalyticsEffects {
   private store = inject(Store);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
+  private dateRangeSync = inject(DateRangeSyncService);
+  private downloads = inject(ReportDownloadService);
 
   loadSummary$ = createEffect(() =>
     this.actions$.pipe(
@@ -90,6 +94,16 @@ export class CustomersAnalyticsEffects {
     ),
   );
 
+  /** El período elegido aquí sigue puesto en las demás vistas del módulo. */
+  shareRange$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(CustomersActions.setDateRange),
+        tap(({ dateRange }) => this.dateRangeSync.setDateRange(dateRange)),
+      ),
+    { dispatch: false },
+  );
+
   filterChanged$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -114,23 +128,12 @@ export class CustomersAnalyticsEffects {
         const query: CustomersAnalyticsQueryDto = {
           date_range: dateRange,
         };
-        return this.analyticsService.exportCustomersAnalytics(query).pipe(
-          tap((blob) => {
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `clientes_${new Date().toISOString().split('T')[0]}.xlsx`;
-            a.click();
-            window.URL.revokeObjectURL(url);
-            this.toastService.success('Reporte de clientes exportado correctamente');
-          }),
-          map(() => CustomersActions.exportCustomersReportSuccess()),
-          catchError((error) =>
-            of(CustomersActions.exportCustomersReportFailure({
-              error: error.error?.message || error.message || 'Error al exportar el reporte',
-            })),
-          ),
-        );
+        return this.downloads
+          .file(this.analyticsService.exportReport('customers', query), {
+            base: 'clientes',
+            range: dateRange,
+          })
+          .pipe(map(() => CustomersActions.exportCustomersReportSuccess()));
       }),
     ),
   );
@@ -142,7 +145,6 @@ export class CustomersAnalyticsEffects {
           CustomersActions.loadCustomersSummaryFailure,
           CustomersActions.loadCustomersTrendsFailure,
           CustomersActions.loadTopCustomersFailure,
-          CustomersActions.exportCustomersReportFailure,
         ),
         tap(({ error }) => this.toastService.error(error)),
       ),

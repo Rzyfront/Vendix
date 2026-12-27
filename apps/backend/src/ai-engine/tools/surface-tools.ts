@@ -1,3 +1,5 @@
+import { isReadManyResult } from './read-many';
+
 /**
  * Tools that exist only on the Vex surface (/admin/vex).
  *
@@ -80,6 +82,21 @@ export const TEMPLATE_DESIGN_READ_TOOLS: ReadonlySet<string> = new Set([
   'vex_email_read',
   'vex_wa_template_read',
 ]);
+
+/**
+ * Lists the model must see whole to ask everything in one round: behind a block
+ * reference, a 100-product count costs up to 8 extra reads. The tool caps its
+ * own rows; past this size the usual compaction applies.
+ */
+const WHOLE_LIST_READ_TOOLS: ReadonlySet<string> = new Set(['find_products']);
+export const WHOLE_LIST_MAX_CHARS = 16_000;
+
+export function isWholeListRead(toolName: string, result: string): boolean {
+  return (
+    result.length <= WHOLE_LIST_MAX_CHARS &&
+    (WHOLE_LIST_READ_TOOLS.has(toolName) || isReadManyResult(result))
+  );
+}
 
 /**
  * Tool arguments with the conversation the turn owns. `remember` loses any

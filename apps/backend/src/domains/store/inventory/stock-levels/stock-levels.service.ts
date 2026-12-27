@@ -289,6 +289,24 @@ export class StockLevelsService {
     return rows.map((row) => this.decorateUoM(row));
   }
 
+  /**
+   * Bodega a la que se limita `findAll`/`getStockAlerts` cuando no se pide una,
+   * o `null` si muestran todas. Para que quien responde diga qué está viendo.
+   */
+  async getImplicitLocationForAgent(
+    kind: 'pos' | 'low_stock_alerts',
+  ): Promise<{ id: number; name: string } | null> {
+    const { location_id } = await this.resolveScopedLocationFilter(
+      undefined,
+      kind,
+    );
+    if (!location_id) return null;
+    return this.prisma.inventory_locations.findFirst({
+      where: { id: location_id },
+      select: { id: true, name: true },
+    });
+  }
+
   async findByProduct(productId: number, query: StockLevelQueryDto) {
     const locationFilter = await this.resolveScopedLocationFilter(
       query.location_id,

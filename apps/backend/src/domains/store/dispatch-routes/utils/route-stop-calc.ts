@@ -42,6 +42,8 @@ export interface RouteStopNoteInput {
    * eso pesa MÁS que el `needs_collection` congelado de la remisión.
    */
   order?: RouteStopOrderInput | null;
+  /** Several remisiones of one order share its balance (QUI-1376). */
+  order_id?: number | null;
 }
 
 /** Per-stop sequence/flag input (mirrors CreateDispatchRouteStopDto subset). */
@@ -67,6 +69,33 @@ export interface RouteStopData {
   credit_amount: number;
   notes: string | null;
 }
+
+/** A stop already on the route, for {@link computeRouteTotals}. */
+export interface PersistedRouteStop {
+  dispatch_note_id: number;
+  is_prepaid: boolean;
+  status?: string | null;
+  result?: string | null;
+  collected_amount?: unknown;
+  anticipo_amount?: unknown;
+  withholding_amount?: unknown;
+  partial_collection_mode?: string | null;
+  undelivered_amount?: unknown;
+}
+
+/** Columns of a stop that {@link computeRouteTotals} reads. */
+export const ROUTE_TOTALS_STOP_SELECT = {
+  dispatch_note_id: true,
+  stop_sequence: true,
+  is_prepaid: true,
+  status: true,
+  result: true,
+  collected_amount: true,
+  anticipo_amount: true,
+  withholding_amount: true,
+  partial_collection_mode: true,
+  undelivered_amount: true,
+} as const;
 
 /** Aggregated route totals derived from the resolved stops. */
 export interface RouteTotals {
@@ -94,6 +123,10 @@ export interface ReconciliationStopInput {
   partial_collection_mode?: 'full' | 'delivered_only' | null;
   /** QUI-1127 — value of the undelivered lines of a partial stop. */
   undelivered_amount?: number | string | null;
+  withholding_amount?: number | string | null;
+  /** Live balance of the linked order (what it still owes now). */
+  order_remaining_balance?: number | string | null;
+  order_id?: number | null;
 }
 
 /** Persisted route totals reused verbatim when the route is already closed. */
@@ -118,7 +151,7 @@ export interface ReconciliationStop {
 
 /** Structured reconciliation summary for a dispatch route. */
 export interface RouteReconciliation {
-  /** Sum of grand_total for NON-prepaid stops (the COD target). */
+  /** Money the driver must bring (see `deriveExpectedCollection`). */
   total_to_collect: number;
   /** Sum of collected_amount + anticipo_amount for NON-prepaid stops. */
   total_collected: number;
@@ -149,33 +182,93 @@ const SETTLED_RESULTS: ReadonlySet<string> = new Set([
   'released',
 ]);
 
+/** The remisión was not delivered: it neither collects nor counts as prepaid. */
+const isUndeliveredResult = (result?: string | null): boolean =>
+  result === 'rejected' || result === 'released';
+
 /**
- * Amount a stop is expected to collect, from its note total.
+ * Money a stop is expected to bring, from its note total.
  *
- * Only a PARTIAL stop whose collection mode is `delivered_only` expects less
- * than the note total: `grand_total - undelivered_amount` (never negative).
- * Every other stop (delivered, rejected, 'full' partial, historical partial
- * with mode NULL) expects the full `grand_total`.
+ * - A rejected or released stop was not delivered: it expects nothing.
+ * - A PARTIAL stop whose collection mode is `delivered_only` expects
+ *   `grand_total - undelivered_amount` (never negative); any other stop, the
+ *   whole `grand_total`.
+ * - With the live order balance, what was paid BEFORE the route is not
+ *   expected again: never more than what the stop settled plus what the order
+ *   still owes.
+ * - What the customer withheld is not money the driver brings.
  */
 export function deriveExpectedCollection(stop: {
   grand_total?: number | string | null;
   result?: string | null;
   partial_collection_mode?: string | null;
   undelivered_amount?: number | string | null;
+  /** `orders.remaining_balance` now; absent = unknown. */
+  order_remaining_balance?: number | string | null;
+  collected_amount?: number | string | null;
+  anticipo_amount?: number | string | null;
+  withholding_amount?: number | string | null;
 }): number {
-  const grand_total = Number(stop.grand_total || 0);
+  if (isUndeliveredResult(stop.result)) return 0;
+  const cents = (value: number | string | null | undefined) =>
+    Math.round(Number(value || 0) * 100);
+  const withheld = cents(stop.withholding_amount);
+  let owed = cents(stop.grand_total);
   if (
     stop.result === 'partial' &&
     stop.partial_collection_mode === 'delivered_only'
   ) {
-    return (
-      Math.max(
-        0,
-        Math.round((grand_total - Number(stop.undelivered_amount || 0)) * 100),
-      ) / 100
+    owed -= cents(stop.undelivered_amount);
+  }
+  if (stop.order_remaining_balance != null) {
+    owed = Math.min(
+      owed,
+      cents(stop.collected_amount) +
+        cents(stop.anticipo_amount) +
+        withheld +
+        Math.max(cents(stop.order_remaining_balance), 0),
     );
   }
-  return grand_total;
+  return Math.max(owed - withheld, 0) / 100;
+}
+
+/**
+ * {@link deriveExpectedCollection} of every stop of ONE route (0 for the
+ * prepaid ones). The balance belongs to the order, not to the remisión: several
+ * stops of one order share it, so an advance is discounted once and the same
+ * balance is never expected twice. Settled stops take their part first.
+ */
+export function deriveRouteExpected(
+  stops: ReadonlyArray<
+    Parameters<typeof deriveExpectedCollection>[0] & {
+      is_prepaid: boolean;
+      order_id?: number | null;
+    }
+  >,
+): number[] {
+  const left = new Map<number, number>();
+  const expected = stops.map(() => 0);
+  const isSettled = (i: number) => stops[i].result != null;
+  const order = stops.map((_, i) => i).filter((i) => !stops[i].is_prepaid);
+  for (const i of [...order.filter(isSettled), ...order.filter((i) => !isSettled(i))]) {
+    const stop = stops[i];
+    if (stop.order_id == null || stop.order_remaining_balance == null) {
+      expected[i] = deriveExpectedCollection(stop);
+      continue;
+    }
+    const available =
+      left.get(stop.order_id) ?? Math.max(Number(stop.order_remaining_balance), 0);
+    expected[i] = deriveExpectedCollection({
+      ...stop,
+      order_remaining_balance: available,
+    });
+    const from_balance = Math.max(
+      expected[i] - Number(stop.collected_amount || 0) - Number(stop.anticipo_amount || 0),
+      0,
+    );
+    left.set(stop.order_id, Math.round((available - from_balance) * 100) / 100);
+  }
+  return expected;
 }
 
 /**
@@ -185,7 +278,7 @@ export function deriveExpectedCollection(stop: {
  * (`is_prepaid` excludes a stop from collection) consistently with
  * `computeRouteTotals` / `resolveIsPrepaid` so projection and persistence agree.
  *
- * - `expected`/`total_to_collect` derive from grand_total of non-prepaid stops.
+ * - `expected`/`total_to_collect`: {@link deriveRouteExpected}.
  * - `collected`/`total_collected` mirror `close()`'s definition
  *   (collected_amount + anticipo_amount) for non-prepaid stops.
  * - For a CLOSED route, `total_collected` and `variance` are taken from the
@@ -200,22 +293,17 @@ export function buildRouteReconciliation(
     persisted?: ReconciliationPersistedTotals | null;
   },
 ): RouteReconciliation {
-  const by_stop: ReconciliationStop[] = stops.map((stop) => {
-    const grand_total = Number(stop.dispatch_note_grand_total || 0);
+  const expected = deriveRouteExpected(
+    stops.map((stop) => ({ ...stop, grand_total: stop.dispatch_note_grand_total })),
+  );
+  const by_stop: ReconciliationStop[] = stops.map((stop, i) => {
     const collected =
       Number(stop.collected_amount || 0) + Number(stop.anticipo_amount || 0);
     return {
       stop_sequence: stop.stop_sequence,
       dispatch_note_id: stop.dispatch_note_id,
       is_prepaid: stop.is_prepaid,
-      expected: stop.is_prepaid
-        ? 0
-        : deriveExpectedCollection({
-            grand_total,
-            result: stop.result,
-            partial_collection_mode: stop.partial_collection_mode,
-            undelivered_amount: stop.undelivered_amount,
-          }),
+      expected: expected[i],
       collected,
       result: stop.result,
       settled: stop.result != null && SETTLED_RESULTS.has(stop.result),
@@ -226,7 +314,7 @@ export function buildRouteReconciliation(
 
   const total_to_collect = nonPrepaid.reduce((sum, s) => sum + s.expected, 0);
   const total_prepaid = stops
-    .filter((s) => s.is_prepaid)
+    .filter((s) => s.is_prepaid && !isUndeliveredResult(s.result))
     .reduce((sum, s) => sum + Number(s.dispatch_note_grand_total || 0), 0);
 
   const projected_collected = nonPrepaid.reduce(
@@ -356,30 +444,37 @@ export function buildStopsData(
 }
 
 /**
- * Compute route totals from resolved stop data.
+ * Compute route totals from resolved stop data (route created or stops added).
+ * Same rules as {@link aggregateRouteTotals}: what was paid before the route is
+ * not expected, from the first moment (QUI-1376).
  *
- * - `total_to_collect`: sum of `grand_total` for stops where `is_prepaid === false`.
- * - `total_prepaid`: sum of `grand_total` for stops where `is_prepaid === true`.
- *
- * Mirrors the reduce logic in `DispatchRoutesService.create()`.
+ * `existing`: stops already on the route, with what was settled on them.
  */
 export function computeRouteTotals(
-  stopsData: RouteStopData[],
+  stopsData: ReadonlyArray<RouteStopData>,
   notesById: ReadonlyMap<number, RouteStopNoteInput>,
+  existing: ReadonlyArray<PersistedRouteStop> = [],
 ): RouteTotals {
-  const sumGrandTotal = (predicate: (stop: RouteStopData) => boolean): number =>
-    stopsData
-      .filter(predicate)
-      .reduce(
-        (sum, stop) =>
-          sum + Number(notesById.get(stop.dispatch_note_id)?.grand_total || 0),
-        0,
-      );
-
-  return {
-    total_to_collect: sumGrandTotal((s) => !s.is_prepaid),
-    total_prepaid: sumGrandTotal((s) => s.is_prepaid),
-  };
+  const { total_to_collect, total_prepaid } = aggregateRouteTotals(
+    [...existing, ...stopsData].map((stop: PersistedRouteStop) => {
+      const note = notesById.get(stop.dispatch_note_id);
+      return {
+        is_prepaid: note
+          ? deriveStopIsPrepaid({ ...stop, dispatch_note: note })
+          : stop.is_prepaid,
+        result: stop.result,
+        collected_amount: Number(stop.collected_amount ?? 0),
+        anticipo_amount: Number(stop.anticipo_amount ?? 0),
+        withholding_amount: Number(stop.withholding_amount ?? 0),
+        partial_collection_mode: stop.partial_collection_mode,
+        undelivered_amount: Number(stop.undelivered_amount ?? 0),
+        dispatch_note_grand_total: note?.grand_total,
+        order_id: note?.order_id,
+        order_remaining_balance: note?.order?.remaining_balance,
+      };
+    }),
+  );
+  return { total_to_collect, total_prepaid };
 }
 
 /**
@@ -396,7 +491,7 @@ export interface RouteLiveTotals {
   total_withholdings: number;
   total_credit: number;
   total_prepaid: number;
-  /** Sum of grand_total of non-prepaid stops (the COD target). */
+  /** Money the driver must bring (see `deriveExpectedCollection`). */
   total_to_collect: number;
 }
 
@@ -487,7 +582,7 @@ export function derivePendingAmount(stop: DerivableStopInput): number {
  *   nothing else (they don't add to `total_to_collect`, `total_collected`, etc.).
  * - `total_collected` = sum(collected_amount + anticipo_amount) over non-prepaid.
  * - `total_credit` / `total_withholdings` / `total_changes` mirror `close()`.
- * - `total_to_collect` = sum(grand_total) over non-prepaid stops.
+ * - `total_to_collect` = sum of {@link deriveRouteExpected}.
  *
  * Pure function: stops in, totals out. No Prisma. Safe to call from any layer.
  */
@@ -504,6 +599,8 @@ export function aggregateRouteTotals<
     result?: string | null;
     partial_collection_mode?: string | null;
     undelivered_amount?: number | string | null;
+    order_remaining_balance?: number | string | null;
+    order_id?: number | null;
   },
 >(stops: ReadonlyArray<T>): RouteLiveTotals {
   const sum = (
@@ -513,19 +610,13 @@ export function aggregateRouteTotals<
     stops.filter(pred).reduce((acc, s) => acc + Number(pick(s) || 0), 0);
 
   const total_prepaid = sum(
-    (s) => s.is_prepaid,
+    (s) => s.is_prepaid && !isUndeliveredResult(s.result),
     (s) => s.dispatch_note_grand_total,
   );
-  const total_to_collect = sum(
-    (s) => !s.is_prepaid,
-    (s) =>
-      deriveExpectedCollection({
-        grand_total: s.dispatch_note_grand_total,
-        result: s.result,
-        partial_collection_mode: s.partial_collection_mode,
-        undelivered_amount: s.undelivered_amount,
-      }),
-  );
+  const total_to_collect =
+    deriveRouteExpected(
+      stops.map((s) => ({ ...s, grand_total: s.dispatch_note_grand_total })),
+    ).reduce((acc, amount) => acc + Math.round(amount * 100), 0) / 100;
   const total_collected = sum(
     (s) => !s.is_prepaid,
     (s) => Number(s.collected_amount || 0) + Number(s.anticipo_amount || 0),

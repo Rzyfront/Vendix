@@ -45,6 +45,7 @@ import {
     selectProfileTemplatesError,
     selectProfileTemplatesLoading,
 } from '../../state/selectors/invoice-profile.selectors';
+import { panelHour, reloadOnPageSizeChange } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Qué plantilla DIAN se recomienda según la industria de la tienda.
@@ -1040,6 +1041,7 @@ export class InvoiceProfilesPageComponent {
         // Carga inicial. En el constructor y no en `ngOnInit`: el componente es
         // standalone y lazy, así que se instancia cuando la ruta se activa.
         this.store.dispatch(ProfileActions.loadProfiles({}));
+        reloadOnPageSizeChange(() => this.store.dispatch(ProfileActions.loadProfiles({})));
 
         // PANEL DE SALUD F.13 — primera consulta y reconsultas.
         // El disparador es la FIRMA del listado (id:versión:estado por perfil):
@@ -1344,12 +1346,12 @@ export class InvoiceProfilesPageComponent {
         if (!iso) return '-';
         const date = new Date(iso);
         if (Number.isNaN(date.getTime())) return '-';
-        return date.toLocaleString('es-CO', {
+        return date.toLocaleString('es-CO', panelHour({
             day: '2-digit',
             month: '2-digit',
             year: 'numeric',
             hour: '2-digit',
             minute: '2-digit',
-        });
+        }));
     }
 }

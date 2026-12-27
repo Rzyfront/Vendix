@@ -1006,4 +1006,123 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(await db().categories.findUniqueOrThrow({ where: { id: category.id } })).toEqual(category);
     expect(await db().brands.findUniqueOrThrow({ where: { id: brand.id } })).toEqual(brand);
   });
+
+  // ─── u5-24 · buscar repetidos sin comparar uno por uno ──────────────────
+
+  it('una lista larga encuentra lo mismo que cada fila sola: tildes, dígito de verificación, razón social, correo en mayúsculas y otra organización', async () => {
+    const [a, b] = [await createStore('A'), await createStore('B')];
+    const { computeNitDv } = await import('@common/utils/nit.util');
+    const [plainNit, dottedNit, otherNit] = [nit(), nit(), nit()];
+    const tag = uid();
+    await customer(a, { first_name: 'José', last_name: 'Ñáñez' });
+    await customer(a, { first_name: 'X', last_name: '-', legal_name: `Café ${tag} S.A.S.`, document_type: 'NIT', document_number: plainNit });
+    await customer(a, { document_type: 'CC', document_number: `CE${tag}`, email: `Mayus-${tag}@Harness.test` });
+    // Staff of the organization: not a customer, but the email is taken.
+    await db().users.create({
+      data: { organization_id: a.organization_id, username: `emp-${tag}`, email: `Empleado-${tag}@harness.test`, first_name: 'E', last_name: 'M', password: 'x', state: 'active' },
+    });
+    await customer(b, { email: `ajeno-${tag}@harness.test`, document_type: 'NIT', document_number: otherNit });
+    const fields = ['document_number', 'first_name', 'last_name', 'legal_name', 'email', 'person_type'];
+    const list: Cells[] = [
+      ['', 'jose', 'ÑAÑEZ', '', '', ''],
+      [`${plainNit}-${computeNitDv(plainNit)}`, '', '', 'Otra razón', '', 'JURIDICA'],
+      ['', '', '', `CAFE ${tag} S.A.S.`, '', 'JURIDICA'],
+      [`ce${tag}`, 'Uno', 'Dos', '', '', ''],
+      ['', 'Tres', 'Cuatro', '', `MAYUS-${tag}@harness.TEST`, ''],
+      ['', 'Cinco', 'Seis', '', `EMPLEADO-${tag}@harness.test`, ''],
+      ['', 'Siete', 'Ocho', '', `ajeno-${tag}@harness.test`, ''],
+      [otherNit, '', '', 'De la otra', '', 'JURIDICA'],
+      ...Array.from({ length: 12 }, (_, i): Cells => [nit(), `Nuevo ${tag}`, `N${i}`, '', `nuevo-${tag}-${i}@harness.test`, '']),
+    ];
+    const said = (row: StagingRowView) => [states([row])[0], codes(row)];
+    const whole = (await rowsOf(a, await preview(a, 'customers', fields, list))).map(said);
+    const alone: unknown[] = [];
+    for (const cells of list) alone.push(said((await rowsOf(a, await preview(a, 'customers', fields, [cells])))[0]));
+    expect(whole).toEqual(alone);
+    expect(whole.slice(0, 8).map(([state]) => state)).toEqual(['skip:name', 'skip:document', 'skip:name', 'skip:document', 'skip:email', 'error', 'create', 'create']);
+    expect(whole[5][1]).toContain('email_in_use');
+
+    const code = `Cód-${tag}`;
+    await db().suppliers.createMany({
+      data: [
+        { organization_id: a.organization_id, store_id: a.store_id, name: 'Panadería Ñandú', code, tax_id: `${dottedNit.replace(/(\d{3})(\d{3})(\d{3})/, '$1.$2.$3')}-${computeNitDv(dottedNit)}` },
+        { organization_id: b.organization_id, store_id: b.store_id, name: 'Ajeno', code: `AJ-${tag}`, tax_id: otherNit },
+      ],
+    });
+    const vendors: Cells[] = [
+      [code.toUpperCase(), 'Uno', ''],
+      [`N1-${tag}`, 'Dos', dottedNit],
+      ['', 'panaderia  ñandu', ''],
+      [`aj-${tag}`, 'Tres', otherNit],
+      ...Array.from({ length: 12 }, (_, i): Cells => [`P${i}-${tag}`, `Proveedor ${tag} ${i}`, nit()]),
+    ];
+    const vendorsWhole = (await rowsOf(a, await preview(a, 'suppliers', ['code', 'name', 'tax_id'], vendors))).map(said);
+    const vendorsAlone: unknown[] = [];
+    for (const cells of vendors) vendorsAlone.push(said((await rowsOf(a, await preview(a, 'suppliers', ['code', 'name', 'tax_id'], [cells])))[0]));
+    expect(vendorsWhole).toEqual(vendorsAlone);
+    expect(vendorsWhole.slice(0, 4).map(([state]) => state)).toEqual(['skip:code', 'skip:nit', 'skip:name', 'create']);
+  });
+
+  it.each([
+    { target: 'suppliers' as const, fields: ['code', 'name'], cells: (key: string): Cells => [key, 'Nombre'] },
+    { target: 'products' as const, fields: ['sku', 'name', 'base_price'], cells: (key: string): Cells => [key, `Nombre ${key}`, 1] },
+    { target: 'customers' as const, fields: ['document_number', 'document_type', 'first_name'], cells: (key: string): Cells => [key, 'PA', 'Nombre'] },
+  ])('$target: el registro de cada llave es el mismo en una página larga y fila por fila, solo de su tienda y sin comodines', async ({ target, fields, cells }) => {
+    const [a, b] = [await createStore('A'), await createStore('B')];
+    const tag = uid().toUpperCase();
+    const save = async (store: SpecStore, key: string): Promise<number> => {
+      if (target === 'products') return (await product(store, { sku: key })).id;
+      if (target === 'customers') return (await customer(store, { document_type: 'PA', document_number: key })).id;
+      return (await db().suppliers.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: key, code: key } })).id;
+    };
+    const saved: number[] = [];
+    for (let i = 0; i < 12; i += 1) saved.push(await save(a, `K${tag}X${i}`));
+    await save(b, `OTRA${tag}`);
+    // `_` is any letter for ILIKE, and never a match here.
+    const keys = [...saved.map((_, i) => `k${tag.toLowerCase()}x${i}`), `OTRA${tag}`, `K${tag}_1`];
+    const p = await preview(a, target, fields, keys.map(cells));
+    const stored: any[] = await db().import_staging_rows.findMany({ where: { table_id: p.table_id }, orderBy: { id: 'asc' } });
+    const rows = stored.map((r) => ({ ...r, id: Number(r.id), table_id: String(r.table_id), action: 'create', status: 'valid', existing_id: null, issues: [] }));
+    const handler = app.get(ImportTargetRegistry, { strict: false }).require(target) as any;
+    const scope = { table_id: String(p.table_id), run_id: p.run.id, movement: 'upsert' };
+    // It also answers for the rows that share a key with the asked ones.
+    const found = async (asked: any[]) => {
+      const answers = await inStore<any[]>(a, () => handler.validateRows(asked, scope));
+      return asked.map((row) => answers.find((v) => String(v.row_id) === String(row.id))?.existing_id ?? null);
+    };
+    const whole = await found(rows);
+    expect(whole).toEqual([...saved, null, null]);
+    const alone: unknown[] = [];
+    for (const row of rows) alone.push(...(await found([row])));
+    expect(alone).toEqual(whole);
+  });
+
+  it('un SKU en dos hojas: el aviso nombra la que se carga primero, también cuando ese orden no es el de las hojas', async () => {
+    const a = await createStore('A');
+    const sku = `DH-${uid()}`;
+    const [one, two] = await previewSheets(a, 'products', ['name', 'sku', 'base_price'], [[['Uno', sku, 1]], [['Dos', sku, 2]]]);
+    const warned = async () => [await rowsOf(a, one), await rowsOf(a, two)].map(([row]) => row.issues.find((i) => i.code === 'sku_repeated_in_file')?.message);
+    expect(await warned()).toEqual([undefined, expect.stringContaining('fila 2 de «Hoja 1», que se carga primero')]);
+    // The order of a load that already started.
+    await db().import_tables.update({ where: { id: one.table_id }, data: { apply_order: 2 } });
+    await db().import_tables.update({ where: { id: two.table_id }, data: { apply_order: 1 } });
+    await inStore(a, async () => validation.revalidateTable(await current(one), one.table_id));
+    expect(await warned()).toEqual([expect.stringContaining('fila 2 de «Hoja 2», que se carga primero'), undefined]);
+  });
+
+  it('el aviso de repetido entre dos hojas aparece y se va igual al editar en cualquiera de las dos', async () => {
+    const a = await createStore('A');
+    const [sku, other] = [`E-${uid()}`, `E-${uid()}`];
+    const [one, two] = await previewSheets(a, 'products', ['name', 'sku', 'base_price'], [[['Uno', sku, 1]], [['Dos', other, 2]]]);
+    const warned = async () => [await rowsOf(a, one), await rowsOf(a, two)].map(([row]) => codes(row).includes('sku_repeated_in_file'));
+    expect(await warned()).toEqual([false, false]);
+    await edit(a, two, 0, { '1': sku });
+    expect(await warned()).toEqual([false, true]);
+    await edit(a, one, 0, { '1': other });
+    expect(await warned()).toEqual([false, false]);
+    await edit(a, one, 0, { '1': sku });
+    expect(await warned()).toEqual([false, true]);
+    await edit(a, two, 0, { '1': other });
+    expect(await warned()).toEqual([false, false]);
+  });
 });

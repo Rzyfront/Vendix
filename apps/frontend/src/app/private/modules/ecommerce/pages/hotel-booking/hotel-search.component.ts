@@ -10,13 +10,14 @@ import { HotelRoomType, HotelBookingService, HotelSearchResult } from '../../ser
 import { StoreUiService } from '../../services/store-ui.service';
 import { apiMessage, dateFromToday, formatDateOnly } from './hotel-date.util';
 import { paymentPageUrl } from '../../../../../public/payment-request/return-path.util';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
 
 /** H6.6 — storefront hotel search: dates + guests → available room types → hold → Wompi. */
 @Component({
   selector: 'app-hotel-search',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ButtonComponent, IconComponent, CurrencyPipe],
+  imports: [AppImageDirective, ButtonComponent, IconComponent, CurrencyPipe],
   template: `
     <div class="mx-auto max-w-4xl space-y-4 p-4">
       <h1 class="flex items-center gap-2 text-xl font-semibold">
@@ -101,7 +102,7 @@ import { paymentPageUrl } from '../../../../../public/payment-request/return-pat
           <article class="overflow-hidden rounded-lg border border-border md:flex" data-testid="hotel-room-type">
             <div class="flex h-44 items-center justify-center bg-surface-secondary md:h-auto md:w-56 md:shrink-0">
               @if (room.images[0]; as src) {
-                <img [src]="src" [alt]="room.name" class="h-full w-full object-cover" loading="lazy" />
+                <img [appImage]="src" display="(max-width: 767px) 94vw, 224px" [coverRatio]="4 / 3" [alt]="room.name" class="h-full w-full object-cover" loading="lazy" />
               } @else {
                 <app-icon name="image" [size]="32" class="text-text-secondary" />
               }

@@ -2017,19 +2017,31 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         expect(h.run()).toMatchObject({ status: 'analyzing', error_detail: null });
       });
 
-      it('sin poder ni preguntar, la tabla queda sin confirmar y el recuento fallido no lo impide', async () => {
+      it('u5-29: sin poder validar ni preguntar, no se da por cerrada: la tabla sigue sin confirmar y pasa al rescate', async () => {
         const { h, table, read } = rereading([batch([1])], ok());
         table('p1', 1, [['Arroz', '1.000']]);
         h.revalidateTable.mockRejectedValue(new Error('validator down') as never);
         jest.spyOn(ImportStagingWriterService.prototype, 'askTarget').mockRejectedValue(new Error('db down'));
+        try {
+          await expect(read()).rejects.toThrow('IMPORT_REREAD_NOT_CLOSED');
+        } finally {
+          jest.restoreAllMocks();
+        }
+        expect(h.tables().find((t) => t.table_key === 'ai-p1')!.status).toBe('rereading');
+        // The paid answer is not lost.
+        expect(h.batches(11)).toMatchObject([{ status: 'saved' }]);
+      });
+
+      it('si solo falla el recuento de filas, la relectura termina igual', async () => {
+        const { h, table, read } = rereading([batch([1])], ok());
+        table('p1', 1, [['Arroz', '1.000']]);
         jest.spyOn(ImportStagingWriterService.prototype, 'closeAiRead').mockRejectedValue(new Error('db down'));
         try {
           expect(await read()).toEqual({ outcome: 'read' });
         } finally {
           jest.restoreAllMocks();
         }
-        expect(h.tables().find((t) => t.table_key === 'ai-p1')!.status).toBe('rereading');
-        expect(h.batches(11)).toMatchObject([{ status: 'saved' }]);
+        expect(h.tables().find((t) => t.table_key === 'ai-p1')!.status).toBe('pending');
       });
     });
 

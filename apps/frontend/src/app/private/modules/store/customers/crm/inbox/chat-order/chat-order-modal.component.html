@@ -1,0 +1,483 @@
+<app-modal
+  [isOpen]="true"
+  title="Crear orden desde el chat"
+  subtitle="Nada se crea hasta tocar «Crear orden»."
+  size="lg"
+  [closeOnEscape]="false"
+  [canClose]="canClose"
+  [fullScreenOnMobile]="true"
+  (closed)="closed.emit()"
+  (cancel)="closed.emit()"
+>
+  <!-- Lo que se cambie mientras se crea no entraría en la orden. -->
+  <div class="flex flex-col gap-5" data-testid="chat-order-modal" [attr.inert]="creating() ? '' : null">
+    <!-- Mensajes -->
+    <section id="chat-order-messages" class="vx-ai-surface rounded-xl p-3" aria-label="Mensajes usados">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="vx-ai-badge vx-ai-badge--soft">IA</span>
+        <h3 class="min-w-0 flex-1 text-sm font-semibold text-[var(--color-text-primary)]">
+          Mensajes usados ({{ selectedIds().length }})
+        </h3>
+        <button
+          type="button"
+          class="inline-flex min-h-10 items-center gap-1 text-xs font-semibold text-primary hover:underline sm:min-h-8"
+          data-testid="edit-messages"
+          [attr.aria-expanded]="addingMessages()"
+          (click)="addingMessages.set(!addingMessages())"
+        >
+          {{ addingMessages() ? 'Listo' : 'Agregar o quitar' }}
+        </button>
+      </div>
+      <ul class="mt-2 flex flex-col gap-1">
+        @for (message of chosenMessages(); track message.id) {
+          <li class="flex items-center gap-2 text-sm text-[var(--color-text-primary)]" data-testid="used-message">
+            <span class="min-w-0 flex-1 break-words">
+              <span class="text-xs text-[var(--color-text-secondary)]">{{ time(message.created_at) }}</span>
+              {{ messageText(message) }}
+            </span>
+            @if (addingMessages()) {
+              <button
+                type="button"
+                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] hover:bg-error/10 hover:text-error"
+                aria-label="Quitar este mensaje"
+                (click)="toggleMessage(message.id)"
+              >
+                <app-icon name="x" [size]="16"></app-icon>
+              </button>
+            }
+          </li>
+        }
+      </ul>
+      @if (addingMessages()) {
+        <div class="mt-2 max-h-48 overflow-y-auto border-t border-[var(--color-border)] pt-2">
+          @for (message of otherMessages(); track message.id) {
+            <label class="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-[var(--color-text-primary)]">
+              <input
+                type="checkbox"
+                class="h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                [checked]="false"
+                [disabled]="!canAddMessage()"
+                (change)="toggleMessage(message.id)"
+              />
+              <span class="min-w-0 flex-1 break-words">
+                <span class="text-xs text-[var(--color-text-secondary)]">{{ time(message.created_at) }}</span>
+                {{ messageText(message) }}
+              </span>
+            </label>
+          } @empty {
+            <p class="text-xs text-[var(--color-text-secondary)]">No hay más mensajes del cliente en pantalla.</p>
+          }
+        </div>
+      }
+      @if (!loading() && (selectionChanged() || readStatus() === 'unavailable')) {
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <app-button
+            variant="ai"
+            size="sm"
+            [disabled]="!selectedIds().length"
+            data-testid="read-again"
+            (clicked)="read()"
+          >
+            Volver a armar
+          </app-button>
+          <span class="text-xs text-[var(--color-text-secondary)]">Se conserva lo que ya cambiaste a mano.</span>
+        </div>
+      }
+    </section>
+
+    @if (skipped().length && !loading()) {
+      <div class="rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="skipped-messages">
+        No se tuvo en cuenta: {{ skipped().join(', ') }}. Escucha o mira ese contenido y complétalo a mano.
+      </div>
+    }
+    @if (draft()?.omitted_lines?.length && !loading()) {
+      <div class="rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="omitted-lines">
+        No cupieron todos los productos. Agrega a mano: {{ draft()!.omitted_lines.join(', ') }}.
+      </div>
+    }
+    @if (draft()?.unconfirmed?.length && !loading()) {
+      <div class="rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="unconfirmed">
+        Revisa los mensajes: la IA entendió algo que no está escrito así y no se agregó. Si va, agrégalo a mano: {{ draft()!.unconfirmed.join('; ') }}.
+      </div>
+    }
+    @if (notice(); as text) {
+      <div class="rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="status" data-testid="ai-notice">
+        {{ text }}
+      </div>
+    }
+
+    @if (loading()) {
+      <div class="vx-ai-shimmer flex flex-col gap-3 rounded-xl border border-[var(--color-border)] p-4" role="status" data-testid="chat-order-loading">
+        <span class="text-sm text-[var(--color-text-secondary)]">Leyendo los mensajes y armando la orden…</span>
+        <span class="vx-ai-skeleton-line w-2/3"></span>
+        <span class="vx-ai-skeleton-line w-1/2"></span>
+        <span class="vx-ai-skeleton-line w-3/4"></span>
+      </div>
+    }
+
+    <!-- Se conserva montado al volver a armar: no se pierde lo digitado. -->
+    <div class="flex flex-col gap-5" [class.hidden]="loading()">
+      <!-- Productos -->
+      <section id="chat-order-products" aria-label="Productos">
+        <h3 class="mb-2 text-sm font-bold text-[var(--color-text-primary)]">Productos</h3>
+        <div class="flex flex-col gap-2">
+          @for (line of lines(); track line.key) {
+            <app-crm-chat-order-line
+              [line]="line"
+              [priced]="priced().get(line.key) ?? null"
+              (changed)="updateLine($event)"
+              (productChosen)="chooseProduct(line.key, $event)"
+              (removed)="removeLine(line)"
+              (variantRequested)="variantFor.set(line.key)"
+              (optionsRequested)="askOptions(line)"
+              (measureRequested)="askMeasure(line)"
+              (retryRequested)="retryLines()"
+              (tierRemoved)="setTier([line.key], null)"
+            ></app-crm-chat-order-line>
+          } @empty {
+            <p class="text-sm text-[var(--color-text-secondary)]" data-testid="no-lines">
+              Todavía no hay productos en la orden.
+            </p>
+          }
+        </div>
+        <button
+          type="button"
+          class="mt-2 inline-flex min-h-10 items-center gap-1 text-sm font-semibold text-primary hover:underline"
+          data-testid="add-line"
+          (click)="addLine()"
+        >
+          <app-icon name="plus" [size]="14"></app-icon>
+          Agregar producto
+        </button>
+        <app-input
+          class="mt-1 block"
+          label="Nota de la orden (opcional)"
+          [maxlength]="500"
+          [ngModel]="orderNote()"
+          (ngModelChange)="setOrderNote($event)"
+        ></app-input>
+        @if (unusedNote(); as note) {
+          <p class="mt-1 break-words text-xs text-warning" role="status" data-testid="unused-note">
+            Revisa la nota: el mensaje dice «{{ note }}».
+          </p>
+        }
+      </section>
+
+      <!-- Cliente -->
+      <section id="chat-order-customer" aria-label="Cliente">
+        <h3 class="mb-2 text-sm font-bold text-[var(--color-text-primary)]">Cliente</h3>
+        @if (customerLoading()) {
+          <p class="text-sm text-[var(--color-text-secondary)]" role="status">Cargando cliente…</p>
+        } @else if (searchingCustomer()) {
+          <app-pos-customer-selector
+            [selectedCustomer]="null"
+            initialView="search"
+            (customerSelected)="pickCustomer($event)"
+            (searchDismissed)="searchingCustomer.set(false)"
+          ></app-pos-customer-selector>
+          <button
+            type="button"
+            class="mt-1 min-h-10 text-xs font-semibold text-primary hover:underline"
+            (click)="searchingCustomer.set(false)"
+          >
+            Cancelar búsqueda
+          </button>
+        } @else if (customer(); as c) {
+          <div class="flex items-center gap-2 rounded-xl border border-[var(--color-border)] bg-surface p-3">
+            <app-icon name="user" [size]="18" class="shrink-0"></app-icon>
+            <div class="min-w-0 flex-1">
+              <p class="break-words text-sm font-semibold text-[var(--color-text-primary)]" data-testid="order-customer">
+                {{ customerName() }}
+              </p>
+              <p class="break-words text-xs text-[var(--color-text-secondary)]">
+                {{ c.document_number || '' }} {{ c.phone || c.email || '' }}
+              </p>
+            </div>
+            <app-pos-customer-tier-button
+              size="md"
+              [items]="cart.tierItems()"
+              [tier]="customerTier()"
+              [canApplyTier]="cart.canApplyTier()"
+              (apply)="applyCustomerTier()"
+            ></app-pos-customer-tier-button>
+            <app-button variant="outline" size="sm" (clicked)="searchingCustomer.set(true)">Cambiar</app-button>
+          </div>
+        } @else {
+          <div
+            class="flex flex-col gap-2 rounded-xl border p-3"
+            [class]="customerRequired() ? 'border-warning/50' : 'border-[var(--color-border)]'"
+          >
+            <p class="text-sm text-[var(--color-text-primary)]" data-testid="customer-missing">
+              {{
+                customerRequired()
+                  ? 'Falta el cliente: créalo con los datos del chat o búscalo.'
+                  : 'Sin cliente. Puedes crearlo con los datos del chat o buscarlo.'
+              }}
+            </p>
+            <div class="flex flex-wrap gap-2">
+              @if (canCreateCustomer()) {
+                <app-button variant="primary" size="sm" data-testid="create-customer" (clicked)="openCreate()">
+                  Crear cliente
+                </app-button>
+              }
+              <app-button variant="outline" size="sm" (clicked)="searchingCustomer.set(true)">
+                Buscar cliente
+              </app-button>
+            </div>
+          </div>
+        }
+        @if (draft()?.customer?.phrase; as phrase) {
+          <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="customer-phrase">«{{ phrase }}»</p>
+        }
+      </section>
+
+      <!-- Entrega -->
+      <section id="chat-order-delivery" aria-label="Entrega">
+        <h3 class="mb-2 text-sm font-bold text-[var(--color-text-primary)]">Entrega</h3>
+        <div class="flex gap-2" role="radiogroup" aria-label="Cómo se entrega">
+          @for (option of deliveryOptions; track option.mode) {
+            <button
+              type="button"
+              role="radio"
+              class="inline-flex min-h-11 flex-1 items-center justify-center gap-1 rounded-xl border px-2 text-sm font-semibold"
+              [class]="
+                delivery() === option.mode
+                  ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
+                  : 'border-[var(--color-border)] text-[var(--color-text-secondary)]'
+              "
+              [attr.aria-checked]="delivery() === option.mode"
+              [attr.data-testid]="'delivery-' + option.mode"
+              (click)="chooseDelivery(option.mode)"
+            >
+              <app-icon [name]="option.icon" [size]="14"></app-icon>
+              {{ option.label }}
+            </button>
+          }
+        </div>
+        @if (draft()?.delivery?.phrase; as phrase) {
+          <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="delivery-phrase">«{{ phrase }}»</p>
+        }
+        @if (deliveryUsed()) {
+          <div class="mt-3 flex flex-col gap-3" [class.hidden]="delivery() !== 'delivery'">
+            @if (homeMethods().length) {
+              @if (homeMethods().length > 1) {
+                <app-selector
+                  label="Método de domicilio"
+                  size="sm"
+                  [options]="methodOptions()"
+                  [ngModel]="methodId()"
+                  (ngModelChange)="setShippingMethod($event)"
+                ></app-selector>
+              }
+              @if (offeredAddress(); as address) {
+                <div class="flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-primary)]" role="status" data-testid="offered-address">
+                  <span class="min-w-0 flex-1 break-words">El mensaje dice: «{{ address }}»</span>
+                  <app-button variant="outline" size="sm" data-testid="use-message-address" (clicked)="useMessageAddress()">
+                    Usar esta
+                  </app-button>
+                </div>
+              }
+              @if (cityOutside(); as city) {
+                <p class="break-words text-sm font-semibold text-warning" role="status" data-testid="city-outside">
+                  El cliente dijo «{{ city.said }}» y la tienda solo entrega en {{ city.only }}.
+                </p>
+              }
+              @if (step()?.clientDeliveryDetails(); as details) {
+                <ng-container [ngTemplateOutlet]="details"></ng-container>
+              }
+              <app-pos-shipping-step
+                [cartState]="shippingCart()"
+                [detailsInCliente]="true"
+                [embedded]="true"
+                [initialMethodId]="methodId()"
+                [canOverridePrice]="canOverridePrice()"
+                [addressForOrderOnly]="true"
+              ></app-pos-shipping-step>
+            } @else if (methodsLoaded()) {
+              <p class="text-sm font-semibold text-warning" role="alert" data-testid="no-home-methods">
+                La tienda no tiene métodos de domicilio activos. Configúralos en Envíos o entrega en tienda.
+              </p>
+            }
+          </div>
+        }
+      </section>
+
+      <!-- Pago -->
+      <section id="chat-order-payment" aria-label="Pago">
+        <h3 class="mb-1 text-sm font-bold text-[var(--color-text-primary)]">Pago acordado</h3>
+        <p class="mb-2 text-xs text-[var(--color-text-secondary)]">La orden queda pendiente de pago: esto no la cobra.</p>
+        <app-crm-chat-order-payments
+          [rows]="paymentRows()"
+          [total]="total()"
+          [options]="paymentOptions()"
+          (rowsChange)="setPayments($event)"
+        ></app-crm-chat-order-payments>
+        @if (methodsFailed()) {
+          <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-warning" role="status" data-testid="methods-failed">
+            <span class="min-w-0 flex-1">No se cargaron los métodos de pago: la orden quedaría sin pago acordado.</span>
+            <button
+              type="button"
+              class="min-h-10 font-semibold text-primary hover:underline sm:min-h-8"
+              [disabled]="loadingMethods()"
+              (click)="loadMethods()"
+            >
+              Reintentar
+            </button>
+          </div>
+        }
+        @for (payment of unknownPayments(); track $index) {
+          <p class="mt-1 text-xs text-warning" data-testid="unknown-payment">
+            La tienda no tiene «{{ payment.method }}» entre sus métodos activos: elige otro.
+          </p>
+        }
+        @if (paymentChanged()) {
+          <p class="mt-1 text-xs text-warning" role="status" data-testid="payment-changed">
+            Se conserva el pago que elegiste, pero los mensajes ahora dicen otro: revísalo.
+          </p>
+        }
+        @for (phrase of paymentPhrases(); track phrase) {
+          <p class="mt-1 break-words text-xs text-[var(--color-text-secondary)]" data-testid="payment-phrase">«{{ phrase }}»</p>
+        }
+      </section>
+
+      <!-- Total -->
+      <section class="rounded-xl border border-[var(--color-border)] bg-background p-3 text-sm" aria-label="Total">
+        <dl class="flex flex-col gap-1 text-[var(--color-text-secondary)]">
+          <div class="flex justify-between gap-2">
+            <dt>Subtotal</dt>
+            <dd>{{ summary().subtotal | currency }}</dd>
+          </div>
+          @if (summary().taxAmount > 0) {
+            <div class="flex justify-between gap-2">
+              <dt>Impuestos</dt>
+              <dd>{{ summary().taxAmount | currency }}</dd>
+            </div>
+          }
+          @if (summary().discountAmount > 0) {
+            <div class="flex justify-between gap-2 text-success">
+              <dt>Promociones</dt>
+              <dd>-{{ summary().discountAmount | currency }}</dd>
+            </div>
+          }
+          @if (delivery() === 'delivery') {
+            <div class="flex justify-between gap-2">
+              <dt>Envío</dt>
+              <dd data-testid="shipping-total">
+                @if (step()?.quoteResolving()) {
+                  Calculando…
+                } @else if (shippingPending() && !shippingCost()) {
+                  Por calcular
+                } @else {
+                  {{ shippingCost() | currency }}
+                }
+              </dd>
+            </div>
+          }
+          <div class="flex justify-between gap-2 text-base font-bold text-[var(--color-text-primary)]">
+            <dt>Total</dt>
+            <dd data-testid="order-total">{{ total() | currency }}</dd>
+          </div>
+        </dl>
+        @if (cart.promotionsFailed()) {
+          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-warning" role="status" data-testid="promotions-failed">
+            <span class="min-w-0 flex-1">No se cargaron las promociones: el total puede ser menor.</span>
+            <button type="button" class="min-h-10 font-semibold text-primary hover:underline sm:min-h-8" (click)="retryPromotions()">
+              Reintentar
+            </button>
+          </div>
+        }
+      </section>
+
+      @if (outOfHours(); as reason) {
+        <div id="chat-order-out-of-hours" class="rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert" data-testid="out-of-hours">
+          <p class="font-semibold">POS fuera de horario: la orden no se creó.</p>
+          <p class="break-words">{{ reason }}</p>
+        </div>
+      }
+      @if (existingOrders().length || duplicates()) {
+        <div id="chat-order-duplicate" class="rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm text-[var(--color-text-primary)]" role="alert" data-testid="duplicate-order">
+          <p>
+            Estos mensajes ya generaron
+            @for (order of existingOrders(); track order.order_id; let last = $last) {
+              <a class="font-semibold text-primary underline" target="_blank" [routerLink]="['/admin/orders', order.order_id]">{{ order.order_number }}</a>{{ last ? '.' : ', ' }}
+            } @empty {
+              otra orden.
+            }
+          </p>
+          @if (duplicates()) {
+            <app-button
+              class="mt-2 block"
+              variant="outline"
+              size="sm"
+              [loading]="creating()"
+              data-testid="confirm-duplicate"
+              (clicked)="create(true)"
+            >
+              Crear otra orden de todos modos
+            </app-button>
+          }
+        </div>
+      }
+    </div>
+  </div>
+
+  <div slot="footer" class="flex w-full flex-wrap items-center justify-end gap-3">
+    <app-button variant="outline" size="md" [disabled]="creating()" (clicked)="closed.emit()">Cancelar</app-button>
+    <app-button
+      variant="primary"
+      size="md"
+      data-testid="create-order"
+      [disabled]="loading() || customerLoading() || tierLoading()"
+      [loading]="creating()"
+      (clicked)="create()"
+    >
+      Crear orden
+    </app-button>
+  </div>
+</app-modal>
+
+@if (variantProduct(); as product) {
+  <app-pos-variant-selector
+    [product]="product"
+    [variants]="product.product_variants"
+    (variantSelected)="onVariant($event)"
+    (closed)="variantFor.set(null)"
+  ></app-pos-variant-selector>
+}
+@if (optionsProduct(); as product) {
+  <app-pos-option-selector
+    [productName]="product.name"
+    [groups]="cart.optionGroups(+product.id)"
+    [basePrice]="optionsBasePrice()"
+    [initialOptionIds]="optionsInitial().ids"
+    [initialNotes]="optionsInitial().notes"
+    (confirmed)="onOptions($event)"
+    (closed)="optionsFor.set(null)"
+  ></app-pos-option-selector>
+}
+@if (createOpen()) {
+  <app-customer-modal
+    [isOpen]="createOpen()"
+    [customer]="null"
+    [nameOnlyRequired]="true"
+    [initialValues]="prefill()"
+    [loading]="savingCustomer()"
+    (isOpenChange)="createOpen.set($event)"
+    (closed)="createOpen.set(false)"
+    (addressData)="setPendingAddress($event)"
+    (save)="createCustomer($event)"
+  ></app-customer-modal>
+}
+<app-crm-contact-match-modal
+  [(isOpen)]="matchOpen"
+  [matches]="matches()"
+  mode="duplicate"
+  [noun]="noun()"
+  [saving]="savingCustomer()"
+  (link)="linkCustomer($event)"
+></app-crm-contact-match-modal>
+<app-pos-customer-tier-modal
+  [prompt]="tierPrompt()"
+  (confirmed)="confirmTier($event)"
+  (dismissed)="dismissTier()"
+></app-pos-customer-tier-modal>

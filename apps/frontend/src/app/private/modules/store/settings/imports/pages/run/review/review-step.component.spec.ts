@@ -18,11 +18,13 @@ import {
   importColumnsFixture,
   importCountsFixture,
   importDecisionFixture,
+  importRepeatedFixture,
   importReviewFixture,
   importReviewProviders,
   importRowFixture,
   importRowsFixture,
   importTableFixture,
+  useImportChoices,
 } from './review.testing';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
@@ -121,11 +123,11 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
   };
 
   /** Contesta la edición esperada, sube la revisión y deja que la pantalla vuelva a leer. */
-  const accept = async (method: string, path: string, next: Partial<ImportReviewView> = {}): Promise<TestRequest> => {
+  const accept = async (method: string, path: string, next: Partial<ImportReviewView> = {}, answer: object = {}): Promise<TestRequest> => {
     await settle();
     const request = http.expectOne((req) => req.method === method && req.url === `${RUN}${path}`);
     server.view = { ...server.view, ...next, revision: server.view.revision + 1 };
-    request.flush(ok({ revision: server.view.revision, updated: 1 }));
+    request.flush(ok({ revision: server.view.revision, updated: 1, ...answer }));
     await answerReads();
     return request;
   };
@@ -589,6 +591,22 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(notices[1]).toContain('Se leyeron las primeras 200 columnas. Las demás quedan en tu archivo guardado');
   });
 
+  it('balance de apertura: los totales, la diferencia y la línea que agrega Vendix, antes de cargar', async () => {
+    await open({
+      tables: [
+        importTableFixture({
+          notices: [
+            { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '5.000', difference: '0' } },
+            { key: 'imports.notice.opening_plug', params: { line: 'Cuadre de apertura', account: '370505 Utilidades acumuladas', side: 'crédito', amount: '1.000' } },
+          ],
+        }),
+      ],
+    });
+    const notices = Array.from(el().querySelectorAll('[data-testid="notice"]')).map((line) => line.textContent?.trim());
+    expect(notices[0]).toContain('Débitos $5.000 · Créditos $5.000 · Diferencia $0');
+    expect(notices[1]).toContain('Vendix agrega la línea «Cuadre de apertura» en 370505 Utilidades acumuladas: $1.000 al crédito');
+  });
+
   it('sin permiso para un módulo: lo dice, no cuenta sus filas y «Dejar por fuera» lo saca', async () => {
     await open({
       can_confirm: false,
@@ -719,5 +737,197 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       fixture.destroy();
       store.reset();
     }
+  });
+
+  /**
+   * Como dueño que vuelve a subir su lista, en Revisar, quiero elegir qué hacer
+   * con cada repetido, o con todos a la vez, para poner al día mi tienda.
+   */
+  describe('elegir qué hacer con los repetidos (u6-18, §18.4.3)', () => {
+    useImportChoices();
+
+    const none = { update: 0, replace: 0, create_separate: 0, keep: 0 };
+    type Choices = Partial<typeof none>;
+    const table = (create: number, existing: Choices, possible: Choices, total = 80) => {
+      const sum = (key: keyof typeof none): number => (existing[key] ?? 0) + (possible[key] ?? 0);
+      const all = (group: Choices): number => Object.values(group).reduce((a, b) => a + b, 0);
+      return importTableFixture({
+        counts: importCountsFixture({
+          total,
+          create,
+          update: sum('update') + sum('replace'),
+          skip: sum('keep'),
+          error: sum('create_separate'),
+          warning: sum('update') + sum('replace') + sum('keep'),
+        }),
+        existing: {
+          existing: all(existing),
+          possible: all(possible),
+          other_store: 0,
+          choices: { existing: { ...none, ...existing }, possible: { ...none, ...possible }, other_store: none },
+        },
+      });
+    };
+    const group = (key: string): HTMLElement => el().querySelector(`[data-group="${key}"]`)!;
+    const option = (choice: string, scope: ParentNode): HTMLButtonElement =>
+      scope.querySelector<HTMLButtonElement>(`[data-choice-value="${choice}"]`)!;
+    const rowOf = (n: number): HTMLElement => el().querySelector(`[data-row="Productos!${n}"]`)!;
+
+    it('«Actualizar» para todos con 28 repetidos y 3 posibles: cambian 28 y los 3 siguen; elegidos aparte, cambian los 3', async () => {
+      server.rows['10'] = [importRepeatedFixture(2)];
+      await open({ tables: [table(49, { keep: 28 }, { keep: 3 })] });
+      expect(group('existing').textContent).toContain('28 ya existen: mismo código o documento');
+      expect(group('possible').textContent).toContain('3 posibles repetidos: solo se llaman igual');
+      expect(el().querySelector('[data-group="other_store"]')).toBeNull();
+      expect(option('keep', group('existing')).getAttribute('aria-pressed')).toBe('true');
+
+      option('update', group('existing')).click();
+      const known = await accept(
+        'PATCH',
+        '/tables/10/rows/existing-choice',
+        { tables: [table(49, { update: 28 }, { keep: 3 })] },
+        { updated: 28, left: 0 },
+      );
+      expect(known.request.body).toEqual({ revision: 5, choice: 'update', match: 'existing' });
+      expect(option('update', group('existing')).getAttribute('aria-pressed')).toBe('true');
+      expect(option('keep', group('possible')).getAttribute('aria-pressed')).toBe('true');
+      expect(text('[data-summary="update"]')).toContain('28');
+      expect(text('[data-summary="possible"]')).toContain('3 se dejan como están');
+      expect(el().querySelector('[data-summary="existing"]')).toBeNull();
+      expect(text('[data-testid="saved"]')).toBe('Guardado: 28 filas: Actualizar');
+
+      option('update', group('possible')).click();
+      const alike = await accept(
+        'PATCH',
+        '/tables/10/rows/existing-choice',
+        { tables: [table(49, { update: 28 }, { update: 2, keep: 1 })] },
+        { updated: 2, left: 1 },
+      );
+      expect(alike.request.body).toEqual({ revision: 6, choice: 'update', match: 'possible' });
+      expect(text('[data-group="possible"] [data-testid="choice-now"]')).toBe('2 se actualizan · 1 se deja como está');
+      expect(toast.info).toHaveBeenCalledOnceWith(jasmine.stringContaining('1 fila no admite esa opción'));
+      // Los repetidos no se cuentan como dudas, cualquiera sea su opción.
+      expect(pill('warning')).toBeNull();
+    });
+
+    it('una fila pasa a «Crear aparte»: pide su código, lleva a la celda y al escribirlo se crea', async () => {
+      const updated = importRepeatedFixture(3, { action: 'update', existing_choice: 'update' });
+      server.rows['10'] = [importRowFixture(2), updated];
+      await open({ tables: [table(50, { update: 29 }, { keep: 1 })] });
+      expect(option('update', rowOf(3)).getAttribute('aria-pressed')).toBe('true');
+      expect(rowOf(2).querySelector('app-import-row-choice')).toBeNull();
+
+      const message = 'El SKU SKU-3 ya está en uso. Escribe otro para crearlo aparte.';
+      const waiting = importRepeatedFixture(3, {
+        action: 'error',
+        status: 'error',
+        existing_choice: 'create_separate',
+        issues: [{ field: 'sku', code: 'separate_key_in_use', message, severity: 'error' }],
+        cells: [
+          { column: '0', value: 'Producto 3' },
+          { column: '1', value: 'SKU-3', error: { code: 'separate_key_in_use', message } },
+          { column: '2', value: '1000' },
+        ],
+      });
+      const separate = option('create_separate', rowOf(3));
+      separate.focus();
+      separate.click();
+      server.rows['10'] = [importRowFixture(2), waiting];
+      const apart = await accept(
+        'PATCH',
+        '/tables/10/rows/Productos!3/existing-choice',
+        { tables: [table(50, { update: 28, create_separate: 1 }, { keep: 1 })] },
+        { updated: 1, left: 0, row: waiting },
+      );
+      expect(apart.request.body).toEqual({ revision: 5, choice: 'create_separate' });
+      // El foco no se pierde al volver la respuesta.
+      expect(document.activeElement).toBe(option('create_separate', rowOf(3)));
+      expect(rowOf(3).textContent).toContain('Falta un código propio');
+      expect(rowOf(3).textContent).toContain(message);
+
+      rowOf(3).querySelector<HTMLButtonElement>('[data-testid="write-key"]')!.click();
+      await settle();
+      fixture.detectChanges();
+      await settle();
+      const editor = el().querySelector<HTMLInputElement>('[data-editor]')!;
+      expect(document.activeElement).toBe(editor);
+      expect(editor.value).toBe('SKU-3');
+      editor.value = 'NUEVO-3';
+      editor.dispatchEvent(new Event('input'));
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      server.rows['10'] = [importRowFixture(2), importRowFixture(3)];
+      const edit = await accept('PATCH', '/tables/10/rows/Productos!3', { tables: [table(51, { update: 28 }, { keep: 1 })] });
+      expect(edit.request.body.cells).toEqual({ '1': 'NUEVO-3' });
+      expect(text('[data-summary="create"]')).toContain('51');
+      expect(text('[data-summary="update"]')).toContain('28');
+      expect(primary().textContent).toContain('Cargar 79 registros');
+    });
+
+    it('un producto con tallas cambia completo y se dice; «Reemplazar» se cuenta aparte', async () => {
+      server.rows['10'] = [importRepeatedFixture(3)];
+      await open({ tables: [table(50, { keep: 30 }, {})] });
+      option('replace', rowOf(3)).click();
+      await accept(
+        'PATCH',
+        '/tables/10/rows/Productos!3/existing-choice',
+        { tables: [table(50, { replace: 3, keep: 27 }, {})] },
+        { updated: 3, left: 0, row: importRepeatedFixture(3, { action: 'update', existing_choice: 'replace' }) },
+      );
+      expect(text('[data-testid="saved"]')).toContain('fila 3: Reemplazar. También en 2 filas más del mismo producto');
+      expect(text('[data-summary="replace"]')).toContain('3');
+      expect(el().querySelector('[data-summary="update"]')).toBeNull();
+      expect(pill('update')!.textContent).toContain('Se actualizan o reemplazan');
+    });
+
+    it('sin permiso de actualizar: dice cuál falta y la opción vuelve a la guardada', async () => {
+      server.rows['10'] = [importRepeatedFixture(3)];
+      await open({ tables: [table(50, { keep: 30 }, {})] });
+      option('update', rowOf(3)).click();
+      await settle();
+      http
+        .expectOne((req) => req.method === 'PATCH')
+        .flush(
+          { error_code: 'SYS_FORBIDDEN_001', message: 'No tienes permiso para actualizar Productos.', details: { target: 'products' } },
+          { status: 403, statusText: 'x' },
+        );
+      await answerReads();
+      expect(toast.error).toHaveBeenCalledOnceWith('No tienes permiso para actualizar Productos.');
+      expect(option('keep', rowOf(3)).getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('en el teléfono, la opción va dentro de la tarjeta y «Escribir SKU» abre sus datos', async () => {
+      wide.set(false);
+      server.rows['10'] = [
+        importRepeatedFixture(3, {
+          action: 'error',
+          status: 'error',
+          existing_choice: 'create_separate',
+          issues: [{ field: 'sku', code: 'separate_key_in_use', message: 'El SKU SKU-3 ya está en uso.', severity: 'error' }],
+        }),
+      ];
+      await open({ tables: [table(50, { create_separate: 1, keep: 29 }, {})] });
+      const card = el().querySelector<HTMLElement>('[role="listitem"]')!;
+      expect(option('create_separate', card).getAttribute('tabindex')).toBeNull();
+      card.querySelector<HTMLButtonElement>('[data-testid="write-key"]')!.click();
+      await settle();
+      fixture.detectChanges();
+      expect(el().querySelectorAll('app-import-row-form input').length).toBe(3);
+    });
+
+    it('cada grupo y cada fila tienen nombre propio, y ningún id se repite', async () => {
+      server.rows['10'] = [importRepeatedFixture(3), importRepeatedFixture(4)];
+      await open({ tables: [table(50, { keep: 27 }, { keep: 3 })] });
+      const holders = Array.from(el().querySelectorAll('app-import-choice-pills [role="group"]'));
+      expect(holders.length).toBe(4);
+      for (const holder of holders) {
+        const ids = holder.getAttribute('aria-labelledby')?.split(' ') ?? [];
+        const name = holder.getAttribute('aria-label') ?? ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ');
+        expect(name.trim()).not.toBe('');
+      }
+      const ids = Array.from(el().querySelectorAll('[id]')).map((node) => node.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(el().querySelectorAll('table [tabindex="0"]').length).toBe(1);
+      expect(el().querySelector('table [data-choice-value]:not([tabindex="-1"])')).toBeNull();
+    });
   });
 });

@@ -74,39 +74,15 @@ export interface FormatoSectionPaths {
     ToggleComponent,
   ],
   template: `
-    <!-- Biblioteca de la ORGANIZACIÓN: lo dicen las dos pantallas, porque es
-         la pregunta que siempre surge («¿por qué veo plantillas de otra
-         tienda?» — no son de otra tienda, son de la misma organización). -->
-    <div
-      class="mb-3 flex items-start gap-2.5 rounded-lg border border-border bg-[var(--color-surface-muted)] px-3 py-2.5"
-    >
-      <app-icon
-        name="info"
-        [size]="15"
-        class="mt-0.5 shrink-0 text-[var(--color-text-secondary)]"
-      ></app-icon>
-      <p class="text-xs leading-relaxed text-text-secondary">
-        @if (isProfile()) {
-          El diseño del documento —papel, secciones, columnas y estilos— se
-          edita en
-          <a
-            [routerLink]="editorRoute()"
-            class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
-            >Configuración → Plantillas</a
-          >, sobre el formato <strong>Factura Electrónica (DIAN)</strong>.
-          Aquí sólo se elige la plantilla con que este perfil imprime y qué se
-          muestra en ella.
-        } @else {
-          El diseño se edita en
-          <a
-            [routerLink]="editorRoute()"
-            class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
-            >Configuración → Plantillas</a
-          >. La biblioteca es de la <strong>ORGANIZACIÓN</strong>: la comparten
-          todas sus tiendas. Cambiar el formato no altera ningún importe del XML.
-        }
-      </p>
-    </div>
+    <!-- La biblioteca es de la ORGANIZACIÓN: editar un diseño afecta a todas sus tiendas. -->
+    <p class="mb-3 text-xs text-text-secondary">
+      Las plantillas se comparten entre todas las tiendas de la organización.
+      <a
+        [routerLink]="editorRoute()"
+        class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
+        >Editar diseño</a
+      >
+    </p>
 
     <div class="space-y-3">
       <app-selector

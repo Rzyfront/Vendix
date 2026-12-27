@@ -84,7 +84,7 @@ type BannerState = 'ok' | 'low' | 'expired' | 'exhausted' | 'missing';
           <p class="text-xs text-error">
             El servidor no tendrá de dónde tomar el consecutivo y la factura
             será rechazada. Registra o activa la resolución en Facturación →
-            Resoluciones antes de emitir.
+            Impuestos y numeración antes de emitir.
           </p>
         }
       </div>

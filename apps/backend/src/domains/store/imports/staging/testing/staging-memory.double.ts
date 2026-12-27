@@ -410,8 +410,8 @@ export class MemoryStagingRepository {
     const past = new Set(all.filter((r) => isPast(r) && r.group_key).map((r) => `${r.table_id}|${r.group_key}`));
     for (const r of all) {
       if (ahead && (isPast(r) || past.has(`${r.table_id}|${r.group_key}`))) continue;
-      const k = `${r.table_id}|${r.action}|${r.status}|${r.excluded}|${r.matched_by}`;
-      const g = groups.get(k) ?? { table_id: r.table_id, action: r.action, status: r.status, excluded: r.excluded, matched_by: r.matched_by, n: 0 };
+      const k = `${r.table_id}|${r.action}|${r.status}|${r.excluded}|${r.matched_by}|${r.existing_choice}`;
+      const g = groups.get(k) ?? { table_id: r.table_id, action: r.action, status: r.status, excluded: r.excluded, matched_by: r.matched_by, existing_choice: r.existing_choice, n: 0 };
       g.n++;
       groups.set(k, g);
     }

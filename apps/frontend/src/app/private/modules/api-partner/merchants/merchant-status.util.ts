@@ -1,4 +1,4 @@
-import { formatStoreDateTime } from '../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../shared/utils/date.util';
 import type { BadgeVariant } from '../../../../shared/components/badge/badge.component';
 
 /** Comercios are Colombian (DIAN): the cut-off is shown in Colombia time. */
@@ -76,7 +76,7 @@ export function daysUntilCutoff(
 
 /** Cut-off date and time («dd/mm/aaaa hh:mm», Colombia). */
 export function formatCutoff(periodEnd: string | null | undefined): string {
-  return periodEnd ? formatStoreDateTime(periodEnd, MERCHANT_TIMEZONE) : '—';
+  return periodEnd ? formatPanelDateTime(periodEnd, MERCHANT_TIMEZONE) : '—';
 }
 
 /**

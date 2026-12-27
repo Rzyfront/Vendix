@@ -153,6 +153,9 @@ const TEST_REASON_TEXT: Readonly<Record<string, string>> = {
   no_default_email: 'este aviso no tiene correo por defecto; elige una plantilla',
 };
 
+/** QUI-1379: the channels are those of each recipient the store writes. */
+const EXTERNAL_RECIPIENTS_TOOLTIP = 'Por correo o WhatsApp a quien elijas';
+
 /** Highlighted name, description and matching keywords of a shown flow. */
 interface FlowSearchMarks {
   name: HighlightPart[];
@@ -494,6 +497,7 @@ export class NotificationFlowsComponent implements OnInit {
    * needs `store:settings:update`: without it the controls are read only
    * instead of answering with a 403.
    */
+  protected readonly externalRecipientsTooltip = EXTERNAL_RECIPIENTS_TOOLTIP;
   readonly canEdit = computed(() => this.auth.isOwner() || this.auth.hasAnyPermission(['store:settings:update']));
 
   /** The owner reads everything; anyone else needs one of the list's permissions. */
@@ -687,6 +691,7 @@ export class NotificationFlowsComponent implements OnInit {
             flow.channels.in_app ? in_app_tooltip : '',
             flow.channels.email ? email_tooltip : '',
             flow.channels.whatsapp ? whatsapp_tooltip : '',
+            flow.external_recipients ? EXTERNAL_RECIPIENTS_TOOLTIP : '',
             lock_label,
           ]
             .filter(Boolean)

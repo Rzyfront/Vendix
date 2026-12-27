@@ -16,7 +16,7 @@ import {
 } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Observable, Subscription, firstValueFrom, forkJoin, from, of } from 'rxjs';
-import { catchError, map, mergeMap, reduce, switchMap } from 'rxjs/operators';
+import { catchError, map, mergeMap, reduce, switchMap, takeWhile } from 'rxjs/operators';
 // Solo tipos: el runtime de xlsx (7,2 MB) entra por `await import` dentro del
 // handler, que es el unico camino que lo necesita.
 import type * as XLSX from 'xlsx';
@@ -60,20 +60,23 @@ import {
   ImportDocumentLineUnmatched,
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
+  documentLineDismissal,
   documentLineKey,
   documentLineLabel,
   documentLineName,
   documentLinesErrorMessage,
-  documentLinesFractionNotice,
   documentLinesHandOffWarning,
   documentLinesNotice,
+  documentLinesNotices,
   documentLinesRefused,
-  documentLinesUnpricedNotice,
   mergeDocumentLines,
+  mixedCostUnits,
+  pendingMixedUnits,
   readDocumentLinesHandoff,
   roundMoney,
   sumQuantities,
 } from '../../../settings/imports/services/document-lines.api';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /** Item capture mode for the picker step. */
 type ImportMode = 'manual' | 'excel' | 'ai';
@@ -94,6 +97,12 @@ interface ReceiptSuggestion {
 
 /** Catalog searches in flight while the lines of an import load (u5-20). */
 const IMPORT_PRICE_LOOKUPS = 6;
+
+/**
+ * Products with cost asked for their serial mark and image (u5-28): the API
+ * takes 300 requests a minute per connection, shared with the rest of the panel.
+ */
+const IMPORT_MARK_LOOKUPS = 150;
 
 /** A suggested line that still needs a catalog product to be linked. */
 interface PendingLink {
@@ -133,6 +142,7 @@ interface PendingLink {
   selector: 'app-dispatch-wizard-item-picker-step',
   standalone: true,
   imports: [
+    AppImageDirective,
     EmptyStateComponent,
     IconComponent,
     InputComponent,
@@ -221,7 +231,8 @@ interface PendingLink {
                   >
                     @if (product.image_url || product.image) {
                       <img
-                        [src]="product.image_url || product.image"
+                        [appImage]="product.image_url || product.image"
+                        display="112px"
                         [alt]="product.name"
                         class="w-full h-full object-cover"
                       />
@@ -512,7 +523,8 @@ interface PendingLink {
                     >
                       @if (item.product_image_url) {
                         <img
-                          [src]="item.product_image_url"
+                          [appImage]="item.product_image_url"
+                          display="112px"
                           [alt]="item.product_name"
                           class="w-full h-full object-cover"
                         />
@@ -700,30 +712,39 @@ export class ItemPickerStepComponent {
   readonly importLinesLoading = signal(false);
   /**
    * «2 líneas sin producto» y los ítems de la importación que siguen sin costo
-   * o con cantidad decimal (se van al corregirlos o quitarlos). Vacío sin
-   * `?import_run`.
+   * o con cantidad decimal (se van al corregirlos o quitarlos), y los que
+   * juntaron unidades con y sin costo. Vacío sin `?import_run`.
    */
   readonly importLinesNotices = computed<DocumentLinesNotice[]>(() => {
     const keys = this.importLineKeys();
+    const mixed = this.wizardService.mixedImportCosts();
     const lines = this.wizardService
       .items()
-      .filter((item) => keys.has(documentLineKey(item.product_id, item.product_variant_id)))
-      .map((item) => ({
+      .map((item) => ({ item, key: documentLineKey(item.product_id, item.product_variant_id) }))
+      .filter(({ key }) => keys.has(key))
+      .map(({ item, key }) => ({
+        key,
         name: documentLineLabel(item.product_name, item.product_variant_id, item.product_sku),
         quantity: item.dispatched_quantity,
         unit_cost: item.unit_price,
+        uncosted: pendingMixedUnits(mixed.get(key), item.unit_price, item.dispatched_quantity),
       }));
     const dismissed = this.wizardService.dismissedImportNotices();
+    const unmatched = documentLinesNotice(
+      this.importUnmatched().filter(
+        (row) => !dismissed.has(documentLineDismissal('unmatched', row.row_ref)),
+      ),
+    );
     return [
-      documentLinesNotice(this.importUnmatched()),
-      documentLinesUnpricedNotice(
+      ...(unmatched ? [unmatched] : []),
+      ...documentLinesNotices(
         lines,
         this.wizardService.subtype() === 'purchase_receipt'
           ? DOCUMENT_LINES_COPY.unpricedReceiptHint
           : DOCUMENT_LINES_COPY.unpricedDispatchHint,
+        dismissed,
       ),
-      documentLinesFractionNotice(lines),
-    ].filter((notice) => notice !== null && !dismissed.has(notice.kind)) as DocumentLinesNotice[];
+    ];
   });
   private readonly importUnmatched = signal<readonly ImportDocumentLineUnmatched[]>([]);
   private readonly importLineKeys = signal<ReadonlySet<string>>(new Set());
@@ -1127,8 +1148,11 @@ export class ItemPickerStepComponent {
             return;
           }
           if (!placed) {
-            const joined = this.placeImportedLines(merged.lines, products);
+            // Los avisos cerrados eran de lo que ya estaba; lo que llega avisa.
+            this.wizardService.dismissedImportNotices.set(new Set());
+            const joined = this.placeImportedLines(merged, products);
             this.wizardService.placedImport.set(importKey);
+            this.markImportedItems(merged.lines, importKey);
             if (view.lines.length > 0) {
               this.toast.success(
                 DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined),
@@ -1158,22 +1182,32 @@ export class ItemPickerStepComponent {
   /**
    * One item per line. A product that is already an item (added by hand while
    * the lines loaded) adds the quantity instead of dropping the line, and
-   * keeps its price when the line brings no cost (or 0). Costs enter in cents,
-   * like the column of the document: the server refuses more than 4 decimals.
-   * Returns how many joined.
+   * keeps its price when the line brings no cost (or 0). Costs come in cents
+   * (`mergeDocumentLines`), like the column of the document: the server refuses
+   * more than 4 decimals. Returns how many joined.
    */
   private placeImportedLines(
-    lines: readonly ImportDocumentLine[],
+    { lines, uncosted }: ReturnType<typeof mergeDocumentLines>,
     products: ReadonlyMap<ImportDocumentLine, Product>,
   ): number {
     const items = [...this.wizardService.items()];
     const indexes = new Map(
       items.map((item, i) => [documentLineKey(item.product_id, item.product_variant_id), i]),
     );
+    const mixed = new Map(this.wizardService.mixedImportCosts());
     let joined = 0;
     for (const line of lines) {
-      const cost = line.unit_cost == null ? undefined : roundMoney(line.unit_cost);
-      const index = indexes.get(documentLineKey(line.product_id, line.product_variant_id));
+      const cost = line.unit_cost;
+      const key = documentLineKey(line.product_id, line.product_variant_id);
+      const index = indexes.get(key);
+      const prior = index === undefined ? undefined : items[index];
+      const units = mixedCostUnits(line, uncosted.get(key) ?? 0, prior && {
+        quantity: prior.dispatched_quantity,
+        unit_cost: prior.unit_price,
+        uncosted: pendingMixedUnits(mixed.get(key), prior.unit_price, prior.dispatched_quantity),
+      });
+      if (units > 0) mixed.set(key, { units, unit_cost: cost || (prior?.unit_price ?? 0) });
+      else mixed.delete(key);
       if (index !== undefined) {
         const item = items[index];
         const quantity = sumQuantities(item.dispatched_quantity, line.quantity);
@@ -1207,7 +1241,61 @@ export class ItemPickerStepComponent {
       });
     }
     this.wizardService.items.set(items);
+    this.wizardService.mixedImportCosts.set(mixed);
     return joined;
+  }
+
+  /**
+   * The lines with cost enter without asking the catalog; their «S/N» mark and
+   * image, like the ones of the Excel load, arrive right after, without holding
+   * the lines. Never touches the value. It outlives the step («Siguiente» must
+   * not lose them) and ends when the note no longer has this import. The first
+   * failure stops it, so a throttled catalog is not insisted on, and it says so.
+   */
+  private markImportedItems(lines: readonly ImportDocumentLine[], importKey: string): void {
+    const searches = new Map<number, string>();
+    for (const line of lines) {
+      const search = line.sku?.trim() || line.name?.trim();
+      if (line.unit_cost != null && search && !searches.has(line.product_id)) {
+        searches.set(line.product_id, search);
+      }
+    }
+    const asked = [...searches].slice(0, IMPORT_MARK_LOOKUPS);
+    const inNote = () => this.wizardService.placedImport() === importKey;
+    const warn = () => {
+      if (inNote()) this.toast.warning(DOCUMENT_LINES_COPY.serialLookupError);
+    };
+    from(asked)
+      .pipe(
+        mergeMap(
+          ([productId, search]) =>
+            this.searchCatalog(search).pipe(
+              map((products) => products.find((p) => Number(p.id) === productId)),
+            ),
+          IMPORT_PRICE_LOOKUPS,
+        ),
+        takeWhile(inNote),
+        takeUntilDestroyed(this.wizardService.destroyRef),
+      )
+      .subscribe({
+        next: (product) => {
+          if (!product) return;
+          this.wizardService.items.update((items) =>
+            items.map((item) =>
+              item.product_id === Number(product.id)
+                ? {
+                    ...item,
+                    requires_serial_numbers:
+                      item.requires_serial_numbers || !!product.requires_serial_numbers,
+                    product_image_url: item.product_image_url || product.image_url || product.image,
+                  }
+                : item,
+            ),
+          );
+        },
+        error: warn,
+      });
+    if (searches.size > asked.length) warn();
   }
 
   /**
@@ -1261,7 +1349,10 @@ export class ItemPickerStepComponent {
   }
 
   dismissImportLinesNotice(notice: DocumentLinesNotice): void {
-    this.wizardService.dismissedImportNotices.update((kinds) => new Set(kinds).add(notice.kind));
+    this.wizardService.dismissedImportNotices.update(
+      (closed) =>
+        new Set([...closed, ...notice.keys.map((key) => documentLineDismissal(notice.kind, key))]),
+    );
   }
 
   /** Sin atarlo al paso: salir de él no debe cancelar el cierre. */

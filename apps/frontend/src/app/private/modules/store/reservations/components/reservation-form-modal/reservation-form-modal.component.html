@@ -588,7 +588,7 @@
                   Slot seleccionado:
                   <strong
                     >{{ picked.date }} ·
-                    {{ picked.start_time.substring(0, 5) }}</strong
+                    {{ picked.start_time.substring(0, 5) | panelClock }}</strong
                   >
                 </span>
               </div>
@@ -808,7 +808,7 @@
         </div>
         @if (holdExpiresAt(); as expires) {
           <p class="deposit-panel-hint">
-            Apartada hasta {{ expires | date: 'dd/MM HH:mm' }} &middot; Esperando anticipo
+            Apartada hasta {{ expires | panelDate: 'dd/MM HH:mm' }} &middot; Esperando anticipo
             @if (linked.deposit?.pending_request; as pending) {
               de {{ pending.amount | currency }}
             }

@@ -529,6 +529,10 @@ export class InvoiceDataRequestsService {
         variant_image_url: item.variant_image_url
           ? await this.s3Service.signUrl(item.variant_image_url)
           : null,
+        thumbnail_url: await this.s3Service.signThumbnailUrl(
+          item.variant_image_url ||
+            item.products?.product_images?.[0]?.image_url,
+        ),
       })),
     );
 
@@ -1316,7 +1320,10 @@ export class InvoiceDataRequestsService {
         // Create a minimal user for invoicing purposes
         const username = `inv_${request.document_number}_${Date.now()}`;
         const bcrypt = await import('bcrypt');
-        const hashedPassword = await bcrypt.hash(username, 12);
+        const hashedPassword = await bcrypt.hash(
+          crypto.randomBytes(32).toString('hex'),
+          12,
+        );
 
         customer = await this.prisma.users.create({
           data: {

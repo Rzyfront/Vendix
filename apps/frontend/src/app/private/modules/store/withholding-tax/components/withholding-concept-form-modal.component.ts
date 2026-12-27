@@ -19,6 +19,7 @@ import {
 import { startWith } from 'rxjs/operators';
 
 import {
+  AlertBannerComponent,
   ModalComponent,
   ButtonComponent,
   IconComponent,
@@ -35,6 +36,11 @@ import {
   WithholdingConcept,
   CreateConceptDto,
 } from '../interfaces/withholding.interface';
+import {
+  formatCivilDate,
+  formatFraction,
+  formatUvt,
+} from '../../../../../shared/official-fiscal/official-fiscal.model';
 import { withholdingAccountPrefixesFor } from '../../../../../shared/utils/account-prefixes';
 import { AccountMappingDefaultsService } from '../../../../../shared/services/account-mapping-defaults.service';
 import {
@@ -62,6 +68,7 @@ interface ConceptFormControls {
   standalone: true,
   imports: [
     ReactiveFormsModule,
+    AlertBannerComponent,
     ModalComponent,
     ButtonComponent,
     IconComponent,
@@ -80,6 +87,12 @@ interface ConceptFormControls {
       "
     >
       <form [formGroup]="form" class="space-y-4">
+        @if (concept()?.official; as official) {
+          <app-alert-banner variant="info" icon="landmark" heading="Sigue la tabla oficial">
+            Hoy aplica {{ officialSummary(official) }}. Los valores de abajo son los tuyos: rigen en
+            documentos anteriores al {{ officialSince() }} o si dejas de seguirla desde «Tabla oficial».
+          </app-alert-banner>
+        }
         <!-- Code + Name -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <app-input
@@ -312,6 +325,7 @@ export class WithholdingConceptFormModalComponent {
       const open = this.isOpen();
       const editing = this.concept();
       if (!open) return;
+      this.lockOfficialFields(!!editing?.official_code);
 
       if (editing) {
         this.form.reset({
@@ -332,6 +346,24 @@ export class WithholdingConceptFormModalComponent {
         this.resetForm();
       }
     });
+  }
+
+  /** Lo que fija la tabla oficial no se edita aquí mientras el concepto la siga. */
+  private lockOfficialFields(locked: boolean): void {
+    for (const key of ['rate', 'min_uvt_threshold', 'withholding_type', 'applies_to', 'supplier_type_filter'] as const) {
+      const control = this.form.controls[key];
+      if (locked) control.disable({ emitEvent: false });
+      else control.enable({ emitEvent: false });
+    }
+  }
+
+  officialSummary(official: NonNullable<WithholdingConcept['official']>): string {
+    const base = official.min_uvt_threshold > 0 ? ` desde ${formatUvt(official.min_uvt_threshold)}` : '';
+    return `${formatFraction(official.rate)}${base} (${official.name})`;
+  }
+
+  officialSince(): string {
+    return formatCivilDate(this.concept()?.official_since);
   }
 
   onSave(): void {

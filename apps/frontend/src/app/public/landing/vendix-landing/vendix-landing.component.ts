@@ -12,8 +12,9 @@ import {
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { CommonModule, DecimalPipe, DOCUMENT, ViewportScroller } from '@angular/common';
-import { DomSanitizer, type SafeResourceUrl } from '@angular/platform-browser';
+import { DomSanitizer, Title, type SafeResourceUrl } from '@angular/platform-browser';
 import { isPlatformBrowser } from '@angular/common';
+import { VENDIX_DOCUMENT_TITLE } from '../../../core/utils/vendix-document-title.util';
 import {
   buildVendixStructuredData,
   VENDIX_JSONLD_IN_SERVER_RENDER,
@@ -193,7 +194,7 @@ const VEXI_EXAMPLES: VexiDemoExample[] = [
 
 /** Traza que aparece cuando se aprueba el registro de la factura. */
 const VEXI_OCR_APPLIED_STEPS: ToolStep[] = [
-  { id: '3c', name: 'create_stock_adjustment', status: 'done', summary: '+120 unidades · Bodega principal' },
+  { id: '3c', name: 'adjust_stock', status: 'done', summary: '+120 unidades · Bodega principal' },
 ];
 
 // Mínimo comercial publicado: sólo se usa si la API de planes no respondió.
@@ -835,6 +836,12 @@ export class VendixLandingComponent implements OnInit {
   readonly roiCardState = computed(() =>
     roiCardState(this.loadingPlans(), this.annualSavings()),
   );
+
+  constructor() {
+    // Al volver desde una página prerenderizada o desde el ingreso, la pestaña
+    // conservaba el título de esa página o el neutro de las tiendas.
+    if (this.isBrowser) inject(Title).setTitle(VENDIX_DOCUMENT_TITLE);
+  }
 
   ngOnInit(): void {
     // GA4 solo se carga tras «Aceptar» (SEO-TECH-06); fuera de la portada no mide.

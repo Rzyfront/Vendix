@@ -1,4 +1,4 @@
-import { Component, model, output, inject, signal, effect, DestroyRef } from '@angular/core';
+import { Component, input, model, output, inject, signal, effect, DestroyRef } from '@angular/core';
 import {
   FormBuilder,
   FormGroup,
@@ -13,11 +13,11 @@ import {
   TextareaComponent,
   SelectorComponent,
   SelectorOption,
-  IconComponent,
   ToastService,
 } from '../../../../../shared/components';
 import { TaxesService } from '../services/taxes.service';
 import { TaxCategory } from '../interfaces';
+import type { TaxPrefill } from '../utils/fiscal-category.util';
 import {
   TAX_FISCAL_TYPE_OPTIONS,
   WITHHOLDINGS_ROUTE,
@@ -34,7 +34,6 @@ import { RouterLink } from '@angular/router';
     InputComponent,
     TextareaComponent,
     SelectorComponent,
-    IconComponent,
     RouterLink,
   ],
   template: `
@@ -76,16 +75,12 @@ import { RouterLink } from '@angular/router';
           class="flex items-start gap-1.5 text-xs text-text-secondary"
           data-testid="withholdings-notice"
         >
-          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
-          <span
-            >Las retenciones se configuran en
-            <a
-              [routerLink]="withholdingsRoute"
-              target="_blank"
-              rel="noopener"
-              class="font-medium text-primary hover:underline"
-              >Contabilidad → Retenciones y declaraciones</a
-            ></span
+          <a
+            [routerLink]="withholdingsRoute"
+            target="_blank"
+            rel="noopener"
+            class="font-medium text-primary hover:underline"
+            >Configurar retenciones</a
           >
         </p>
 
@@ -139,6 +134,8 @@ export class TaxQuickCreateComponent {
   private destroyRef = inject(DestroyRef);
 
   readonly isOpen = model<boolean>(false);
+  /** Datos sugeridos al abrir (categoría fiscal, QUI-1208); siguen editables. */
+  readonly prefill = input<TaxPrefill | null>(null);
   readonly created = output<TaxCategory>();
   readonly cancel = output<void>();
 
@@ -175,11 +172,12 @@ export class TaxQuickCreateComponent {
     // Reset form when modal opens
     effect(() => {
       if (this.isOpen()) {
+        const prefill = this.prefill();
         this.taxCategoryForm.reset({
-          name: '',
+          name: prefill?.name ?? '',
           type: 'percentage',
-          tax_type: 'iva',
-          rate: 0,
+          tax_type: prefill?.tax_type ?? 'iva',
+          rate: prefill?.rate ?? 0,
           description: '',
         });
       }

@@ -90,6 +90,50 @@ export function isAgentPlanTool(name: string): name is AgentPlanToolName {
   return (AGENT_PLAN_TOOLS as readonly string[]).includes(name);
 }
 
+/** More than this is not a round of questions, it is a form. */
+export const MAX_USER_QUESTIONS = 50;
+const MAX_QUESTION_OPTIONS = 6;
+
+/**
+ * `ask_user` arguments as the person reads them: one question as is, several
+ * as one numbered list to answer in a single message.
+ */
+export function userQuestions(args: Record<string, any>): {
+  questions: string[];
+  text: string;
+} {
+  const clean = (value: unknown) =>
+    typeof value === 'string' ? value.trim() : '';
+  const items = (Array.isArray(args?.questions) ? args.questions : [])
+    .map((item: unknown) => {
+      const raw = item as { question?: unknown; options?: unknown } | null;
+      return {
+        question: clean(typeof item === 'string' ? item : raw?.question),
+        options: (Array.isArray(raw?.options) ? raw.options : [])
+          .map(clean)
+          .filter(Boolean)
+          .slice(0, MAX_QUESTION_OPTIONS),
+      };
+    })
+    .filter((item) => item.question);
+  const lead = clean(args?.question);
+  if (!items.length) return { questions: lead ? [lead] : [], text: lead };
+  const line = (item: (typeof items)[number]) =>
+    item.options.length
+      ? `${item.question} (${item.options.join(' / ')})`
+      : item.question;
+  const list =
+    items.length === 1
+      ? line(items[0])
+      : items.map((item, index) => `${index + 1}. ${line(item)}`).join('\n');
+  const intro =
+    lead || (items.length > 1 ? 'Para seguir necesito que me aclares esto:' : '');
+  return {
+    questions: items.map((item) => item.question),
+    text: [intro, list].filter(Boolean).join('\n\n'),
+  };
+}
+
 export interface AgentPlanToolOutcome {
   /** Tool result handed back to the model (JSON string). */
   result: string;

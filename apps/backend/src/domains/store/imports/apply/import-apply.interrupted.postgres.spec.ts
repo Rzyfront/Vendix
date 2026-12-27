@@ -5,12 +5,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { TestingModule } from '@nestjs/testing';
 import type { Prisma } from '@prisma/client';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { SuppliersBulkImportHandler } from '../../bulk-import/handlers/suppliers-bulk-import.handler';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { ImportRetentionService } from '../cleanup/import-retention.service';
 import type { ImportTransactionOptions } from '../contracts/import-decisions';
@@ -803,6 +805,24 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect(cut).toMatchObject({ created: 1, updated: 1, skipped: 0, errors: 0 });
   });
 
+  it('two rows of one page that bring two addresses of one new customer: both are saved, cut or not (u5-23)', async () => {
+    const tag = `dos${uid()}`;
+    const base = { first_name: 'Sara', last_name: tag, document_type: 'CC', document_number: digits() };
+    const rows: Data[] = [{ ...base, address_line_1: 'Calle 1 # 2-3', city: 'Bogotá' }, { ...base, address_line_1: 'Carrera 9 # 8-7', city: 'Cali' }];
+    for (const [store, cut] of [[a, true], [b, false]] as const) {
+      const job = await createRun(store, [{ target: 'customers', rows }]);
+      if (cut) {
+        await kill(store, job, 'customers', 'writer', 1);
+        await reconcile(store, job);
+        expect(await goOn(store, job)).toBe('completed');
+      } else expect(await execute(store, job)).toBe('completed');
+      const [saved, ...others] = await customersOf(store, tag);
+      expect(others).toEqual([]);
+      expect(saved.addresses.map((address: any) => address.city).sort()).toEqual(['Bogotá', 'Cali']);
+      expect((await runOf(job)).counters).toMatchObject({ created: 1, updated: 1, skipped: 0, errors: 0 });
+    }
+  });
+
   it('an update cut after the writer keeps in `before` what the product said, not what the first attempt left', async () => {
     const tag = uid();
     const product = await db().products.create({
@@ -899,6 +919,62 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect(await customersOf(a, tag)).toHaveLength(1);
   });
 
+  // ─── Pages of another size (u6-33) ────────────────────────────────────────
+
+  describe('a load that started with pages of 100 goes on with pages of 50', () => {
+    const goods = (n: number, tag = uid()): Data[] =>
+      Array.from({ length: n }, (_, i) => ({ name: `Página ${tag} ${i + 1}`, sku: `G-${tag}-${i + 1}`, base_price: 9_000, cost_price: 4_000, stock_quantity: 5 }));
+    const stockOf = async (rows: Data[]) =>
+      (await productsOf(a, rows)).map((p) => p.stock_levels.reduce((sum: number, s: any) => sum + Number(s.quantity_on_hand), 0));
+    /** Cut as the version with pages of 100 left it: the 100 products written, none with its item. */
+    async function cutPageOf100(rows: Data[]) {
+      const job = await createRun(a, [{ target: 'products', rows }]);
+      const real = ImportApplyRepository.prototype.pageGroups;
+      const old = jest.spyOn(ImportApplyRepository.prototype, 'pageGroups').mockImplementation(function (this: any, ...args: any[]) {
+        return (real as any).apply(this, [...args.slice(0, 5), 100]);
+      });
+      await kill(a, job, 'products', 'writer');
+      old.mockRestore();
+      expect((await markOf(job))[0].missing).toHaveLength(100);
+      expect(await productsOf(a, rows)).toHaveLength(100);
+      expect(await reconcile(a, job)).toBe('partial');
+      return job;
+    }
+
+    it('«Continuar»: 150 products, once each, all with their stock', async () => {
+      const rows = goods(150);
+      const job = await cutPageOf100(rows);
+      const before = (await productsOf(a, rows)).map((p) => p.id);
+      expect(await goOn(a, job)).toBe('completed');
+      expect(await stockOf(rows)).toEqual(rows.map(() => 5));
+      const saved = (await productsOf(a, rows)).map((p) => p.id);
+      expect(saved).toEqual(expect.arrayContaining(before));
+      expect((await itemsOf(job, 'products')).map((i) => i.entity_id).sort()).toEqual([...saved].sort());
+      expect(await db().inventory_adjustments.count({ where: { product_id: { in: saved } } })).toBe(150);
+      expect(await errorsOf(job)).toEqual({});
+      expect(await markOf(job)).toEqual([null]);
+      expect((await runOf(job)).counters).toMatchObject({ created: 150, errors: 0 });
+    });
+
+    it('cut again after the first 50: what is left of the page is recognised as «Deshacer» does', async () => {
+      const rows = goods(100);
+      const job = await cutPageOf100(rows);
+      await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'queued', apply_job_id: JOB } });
+      // Nothing is left for the writer (all of it is adopted): the cut falls on the commit of page 2.
+      await kill(a, job, 'products', 'commit', 2);
+      expect((await markOf(job))[0].missing).toHaveLength(50);
+      expect(await itemsOf(job, 'products')).toHaveLength(50);
+      expect(await reconcile(a, job)).toBe('partial');
+
+      const pages = new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry);
+      const seen = await inStore(a, () => db().$transaction((tx: any) => pages.adopt(tx, job, { settle: true, now: new Date() }), { timeout: 60_000 }));
+      expect(seen).toEqual({ adopted: 50, unrecognised: 0, gone: 0 });
+      const saved = (await productsOf(a, rows)).map((p) => p.id);
+      expect((await itemsOf(job, 'products')).map((i) => i.entity_id).sort()).toEqual([...saved].sort());
+      expect((await stockOf(rows)).reduce((sum, n) => sum + n, 0)).toBe(250);
+    });
+  });
+
   // ─── The windows around the page ──────────────────────────────────────────
 
   it('a supplier someone creates between the check and the writer is «Ya existe», not a second one', async () => {
@@ -992,7 +1068,9 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect(await itemsOf(job, 'products')).toHaveLength(12);
     const loaded = await itemsOf(job, 'inventory_adjustments');
     const notices = (await rowsOf(job)).flatMap((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
-    expect(notices).toEqual(Array.from({ length: 12 - loaded.length }, () => 'stock_busy'));
+    // Nobody held them: what ran out was the time (u6-33).
+    expect(loaded.length).toBeGreaterThan(0);
+    expect(notices).toEqual(Array.from({ length: 12 - loaded.length }, () => 'stock_no_time'));
     expect(notices.length).toBeGreaterThan(0);
   });
 
@@ -1132,6 +1210,57 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       expect(await rowsOf(job)).toEqual([]);
     });
 
+    /** Suppliers of the store with their address, and how many addresses it has. */
+    const supplierBook = async ({ organization_id }: SpecStore) => ({
+      suppliers: JSON.stringify(await db().suppliers.findMany({ where: { organization_id }, include: { addresses: true }, orderBy: { id: 'asc' } })),
+      addresses: await db().addresses.count({ where: { organization_id } }),
+    });
+
+    it('suppliers: the ones the cut page created are recognised, half an address included, and nothing is written in the store (u5-23)', async () => {
+      const tag = `prov${uid()}`;
+      const rows = [
+        ...companies(tag),
+        { name: `Proveedor ${tag} Cinco`, code: `V-${tag}`, city: 'Medellín' },
+        { name: `Proveedor ${tag} Seis`, code: `S-${tag}`, address_line1: 'Calle 9' },
+      ];
+      const job = await abandoned(a, 'suppliers', rows);
+      const before = await supplierBook(a);
+
+      expect(failuresOf(await sweep(), job)).toEqual([]);
+
+      expect(await runOf(job)).toMatchObject({ ...CLOSED, counters: { created: 6, errors: 0 } });
+      expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(Array(6).fill('created'));
+      expect(await itemsOf(job, 'suppliers')).toHaveLength(6);
+      expect(await rowsOf(job)).toEqual([]);
+      expect(await supplierBook(a)).toEqual(before);
+    });
+
+    it('suppliers: a read that fails while recognising leaves the import partial with its rows, and the next pass closes it (u5-23)', async () => {
+      const rows = companies(`lee${uid()}`);
+      const job = await abandoned(a, 'suppliers', rows);
+      const [before, book] = [await kept(job), await supplierBook(a)];
+      const spy = jest.spyOn(SuppliersBulkImportHandler.prototype, 'dryRun').mockRejectedValue(new Error('sin conexión'));
+
+      expect(failuresOf(await sweep(), job)).toEqual([`close run=${job.public_id}: sin conexión`]);
+      expect(spy).toHaveBeenCalled();
+      expect(await kept(job)).toBe(before);
+      expect((await runOf(job)).status).toBe('partial');
+      expect(await rowsOf(job)).toHaveLength(4);
+
+      spy.mockRestore();
+      expect(failuresOf(await sweep(), job)).toEqual([]);
+      expect(await runOf(job)).toMatchObject({ ...CLOSED, counters: { created: 4, errors: 0 } });
+      expect(await supplierBook(a)).toEqual(book);
+    });
+
+    it('suppliers: what the writer rejects as a business rule is still left to check (u5-23)', async () => {
+      const job = await abandoned(a, 'suppliers', companies(`neg${uid()}`));
+      const spy = jest.spyOn(SuppliersBulkImportHandler.prototype, 'dryRun').mockRejectedValue(new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, 'No se puede'));
+      expect(failuresOf(await sweep(), job)).toEqual([]);
+      spy.mockRestore();
+      expect((await outcomesOf(job)).map(([, outcome, code]) => [outcome, code])).toEqual(Array(4).fill(['error', 'IMPORT_ROW_INTERRUPTED']));
+    });
+
     it('«Continuar» wins: the close that was waiting changes nothing, and the load ends whole with its stock', async () => {
       const rows = goods(4);
       const job = await abandoned(a, 'products', rows);
@@ -1171,6 +1300,117 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       expect(await outcomesOf(job)).toEqual(outcomes);
       expect(await markOf(job)).toEqual(mark);
       expect(await itemsOf(job)).toEqual([]);
+    });
+
+    /**
+     * Como dueño, quiero que si una actualización de proveedores se cortó y
+     * nunca la continué, el resumen diga cuáles alcanzaron a cambiar y no
+     * quede guardado ningún dato personal de ellos.
+     */
+    describe('a page that only updates (u6-34)', () => {
+      const before = (tag: string, i: number) => ({
+        name: `Proveedor ${tag} ${i}`, code: `P${i}-${tag}`, tax_id: `90${digits().slice(-7)}`, document_type: 'NIT',
+        email: `viejo-${i}-${tag}@harness.test`.toLowerCase(), phone: `601${digits().slice(-7)}`, bank_name: 'Banco Uno', bank_account_number: `11-${digits()}`,
+      });
+      /** `n` suppliers of the store and a file that changes them, cut with `written` of them changed. */
+      async function cutUpdate(store: SpecStore, n: number, written?: number) {
+        const tag = uid();
+        const old: any[] = [];
+        for (let i = 1; i <= n; i += 1) old.push(await db().suppliers.create({ data: { organization_id: store.organization_id, store_id: store.store_id, ...before(tag, i) } }));
+        const rows: Data[] = old.map((s, i) => ({ code: s.code, name: s.name, email: `nuevo-${i}-${tag}@harness.test`.toLowerCase(), phone: `300${digits().slice(-7)}`, bank_account_number: `22-${digits()}` }));
+        const job = await createRun(store, [{ target: 'suppliers', rows }]);
+        await db().import_tables.updateMany({
+          where: { run_id: job.run_id },
+          data: { movement: 'upsert', row_ledger: { received: n, first_row: 1, last_row: n, discarded: [] } },
+        });
+        for (const [i, row] of (await rowsOf(job)).entries()) await db().import_staging_rows.update({ where: { id: row.id }, data: { action: 'update', existing_id: old[i].id } });
+        await kill(store, job, 'suppliers', 'writer', 1, written);
+        expect(await reconcile(store, job)).toBe('partial');
+        const secrets = old.flatMap((s) => [s.tax_id, s.email, s.phone, s.bank_account_number]);
+        return { job, old, rows, secrets };
+      }
+      const suppliersOf = (old: any[]): Promise<any[]> => db().suppliers.findMany({ where: { id: { in: old.map((s) => s.id) } }, orderBy: { id: 'asc' } });
+      const leaked = async (job: ImportApplyJobData, secrets: string[]) => {
+        const text = JSON.stringify(await markOf(job));
+        return secrets.filter((value) => text.includes(value));
+      };
+
+      it('at the deadline the page is recognised and nothing personal stays in its mark', async () => {
+        const { job, old, rows, secrets } = await cutUpdate(a, 4, 2);
+        const other = await cutUpdate(b, 2);
+        await db().import_runs.update({ where: { id: other.job.run_id }, data: { undo_until: at(20) } });
+        expect(await leaked(job, secrets)).toEqual(secrets);
+        const [stored, untouched] = [await suppliersOf(old), await kept(other.job)];
+
+        expect(failuresOf(await sweep(), job)).toEqual([]);
+
+        expect(await runOf(job)).toMatchObject({ ...CLOSED, counters: { created: 0, updated: 2, errors: 0 } });
+        expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated', 'updated', 'pending', 'pending']);
+        expect((await itemsOf(job)).map((i) => [i.entity, i.entity_id, i.action, i.before])).toEqual(old.slice(0, 2).map((s) => ['suppliers', s.id, 'updated', null]));
+        expect(await leaked(job, [...secrets, ...rows.flatMap((r) => [r.email, r.phone, r.bank_account_number] as string[])])).toEqual([]);
+        expect(JSON.stringify(await markOf(job))).not.toContain('originals');
+        expect(await rowsOf(job)).toEqual([]);
+        // The close writes nothing in the store, nor in the import of the other one.
+        expect(await suppliersOf(old)).toEqual(stored);
+        const now = JSON.parse(await kept(other.job));
+        expect(now[3]).toEqual(JSON.parse(untouched)[3]);
+        expect((await runOf(other.job)).status).toBe('partial');
+      });
+
+      it('closed before its deadline, the items say what each supplier was, so the undo gives it back', async () => {
+        const { job, old, rows } = await cutUpdate(a, 3, 2);
+        // Somebody changed the second one after the cut.
+        await db().suppliers.update({ where: { id: old[1].id }, data: { phone: '6019999999' } });
+        expect(await inStore(a, () => control().closePartial({ id: job.run_id, store_id: a.store_id }, 'auto_closed', at(8)))).toBe(true);
+        const items = await itemsOf(job);
+        expect(items).toHaveLength(1);
+        expect(items[0]).toMatchObject({
+          entity: 'suppliers', entity_id: old[0].id, action: 'updated', undo_mode: 'best_effort', after_hash: expect.any(String),
+          before: { email: old[0].email, phone: old[0].phone, bank_account_number: old[0].bank_account_number, tax_id: old[0].tax_id },
+          after: { email: rows[0].email, phone: rows[0].phone, bank_account_number: rows[0].bank_account_number, tax_id: old[0].tax_id },
+        });
+        expect((await outcomesOf(job)).map(([, ...rest]) => rest)).toEqual([['updated', null], ['error', 'IMPORT_ROW_INTERRUPTED'], ['pending', null]]);
+      });
+
+      it('within its deadline «Continuar» goes on as always: every supplier changes and `before` is the one of the first attempt', async () => {
+        const { job, old, rows, secrets } = await cutUpdate(a, 3, 2);
+        // Eight days after it was created it loses its headers; it can still be continued.
+        await db().import_runs.update({ where: { id: job.run_id }, data: { created_at: at(-8), undo_until: at(2) } });
+        expect(failuresOf(await sweep(0), job)).toEqual([]);
+        expect(await leaked(job, secrets)).toEqual(secrets);
+        expect(await goOn(a, job)).toBe('completed');
+        expect((await suppliersOf(old)).map((s) => s.email)).toEqual(rows.map((r) => r.email));
+        expect((await itemsOf(job)).map((i) => [i.entity_id, i.action, i.before.phone])).toEqual(old.map((s) => [s.id, 'updated', s.phone]));
+        expect((await runOf(job)).counters).toMatchObject({ created: 0, updated: 3, errors: 0 });
+        expect(await markOf(job)).toEqual([null]);
+      });
+
+      it('products: the ones the page changed come out as updated, and the variant it added as created', async () => {
+        const tag = uid();
+        const product = await db().products.create({
+          data: { store_id: a.store_id, name: `Vieja ${tag}`, slug: `vieja-${tag}`.toLowerCase(), sku: `V-${tag}`, base_price: 1_000, cost_price: 400, state: 'active' },
+        });
+        const still = await db().products.create({
+          data: { store_id: a.store_id, name: `Quieta ${tag}`, slug: `quieta-${tag}`.toLowerCase(), sku: `Q-${tag}`, base_price: 1_000, state: 'active' },
+        });
+        const rows: Data[] = [
+          { name: `Nueva ${tag}`, sku: `V-${tag}`, base_price: 2_000 },
+          { parent_sku: `V-${tag}`, sku: `V-${tag}-M`, variant_size: 'M', base_price: 2_200 },
+          { name: `Movida ${tag}`, sku: `Q-${tag}`, base_price: 3_000 },
+        ];
+        const job = await createRun(a, [{ target: 'products', rows }]);
+        await db().import_tables.updateMany({ where: { run_id: job.run_id }, data: { movement: 'upsert', row_ledger: { received: 3, first_row: 1, last_row: 3, discarded: [] } } });
+        const [first, second, third] = await rowsOf(job);
+        await db().import_staging_rows.updateMany({ where: { id: { in: [first.id, second.id] } }, data: { action: 'update', existing_id: product.id, group_key: first.group_key } });
+        await db().import_staging_rows.updateMany({ where: { id: third.id }, data: { action: 'update', existing_id: still.id } });
+        await kill(a, job, 'products', 'writer', 1, 2);
+        expect(await reconcile(a, job)).toBe('partial');
+        expect(await inStore(a, () => control().closePartial({ id: job.run_id, store_id: a.store_id }, 'auto_closed', at(8)))).toBe(true);
+        expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated', 'created', 'pending']);
+        const [item] = await itemsOf(job, 'products');
+        expect(item).toMatchObject({ action: 'updated', entity_id: product.id, before: { name: `Vieja ${tag}` }, after: { name: `Nueva ${tag}` } });
+        expect((await itemsOf(job, 'product_variants')).map((i) => i.action)).toEqual(['created']);
+      });
     });
   });
 });

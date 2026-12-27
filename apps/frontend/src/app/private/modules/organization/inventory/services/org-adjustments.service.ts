@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, throwError } from 'rxjs';
-import { catchError, map, tap } from 'rxjs/operators';
+import { Observable, from, throwError } from 'rxjs';
+import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import {
   CreateOrgAdjustmentBulkRequest,
@@ -9,6 +9,12 @@ import {
   OrgAdjustment,
   OrgAdjustmentQuery,
 } from '../interfaces/org-adjustment.interface';
+import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import {
+  buildInventoryControlPrompt,
+  readInventoryControlOff,
+  withInventoryControlEnabled,
+} from '../../../store/inventory/utils/inventory-control-prompt';
 
 interface PaginatedAdjustments {
   data: OrgAdjustment[];
@@ -41,6 +47,7 @@ interface ApiResponse<T> {
 @Injectable({ providedIn: 'root' })
 export class OrgAdjustmentsService {
   private readonly http = inject(HttpClient);
+  private readonly dialogService = inject(DialogService);
   private readonly baseUrl = `${environment.apiUrl}/organization/inventory/adjustments`;
 
   list(query: OrgAdjustmentQuery = {}): Observable<PaginatedAdjustments> {
@@ -72,12 +79,34 @@ export class OrgAdjustmentsService {
       );
   }
 
+  /**
+   * Con productos sin control de inventario el backend no aplica nada: se
+   * pregunta una vez y se reenvía el lote encendiéndolos, igual que en tienda.
+   */
   createBulk(
     dto: CreateOrgAdjustmentBulkRequest,
   ): Observable<OrgAdjustment[]> {
-    return this.http
-      .post<ApiResponse<OrgAdjustment[]>>(`${this.baseUrl}/bulk`, dto)
-      .pipe(
+    const post = (body: CreateOrgAdjustmentBulkRequest) =>
+      this.http.post<ApiResponse<OrgAdjustment[]>>(
+        `${this.baseUrl}/bulk`,
+        body,
+      );
+    return post(dto).pipe(
+        catchError((error: unknown) => {
+          const off = readInventoryControlOff(error);
+          if (!off.length) return throwError(() => error);
+          const prompt = buildInventoryControlPrompt(off);
+          if ('blocked' in prompt) {
+            return throwError(() => new Error(prompt.blocked));
+          }
+          return from(this.dialogService.confirm(prompt.confirm)).pipe(
+            switchMap((accepted) =>
+              accepted
+                ? post(withInventoryControlEnabled(dto, off))
+                : throwError(() => new Error(prompt.declined)),
+            ),
+          );
+        }),
         map((r) => r.data),
         tap(() => this.invalidateCache()),
         catchError((err) => throwError(() => this.normalizeError(err))),

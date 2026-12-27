@@ -5,6 +5,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -31,6 +32,17 @@ import {
 } from '../../../../../../shared/components';
 import { StickyHeaderComponent } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/pqrs',
+  rules: {
+    status: urlOneOf(['NEW', 'OPEN', 'IN_PROGRESS', 'WAITING_RESPONSE', 'RESOLVED', 'CLOSED', 'REOPENED']),
+    pqr_type: urlOneOf(['PETITION', 'COMPLAINT', 'CLAIM', 'SUGGESTION']),
+    quick: urlOneOf(['overdue', 'pending', 'new']),
+  },
+};
 
 /**
  * Admin list page for PQRs (Peticiones / Quejas / Reclamos).
@@ -62,8 +74,9 @@ export class PqrListPageComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly router = inject(Router);
   private readonly toastService = inject(ToastService);
+  private readonly listUrl = inject(ListUrlStateService);
 
-  readonly query = signal<PqrQuery>({ page: 1, limit: 20 });
+  readonly query = signal<PqrQuery>({ page: 1, limit: initialPageSize(20) });
   readonly tickets = signal<Pqr[]>([]);
   readonly stats = signal<PqrStats | null>(null);
   readonly loading = signal(false);
@@ -162,6 +175,30 @@ export class PqrListPageComponent {
   // sticky-header tabs already surface urgency.
 
   constructor() {
+    this.restoreFromUrl();
+
+    // Refleja búsqueda, filtros, pestaña y página en la URL; la primera pasada
+    // sólo es lo que se acaba de leer de ella.
+    let restored = false;
+    effect(() => {
+      const { search, status, pqr_type, page } = this.query();
+      const quick = this.quickFilter();
+      if (restored) {
+        untracked(() =>
+          this.listUrl.write(LIST_URL, {
+            search: search ?? '',
+            page: page ?? 1,
+            values: {
+              status: status ?? null,
+              pqr_type: pqr_type ?? null,
+              quick: quick === 'all' ? null : quick,
+            },
+          }),
+        );
+      }
+      restored = true;
+    });
+
     // Auto-refetch whenever query changes.
     effect(() => {
       const q = this.query();
@@ -185,6 +222,19 @@ export class PqrListPageComponent {
 
     // Initial stats load.
     this.refreshStats();
+  }
+
+  private restoreFromUrl(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    const { quick, ...filters } = values;
+    const status = filters['status'] as PqrStatus | undefined;
+    const type = filters['pqr_type'] as PqrType | undefined;
+    this.filterValues = filters;
+    this.statusFilter.set(status ?? '');
+    this.typeFilter.set(type ?? '');
+    this.searchInput.set(search);
+    this.quickFilter.set((quick as 'overdue' | 'pending' | 'new' | undefined) ?? 'all');
+    this.query.update((q) => ({ ...q, page, search: search || undefined, status, pqr_type: type }));
   }
 
   setStatusFilter(value: PqrStatus | '') {
@@ -232,6 +282,10 @@ export class PqrListPageComponent {
     }));
   }
 
+  private goToLastPage(page: number) {
+    this.query.update((q) => ({ ...q, page }));
+  }
+
   goToPage(page: number) {
     const max = this.totalPages();
     if (page < 1 || page > max) return;
@@ -254,6 +308,11 @@ export class PqrListPageComponent {
     this.errorMsg.set(null);
     this.adminService.list(q).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
+        const last = lastPageIfEmptied(res.data.length, res.meta?.total, q.page, q.limit);
+        if (last) {
+          this.goToLastPage(last);
+          return;
+        }
         // Quick filter is a client-side post-filter (mirrors super-admin)
         // so the backend stays platform-neutral and we don't need a new
         // endpoint per filter combination. When active, we override the

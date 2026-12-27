@@ -168,6 +168,19 @@ describe('EnvironmentSwitchService (QUI-981)', () => {
     ]);
   });
 
+  it('QUI-1395: entering a store opens the home screen the person chose', async () => {
+    const state = { user_settings: { config: { start_menu: { STORE_ADMIN: { home: '/admin/pos' } } } } };
+    spyOn(localStorage, 'getItem').and.returnValue(JSON.stringify(state));
+    switchResponds(okResponse);
+
+    await service.performEnvironmentSwitch('STORE_ADMIN', 'tienda-demo');
+    expect(log).toContain('navigate:/admin');
+
+    // A requested screen still wins.
+    await service.performEnvironmentSwitch('STORE_ADMIN', 'tienda-demo', '/admin/fiscal');
+    expect(log).toContain('navigate:/admin/fiscal');
+  });
+
   it('keeps the organization switch as it was (same request, dashboard)', async () => {
     const http = TestBed.inject(HttpClient) as unknown as { post: jasmine.Spy };
     http.post = jasmine.createSpy('post').and.returnValue(

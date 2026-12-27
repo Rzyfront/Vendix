@@ -87,10 +87,35 @@ describe('store-users.tools · usuarios de tienda', () => {
   it('list_store_users filtra por rol', async () => {
     const { deps, byName } = buildTools();
     const out = await run(byName.list_store_users, { role: 'cashier' });
-    expect(out.data).toEqual([USER]);
+    expect(out.data).toEqual([expect.objectContaining({ id: USER.id })]);
+    expect(out).toMatchObject({ total: 1, has_more: false });
+    expect(JSON.stringify(out)).not.toContain('luis@tienda.com');
     expect(deps.storeUserManagementService.findAll).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'cashier' }),
     );
+  });
+
+  it('list_store_users dice el total y que hay más', async () => {
+    const { byName } = buildTools({
+      storeUserManagementService: {
+        findAll: jest.fn().mockResolvedValue({
+          data: [USER],
+          meta: { total: 30, page: 1, limit: 10 },
+        }),
+      },
+    });
+    const out = await run(byName.list_store_users);
+    expect(out).toMatchObject({ total: 30, has_more: true });
+    expect(out.aviso).toContain('page=2');
+  });
+
+  it('get_store_user no entrega contacto ni panel sin detail', async () => {
+    const { byName } = buildTools();
+    const out = await run(byName.get_store_user, { user_id: 42 });
+    expect(out.email).toBeUndefined();
+    expect(out.panel_ui).toBeUndefined();
+    const full = await run(byName.get_store_user, { user_id: 42, detail: true });
+    expect(full.email).toBe('luis@tienda.com');
   });
 
   it('invite_store_user previsualiza sin exponer la contraseña y crea', async () => {
@@ -122,7 +147,7 @@ describe('store-users.tools · usuarios de tienda', () => {
       email: 'no-es-correo',
       password: 'Temporal1!',
     });
-    expect(out.error).toContain('email');
+    expect(out.error).toContain('correo');
     expect(deps.storeUserManagementService.create).not.toHaveBeenCalled();
   });
 
@@ -136,7 +161,7 @@ describe('store-users.tools · usuarios de tienda', () => {
       role: 'owner',
     });
     expect(prev.status).toBe('error');
-    expect(prev.message).toContain('role');
+    expect(prev.message).toContain('rol');
     expect(deps.storeUserManagementService.create).not.toHaveBeenCalled();
   });
 
@@ -161,7 +186,7 @@ describe('store-users.tools · usuarios de tienda', () => {
       user_id: 42,
       role_ids: [],
     });
-    expect(out.error).toContain('role_ids');
+    expect(out.error).toContain('roles');
     expect(deps.storeUserManagementService.updateRoles).not.toHaveBeenCalled();
   });
 });

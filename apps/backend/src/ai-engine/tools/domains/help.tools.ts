@@ -10,6 +10,7 @@ import {
   LEARNING_FORMAT_KEY,
   LEARNING_FORMAT_VALUES_TEXT,
 } from '../../memory/learning-format';
+import { pageParameters, pageRows } from '../tool-page';
 
 /**
  * Agent-facing slice of the help knowledge service. These tools never read the
@@ -31,6 +32,8 @@ export interface HelpToolDeps {
 }
 
 const MAX_CONTENT_CHARS = 8000;
+/** Mirrors the `take` of `listPublishedLearningPathsForAgent`. */
+const MAX_PATHS = 20;
 
 const LEARNING_FORMAT_RULE = `Si la persona quiere aprender algo y la memoria de la tienda NO tiene \`${LEARNING_FORMAT_KEY}\`, pregúntale «¿Video o paso a paso?» y, con su respuesta, llama a \`remember\` con key \`${LEARNING_FORMAT_KEY}\`: ${LEARNING_FORMAT_VALUES_TEXT}. Si ya existe \`${LEARNING_FORMAT_KEY}\`, úsalo sin preguntar: ${LEARNING_FORMAT_DELIVERY_TEXT}. Cita siempre el título devuelto.`;
 
@@ -41,7 +44,7 @@ const LEARNING_FORMAT_RULE = `Si la persona quiere aprender algo y la memoria de
  * sentence just does not apply.
  */
 const SHOW_IN_CHAT_RULE =
-  'Si tienes `vex_show_help_video` disponible, muéstralo en el chat en vez de describirlo o pegar enlaces: video → `vex_show_help_video` con su id (la persona lo reproduce ahí mismo); artículo → `vex_show_help_article`; ruta → `vex_show_learning_path`. Con esas herramientas nunca digas que no puedes mostrar o reproducir videos.';
+  'Si tienes vex_show_help_video disponible, muéstralo en el chat en vez de describirlo o pegar enlaces: video → vex_show_help_video con su id (la persona lo reproduce ahí mismo); artículo → vex_show_help_article; ruta → vex_show_learning_path. Con esas herramientas nunca digas que no puedes mostrar o reproducir videos.';
 
 const json = (value: unknown) => JSON.stringify(value);
 const guidedError = (error: string, next_step?: string) =>
@@ -96,7 +99,7 @@ export function createHelpTools(deps: HelpToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'help',
       readOnly: true,
-      description: `Busca en el centro de ayuda de Vendix (artículos, videos y rutas de aprendizaje publicados) para responder «cómo hago X». Devuelve solo contenido real: type (article|video|learning_path), id, title, slug, summary y score. Si no hay resultados responde found=false: dile a la persona que no encontraste nada, NUNCA inventes un artículo o video. ${LEARNING_FORMAT_RULE} ${SHOW_IN_CHAT_RULE}`,
+      description: `Busca en el centro de ayuda de Vendix artículos, videos y rutas de aprendizaje publicados. Úsala para «¿cómo hago una devolución?» o «¿tienen un video de la caja?». No la uses para instrucciones internas tuyas (search_skills) ni para recetas de trabajo de la tienda (search_playbooks). No tiene requisitos. Devuelve solo contenido real: type (article, video o learning_path), id, title, slug, summary y score; si no hay resultados responde found=false y dile a la persona que no encontraste nada, NUNCA inventes un artículo o video. Ejemplo: {"query":"cómo cerrar la caja","type":"video"}. ${LEARNING_FORMAT_RULE} ${SHOW_IN_CHAT_RULE}`,
       parameters: {
         type: 'object',
         properties: {
@@ -109,7 +112,7 @@ export function createHelpTools(deps: HelpToolDeps): RegisteredTool[] {
       discovery: { dependencies: ['vex_show_help_video', 'vex_show_help_article'] },
       handler: async (args) => {
         const query = typeof args.query === 'string' ? args.query.trim() : '';
-        if (query.length < 2) return guidedError('query es obligatorio.', 'Pasa las palabras de la persona.');
+        if (query.length < 2) return guidedError('Falta query: qué quiere aprender la persona.', 'Llama search_help con sus palabras.');
         const typeMap: Record<string, HelpKnowledgeType> = {
           article: 'help_article', video: 'help_video', learning_path: 'learning_path',
         };
@@ -132,7 +135,7 @@ export function createHelpTools(deps: HelpToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'help',
       readOnly: true,
-      description: `Trae un artículo PUBLICADO del centro de ayuda (por id o slug) con su contenido markdown y el video enlazado si lo tiene. Un borrador o archivado se responde como no encontrado. ${LEARNING_FORMAT_RULE}`,
+      description: `Abre un artículo publicado del centro de ayuda, por id o slug. Úsala para «léeme ese artículo» o «muéstrame los pasos». No la uses para buscar por tema (search_help) ni para rutas de videos (get_learning_path). Requiere id o slug de un artículo publicado; un borrador o archivado sale como no encontrado. Devuelve el texto (avisa si viene cortado) y el video enlazado si lo tiene. ${LEARNING_FORMAT_RULE}`,
       parameters: {
         type: 'object',
         properties: {
@@ -171,12 +174,13 @@ export function createHelpTools(deps: HelpToolDeps): RegisteredTool[] {
       domain: 'help',
       readOnly: true,
       description:
-        `Devuelve una ruta de aprendizaje PUBLICADA (serie de videos ordenada por id o slug) con el progreso del usuario actual en cada video y el siguiente video por ver. Sin id ni slug lista las rutas publicadas. Cita el título de la ruta. ${SHOW_IN_CHAT_RULE}`,
+        `Muestra una ruta de aprendizaje publicada (serie ordenada de videos) con tu avance. Úsala para «¿por dónde empiezo a aprender la caja?» o «¿qué video me toca?». No la uses para buscar por tema (search_help) ni para guardar el avance (mark_learning_progress). No tiene requisitos: sin id ni slug lista hasta 20 rutas publicadas. Devuelve los videos en orden (por páginas), cuántos completaste, el total y el siguiente por ver. Cita el título de la ruta. ${SHOW_IN_CHAT_RULE}`,
       parameters: {
         type: 'object',
         properties: {
           id: { type: 'number', description: 'ID de la ruta (de search_help).' },
           slug: { type: 'string', description: 'Slug de la ruta (alternativa al id).' },
+          ...pageParameters(20, 50),
         },
       },
       discovery: { dependencies: ['vex_show_learning_path', 'vex_show_help_video'] },
@@ -186,7 +190,13 @@ export function createHelpTools(deps: HelpToolDeps): RegisteredTool[] {
         if (!id && !slug) {
           const paths = await knowledge.listPublishedLearningPathsForAgent();
           return paths.length
-            ? json({ found: true, paths })
+            ? json({
+                found: true,
+                paths,
+                ...(paths.length >= MAX_PATHS
+                  ? { aviso: `Solo se muestran las primeras ${MAX_PATHS} rutas; busca por tema con search_help.` }
+                  : {}),
+              })
             : json({ found: false, paths: [], message: NOT_FOUND });
         }
         const userId = positiveInt(context?.user_id);
@@ -209,11 +219,12 @@ export function createHelpTools(deps: HelpToolDeps): RegisteredTool[] {
           }];
         });
         const next = steps.find((s) => !s.progress?.completed);
+        const { rows, page } = pageRows(steps, args, 20, 50);
         return json({
           found: true,
-          series: { id: series.id, title: series.title, slug: series.slug, summary: series.summary ?? '', items: steps },
+          series: { id: series.id, title: series.title, slug: series.slug, summary: series.summary ?? '', items: rows },
           completed_count: steps.filter((s) => s.progress?.completed).length,
-          total: steps.length,
+          ...page,
           next_video_id: next ? next.video.id : null,
         });
       },
@@ -225,7 +236,7 @@ export function createHelpTools(deps: HelpToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'help',
       description:
-        'Guarda el avance del usuario actual en un video del centro de ayuda (segundos vistos y si lo completó). Es un registro personal de bajo riesgo: no pide confirmación. Úsalo cuando la persona diga que ya vio o terminó un video.',
+        'Guarda tu avance en un video del centro de ayuda. Úsala para «ya vi ese video» o «márcalo como terminado». No la uses para consultar el avance (get_learning_path) ni para guardar preferencias (remember). Requiere el video_id de un video publicado. Es un registro personal de bajo riesgo: no pide confirmación. Devuelve el video, los segundos vistos y si quedó completado.',
       parameters: {
         type: 'object',
         properties: {
@@ -238,7 +249,7 @@ export function createHelpTools(deps: HelpToolDeps): RegisteredTool[] {
       },
       handler: async (args, context: ToolExecutionContext) => {
         const userId = positiveInt(context?.user_id);
-        if (!userId) return guidedError('Sin usuario en contexto: el avance es personal.');
+        if (!userId) return guidedError('No sé qué usuario está viendo el video, y el avance es personal.', 'Inicia sesión en el panel para guardarlo.');
         const videoId = positiveInt(args.video_id);
         if (!videoId) return guidedError('video_id inválido.', 'Obtén el id con search_help o get_learning_path.');
         const seriesId = positiveInt(args.series_id);

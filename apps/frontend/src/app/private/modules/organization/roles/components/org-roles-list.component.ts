@@ -20,6 +20,7 @@ import {
   getRoleReadOnlyReason,
   getRoleScopeLabel,
 } from '../../../../../shared/constants/role-scope.constant';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-org-roles-list',
@@ -363,12 +364,12 @@ export class OrgRolesListComponent {
     if (!dateString) return '-';
 
     const date = new Date(dateString);
-    return date.toLocaleDateString('es-ES', {
+    return date.toLocaleDateString('es-ES', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 }

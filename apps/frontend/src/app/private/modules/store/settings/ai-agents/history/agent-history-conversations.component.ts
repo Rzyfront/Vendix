@@ -17,6 +17,7 @@ import {
 } from './agent-history.service';
 import { HistoryAgentFilterComponent } from './history-agent-filter.component';
 import { agentLabel, formatHistoryDate } from './history-format';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface ConversationRow {
   id: number;
@@ -81,7 +82,7 @@ interface ConversationRow {
 export class AgentHistoryConversationsComponent {
   private readonly api = inject(AgentHistoryApiService);
 
-  readonly limit = 20;
+  readonly limit = initialPageSize(20, 50);
   readonly agent = signal<HistoryAgentFilter>('all');
   readonly page = signal(1);
   readonly total = signal(0);

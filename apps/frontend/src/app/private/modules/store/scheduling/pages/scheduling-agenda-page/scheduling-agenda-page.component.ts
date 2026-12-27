@@ -167,6 +167,7 @@ function utc(ymd: string): Date {
               </app-button>
             }
             <app-options-dropdown
+              [adaptive]="true"
               [filters]="filterConfigs()"
               [filterValues]="dropdownValues()"
               [actions]="dropdownActions()"

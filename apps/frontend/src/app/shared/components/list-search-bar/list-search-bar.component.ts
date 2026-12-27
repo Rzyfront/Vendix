@@ -96,6 +96,7 @@ const OFFSET_CLASSES: Record<ListSearchBarOffset, string> = {
               [filterValues]="filterValues()"
               [actions]="actions()"
               [singleActionAsMenu]="singleActionAsMenu()"
+              [adaptive]="true"
               [isLoading]="isLoading()"
               (filterChange)="filterChange.emit($event)"
               (clearAllFilters)="clearAllFilters.emit()"

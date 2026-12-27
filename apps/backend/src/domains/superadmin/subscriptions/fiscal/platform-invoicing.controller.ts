@@ -803,6 +803,8 @@ export class PlatformInvoicingController {
    * `resolvePlatformIdentity`). El selector del wizard los consume; el
    * `id` (entero) es el que viaja como `MvpV1InvoiceWithholdingInputDto.concept_id`.
    *
+   * `on_date` es la fecha de la factura: la tarifa oficial depende de ella.
+   *
    * Filtra `accounting_entity_id IS NULL` para devolver los conceptos
    * compartidos a nivel organización (aplican a cualquier entidad contable
    * que la org plataforma cree). Si en el futuro hay conceptos scoped a
@@ -814,10 +816,13 @@ export class PlatformInvoicingController {
   @ApiOperation({
     summary: 'Conceptos de retención activos de la plataforma',
   })
-  async listWithholdingConcepts(): Promise<any> {
+  async listWithholdingConcepts(
+    @Query('on_date') on_date?: string,
+  ): Promise<any> {
     const identity = await this.resolvePlatformIdentity();
     const data = await this.platformInvoicing.listWithholdingConceptsForPlatform(
       identity.organizationId,
+      on_date,
     );
     return this.responseService.success(data, 'Conceptos de retencion listados');
   }

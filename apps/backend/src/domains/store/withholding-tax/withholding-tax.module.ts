@@ -17,6 +17,7 @@ import { TaxesService } from '../taxes/taxes.service';
 // AccountingModule -> AccountsPayableModule -> WithholdingTaxModule sería un
 // ciclo. Sus dependencias (Cache, Redis, FiscalScope, Prisma) son globales.
 import { AccountMappingService } from '../accounting/account-mappings/account-mapping.service';
+import { createWithholdingConceptTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
 
 @Module({
   // ExogenousModule y TaxesModule solo importan Prisma/Response(/S3): ninguno
@@ -62,6 +63,11 @@ export class WithholdingTaxModule implements OnModuleInit {
         withholdingFlowService: this.withholdingFlowService,
         exogenousService: this.exogenousService,
         taxesService: this.taxesService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createWithholdingConceptTools({
+        withholdingTaxService: this.withholdingTaxService,
       }),
     );
   }

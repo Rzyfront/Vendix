@@ -28,7 +28,7 @@ const asStoreA = <T>(fn: () => T) =>
 function build() {
   const prisma = createPrismaMock({
     stores: ['findUnique', 'update', 'delete'],
-    store_settings: ['upsert'],
+    store_settings: ['findUnique', 'upsert'],
     domain_settings: ['findMany', 'update'],
     orders: ['count'],
     login_attempts: ['deleteMany'],

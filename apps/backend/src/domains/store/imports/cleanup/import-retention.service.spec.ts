@@ -651,6 +651,36 @@ describeTwoStores('Retención del staging y del rastro · Postgres (u2-11)', () 
     });
   });
 
+  it('la marca de una página cortada pierde lo que decían sus registros con los demás datos: ni antes de poder deshacer, ni se queda después (u6-34)', async () => {
+    await withTwoStores(async (h) => {
+      const { retention } = await build(h);
+      const values = { tax_id: NIT, name: NAME };
+      const mark = { last_row_id: '1', at: [ago(8 * DAY).toISOString()], missing: [], keyless: [], updates: [7], originals: { suppliers: { 4321: values } } };
+      const { originals: _originals, ...ids } = mark;
+      const setMark = (run: HarnessRun, status = 'applied') => h.tx.import_tables.updateMany({ where: { id: run.table_id, store_id: run.store_id }, data: { page_mark: mark, status } });
+      const [due, open, failed] = [
+        await seed(h, h.a, { status: 'completed' }),
+        // Still undoable: only its headers are due.
+        await seed(h, h.b, { status: 'partial', undo_until: ahead(DAY) }),
+        await seed(h, h.b, { status: 'partial', undo_until: ahead(DAY) }),
+      ];
+      await setMark(due);
+      await setMark(open);
+      await setMark(failed, 'failed');
+      // Purged before the mark counted as data with a deadline.
+      const early = await seed(h, h.a, { status: 'completed' });
+      await retention.sweep(NOW);
+      await setMark(early);
+
+      expect((await retention.sweep(NOW)).errors).toEqual([]);
+
+      expect((await tableOf(h, due)).page_mark).toEqual(ids);
+      expect((await tableOf(h, early)).page_mark).toEqual(ids);
+      expect((await tableOf(h, open)).page_mark).toEqual(mark);
+      expect((await tableOf(h, failed)).page_mark).toEqual(ids);
+    });
+  });
+
   it('la caché de mapeo se borra a los 180 días sin uso', async () => {
     await withTwoStores(async (h) => {
       const { retention } = await build(h);

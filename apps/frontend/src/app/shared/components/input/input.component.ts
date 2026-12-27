@@ -103,6 +103,7 @@ export type InputSize = 'sm' | 'md' | 'lg';
           [min]="min()"
           [max]="max()"
           [attr.maxlength]="resolvedMaxLength()"
+          [attr.aria-label]="label() ? null : ariaLabel() || null"
           [attr.aria-required]="required() ? 'true' : null"
           [attr.aria-invalid]="hasError()"
           [attr.aria-describedby]="hasError() ? errorId() : null"
@@ -253,6 +254,8 @@ export type InputSize = 'sm' | 'md' | 'lg';
 })
 export class InputComponent implements ControlValueAccessor {
   readonly label = input<string>('');
+  /** Accessible name when there is no visible `label`. */
+  readonly ariaLabel = input<string>('');
   readonly placeholder = input('');
   readonly type = input<InputType>('text');
   readonly size = input<InputSize>('md');

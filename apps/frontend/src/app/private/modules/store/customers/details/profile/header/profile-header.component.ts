@@ -17,7 +17,7 @@ import { getDocumentTypeLabel } from '../../../../../../../shared/constants/docu
 import {
   formatDateOnlyUTC,
   formatStoreDate,
-  formatStoreDateTime,
+  formatPanelDateTime,
 } from '../../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmTag } from '../../../crm/shared/crm.interface';
@@ -31,6 +31,7 @@ import {
 import type { CreateCustomerRequest } from '../../../models/customer.model';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileActionsComponent } from './profile-actions-bar.component';
+import { PanelClockPipe } from '../../../../../../../shared/pipes/panel-clock.pipe';
 
 /** Selector value of «Sin etapa» (stage ids start at 1). */
 const NO_STAGE = 0;
@@ -70,6 +71,7 @@ const INDICATOR_VALUE = 'whitespace-nowrap text-sm font-bold text-text-primary';
   // A real box: the profile page watches it to swap the sticky-bar title.
   host: { class: 'block' },
   imports: [
+    PanelClockPipe,
     FormsModule,
     BadgeComponent,
     ButtonComponent,
@@ -350,7 +352,7 @@ const INDICATOR_VALUE = 'whitespace-nowrap text-sm font-bold text-text-primary';
                   <dt [class]="indicatorLabel">Próxima reserva</dt>
                   <dd [class]="indicatorValue" data-testid="next-booking">
                     @if (ind.next_booking; as booking) {
-                      {{ dateOnly(booking.date) }} {{ booking.start_time }}
+                      {{ dateOnly(booking.date) }} {{ booking.start_time | panelClock }}
                       @if (booking.product_name) {
                         <span class="text-xs font-normal text-text-secondary">· {{ booking.product_name }}</span>
                       }
@@ -525,7 +527,7 @@ export class CustomerProfileHeaderComponent {
   }
 
   protected storeDateTime(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
+    return formatPanelDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
   }
 
   protected openEdit(): void {

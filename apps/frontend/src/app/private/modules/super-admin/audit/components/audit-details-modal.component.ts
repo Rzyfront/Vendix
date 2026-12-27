@@ -5,6 +5,7 @@ import { ModalComponent } from '../../../../../shared/components/modal/modal.com
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { CardComponent } from '../../../../../shared/components/card/card.component';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-audit-details-modal',
@@ -227,12 +228,12 @@ export class AuditDetailsModalComponent {
 
   formatDate(dateString: string): string {
     const date = new Date(dateString);
-    return date.toLocaleDateString('es-ES', {
+    return date.toLocaleDateString('es-ES', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 }

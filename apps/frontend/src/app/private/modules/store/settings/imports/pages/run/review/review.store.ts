@@ -5,11 +5,14 @@ import { parseApiError } from '../../../../../../../../core/utils/parse-api-erro
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import type {
   ImportDecisionView,
+  ImportRowChoice,
+  ImportSetExistingChoiceResult,
   ImportTargetKey,
   MovementKind,
 } from '../../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVIEW_COPY } from '../../../constants/copy/review';
 import {
+  type ImportExistingGroup,
   ImportReviewApi,
   type ImportReviewColumns,
   type ImportReviewRow,
@@ -254,6 +257,40 @@ export class ReviewStore {
     return this.edit((id, revision) => this.api.editRows(id, tableId, revision, change), { rowsOnly: true });
   }
 
+  /** What to do with a repeated row; `null` when it was not saved. */
+  async setExistingChoice(
+    tableId: string,
+    row: ImportReviewRow,
+    choice: ImportRowChoice,
+  ): Promise<ImportSetExistingChoiceResult | null> {
+    let result: ImportSetExistingChoiceResult | null = null;
+    const saved = await this.edit(
+      (id, revision) => this.api.setExistingChoice(id, tableId, revision, row.row_ref, choice),
+      {
+        rowsOnly: true,
+        done: (answer) => {
+          result = answer;
+          if (answer.row) this.patchRow(tableId, answer.row);
+        },
+      },
+    );
+    return saved ? result : null;
+  }
+
+  /** The same for all the rows of a group. */
+  async setExistingChoices(
+    tableId: string,
+    match: ImportExistingGroup,
+    choice: ImportRowChoice,
+  ): Promise<ImportSetExistingChoiceResult | null> {
+    let result: ImportSetExistingChoiceResult | null = null;
+    const saved = await this.edit((id, revision) => this.api.setExistingChoices(id, tableId, revision, choice, match), {
+      rowsOnly: true,
+      done: (answer) => (result = answer),
+    });
+    return saved ? result : null;
+  }
+
   async extend(): Promise<void> {
     const view = this.view();
     if (!view) return;
@@ -297,13 +334,18 @@ export class ReviewStore {
 
   private onEditError(error: unknown): void {
     this.refusedSig.update((n) => n + 1);
-    const { errorCode, devMessage } = parseApiError(error);
+    const { errorCode, devMessage, details } = parseApiError(error);
     if (errorCode === 'IMPORT_RUN_REVISION_CONFLICT') {
       this.conflict.set(true);
       return;
     }
     // What the importer refuses comes with its reason and what to do.
-    const explained = (errorCode === 'IMPORT_ROW_INVALID' || (error as { status?: number })?.status === 409) && !!devMessage;
+    const explained =
+      !!devMessage &&
+      (errorCode === 'IMPORT_ROW_INVALID' ||
+        (error as { status?: number })?.status === 409 ||
+        // «No tienes permiso para actualizar Productos.»: only the importer names its module.
+        (errorCode === 'SYS_FORBIDDEN_001' && !!details?.target));
     this.toast.error(explained ? devMessage : IMPORT_REVIEW_COPY.saveError);
   }
 

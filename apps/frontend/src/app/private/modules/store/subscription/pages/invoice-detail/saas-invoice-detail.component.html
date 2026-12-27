@@ -20,7 +20,7 @@
       <div class="flex justify-center mt-4">
         <app-button variant="primary" (clicked)="goBack()">
           <app-icon name="arrow-left" [size]="16" slot="icon" ></app-icon>
-          Volver al historial
+          Volver
         </app-button>
       </div>
     </div>
@@ -32,14 +32,15 @@
       <!-- Header -->
       <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
         <div class="flex items-start gap-3 min-w-0">
-          <a
-            routerLink="/admin/subscription/history"
+          <button
+            type="button"
+            (click)="goBack()"
             class="inline-flex items-center gap-1.5 text-sm text-text-secondary hover:text-text-primary transition-colors mt-1 shrink-0"
-            aria-label="Volver al historial"
+            aria-label="Volver"
           >
             <app-icon name="arrow-left" [size]="18"></app-icon>
             <span class="hidden sm:inline">Volver</span>
-          </a>
+          </button>
           <div class="min-w-0">
             <h1 class="text-xl md:text-2xl font-semibold text-text-primary truncate">
               Factura {{ inv.invoice_number }}

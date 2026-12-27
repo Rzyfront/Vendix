@@ -264,6 +264,8 @@ export interface PurchaseOrderItem {
 
 export interface PurchaseOrder {
   id: number;
+  /** Solo al crear: impuestos de productos que la compra no cambió. */
+  tax_warning?: string;
   organization_id: number;
   order_number?: string;
   supplier_id: number;
@@ -460,6 +462,8 @@ export interface AdjustableProduct {
     quantity_reserved: number;
     quantity_available: number;
   };
+  /** `false`: tiene apagado el control de inventario (propio o heredado). */
+  manages_inventory?: boolean;
 }
 
 export interface PreselectedProduct {
@@ -480,6 +484,7 @@ export interface AdjustmentItem {
   quantity_after: number;
   reason_code: string;
   description: string;
+  manages_inventory?: boolean;
 }
 
 export interface BatchCreateAdjustmentsRequest {
@@ -491,6 +496,8 @@ export interface BatchCreateAdjustmentsRequest {
     quantity_after: number;
     reason_code?: string;
     description?: string;
+    /** Encender el control de inventario al aplicar este ajuste. */
+    enable_inventory_control?: boolean;
   }[];
 }
 

@@ -75,10 +75,18 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   opening_double_count: ['load_anyway'],
   opening_exists: ['load_anyway'],
   opening_overlap: ['load_anyway'],
+  // Only at a December 31 cut-off: the year-end close books no entries (§6.3).
+  result_accounts: ['load_december'],
   auto_entries_overlap: ['import_anyway'],
   puc_leaf_with_entries: ['create'],
   puc_leaf_mapped: ['create'],
 };
+
+/** «Reemplazar» next to older openings (`replace:<entry>+<mark>`): their balances stay twice. */
+const REPLACE_BESIDE = /^replace:\d+\+/;
+
+const isTypedConfirmation = (kind: string, value: string): boolean =>
+  !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) || (kind === 'opening_exists' && REPLACE_BESIDE.test(value));
 
 /** The card is now about accounts it did not list (`details.accounts`, cut at a maximum, and their `count`). */
 function listsMore(suggested: unknown, details: Record<string, unknown> | undefined): boolean {
@@ -234,8 +242,7 @@ export class ImportStagingDecisionsService {
   }
 
   requiresTypedConfirmation(kind: string, value: string | null): boolean {
-    const values = TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind];
-    return !!values && (value === null || values.includes(value));
+    return value === null ? !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind] : isTypedConfirmation(kind, value);
   }
 
   toView(d: StagingDecisionRecord): ImportDecisionView {
@@ -254,7 +261,7 @@ export class ImportStagingDecisionsService {
       suggested: valueOf(d.suggested),
       suggested_by: (d.suggested_by as ImportDecisionView['suggested_by']) ?? null,
       options,
-      requires_typed_confirmation: TYPED_CONFIRMATION_VALUES[d.kind as ImportDecisionKind] !== undefined,
+      requires_typed_confirmation: options.some((o) => isTypedConfirmation(d.kind, o.value)),
       ...(details ? { details } : {}),
     };
   }

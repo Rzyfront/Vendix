@@ -109,7 +109,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     const storePaymentMethodsService = {};
     const paymentEncryptionService = {};
     const wompiClientFactory = {};
-    const s3Service = { signUrl: jest.fn() };
+    const s3Service = { signUrl: jest.fn(), signThumbnailUrl: jest.fn().mockResolvedValue(null) };
     const redis = {};
 
     receiptUploads = { uploadForDiner: jest.fn().mockResolvedValue({}) };

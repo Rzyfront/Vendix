@@ -202,7 +202,7 @@ export function createVexLearningBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra en el chat un video tutorial PUBLICADO del centro de ayuda de Vendix con su reproductor: la persona le da play y lo ve ahí mismo (se puede minimizar y seguir chateando). Úsala SIEMPRE que la persona pida ver, mostrar, poner o reproducir un video o tutorial, o pregunte «muéstrame cómo…» y prefiera video. Pasa video_id (de search_help o get_learning_path) o, si no lo tienes, query con lo que quiere aprender y se elige el mejor video. Nunca digas que no puedes reproducir videos: esta tool lo hace. Si no hay video publicado sobre el tema, dilo; NO inventes enlaces.',
+        'Muestra en el chat un video tutorial PUBLICADO del centro de ayuda de Vendix, con su reproductor. Úsala SIEMPRE que la persona pida «muéstrame el video de cómo crear un producto» o «pon un tutorial». No la uses para el paso a paso escrito (vex_show_help_article) ni para una serie de videos (vex_show_learning_path). Requiere un video publicado: pasa video_id (de search_help o get_learning_path) o, si no lo tienes, query con lo que quiere aprender y se elige el mejor. Devuelve el video ya visible en el chat (se puede minimizar y seguir chateando). Nunca digas que no puedes reproducir videos: esta herramienta lo hace. Si no hay video publicado sobre el tema, dilo; NO inventes enlaces.',
       parameters: {
         type: 'object',
         properties: {
@@ -252,7 +252,7 @@ export function createVexLearningBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra en el chat un artículo PUBLICADO del centro de ayuda (el paso a paso) tal como se ve en el centro de ayuda, con su video si tiene uno. Úsala cuando la persona prefiera el paso a paso o pida ver la guía. Pasa id o slug (de search_help). No copies el contenido en tu respuesta: ya queda en el chat.',
+        'Muestra en el chat un artículo PUBLICADO del centro de ayuda, el paso a paso, tal como se ve allí y con su video si tiene uno. Úsala para «muéstrame la guía para hacer una compra» o cuando la persona prefiera el paso a paso. No la uses para buscar el artículo (search_help) ni para leerlo tú sin mostrarlo (get_help_article). Requiere un artículo publicado: pasa id o slug (de search_help). Devuelve el artículo ya visible en el chat; no copies su contenido en tu respuesta.',
       parameters: {
         type: 'object',
         properties: {
@@ -309,7 +309,7 @@ export function createVexLearningBlockTools({
       domain: 'vex_blocks',
       readOnly: true,
       description:
-        'Muestra en el chat una ruta de aprendizaje PUBLICADA (serie de videos en orden) como lista de reproducción con el progreso de la persona; los videos se reproducen ahí mismo y avanza solo al siguiente. Pasa id o slug (de search_help o get_learning_path).',
+        'Muestra en el chat una ruta de aprendizaje PUBLICADA (serie de videos en orden) como lista de reproducción con el progreso de la persona. Úsala para «quiero aprender inventario desde cero» o «muéstrame el curso de ventas». No la uses para un solo video (vex_show_help_video) ni para consultar la ruta sin mostrarla (get_learning_path). Requiere una ruta publicada con videos: pasa id o slug (de search_help o get_learning_path). Devuelve la lista ya visible en el chat; los videos se reproducen ahí y avanza solo al siguiente.',
       parameters: {
         type: 'object',
         properties: {

@@ -47,7 +47,8 @@ export interface CrmAdsReportRow extends CrmAdsMetrics {
 export interface CrmAdsReport {
   group_by: CrmAdsGroupBy;
   window_days: number;
-  date_from: string;
+  /** `null` cuando sólo se pidió «Hasta»: sin límite inicial. */
+  date_from: string | null;
   date_to: string;
   rows: CrmAdsReportRow[];
   totals: CrmAdsMetrics;

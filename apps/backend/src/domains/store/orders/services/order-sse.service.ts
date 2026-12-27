@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import { REFUND_DISCOUNTED_EVENT } from '../shared/refund-discounted.event';
 import { NotificationsSseService } from '../../notifications/notifications-sse.service';
 import { SseNotificationPayload } from '../../notifications/interfaces/notification-events.interface';
 import {
@@ -121,6 +122,7 @@ export class OrderSseService {
   @OnEvent('installment_payment.received')
   @OnEvent('order.paid')
   @OnEvent('refund.completed')
+  @OnEvent(REFUND_DISCOUNTED_EVENT)
   @OnEvent('payment.voided')
   @OnEvent(ORDER_BALANCE_CHANGED_EVENT)
   @OnEvent(ORDER_PAYMENTS_CHANGED_EVENT)

@@ -444,8 +444,34 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
       expect(answer).toEqual({
         ...plan,
         servicio: expect.objectContaining({ product_id: 77, tipo_de_cobro: 'package' }),
+        summary: {
+          departures: { total: 0, has_more: false },
+          activities: { total: 0, has_more: false },
+        },
+        con_detalle: expect.stringContaining('detail=true'),
       });
       expect(deps.servicePlansService.getPlan).toHaveBeenCalledWith(77, true);
+    });
+
+    it('corta las listas largas con su total y deja el contacto del tercero solo con detail', async () => {
+      const { deps, readPlan } = build();
+      deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
+      const activities = Array.from({ length: 60 }, (_, i) => ({
+        id: i + 1,
+        day_number: 1,
+        title: `A${i + 1}`,
+        supplier_contact: 'guia@example.com',
+      }));
+      deps.servicePlansService.getPlan.mockResolvedValue({ product_id: 77, is_plan: true, departures: [], activities });
+
+      const brief = await readPlan({ product_id: 77 });
+      expect(brief.activities).toHaveLength(50);
+      expect(brief.summary.activities).toMatchObject({ total: 60, has_more: true });
+      expect(brief.activities[0]).not.toHaveProperty('supplier_contact');
+
+      const full = await readPlan({ product_id: 77, detail: true, offset: 50 });
+      expect(full.activities).toHaveLength(10);
+      expect(full.activities[0].supplier_contact).toBe('guia@example.com');
     });
 
     it('lee el precio total por hora, la hora de llegada y el modo de reserva', async () => {

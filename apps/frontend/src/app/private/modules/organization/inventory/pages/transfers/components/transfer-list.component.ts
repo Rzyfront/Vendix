@@ -18,6 +18,7 @@ import {
   OrgTransfer,
   OrgTransferStatus,
 } from '../../../interfaces/org-transfer.interface';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const STATUS_LABELS: Record<
   Exclude<OrgTransferStatus, 'draft' | 'completed'>,
@@ -64,9 +65,10 @@ interface TransferRow extends OrgTransfer {
         <app-list-search-bar
           label="Transferencias"
           placeholder="Buscar transferencia..."
+          [searchValue]="searchValue()"
           (searchChange)="onSearchChange($event)"
           [filters]="filterConfigs"
-          [filterValues]="filterValues"
+          [filterValues]="filterValues()"
           [actions]="dropdownActions()"
           [isLoading]="isLoading()"
           (filterChange)="onFilterChange($event)"
@@ -132,7 +134,7 @@ export class OrgTransferListComponent {
   readonly canCreate = input(false);
   readonly paginationData = input({
     page: 1,
-    limit: 25,
+    limit: initialPageSize(25),
     total: 0,
     totalPages: 0,
   });
@@ -144,8 +146,9 @@ export class OrgTransferListComponent {
   readonly viewDetail = output<OrgTransfer>();
   readonly pageChange = output<number>();
 
-  searchTerm = '';
-  filterValues: FilterValues = {};
+  /** Búsqueda y filtros vigentes: los guarda la página, no esta lista. */
+  readonly searchValue = input('');
+  readonly filterValues = input<FilterValues>({});
 
   readonly rows = computed<TransferRow[]>(() =>
     this.transfers().map((t) => ({
@@ -298,8 +301,8 @@ export class OrgTransferListComponent {
   readonly hasFilters = computed(
     () =>
       !!(
-        this.searchTerm ||
-        Object.keys(this.filterValues).some((k) => this.filterValues[k])
+        this.searchValue() ||
+        Object.values(this.filterValues()).some(Boolean)
       ),
   );
 
@@ -315,18 +318,14 @@ export class OrgTransferListComponent {
   );
 
   onSearchChange(term: string): void {
-    this.searchTerm = term;
     this.search.emit(term);
   }
 
   onFilterChange(values: FilterValues): void {
-    this.filterValues = values;
     this.filterChange.emit(values);
   }
 
   onClearFilters(): void {
-    this.searchTerm = '';
-    this.filterValues = {};
     this.clearFilters.emit();
   }
 

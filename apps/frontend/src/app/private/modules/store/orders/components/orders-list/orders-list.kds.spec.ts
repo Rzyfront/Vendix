@@ -21,7 +21,7 @@ import { Order, OrderItem, OrderState } from '../../interfaces/order.interface';
 describe('OrdersListComponent semantic mobile actions', () => {
   let fixture: ComponentFixture<OrdersListComponent>, component: OrdersListComponent;
   let service: { updateOrderStatus: jasmine.Spy; getOrderById: jasmine.Spy }, print: { printOrder: jasmine.Spy };
-  let dialog: { confirm: jasmine.Spy }, toast: { error: jasmine.Spy; success: jasmine.Spy; warning: jasmine.Spy; info: jasmine.Spy };
+  let dialog: { confirm: jasmine.Spy; prompt: jasmine.Spy }, toast: { error: jasmine.Spy; success: jasmine.Spy; warning: jasmine.Spy; info: jasmine.Spy };
   let kitchen: { fireOrderItems: jasmine.Spy }, ticketPrint: { printAfterFire: jasmine.Spy };
   let restaurant: ReturnType<typeof signal<boolean>>, moduleVisible: ReturnType<typeof signal<boolean>>;
   let sse: { lastRelevantEvent: ReturnType<typeof signal<any>>; lastCreatedEvent: ReturnType<typeof signal<any>>; hydrationEvents: ReturnType<typeof signal<any[]>>; recoveredConnection: ReturnType<typeof signal<number>>; connect: jasmine.Spy; disconnect: jasmine.Spy };
@@ -41,7 +41,10 @@ describe('OrdersListComponent semantic mobile actions', () => {
     restaurant = signal(false); moduleVisible = signal(true);
     sse = { lastRelevantEvent: signal(null), lastCreatedEvent: signal(null), hydrationEvents: signal([]), recoveredConnection: signal(0), connect: jasmine.createSpy('connect'), disconnect: jasmine.createSpy('disconnect') };
     print = { printOrder: jasmine.createSpy('printOrder').and.returnValue(Promise.resolve()) };
-    dialog = { confirm: jasmine.createSpy('confirm').and.resolveTo(true) };
+    dialog = {
+      confirm: jasmine.createSpy('confirm').and.resolveTo(true),
+      prompt: jasmine.createSpy('prompt').and.resolveTo('Demora: esperó mucho'),
+    };
     toast = { error: jasmine.createSpy('error'), success: jasmine.createSpy('success'), warning: jasmine.createSpy('warning'), info: jasmine.createSpy('info') };
     await TestBed.configureTestingModule({
       imports: [OrdersListComponent], providers: [
@@ -115,7 +118,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const item = order(); delete item.cancellation_policy;
     expect(component.cancelAction.show!(item)).toBeFalse();
     await component.cancelOrder(item);
-    expect(dialog.confirm).not.toHaveBeenCalled(); expect(service.updateOrderStatus).not.toHaveBeenCalled();
+    expect(dialog.prompt).not.toHaveBeenCalled(); expect(service.updateOrderStatus).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalledTimes(1);
   });
   it('view callback emits once and never changes order status', () => {
@@ -135,12 +138,12 @@ describe('OrdersListComponent semantic mobile actions', () => {
   it('confirmed mobile cancel uses one status update and one refresh, not a second action path', async () => {
     const refresh = jasmine.createSpy('refresh'); component.refresh.subscribe(refresh);
     await component.cancelAction.action(order());
-    expect(dialog.confirm).toHaveBeenCalledTimes(1);
-    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes');
+    expect(dialog.prompt).toHaveBeenCalledTimes(1);
+    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho');
     expect(component.loadOrders).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledTimes(1);
   });
   it('dismissed confirmation never issues a status update', async () => {
-    dialog.confirm.and.resolveTo(false); await component.cancelAction.action(order());
+    dialog.prompt.and.resolveTo(undefined); await component.cancelAction.action(order());
     expect(service.updateOrderStatus).not.toHaveBeenCalled(); expect(component.loadOrders).not.toHaveBeenCalled();
   });
   it('production template passes desktop order unchanged and semantic mobile count4', async () => {
@@ -156,7 +159,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
     const button = cards.queryAll(By.css('.footer-action-btn'))[2];
     button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
-    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes'); expect(viewed).not.toHaveBeenCalled();
+    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho'); expect(viewed).not.toHaveBeenCalled();
   });
 
   function preparedOrder(status?: string): Order {

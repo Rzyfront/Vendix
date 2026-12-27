@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RefundFlowService } from './refund-flow.service';
@@ -353,6 +354,46 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       await service.previewRefund(1, { items: [], include_shipping: false } as any);
       expect(mockCalculationService.calculate).toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['lo que respondió la persona', 0, 0],
+    ['sin respuesta, primero las que volvieron', undefined, 2],
+  ])('QUI-1383: a crédito, el dinero se calcula con %s', async (_name, answer, expected) => {
+    const item = { sales_order_item_id: 11, product_id: 3, dispatched_quantity: 2 };
+    const sold = {
+      id: 1, store_id: 10, state: 'delivered', payment_form: '2', payments: [], refunds: [],
+      stores: { id: 10, organization_id: 1 },
+      order_items: [{ id: 11, quantity: 5, product_id: 3 }],
+      dispatch_notes: [{ dispatch_route_stops: [{
+        partial_collection_mode: 'full', settled_at: new Date('2026-12-05T15:00:00Z'),
+        return_dispatch_note: { id: 50, status: 'received', dispatch_note_items: [item] },
+      }] }],
+    };
+    // Como la base: solo vuelven los campos que pide la consulta.
+    mockPrisma.orders.findFirst.mockImplementation(async ({ select }: any) =>
+      Object.fromEntries(Object.entries(sold).filter(([key]) => !select || key in select)),
+    );
+    mockPrisma.service_deposits.findMany.mockResolvedValue([]);
+    mockPrisma.refunds.findMany.mockResolvedValue([]);
+    const db = mockPrisma as Record<string, unknown>;
+    db.dispatch_notes = { findMany: jest.fn().mockResolvedValue([]) };
+    db.order_return_decisions = { findMany: jest.fn().mockResolvedValue([]) };
+    db.orders = { ...mockPrisma.orders, findMany: jest.fn().mockResolvedValue([]) };
+    const line = { order_item_id: 11, quantity: 2, inventory_action: 'no_return' };
+    mockCalculationService.calculate.mockResolvedValue({ items: [line], total_refund: 0 });
+
+    const preview = await service.previewRefund(1, {
+      items: [{ ...line, route_returned_quantity: answer }], include_shipping: false,
+    } as any);
+
+    expect(mockCalculationService.calculate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [expect.objectContaining({ route_returned_quantity: expected })],
+        is_route_answer_pending: true,
+      }),
+    );
+    expect(preview.items[0].route_return).toEqual({ min: 0, max: 2 });
   });
 
   describe('refund_method in event payload', () => {
@@ -1528,6 +1569,207 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       // reversibles como wompi/stripe/paypal — para cash el refund ya
       // terminó en la tx).
       expect(paymentGatewayService.reversePaymentWithProcessor).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1397: «Pago original» de un pago con billetera devuelve el saldo al cliente', () => {
+      const refundOriginal = async (
+        payments: { id: number; amount: number; type: string }[], walletDown?: Error, total = 119000,
+      ) => {
+        mockPrisma.orders.findFirst.mockResolvedValue({
+          id: 5002, store_id: 10, state: 'finished', customer_id: 31,
+          payments: payments.map(({ id, amount, type }) => ({
+            id, amount, state: 'succeeded', store_payment_method: { system_payment_method: { type } },
+          })),
+          stores: { id: 10, organization_id: 1 },
+          order_items: [],
+        });
+        mockCalculationService.calculate.mockResolvedValue({
+          items: [], subtotal_refund: 100000, tax_refund: 19000, shipping_refund: 0,
+          total_refund: total, is_full_refund: total === 119000, already_refunded: 0, max_refundable: 119000,
+        });
+        mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
+        mockPrisma.refunds.create.mockResolvedValue({ id: 1501, state: 'processing' });
+        mockPrisma.refunds.update.mockResolvedValue({ id: 1501, state: 'completed', refund_items: [] });
+        mockPrisma.order_items.findMany.mockResolvedValue([]);
+        mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+        mockPrisma.payments.update.mockResolvedValue({});
+        const creditForRefund = jest.fn().mockResolvedValue({ wallet_id: 8 });
+        if (walletDown) creditForRefund.mockRejectedValue(walletDown);
+        (service as any).walletService.creditForRefund = creditForRefund;
+        eventEmitter.emit.mockClear();
+        await service.createRefund(5002, {
+          items: [], include_shipping: false, refund_method: 'original_payment', reason: 'test',
+        } as any);
+        const [event] = eventEmitter.emit.mock.calls
+          .filter(([name]: any) => name === 'refund.completed').map(([, payload]: any) => payload);
+        return { creditForRefund, event };
+      };
+
+      it('acredita lo mismo que asienta como saldo a favor', async () => {
+        const { creditForRefund, event } = await refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }]);
+        expect(event).toMatchObject({ amount: 119000, effective_channel: 'store_credit' });
+        expect(creditForRefund).toHaveBeenCalledTimes(1);
+        // Dentro de la transacción del reembolso: otra devolución simultánea ya lo ve.
+        expect(creditForRefund).toHaveBeenCalledWith(
+          31, 119000, expect.objectContaining({ refund_id: 1501, order_id: 5002 }), mockPrisma,
+        );
+      });
+
+      it('si la base falla al acreditar, la devolución no se da por hecha', async () => {
+        await expect(
+          refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }], new Error('conexión perdida')),
+        ).rejects.toThrow('conexión perdida');
+        expect(eventEmitter.emit.mock.calls.some(([name]: any) => name === 'refund.completed')).toBe(false);
+      });
+
+      it('si no se puede acreditar, la devolución sigue hecha y queda constancia', async () => {
+        const create = jest.fn().mockResolvedValue({});
+        (mockPrisma as any).audit_logs = { create };
+        const { event } = await refundOriginal([{ id: 100, amount: 119000, type: 'wallet' }], new BadRequestException('sin billetera'));
+        expect(event).toMatchObject({ amount: 119000 });
+        expect(create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            resource_id: 5002,
+            metadata: expect.objectContaining({
+              cause: 'wallet_credit_failed', refund_id: 1501, payment_ids: [100], error: 'sin billetera',
+            }),
+          }),
+        });
+      });
+
+      it.each([
+        ['acredita solo lo pagado con ella', 0, 69500],
+        ['si una devolución anterior ya acreditó una parte, solo el resto', 50000, 19500],
+        ['si ya se acreditó todo, nada más', 69500, 0],
+      ])('pago mezclado, sin movimientos de caja: %s', async (_name, before, credited) => {
+        const mock = mockPrisma as any;
+        const findMany = mock.refunds.findMany;
+        mock.cash_register_movements = { groupBy: jest.fn().mockResolvedValue([]) };
+        mock.refunds.findMany = jest.fn(async (args: any) =>
+          args?.where?.payment_id?.in?.includes(100) ? [{ id: 1500 }, { id: 1501 }] : []);
+        mock.wallet_transactions = {
+          findMany: jest.fn(async () => (before ? [{ amount: before }] : [])),
+        };
+        try {
+          const { creditForRefund, event } = await refundOriginal([
+            { id: 100, amount: 69500, type: 'wallet' }, { id: 101, amount: 119000, type: 'card' },
+          ]);
+          expect(event).toMatchObject({ amount: 119000 });
+          expect(creditForRefund.mock.calls.map(([, amount]) => amount)).toEqual(credited ? [credited] : []);
+          expect(mock.wallet_transactions.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ reference_type: 'refund', reference_id: { in: [1500, 1501] } }),
+          }));
+        } finally {
+          mock.refunds.findMany = findMany;
+        }
+      });
+
+      /** Efectivo $49.500 (pago 100) y billetera $69.500 (pago 101): el efectivo sale primero. */
+      const cashThenWallet = async (
+        total: number,
+        prior: { id: number; amount: number; payment_id?: number; refund_method?: string; credited?: number }[] = [],
+        payments = [{ id: 100, amount: 49500, type: 'cash' }, { id: 101, amount: 69500, type: 'wallet' }],
+      ) => {
+        const mock = mockPrisma as any;
+        const findMany = mock.refunds.findMany;
+        mock.cash_register_movements = { groupBy: jest.fn().mockResolvedValue([]) };
+        mock.refunds.findMany = jest.fn(async (args: any) =>
+          args?.where?.payment_id?.in?.includes(101)
+            ? [
+                ...prior.map((row) => ({
+                  payment_id: 100, state: 'completed', refund_method: 'original_payment', withholding_reversed: 0, ...row,
+                })),
+                { id: 1501, payment_id: 100, state: 'completed', refund_method: 'original_payment', amount: total, withholding_reversed: 0 },
+              ]
+            : []);
+        mock.wallet_transactions = {
+          findMany: jest.fn(async (args: any) =>
+            prior
+              .filter((row) => row.credited && args.where.reference_id.in.includes(row.id))
+              .map((row) => ({ amount: row.credited }))),
+        };
+        try {
+          return await refundOriginal(payments, undefined, total);
+        } finally {
+          mock.refunds.findMany = findMany;
+        }
+      };
+      const credited = (creditForRefund: jest.Mock) => creditForRefund.mock.calls.map(([, amount]) => amount);
+
+      it('efectivo y billetera, todo: la billetera recibe solo su parte y el asiento la separa', async () => {
+        const { creditForRefund, event } = await cashThenWallet(119000);
+        expect(credited(creditForRefund)).toEqual([69500]);
+        expect(event).toMatchObject({
+          amount: 119000,
+          payouts: [
+            { effective_channel: 'cash', amount: 49500 },
+            { effective_channel: 'store_credit', amount: 69500 },
+          ],
+        });
+      });
+
+      it('efectivo y billetera, una parte que cabe en el efectivo: la billetera no recibe nada', async () => {
+        const { creditForRefund, event } = await cashThenWallet(40000);
+        expect(credited(creditForRefund)).toEqual([]);
+        expect(event.payouts).toBeUndefined();
+      });
+
+      it('dos seguidas sin caja: la segunda no vuelve a salir del efectivo ya devuelto', async () => {
+        const { creditForRefund, event } = await cashThenWallet(60000, [{ id: 1500, amount: 40000 }]);
+        expect(credited(creditForRefund)).toEqual([50500]);
+        expect(event.payouts).toEqual([
+          { effective_channel: 'cash', amount: 9500 },
+          { effective_channel: 'store_credit', amount: 50500 },
+        ]);
+      });
+
+      it('tres seguidas sin caja: la billetera nunca recibe más de lo que se pagó con ella', async () => {
+        const { creditForRefund, event } = await cashThenWallet(19000, [
+          { id: 1499, amount: 40000 }, { id: 1500, amount: 60000, credited: 50500 },
+        ]);
+        expect(credited(creditForRefund)).toEqual([19000]);
+        expect(event.payouts).toEqual([{ effective_channel: 'store_credit', amount: 19000 }]);
+      });
+
+      it('efectivo primero y ya devuelto: la segunda va entera a la billetera, también en el asiento', async () => {
+        const { creditForRefund, event } = await cashThenWallet(69500, [{ id: 1500, amount: 49500 }]);
+        expect(credited(creditForRefund)).toEqual([69500]);
+        expect(event).toMatchObject({
+          amount: 69500, payouts: [{ effective_channel: 'store_credit', amount: 69500 }],
+        });
+      });
+
+      it('billetera primero, una parte que cabe en el efectivo: el asiento la saca de la caja', async () => {
+        const { creditForRefund, event } = await cashThenWallet(40000, [], [
+          { id: 100, amount: 69500, type: 'wallet' }, { id: 101, amount: 49500, type: 'cash' },
+        ]);
+        expect(credited(creditForRefund)).toEqual([]);
+        expect(event).toMatchObject({
+          amount: 40000, effective_channel: 'store_credit',
+          payouts: [{ effective_channel: 'cash', amount: 40000 }],
+        });
+      });
+
+      // QUI-1397 y QUI-1402: antes salió dinero sin producto, o una parte quedó a favor.
+      it.each([
+        ['$20.000 de la billetera, sin producto', { payment_id: 101, refund_method: 'store_credit', credited: 20000 }, 49500, 49500],
+        ['$20.000 del efectivo, sin producto', { payment_id: 100, refund_method: 'cash' }, 29500, 69500],
+        ['un producto de $20.000 que se dejó a favor', { payment_id: 100, refund_method: 'store_credit', credited: 20000 }, 29500, 69500],
+      ])('después de devolver %s, el resto sale una sola vez', async (_name, prior, cash, wallet) => {
+        const { creditForRefund, event } = await cashThenWallet(99000, [{ id: 1500, amount: 20000, ...prior }]);
+        expect(credited(creditForRefund)).toEqual([wallet]);
+        expect(event.payouts).toEqual([
+          { effective_channel: 'cash', amount: cash },
+          { effective_channel: 'store_credit', amount: wallet },
+        ]);
+      });
+
+      it('no acredita un pago en efectivo ni un bono', async () => {
+        for (const type of ['cash', 'voucher']) {
+          const { creditForRefund } = await refundOriginal([{ id: 100, amount: 119000, type }]);
+          expect(creditForRefund).not.toHaveBeenCalled();
+        }
+      });
     });
 
     it("original_payment sobre wompi → processor responded 'succeeded' → state='completed' y refund.completed con payload canónico", async () => {

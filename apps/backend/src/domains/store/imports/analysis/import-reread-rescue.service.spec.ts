@@ -4,6 +4,7 @@ jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
   PlatformAlertService: class PlatformAlertService {},
 }));
 
+import { AiExtractionError } from '@common/ai-ingest/extraction/ai-extraction.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { ImportAiBatch } from '../contracts/imports-contract';
 import { GenericDocumentExtractor } from '../extract/document/generic-document.extractor';
@@ -168,15 +169,8 @@ function build(consent: unknown = null) {
     { capture: jest.fn() } as never,
   );
 
-  /** Reads until `reached` is called: from there the process is dead. */
-  const dieAt = async (arm: (die: () => Promise<never>) => void) => {
-    let dead!: () => void;
-    const died = new Promise<void>((resolve) => (dead = resolve));
-    arm(() => {
-      dead();
-      return new Promise<never>(() => undefined);
-    });
-    void inStore(() =>
+  const read = () =>
+    inStore(() =>
       reader.read({
         run: { ...run } as never,
         consent: null,
@@ -186,6 +180,15 @@ function build(consent: unknown = null) {
         report: async () => true,
       }),
     );
+  /** Reads until `reached` is called: from there the process is dead. */
+  const dieAt = async (arm: (die: () => Promise<never>) => void) => {
+    let dead!: () => void;
+    const died = new Promise<void>((resolve) => (dead = resolve));
+    arm(() => {
+      dead();
+      return new Promise<never>(() => undefined);
+    });
+    void read();
     await died;
   };
   const sweep = () => {
@@ -199,7 +202,7 @@ function build(consent: unknown = null) {
       .filter((t) => t.status !== 'skipped')
       .flatMap((t) => db.rows('import_staging_rows', { table_id: t.id }).map((r) => r.raw.edits?.['0'] ?? r.raw.cells[0]))
       .sort();
-  return { db, prisma, run, source, old, table, batch, jobs, queue, staging, repo, validate, hooks, rescue, ask, dieAt, sweep, shown };
+  return { db, prisma, decisions, run, source, old, table, batch, jobs, queue, staging, repo, validate, hooks, rescue, ask, read, dieAt, sweep, shown };
 }
 
 function inStore<T>(fn: () => Promise<T>): Promise<T> {
@@ -319,6 +322,84 @@ describe('ImportRereadRescueService (u4-06)', () => {
       expect(w.source.ai_batches).toMatchObject([{ status: 'saved', pages: [1, 2] }]);
       expect(w.run.ai_usage.total).toBe(300);
     });
+  });
+
+  describe('u5-29 · el gasto de un lote partido en dos', () => {
+    const usage = { promptTokens: 90, completionTokens: 60, totalTokens: 150, calls: 1 };
+    /** The first call of the batch is cut: its two pages are asked one by one. */
+    const cut = () => Object.assign(new AiExtractionError('truncated', 'cortada'), { usage });
+
+    it('la segunda mitad muere sin responder: cuentan la llamada cortada, la primera mitad y el estimado de la segunda', async () => {
+      const w = build();
+      await w.dieAt((die) => {
+        const answer = w.ask.getMockImplementation()!;
+        w.ask.mockRejectedValueOnce(cut()).mockImplementationOnce(answer).mockImplementationOnce(die);
+      });
+      expect(w.ask).toHaveBeenCalledTimes(3);
+      await w.sweep();
+      expect(w.run.status).toBe('ready');
+      // 150 before + 150 + 150 + half of 9 000.
+      expect(w.run.ai_usage).toMatchObject({ total: 4_950, llm_tokens: 4_950, estimated_tokens: 4_500, has_estimates: true, since_consent: 150 });
+      expect(w.run.ai_usage.entries.map((e: any) => e.total_tokens)).toEqual([150, 150, 4_500]);
+      expect(w.source.ai_batches).toEqual([expect.objectContaining({ status: 'failed', calls: 3 })]);
+      expect(w.source.ai_batches[0]).not.toHaveProperty('asked');
+      expect(w.shown()).toEqual(BEFORE);
+      await w.sweep();
+      expect(w.run.ai_usage.total).toBe(4_950);
+    });
+
+    it('las tres respondieron y el proceso muere escribiendo: cada una cuenta una vez, sin estimados', async () => {
+      const w = build();
+      await w.dieAt((die) => {
+        w.ask.mockRejectedValueOnce(cut());
+        w.repo.insertChunk = die as never;
+      });
+      await w.sweep();
+      expect(w.run.ai_usage.total).toBe(600);
+      expect(w.run.ai_usage.has_estimates).toBeUndefined();
+      expect(w.source.ai_batches).toMatchObject([{ status: 'failed', calls: 3 }]);
+    });
+
+    it('la respuesta llegó y su gasto no se pudo guardar: al cerrar cuenta su estimado', async () => {
+      const w = build();
+      const answer = w.ask.getMockImplementation()!;
+      const real = w.prisma.import_runs.updateMany;
+      w.ask.mockImplementationOnce(async () => {
+        let left = 1;
+        w.prisma.import_runs.updateMany = async (args: any) => {
+          if (left-- > 0) throw new Error('db down');
+          return real(args);
+        };
+        return answer();
+      });
+      expect(await w.read()).toEqual({ outcome: 'read' });
+      expect(w.run.ai_usage).toMatchObject({ total: 9_150, estimated_tokens: 9_000 });
+      expect(w.source.ai_batches).toEqual([expect.objectContaining({ status: 'failed' })]);
+      expect(w.source.ai_batches[0]).not.toHaveProperty('asked');
+      expect(w.shown()).toEqual(BEFORE);
+    });
+  });
+
+  it('u5-29: una tabla que no se pudo validar ni preguntar no se queda muda: el barrido siguiente la deja en revisión', async () => {
+    const w = build();
+    w.validate.mockRejectedValue(new Error('validator down'));
+    const ensure = jest.spyOn(w.decisions, 'ensure').mockRejectedValue(new Error('db down'));
+    await expect(w.read()).rejects.toThrow('IMPORT_REREAD_NOT_CLOSED');
+    w.jobs.set(AI_JOB, 'failed');
+    // Still down: the import does not go back to its preview with a table nobody explains.
+    await w.sweep();
+    expect(w.run.status).toBe('analyzing');
+    expect(w.hooks.afterMove).not.toHaveBeenCalled();
+
+    ensure.mockRestore();
+    await w.sweep();
+    expect(w.run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    const fresh = w.db.rows('import_tables').filter((t) => t.table_key.startsWith('ai-'));
+    expect(fresh.map((t) => t.status)).toEqual(['pending', 'pending']);
+    expect(w.db.rows('import_decisions', { status: 'open' }).map((d) => [d.kind, d.table_id])).toEqual(fresh.map((t) => ['target', t.id]));
+    expect(w.shown()).toEqual(['nuevo 1', 'nuevo 2']);
+    expect(w.ask).toHaveBeenCalledTimes(1);
+    expect(w.hooks.afterMove).toHaveBeenCalledTimes(1);
   });
 
   it('todo leído y la entrega final se perdió: vuelve a la revisión sin analizar otra vez', async () => {

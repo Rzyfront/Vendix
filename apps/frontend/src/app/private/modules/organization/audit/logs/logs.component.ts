@@ -35,6 +35,7 @@ import {
   PaginationComponent,
 } from '../../../../../shared/components';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 interface StatItem {
   title: string;
@@ -84,7 +85,7 @@ export class LogsComponent implements OnInit {
   readonly filterValues = signal<FilterValues>({});
   readonly pagination = signal<PaginationState>({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });
@@ -154,16 +155,14 @@ export class LogsComponent implements OnInit {
       options: [{ value: '', label: 'Todas las acciones' }, ...this.actions],
     },
     {
-      key: 'from_date',
-      label: 'Desde',
-      type: 'date',
-      helpText: 'Fecha inicial del evento',
-    },
-    {
-      key: 'to_date',
-      label: 'Hasta',
-      type: 'date',
-      helpText: 'Fecha final del evento',
+      key: 'event_date',
+      label: 'Fecha del evento',
+      type: 'date-range',
+      startKey: 'from_date',
+      endKey: 'to_date',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
   ];
 

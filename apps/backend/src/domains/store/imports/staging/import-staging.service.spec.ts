@@ -1061,6 +1061,87 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     });
   });
 
+  describe('saldos iniciales (u3-10)', () => {
+    const balances = fakeHandler({
+      key: 'opening_balances',
+      fields: [field('account_code', 'Cuenta', true, ['cuenta'])],
+      matchKeys: [],
+      movements: ['opening_balance'],
+    });
+    const OPENING = {
+      target_key: 'opening_balances',
+      movement: 'opening_balance',
+      column_map: [{ column_index: 0, header: 'Cuenta', field: 'account_code', decided_by: 'rule' }],
+    };
+
+    it('`result_accounts` pide escribir CARGAR solo cuando la opción es la del corte al 31 de diciembre', async () => {
+      const w = build({ handlers: [products, balances] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      for (const [value, typed] of [['load', false], ['load_december', true]] as const) {
+        w.db.rows('import_decisions', { run_id: run.id }).forEach((c: any) => Object.assign(c, { status: 'obsolete' }));
+        const card = await asUser(AUTHOR, async () =>
+          w.decisions.ensure(await w.access.reload(run), { kind: 'result_accounts', table_id: tableId, impact: 'high', options: [{ value, label: 'Cargarlas tal cual' }] }),
+        );
+        expect(w.decisions.toView(card as any).requires_typed_confirmation).toBe(typed);
+        expect(w.decisions.requiresTypedConfirmation('result_accounts', value)).toBe(typed);
+      }
+    });
+
+    it('«Reemplazar» pide escribir CARGAR solo si quedan saldos viejos al lado, y uno nuevo vuelve a preguntar', async () => {
+      const w = build({ handlers: [products, balances] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      const ask = (value: string) =>
+        asUser(AUTHOR, async () =>
+          w.decisions.ensure(await w.access.reload(run), {
+            kind: 'opening_exists', table_id: tableId, impact: 'high', options: [{ value, label: 'Reemplazar' }, { value: 'skip', label: 'Cancelar' }],
+          }),
+        );
+      const card = await ask('replace:41');
+      expect(w.decisions.toView(card as any).requires_typed_confirmation).toBe(false);
+      expect(w.decisions.requiresTypedConfirmation('opening_exists', 'replace:41')).toBe(false);
+      await asUser(AUTHOR, () => w.decisions.choose(run.id, card.id, 'replace:41'));
+      expect(await ask('replace:41')).toMatchObject({ status: 'resolved' });
+
+      const beside = await ask('replace:41+0a1b2c3d');
+      expect(beside).toMatchObject({ status: 'open', chosen: null });
+      expect(w.decisions.toView(beside as any).requires_typed_confirmation).toBe(true);
+      expect(w.decisions.requiresTypedConfirmation('opening_exists', 'replace:41+0a1b2c3d')).toBe(true);
+      expect(w.decisions.requiresTypedConfirmation('opening_exists', 'skip')).toBe(false);
+    });
+
+    it('los totales del balance salen en la tabla, se reemplazan al validar otra vez y respetan los demás avisos', async () => {
+      let difference = '1.000';
+      const told = Object.assign(
+        fakeHandler({ key: 'opening_balances', fields: [field('account_code', 'Cuenta', true, ['cuenta'])], matchKeys: [], movements: ['opening_balance'] }),
+        { tableNotices: jest.fn(async () => [{ key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference } }]) },
+      );
+      const w = build({ handlers: [products, told] });
+      const other = { key: 'imports.notice.remembered', params: { date: '2026-12-04' } };
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      w.db.rows('import_tables', { id: tableId })[0].decided_by = { notices: [other] };
+      const notices = async () => {
+        await asUser(AUTHOR, async () => w.validation.revalidateTable((await w.access.reload(run)) as any, tableId));
+        return (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).tables[0].notices;
+      };
+      expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '1.000' } }]);
+      difference = '0';
+      expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '0' } }]);
+    });
+
+    it('cuando cambia el PUC de la importación, el balance se valida otra vez; con productos no', async () => {
+      const w = build({ handlers: [products, accounts, balances] });
+      const { run } = await analyzed(w, AUTHOR, [['110505'], ['310505']], OPENING);
+      const record = await asUser(AUTHOR, () => w.access.reload(run));
+      const after = async (target_key: string, movement: string) => {
+        balances.validateRows.mockClear();
+        await asUser(AUTHOR, () => w.validation.revalidateStockSheets(record as any, { id: BigInt(9_999), target_key, movement } as any));
+        return balances.validateRows.mock.calls.length > 0;
+      };
+      expect(await after('chart_of_accounts', 'chart_upsert')).toBe(true);
+      expect(await after('products', 'create')).toBe(false);
+    });
+  });
+
   // ─── Edit API ───────────────────────────────────────────────────────────
 
   it('cambiar el mapeo de una columna revalida la tabla y sube la revisión; revisión vieja → 409', async () => {
@@ -1137,6 +1218,37 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect((await page({ status: 'warning' })).total).toBe(3);
     const doubts = await page({ status: 'warning', match: 'none' });
     expect(doubts.rows.map((r) => r.row_number)).toEqual([rows[2].row_number]);
+  });
+
+  it('los repetidos se cuentan por grupo y por lo que se eligió para cada uno, sin las excluidas (u6-18)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [1, 2, 3, 4, 5, 6, 7, 8].map((i) => productRow(i)));
+    const chosen: [string | null, string, string | null, boolean?][] = [
+      ['sku', 'update', 'update'],
+      ['barcode', 'update', 'replace'],
+      ['sku', 'error', 'create_separate'],
+      // Something else to correct: repeated, but nothing happens to it yet.
+      ['sku', 'error', 'update'],
+      ['name', 'skip', null],
+      ['other_store', 'update', 'update'],
+      ['sku', 'update', 'replace', true],
+      [null, 'create', null],
+    ];
+    rowsOf(w, tableId).forEach((row, i) => {
+      const [matched_by, action, existing_choice, excluded = false] = chosen[i];
+      Object.assign(row, { matched_by, action, existing_choice, excluded });
+    });
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.tables[0].existing).toEqual({
+      existing: 4,
+      possible: 1,
+      other_store: 1,
+      choices: {
+        existing: { update: 1, replace: 1, create_separate: 1, keep: 0 },
+        possible: { update: 0, replace: 0, create_separate: 0, keep: 1 },
+        other_store: { update: 1, replace: 0, create_separate: 0, keep: 0 },
+      },
+    });
   });
 
   it('«Importar esta hoja»: una tabla ignorada recibe destino y vuelve al análisis', async () => {
