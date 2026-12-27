@@ -25,6 +25,7 @@ import {
 } from '../../../components/import-revert-dialog/import-revert.testing';
 import { IMPORT_APPLY_COPY, IMPORT_CONFIRM_COPY, IMPORT_ORIGINAL_COPY } from '../../../constants/copy/apply';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
+import { canDiscardImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.testing';
 import { importReviewProviders, importTableFixture } from '../review/review.testing';
@@ -194,6 +195,23 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(downloaded).toEqual(['importacion-123-errores.xlsx', 'productos_siigo.xlsx']);
     });
 
+    it('dice las categorías y marcas que se crearon, aparte del recuento de filas; sin ellas, guardada o deshecha, no (u5-04)', async () => {
+      await open(done({ new_references: { categories: 18, brands: 0 } }));
+      expect(part('references')).toBe('También se crearon 18 categorías');
+      expect(stats()[0]).toContain('Creados369');
+      expect(part('count')).not.toContain('no cuadra');
+      for (const [patch, expected] of [
+        [{ new_references: { categories: 1, brands: 0 } }, 'También se creó 1 categoría'],
+        [{ status: 'partial', new_references: { categories: 1, brands: 2 } }, 'También se crearon 1 categoría y 2 marcas'],
+        [{}, ''],
+        [{ confirm_mode: 'save_only', new_references: { categories: 1, brands: 0 } }, ''],
+      ] as [Partial<ImportRunView>, string][]) {
+        fixture.destroy();
+        await open(done(patch));
+        expect(part('references')).toBe(expected);
+      }
+    });
+
     it('muestra cada resultado de una fila (S26a), por tabla y en total', async () => {
       await open(
         done({
@@ -244,6 +262,50 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(stats()[0]).toContain('Creados367');
       expect(text()).not.toContain('variants_without_quantity');
       expect(button('Descargar errores')).toBeDefined();
+    });
+
+    it('367 creados y 2 sin inventario: se ven cuáles son esos 2 y por qué, sin descargar nada (u5-04)', async () => {
+      const row = (row_number: number, reason: string) => ({
+        table_id: '10', source_id: 1, file_name: 'a.xlsx', locator: 'Hoja1', row_number, outcome: 'created', failure_code: 'stock_not_loaded', reason,
+      });
+      const view = done({ tally: tallyOf(tableTally(367, { created: 367 }, { created_without_stock: 2 })) });
+      const loading = store.load(view.public_id);
+      http.expectOne(RUN).flush(ok(view));
+      await loading;
+      fixture = TestBed.createComponent(ApplyStepComponent);
+      fixture.detectChanges();
+      await settle(2);
+      expect(button('Ver más')).toBeUndefined();
+      expect(part('stock-rows-loading')).toBe('Buscando las filas');
+      const request = http.expectOne((req) => req.url === `${RUN}/outcomes`);
+      expect(request.request.params.toString()).toBe('outcome=created&without_stock=true&page=1&limit=20');
+      request.flush({ ...ok([{ ...row(14, 'Tiene variantes.'), name: 'Bota roja' }, row(20, 'Otra operación lo usaba.')]), meta: { total: 2 } });
+      await settle(2);
+      fixture.detectChanges();
+      expect(part('without-stock')).toContain('367 creados · 2 sin inventario');
+      expect(part('stock-rows-loading')).toBe('');
+      expect(Array.from(el().querySelectorAll('[data-testid="stock-row"]')).map(clean)).toEqual([
+        'Bota rojaHoja1 · fila 14Tiene variantes.',
+        'Hoja1 · fila 20Otra operación lo usaba.',
+      ]);
+      expect(button('Ver más')).toBeUndefined();
+    });
+
+    it('si no se pueden leer cuáles son, lo dice y se reintenta (u5-04)', async () => {
+      const view = done({ tally: tallyOf(tableTally(3, { created: 3 }, { created_without_stock: 1 })) });
+      const loading = store.load(view.public_id);
+      http.expectOne(RUN).flush(ok(view));
+      await loading;
+      fixture = TestBed.createComponent(ApplyStepComponent);
+      fixture.detectChanges();
+      await settle(2);
+      http.expectOne((req) => req.url === `${RUN}/outcomes`).flush(null, { status: 500, statusText: 'x' });
+      await settle(2);
+      fixture.detectChanges();
+      expect(part('without-stock')).toContain('No pudimos cargar las filas');
+      button('Reintentar')!.click();
+      await answerRows();
+      expect(part('without-stock')).not.toContain('No pudimos cargar las filas');
     });
 
     it('actualizados sin inventario: aparte de los creados, con su motivo y cómo cargarlo; no se suman', async () => {
@@ -443,6 +505,48 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('stop')).toBe('Detener');
     });
 
+    it('parcial: «Continuar» es la primaria, «Volver» no, y dice hasta cuándo se deshace lo que cargue ahora (u5-04)', async () => {
+      await open(done({ status: 'partial', can_continue_until: '2099-12-31T09:00:00.000Z' }));
+      expect(solids()).toEqual(['Continuar']);
+      expect(button('Ver historial')).toBeDefined();
+      expect(part('continue-undo')).toBe('Lo que cargues ahora también se podrá deshacer hasta el 31 dic. 2099');
+      fixture.destroy();
+      await open(done());
+      expect(part('continue-undo')).toBe('');
+    });
+
+    it('parte 1 lista con la 2 sin cargar: «Seguir con la parte 2» es la primaria y conserva el regreso (u5-04)', async () => {
+      const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+      const split = (part: 1 | 2, status: ImportRunView['status'], waits?: true): ImportRunView['split'] => ({
+        group_id: 'g', part, total: 2, requested: true,
+        siblings: [{ public_id: 'imp_b', number: 124, part: part === 1 ? 2 : 1, status, ...(waits ? { waits_approval: waits } : {}) }],
+      });
+      store.setEntry({ return: '/admin/products?status=draft' });
+      await open(done({ context_hint: 'products', split: split(1, 'ready') }));
+      expect(part('part')).toBe('· Parte 1 de 2');
+      expect(el().querySelector('[data-testid="sibling"]')!.getAttribute('href')).toContain('/admin/settings/imports/imp_b?return=');
+      expect(solids()).toEqual(['Seguir con la parte 2']);
+      button('Seguir con la parte 2')!.click();
+      expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'imp_b'], {
+        queryParams: { return: '/admin/products?status=draft' },
+      });
+      button('Volver a Productos')!.click();
+      expect(navigate).toHaveBeenCalledWith(['/admin/products'], { queryParams: { status: 'draft' } });
+      for (const view of [
+        done({ context_hint: 'products', split: split(1, 'completed') }),
+        // Part 2 is already being loaded: it waits for approvals.
+        done({ context_hint: 'products', split: split(1, 'needs_input', true) }),
+        done({ context_hint: 'products', split: split(2, 'completed') }),
+      ]) {
+        fixture.destroy();
+        await open(view);
+        expect(solids()).toEqual(['Volver a Productos']);
+      }
+      fixture.destroy();
+      await open(done({ status: 'partial', can_continue_until: '2099-12-31T09:00:00.000Z', split: split(1, 'ready') }));
+      expect(solids()).toEqual(['Continuar']);
+    });
+
     it('parcial vencida o de otra persona: no ofrece continuar', async () => {
       await open(done({ status: 'partial', can_continue_until: '2020-01-01T00:00:00.000Z' }));
       expect(h1()).toBe('Se cargó una parte');
@@ -595,7 +699,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('barra, tiempo, módulos y contadores del servidor; se puede salir', async () => {
       await open(loading());
-      await emit({});
+      await emit({ load_modules: [{ target: 'products', state: 'loading', written: 1, errors: 0 }, { target: 'customers', state: 'waiting', written: 0, errors: 0 }] });
       expect(h1()).toBe('Cargando tus datos');
       expect(el().querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('47');
       expect(part('time')).toBe('Faltan 3–5 min');
@@ -605,9 +709,121 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('counters')).toContain('2 con error');
       expect(text()).toContain('Puedes salir: te avisamos en la campana al terminar.');
 
-      await emit({ percent: 80, target: 'customers' });
+      await emit({
+        percent: 80,
+        target: 'customers',
+        load_modules: [{ target: 'products', state: 'done', written: 1, errors: 0 }, { target: 'customers', state: 'loading', written: 0, errors: 0 }],
+      });
       expect(state('Productos')).toBe('done');
       expect(state('Clientes')).toBe('current');
+    });
+
+    describe('cada módulo dice lo que el servidor cuenta de él (u5-04)', () => {
+      const counts = (create: number, update = 0) => ({ total: create + update, create, update, skip: 0, error: 0, warning: 0, excluded: 0 });
+      // En el archivo, Clientes va primero; Productos se carga antes.
+      const tables = [
+        importTableFixture({ table_id: '11', target: 'customers', counts: counts(230) }),
+        importTableFixture({ target: 'products', counts: counts(377, 32) }),
+      ];
+      type Module = NonNullable<ImportRunView['load_modules']>[number];
+      const modules = (products: Partial<Module>, customers: Partial<Module> = {}): Module[] => [
+        { target: 'products', state: 'loading', written: 0, errors: 0, ...products },
+        { target: 'customers', state: 'waiting', written: 0, errors: 0, ...customers },
+      ];
+      const lines = (): string[] =>
+        Array.from(el().querySelectorAll('[data-state]')).map((li) => Array.from(li.querySelectorAll(':scope > span')).map(clean).join(' '));
+      const said = (): string => clean(el().querySelector('p.sr-only[aria-live]'));
+
+      it('en orden de carga, y al terminar uno se anuncia una sola vez', async () => {
+        await open(loading({ tables, load_modules: modules({ state: 'waiting' }) }));
+        expect(lines()).toEqual(['Productos en espera', 'Clientes en espera']);
+        await emit({ load_modules: modules({ written: 220, errors: 2 }) });
+        expect(lines()).toEqual(['Productos, cargando 220 de 409 · 2 con error', 'Clientes en espera']);
+        expect(said()).toBe('Cargando Productos');
+        await emit({ target: 'customers', load_modules: modules({ state: 'done', written: 407, errors: 2 }, { state: 'loading', written: 100 }) });
+        expect(lines()).toEqual(['Productos, cargado 407 de 409 · 2 con error', 'Clientes, cargando 100 de 230']);
+        expect(said()).toBe('Productos: cargado. Cargando Clientes');
+      });
+
+      it('salir con Productos en 100 y volver con Clientes en curso: 409 y 50, no lo que esta pestaña dejó de ver', async () => {
+        await open(loading({ tables, load_modules: modules({ state: 'waiting' }) }));
+        await emit({ load_modules: modules({ written: 100 }) });
+        fixture.destroy();
+        const later = modules({ state: 'done', written: 409 }, { state: 'loading', written: 50 });
+        const expected = ['Productos, cargado 409 de 409', 'Clientes, cargando 50 de 230'];
+        await open(loading({ tables, load_modules: later }));
+        expect(lines()).toEqual(expected);
+        await emit({ target: 'customers', load_modules: later });
+        expect(lines()).toEqual(expected);
+      });
+
+      it('en otra pestaña, con Productos ya terminado: nunca «en espera», también sin conexión en vivo', async () => {
+        await open(loading({ tables, load_modules: modules({ state: 'done', written: 409 }, { state: 'loading', written: 50 }) }));
+        expect(lines()).toEqual(['Productos, cargado 409 de 409', 'Clientes, cargando 50 de 230']);
+        // El sondeo de respaldo relee la importación.
+        const reading = store.refresh();
+        http.expectOne(RUN).flush(ok(loading({ tables, load_modules: modules({ state: 'done', written: 409 }, { state: 'loading', written: 150, errors: 1 }) })));
+        await reading;
+        fixture.detectChanges();
+        expect(lines()).toEqual(['Productos, cargado 409 de 409', 'Clientes, cargando 150 de 230 · 1 con error']);
+      });
+
+      it('sin el dato del servidor no inventa cifras ni dice «en espera»', async () => {
+        await open(loading({ tables }));
+        await emit({});
+        expect(lines()).toEqual(['Clientes', 'Productos, cargando']);
+        await emit({ load_modules: [{ target: 'products', state: 'loading' }, { target: 'customers', state: 'waiting', written: 0, errors: 0 }] });
+        expect(lines()).toEqual(['Productos, cargando', 'Clientes en espera']);
+      });
+    });
+
+    it('esperando aprobación: cuántas van, «Revisar aprobaciones» vuelve a consultar y la carga sigue sola (u5-04)', async () => {
+      const waiting = (approved: number, patch: Partial<ImportRunView> = {}) =>
+        loading({ status: 'needs_input', needs_input_reason: 'approval', approval: { required: 412, approved }, ...patch });
+      await open(waiting(3));
+      expect(part('approval')).toBe('Esta tienda exige aprobar los ajustes de inventario: 412 filas esperan aprobación');
+      expect(part('approved')).toBe('Aprobadas 3 de 412');
+      // The server looks at them every few minutes: the button alone may change nothing yet.
+      expect(text()).toContain('puede tardar unos minutos en verse aquí');
+      expect(el().querySelector('[role="progressbar"]')).toBeNull();
+      expect(solids()).toEqual(['Revisar aprobaciones']);
+      // Nothing written yet: it is discarded (the shell offers it), not stopped.
+      expect(part('stop')).toBe('');
+      button('Revisar aprobaciones')!.click();
+      http.expectOne(RUN).flush(ok(waiting(10)));
+      await settle(2);
+      fixture.detectChanges();
+      expect(part('approved')).toBe('Aprobadas 10 de 412');
+      expect(toast.info).not.toHaveBeenCalled();
+      // The same answer: it says so, the button never seems dead.
+      button('Revisar aprobaciones')!.click();
+      http.expectOne(RUN).flush(ok(waiting(10)));
+      await settle(2);
+      fixture.detectChanges();
+      expect(toast.info).toHaveBeenCalledOnceWith('Aún no vemos cambios en las aprobaciones; pueden tardar unos minutos en verse aquí');
+      button('Revisar aprobaciones')!.click();
+      http.expectOne(RUN).flush(ok(loading()));
+      await settle(2);
+      fixture.detectChanges();
+      expect(h1()).toBe('Cargando tus datos');
+      fixture.destroy();
+      // With pages already written it can only be stopped.
+      const written = { ...importRunViewFixture().counters, created: 100 };
+      await open(waiting(3, { counters: written }));
+      expect(part('stop')).toBe('Detener');
+      expect(canDiscardImport(waiting(3, { counters: written }))).toBeFalse();
+      expect(canDiscardImport(waiting(3))).toBeTrue();
+      // A page of rows with errors, or only categories, moves no counter: the server says it was applied.
+      const applied = waiting(3, { approval: { required: 412, approved: 3, applied: true } });
+      expect(canDiscardImport(applied)).toBeFalse();
+      fixture.destroy();
+      await open(applied);
+      expect(part('stop')).toBe('Detener');
+    });
+
+    it('deshaciendo: sin primaria (u5-04)', async () => {
+      await open(loading({ status: 'reverting' }));
+      expect(solids()).toEqual([]);
     });
 
     it('al terminar pasa sola a Listo y el foco queda en su título', async () => {
@@ -1093,7 +1309,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('el avance del deshacer no hereda el de la carga', () => {
       const load = { public_id: 'imp_test_1', revision: 5, status: 'applying' as const };
-      rememberApplyProgress(load, { percent: 100, current: 'products', done: [] });
+      rememberApplyProgress(load, { percent: 100, current: 'products' });
       expect(recallApplyProgress({ ...load, status: 'reverting' }).percent).toBe(0);
     });
   });

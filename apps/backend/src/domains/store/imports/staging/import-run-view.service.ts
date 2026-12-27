@@ -1,7 +1,10 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { parseBooleanCell } from '../../products/services/product-type-cell.util';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
+import { importLoadModules, importPagesDone, readApplyCursor, type ImportPagesDb } from '../apply/import-apply-pages';
 import { stockColumnMovement, type ImportApplyHandlerHooks } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { AiPauseService } from '../analysis/ai-pause.service';
@@ -54,6 +57,7 @@ import {
   type ImportTableView,
   type ImportTargetKey,
   type MovementKind,
+  type NeedsInputReason,
   type RelationSpec,
 } from '../contracts/imports-contract';
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
@@ -95,7 +99,7 @@ import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
-import { importProgressSummary, importRunAiTokens } from '../progress/import-progress.event';
+import { importProgressSummary, importRunAiTokens, importStagesOf } from '../progress/import-progress.event';
 import {
   applyStructural,
   cellForField,
@@ -129,6 +133,8 @@ export interface StagingTableColumnSummary {
   column: string;
   field: string | null;
   movement?: MovementKind;
+  /** Name of the column in the file, only of one with its own `movement`. */
+  header?: string;
 }
 
 /** `ImportTableView` plus the mapped columns (`columns[].movement`, §7.6). */
@@ -144,6 +150,8 @@ export type StagingTableView = ImportTableView & {
   received_rows?: number;
   /** Only an electronic document (XML): it is registered in Received documents, not loaded (u3-18). */
   received_document?: ReceivedXmlView;
+  /** Employees only: accesses to Vendix the load creates, each with its email (§14.4). */
+  new_accesses?: number;
 };
 
 export interface ImportExistingCounts {
@@ -401,6 +409,9 @@ export function sourceFailuresOf(errorDetail: unknown): Map<number, ImportSource
   return out;
 }
 
+/** The load is still to come, or going on. */
+const LOAD_AHEAD_STATUSES: readonly ImportRunStatus[] = ['ready', 'needs_input', 'queued', 'applying'];
+
 /**
  * The read side of the preview: `GET store/imports/:public_id`
  * (`ImportRunView` v2, §3.5 / §14.12), the 200-row page of a table and its
@@ -468,10 +479,11 @@ export class ImportRunViewService {
     // Every document registered and the import still open: its original could not be kept (u3-18).
     const xmlUnclosed = status === 'ready' && onlyReceivedXmlLeft(tables, sources, openDecisions);
     const unwritten = await this.unwrittenTables(run.id, tables);
+    const accesses = this.access.isEditable(run) ? await this.newAccesses(run, tables) : new Map<bigint, number>();
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
       const received_rows = received.get(t.id.toString());
-      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
+      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...(accesses.has(t.id) ? { new_accesses: accesses.get(t.id) } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
     const stockEntry = await this.stockEntryOf(run, tables);
@@ -573,8 +585,110 @@ export class ImportRunViewService {
       ...(isAuthor && (await this.comparesInventory(run, tables, stockEntry))
         ? { inventory_reconciliation: await this.stockEntry!.reconciliation(run) }
         : {}),
+      ...this.loadModules(run, status, tables),
+      ...(await this.loadStop(run, status, reason)),
+      ...(await this.newReferences(run, tables)),
       ...(await this.outcomes?.count(run)),
     };
+  }
+
+  /**
+   * Modules in the order the load takes them (the plan of the runner), with
+   * what each one wrote. From the tables, committed with their pages, so
+   * whoever opens the screen half way sees the same as the author's stream.
+   */
+  private loadModules(run: StagingRunRecord, status: ImportRunStatus, tables: readonly StagingTableRecord[]): Pick<ImportRunView, 'load_modules'> {
+    if (!LOAD_AHEAD_STATUSES.includes(status)) return {};
+    const own = tables.filter((t) => this.isIncluded(t) && isImportTargetKey(t.target_key));
+    const known = [...new Set(own.map((t) => t.target_key as ImportTargetKey))].filter((key) => this.registry.has(key));
+    if (known.length === 0) return {};
+    const order = this.registry.loadOrder(known);
+    const rank = (t: StagingTableRecord): number => (order.indexOf(t.target_key as ImportTargetKey) + 1 || order.length + 1);
+    const planned = (t: StagingTableRecord): number => t.apply_order ?? Number.MAX_SAFE_INTEGER;
+    const sorted = [...own].sort((a, b) => planned(a) - planned(b) || rank(a) - rank(b));
+    const stage = importStagesOf(run.stage_progress).find((s) => s.stage === 'apply');
+    const current = status === 'applying' && isImportTargetKey(stage?.target) ? stage.target : null;
+    return {
+      load_modules: importLoadModules(
+        sorted.map((t) => ({ target_key: t.target_key, status: t.status, cursor: readApplyCursor(t.apply_cursor) })),
+        current,
+      ),
+    };
+  }
+
+  /** Why the load is not going on: it waits for approvals, or it stopped with nothing written. */
+  private async loadStop(
+    run: StagingRunRecord,
+    status: ImportRunStatus,
+    reason: NeedsInputReason | null,
+  ): Promise<Pick<ImportRunView, 'approval' | 'load_interrupted'>> {
+    const detail = record(run.error_detail);
+    if (status === 'needs_input' && reason === 'approval') {
+      const { required, approved } = record(detail.approval);
+      if (typeof required !== 'number' || typeof approved !== 'number') return {};
+      const applied = run.completed_at !== null || (await importPagesDone(this.prisma as unknown as ImportPagesDb, run.store_id, run.id)) > 0;
+      return { approval: { required, approved, ...(applied ? { applied: true as const } : {}) } };
+    }
+    // Only a load leaves a `code` here: an analysis writes `sources` and `row_limit`.
+    // An edit moves the revision: from then on it is another load the one to come.
+    const untouched = run.confirmed_revision === null || run.confirmed_revision === run.revision;
+    return status === 'ready' && typeof detail.code === 'string' && untouched ? { load_interrupted: true } : {};
+  }
+
+  /**
+   * Categories and brands born from the columns of Productos (§14.4): the ones
+   * the load will create, found as its writer does (`resolveCategory`,
+   * `resolveBrand`), or the ones it already created.
+   */
+  private async newReferences(run: StagingRunRecord, tables: readonly StagingTableRecord[]): Promise<Pick<ImportRunView, 'new_references'>> {
+    const found = this.access.isEditable(run) ? await this.referencesToCreate(run, tables) : await this.referencesCreated(run);
+    return found.categories + found.brands > 0 ? { new_references: found } : {};
+  }
+
+  private async referencesCreated(run: StagingRunRecord): Promise<{ categories: number; brands: number }> {
+    if (run.confirmed_revision === null) return { categories: 0, brands: 0 };
+    const count = (entity: string) => this.prisma.import_run_items.count({ where: { run_id: run.id, entity, action: 'created' } });
+    return { categories: await count('categories'), brands: await count('brands') };
+  }
+
+  private async referencesToCreate(
+    run: StagingRunRecord,
+    tables: readonly StagingTableRecord[],
+  ): Promise<{ categories: number; brands: number }> {
+    const products = tables.filter((t) => t.target_key === 'products' && t.movement !== 'price_update' && this.isIncluded(t));
+    const tenant = this.access.tenantOf(run);
+    const cells = await this.repo.newReferenceCells(tenant, run.id, products.map((t) => t.id));
+    if (cells.length === 0) return { categories: 0, brands: 0 };
+    // Two sheets, or two spellings, of the same category create one.
+    const categories = new Map<string, string[]>();
+    const brands = new Set<string>();
+    for (const { kind, value } of cells) {
+      if (kind === 'brands') {
+        brands.add(value.toLowerCase());
+        continue;
+      }
+      for (const name of value.split(',').map((part) => part.trim().toLowerCase())) {
+        const slug = generateSlug(name);
+        if (slug) categories.set(slug, [...(categories.get(slug) ?? []), ...slugLookupCandidates(name)]);
+      }
+    }
+    const known = await this.repo.catalogReferences(tenant, { slugs: [...new Set([...categories.values()].flat())], brands: [...brands] });
+    return {
+      categories: [...categories.values()].filter((slugs) => !slugs.some((slug) => known.slugs.has(slug))).length,
+      brands: [...brands].filter((name) => !known.brands.has(name)).length,
+    };
+  }
+
+  /** New employees of the file that ask for an access: each one receives an email (§14.4 «Confirmar»). */
+  private async newAccesses(run: StagingRunRecord, tables: readonly StagingTableRecord[]): Promise<Map<bigint, number>> {
+    const out = new Map<bigint, number>();
+    for (const table of tables) {
+      if (table.target_key !== 'employees' || !this.isIncluded(table)) continue;
+      const answers = await this.repo.createdValues(this.access.tenantOf(run), run.id, table.id, 'is_user');
+      const n = answers.reduce((sum, { value, n }) => sum + (parseBooleanCell(value) === true ? n : 0), 0);
+      if (n > 0) out.set(table.id, n);
+    }
+    return out;
   }
 
   /** Entries of the initial stock: what it will make, or what it made (§18.4.2). */
@@ -1215,7 +1329,9 @@ export class ImportRunViewService {
       out.push({
         column: ref,
         field: entry.field ?? null,
-        ...(isImportMovementKind(entry.movement) ? { movement: entry.movement } : {}),
+        ...(isImportMovementKind(entry.movement)
+          ? { movement: entry.movement, ...(entry.header ? { header: entry.header } : {}) }
+          : {}),
       });
     }
     return out;
@@ -1436,8 +1552,8 @@ export class ImportRunViewService {
   private async splitOf(run: StagingRunRecord): Promise<ImportRunView['split']> {
     const siblings = (await this.prisma.import_runs.findMany({
       where: { split_group_id: run.split_group_id, id: { not: run.id } },
-      select: { public_id: true, number: true, split_part: true, status: true },
-    })) as { public_id: string; number: number; split_part: number | null; status: string }[];
+      select: { public_id: true, number: true, split_part: true, status: true, needs_input_reason: true },
+    })) as { public_id: string; number: number; split_part: number | null; status: string; needs_input_reason: string | null }[];
     const part = run.split_part === 2 ? 2 : 1;
     const previous = part === 2 ? siblings.find((s) => s.split_part === 1) : undefined;
     return {
@@ -1454,6 +1570,7 @@ export class ImportRunViewService {
         number: s.number,
         part: s.split_part === 2 ? 2 : 1,
         status: toImportRunStatus(s.status),
+        ...(s.status === 'needs_input' && s.needs_input_reason === 'approval' ? { waits_approval: true as const } : {}),
       })),
     };
   }

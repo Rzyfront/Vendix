@@ -63,6 +63,9 @@ export const IMPORT_TARGET_NOTICES = {
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);
 
+/** Warning of a row of Productos whose category or brand does not exist: the load creates it. */
+export const IMPORT_NEW_REFERENCE = 'will_create_reference';
+
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 
 /**
@@ -216,6 +219,9 @@ export interface StagingTableRecord {
   layout_ops: unknown;
   document_header: unknown;
   row_count: number;
+  /** Written by the load (§4.6). */
+  apply_order?: number | null;
+  apply_cursor?: unknown;
   created_at?: Date;
 }
 

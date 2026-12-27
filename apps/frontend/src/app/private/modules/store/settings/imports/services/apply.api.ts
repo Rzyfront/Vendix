@@ -32,6 +32,8 @@ export interface ImportOutcomeRow {
   failure_code: string | null;
   /** Clear text; `null` when the result says it all. */
   reason: string | null;
+  /** The product as the file calls it, only of the rows without stock. */
+  name?: string;
 }
 
 export interface ImportOutcomePage {
@@ -44,8 +46,14 @@ export interface ImportOutcomePage {
 export class ImportApplyApi {
   private readonly http = inject(HttpClient);
 
-  /** Only the revision on screen loads: a change since then answers 409 and nothing starts. */
-  confirm(publicId: string, body: { revision: number; skip_invalid: boolean }): Observable<ImportConfirmResult> {
+  /**
+   * Only the revision on screen loads: a change since then answers 409 and nothing starts.
+   * `ai_review_ack`: the person reviewed what the AI read; without it the server answers 422.
+   */
+  confirm(
+    publicId: string,
+    body: { revision: number; skip_invalid: boolean; ai_review_ack?: true },
+  ): Observable<ImportConfirmResult> {
     return this.http
       .post<{ data: ImportConfirmResult }>(`${this.url(publicId)}/confirm`, body)
       .pipe(map((res) => res.data));
@@ -64,9 +72,10 @@ export class ImportApplyApi {
       .pipe(map((res) => res.data));
   }
 
+  /** `without_stock`: only the rows saved without their stock, each with its reason. */
   outcomes(
     publicId: string,
-    query: { outcome: ImportRowOutcome; page: number; limit: number },
+    query: { outcome: ImportRowOutcome; page: number; limit: number; without_stock?: true },
   ): Observable<ImportOutcomePage> {
     return this.http
       .get<{ data: ImportOutcomeRow[]; meta: { total: number } }>(`${this.url(publicId)}/outcomes`, {

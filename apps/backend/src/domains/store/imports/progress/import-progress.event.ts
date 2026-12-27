@@ -4,6 +4,7 @@ import {
   IMPORT_STAGE_KEYS,
   isImportTargetKey,
   isNeedsInputReason,
+  type ImportLoadModule,
   type ImportProgressEvent,
   type ImportRunCounters,
   type ImportRunStatus,
@@ -211,6 +212,17 @@ function waitingAiReader(status: ImportRunStatus, stages: readonly StageProgress
   );
 }
 
+/** Modules of the load, field by field; an entry that is not one does not travel. */
+function loadModulesOf(value: unknown): ImportLoadModule[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry): ImportLoadModule[] => {
+    const { target, state, written, errors } = recordOf(entry);
+    if (!isImportTargetKey(target) || (state !== 'waiting' && state !== 'loading' && state !== 'done')) return [];
+    const counted = typeof written === 'number' && typeof errors === 'number';
+    return [{ target, state, ...(counted ? { written: nonNegative(written), errors: nonNegative(errors) } : {}) }];
+  });
+}
+
 /**
  * Builds the `import.progress` payload (§13.1): `public_id`, status, reason,
  * stage, integer percentage, the run counters (`ai_tokens` feeds «IA
@@ -251,6 +263,10 @@ export function buildImportProgressEvent(
   };
   if (stage && isId(stage.source_id)) event.source_id = stage.source_id;
   if (stage && isImportTargetKey(stage.target)) event.target = stage.target;
+  if (state.status === 'applying' && stage?.stage === 'apply') {
+    const modules = loadModulesOf(stage.modules);
+    if (modules.length > 0) event.load_modules = modules;
+  }
   // AI lane: «Leyendo la página N de M» of the source in progress, live.
   if (
     stage &&

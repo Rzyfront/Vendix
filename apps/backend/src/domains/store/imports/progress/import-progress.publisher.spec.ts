@@ -136,6 +136,20 @@ describe('buildImportProgressEvent (v2)', () => {
       ],
     });
     expect(apply).toMatchObject({ stage: 'apply', target: 'products', source_id: 31, percent: 25 });
+    expect(apply).not.toHaveProperty('load_modules');
+
+    const modules = [
+      { target: 'products', state: 'loading', written: 98, errors: 2, file_name: 'nomina.xlsx' },
+      { target: 'customers', state: 'waiting' },
+      { target: 'nope', state: 'waiting' },
+      null,
+    ] as unknown as StageProgress['modules'];
+    const stages = [stage({ stage: 'apply', phase: 'apply', done: 100, total: 400, target: 'products', modules })];
+    expect(buildImportProgressEvent({ public_id: PUBLIC_A, status: 'applying', stage_progress: stages }).load_modules).toEqual([
+      { target: 'products', state: 'loading', written: 98, errors: 2 },
+      { target: 'customers', state: 'waiting' },
+    ]);
+    expect(buildImportProgressEvent({ public_id: PUBLIC_A, status: 'completed', stage_progress: stages })).not.toHaveProperty('load_modules');
   });
 
   it('descarta un source_id o un target que no son válidos', () => {

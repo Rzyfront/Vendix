@@ -814,6 +814,7 @@ export class ImportRunStore {
     this.viewSig.set({
       ...view,
       counters: event.counters ?? view.counters,
+      ...(event.load_modules ? { load_modules: event.load_modules } : {}),
       eta_range: event.eta_range,
       message_key: event.message_key || view.message_key,
     });

@@ -317,12 +317,13 @@ export function decideOpeningCutoff(input: OpeningCutoffInput): OpeningCutoff {
     error: state.kind === 'error' ? state.message : null,
     card,
   });
-  const card = (message: string, options: ImportDecisionOption[], suggested: string): OpeningCard => ({
+  const card = (message: string, options: ImportDecisionOption[], suggested: string, new_periods: Record<string, string>): OpeningCard => ({
     kind: 'period',
     impact: 'high',
     message,
     options,
-    details: { suggested_date: suggested },
+    // By date: the period choosing it creates; a date whose period is open is not here.
+    details: { suggested_date: suggested, new_periods },
   });
 
   if (explicit) {
@@ -330,7 +331,7 @@ export function decideOpeningCutoff(input: OpeningCutoffInput): OpeningCutoff {
     if (state.kind !== 'create') return of(explicit, state, null);
     return of(explicit, state, card(willCreate(state.period.name), [
       { value: explicit, label: 'Crear y seguir', description: `Fecha de corte ${formatDay(explicit)}. Para usar otra, cámbiala en «Datos del documento».` },
-    ], explicit));
+    ], explicit, { [explicit]: state.period.name }));
   }
 
   const suggested = suggestedCutoff(input.periods, input.today);
@@ -347,8 +348,9 @@ export function decideOpeningCutoff(input: OpeningCutoffInput): OpeningCutoff {
     label: `Al ${formatDay(date)}`,
     description: state.kind === 'create' ? `${willCreate(state.period.name)}.` : 'El periodo ya está abierto.',
   }));
+  const new_periods = Object.fromEntries(usable.flatMap(({ date, state }) => (state.kind === 'create' ? [[date, state.period.name]] : [])));
   const note = picked.state.kind === 'create' ? ` ${willCreate(picked.state.period.name)}` : '';
-  return of(picked.date, picked.state, card(`¿A qué fecha de corte están estos saldos? Sugerida: ${formatDay(usable[0].date)}.${note}`, options, usable[0].date));
+  return of(picked.date, picked.state, card(`¿A qué fecha de corte están estos saldos? Sugerida: ${formatDay(usable[0].date)}.${note}`, options, usable[0].date, new_periods));
 }
 
 // ─── Plan ───────────────────────────────────────────────────────────────────

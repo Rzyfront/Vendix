@@ -21,7 +21,7 @@ import {
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportCleanupService } from '../cleanup/import-cleanup.service';
 import { ImportApplyProcessor } from './import-apply.processor';
-import { IMPORT_RUN_INTERRUPTED, IMPORT_RUN_JOB_LOST } from './import-apply.reconciler';
+import { IMPORT_APPROVAL_BUSY_MS, IMPORT_APPROVAL_IDLE_MS, IMPORT_RUN_INTERRUPTED, IMPORT_RUN_JOB_LOST } from './import-apply.reconciler';
 import { IMPORT_APPLY_JOB_DEADLINE_CODE } from './import-apply.types';
 
 /**
@@ -640,12 +640,13 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
   it('«Revisar aprobaciones» del reconciliador: sin solicitudes pendientes → queued y relanza la carga; con pendientes no se toca', async () => {
     await withTwoStores(async (h) => {
       let pending = true;
+      let approved = 0;
       const requestApprovals = jest.fn(async () => {
         if (pending) {
           throw Object.assign(new Error('Esperando aprobación'), {
             name: 'ImportApprovalRequiredError',
             required: 2,
-            approved: 0,
+            approved,
             status: 'pending',
           });
         }
@@ -668,8 +669,16 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       expect((await runRow(h, run.id)).status).toBe('needs_input');
       expect(env.launcher.launch).not.toHaveBeenCalled();
 
+      // u5-04: «Aprobadas 1 de 2» is what is approved now, not when the load stopped.
+      approved = 1;
+      let at = env.clock.now() + IMPORT_APPROVAL_IDLE_MS;
+      expect(await env.reconciler.reconcile(new Date(at))).toMatchObject({ approval_resumed: 0 });
+      const [{ error_detail }] = await h.tx.$queryRawUnsafe<any[]>(`SELECT error_detail FROM import_runs WHERE id = $1`, run.id);
+      expect(error_detail.approval).toMatchObject({ table_id: String(table), required: 2, approved: 1, pending: 1, row_ids: [] });
+
       pending = false;
-      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ approval_resumed: 1 });
+      at += IMPORT_APPROVAL_IDLE_MS;
+      expect(await env.reconciler.reconcile(new Date(at))).toMatchObject({ approval_resumed: 1 });
       expect((await runRow(h, run.id)).status).toBe('queued');
       expect(env.launcher.launch).toHaveBeenCalledTimes(1);
       expect(env.launcher.launch).toHaveBeenCalledWith(
@@ -677,6 +686,94 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
         'continue',
       );
       expect((requestApprovals.mock.calls as unknown[][])[0][1]).toMatchObject({ decisions: expect.any(Object) });
+    });
+  });
+
+  /** An import of `rows` rows that waits for its approvals. */
+  async function waitingRun(h: any, env: Env, rows: number) {
+    const { run, table } = await setupRun(h, h.a, skus('AW', rows), {
+      status: 'needs_input',
+      needs_input_reason: 'approval',
+      apply_job_id: null,
+      expires_at: new Date(env.clock.now() + 3600_000),
+    });
+    await h.tx.$executeRawUnsafe(
+      `UPDATE import_runs SET error_detail = $2::jsonb WHERE id = $1`,
+      run.id,
+      JSON.stringify({ approval: { table_id: String(table), required: rows, approved: 0, pending: rows, row_ids: [] } }),
+    );
+    const approval = async () => (await runRow(h, run.id)).error_detail.approval;
+    return { run, approval };
+  }
+  /** Requests of the person who loads, in a flow of their store. */
+  async function gates(h: any, n: number) {
+    const definition = await h.tx.workflow_definitions.create({
+      data: { organization_id: h.a.organization_id, store_id: h.a.store_id, key: `ap-${Date.now()}`, created_by_user_id: h.a.user_id, name: 'Ajustes', status: 'active' },
+    });
+    const open = (entity_id: number) =>
+      h.tx.workflow_approval_gates.create({
+        data: {
+          organization_id: h.a.organization_id, store_id: h.a.store_id, definition_id: definition.id, operation: 'inventory_adjustment.create',
+          entity_type: 'product', entity_id, requested_by_user_id: h.a.user_id,
+        },
+      });
+    const out: { id: number }[] = [];
+    for (let i = 1; i <= n; i++) out.push(await open(i));
+    return out;
+  }
+  const approvalError = (required: number, approved: number) =>
+    Object.assign(new Error('Esperando aprobación'), { name: 'ImportApprovalRequiredError', required, approved, status: 'pending' });
+
+  it('«Aprobadas n de m» con más de una página: una página ya aprobada entera sigue contando (u5-04)', async () => {
+    await withTwoStores(async (h) => {
+      const requestApprovals = jest.fn(async (rows: unknown[]) => {
+        if (rows.length === 500) return { required: 500, approved: 500, rejected: 0, pending: 0 };
+        throw approvalError(100, 20);
+      });
+      const env = await makeEnv(h, [{ ...widgetHandler('products'), requestApprovals } as any]);
+      const { approval } = await waitingRun(h, env, 600);
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ approval_resumed: 0 });
+      expect(requestApprovals).toHaveBeenCalledTimes(2);
+      expect(await approval()).toMatchObject({ required: 600, approved: 520, pending: 80 });
+    });
+  });
+
+  it('mientras nadie contesta no se vuelve a preguntar fila por fila; una respuesta sí, y la última la hace seguir enseguida (u5-04)', async () => {
+    await withTwoStores(async (h) => {
+      let answered = 0;
+      const requestApprovals = jest.fn(async () => {
+        if (answered < 2) throw approvalError(300, answered);
+        return { required: 300, approved: 300 };
+      });
+      const env = await makeEnv(h, [{ ...widgetHandler('products'), requestApprovals } as any]);
+      const { run, approval } = await waitingRun(h, env, 600);
+      const asked = await gates(h, 3);
+      const answer = (i: number) => h.tx.workflow_approval_gates.update({ where: { id: asked[i].id }, data: { status: 'approved' } });
+      let at = env.clock.now();
+      const pass = async (ms: number) => {
+        at += ms;
+        requestApprovals.mockClear();
+        await env.reconciler.reconcile(new Date(at));
+        return requestApprovals.mock.calls.length;
+      };
+      expect(await pass(0)).toBe(2);
+      expect(await pass(MINUTE)).toBe(0);
+      expect(await pass(MINUTE)).toBe(0);
+
+      // More than one page and more to answer: not on every answer, once per BUSY.
+      await answer(0);
+      answered = 1;
+      expect(await pass(MINUTE)).toBe(0);
+      expect(await pass(IMPORT_APPROVAL_BUSY_MS)).toBe(2);
+      expect(await approval()).toMatchObject({ required: 600, approved: 2 });
+
+      // The last answer: the very next pass resumes the load.
+      await answer(1);
+      await answer(2);
+      answered = 2;
+      expect(await pass(MINUTE)).toBe(2);
+      expect((await runRow(h, run.id)).status).toBe('queued');
+      expect(env.launcher.launch).toHaveBeenCalledTimes(1);
     });
   });
 

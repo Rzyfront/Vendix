@@ -22,7 +22,6 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
-import { INITIAL_STOCK_REGISTER } from '../accounting/initial-stock-period';
 import { clearRowOutcomes, settleRowOutcomes, writeOutcomesOutsideTheLoad } from '../outcomes/import-row-outcomes.store';
 import { derivedIssues } from '../match/import-existing.core';
 import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
@@ -31,6 +30,7 @@ import { decisionColumn } from '../staging/import-staging-decisions.service';
 import { importDecisionKey, isStagingTableReplaced } from '../staging/staging.types';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
 import { importDraftExpiry } from '../runs/import-run-draft-life';
+import { importPagesDone, readApplyCursor, type ImportPagesDb } from './import-apply-pages';
 import { IMPORT_STOCK_NOT_LOADED, STOCK_QUANTITY_FIELD } from './import-apply.types';
 import type {
   ImportApplyCursor,
@@ -137,21 +137,6 @@ const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-
-export function readApplyCursor(value: unknown): ImportApplyCursor {
-  const v = record(value) ?? {};
-  const last = v.last_row_id;
-  return {
-    last_row_id:
-      typeof last === 'string' && /^\d+$/.test(last)
-        ? last
-        : typeof last === 'number' && Number.isSafeInteger(last)
-          ? String(last)
-          : null,
-    pages_done: Number.isSafeInteger(v.pages_done) ? Number(v.pages_done) : 0,
-    pages_seen: Number.isSafeInteger(v.pages_seen) ? Number(v.pages_seen) : 0,
-  } as ImportApplyCursor;
-}
 
 type StagingRecord = Prisma.import_staging_rowsGetPayload<{}>;
 
@@ -893,23 +878,9 @@ export class ImportApplyRepository {
     );
   }
 
-  /**
-   * Pages of the run that count as applied (the guard's `pages_done`, §13.2):
-   * Σ `apply_cursor.pages_done`, plus each page a best-effort writer started
-   * and did not commit (`page_mark`: it may have left records), plus one when
-   * the run only created its categories or brands (their items).
-   */
+  /** {@link importPagesDone} */
   async pagesDone(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
-    const where = tenantWhere(store(storeId), { run_id: runId });
-    const tables = await db.import_tables.findMany({ where, select: { apply_cursor: true, page_mark: true } });
-    const pages = tables.reduce(
-      (sum, t) => sum + readApplyCursor(t.apply_cursor).pages_done + Number(readPageMark(t.page_mark) !== null),
-      0,
-    );
-    if (pages > 0) return pages;
-    // The initial loads a table of entries took out are not something it loaded (u3-11).
-    const written = await db.import_run_items.findFirst({ where: { ...where, entity: { not: INITIAL_STOCK_REGISTER } }, select: { id: true } });
-    return Number(written !== null);
+    return importPagesDone(db as unknown as ImportPagesDb, storeId, runId);
   }
 
   /** Some row failed while loading, or a table did: the run did not just find everything there. */

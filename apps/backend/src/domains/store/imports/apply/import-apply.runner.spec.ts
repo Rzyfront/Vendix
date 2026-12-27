@@ -387,7 +387,8 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       );
       expect(plan.map((t) => Number(t.id))).toEqual([tables[1], tables[0]]);
       expect(plan.every((t) => t.status === 'applied' && t.atomicity === 'page')).toBe(true);
-      expect(plan[0].apply_cursor).toMatchObject({ pages_done: 1 });
+      expect(plan[0].apply_cursor).toMatchObject({ pages_done: 1, written: 2, errors: 0 });
+      expect(plan[1].apply_cursor).toMatchObject({ pages_done: 1, written: 3, errors: 0 });
       await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products', 'customers'] }]));
     });
   });
@@ -409,6 +410,8 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       const [table] = await h.tx.$queryRawUnsafe<any[]>(`SELECT status, apply_cursor FROM import_tables WHERE id = $1`, tables[0]);
       expect(table.status).toBe('failed');
       expect(table.apply_cursor?.pages_done ?? 0).toBe(0);
+      // Nothing of it was written, and its rows are errors in «Cargando» too.
+      expect(table.apply_cursor).toMatchObject({ written: 0, errors: 5, last_row_id: null });
       const [failed] = await h.tx.$queryRawUnsafe<any[]>(
         `SELECT status, errors FROM import_staging_rows WHERE table_id = $1 AND row_number = 3`,
         tables[0],
@@ -820,6 +823,8 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       // The bar of the resumed load counts the rows of the groups already applied.
       const apply = (await runRow(h, run.id)).stage_progress.find((s: any) => s.stage === 'apply');
       expect(apply).toMatchObject({ done: 9, total: 9 });
+      // And so do the figures of its module.
+      expect(apply.modules).toEqual([{ target: 'products', state: 'loading', written: 9, errors: 0 }]);
     });
   });
 

@@ -103,6 +103,8 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
   afterEach(() => {
     // La lista del Historial se prueba en su propio spec.
     http.match((req) => req.url.endsWith('/store/imports/history'));
+    // El resultado del último deshacer se prueba en apply-step.component.spec.ts.
+    http.match((req) => req.url.endsWith('/reverts/latest'));
     http.verify({ ignoreCancelled: true });
   });
 

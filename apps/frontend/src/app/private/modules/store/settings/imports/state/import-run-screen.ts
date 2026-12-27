@@ -1,6 +1,7 @@
 import type {
   ImportRunStatus,
   ImportRunView,
+  ImportTargetKey,
   NeedsInputReason,
 } from '../../../../../../shared/constants/imports-contract';
 import { IMPORT_ACTION_LABELS, IMPORT_SCREEN_PRIMARY } from '../constants/copy/common';
@@ -86,13 +87,34 @@ const DISCARDABLE_REASONS: readonly NeedsInputReason[] = [
   'subscription_state',
 ];
 
+/** `items` in the order their modules load (`load_modules`); without it, as they come. */
+export function importInLoadOrder<T>(
+  view: Pick<ImportRunView, 'load_modules'>,
+  items: readonly T[],
+  targetOf: (item: T) => ImportTargetKey,
+): T[] {
+  const order = new Map((view.load_modules ?? []).map(({ target }, index) => [target, index]));
+  const rank = (item: T): number => order.get(targetOf(item)) ?? order.size;
+  return [...items].sort((a, b) => rank(a) - rank(b));
+}
+
+type LoadPosition = Pick<ImportRunView, 'completed_at'> & Partial<Pick<ImportRunView, 'counters' | 'approval'>>;
+
+/**
+ * Some page of the load was already applied: from then on it is stopped, never
+ * discarded. The server says it (`approval.applied`): a page of rows with
+ * errors, or that only made categories, moves no counter.
+ */
+export const importLoadWrote = (view: LoadPosition): boolean =>
+  view.completed_at !== null || !!view.approval?.applied || (view.counters?.created ?? 0) + (view.counters?.updated ?? 0) > 0;
+
 /**
  * «Descartar importación» (§14.3): only the author, in every state before the
  * load. A continuation (it already has `completed_at`) is never discarded, and
  * the approval card only offers it while no page was applied.
  */
 export function canDiscardImport(
-  view: Pick<ImportRunView, 'status' | 'needs_input_reason' | 'completed_at' | 'actor'>,
+  view: Pick<ImportRunView, 'status' | 'needs_input_reason' | 'actor'> & LoadPosition,
 ): boolean {
   if (isForeignImport(view)) return false;
   switch (view.status) {
@@ -103,7 +125,7 @@ export function canDiscardImport(
     case 'queued':
       return view.completed_at === null;
     case 'needs_input':
-      if (view.needs_input_reason === 'approval') return view.completed_at === null;
+      if (view.needs_input_reason === 'approval') return !importLoadWrote(view);
       return view.needs_input_reason !== null && DISCARDABLE_REASONS.includes(view.needs_input_reason);
     default:
       return false;
