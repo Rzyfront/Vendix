@@ -30,6 +30,8 @@ import {
   describeOutOfRange,
   extractSaleUnits,
 } from './products-bulk-edit-page.component';
+import { SaleUnitSectionComponent } from '../components/sale-unit-section/sale-unit-section.component';
+import { emptySaleUnitState, PIECE } from '../utils/sale-unit-form.util';
 import {
   ProductsBulkEditService,
   buildBulkSelectionQuery,
@@ -238,6 +240,34 @@ describe('Edición masiva completa (QUI-1410)', () => {
       const active = new Set(['sale_uoms', 'stock_uom_id'] as const);
       expect(isOwnedBySaleUnits('stock_uom_id', active, active)).toBeTrue();
       expect(isOwnedBySaleUnits('base_price', active, active)).toBeFalse();
+    });
+
+    it('activar «Unidad de venta» sin elegir no manda nada: «Pieza» también se elige', () => {
+      const control = buildChangesForm().get('sale_uoms')!;
+      const field = findBulkEditableField('sale_uoms')!;
+      expect(control.value).toBeNull();
+      expect(coerceBulkEditValue(field, control.value)).toBeUndefined();
+
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: CurrencyFormatService, useValue: { format: String } },
+        ],
+      });
+      TestBed.overrideComponent(SaleUnitSectionComponent, {
+        set: { template: '', imports: [] },
+      });
+      const fixture = TestBed.createComponent(SaleUnitSectionComponent);
+      fixture.componentRef.setInput('state', emptySaleUnitState());
+      fixture.componentRef.setInput('catalog', []);
+      fixture.componentRef.setInput('unset', true);
+      const section = fixture.componentInstance;
+      const committed: unknown[] = [];
+      section.committed.subscribe((payload) => committed.push(payload));
+      expect(section.selectorValue()).toBe('');
+      void section.onPrincipalChange(PIECE);
+      expect(committed).toEqual([
+        jasmine.objectContaining({ sale_uoms: [], stock_uom_id: null }),
+      ]);
     });
 
     it('la vista previa muestra nombres, no códigos', () => {

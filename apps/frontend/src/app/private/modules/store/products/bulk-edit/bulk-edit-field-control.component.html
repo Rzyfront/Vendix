@@ -250,14 +250,15 @@
                 [(state)]="saleUnitState"
                 [touched]="true"
                 [catalog]="uomCatalog()"
+                [unset]="saleUnitUnset()"
                 (committed)="onSaleUnitCommitted($event)"
               />
               <p class="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-700">
                 <app-icon name="alert-triangle" [size]="13" class="mt-0.5 shrink-0" />
                 <span>
-                  El precio de cada producto no se recalcula: el mismo número pasa a
-                  ser por la unidad que elijas. Si hace falta, cámbialo aquí mismo en
-                  Precio Base.
+                  El precio y las tarifas fijas no se recalculan: el mismo número
+                  pasa a ser por la unidad que elijas. El costo sí se ajusta. Si
+                  también cambias precio o costo, escríbelos por esa unidad.
                 </span>
               </p>
               <app-setting-toggle

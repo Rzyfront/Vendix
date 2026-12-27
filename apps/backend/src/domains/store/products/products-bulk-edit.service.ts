@@ -64,6 +64,7 @@ import {
   type PriceAdjustmentInstruction,
 } from './services/bulk-price-adjustment.util';
 import { Prisma, type products } from '@prisma/client';
+import { formatNumber } from '../documents/templates/template-tokens';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   findReservedInventoryChanges,
@@ -604,6 +605,7 @@ export class ProductsBulkEditService {
               (cid) => bulkTax.catalogById.get(cid)?.catalogDefault ?? false,
             ).targetIds
           : undefined,
+        adjustPlan?.values.cost_price !== undefined,
       );
       const effective: EffectiveChanges = {
         ...planned,
@@ -872,6 +874,19 @@ export class ProductsBulkEditService {
         warnings.push(
           'Tiene inventario: sus existencias, costos, lotes y recetas se convierten a la nueva unidad.',
         );
+      }
+
+      if (saleUoms) {
+        const notice = this.priceUnitNotice(
+          product,
+          saleUoms.current.get(product.id) ?? [],
+          saleUoms.next,
+          effective.payload,
+        );
+        if (notice) warnings.push(notice);
+      }
+      if (rehearsal.variantCosts.length > 0) {
+        warnings.push(this.variantCostNotice(rehearsal.variantCosts));
       }
 
       if (tierPlan?.changed) tierChangedIds.add(product.id);
@@ -1150,6 +1165,7 @@ export class ProductsBulkEditService {
         // medio (p. ej. una compra que recalcula el costo), la fila falla en
         // vez de pisarla con «valor viejo + ajuste».
         let expectedValues: Record<string, unknown> | undefined;
+        let costAdjusted = false;
         if (bulkAdjust && row && row.state !== ProductState.ARCHIVED) {
           const plan = this.planPriceAdjustments(
             bulkAdjust,
@@ -1162,6 +1178,7 @@ export class ProductsBulkEditService {
             );
           }
           Object.assign(productPayload, plan.values);
+          costAdjusted = plan.values.cost_price !== undefined;
           const adjustedFields = Object.keys(plan.values);
           if (adjustedFields.length > 0) {
             // `update()` valida la oferta con el estado que lee ANTES de su
@@ -1244,6 +1261,11 @@ export class ProductsBulkEditService {
               productPayload.iva_excluded !== undefined ||
               productPayload.fiscal_category_code !== undefined) && {
               tax_change: { via: 'manual' as const, batch_id: taxBatchId },
+            }),
+            // QUI-1410 — el costo sigue a la unidad de inventario.
+            ...((productPayload.sale_uoms !== undefined ||
+              productPayload.stock_uom_id !== undefined) && {
+              bulk_uom: { cost_adjusted: costAdjusted },
             }),
           },
         );
@@ -2210,12 +2232,19 @@ export class ProductsBulkEditService {
     product: ProductRow,
     payload: Record<string, any>,
     nextTaxIds: number[] | undefined,
+    costAdjusted: boolean,
   ): Promise<{
     payload: Record<string, any>;
     convertsStock: boolean;
+    variantCosts: Array<{ name: string; current: number; next: number }>;
     failure: { code: string; message: string } | null;
   }> {
-    const same = { payload, convertsStock: false, failure: null };
+    const same = {
+      payload,
+      convertsStock: false,
+      variantCosts: [],
+      failure: null,
+    };
     const needed =
       REHEARSED_FIELDS.some((field) => payload[field] !== undefined) ||
       (nextTaxIds !== undefined && product.iva_excluded === true);
@@ -2227,10 +2256,12 @@ export class ProductsBulkEditService {
           ...payload,
           ...(nextTaxIds && { tax_category_ids: nextTaxIds }),
         } as UpdateProductDto,
+        { cost_adjusted: costAdjusted },
       );
       return {
         payload: rehearsed.payload as Record<string, any>,
         convertsStock: rehearsed.converts_stock,
+        variantCosts: rehearsed.variant_costs ?? [],
         failure: null,
       };
     } catch (error) {
@@ -2241,6 +2272,57 @@ export class ProductsBulkEditService {
         failure: { code: code ?? ErrorCodes.PROD_VALIDATE_001.code, message },
       };
     }
+  }
+
+  /**
+   * QUI-1410 — el precio no se recalcula al cambiar la unidad de venta en
+   * bloque: se dice en cada producto, con su número.
+   */
+  private priceUnitNotice(
+    product: ProductRow,
+    current: SaleUomDiff[],
+    next: SaleUomDiff[],
+    payload: Record<string, any>,
+  ): string | null {
+    const principalOf = (rows: SaleUomDiff[]) =>
+      rows.find((row) => row.is_principal) ?? rows[0];
+    const from = principalOf(current);
+    const to = principalOf(next);
+    if ((from?.id ?? null) === (to?.id ?? null)) {
+      // Sin unidades declaradas puede ser «por pieza» o un producto viejo que
+      // ya se cobraba por peso o por otra cantidad.
+      const legacyMeasured =
+        product.pricing_type === 'weight' ||
+        (Number(product.price_unit_quantity) || 1) !== 1;
+      if (from || !legacyMeasured) return null;
+    }
+    const fromName =
+      from?.name ??
+      (product.stock_uom_id == null && product.pricing_type !== 'weight'
+        ? 'Pieza'
+        : 'su unidad actual');
+    const toName = to?.name ?? 'Pieza';
+    const price = Number(product.base_price ?? 0);
+    const own =
+      payload.base_price === undefined && price > 0
+        ? `El precio no se convierte: ${formatNumber(price)} por ${fromName} pasa a ser ${formatNumber(price)} por ${toName}.`
+        : `Se vendía por ${fromName} y pasa a venderse por ${toName}.`;
+    return `${own} El precio de oferta, el de sus variantes y sus tarifas fijas tampoco se convierten.`;
+  }
+
+  /** Antes y después del costo de las variantes; las primeras tres. */
+  private variantCostNotice(
+    costs: Array<{ name: string; current: number; next: number }>,
+  ): string {
+    const shown = costs
+      .slice(0, 3)
+      .map(
+        (cost) =>
+          `${cost.name} ${formatNumber(cost.current)} → ${formatNumber(cost.next)}`,
+      )
+      .join(', ');
+    const rest = costs.length - 3;
+    return `Costo de sus variantes en la nueva unidad de inventario: ${shown}${rest > 0 ? ` y ${rest} más` : ''}.`;
   }
 
   /** Unidades de venta actuales y pedidas, con nombre, para el diff. */

@@ -75,7 +75,10 @@ import {
   assertScaleCodeUnique as assertScaleCodeUniqueShared,
   assertStockUomEligible as assertStockUomEligibleShared,
   derivePurchaseToStockFactor as derivePurchaseToStockFactorShared,
+  assertPieceStockNotReinterpreted,
   resolveStockUomChange,
+  resolveUomCostCarry,
+  type UomCostCarry,
 } from './services/product-uom-config.util';
 import {
   applyUsageNatureRules,
@@ -198,6 +201,7 @@ import {
 } from './services/product-search-trigram.util';
 import type { SearchRankMeta } from '@common/responses/response.interface';
 import { createHash } from 'node:crypto';
+import { roundUomMoney } from '@common/money-kernel/uom-conversion';
 import {
   assertProductTaxComboValid,
   effectiveTaxType,
@@ -226,6 +230,12 @@ import type {
  * respuesta viene con `capped: true` y la UI debe decirlo explícitamente.
  */
 export const MAX_PRODUCT_IDS = 1000;
+
+/** QUI-1410 — cambio de unidades hecho desde la edición masiva. */
+export interface BulkUomOptions {
+  /** El costo del cambio es un ajuste (+8 %) sobre el actual, no uno escrito. */
+  cost_adjusted?: boolean;
+}
 
 /**
  * B.1 (ADR-02) — campos buscables de `GET /store/products` + `/ids`.
@@ -4789,6 +4799,7 @@ export class ProductsService {
     sanitizedDto: UpdateProductDto,
     existingProduct: products,
     sale_uoms: SaleUomRow[] | null | undefined,
+    bulk?: BulkUomOptions,
   ) {
     // Derivar purchase_to_stock_factor desde el catálogo de UoM (fuente de
     // verdad de costeo). PATCH semantics: se usan los FKs efectivos (DTO con
@@ -4845,12 +4856,40 @@ export class ProductsService {
     // escritos en la unidad vieja. Se exige el flag explícito porque una
     // conversión silenciosa multiplicaría el inventario por mil sin que
     // nadie lo pidiera.
-    const pendingUomConversion = await resolveStockUomChange(this.prisma, {
+    // En bloque se cuentan también las existencias en bodegas de la
+    // organización, que el cliente de la tienda no ve y la conversión sí toca.
+    // El producto ya se validó como de esta tienda.
+    const stockReader = bulk ? this.prisma.withoutScope() : this.prisma;
+    const pendingUomConversion = await resolveStockUomChange(stockReader, {
       product_id: id,
       existing_stock_uom_id: existingProduct.stock_uom_id,
       new_stock_uom_id: sanitizedDto.stock_uom_id,
       stock_uom_conversion: sanitizedDto.stock_uom_conversion,
     });
+    // QUI-1410 — en bloque nadie revisa el costo de cada producto (el editor sí
+    // lo muestra y lo reenvía): lo lleva el servidor a la unidad nueva.
+    let costCarry: UomCostCarry | null = null;
+    if (
+      bulk &&
+      (sale_uoms !== undefined || sanitizedDto.stock_uom_id !== undefined)
+    ) {
+      await assertPieceStockNotReinterpreted(stockReader, {
+        product_id: id,
+        existing_stock_uom_id: existingProduct.stock_uom_id,
+        new_stock_uom_id: effectiveStockUomId,
+      });
+      costCarry = await resolveUomCostCarry(this.prisma, {
+        existing_stock_uom_id: existingProduct.stock_uom_id,
+        new_stock_uom_id: effectiveStockUomId,
+        existing_scale: existingProduct.price_unit_quantity,
+        new_scale:
+          principalScale ??
+          sanitizedDto.price_unit_quantity ??
+          existingProduct.price_unit_quantity,
+        requested_cost: sanitizedDto.cost_price,
+        cost_adjusted: bulk.cost_adjusted,
+      });
+    }
     const derivedFactor = uomFkTouched
       ? await this.derivePurchaseToStockFactor(
           effectiveStockUomId,
@@ -4858,7 +4897,7 @@ export class ProductsService {
           sanitizedDto.purchase_to_stock_factor,
         )
       : undefined;
-    return { principalScale, pendingUomConversion, derivedFactor };
+    return { principalScale, pendingUomConversion, derivedFactor, costCarry };
   }
 
   /**
@@ -4870,7 +4909,13 @@ export class ProductsService {
   async rehearseConfigUpdate(
     existingProduct: products,
     changes: UpdateProductDto,
-  ): Promise<{ payload: UpdateProductDto; converts_stock: boolean }> {
+    bulk: BulkUomOptions = {},
+  ): Promise<{
+    payload: UpdateProductDto;
+    converts_stock: boolean;
+    /** Costos de variantes que cambian con la unidad de inventario. */
+    variant_costs: Array<{ name: string; current: number; next: number }>;
+  }> {
     let dto: UpdateProductDto = { ...changes };
     const id = existingProduct.id;
     await this.applyServiceConfigRules(id, dto, existingProduct);
@@ -4906,14 +4951,47 @@ export class ProductsService {
       dto,
       existingProduct,
       dto.sale_uoms,
+      bulk,
     );
+    if (uom.pendingUomConversion) {
+      await this.stockLevelManager.planStockUomConversion({
+        product_id: id,
+        from_uom_id: uom.pendingUomConversion.from,
+        to_uom_id: uom.pendingUomConversion.to,
+        tx: this.prisma.withoutScope(),
+      });
+    }
     if (uom.principalScale !== null) {
       dto.price_unit_quantity = uom.principalScale;
     }
     if (uom.derivedFactor !== undefined) {
       dto.purchase_to_stock_factor = uom.derivedFactor;
     }
-    return { payload: dto, converts_stock: uom.pendingUomConversion !== null };
+    const multiplier = uom.costCarry?.multiplier ?? 1;
+    if (uom.costCarry?.cost_price !== undefined) {
+      dto.cost_price = uom.costCarry.cost_price;
+    } else if (multiplier !== 1 && existingProduct.cost_price != null) {
+      dto.cost_price = roundUomMoney(
+        Number(existingProduct.cost_price) * multiplier,
+      );
+    }
+    const variants =
+      multiplier === 1
+        ? []
+        : await this.prisma.product_variants.findMany({
+            where: { product_id: id, cost_price: { not: null } },
+            select: { name: true, sku: true, cost_price: true },
+            orderBy: { id: 'asc' },
+          });
+    return {
+      payload: dto,
+      converts_stock: uom.pendingUomConversion !== null,
+      variant_costs: variants.map((variant) => ({
+        name: variant.name || variant.sku,
+        current: Number(variant.cost_price),
+        next: roundUomMoney(Number(variant.cost_price) * multiplier),
+      })),
+    };
   }
 
   /**
@@ -4954,6 +5032,11 @@ export class ProductsService {
        * ella el cambio se registra igual, como `manual`.
        */
       tax_change?: ProductTaxChangeOptions;
+      /**
+       * QUI-1410 — cambio de unidades en bloque: lleva el costo a la unidad
+       * nueva y rechaza las piezas que pasarían a leerse como gramos.
+       */
+      bulk_uom?: BulkUomOptions;
     },
   ): Promise<any> {
     // Fase 1: pure-ingredient sanitization. Idempotent.
@@ -5325,12 +5408,18 @@ export class ProductsService {
         principalScale,
         pendingUomConversion,
         derivedFactor,
+        costCarry,
       } = await this.resolveUomConfig(
         id,
         sanitizedDto,
         existingProduct,
         sale_uoms,
+        options?.bulk_uom,
       );
+      if (costCarry?.cost_price !== undefined) {
+        productData.cost_price = costCarry.cost_price;
+      }
+      const costMultiplier = costCarry?.multiplier ?? 1;
       // La principal fija la escala del precio (PR #1062, error 1).
       if (principalScale !== null) {
         productData.price_unit_quantity = principalScale;
@@ -5402,6 +5491,27 @@ export class ProductsService {
               })) ?? existingProduct;
           }
 
+          // El factor del costo sale de las unidades leídas antes de la
+          // transacción: si otro guardado las cambió, aplicarlo dos veces
+          // dejaría el costo mil veces mal. Bloquea la fila y compara.
+          if (costMultiplier !== 1) {
+            const locked = await prisma.products.updateMany({
+              where: {
+                id,
+                store_id: existingProduct.store_id,
+                stock_uom_id: existingProduct.stock_uom_id,
+                price_unit_quantity: existingProduct.price_unit_quantity,
+              },
+              data: { updated_at: new Date() },
+            });
+            if (locked.count === 0) {
+              throw new VendixHttpException(
+                ErrorCodes.SYS_CONFLICT_001,
+                'Las unidades de este producto cambiaron mientras se aplicaba la edición. Vuelve a previsualizar.',
+              );
+            }
+          }
+
           // La conversión va PRIMERO y en la misma transacción: si algo no
           // divide exacto, el producto no llega a cambiar de unidad.
           if (pendingUomConversion) {
@@ -5412,6 +5522,20 @@ export class ProductsService {
               user_id: RequestContextService.getUserId(),
               tx: prisma,
             });
+          }
+          if (costMultiplier !== 1) {
+            await prisma.product_variants.updateMany({
+              where: { product_id: id, cost_price: { not: null } },
+              data: { cost_price: { multiply: costMultiplier } },
+            });
+            // `convertStockUom` ya llevó el costo de las existencias. Sin nada
+            // que convertir no corre, y las filas en cero guardan el viejo.
+            if (!pendingUomConversion) {
+              await prisma.stock_levels.updateMany({
+                where: { product_id: id, cost_per_unit: { not: null } },
+                data: { cost_per_unit: { multiply: costMultiplier } },
+              });
+            }
           }
 
           // Actualizar producto
@@ -5429,6 +5553,9 @@ export class ProductsService {
               ...(normalizedSku !== undefined ? { sku: normalizedSku } : {}),
               ...(derivedFactor !== undefined
                 ? { purchase_to_stock_factor: derivedFactor }
+                : {}),
+              ...(costMultiplier !== 1 && productData.cost_price === undefined
+                ? { cost_price: { multiply: costMultiplier } }
                 : {}),
               ...(onlinePurchaseData ?? {}),
               updated_at: new Date(),

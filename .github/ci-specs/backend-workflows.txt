@@ -364,6 +364,7 @@ src/domains/store/products/products-bulk-edit.controller.spec.ts
 src/domains/store/products/products-bulk-edit.price-tiers.spec.ts
 src/domains/store/products/products-bulk-edit.relations-adjustments.spec.ts
 src/domains/store/products/products-bulk-edit.service.spec.ts
+src/domains/store/products/products-bulk-edit.units.spec.ts
 src/domains/store/products/products-bulk.service.spec.ts
 src/domains/store/products/products.service.spec.ts
 src/domains/store/products/services/product-catalog-filters.util.spec.ts

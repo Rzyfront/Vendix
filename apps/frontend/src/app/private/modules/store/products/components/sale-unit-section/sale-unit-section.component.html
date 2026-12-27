@@ -45,9 +45,11 @@
     }
   </div>
 
-  <p class="text-sm text-text-primary font-medium">
-    {{ summary() }}
-  </p>
+  @if (!unset()) {
+    <p class="text-sm text-text-primary font-medium">
+      {{ summary() }}
+    </p>
+  }
 
   @for (v of violationList(); track v.code + (v.uom_code ?? '')) {
     <p class="text-xs text-red-600 flex items-start gap-1 px-1">

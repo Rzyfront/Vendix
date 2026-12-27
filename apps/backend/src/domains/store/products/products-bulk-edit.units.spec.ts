@@ -1,0 +1,334 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { ProductsBulkEditService } from './products-bulk-edit.service';
+import { ProductsService } from './products.service';
+import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
+
+/**
+ * QUI-1410 — Como encargado del catálogo en Productos → Edición masiva, quiero
+ * que cambiar la «Unidad de venta» de muchos productos no dañe su costo ni sus
+ * existencias, y que la vista previa prometa solo lo que se va a guardar.
+ *
+ * Corre la vista previa y el guardado REALES (los tres servicios) sobre la
+ * misma base en memoria.
+ */
+
+type Row = Record<string, any>;
+
+const UNITS: Row[] = [
+  { id: 1, code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: 1 },
+  { id: 2, code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: 1000 },
+  { id: 3, code: 'unit', name: 'Unidad', dimension: 'count', factor_to_base: 1 },
+  { id: 4, code: 'doc', name: 'Docena', dimension: 'count', factor_to_base: 12 },
+].map((u) => ({ ...u, is_active: true, is_stock_eligible: true }));
+
+const matches = (row: Row, where: Row = {}): boolean =>
+  Object.entries(where).every(([key, cond]) => {
+    if (cond === undefined) return true;
+    if (key === 'NOT') return !matches(row, cond);
+    const value = row[key] ?? null;
+    if (cond && typeof cond === 'object') {
+      if ('in' in cond) return cond.in.includes(value);
+      if ('not' in cond) return value !== cond.not;
+      return true;
+    }
+    return value === cond;
+  });
+
+const write = (row: Row, data: Row) => {
+  for (const [key, value] of Object.entries(data)) {
+    if (value === undefined) continue;
+    row[key] =
+      value && typeof value === 'object' && 'multiply' in value
+        ? row[key] == null
+          ? null
+          : Math.round(row[key] * value.multiply * 1e4) / 1e4
+        : value;
+  }
+};
+
+function memoryDb(tables: Record<string, Row[]>) {
+  const model = (name: string) => {
+    const rows = (tables[name] ??= []);
+    const find = (args: Row = {}) => rows.filter((r) => matches(r, args.where));
+    return {
+      findMany: async (args?: Row) => find(args).map((r) => ({ ...r })),
+      findFirst: async (args?: Row) => {
+        const [row] = find(args);
+        return row ? { ...row } : null;
+      },
+      findUnique: async (args?: Row) => {
+        const [row] = find(args);
+        return row ? { ...row } : null;
+      },
+      count: async (args?: Row) => find(args).length,
+      aggregate: async () => ({ _sum: {}, _count: 0 }),
+      groupBy: async () => [],
+      create: async ({ data }: Row) => (rows.push({ ...data }), data),
+      createMany: async ({ data }: Row) => (
+        rows.push(...data.map((d: Row) => ({ ...d }))), { count: data.length }
+      ),
+      update: async ({ where, data }: Row) => {
+        const [row] = find({ where });
+        write(row, data);
+        return { ...row };
+      },
+      updateMany: async ({ where, data }: Row) => {
+        const hit = find({ where });
+        hit.forEach((row) => write(row, data));
+        return { count: hit.length };
+      },
+      deleteMany: async ({ where }: Row) => {
+        const hit = find({ where });
+        hit.forEach((row) => rows.splice(rows.indexOf(row), 1));
+        return { count: hit.length };
+      },
+    };
+  };
+  const db: any = new Proxy(
+    {},
+    {
+      get: (_target, name: string) => {
+        if (name === 'then' || name === '_baseClient') return undefined;
+        if (name === 'withoutScope') return () => db;
+        if (name === '$transaction') {
+          return async (fn: any) => {
+            const saved = structuredClone(tables);
+            try {
+              return await fn(db);
+            } catch (error) {
+              for (const [table, rows] of Object.entries(tables)) {
+                rows.splice(0, rows.length, ...(saved[table] ?? []));
+              }
+              throw error;
+            }
+          };
+        }
+        if (name.startsWith('$')) return async () => [];
+        return model(name);
+      },
+    },
+  );
+  return db;
+}
+
+const KG = {
+  pricing_type: 'weight',
+  stock_uom_id: 1,
+  purchase_uom_id: 2,
+  price_unit_quantity: 1000,
+  sale_uoms: [{ uom_id: 2, is_principal: true }],
+};
+const GRAM = { ...KG, price_unit_quantity: 1, sale_uoms: [{ uom_id: 1, is_principal: true }] };
+const DOZEN = {
+  pricing_type: 'unit',
+  stock_uom_id: 3,
+  purchase_uom_id: null,
+  price_unit_quantity: 12,
+  sale_uoms: [{ uom_id: 4, is_principal: true }],
+};
+const PIECE = {
+  pricing_type: 'unit',
+  stock_uom_id: null,
+  purchase_uom_id: null,
+  price_unit_quantity: 1,
+  sale_uoms: [],
+};
+const CONVERT = { stock_uom_conversion: 'convert' };
+
+describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
+  const build = (
+    product: Row,
+    extra: Record<string, Row[]> = {},
+  ) => {
+    const tables: Record<string, Row[]> = {
+      units_of_measure: UNITS,
+      products: [
+        {
+          id: 1,
+          store_id: 10,
+          name: 'Queso',
+          sku: 'QUE',
+          slug: 'queso',
+          state: 'active',
+          product_type: 'physical',
+          usage_nature: 'sale',
+          pricing_type: 'unit',
+          track_inventory: true,
+          stock_uom_id: null,
+          purchase_uom_id: null,
+          price_unit_quantity: 1,
+          base_price: 12000,
+          cost_price: 8000,
+          iva_excluded: false,
+          stores: { organization_id: 6 },
+          ...product,
+        },
+      ],
+      ...extra,
+    };
+    const prisma = memoryDb(tables);
+    const events = { emit: jest.fn() };
+    const stock = Object.create(StockLevelManager.prototype);
+    Object.assign(stock, { prisma, syncProductStock: jest.fn() });
+    const products = Object.create(ProductsService.prototype);
+    Object.assign(products, {
+      prisma,
+      stockLevelManager: stock,
+      eventEmitter: events,
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+      buildOnlinePurchaseData: jest.fn().mockResolvedValue(null),
+    });
+    const service = new ProductsBulkEditService(
+      prisma,
+      products,
+      events as any,
+      { validateProductAccountCodes: jest.fn() } as any,
+    );
+    return { service, tables };
+  };
+
+  /** Vista previa y guardado del mismo cambio; deben coincidir. */
+  const run = async (
+    product: Row,
+    changes: Row,
+    extra?: Record<string, Row[]>,
+  ) => {
+    const { service, tables } = build(product, extra);
+    const before = structuredClone(tables);
+    const dto = { ids: [1], changes } as any;
+    const preview = (await service.preview(dto)).items[0];
+    expect(tables).toMatchObject(before); // la vista previa no escribe nada
+    const result = (await service.apply(dto)).results[0];
+    if (preview.status === 'error') {
+      expect(result).toMatchObject({ status: 'error', message: preview.message });
+      expect(tables).toMatchObject(before);
+    } else {
+      expect(result).toEqual(expect.objectContaining({ status: 'ok' }));
+      const cost = preview.changes.find((c) => c.field === 'cost_price');
+      expect(tables.products[0].cost_price).toBe(
+        cost ? cost.next : before.products[0].cost_price,
+      );
+    }
+    return { preview, saved: tables.products[0], tables };
+  };
+
+  const level = (over: Row = {}): Row => ({
+    id: 5,
+    product_id: 1,
+    product_variant_id: null,
+    location_id: 9,
+    quantity_on_hand: 0,
+    quantity_reserved: 0,
+    quantity_available: 0,
+    reorder_point: null,
+    max_stock: null,
+    cost_per_unit: null,
+    ...over,
+  });
+  const inGrams = { stock_uom_id: 1, price_unit_quantity: 1000, pricing_type: 'weight', cost_price: 8 };
+
+  beforeEach(() => {
+    const context = { organization_id: 6, store_id: 10, user_id: 1 } as any;
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue(context);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('pieza → kg sin existencias: $8.000 por pieza quedan en $8 por gramo, también en variantes y existencias en cero', async () => {
+    const { preview, saved, tables } = await run({}, KG, {
+      product_variants: [
+        { id: 7, product_id: 1, name: 'Curado', sku: 'C', cost_price: 9000 },
+        { id: 8, product_id: 1, name: 'Fresco', sku: 'F', cost_price: null },
+      ],
+      stock_levels: [level({ cost_per_unit: 8000 })],
+    });
+    expect(saved).toMatchObject({ cost_price: 8, stock_uom_id: 1, price_unit_quantity: 1000 });
+    expect(tables.product_variants.map((v) => v.cost_price)).toEqual([9, null]);
+    expect(tables.stock_levels[0].cost_per_unit).toBe(8);
+    expect(preview.changes).toContainEqual({ field: 'cost_price', current: 8000, next: 8 });
+    expect(preview.message).toContain('Curado 9.000 → 9');
+    expect(preview.message).toContain('12.000 por Pieza pasa a ser 12.000 por Kilogramo');
+  });
+
+  it('pieza → kg con 50 piezas: se rechaza con las cantidades, aunque marque convertir', async () => {
+    for (const convert of [{}, CONVERT]) {
+      const { preview } = await run({}, { ...KG, ...convert }, {
+        stock_levels: [level({ quantity_on_hand: 50 })],
+      });
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('50 piezas');
+      expect(preview.message).toContain('50 g');
+    }
+  });
+
+  it('pieza → docena con 50 piezas: siguen siendo 50 unidades al mismo costo', async () => {
+    const { saved, tables } = await run({}, DOZEN, {
+      stock_levels: [level({ quantity_on_hand: 50 })],
+    });
+    expect(saved).toMatchObject({ cost_price: 8000, stock_uom_id: 3 });
+    expect(tables.stock_levels[0].quantity_on_hand).toBe(50);
+  });
+
+  it('unidad → kg y kg → pieza con existencias: la vista previa ya dice que no se puede', async () => {
+    const stock = { stock_levels: [level({ quantity_on_hand: 50 })] };
+    const toKg = await run({ stock_uom_id: 3 }, { ...KG, ...CONVERT }, structuredClone(stock));
+    expect(toKg.preview.message).toContain('dimensiones distintas');
+    const toPiece = await run(inGrams, { ...PIECE, ...CONVERT }, structuredClone(stock));
+    expect(toPiece.preview.message).toContain('no se puede pasar a «Pieza»');
+  });
+
+  it('kg → pieza sin existencias: el costo vuelve a ser por pieza', async () => {
+    const { saved } = await run(inGrams, PIECE);
+    expect(saved).toMatchObject({ cost_price: 8000, stock_uom_id: null });
+  });
+
+  it('solo cambia la unidad de venta (kg → g): el costo por gramo no se toca', async () => {
+    const { preview, saved } = await run(inGrams, GRAM, {
+      product_sale_uoms: [
+        { product_id: 1, uom_id: 2, is_principal: true, uom: { name: 'Kilogramo' } },
+      ],
+    });
+    expect(saved.cost_price).toBe(8);
+    expect(preview.message).toContain('por Kilogramo pasa a ser 12.000 por Gramo');
+  });
+
+  it('inventario kg → g: convierte existencias y costo sin cambiar su valor', async () => {
+    const { saved, tables } = await run(
+      { stock_uom_id: 2 },
+      { stock_uom_id: 1, ...CONVERT },
+      { stock_levels: [level({ quantity_on_hand: 3, quantity_available: 3, cost_per_unit: 8000 })] },
+    );
+    expect(saved.cost_price).toBe(8);
+    expect(tables.stock_levels[0]).toMatchObject({ quantity_on_hand: 3000, cost_per_unit: 8 });
+  });
+
+  it('inventario g → kg: 250 g no dan entero, 3.000 g sí', async () => {
+    const change = { stock_uom_id: 2, ...CONVERT };
+    const grams = { stock_uom_id: 1, cost_price: 8 };
+    const bad = await run(grams, change, { stock_levels: [level({ quantity_on_hand: 250 })] });
+    expect(bad.preview.message).toContain('solo admite enteros');
+    const good = await run(grams, change, { stock_levels: [level({ quantity_on_hand: 3000 })] });
+    expect(good.saved.cost_price).toBe(8000);
+    expect(good.tables.stock_levels[0].quantity_on_hand).toBe(3);
+  });
+
+  it('un costo escrito en el mismo cambio vale por la unidad elegida; uno ajustado parte del actual', async () => {
+    expect((await run({}, { ...KG, cost_price: 10000 })).saved.cost_price).toBe(10);
+    const adjusted = await run({}, {
+      ...KG,
+      price_adjustments: { cost_price: { op: 'increase_pct', value: 10 } },
+    });
+    expect(adjusted.saved.cost_price).toBe(8.8);
+  });
+
+  it('si otro guardado cambió la unidad entre medio, no aplica el factor dos veces', async () => {
+    const { service, tables } = build({});
+    const products = (service as any).productsService;
+    products.buildOnlinePurchaseData.mockImplementation(async () => {
+      Object.assign(tables.products[0], { stock_uom_id: 1, price_unit_quantity: 1000, cost_price: 8 });
+      return null;
+    });
+    const [row] = (await service.apply({ ids: [1], changes: KG } as any)).results;
+    expect(row).toMatchObject({ status: 'error', message: expect.stringContaining('Vuelve a previsualizar') });
+    expect(tables.products[0].cost_price).toBe(8);
+  });
+});

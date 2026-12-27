@@ -87,7 +87,7 @@ import {
   type Product,
   type TaxCategory,
 } from '../interfaces';
-import { emptySaleUnitState, toPayload } from '../utils/sale-unit-form.util';
+import type { SaleUnitPayload } from '../utils/sale-unit-form.util';
 import { productionSiteOptions } from '../../../../../shared/utils/production-site.util';
 import { StoreOfficialFiscalService } from '../../../../../shared/official-fiscal/store-official-fiscal.service';
 import {
@@ -1185,7 +1185,7 @@ function buildChangesFormDefaults(): Record<string, unknown> {
     } else if (field.control === 'brand-action') {
       defaults[field.key] = { mode: 'set', id: null };
     } else if (field.control === 'sale-units') {
-      defaults[field.key] = pieceSaleUnits();
+      defaults[field.key] = null;
     } else if (field.control === 'toggle') {
       defaults[field.key] = false;
     } else if (field.key === 'product_type') {
@@ -1245,9 +1245,8 @@ export function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }
       continue;
     }
     if (field.control === 'sale-units') {
-      controls[field.key] = new FormControl(pieceSaleUnits(), {
-        nonNullable: true,
-      });
+      // Vacío hasta elegir: activar la opción no puede dejar todo «por pieza».
+      controls[field.key] = new FormControl<SaleUnitPayload | null>(null);
       continue;
     }
     if (field.control === 'toggle') {
@@ -1479,11 +1478,6 @@ const SALE_UNIT_COMPANIONS: ReadonlySet<string> = new Set([
   'price_unit_quantity',
 ]);
 
-/** Valor inicial de «Unidad de venta»: por pieza, igual que lo que muestra. */
-function pieceSaleUnits() {
-  return toPayload(emptySaleUnitState(), [], true);
-}
-
 /**
  * QUI-1410 — aplana «Unidad de venta» a las claves del contrato y suma el
  * permiso de convertir existencias, que solo viaja si cambia la unidad de
@@ -1516,6 +1510,7 @@ const REQUIRED_WHEN_ACTIVE: ReadonlySet<BulkEditableFieldKey> = new Set([
   'plan_price_mode',
   'kds_id',
   'kds_delivery',
+  'sale_uoms',
 ]);
 
 /** Números enteros con rango de QUI-1410. */

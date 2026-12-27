@@ -112,7 +112,7 @@ export class BulkEditFieldControlComponent {
   readonly revenueAccountPrefixes = REVENUE_ACCOUNT_PREFIXES;
 
   readonly conversionHelp =
-    'Si un producto ya tiene inventario en otra unidad, sus existencias, costos, lotes y recetas se convierten. Sin marcar, esos productos no se cambian y la vista previa lo dice.';
+    'Si un producto ya tiene inventario en otra unidad del mismo tipo (gramos y kilos), sus existencias, lotes y recetas se convierten. Sin marcar, no se cambian. Los que tienen inventario por pieza no pasan a peso, volumen ni medida. La vista previa dice cuáles y por qué.';
 
   /** Metadatos declarativos del campo. */
   readonly field = input.required<BulkEditableField>();
@@ -224,11 +224,12 @@ export class BulkEditFieldControlComponent {
       const active = this.active();
       const catalog = this.uomCatalog();
       const value = this.form().get(field.key)?.value as SaleUnitPayload | null;
-      untracked(() =>
+      untracked(() => {
+        this.saleUnitUnset.set(!active || !value);
         this.saleUnitState.set(
           active ? fromProduct(value, catalog) : emptySaleUnitState(),
-        ),
-      );
+        );
+      });
     });
 
     effect(() => {
@@ -518,9 +519,12 @@ export class BulkEditFieldControlComponent {
 
   /** Estado de «Unidad de venta»; el valor que viaja vive en el formulario. */
   readonly saleUnitState = signal<SaleUnitFormState>(emptySaleUnitState());
+  /** `true` hasta que la persona elige una unidad: activar no elige «Pieza». */
+  readonly saleUnitUnset = signal(true);
 
   onSaleUnitCommitted(payload: SaleUnitPayload): void {
     this.form().get(this.field().key)?.setValue(payload);
+    this.saleUnitUnset.set(false);
   }
 
   onToggleActive(event: Event): void {

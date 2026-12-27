@@ -84,6 +84,8 @@ export class SaleUnitSectionComponent {
   readonly foldableAlways = input(false);
   readonly advancedLabel = input('Avanzado');
   readonly sectionId = input<string | null>(null);
+  /** Nadie ha elegido unidad aún: el selector sale vacío y «Pieza» también se elige. */
+  readonly unset = input(false);
 
   /** Valores de API tras cada cambio de la persona. */
   readonly committed = output<SaleUnitPayload>();
@@ -93,8 +95,8 @@ export class SaleUnitSectionComponent {
   readonly advancedOpen = signal(false);
 
   /** Valor del selector principal; se reenvía al cancelar un cambio. */
-  readonly selectorValue = linkedSignal<string | number>(
-    () => this.state().principalUomId,
+  readonly selectorValue = linkedSignal<string | number>(() =>
+    this.unset() ? '' : this.state().principalUomId,
   );
 
   readonly isPiece = computed(() => this.state().principalUomId === PIECE);
@@ -170,7 +172,7 @@ export class SaleUnitSectionComponent {
     if (raw == null || raw === '') return;
     const next: SaleUnitPrincipal = raw === PIECE ? PIECE : Number(raw);
     const current = this.state().principalUomId;
-    if (next === current) return;
+    if (next === current && !this.unset()) return;
     const guard = this.confirmPrincipalChange();
     if (guard && !(await guard(current, next))) {
       this.selectorValue.set('');

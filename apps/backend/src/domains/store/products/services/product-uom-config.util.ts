@@ -3,6 +3,8 @@ import { ProductState } from '../dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   integerRatio,
+  isBaseUnit,
+  roundUomMoney,
   uomRatio,
   validateProductUoms,
   type UomRef,
@@ -320,6 +322,125 @@ export async function resolveStockUomChange(
   return {
     from: Number(existing_stock_uom_id),
     to: Number(new_stock_uom_id),
+  };
+}
+
+/** Cliente mínimo para leer lo que un producto por pieza ya tiene contado. */
+export interface PieceStockReader extends StockUomDataReader {
+  stock_levels: StockUomDataReader['stock_levels'] & {
+    findMany: (args: any) => Promise<Array<{ quantity_on_hand: number }>>;
+  };
+}
+
+/**
+ * QUI-1410 — un producto por pieza no tiene unidad de inventario, así que
+ * `resolveStockUomChange` no ve nada que convertir y sus 50 piezas pasarían a
+ * leerse como 50 g. En la edición masiva nadie revisa producto por producto:
+ * la fila se rechaza con las cantidades. Pasar a la unidad de conteo base
+ * (`unit`) sí vale: 50 piezas son 50 unidades.
+ */
+export async function assertPieceStockNotReinterpreted(
+  prisma: PieceStockReader,
+  params: {
+    product_id: number;
+    existing_stock_uom_id: number | null | undefined;
+    new_stock_uom_id: number | null | undefined;
+  },
+): Promise<void> {
+  if (params.existing_stock_uom_id != null || params.new_stock_uom_id == null) {
+    return;
+  }
+  const to: UomCatalogRow | null = await prisma.units_of_measure.findFirst({
+    where: { id: Number(params.new_stock_uom_id) },
+  });
+  if (!to || (to.dimension === 'count' && isBaseUnit(to))) return;
+
+  const product_id = params.product_id;
+  const [levels, layers, batches, recipes] = await Promise.all([
+    prisma.stock_levels.findMany({
+      where: { product_id, NOT: { quantity_on_hand: 0 } },
+      select: { quantity_on_hand: true },
+    }),
+    prisma.inventory_cost_layers.count({
+      where: { product_id, NOT: { quantity_remaining: 0 } },
+    }),
+    prisma.inventory_batches.count({
+      where: { product_id, NOT: { quantity: 0 } },
+    }),
+    prisma.recipe_items.count({ where: { component_product_id: product_id } }),
+  ]);
+  if (levels.length + layers + batches + recipes === 0) return;
+
+  const pieces = levels.reduce(
+    (sum, level) => sum + Number(level.quantity_on_hand),
+    0,
+  );
+  const reason =
+    pieces !== 0
+      ? `Tiene ${pieces} piezas en inventario y quedarían leídas como ${pieces} ${to.code}. Deja sus existencias en cero antes de cambiar la unidad.`
+      : recipes > 0
+        ? `Hay recetas que lo piden por pieza y quedarían pidiéndolo en ${to.code}. Quítalo de esas recetas antes de cambiar la unidad.`
+        : `Tiene inventario contado por pieza y quedaría leído en ${to.code}. Deja sus existencias en cero antes de cambiar la unidad.`;
+  throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_001, reason);
+}
+
+/** Qué pasa con el costo de un producto al cambiar sus unidades en bloque. */
+export interface UomCostCarry {
+  /** `costo nuevo = costo actual × multiplier` (producto, variantes, existencias). */
+  multiplier: number;
+  /** Costo del producto escrito en el mismo cambio, ya por unidad de inventario. */
+  cost_price?: number;
+}
+
+/**
+ * QUI-1410 — `cost_price` vale por unidad de INVENTARIO. Al cambiar unidades:
+ *  - misma dimensión (g ↔ kg; «Pieza» es la unidad de conteo): el valor del
+ *    inventario no cambia, el costo se lleva por la razón entre las unidades;
+ *  - otra dimensión (pieza → kg): se conserva el costo por unidad de VENTA,
+ *    como en el editor. $8.000 por pieza pasa a $8.000 por kg = $8 por g.
+ *
+ * Un costo fijado en el mismo cambio se escribió por unidad de venta (igual que
+ * en el editor); uno ajustado (+8 %) parte del costo actual.
+ */
+export async function resolveUomCostCarry(
+  prisma: UomCatalogReader,
+  params: {
+    existing_stock_uom_id: number | null | undefined;
+    new_stock_uom_id: number | null | undefined;
+    existing_scale: number | null | undefined;
+    new_scale: number | null | undefined;
+    requested_cost?: number | null;
+    cost_adjusted?: boolean;
+  },
+): Promise<UomCostCarry> {
+  const fromId = params.existing_stock_uom_id ?? null;
+  const toId = params.new_stock_uom_id ?? null;
+  const oldScale = Number(params.existing_scale) || 1;
+  const newScale = Number(params.new_scale) || 1;
+
+  let multiplier = 1;
+  if (Number(fromId) !== Number(toId)) {
+    const units: UomCatalogRow[] = await prisma.units_of_measure.findMany({
+      where: {
+        id: { in: [fromId, toId].filter((id) => id != null).map(Number) },
+      },
+    });
+    const piece: UomRef = { code: 'unit', dimension: 'count', factor_to_base: 1 };
+    const refOf = (id: number | null): UomRef | undefined =>
+      id == null ? piece : units.find((u) => u.id === Number(id));
+    const from = refOf(fromId);
+    const to = refOf(toId);
+    const ratio = from && to ? uomRatio(to, from) : null;
+    multiplier = ratio ?? oldScale / newScale;
+  }
+
+  if (params.requested_cost == null) return { multiplier };
+  const requested = Number(params.requested_cost);
+  return {
+    multiplier,
+    cost_price: roundUomMoney(
+      params.cost_adjusted ? requested * multiplier : requested / newScale,
+    ),
   };
 }
 
