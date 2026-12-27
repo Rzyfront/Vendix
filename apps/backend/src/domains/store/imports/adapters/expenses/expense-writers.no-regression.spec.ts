@@ -127,11 +127,13 @@ describe('ExpenseFlowService.cancel · no regression without tx', () => {
   afterEach(() => jest.restoreAllMocks());
 
   const flow = (state: string) => {
+    const expenses = {
+      findFirst: jest.fn(async () => ({ id: 3, state, amount: 10 })),
+      update: jest.fn(async () => ({ id: 3, state: 'cancelled', amount: 10 })),
+    };
     const prisma = {
-      expenses: {
-        findFirst: jest.fn(async () => ({ id: 3, state, amount: 10 })),
-        update: jest.fn(async () => ({ id: 3, state: 'cancelled', amount: 10 })),
-      },
+      expenses,
+      $transaction: jest.fn((work: (tx: unknown) => unknown) => work({ expenses })),
     };
     const events = { emit: jest.fn() };
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(CONTEXT as never);
@@ -141,7 +143,7 @@ describe('ExpenseFlowService.cancel · no regression without tx', () => {
   it('approved → cancelled emits expense.cancelled (reversal) and state_changed, as today', async () => {
     const { service, prisma, events } = flow('approved');
     await service.cancel(3);
-    expect(prisma.expenses.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 3 }, data: { state: 'cancelled' } }));
+    expect(prisma.expenses.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 3, state: 'approved' }, data: { state: 'cancelled' } }));
     expect(events.emit.mock.calls.map((c) => c[0])).toEqual(['expense.cancelled', 'expense.state_changed']);
   });
 
