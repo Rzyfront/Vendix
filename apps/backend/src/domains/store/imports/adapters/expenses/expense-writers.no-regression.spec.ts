@@ -135,7 +135,7 @@ describe('ExpenseFlowService.cancel · no regression without tx', () => {
     };
     const events = { emit: jest.fn() };
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(CONTEXT as never);
-    return { service: new ExpenseFlowService(prisma as never, events as never), prisma, events };
+    return { service: new ExpenseFlowService(prisma as never, events as never, {} as never), prisma, events };
   };
 
   it('approved → cancelled emits expense.cancelled (reversal) and state_changed, as today', async () => {
@@ -169,7 +169,7 @@ describe('ExpenseFlowService.cancel · with tx', () => {
     const events = { emit: jest.fn() };
     const scoped = new Proxy({}, { get: (_t, p) => { if (p === 'then') return undefined; throw new Error(`scoped.${String(p)}`); } });
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(CONTEXT as never);
-    return { tx, events, service: new ExpenseFlowService(scoped as never, events as never) };
+    return { tx, events, service: new ExpenseFlowService(scoped as never, events as never, {} as never) };
   };
 
   it('pending → cancelled in the tx, with the store explicit and no event', async () => {
