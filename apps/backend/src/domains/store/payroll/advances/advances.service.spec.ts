@@ -16,8 +16,8 @@ const buildService = (prisma: any) => {
   const movements = { recordModuleCashMovement: jest.fn() };
   const accounting = {
     employeeAdvanceBlock: jest.fn().mockResolvedValue(null),
-    booksEmployeeAdvances: jest.fn().mockResolvedValue(true),
-    reserveEmployeeAdvanceDelivery: jest.fn(),
+    employeeAdvanceBooks: jest.fn().mockResolvedValue({ store_id: 2 }),
+    reserveEmployeeAdvance: jest.fn(),
   };
   const service = new AdvancesService(
     prisma,
@@ -491,20 +491,80 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
   it('aprobar aparta el asiento en la misma transacción, con el momento de la entrega', async () => {
     const { service, accounting, emitter, prisma, updateMany } = build({ status: 'pending' });
     await run(() => service.approve(3, { payment_source: 'other' }));
-    const [event, tx] = accounting.reserveEmployeeAdvanceDelivery.mock.calls[0];
+    const [, event, , tx] = accounting.reserveEmployeeAdvance.mock.calls[0];
     expect(tx).toBe(prisma);
     expect(event.occurred_at).toEqual(updateMany.mock.calls.at(-1)[0].data.approved_at);
     expect(emitter.emitAsync).toHaveBeenCalledWith('employee_advance.delivered', event);
     expect(
-      accounting.reserveEmployeeAdvanceDelivery.mock.invocationCallOrder[0],
+      accounting.reserveEmployeeAdvance.mock.invocationCallOrder[0],
     ).toBeLessThan(emitter.emitAsync.mock.invocationCallOrder[0]);
+  });
+
+  it.each([
+    [
+      'payment',
+      71,
+      (s: AdvancesService) =>
+        s.registerManualPayment(3, { amount: 1, payment_date: '2026-12-20' }),
+    ],
+    [
+      'payment',
+      71,
+      (s: AdvancesService) =>
+        s.payInstallment(3, 8, { amount: 1, payment_date: '2026-12-20' }),
+    ],
+    ['cancelled', undefined, (s: AdvancesService) => s.cancel(3)],
+  ])('%s aparta su asiento antes de confirmar y avisa lo mismo', async (step, payment_id, act) => {
+    const { service, accounting, emitter, prisma } = build();
+    let in_transaction = false;
+    prisma.$transaction = jest.fn(async (cb: any) => {
+      in_transaction = true;
+      const result = await cb(prisma);
+      in_transaction = false;
+      return result;
+    });
+    accounting.reserveEmployeeAdvance.mockImplementation(async () =>
+      expect(in_transaction).toBe(true),
+    );
+    await run(() => act(service) as any);
+    expect(accounting.reserveEmployeeAdvance).toHaveBeenCalledTimes(1);
+    const [reserved, event, books, tx] = accounting.reserveEmployeeAdvance.mock.calls[0];
+    expect([reserved, event.payment_id, books, tx]).toEqual([
+      step,
+      payment_id,
+      { store_id: 2 },
+      prisma,
+    ]);
+    expect(emitter.emitAsync).toHaveBeenCalledWith(`employee_advance.${step}`, event);
+  });
+
+  it.each([
+    ['pago manual', (s: AdvancesService, dto: any) => s.registerManualPayment(3, dto)],
+    ['pago de cuota', (s: AdvancesService, dto: any) => s.payInstallment(3, 8, dto)],
+  ])('%s repetido tras un error: el saldo ya no es el que se veía y no entra', async (_n, pay) => {
+    const { service, emitter, movements, updateMany } = build({
+      status: 'repaying',
+      amount_paid: new Prisma.Decimal(100_000),
+      amount_pending: new Prisma.Decimal(200_000),
+    });
+    const dto = { amount: 100_000, payment_date: '2026-12-20', expected_pending: 300_000 };
+    await expect(run(() => pay(service, dto) as any)).rejects.toMatchObject({
+      errorCode: 'ADV_CHANGED_001',
+    });
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(movements.recordModuleCashMovement).not.toHaveBeenCalled();
+    expect(emitter.emitAsync).not.toHaveBeenCalled();
+
+    // Con el saldo actual sí se cobra.
+    await run(() => pay(service, { ...dto, expected_pending: 200_000 }) as any);
+    expect(emitter.emitAsync).toHaveBeenCalledTimes(1);
   });
 
   it('sin contabilidad automática no se aparta ninguna fila', async () => {
     const { service, accounting } = build({ status: 'pending' });
-    accounting.booksEmployeeAdvances.mockResolvedValue(false);
+    accounting.employeeAdvanceBooks.mockResolvedValue(null);
     await run(() => service.approve(3, { payment_source: 'other' }));
-    expect(accounting.reserveEmployeeAdvanceDelivery).not.toHaveBeenCalled();
+    expect(accounting.reserveEmployeeAdvance).not.toHaveBeenCalled();
   });
 
   it('una cuota cancelada no se puede pagar', async () => {

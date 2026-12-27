@@ -26,6 +26,8 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
       closed?: boolean;
       accounting_off?: boolean;
       payroll_off?: boolean;
+      /** Solo estas tiendas tienen la nómina contable apagada. */
+      payroll_off_stores?: number[];
       /** Cada tienda con sus propios libros. */
       own_books?: boolean;
     } = {},
@@ -73,7 +75,10 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
         })),
       } as any,
       {
-        isSubflowEnabled: jest.fn(async () => !opts.payroll_off),
+        isSubflowEnabled: jest.fn(
+          async (_org: number, store_id: number) =>
+            !opts.payroll_off && !opts.payroll_off_stores?.includes(store_id),
+        ),
         isAreaEnabled: jest.fn(async () => !opts.accounting_off),
       } as any,
       {
@@ -284,7 +289,7 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
   it('un pago justo mientras se asienta la entrega no se pierde', async () => {
     const { service, balance, failed } = build();
     const delivery = { ...event, payment_source: 'cash' };
-    await service.reserveEmployeeAdvanceDelivery(delivery, {} as any);
+    await service.reserveEmployeeAdvance('delivered', delivery, { store_id: 2 }, {} as any);
     await service.onEmployeeAdvancePayment({ ...event, amount: 100_000, payment_id: 71 });
     expect(balance(ADVANCES)).toBe(-100_000);
     await service.bookEmployeeAdvance('delivered', delivery);
@@ -312,6 +317,84 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
     opts.payroll_off = false;
     await expect(service.retryEmployeeAdvance('payment', payment)).resolves.toBe(true);
     expect(posted).toHaveLength(2);
+  });
+
+  /** El aviso real, por el oyente: sin él no se vería un paso que se pierde. */
+  const listen = (service: AutoEntryService, opts: { payroll_off?: boolean }) =>
+    Object.assign(Object.create(AccountingEventsListener.prototype), {
+      auto_entry_service: service,
+      logger: { log: jest.fn(), error: jest.fn() },
+      isFlowEnabled: jest.fn(async () => !opts.payroll_off),
+    }) as AccountingEventsListener;
+
+  it('nómina contable apagada tras la entrega: el pago y la cancelación esperan en la bandeja', async () => {
+    const { service, posted, balance, skips, opts } = build();
+    await service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    opts.payroll_off = true;
+    const listener = listen(service, opts);
+    await listener.handleEmployeeAdvancePayment({
+      ...event,
+      amount: 100_000,
+      payment_id: 71,
+      payment_source: 'cash',
+    });
+    await listener.handleEmployeeAdvanceCancelled({ ...event, amount: 200_000 });
+    expect(posted).toHaveLength(1);
+    expect(skips.map((s) => [s.cause, s.source_type, s.source_id])).toEqual([
+      ['SKIPPED_FLOW_DISABLED', 'employee_advance.payment', 71],
+      ['SKIPPED_FLOW_DISABLED', 'employee_advance.cancelled', 3],
+    ]);
+
+    opts.payroll_off = false;
+    for (const { event_payload } of [...skips]) {
+      const { step, event: saved } = event_payload.employee_advance;
+      await expect(service.retryEmployeeAdvance(step, saved)).resolves.toBe(true);
+    }
+    expect(balance(ADVANCES)).toBe(0);
+    expect(balance(CASH)).toBe(0);
+  });
+
+  it('manda la tienda que entregó, no la que recibe el pago', async () => {
+    const { service, posted, skips, opts } = build({ own_books: true });
+    await service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    const pay = { ...event, store_id: 5, amount: 1, payment_id: 71, payment_source: 'bank' };
+    const block = { advance_id: 3, organization_id: 1, store_id: 5, date: '2026-12-20' };
+
+    // La que recibe está apagada: se asienta igual y el efectivo sigue avisando.
+    opts.payroll_off_stores = [5];
+    await listen(service, { payroll_off: true }).handleEmployeeAdvancePayment(pay);
+    expect(posted.at(-1)).toMatchObject({ source_type: 'employee_advance.payment', store_id: 2 });
+    await expect(
+      service.employeeAdvanceBlock('payment', { ...block, payment_source: 'cash' }),
+    ).resolves.toBe('other_store');
+
+    // Apagada la que entregó: espera en la bandeja de ella.
+    opts.payroll_off_stores = [2];
+    await service.bookEmployeeAdvance('payment', { ...pay, payment_id: 72 });
+    expect(posted).toHaveLength(2);
+    expect(skips.at(-1)).toMatchObject({ cause: 'SKIPPED_FLOW_DISABLED', store_id: 2, source_id: 72 });
+    await expect(
+      service.employeeAdvanceBlock('payment', { ...block, payment_source: 'cash' }),
+    ).resolves.toBe('other_store');
+  });
+
+  it('el pago aparta su fila en los libros de la entrega y la cierra al asentarse', async () => {
+    const { service, opts } = build();
+    const data = { advance_id: 3, organization_id: 1, store_id: 5 };
+    await expect(service.employeeAdvanceBooks('payment', data)).resolves.toBeNull();
+    await service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    opts.payroll_off = true;
+    await expect(service.employeeAdvanceBooks('delivered', data)).resolves.toBeNull();
+    await expect(service.employeeAdvanceBooks('payment', data)).resolves.toEqual({ store_id: 2 });
+    opts.payroll_off = false;
+
+    const release = jest.spyOn((service as any).entry_failure_service, 'releaseReserved');
+    await service.bookEmployeeAdvance('payment', { ...event, amount: 1, payment_id: 71 });
+    await service.bookEmployeeAdvance('cancelled', event);
+    expect(release.mock.calls.map(([source]) => source)).toEqual([
+      { organization_id: 1, source_type: 'employee_advance.payment', source_id: 71 },
+      { organization_id: 1, source_type: 'employee_advance.cancelled', source_id: 3 },
+    ]);
   });
 
   it('entrega omitida por la contabilidad apagada: el pago y la cancelación la esperan', async () => {

@@ -330,15 +330,39 @@ export class AdvancesService {
     return this.module_ref.get(AutoEntryService, { strict: false });
   }
 
-  /** `true` si la entrega se va a asentar: su fila se aparta al aprobar. */
-  private async booksDelivery(event: EmployeeAdvanceMoneyEvent): Promise<boolean> {
+  /** Libros donde va ese paso: su fila se aparta al mover el dinero. */
+  private async stepBooks(
+    step: EmployeeAdvanceStep,
+    advance_id: number,
+  ): Promise<{ store_id?: number } | null> {
+    const { organization_id, store_id } = this.getContext();
     try {
-      return await this.accounting().booksEmployeeAdvances(event);
+      return await this.accounting().employeeAdvanceBooks(step, {
+        advance_id,
+        organization_id: organization_id!,
+        store_id,
+      });
     } catch (error) {
       this.logger.error(
-        `Could not reserve the accounting entry of advance #${event.advance_id}: ${(error as Error).message}`,
+        `Could not reserve the accounting entry (${step}) of advance #${advance_id}: ${(error as Error).message}`,
       );
-      return false;
+      return null;
+    }
+  }
+
+  /**
+   * El saldo que la persona veía al pagar. Si el pago anterior sí entró pero la
+   * respuesta se perdió, repetirlo se rechaza en vez de cobrar dos veces.
+   */
+  private assertPendingSeen(
+    advance: { amount_pending: Prisma.Decimal },
+    expected_pending?: number,
+  ): void {
+    if (
+      expected_pending !== undefined &&
+      this.round(expected_pending) !== this.round(Number(advance.amount_pending))
+    ) {
+      throw new VendixHttpException(ErrorCodes.ADV_CHANGED_001);
     }
   }
 
@@ -543,7 +567,7 @@ export class AdvancesService {
       bank_account_id: origin.bank_account_id,
       occurred_at: now,
     });
-    const books = await this.booksDelivery(event);
+    const books = await this.stepBooks('delivered', id);
 
     await this.prisma.$transaction(async (tx: any) => {
       await this.updateIfUnchanged(tx, advance, {
@@ -576,7 +600,7 @@ export class AdvancesService {
       );
       // Desde que se confirma, un pago o una cancelación ya ven esta entrega.
       if (books) {
-        await this.accounting().reserveEmployeeAdvanceDelivery(event, tx);
+        await this.accounting().reserveEmployeeAdvance('delivered', event, books, tx);
       }
     });
 
@@ -643,6 +667,10 @@ export class AdvancesService {
           cash_out.session_id,
         )
       : null;
+    const event = returns_money
+      ? await this.moneyEvent(advance, { amount: outstanding, occurred_at: now })
+      : null;
+    const books = event ? await this.stepBooks('cancelled', id) : null;
 
     await this.prisma.$transaction(async (tx: any) => {
       await this.updateIfUnchanged(tx, advance, {
@@ -669,15 +697,13 @@ export class AdvancesService {
           updated_at: new Date(),
         },
       });
+      if (event && books) {
+        await this.accounting().reserveEmployeeAdvance('cancelled', event, books, tx);
+      }
     });
 
     this.logger.log(`Advance #${id} cancelled`);
-    if (returns_money) {
-      await this.notifyAccounting(
-        'cancelled',
-        await this.moneyEvent(advance, { amount: outstanding, occurred_at: now }),
-      );
-    }
+    if (event) await this.notifyAccounting('cancelled', event);
     return this.findOne(id);
   }
 
@@ -685,6 +711,7 @@ export class AdvancesService {
 
   async registerManualPayment(id: number, dto: RegisterAdvancePaymentDto) {
     const advance = await this.findOne(id);
+    this.assertPendingSeen(advance, dto.expected_pending);
 
     // Validate amount does not exceed pending
     const current_pending = Number(advance.amount_pending);
@@ -705,7 +732,15 @@ export class AdvancesService {
     const new_status = new_amount_pending <= 0 ? 'paid' : 'repaying';
     const origin = await this.resolveMoneyOrigin(dto);
 
-    const payment_id = await this.prisma.$transaction(async (tx: any) => {
+    const unpaid_event = await this.moneyEvent(advance, {
+      amount: dto.amount,
+      payment_date: dto.payment_date,
+      payment_source: origin.payment_source,
+      bank_account_id: origin.bank_account_id,
+    });
+    const books = await this.stepBooks('payment', id);
+
+    const event = await this.prisma.$transaction(async (tx: any) => {
       // Update advance balances
       await this.updateIfUnchanged(tx, advance, {
         amount_paid: new Prisma.Decimal(new_amount_paid),
@@ -760,22 +795,17 @@ export class AdvancesService {
           },
         });
       }
-      return payment.id as number;
+      const paid_event = { ...unpaid_event, payment_id: payment.id as number };
+      if (books) {
+        await this.accounting().reserveEmployeeAdvance('payment', paid_event, books, tx);
+      }
+      return paid_event;
     });
 
     this.logger.log(
       `Manual payment of ${dto.amount} registered for advance #${id}. Status: ${new_status}`,
     );
-    await this.notifyAccounting(
-      'payment',
-      await this.moneyEvent(advance, {
-        amount: dto.amount,
-        payment_id,
-        payment_date: dto.payment_date,
-        payment_source: origin.payment_source,
-        bank_account_id: origin.bank_account_id,
-      }),
-    );
+    await this.notifyAccounting('payment', event);
     return this.findOne(id);
   }
 
@@ -991,6 +1021,7 @@ export class AdvancesService {
     dto: RegisterAdvancePaymentDto,
   ) {
     const advance = await this.findOne(advance_id);
+    this.assertPendingSeen(advance, dto.expected_pending);
 
     if (!['approved', 'repaying'].includes(advance.status)) {
       throw new VendixHttpException(ErrorCodes.ADV_STATUS_001);
@@ -1032,7 +1063,15 @@ export class AdvancesService {
     const new_status = new_amount_pending <= 0 ? 'paid' : 'repaying';
     const origin = await this.resolveMoneyOrigin(dto);
 
-    const payment_id = await this.prisma.$transaction(async (tx: any) => {
+    const unpaid_event = await this.moneyEvent(advance, {
+      amount: payment_amount,
+      payment_date: dto.payment_date,
+      payment_source: origin.payment_source,
+      bank_account_id: origin.bank_account_id,
+    });
+    const books = await this.stepBooks('payment', advance_id);
+
+    const event = await this.prisma.$transaction(async (tx: any) => {
       await this.updateIfUnchanged(tx, advance, {
         amount_paid: new Prisma.Decimal(new_amount_paid),
         amount_pending: new Prisma.Decimal(new_amount_pending),
@@ -1068,22 +1107,17 @@ export class AdvancesService {
           updated_at: new Date(),
         },
       });
-      return payment.id as number;
+      const paid_event = { ...unpaid_event, payment_id: payment.id as number };
+      if (books) {
+        await this.accounting().reserveEmployeeAdvance('payment', paid_event, books, tx);
+      }
+      return paid_event;
     });
 
     this.logger.log(
       `Installment #${installment_id} paid for advance #${advance_id}`,
     );
-    await this.notifyAccounting(
-      'payment',
-      await this.moneyEvent(advance, {
-        amount: payment_amount,
-        payment_id,
-        payment_date: dto.payment_date,
-        payment_source: origin.payment_source,
-        bank_account_id: origin.bank_account_id,
-      }),
-    );
+    await this.notifyAccounting('payment', event);
     return this.findOne(advance_id);
   }
 

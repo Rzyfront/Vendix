@@ -512,6 +512,8 @@ export interface AdvanceApproveDto extends AdvanceMoneyOrigin {
 
 export interface AdvanceManualPaymentDto extends AdvanceMoneyOrigin {
   amount: number;
+  /** Lo pendiente en pantalla: evita cobrar dos veces al repetir. */
+  expected_pending: number;
   payment_date: string;
   notes?: string;
   installment_id?: number;

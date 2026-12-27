@@ -9967,19 +9967,21 @@ export class AutoEntryService {
   // ===== ANTICIPOS A EMPLEADOS (QUI-1399) =====
 
   async bookEmployeeAdvance(step: EmployeeAdvanceStep, event: EmployeeAdvanceMoneyEvent) {
-    if (step === 'delivered') {
-      const entry = await this.onEmployeeAdvanceDelivered(event);
-      if (entry) {
-        await this.entry_failure_service.releaseReserved({
-          organization_id: event.organization_id,
-          source_type: 'employee_advance.delivered',
-          source_id: event.advance_id,
-        });
-      }
-      return entry;
+    const entry = await (step === 'delivered'
+      ? this.onEmployeeAdvanceDelivered(event)
+      : step === 'payment'
+        ? this.onEmployeeAdvancePayment(event)
+        : this.onEmployeeAdvanceCancelled(event));
+    if (entry) {
+      const { organization_id, source_type, source_id } =
+        this.employeeAdvanceReplay(step, event);
+      await this.entry_failure_service.releaseReserved({
+        organization_id,
+        source_type,
+        source_id,
+      });
     }
-    if (step === 'payment') return this.onEmployeeAdvancePayment(event);
-    return this.onEmployeeAdvanceCancelled(event);
+    return entry;
   }
 
   /**
@@ -10018,24 +10020,43 @@ export class AutoEntryService {
   }
 
   /**
-   * La entrega se omitió y no se reintenta sola: asentar este paso dejaría la
-   * cuenta del empleado en negativo. Queda en la bandeja y, al reintentarlo,
-   * vuelve a comprobar la entrega.
+   * La entrega de este pago o cancelación, si ya se puede asentar. Si no, el
+   * movimiento queda en la bandeja y al reintentarlo se vuelve a comprobar:
+   * - la entrega se omitió: asentarlo dejaría la cuenta del empleado en negativo;
+   * - la nómina contable de la tienda que entregó está apagada.
    */
-  private async skipEmployeeAdvance(
+  private async bookableDelivery(
     step: EmployeeAdvanceStep,
     event: EmployeeAdvanceMoneyEvent,
-  ): Promise<null> {
+  ): Promise<AdvanceDelivery | null> {
+    const delivery = await this.advanceDelivery(event);
+    if (!delivery) return null;
+    const store_id = delivery.store_id ?? event.store_id;
+    const enabled = await this.fiscal_gate.isSubflowEnabled(
+      event.organization_id,
+      store_id ?? null,
+      'payroll',
+    );
+    if (enabled && !delivery.skipped) return delivery;
     const replay = this.employeeAdvanceReplay(step, event);
     await this.entry_failure_service.recordSkip({
       organization_id: replay.organization_id,
-      store_id: replay.store_id,
+      store_id,
       source_type: replay.source_type,
       source_id: replay.source_id,
-      cause: 'SKIPPED_ORIGIN_UNPOSTED',
-      detail:
-        `La entrega del anticipo ${event.advance_number} no está en la contabilidad. ` +
-        'Reintenta primero la entrega y después este movimiento.',
+      ...(delivery.skipped
+        ? {
+            cause: 'SKIPPED_ORIGIN_UNPOSTED' as const,
+            detail:
+              `La entrega del anticipo ${event.advance_number} no está en la contabilidad. ` +
+              'Reintenta primero la entrega y después este movimiento.',
+          }
+        : {
+            cause: 'SKIPPED_FLOW_DISABLED' as const,
+            detail:
+              `${replay.description}: la nómina contable está apagada. ` +
+              'Enciéndela y reintenta este movimiento.',
+          }),
       event_payload: replay,
     });
     return null;
@@ -10046,54 +10067,72 @@ export class AutoEntryService {
     step: EmployeeAdvanceStep,
     event: EmployeeAdvanceMoneyEvent,
   ): Promise<boolean> {
-    const enabled = await this.fiscal_gate.isSubflowEnabled(
-      event.organization_id,
-      event.store_id ?? null,
-      'payroll',
-    );
-    // Con la nómina contable apagada no se asienta nada: la fila espera.
-    if (!enabled) return false;
+    // Con la nómina contable apagada no se asienta nada: la fila espera. El pago
+    // y la cancelación lo comprueban con la tienda que entregó.
+    if (
+      step === 'delivered' &&
+      !(await this.fiscal_gate.isSubflowEnabled(
+        event.organization_id,
+        event.store_id ?? null,
+        'payroll',
+      ))
+    ) {
+      return false;
+    }
     if (await this.bookEmployeeAdvance(step, event)) return true;
     // Sin asiento: solo está bien si la entrega nunca pasó por la contabilidad.
     return step !== 'delivered' && !(await this.advanceDelivery(event));
   }
 
   /**
-   * Aparta en la bandeja el asiento de la entrega, en la misma transacción que
-   * la aprueba: un pago o una cancelación inmediatos ya la encuentran, y si el
-   * servidor se detiene no se pierde.
+   * Aparta en la bandeja el asiento de un paso, en la misma transacción que
+   * mueve el dinero: si el servidor se detiene no se pierde, y un pago o una
+   * cancelación inmediatos ya encuentran la entrega. `books` viene de
+   * `employeeAdvanceBooks`.
    */
-  async reserveEmployeeAdvanceDelivery(
+  async reserveEmployeeAdvance(
+    step: EmployeeAdvanceStep,
     event: EmployeeAdvanceMoneyEvent,
+    books: { store_id?: number },
     transaction: Prisma.TransactionClient,
   ): Promise<void> {
     await this.entry_failure_service.reserve(
-      this.employeeAdvanceReplay('delivered', event),
+      { ...this.employeeAdvanceReplay(step, event), store_id: books.store_id },
       transaction,
     );
   }
 
-  /** `true` si los anticipos de esa tienda se asientan solos. */
-  async booksEmployeeAdvances(data: {
-    advance_id: number;
-    organization_id: number;
-    store_id?: number;
-  }): Promise<boolean> {
-    return (
-      (await this.fiscal_gate.isSubflowEnabled(
-        data.organization_id,
-        data.store_id ?? null,
+  /**
+   * Tienda en cuyos libros va ese paso, o `null` si no se registra. El pago y la
+   * cancelación van donde está la entrega, aunque la nómina contable esté
+   * apagada: entonces esperan en la bandeja.
+   */
+  async employeeAdvanceBooks(
+    step: EmployeeAdvanceStep,
+    data: { advance_id: number; organization_id: number; store_id?: number },
+  ): Promise<{ store_id?: number } | null> {
+    const { organization_id } = data;
+    let store_id = data.store_id;
+    if (step === 'delivered') {
+      const enabled = await this.fiscal_gate.isSubflowEnabled(
+        organization_id,
+        store_id ?? null,
         'payroll',
-      )) &&
-      (await this.autoAccountingAllowed({
-        source_type: 'employee_advance.delivered',
-        source_id: data.advance_id,
-        organization_id: data.organization_id,
-        store_id: data.store_id,
-        description: '',
-        lines: [],
-      }))
-    );
+      );
+      if (!enabled) return null;
+    } else {
+      const delivery = await this.advanceDelivery(data);
+      if (!delivery) return null;
+      store_id = delivery.store_id ?? store_id;
+    }
+    const allowed = await this.autoAccountingAllowed({
+      source_type: `employee_advance.${step}`,
+      organization_id,
+      store_id,
+      description: '',
+      lines: [],
+    });
+    return allowed ? { store_id } : null;
   }
 
   /**
@@ -10114,11 +10153,12 @@ export class AutoEntryService {
     },
   ): Promise<'closed_period' | 'other_store' | null> {
     const { organization_id, store_id } = data;
+    const books = await this.employeeAdvanceBooks(step, data);
     if (
-      !(await this.booksEmployeeAdvances(data)) ||
+      !books ||
       !(await this.fiscal_gate.isAreaEnabled(
         organization_id,
-        store_id ?? null,
+        books.store_id ?? null,
         'accounting',
       ))
     ) {
@@ -10144,6 +10184,16 @@ export class AutoEntryService {
       (await booksOf(store_id)) !== accounting_entity_id
     ) {
       return 'other_store';
+    }
+    // Apagada, el movimiento espera en la bandeja: el mes no lo frena.
+    if (
+      !(await this.fiscal_gate.isSubflowEnabled(
+        organization_id,
+        books.store_id ?? null,
+        'payroll',
+      ))
+    ) {
+      return null;
     }
     const closed = await findClosedPeriodCovering(this.prisma.withoutScope(), {
       organization_id,
@@ -10206,9 +10256,9 @@ export class AutoEntryService {
    * los mismos libros de la entrega. `source_id` = id del pago.
    */
   async onEmployeeAdvancePayment(data: EmployeeAdvanceMoneyEvent) {
-    const delivery = await this.advanceDelivery(data);
-    if (!delivery || !data.payment_id) return null;
-    if (delivery.skipped) return this.skipEmployeeAdvance('payment', data);
+    if (!data.payment_id) return null;
+    const delivery = await this.bookableDelivery('payment', data);
+    if (!delivery) return null;
     const booked = { ...data, store_id: delivery.store_id };
     const lines = await Promise.all([
       this.advanceMoneyLine(booked, 'debit', data.payment_id),
@@ -10238,9 +10288,8 @@ export class AutoEntryService {
    * cuentas donde quedó la entrega. Lo ya descontado o pagado no se toca.
    */
   async onEmployeeAdvanceCancelled(data: EmployeeAdvanceMoneyEvent) {
-    const delivery = await this.advanceDelivery(data);
+    const delivery = await this.bookableDelivery('cancelled', data);
     if (!delivery) return null;
-    if (delivery.skipped) return this.skipEmployeeAdvance('cancelled', data);
     const booked = { ...data, ...delivery.origin, store_id: delivery.store_id };
     const label = `Cancelación de anticipo ${data.advance_number}`;
     const lines = await Promise.all([

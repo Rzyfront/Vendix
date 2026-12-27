@@ -810,7 +810,10 @@ export class AccountingEventsListener {
     event: EmployeeAdvanceMoneyEvent,
   ) {
     try {
+      // El pago y la cancelación siguen a la entrega: si ya está en los libros y
+      // el interruptor está apagado, esperan en la bandeja en vez de perderse.
       if (
+        step === 'delivered' &&
         !(await this.isFlowEnabled(
           event.store_id,
           'payroll',

@@ -29,6 +29,7 @@ describe('AdvanceDetailComponent', () => {
       registerAdvancePayment: response,
       markInstallmentPaid: response,
       cancelAdvance: response,
+      getAdvance: response,
       getAdvancePaymentSources: of({
         success: true,
         data: {
@@ -99,11 +100,48 @@ describe('AdvanceDetailComponent', () => {
       8,
       jasmine.objectContaining({
         amount: 150_000,
+        expected_pending: 300_000,
         payment_source: 'cash',
         cash_session_id: 4,
       }),
     );
     expect(component.payingInstallment()).toBeNull();
+  });
+
+  it('si el pago ya había entrado, muestra el saldo actual y no lo repite', async () => {
+    const { component, service } = await setup('approved');
+    service.registerAdvancePayment.and.returnValue(
+      throwError(() => ({ error: { error_code: 'ADV_CHANGED_001' } })),
+    );
+    service.getAdvance.and.returnValue(
+      of({
+        success: true,
+        data: { id: 3, status: 'repaying', amount_pending: '200000.00' } as any,
+      }),
+    );
+    component.paymentForm.patchValue({ amount: 100_000 });
+    component.paymentOrigin.set({ payment_source: 'other' });
+    component.onRegisterPayment();
+
+    expect(Number(component.advance()?.amount_pending)).toBe(200_000);
+    expect(component.paymentForm.value.amount).toBeNull();
+    // El mismo clic ya no envía nada.
+    component.onRegisterPayment();
+    expect(service.registerAdvancePayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('al reabrir el mismo adelanto pregunta todo de nuevo', async () => {
+    const { component, fixture } = await setup('approved');
+    component.isOpen.set(true);
+    await fixture.whenStable();
+    component.paymentForm.patchValue({ amount: 100_000 });
+    component.paymentOrigin.set({ payment_source: 'other' });
+    component.onClose();
+    await fixture.whenStable();
+    component.isOpen.set(true);
+    await fixture.whenStable();
+    expect(component.paymentOrigin()).toBeNull();
+    expect(component.paymentForm.value.amount).toBeNull();
   });
 
   it('cancelar confirma el valor y a dónde vuelve antes de mover el dinero', async () => {

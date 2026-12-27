@@ -674,6 +674,14 @@ export class AdvanceDetailComponent {
         this.advance.set(incoming);
       });
     });
+    // Al abrir se pregunta todo de nuevo: el saldo puede ser otro.
+    effect(() => {
+      if (!this.isOpen()) return;
+      untracked(() => {
+        this.resetMoney();
+        this.resetPaymentForm();
+      });
+    });
   }
 
   private resetMoney(): void {
@@ -705,6 +713,26 @@ export class AdvanceDetailComponent {
         // El aviso del servidor ya dijo qué hacer; volver a cancelar repite la pregunta.
         error: () => this.resetCancelSession(),
       });
+  }
+
+  /**
+   * El saldo ya no es el que se veía: muestra el actual y vacía el formulario,
+   * para que repetir el pago sea una decisión y no el mismo clic.
+   */
+  private reloadChanged(advanceId: number): void {
+    this.resetMoney();
+    this.resetPaymentForm();
+    this.payrollService
+      .getAdvance(advanceId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) => {
+          if (this.advance()?.id === advanceId) this.advance.set(data);
+        },
+        // Con el saldo viejo el servidor sigue rechazando el pago.
+        error: () => undefined,
+      });
+    this.updated.emit();
   }
 
   private resetPaymentForm(): void {
@@ -834,6 +862,7 @@ export class AdvanceDetailComponent {
     const val = this.paymentForm.getRawValue();
     const dto: AdvanceManualPaymentDto = {
       amount: Number(val.amount),
+      expected_pending: Number(adv.amount_pending),
       payment_date: val.payment_date,
       notes: val.notes || undefined,
       ...origin,
@@ -861,9 +890,14 @@ export class AdvanceDetailComponent {
         },
         error: (error: unknown) => {
           this.paymentLoading.set(false);
+          const { errorCode, userMessage } = parseApiError(error);
+          const changed = errorCode === 'ADV_CHANGED_001';
+          if (changed) this.reloadChanged(adv.id);
           this.toastService.show({
             variant: 'error',
-            description: parseApiError(error).userMessage,
+            description: changed
+              ? 'El adelanto cambió y este pago no se registró. Revisa el historial: puede que ya esté ahí.'
+              : userMessage,
           });
         },
       });
