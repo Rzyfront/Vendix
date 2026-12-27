@@ -60,6 +60,15 @@ import type {
 } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from '../../revert/import-revert-interrupted';
+import { ImportRevertRunner } from '../../revert/import-revert.runner';
+import {
+  ImportRevertEngine,
+  ImportRevertQueuePort,
+  ImportRevertService,
+  PrismaImportRevertStore,
+  PrismaImportRevertTransactions,
+  type ImportRevertJobData,
+} from '../../revert/import-revert.service';
 import { PARTY_PAGE_TIME_CODE } from './party-import-target.handler';
 import { PartyImportTargetsRegistrar } from './party-import-targets.registrar';
 
@@ -126,8 +135,9 @@ interface SpecTable {
 const TAG = `${process.pid}${Date.now().toString(36)}`;
 let sequence = 0;
 const uid = (): string => `${TAG}${++sequence}`;
-const documentNumber = (): string =>
-  `${Date.now() % 10_000_000}${String(++sequence).padStart(3, '0')}`;
+/** Ten digits however many records the spec makes: the writer rejects a longer CC. */
+let documents = 1_000_000_000 + (Date.now() % 1_000_000_000);
+const documentNumber = (): string => String(++documents);
 
 /** The connection of a worker that dies when the writer of its page ends: nothing of the page is kept. */
 class DyingTransactions extends PrismaImportApplyTransactions {
@@ -150,6 +160,13 @@ class DyingTransactions extends PrismaImportApplyTransactions {
   }
 }
 
+class MemoryQueue extends ImportRevertQueuePort {
+  readonly jobs: { data: ImportRevertJobData; id: string }[] = [];
+  async enqueue(data: ImportRevertJobData, id: string): Promise<void> {
+    this.jobs.push({ data, id });
+  }
+}
+
 describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres)', () => {
   jest.setTimeout(180_000);
 
@@ -159,6 +176,9 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
   let runner: ImportApplyRunner;
   let permissions: FixedPermissions;
   const signals = new ManualSignals();
+  let undoService: ImportRevertService;
+  let undoRunner: ImportRevertRunner;
+  const undoQueue = new MemoryQueue();
   let a: SpecStore;
   let b: SpecStore;
   let c: SpecStore;
@@ -375,6 +395,13 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
       signals,
       new SystemImportApplyClock(),
     );
+    const clock = new SystemImportApplyClock();
+    const store = new PrismaImportRevertStore();
+    const tx = new PrismaImportRevertTransactions(prisma);
+    const engine = new ImportRevertEngine(registry, store, tx, clock);
+    const interrupted = new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry);
+    undoService = new ImportRevertService(engine, store, tx, undoQueue, clock, { notify: async () => [] } as any, interrupted);
+    undoRunner = new ImportRevertRunner(engine, store, tx, new ImportApplyLockService(new FakeRedis() as any), permissions, signals, clock);
   });
 
   beforeEach(() => {
@@ -759,7 +786,8 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
   describe('undoing a table that updates gives the addresses back (u6-35)', () => {
     type Movement = 'upsert' | 'update';
     interface Target {
-      id: number;
+      /** `null`: a record the store does not have yet. */
+      id: number | null;
       row: Record<string, unknown>;
     }
 
@@ -870,10 +898,11 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
     };
 
     /** A confirmed table over records of the store, as «Revisar» leaves it. */
-    async function updateRun(target: 'suppliers' | 'customers', movement: Movement, targets: Target[]) {
+    async function updateRun(target: 'suppliers' | 'customers', movement: Movement | 'create', targets: Target[]) {
       const job = await createRun(s, [{ target, rows: targets.map(({ row }) => row) }], movement);
       const staged = await db().import_staging_rows.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
       for (const [i, { id }] of staged.entries()) {
+        if (targets[i].id === null) continue;
         await db().import_staging_rows.update({ where: { id }, data: { action: 'update', existing_id: targets[i].id } });
       }
       return job;
@@ -886,15 +915,16 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
       return job;
     }
 
-    /** The worker dies once the writer saved the page, before its items. */
-    async function cut(target: 'suppliers' | 'customers', movement: Movement, targets: Target[]) {
+    /** The worker dies once the writer saved page `page`, before its items; `saved`: items of the pages before. */
+    async function cut(target: 'suppliers' | 'customers', movement: Movement | 'create', targets: Target[], { page = 1, saved = 0 } = {}) {
+      let pages = 0;
       const job = await updateRun(target, movement, targets);
       const tx = new DyingTransactions(prisma);
       const handler = registry.require(target) as unknown as ImportTargetHandler;
       const apply = handler.applyPage.bind(handler);
       const spy = jest.spyOn(handler, 'applyPage').mockImplementation(async (rows, ctx) => {
         const out = await apply(rows, ctx);
-        tx.written = true;
+        tx.written = ++pages === page;
         return out;
       });
       const dying = new ImportApplyRunner(
@@ -908,8 +938,35 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
       );
       await expect(inStore(s, () => dying.execute(job, JOB))).rejects.toThrow('worker killed');
       spy.mockRestore();
-      expect(await itemsOf(job)).toEqual([]);
+      expect(await itemsOf(job)).toHaveLength(saved);
       return job;
+    }
+
+    /** «Deshacer todo» as the screen does it: preview, start and the worker, with the whole engine. */
+    async function undoAll(job: ImportApplyJobData) {
+      const run = { id: job.run_id };
+      const { status } = await db().import_runs.findUniqueOrThrow({ where: run });
+      if (status !== 'completed') {
+        // Closed by the reconciler: nobody pulsed «Continuar».
+        const now = Date.now();
+        await db().import_runs.update({
+          where: run,
+          data: { status: 'partial', apply_job_id: null, completed_at: new Date(now), undo_until: new Date(now + 7 * 24 * 3_600_000) },
+        });
+      }
+      const shown = await inStore(s, () => undoService.preview(job.public_id, { scope: 'all' }));
+      await inStore(s, () => undoService.start(job.public_id, { scope: 'all' }));
+      const { data, id } = undoQueue.jobs[undoQueue.jobs.length - 1];
+      return { shown, outcome: await inStore(s, () => undoRunner.execute(data, id)) };
+    }
+    /** How many items ended in each state. */
+    async function endsOf(job: ImportApplyJobData) {
+      const out: Record<string, number> = {};
+      for (const { action, revert_status, revert_reason } of await itemsOf(job)) {
+        const key = [action, revert_status, revert_reason].filter(Boolean).join(':');
+        out[key] = (out[key] ?? 0) + 1;
+      }
+      return out;
     }
 
     /** «Continuar». */
@@ -1056,6 +1113,27 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
         expect(added(before, await photo()).map(({ store_id }) => store_id)).toEqual([s.store_id]);
 
         expect(await undo(s, job)).toEqual({ 'suppliers:updated': 'reverted' });
+        expect(await photo()).toEqual(before);
+      });
+
+      it.each([
+        ['with «Continuar»', true],
+        ['without «Continuar»', false],
+      ])('105 suppliers cut in the second page, %s: the whole engine gives every address back', async (_how, continued) => {
+        const targets: Target[] = [];
+        for (let i = 0; i < 105; i += 1) targets.push(supplierRow(await supplier({ address: {} }), newSupplierCells));
+        const before = await photo();
+        const job = await cut('suppliers', 'upsert', targets, { page: 2, saved: 100 });
+        // The first page is saved whole; of the second, the writer never gets the address.
+        expect(added(before, await photo())).toHaveLength(100);
+        if (continued) {
+          await goOn(job);
+          expect(added(before, await photo())).toHaveLength(105);
+          expect(await itemsOf(job)).toHaveLength(105);
+        }
+
+        expect((await undoAll(job)).outcome).toBe('reverted');
+        expect(await endsOf(job)).toEqual({ 'updated:reverted': 105 });
         expect(await photo()).toEqual(before);
       });
     });
@@ -1210,6 +1288,120 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
 
         expect(await undo(s, job)).toMatchObject({ 'customers:linked': 'changed_after_import' });
         expect(await photo()).toEqual(edited);
+      });
+
+      it('somebody already took a sister store customer out of this one: its address goes too', async () => {
+        const away = await customer([sister]);
+        const before = await photo();
+        const job = await update('customers', 'upsert', [customerRow(away)]);
+        await db().store_users.deleteMany({ where: { store_id: s.store_id, user_id: away.id } });
+
+        expect((await undoAll(job)).outcome).toBe('reverted');
+        expect(await photo()).toEqual(before);
+      });
+
+      it('the permissions fail after the address: the row says so, and the address is withdrawn', async () => {
+        const record = await customer([s]);
+        const before = await photo();
+        const spy = jest.spyOn(CustomersService.prototype, 'recordCustomerConsent').mockRejectedValueOnce(new Error('sin conexión'));
+        const job = await update('customers', 'upsert', [customerRow(record, { ...newCustomerCells, contact_consent: 'No' })]);
+        spy.mockRestore();
+        expect(added(before, await photo())).toHaveLength(1);
+        expect(await countersOf(job)).toMatchObject({ updated: 1, errors: 0 });
+        expect(JSON.stringify((await rowsOf(job))[0].errors)).toContain('permisos de contacto de la fila no se pudieron guardar');
+
+        expect(await undo(s, job)).toEqual({ 'customers:updated': 'reverted' });
+        expect(await photo()).toEqual(before);
+      });
+
+      describe.each([
+        ['its detail', { address_line2: 'Piso 9' }, 1],
+        ['its city, so «Continuar» adds the one of the file again', { city: 'Palmira' }, 2],
+      ])('cut, somebody changes %s and pulses «Continuar»', (_what, data, addresses) => {
+        it.each([
+          ['of the store', () => [s, sister], 'updated'],
+          ['of a sister store', () => [sister], 'linked'],
+        ] as const)('a customer %s is blocked with its reason, and nothing is lost', async (_whose, stores, action) => {
+          const [touched, other] = [await customer([...stores()]), await customer([s])];
+          const before = await photo();
+          const job = await cut('customers', 'upsert', [customerRow(touched), customerRow(other)]);
+          const mine = added(before, await photo()).find(({ user_id }) => user_id === touched.id);
+          await db().addresses.update({ where: { id: mine?.id }, data });
+          await goOn(job);
+          const edited = await photo();
+          expect(added(before, edited).filter(({ user_id }) => user_id === touched.id)).toHaveLength(addresses);
+
+          const { shown, outcome } = await undoAll(job);
+          expect(JSON.stringify(shown)).toContain('changed_after_import');
+          expect(outcome).toBe('partially_reverted');
+          // The address added again is one more item of the customer that joined the store: both stay.
+          expect(await endsOf(job)).toEqual({
+            ...(action === 'linked' ? { 'linked:blocked:changed_after_import': 1 } : {}),
+            ...(action === 'updated' || addresses === 2 ? { 'updated:blocked:changed_after_import': 1 } : {}),
+            'updated:reverted': 1,
+          });
+          // Only the address of the other customer goes.
+          expect(await photo()).toEqual({ ...edited, addresses: edited.addresses.filter(({ user_id, id }) => user_id !== other.id || before.addresses.some((a) => a.id === id)) });
+        });
+      });
+
+      it('cut, and somebody moved the address to another city: without «Continuar» the undo asks for it first', async () => {
+        const record = await customer([s]);
+        const before = await photo();
+        const job = await cut('customers', 'upsert', [customerRow(record)]);
+        const [mine] = added(before, await photo());
+        await db().addresses.update({ where: { id: mine.id }, data: { city: 'Palmira' } });
+
+        expect(await adopt(job)).toEqual({ adopted: 0, unrecognised: 1, gone: 0 });
+      });
+
+      it.each(['create', 'upsert'] as const)('%s: a new customer in two rows, cut after the first one and continued, is archived by the undo', async (movement) => {
+        const [fresh] = customers(1);
+        const target = (cells: Record<string, unknown>): Target => ({ id: null, row: { ...fresh, ...cells } });
+        const before = await photo();
+        // The worker is gone when the writer gets the second address.
+        const real = CustomersBulkService.prototype.uploadCustomers;
+        let calls = 0;
+        const spy = jest.spyOn(CustomersBulkService.prototype, 'uploadCustomers').mockImplementation(async function (this: CustomersBulkService, dto) {
+          if (++calls > 1) throw new Error('worker killed');
+          return real.call(this, dto);
+        });
+        const job = await cut('customers', movement, [target(newCustomerCells), target({ address_line_1: 'Calle 99', city: 'Neiva' })]);
+        spy.mockRestore();
+        expect(calls).toBe(2);
+        expect(added(before, await photo())).toHaveLength(1);
+        await goOn(job);
+        expect(await countersOf(job)).toMatchObject({ created: 1, updated: 1, errors: 0 });
+        expect(added(before, await photo())).toHaveLength(2);
+        const [item, ...more] = await itemsOf(job);
+        expect(more).toEqual([]);
+        expect(item).toMatchObject({ action: 'created', before: null });
+
+        expect((await undoAll(job)).outcome).toBe('reverted');
+        expect(await endsOf(job)).toEqual({ 'created:reverted': 1 });
+        expect((await db().users.findUniqueOrThrow({ where: { id: item.entity_id as number } })).state).toBe('archived');
+      });
+
+      it.each([
+        ['with «Continuar»', true],
+        ['without «Continuar»', false],
+      ])('30 customers cut in the second page of 10, %s: the whole engine leaves all as before', async (_how, continued) => {
+        const targets: Target[] = [];
+        for (let i = 0; i < 30; i += 1) targets.push(customerRow(await customer([s])));
+        const before = await photo();
+        const job = await cut('customers', 'upsert', targets, { page: 2, saved: 10 });
+        // The ten of the cut page have their address and no item.
+        expect(added(before, await photo())).toHaveLength(20);
+        if (continued) {
+          await goOn(job);
+          expect(await countersOf(job)).toMatchObject({ updated: 30, errors: 0 });
+          expect(added(before, await photo())).toHaveLength(30);
+          expect(await endsOf(job)).toEqual({ 'updated:pending': 30 });
+        }
+
+        expect((await undoAll(job)).outcome).toBe('reverted');
+        expect(await endsOf(job)).toEqual({ 'updated:reverted': continued ? 30 : 20 });
+        expect(await photo()).toEqual(before);
       });
     });
   });
