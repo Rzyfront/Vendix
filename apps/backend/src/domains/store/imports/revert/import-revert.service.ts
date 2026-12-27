@@ -473,6 +473,8 @@ const GONE_REASONS: ReadonlySet<RevertBlockReason> = new Set<RevertBlockReason>(
  * that was already there is still undone on its own, also the one of a size
  * the run ADDED to that product: §5.3.1 leaves that size in 0.
  *
+ * A product whose tax the person may not give back stays whole too (T37.5).
+ *
  * And the chained costs (§9.5): an adjustment that stays keeps the earlier
  * ones of the run that wrote the same cost, because their «cost before» can
  * only go back once the later one is undone.
@@ -485,6 +487,8 @@ export class ImportRevertBlocks {
   private readonly byId: ReadonlyMap<number, ImportRunItem>;
   /** Stock of the run by `group:<key>` and by the product or size it is on. */
   private readonly stockOf = new Map<string, number[]>();
+  /** Sizes of the run by the product they are on. */
+  private readonly sizesOf = new Map<number, number[]>();
   /** Cost chains of each item; `done` = how far the chain was already held. */
   private readonly chainsOf = new Map<number, { ids: number[]; done: number }[]>();
   private readonly addedSizes = new Set<number>();
@@ -512,7 +516,12 @@ export class ImportRevertBlocks {
         stock.add(item.id);
         if (item.group_key) pushTo(this.stockOf, `group:${item.group_key}`, item.id);
         for (const [entity, id] of links.get(item.id) ?? []) pushTo(this.stockOf, `${entity}:${id}`, item.id);
-      } else if (isVariant(item) && item.action === 'created' && !(item.group_key && createdGroups.has(item.group_key))) {
+        continue;
+      }
+      if (isVariant(item)) {
+        for (const [entity, id] of links.get(item.id) ?? []) if (entity === 'products') pushTo(this.sizesOf, id, item.id);
+      }
+      if (isVariant(item) && item.action === 'created' && !(item.group_key && createdGroups.has(item.group_key))) {
         const parents = (links.get(item.id) ?? []).filter(([entity, id]) => entity === 'products' && id > 0);
         // Without a known parent it counts as one of a new product: nothing is left at 0 units by guessing.
         if (parents.length > 0 && !parents.some(([, id]) => created.has(id))) this.addedSizes.add(item.id);
@@ -539,7 +548,7 @@ export class ImportRevertBlocks {
   add(found: readonly LaterActivity[]): this {
     let fresh = this.rule.add(found);
     while (fresh.length > 0) {
-      const kept = fresh.flatMap((block) => (GONE_REASONS.has(block.reason) ? [] : this.keptBy(block.item_id)));
+      const kept = fresh.flatMap((block) => (GONE_REASONS.has(block.reason) ? [] : [...this.wholeOf(block), ...this.keptBy(block.item_id)]));
       fresh = kept.length > 0 ? this.rule.add(kept) : [];
     }
     return this;
@@ -548,6 +557,17 @@ export class ImportRevertBlocks {
   /** Its own adapter undid it after all: it holds nothing any more. */
   release(itemId: number): void {
     this.rule.held.delete(itemId);
+  }
+
+  /**
+   * A product whose tax may not be given back stays complete, also when it was
+   * already in the store: its sizes and its stock are not undone without it.
+   */
+  private wholeOf({ item_id, reason }: LaterActivity): LaterActivity[] {
+    const item = this.byId.get(item_id);
+    if (reason !== 'tax_not_approved' || item?.entity !== 'products' || item.entity_id === null) return [];
+    const ids = [...(this.sizesOf.get(item.entity_id) ?? []), ...(this.stockOf.get(`products:${item.entity_id}`) ?? [])];
+    return ids.map((id) => ({ item_id: id, reason }));
   }
 
   /** Stock that stays because `ownerId` stays. */
@@ -1059,6 +1079,7 @@ const BLOCK_LABELS: Readonly<Record<RevertBlockReason, readonly [string, string]
   payment_registered: ['con pagos', 'con pagos'],
   approval_required: ['requiere aprobación', 'requieren aprobación'],
   key_taken: ['con su código o documento en otro registro', 'con su código o documento en otro registro'],
+  tax_not_approved: ['con un impuesto por aprobar', 'con un impuesto por aprobar'],
 };
 
 /** Tables whose reference means «vendido» (orders and their lines). */

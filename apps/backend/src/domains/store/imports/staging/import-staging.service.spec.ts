@@ -2976,79 +2976,112 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     expect(await at(w, run)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
   });
 
-  it('una tabla sin movimiento cuenta el que dicen sus filas: actualizar no pasa', async () => {
+  describe('si la entrega solo crea', () => {
+    useImportScope({ existing_choices: ['keep'] }, []);
+
+    it('una tabla sin movimiento cuenta el que dicen sus filas: actualizar no pasa', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+      w.db.rows('import_tables', { id: tableId })[0].movement = null;
+      rowsOf(w, tableId)[0].action = 'update';
+      expect((await at(w, run)).can_confirm).toBe(false);
+      expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
+    });
+
+    it('quien no tiene permisos también ve primero que el archivo no se puede cargar', async () => {
+      const w = build();
+      const NO_LOAD = { ...AUTHOR, permissions: ['store:imports:use'] };
+      const { run } = await analyzed(w, NO_LOAD, [productRow(1)], { movement: 'upsert' });
+      expect(reasonOf(await expectHttp(confirm(w, run, NO_LOAD), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
+    });
+
+    it('movement y decisions: actualizar, contar o ajustar se rechazan; mover una tabla la deja en «crear»', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+      const revision = run.revision;
+      for (const movement of ['update', 'upsert', 'price_update']) {
+        const error = await expectHttp(
+          asUser(AUTHOR, () => w.staging.setMovement(run.public_id, tableId, { revision, movement })),
+          422,
+          'IMPORT_ROW_INVALID',
+        );
+        expect(reasonOf(error)).toBe('movement_off');
+      }
+      // Cards of a draft from before the scope: their old options no longer apply.
+      const card = (kind: 'movement' | 'column_movement' | 'target', value: string, column?: string) =>
+        asUser(AUTHOR, async () =>
+          w.decisions.ensure(await w.access.reload(run), {
+            kind,
+            table_id: tableId,
+            impact: 'low',
+            options: [{ value, label: value }],
+            ...(column ? { column } : {}),
+          }),
+        );
+      for (const [c, value, reason] of [
+        [await card('movement', 'upsert'), 'upsert', 'movement_off'],
+        [await card('column_movement', 'stock_count', '4'), 'stock_count', 'movement_off'],
+        [await card('target', 'chart_of_accounts'), 'chart_of_accounts', 'target_off'],
+      ] as const) {
+        const error = await expectHttp(asUser(AUTHOR, () => w.staging.decide(run.public_id, c.id, { revision, value })), 422);
+        expect(reasonOf(error)).toBe(reason);
+      }
+      expect(fresh(w, run).revision).toBe(revision);
+      await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision, target_key: 'suppliers' }));
+      expect(w.db.rows('import_tables', { id: tableId })[0]).toMatchObject({ target_key: 'suppliers', movement: 'create' });
+    });
+
+    it('confirm, continue y retry-errors: una tabla con destino o movimiento apagado no entra a la carga', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { movement: 'upsert' });
+      expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: false });
+      expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
+
+      Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'chart_of_accounts', movement: 'chart_upsert' });
+      Object.assign(fresh(w, run), { status: 'partial', undo_until: new Date(Date.now() + 86_400_000) });
+      const attempts: (() => Promise<unknown>)[] = [
+        () => w.lifecycle.continuePartial(run.public_id),
+        () => w.lifecycle.assertRetryInScope(run.public_id),
+      ];
+      for (const attempt of attempts) {
+        expect(reasonOf(await expectHttp(asUser(AUTHOR, attempt), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('target_off');
+      }
+      expect(fresh(w, run).status).toBe('partial');
+
+      Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'create' });
+      await asUser(AUTHOR, () => w.lifecycle.assertRetryInScope(run.public_id));
+      await asUser(AUTHOR, () => w.lifecycle.continuePartial(run.public_id));
+      expect(fresh(w, run).status).toBe('queued');
+    });
+  });
+
+  it('O2 · actualizar y contar se aceptan; un módulo de O3 en adelante se rechaza al mover, al elegirlo en su tarjeta y al cargar', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
-    w.db.rows('import_tables', { id: tableId })[0].movement = null;
-    rowsOf(w, tableId)[0].action = 'update';
-    expect((await at(w, run)).can_confirm).toBe(false);
-    expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
-  });
+    const table = () => w.db.rows('import_tables', { id: tableId })[0];
+    await asUser(AUTHOR, () => w.staging.setMovement(run.public_id, tableId, { revision: fresh(w, run).revision, movement: 'upsert' }));
+    expect(table().movement).toBe('upsert');
+    expect(await at(w, run)).toMatchObject({ can_confirm: true });
 
-  it('quien no tiene permisos también ve primero que el archivo no se puede cargar', async () => {
-    const w = build();
-    const NO_LOAD = { ...AUTHOR, permissions: ['store:imports:use'] };
-    const { run } = await analyzed(w, NO_LOAD, [productRow(1)], { movement: 'upsert' });
-    expect(reasonOf(await expectHttp(confirm(w, run, NO_LOAD), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
-  });
-
-  it('movement y decisions: actualizar, contar o ajustar se rechazan; mover una tabla la deja en «crear»', async () => {
-    const w = build();
-    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
-    const revision = run.revision;
-    for (const movement of ['update', 'upsert', 'price_update']) {
-      const error = await expectHttp(
-        asUser(AUTHOR, () => w.staging.setMovement(run.public_id, tableId, { revision, movement })),
-        422,
-        'IMPORT_ROW_INVALID',
-      );
-      expect(reasonOf(error)).toBe('movement_off');
+    const card = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'target',
+        table_id: tableId,
+        impact: 'low',
+        options: [{ value: 'chart_of_accounts', label: 'Plan de cuentas' }],
+      }),
+    );
+    const { revision } = fresh(w, run);
+    for (const attempt of [
+      () => w.staging.decide(run.public_id, card.id, { revision, value: 'chart_of_accounts' }),
+      () => w.staging.moveTable(run.public_id, tableId, { revision, target_key: 'chart_of_accounts' }),
+    ]) {
+      expect(reasonOf(await expectHttp(asUser(AUTHOR, attempt), 422))).toBe('target_off');
     }
-    // Cards of a draft from before the scope: their old options no longer apply.
-    const card = (kind: 'movement' | 'column_movement' | 'target', value: string, column?: string) =>
-      asUser(AUTHOR, async () =>
-        w.decisions.ensure(await w.access.reload(run), {
-          kind,
-          table_id: tableId,
-          impact: 'low',
-          options: [{ value, label: value }],
-          ...(column ? { column } : {}),
-        }),
-      );
-    for (const [c, value, reason] of [
-      [await card('movement', 'upsert'), 'upsert', 'movement_off'],
-      [await card('column_movement', 'stock_count', '4'), 'stock_count', 'movement_off'],
-      [await card('target', 'chart_of_accounts'), 'chart_of_accounts', 'target_off'],
-    ] as const) {
-      const error = await expectHttp(asUser(AUTHOR, () => w.staging.decide(run.public_id, c.id, { revision, value })), 422);
-      expect(reasonOf(error)).toBe(reason);
-    }
-    expect(fresh(w, run).revision).toBe(revision);
-    await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision, target_key: 'suppliers' }));
-    expect(w.db.rows('import_tables', { id: tableId })[0]).toMatchObject({ target_key: 'suppliers', movement: 'create' });
-  });
-
-  it('confirm, continue y retry-errors: una tabla con destino o movimiento apagado no entra a la carga', async () => {
-    const w = build();
-    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { movement: 'upsert' });
-    expect(await at(w, run)).toMatchObject({ confirm_mode: 'load', can_confirm: false });
-    expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('movement_off');
-
-    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'chart_of_accounts', movement: 'chart_upsert' });
-    Object.assign(fresh(w, run), { status: 'partial', undo_until: new Date(Date.now() + 86_400_000) });
-    const attempts: (() => Promise<unknown>)[] = [
-      () => w.lifecycle.continuePartial(run.public_id),
-      () => w.lifecycle.assertRetryInScope(run.public_id),
-    ];
-    for (const attempt of attempts) {
-      expect(reasonOf(await expectHttp(asUser(AUTHOR, attempt), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('target_off');
-    }
-    expect(fresh(w, run).status).toBe('partial');
-
-    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'create' });
-    await asUser(AUTHOR, () => w.lifecycle.assertRetryInScope(run.public_id));
-    await asUser(AUTHOR, () => w.lifecycle.continuePartial(run.public_id));
-    expect(fresh(w, run).status).toBe('queued');
+    w.db.rows('import_decisions', { id: card.id })[0].status = 'obsolete';
+    Object.assign(table(), { target_key: 'chart_of_accounts', movement: 'chart_upsert' });
+    expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('target_off');
+    expect(fresh(w, run).status).toBe('ready');
   });
 
   it('analyze: solo con archivos apagados se rechaza; con uno encendido sigue', async () => {
@@ -3068,7 +3101,7 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     expect(fresh(w, run).status).toBe('analyzing');
   });
 
-  it('available_actions nunca ofrece deshacer', async () => {
+  it('available_actions no ofrece deshacer: lo decide la pantalla con la entrega y los permisos', async () => {
     const w = build();
     const { run } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
     Object.assign(fresh(w, run), { status: 'completed', completed_at: new Date(), undo_until: new Date(Date.now() + 86_400_000) });

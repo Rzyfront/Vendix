@@ -380,7 +380,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       expect(row.errors).toEqual([
         expect.objectContaining({
           code: 'stock_of_existing',
-          message: 'Este producto ya existe: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla',
+          message: 'Este producto ya existe: su inventario no cambia. Para que quede la cantidad de tu archivo, elige «Conteo» en Revisar',
         }),
       ]);
     }

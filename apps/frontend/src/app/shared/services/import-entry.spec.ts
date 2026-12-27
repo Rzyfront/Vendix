@@ -52,10 +52,10 @@ describe('injectImportEntry (u5-08)', () => {
     expect(entry('document_lines', [IMPORTS_USE, buy], dispatch).visible()).toBeFalse();
   });
 
-  it('en B1 solo Productos y Clientes lo muestran, aunque la persona pueda con todo', () => {
+  it('en O2 solo Productos, Clientes y Ajustes de inventario lo muestran, aunque la persona pueda con todo', () => {
     const all = [IMPORTS_USE, ...LOAD.flatMap(([, load]) => load)];
     const shown = LOAD.map(([target]) => target).filter((target) => entry(target, all).visible());
-    expect(shown).toEqual(['products', 'customers']);
+    expect(shown).toEqual(['products', 'customers', 'inventory_adjustments']);
   });
 
   it('abre el importador con el módulo de la lista', () => {

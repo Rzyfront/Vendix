@@ -9,6 +9,7 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
+import { LOADED_NOTICES, LOADED_OUTCOMES, isLoadedNotice } from '../outcomes/import-loaded-notices';
 import { IMPORT_EXCLUSION_CODES, type ImportExclusionCode } from '../outcomes/import-row-outcomes.types';
 import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
@@ -39,6 +40,7 @@ export interface ImportReportFile {
 interface ReportTable {
   id: bigint;
   source_id: number;
+  table_key: string;
   locator: string | null;
   target_key: string | null;
 }
@@ -112,7 +114,8 @@ export function importItemRows(
  *   `now < undo_until`: at `undo_until` D15 clears those rows, so it answers
  *   409 `IMPORT_UNDO_WINDOW_CLOSED`.
  * - «Filas con error» (`export/errors`): one line per row error of the
- *   staging and per product saved without its stock, with the readable place
+ *   staging, per product saved without its stock and per row loaded with a
+ *   notice to check (`LOADED_NOTICES`), with the readable place
  *   (file · locator · row), the row_ref,
  *   the column, the value, its `IMPORT_*` code and the message. Available
  *   for 7 days (`undo_until`; before the load the staging lives with the
@@ -249,15 +252,21 @@ export class ImportReportsService {
             OR: [
               { status: { in: ['error', 'excluded'] } },
               { errors: { array_contains: [{ code: IMPORT_STOCK_NOT_LOADED }] } },
+              // And, once loaded, the ones that kept something to check.
+              ...(run.undo_until ? LOADED_NOTICES.map((notice) => ({ errors: { array_contains: [{ ...notice }] } })) : []),
               // Rows the module left out, each with its reason (D21).
               { action: 'skip', OR: LEFT_OUT_CODES.map((code) => ({ errors: { array_contains: [{ code }] } })) },
             ],
             ...(lastId !== null ? { id: { gt: lastId } } : {}),
           },
-          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true, action: true },
+          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true, action: true, status: true },
           orderBy: { id: 'asc' },
           take: IMPORT_REPORT_PAGE_SIZE,
-        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean; action: string | null }[];
+        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean; action: string | null; status: string }[];
+        const noticed = run.undo_until
+          ? page.filter((row) => Array.isArray(row.errors) && row.errors.some((issue) => isRecord(issue) && isLoadedNotice(issue)))
+          : [];
+        const loaded = await this.loadedRows(run, noticed, tableById);
         for (const staged of page) {
           const table = tableById.get(String(staged.table_id));
           if (!table || !Array.isArray(staged.errors)) continue;
@@ -266,8 +275,9 @@ export class ImportReportsService {
           for (const issue of staged.errors) {
             if (!isRecord(issue)) continue;
             const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
+            const notice = loaded.has(staged.id) && isLoadedNotice(issue);
             const leftOut = staged.action === 'skip' && LEFT_OUT_CODES.includes(issue.code as ImportExclusionCode);
-            if (issue.severity === 'warning' && !withoutStock && !leftOut) continue;
+            if (issue.severity === 'warning' && !withoutStock && !notice && !leftOut) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
             const spec = field ? specsByTable.get(String(staged.table_id))?.get(field) : undefined;
             // «Detalle» explains the module's own code in words; a code without a text leaves it to «Mensaje».
@@ -284,7 +294,11 @@ export class ImportReportsService {
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
               textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
-              textCell(withoutStock ? 'Creado sin inventario' : staged.excluded || leftOut ? 'Excluida' : 'Con error'),
+              textCell(
+                withoutStock
+                  ? staged.action === 'update' ? 'Ya existía: sin su inventario' : 'Creado sin inventario'
+                  : notice ? 'Cargada con aviso' : staged.excluded || leftOut ? 'Excluida' : 'Con error',
+              ),
             ]);
           }
         }
@@ -303,6 +317,41 @@ export class ImportReportsService {
     ];
     this.appendNotice(sheets, scope.omittedTargets);
     return this.file(run, sheets, `importacion-${run.number}-errores`, scope.omittedTargets);
+  }
+
+  /**
+   * Of `rows`, the ones this load wrote. What it did not reach, or left as it
+   * was, still carries the notice of «Revisar» and is not one of them. A row
+   * written by hand has no result of its own (it is not of the file): its item says it.
+   */
+  private async loadedRows(
+    run: StagingRunRecord,
+    rows: readonly { id: bigint; table_id: bigint; row_ref: string; row_number: number }[],
+    tables: ReadonlyMap<string, ReportTable>,
+  ): Promise<Set<bigint>> {
+    if (rows.length === 0) return new Set();
+    const [outcomes, items] = (await Promise.all([
+      this.prisma.import_row_outcomes.findMany({
+        where: {
+          run_id: run.id,
+          store_id: run.store_id,
+          outcome: { in: [...LOADED_OUTCOMES] },
+          row_number: { in: [...new Set(rows.map((row) => row.row_number))] },
+        },
+        select: { source_id: true, table_key: true, row_number: true },
+      }),
+      this.prisma.import_run_items.findMany({
+        where: { run_id: run.id, store_id: run.store_id, row_ref: { in: rows.map((row) => row.row_ref) } },
+        select: { table_id: true, row_ref: true },
+      }),
+    ])) as [{ source_id: number; table_key: string; row_number: number }[], { table_id: bigint; row_ref: string | null }[]];
+    const byResult = new Set(outcomes.map((o) => `${o.source_id}:${o.table_key}:${o.row_number}`));
+    const byItem = new Set(items.map((item) => `${item.table_id}:${item.row_ref}`));
+    const wrote = (row: (typeof rows)[number]): boolean => {
+      const table = tables.get(String(row.table_id));
+      return (!!table && byResult.has(`${table.source_id}:${table.table_key}:${row.row_number}`)) || byItem.has(`${row.table_id}:${row.row_ref}`);
+    };
+    return new Set(rows.filter(wrote).map((row) => row.id));
   }
 
   /**
@@ -355,7 +404,7 @@ export class ImportReportsService {
     const granted = ctx.permissions ?? [];
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, store_id: run.store_id },
-      select: { id: true, source_id: true, locator: true, target_key: true },
+      select: { id: true, source_id: true, table_key: true, locator: true, target_key: true },
       orderBy: [{ apply_order: 'asc' }, { id: 'asc' }],
     })) as ReportTable[];
     const allowed: ReportTable[] = [];

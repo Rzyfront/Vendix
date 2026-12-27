@@ -20,6 +20,7 @@ import {
 import {
   hasAdoptionHook,
   isMarked,
+  markedIds,
   nextPageMark,
   reconcileInterrupted,
   remainingMark,
@@ -262,9 +263,6 @@ const STOCK_SAVEPOINT = 'import_apply_stock';
  * page for a server twice as slow.
  */
 const STOCK_PAGE_ROWS = 50;
-
-/** Products of the first part of a page, before knowing how fast the server writes. */
-const STOCK_FIRST_PART = 8;
 
 /** Retries, for the whole page, of rows whose stock met a deadlock (Postgres takes 1 s to see each one). */
 const STOCK_DEADLOCK_RETRIES = 2;
@@ -963,9 +961,10 @@ export class ImportApplyRunner {
         try {
           marked = await this.tx.run(async (tx) => {
             await this.assertOwner(tx, state);
-            // A page cut in the middle may have left its records: those rows
-            // say so, like when nothing in the store can be told apart.
-            const cut = [...new Set([...(plan.table.page_mark?.missing ?? []), ...(plan.table.page_mark?.keyless ?? [])])];
+            // A page cut in the middle may have left its records, or changed
+            // the ones of the store: those rows say so, like when nothing in
+            // the store can be told apart.
+            const cut = plan.table.page_mark ? markedIds(plan.table.page_mark) : [];
             await this.repo.markRowErrors(tx, run.store_id, run.id, cut.map((id) => ({ row_id: BigInt(id), error: IMPORT_APPLY_INTERRUPTED })));
             const rest = await this.repo.markTableRowsError(
               tx,
@@ -1737,7 +1736,9 @@ export class ImportApplyRunner {
     const countOnly = new Set(
       changed.flatMap((r) => {
         const row = r.status === 'updated' && r.items?.length === 0 ? byId.get(String(r.row_id)) : undefined;
-        return row && !shownChanges(row.raw)?.changes?.length ? [row.id] : [];
+        // A change the load left out (its notice names the field) is not one.
+        const kept = new Set(r.notices?.map((notice) => notice.field));
+        return row && !shownChanges(row.raw)?.changes?.some((change) => !kept.has(change.field)) ? [row.id] : [];
       }),
     );
     const errors = [...rejected].map(([row_id, error]) => ({ row_id: BigInt(row_id), error }));
@@ -1858,6 +1859,12 @@ export class ImportApplyRunner {
     }
     if (persist && errors.length > 0) await this.repo.markRowErrors(tx, run.store_id, run.id, errors);
     await this.repo.markExistingRows(tx, run.store_id, run.id, kept);
+    await this.repo.addRowNotices(
+      tx,
+      run.store_id,
+      run.id,
+      results.flatMap((result) => (result.notices ?? []).map((issue) => ({ row_id: Number(result.row_id), issue }))),
+    );
     await saveLoadedRows(tx, run, plan.table.id, [...outcomes.values()]);
     const staged = page.rows.filter((row) => !outcomes.has(row.id)).map((row) => row.id);
     if (staged.length > 0) await saveStagedRows(tx, run, { table_id: plan.table.id, row_ids: staged });
@@ -2002,9 +2009,10 @@ export class ImportApplyRunner {
    * - A part that does not go in is halved, down to one product: only the one
    *   that fails loses its stock. Rows of the same SKU go together, because
    *   the target tells a repeated one inside a call.
-   * - The first part is small and says how fast the server is. From there on
-   *   a part is written only when it should take up to half of the time left;
-   *   a bigger one is halved before trying it.
+   * - The first part is one product and says how fast the server is: a bigger
+   *   one that did not fit would spend, for nothing, the time of rows that
+   *   did. From there on a part is written only when it should take up to
+   *   half of the time left; a bigger one is halved before trying it.
    * - A busy product is looked for with short waits and tried again at the
    *   end, so it does not take the time of the others. A deadlock with a sale
    *   never stops the page: its products are already committed by their writer
@@ -2070,16 +2078,16 @@ export class ImportApplyRunner {
       const pace = loaded > 0 ? spent / loaded : null;
       const needs = (pace ?? 0) * part.flat().length;
       const alone = part.length === 1;
-      const tooBig = pace === null ? part.length > STOCK_FIRST_PART : needs > left() / 2;
+      const tooBig = pace === null || needs > left() / 2;
       let ended: StockAttempt | 'halve' = 'halve';
       if (alone ? needs > left() : left() <= 0) ended = 'no_time';
       else if (alone) ended = await attempt(part, longestWait, left());
-      else if (!tooBig) ended = await attempt(part, longestWait, left() / (pace === null ? 4 : 2));
+      else if (!tooBig) ended = await attempt(part, longestWait, left() / 2);
       if (ended === 'written') continue;
       if (ended === 'busy' || ended === 'deadlock') longestWait = STOCK_LOCK_PROBE_MS;
       if (!alone) {
-        const half = Math.ceil(part.length / 2);
-        if (left() > 0) queue.unshift(part.slice(0, half), part.slice(half));
+        const cut = pace === null ? 1 : Math.ceil(part.length / 2);
+        if (left() > 0) queue.unshift(part.slice(0, cut), part.slice(cut));
         else leaveOut(part, STOCK_NO_TIME);
       } else if (ended === 'busy' || ended === 'deadlock') {
         held.push(part);

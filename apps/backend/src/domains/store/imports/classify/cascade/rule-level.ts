@@ -17,6 +17,7 @@ import type {
   MovementKind,
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
+import { importDefaultMovement } from '../../match/import-existing-choice';
 import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
@@ -385,11 +386,7 @@ export function isStockHistory(input: CascadeTableInput, profiles?: ImportSource
 
 /** Default movement R picks when the table did not say (low impact first). */
 export function defaultMovement(spec: CascadeTargetSpec): MovementKind | undefined {
-  const movements = spec.movements;
-  if (movements.length === 1) return movements[0];
-  if (movements.includes('upsert')) return 'upsert';
-  if (movements.includes('create')) return 'create';
-  return movements[0];
+  return importDefaultMovement(spec.key, spec.movements);
 }
 
 /**

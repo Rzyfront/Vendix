@@ -24,7 +24,7 @@ import type { ImportApplyPageCtx, ImportApplyRowResult } from './import-apply.ty
 const logger = new Logger('ImportChosenRows');
 
 /** Longest wait for a record another operation holds; above the 1 s Postgres takes to see a deadlock. */
-const LOCK_WAIT_MS = 2_000;
+export const CHOSEN_LOCK_WAIT_MS = 2_000;
 
 /** Budget when the runner gives none (`ctx.options.deadline`). */
 const DEFAULT_BUDGET_MS = 8_000;
@@ -72,6 +72,9 @@ export const leftAlone = (row: ImportChosenRow, code: string, message: string): 
   },
 });
 
+/** Another operation kept the record all the time the page could wait. */
+export const busyRow = (row: ImportChosenRow): ImportApplyRowResult => chosenRowError(row, 'record_busy', BUSY_MESSAGE);
+
 export const changedSincePreview = (row: ImportChosenRow): ImportApplyRowResult => leftAlone(row, IMPORT_CHOICE_CODES.changed, CHANGED_MESSAGE);
 
 const unchanged = (row: ImportChosenRow): ImportApplyRowResult => ({ row_id: BigInt(row.id), status: 'skipped' });
@@ -83,7 +86,7 @@ const messageOf = (error: HttpException): string => {
 };
 
 /** `lock_timeout` or a deadlock: the savepoint recovers them. */
-const isBusy = (error: unknown): boolean => {
+export const isBusy = (error: unknown): boolean => {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
   return code === '55P03' || code === '40P01' || code === 'P2034' || /lock timeout|deadlock detected|\b55P03\b/i.test(String(message ?? ''));
 };
@@ -114,7 +117,7 @@ export async function writeSavedUnit(
   deadline = ctx.options?.deadline ?? Date.now() + DEFAULT_BUDGET_MS,
 ): Promise<ImportApplyRowResult[]> {
   const { tx } = ctx;
-  const wait = Math.min(LOCK_WAIT_MS, deadline - Date.now());
+  const wait = Math.min(CHOSEN_LOCK_WAIT_MS, deadline - Date.now());
   if (wait <= 0) return unit.map((row) => chosenRowError(row, 'page_time_exhausted', NO_TIME_MESSAGE));
   await tx.$executeRawUnsafe(`SAVEPOINT ${SAVEPOINT}`);
   try {
@@ -199,7 +202,7 @@ async function updatedByRun(ctx: ApplyCtx, entity: string, ids: readonly number[
  * Units of a count whose stock is no longer the one the preview showed: the
  * person approved going from that number, not from another one. The levels
  * stay locked until the page ends, so a sale waits and takes its units from
- * the counted ones; always by id, and before their product, like a sale does.
+ * the counted ones. The products writer already holds them (`claim`).
  */
 export async function movedStock(ctx: ApplyCtx, counts: readonly { row_id: number; stock: ImportShownStock }[]): Promise<Set<number>> {
   if (counts.length === 0) return new Set();

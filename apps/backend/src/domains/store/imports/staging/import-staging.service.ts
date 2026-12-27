@@ -28,7 +28,7 @@ import {
 } from '../contracts/imports-contract';
 import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
-import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, isChangingChoice } from '../match/import-existing-choice';
+import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, importDefaultMovement, isChangingChoice } from '../match/import-existing-choice';
 import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentTablePage, isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
@@ -1217,8 +1217,7 @@ export class ImportStagingService {
   }
 
   private defaultMovement(target: ImportTargetKey): MovementKind {
-    const list = this.movementsOf(target);
-    return (list.includes('upsert') ? 'upsert' : list[0]) ?? 'create';
+    return importDefaultMovement(target, this.movementsOf(target)) ?? 'create';
   }
 
   private assertMovement(target: string | null, movement: string): MovementKind {
