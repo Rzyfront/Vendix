@@ -41,6 +41,7 @@ import {
 import { daysBetweenDateStrings } from '@common/utils/store-timezone.util';
 import { peakOverlap } from './service-slot-capacity.util';
 import { providersAtServingStationWhere } from './station-coverage.util';
+import { termsBelongTo, termsDurationMinutes } from '../service-stations/booking-offer/booking-offer.util';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -183,7 +184,11 @@ export class AvailabilityService {
       product.booking_mode === booking_mode_enum.free_booking;
 
     if (product.requires_station) {
-      return this.getStationAvailableSlots(product, date_from, date_to, duration, buffer, {
+      const accepted = exclude_booking_id
+        ? await this.acceptedStationBooking(queryPrisma, product, exclude_booking_id)
+        : null;
+      return this.getStationAvailableSlots(product, date_from, date_to, accepted?.minutes ?? duration, buffer, {
+        accepted_station_id: accepted?.stationId,
         provider_id,
         station_id,
         include_booked,
@@ -727,6 +732,33 @@ export class AvailabilityService {
   }
 
   /**
+   * QUI-1413 — booking of a station's own service that is being moved: it keeps its station, even when the
+   * station stopped selling that service, and its own length. Null for any other booking.
+   */
+  private async acceptedStationBooking(
+    prisma: StorePrismaService,
+    product: { id: number; store_id: number },
+    bookingId: number,
+  ): Promise<{ stationId: number; minutes: number | null } | null> {
+    const allocation = await prisma.service_allocations.findFirst({
+      where: { store_id: product.store_id, booking_id: bookingId },
+      orderBy: { id: 'desc' },
+      select: {
+        station_id: true,
+        station_terms: true,
+        booking: { select: { date: true, end_date: true, start_time: true, end_time: true, is_open_ended: true } },
+      },
+    });
+    if (!allocation || !termsBelongTo(allocation.station_terms, product.id)) return null;
+    const { booking } = allocation;
+    const span = booking && !booking.is_open_ended ? bookingMinuteSpan(booking, this.formatDate(booking.date)) : null;
+    return {
+      stationId: allocation.station_id,
+      minutes: span ? span.endMin - span.startMin : termsDurationMinutes(allocation.station_terms),
+    };
+  }
+
+  /**
    * Station-required services use the intersection of store, station and
    * provider calendars. Occupancy is read from allocations (the durable
    * resource contract); legacy bookings remain a provider-side fallback
@@ -744,11 +776,13 @@ export class AvailabilityService {
       include_booked?: boolean;
       prefer_provider_station?: boolean;
       exclude_booking_id?: number;
+      /** Station of the booking being moved: offered even without its link to the service. */
+      accepted_station_id?: number;
     },
     prisma: StorePrismaService = this.prisma,
     workingDays: number[] = [1, 2, 3, 4, 5],
   ): Promise<AvailabilitySlot[]> {
-    const { provider_id, station_id, include_booked, prefer_provider_station, exclude_booking_id } = options;
+    const { provider_id, station_id, include_booked, prefer_provider_station, exclude_booking_id, accepted_station_id } = options;
     const stationServices = await prisma.service_station_services.findMany({
       where: { store_id: product.store_id, product_id: product.id },
       select: { station_id: true },
@@ -758,8 +792,7 @@ export class AvailabilityService {
         store_id: product.store_id,
         status: 'active',
         id: {
-          in: stationServices
-            .map((relation) => relation.station_id)
+          in: [...stationServices.map((relation) => relation.station_id), ...(accepted_station_id ? [accepted_station_id] : [])]
             .filter((id) => !station_id || id === station_id),
         },
       },

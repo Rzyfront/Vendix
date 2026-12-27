@@ -208,6 +208,7 @@ import { AuditService, AuditAction, AuditResource } from '@common/audit/audit.se
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import { differsByAtLeastCents } from '@common/money-kernel';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
+import { termsBelongTo, termsPricingMode, withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
 // Release-853 paso 10 — propagación del titular al borrador de factura.
 import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
@@ -1105,6 +1106,7 @@ export class OrdersService {
     presentationShelf.forEach((price, index) => shelfByIndex.set(index, price));
     const stationRentalRatesByIndex = await this.resolveStationRentalLineRates(
       createOrderDto.items,
+      stationProductIds,
       stationRateProductIds,
       store_id,
     );
@@ -9252,9 +9254,11 @@ export class OrdersService {
    * gross of that tax (`RentalQuoteService`), so the rows are resolved as inside it: the line total is
    * exactly the quote whether the station tax is inclusive or exclusive. Keyed by line index; an empty list
    * means the station charges no tax. A line whose booking has no live station keeps the ordinary sources.
+   * QUI-1413: a booking with frozen terms keeps the charge mode and the tax it was quoted with.
    */
   private async resolveStationRentalLineRates(
     items: Array<{ product_id?: number | null; booking_id?: number | null }>,
+    stationProductIds: Set<number>,
     stationRateProductIds: Set<number>,
     storeId: number,
   ): Promise<Map<number, ResolvedLineTax[]>> {
@@ -9264,7 +9268,7 @@ export class OrdersService {
       .filter(
         (line): line is { index: number; product_id: number; booking_id: number } =>
           line.product_id != null &&
-          stationRateProductIds.has(line.product_id) &&
+          (stationProductIds.has(line.product_id) || stationRateProductIds.has(line.product_id)) &&
           typeof line.booking_id === 'number',
       );
     if (lines.length === 0) return byIndex;
@@ -9275,23 +9279,27 @@ export class OrdersService {
         booking_id: { in: lines.map((line) => line.booking_id) },
         state: { in: ['held', 'payment_pending', 'confirmed'] },
       },
-      select: { booking_id: true, station_id: true },
+      select: { booking_id: true, station_id: true, station_terms: true },
     });
-    const stationByBooking = new Map<number, number>();
-    for (const allocation of allocations) {
-      if (allocation.booking_id != null && allocation.station_id != null) {
-        stationByBooking.set(allocation.booking_id, allocation.station_id);
-      }
-    }
-    const stationIds = [...new Set(stationByBooking.values())];
-    if (stationIds.length === 0) return byIndex;
+    const allocationByBooking = new Map(allocations.map((allocation) => [allocation.booking_id, allocation] as const));
+    const rated = lines.flatMap((line) => {
+      const allocation = allocationByBooking.get(line.booking_id);
+      if (!allocation) return [];
+      const terms = termsBelongTo(allocation.station_terms, line.product_id) ? allocation.station_terms : null;
+      const byStationRate = terms ? termsPricingMode(terms) === 'station_rate' : stationRateProductIds.has(line.product_id);
+      return byStationRate ? [{ index: line.index, stationId: allocation.station_id, terms }] : [];
+    });
+    if (rated.length === 0) return byIndex;
 
     const stations = await this.prisma.service_stations.findMany({
-      where: { id: { in: stationIds }, store_id: storeId },
+      where: { id: { in: [...new Set(rated.map((line) => line.stationId))] }, store_id: storeId },
       select: { id: true, rental_tax_category_id: true, rental_tax_is_inclusive: true },
     });
-    const rowsByStation = new Map<number, ResolvedLineTax[]>();
-    for (const station of stations) {
+    const stationById = new Map(stations.map((station) => [station.id, station] as const));
+    for (const line of rated) {
+      const live = stationById.get(line.stationId);
+      if (!live) continue;
+      const station = withStationTerms(live, line.terms);
       const rows = this.shippingTaxService
         ? await this.shippingTaxService.taxRowsForCategory(null, {
             tax_category_id: station.rental_tax_category_id ?? null,
@@ -9299,8 +9307,8 @@ export class OrdersService {
             store_id: storeId,
           })
         : [];
-      rowsByStation.set(
-        station.id,
+      byIndex.set(
+        line.index,
         rows.map((row) => ({
           id: row.tax_rate_id,
           name: row.name,
@@ -9312,12 +9320,6 @@ export class OrdersService {
           stored_is_inclusive: row.is_inclusive,
         })),
       );
-    }
-
-    for (const line of lines) {
-      const stationId = stationByBooking.get(line.booking_id);
-      const rows = stationId != null ? rowsByStation.get(stationId) : undefined;
-      if (rows) byIndex.set(line.index, rows);
     }
     return byIndex;
   }

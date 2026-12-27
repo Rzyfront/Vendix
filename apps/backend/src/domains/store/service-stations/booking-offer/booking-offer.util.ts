@@ -83,6 +83,10 @@ export const STATION_TERM_FIELDS = [
   'rental_block_price',
   'rental_billing_mode',
   'rental_charge_timing',
+  'booking_duration_mode',
+  'rental_tax_category_id',
+  'rental_tax_is_inclusive',
+  'reservation_fee_tax_category_id',
 ] as const;
 
 const DECIMAL_TERMS: readonly string[] = [
@@ -106,10 +110,17 @@ export interface StationTermsWindow {
   block_price: number;
 }
 
+/** What the station's service was when it was booked: how it charged and how long it lasted. */
+export interface StationTermsProduct {
+  id: number;
+  rental_pricing_mode?: string | null;
+  service_duration_minutes?: number | null;
+}
+
 /** JSON stored on the allocation: decimals travel as text so no cent is lost. */
 export function buildStationTerms(
   station: Record<string, unknown>,
-  productId: number,
+  product: StationTermsProduct,
   windows: Array<{ weekday: number; start_time: string; end_time: string; block_price: unknown }>,
 ): Prisma.InputJsonObject {
   const rules: Record<string, Prisma.InputJsonValue | null> = {};
@@ -118,7 +129,9 @@ export function buildStationTerms(
     rules[field] = value == null ? null : DECIMAL_TERMS.includes(field) ? String(value) : (value as Prisma.InputJsonValue);
   }
   return {
-    product_id: productId,
+    product_id: product.id,
+    rental_pricing_mode: product.rental_pricing_mode ?? null,
+    duration_minutes: product.service_duration_minutes ?? null,
     rules,
     rate_windows: windows.map((w) => ({
       weekday: w.weekday,
@@ -129,8 +142,16 @@ export function buildStationTerms(
   };
 }
 
-function termsObject(terms: unknown): { product_id?: number; rules?: Record<string, unknown>; rate_windows?: StationTermsWindow[] } | null {
-  return terms && typeof terms === 'object' && !Array.isArray(terms) ? (terms as ReturnType<typeof termsObject>) : null;
+interface StationTerms {
+  product_id?: number;
+  rental_pricing_mode?: string | null;
+  duration_minutes?: number | null;
+  rules?: Record<string, unknown>;
+  rate_windows?: StationTermsWindow[];
+}
+
+function termsObject(terms: unknown): StationTerms | null {
+  return terms && typeof terms === 'object' && !Array.isArray(terms) ? (terms as StationTerms) : null;
 }
 
 export function termsBelongTo(terms: unknown, productId: number | null | undefined): boolean {
@@ -151,6 +172,16 @@ export function withStationTerms<T extends object>(station: T, terms: unknown): 
     merged[field] = value != null && DECIMAL_TERMS.includes(field) ? new Prisma.Decimal(String(value)) : value;
   }
   return merged as T;
+}
+
+/** How the service charged when it was booked (`fixed_price` = free, `station_rate` = the station's rate). */
+export function termsPricingMode(terms: unknown): string | null {
+  return termsObject(terms)?.rental_pricing_mode ?? null;
+}
+
+/** Length of the service when it was booked; null without frozen terms. */
+export function termsDurationMinutes(terms: unknown): number | null {
+  return termsObject(terms)?.duration_minutes ?? null;
 }
 
 /** Price windows of the day the booking was made; null when the booking has no frozen terms. */

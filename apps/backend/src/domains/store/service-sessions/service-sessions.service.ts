@@ -47,7 +47,7 @@ import { getSettledOrderAmount } from '../payments/services/payment-validator.se
 import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid, paymentsKept } from '../reservations/booking-order-paid.util';
 import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
 import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
-import { termsBelongTo, termsRateWindows, withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
+import { termsBelongTo, termsPricingMode, termsRateWindows, withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
 import { STATION_CHARGE_SELECT, depositCoveredValueCents, stationBookingCharge, stationDepositMinimumCents, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
@@ -542,10 +542,13 @@ export class ServiceSessionsService {
     const rentalSnapshot = readSessionRentalSnapshot(snapshotColumns);
     const tz = windowsSnapshot.length ? await resolveStoreTimezone(this.prisma, storeId) : null;
     const plannedMinutes = Math.max(1, Math.round((plannedEnd.getTime() - startAt.getTime()) / 60_000));
-    const isRentalProduct = !!product?.rental_pricing_mode;
+    // QUI-1413: the booking is charged the way it was accepted, even if the station started or stopped charging since.
+    const rentalPricingMode = bookingTerms ? termsPricingMode(bookingTerms) : product?.rental_pricing_mode;
+    const isRentalProduct = !!rentalPricingMode;
     // Product line price: the variant/catalog price, or for `station_rate` the window-aware quote (qty 1).
-    let productUnitPrice = product ? catalogUnitPrice(product, variant) : 0;
-    const isStationRate = isRentalProduct && product?.rental_pricing_mode === 'station_rate';
+    // A booking with frozen terms never reads the published price: it is the one of today.
+    let productUnitPrice = bookingTerms ? centsToAmount(toCents(booking!.quoted_amount)) : product ? catalogUnitPrice(product, variant) : 0;
+    const isStationRate = rentalPricingMode === 'station_rate';
     // A frozen booking quote is a gross (station tax already inside), not a published price.
     let productPriceIsGross = false;
     if (isStationRate) {
@@ -583,6 +586,8 @@ export class ServiceSessionsService {
         });
         return productPriceIsGross ? buildSessionGrossTaxedLine(productUnitPrice, 1, rows) : buildSessionTaxedLine(productUnitPrice, 1, rows);
       }
+      // It was free when it was booked: the tax its service has today does not reach it.
+      if (bookingTerms) return buildSessionTaxedLine(productUnitPrice, 1, []);
       const taxRows = await resolveFullTaxRowsByProductId(tx, [product!.id]);
       return buildSessionTaxedLine(productUnitPrice, 1, taxRows.get(product!.id) ?? []);
     };
@@ -3760,6 +3765,17 @@ export class ServiceSessionsService {
     return row?.customer_id ?? null;
   }
 
+  /** QUI-1413: the station as the booking behind this session accepted it; a walk-in has no frozen terms. */
+  private async withSessionTerms<T extends object>(tx: Prisma.TransactionClient, storeId: number, sessionId: number, station: T | null | undefined): Promise<T | null> {
+    if (!station) return null;
+    const allocation = await tx.service_allocations.findFirst({
+      where: { store_id: storeId, session_id: sessionId },
+      orderBy: { id: 'desc' },
+      select: { station_terms: true },
+    });
+    return withStationTerms(station, allocation?.station_terms);
+  }
+
   /**
    * Retained part of the deposit of a cancelled attention: a finished order `SVC-<id>-G` with one
    * "Gastos de reserva" line (tax of the station fee, always inclusive), paid by the deposit and invoiced like the
@@ -3779,10 +3795,11 @@ export class ServiceSessionsService {
     const orderNumber = `SVC-${sessionId}-G`;
     const existing = await tx.orders.findFirst({ where: { store_id: storeId, order_number: orderNumber }, select: { id: true } });
     if (existing) return null; // a retry: the retention already happened
-    const station = await tx.service_sessions.findFirst({
+    const live = await tx.service_sessions.findFirst({
       where: { id: sessionId, store_id: storeId },
       select: { station: { select: { reservation_fee_tax_category_id: true } } },
     });
+    const station = await this.withSessionTerms(tx, storeId, sessionId, live?.station);
     const order = await tx.orders.create({
       data: {
         store_id: storeId,
@@ -3805,7 +3822,7 @@ export class ServiceSessionsService {
       select: { id: true },
     });
     const rows = await this.shippingTax.taxRowsForCategory(tx, {
-      tax_category_id: station?.station?.reservation_fee_tax_category_id ?? null,
+      tax_category_id: station?.reservation_fee_tax_category_id ?? null,
       tax_is_inclusive: true,
       store_id: storeId,
     });
@@ -3980,10 +3997,11 @@ export class ServiceSessionsService {
       leftover_policy: leftoverPolicy,
     });
     if (draft) {
-      const station = await tx.service_stations.findFirst({
+      const live = await tx.service_stations.findFirst({
         where: { id: session.station_id, store_id: storeId },
         select: { reservation_fee_tax_category_id: true },
       });
+      const station = await this.withSessionTerms(tx, storeId, session.id, live);
       const changed = await syncReservationFeeLine(
         tx,
         {

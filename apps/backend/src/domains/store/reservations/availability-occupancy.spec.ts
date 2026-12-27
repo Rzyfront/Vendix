@@ -103,6 +103,7 @@ function buildService(opts: {
     },
     service_station_exceptions: { findMany: jest.fn().mockResolvedValue([]) },
     service_allocations: {
+      findFirst: jest.fn().mockResolvedValue(null),
       findMany: jest.fn(async ({ where }: any) => (opts.allocations ?? []).filter((row) => matchesWhere(row, where))),
     },
   };

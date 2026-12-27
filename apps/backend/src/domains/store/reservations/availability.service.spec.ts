@@ -658,7 +658,7 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       service_station_providers: { findMany: jest.fn().mockResolvedValue(opts.stationProviders ?? []) },
       service_station_schedules: { findMany: jest.fn().mockResolvedValue(opts.stationSchedules ?? []) },
       service_station_exceptions: { findMany: jest.fn().mockResolvedValue([]) },
-      service_allocations: { findMany: jest.fn().mockResolvedValue(opts.allocations ?? []) },
+      service_allocations: { findMany: jest.fn().mockResolvedValue(opts.allocations ?? []), findFirst: jest.fn().mockResolvedValue(null) },
     };
     const hoursService = withProviderBlocks(businessHoursService, prisma);
     return { service: new AvailabilityService(prisma, hoursService, new ProvidersService(prisma, hoursService)), prisma };
@@ -1400,6 +1400,26 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       });
     });
 
+    it('QUI-1413: a booking being moved keeps its station and its length after the station stopped selling the service', async () => {
+      const { service, prisma } = buildService({
+        product: { ...stationProduct, service_duration_minutes: 45 },
+        storeHours: [{ day_of_week: 5, start_time: '08:00', end_time: '12:00' }],
+        stations: [station],
+        stationSchedules: [{ station_id: 3, weekday: 5, start_time: '08:00', end_time: '12:00', is_active: true }],
+      });
+      prisma.service_station_services.findMany.mockResolvedValue([]);
+      prisma.service_stations.findMany.mockImplementation(({ where }: any) => Promise.resolve(where.id.in.includes(3) ? [station] : []));
+      prisma.service_allocations.findFirst = jest.fn().mockResolvedValue({
+        station_id: 3,
+        station_terms: { product_id: 10, rules: {}, duration_minutes: 60 },
+        booking: { date: new Date(`${FRIDAY}T00:00:00.000Z`), end_date: null, start_time: '08:00', end_time: '10:00', is_open_ended: false },
+      });
+      const slots = await service.getAvailableSlots(10, FRIDAY, FRIDAY, { exclude_booking_id: 77 });
+      expect(slots[0]).toMatchObject({ station_id: 3, start_time: '08:00', end_time: '10:00' });
+      // A new booking is not offered there any more.
+      await expect(service.getAvailableSlots(10, FRIDAY, FRIDAY)).resolves.toEqual([]);
+    });
+
     it.each([
       ['a required deposit', { deposit_policy: 'required', booking_prepay_mode: 'none' }, true],
       ['a charge to book', { deposit_policy: 'optional', booking_prepay_mode: 'full' }, true],
@@ -1995,7 +2015,7 @@ describe('AvailabilityService — servicios largos (QUI-1155, QUI-1123)', () => 
       service_station_providers: { findMany: jest.fn().mockResolvedValue(opts.stationProviders ?? []) },
       service_station_schedules: { findMany: jest.fn().mockResolvedValue(opts.stationSchedules ?? []) },
       service_station_exceptions: { findMany: jest.fn().mockResolvedValue([]) },
-      service_allocations: { findMany: jest.fn().mockResolvedValue(opts.allocations ?? []) },
+      service_allocations: { findMany: jest.fn().mockResolvedValue(opts.allocations ?? []), findFirst: jest.fn().mockResolvedValue(null) },
     };
     const hoursService = withProviderBlocks(businessHoursService, prisma);
     return { service: new AvailabilityService(prisma, hoursService, new ProvidersService(prisma, hoursService)), prisma };
