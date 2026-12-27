@@ -128,6 +128,8 @@ import { PaymentGatewayModalComponent } from './payment-gateway-modal.component'
               <app-button
                 variant="outline-danger"
                 data-testid="gateway-disconnect"
+                [loading]="asking() === c.gateway"
+                [disabled]="asking() !== null"
                 (clicked)="askDisconnect(c)"
               >
                 Desconectar
@@ -212,6 +214,8 @@ export class PaymentConnectorsPanelComponent {
   protected readonly editing = signal<PaymentConnector | null>(null);
   protected readonly editOpen = signal(false);
   protected readonly leaving = signal<{ connector: PaymentConnector; impact: DisconnectImpact } | null>(null);
+  /** Whose disconnection is being checked. */
+  protected readonly asking = signal<string | null>(null);
   protected readonly disconnecting = signal(false);
 
   /** One badge for all: a problem shows first, then any connection. */
@@ -278,12 +282,20 @@ export class PaymentConnectorsPanelComponent {
 
   /** Nothing is disconnected without saying first what stops working. */
   protected askDisconnect(connector: PaymentConnector): void {
+    if (this.asking()) return;
+    this.asking.set(connector.gateway);
     this.api
       .disconnectImpact(connector.gateway)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (impact) => this.leaving.set({ connector, impact }),
-        error: (error: unknown) => this.toast.error(parseApiError(error).userMessage),
+        next: (impact) => {
+          this.asking.set(null);
+          this.leaving.set({ connector, impact });
+        },
+        error: (error: unknown) => {
+          this.asking.set(null);
+          this.toast.error(parseApiError(error).userMessage);
+        },
       });
   }
 

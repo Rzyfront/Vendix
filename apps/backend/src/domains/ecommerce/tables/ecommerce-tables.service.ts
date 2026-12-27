@@ -36,6 +36,7 @@ import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
 import {
   type WompiLookup,
+  startedInPreviousAccount,
   wompiAccounts,
   wompiLookup,
 } from '../../store/payments/processors/wompi/wompi-accounts';
@@ -1739,19 +1740,20 @@ export class EcommerceTablesService {
           gateway_reference: { not: null },
           store_payment_method: { system_payment_method: { type: 'wompi' } },
         },
-        select: { id: true, amount: true, gateway_reference: true },
+        select: { id: true, amount: true, gateway_reference: true, created_at: true },
         orderBy: { created_at: 'desc' },
       });
+      const accounts = wompiAccounts(wompiMethod.custom_config, this.paymentEncryptionService);
+      // The new account does not know a reference of the previous one: the diner
+      // could pay it in both (QUI-1405).
       const reusable = pendingOnline.find(
-        (p) => Math.round(Number(p.amount) * 100) === Math.round(amount * 100),
+        (p) =>
+          Math.round(Number(p.amount) * 100) === Math.round(amount * 100) &&
+          !startedInPreviousAccount(accounts, p.created_at),
       );
       await this.assertNoOverlappingWompiCharge(
         // The earlier attempt may be in the account the store had before.
-        wompiLookup(
-          this.wompiClientFactory,
-          `store-${store_id}`,
-          wompiAccounts(wompiMethod.custom_config, this.paymentEncryptionService),
-        ),
+        wompiLookup(this.wompiClientFactory, `store-${store_id}`, accounts),
         pendingOnline.filter((p) => p.id !== reusable?.id),
         amount,
         balanceDue,

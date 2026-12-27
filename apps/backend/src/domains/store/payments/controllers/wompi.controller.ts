@@ -127,47 +127,6 @@ export class WompiController {
     return { data: institutions };
   }
 
-  @Post('test-connection')
-  @ApiOperation({ summary: 'Test Wompi credentials by fetching merchant data' })
-  @ApiResponse({ status: 200, description: 'Connection test result' })
-  async testConnection(
-    @Body()
-    body?: {
-      public_key?: string;
-      private_key?: string;
-      environment?: string;
-    },
-  ) {
-    try {
-      // Use credentials from request body (modal pre-save) or from stored config (post-save)
-      let config: Record<string, any>;
-
-      if (body?.public_key && body?.private_key) {
-        config = {
-          public_key: body.public_key,
-          private_key: body.private_key,
-          environment: body.environment || 'SANDBOX',
-        };
-      } else {
-        config = await this.resolveWompiConfig();
-      }
-
-      const client = this.getClient(config);
-      await client.getAcceptanceTokens();
-
-      return {
-        success: true,
-        message: 'Conexión exitosa con Wompi',
-        environment: config.environment || 'SANDBOX',
-      };
-    } catch (error) {
-      return {
-        success: false,
-        message: `Error de conexión: ${error.message}`,
-      };
-    }
-  }
-
   /**
    * Superadmin-only manual trigger for the Wompi pending-payment
    * reconciliation cron. Useful when:

@@ -24,6 +24,7 @@ const OFF: PaymentConnector = {
     { key: 'public_key', label: 'Llave pública', secret: false, placeholder: '', help: '' },
     { key: 'private_key', label: 'Llave privada', secret: true, placeholder: '', help: '' },
   ],
+  account_key: 'public_key',
   environments: [
     { value: 'SANDBOX', label: 'Pruebas', kind: 'test' },
     { value: 'PRODUCTION', label: 'Producción', kind: 'production' },
@@ -129,6 +130,24 @@ describe('Conectores › Pagos (QUI-1405)', () => {
       public_key: 'pub_prod_1', private_key: '', environment: 'PRODUCTION',
     });
     expect(root().querySelector('app-payment-gateway-modal')!.textContent).toContain('Wompi rechazó la llave privada.');
+  });
+
+  it('con la llave pública de otra cuenta pide los secretos de nuevo y avisa qué se pierde', async () => {
+    await mount(ON);
+    api.connect.and.returnValue(of(ON));
+    await press('gateway-edit');
+    const modal = () => root().querySelector('app-payment-gateway-modal')!;
+    expect(find('gateway-other-account')).toBeNull();
+    await type(0, 'pub_prod_2');
+    expect(find('gateway-other-account')!.textContent).toContain('No podrás devolver desde Vendix');
+    expect(modal().textContent).not.toContain('Déjalo vacío para conservar el actual');
+    await pressText('Guardar');
+    expect(api.connect).not.toHaveBeenCalled();
+    await type(1, 'prv_prod_2');
+    await pressText('Guardar');
+    expect(api.connect).toHaveBeenCalledOnceWith('wompi', {
+      public_key: 'pub_prod_2', private_key: 'prv_prod_2', environment: 'PRODUCTION',
+    });
   });
 
   it('desconectar avisa antes qué deja de funcionar y qué queda pendiente', async () => {

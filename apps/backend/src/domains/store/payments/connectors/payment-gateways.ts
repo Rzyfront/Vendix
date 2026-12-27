@@ -28,7 +28,7 @@ export function previousKeysOf(config: GatewayConfig | null | undefined): Previo
 export interface GatewayField {
   readonly key: string;
   readonly label: string;
-  /** Never sent back to the screen; blank means «keep the saved one». */
+  /** Never sent back to the screen; blank means «keep the saved one» of the same account. */
   readonly secret: boolean;
   readonly placeholder: string;
   readonly help: string;
@@ -59,6 +59,8 @@ export interface PaymentGateway {
   readonly fields: readonly GatewayField[];
   /** Open field that tells one account from another. */
   readonly account_key: string;
+  /** What `check` cannot verify, said next to a good result. */
+  readonly unchecked_help: string | null;
   readonly environments: readonly GatewayEnvironment[];
   readonly default_environment: string;
   /** Address the store must register in the gateway, without the API host. */
@@ -96,6 +98,8 @@ async function askGateway(
 const WOMPI: PaymentGateway = {
   type: 'wompi',
   account_key: 'public_key',
+  unchecked_help:
+    'Los secretos de eventos y de integridad no se pueden comprobar: confirma que sean de la misma cuenta.',
   label: 'Wompi',
   description: 'Nequi, PSE, tarjetas y Bancolombia.',
   fields: [

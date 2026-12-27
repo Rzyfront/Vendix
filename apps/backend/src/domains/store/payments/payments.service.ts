@@ -1464,7 +1464,8 @@ export class PaymentsService {
             },
           },
         },
-        store_payment_method: true,
+        // Never the keys of the gateway, not even encrypted (QUI-1405).
+        store_payment_method: { omit: { custom_config: true } },
         refunds: true,
       },
     });

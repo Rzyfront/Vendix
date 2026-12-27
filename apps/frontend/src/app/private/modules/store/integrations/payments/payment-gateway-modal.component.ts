@@ -81,6 +81,20 @@ import {
               (ngModelChange)="set(field.key, $event)"
             />
           }
+          @if (leavesAccount()) {
+            <app-alert-banner
+              tone="token"
+              variant="warning"
+              icon="triangle-alert"
+              role="status"
+              data-testid="gateway-other-account"
+            >
+              Vas a cambiar de cuenta de {{ c.label }}. Escribe todas las llaves y los secretos de la
+              cuenta nueva. No podrás devolver desde Vendix los pagos ya hechos con tarjeta en la
+              anterior. Sus enlaces de pago activos siguen llegando a esa cuenta y Vendix puede no
+              registrarlos.
+            </app-alert-banner>
+          }
           @if (c.webhook_path) {
             <div class="rounded-xl border border-border p-3">
               <p class="text-xs font-semibold text-text-primary">Dirección de eventos</p>
@@ -142,6 +156,17 @@ export class PaymentGatewayModalComponent {
     const connector = this.connector();
     return !!connector && connector.status !== 'disconnected';
   });
+  /** The one written is not the saved one: nothing saved works for it. */
+  private readonly otherAccount = computed(() => {
+    const connector = this.connector();
+    if (!connector) return false;
+    const typed = this.values()[connector.account_key]?.trim();
+    return !!typed && typed !== connector.values[connector.account_key];
+  });
+  protected readonly leavesAccount = computed(() => {
+    const connector = this.connector();
+    return this.otherAccount() && !!connector?.values[connector.account_key];
+  });
   protected readonly production = computed(
     () =>
       this.connector()?.environments.find(({ value }) => value === this.environmentValue())
@@ -167,9 +192,9 @@ export class PaymentGatewayModalComponent {
     });
   }
 
-  /** A secret already saved: it is never shown, and blank keeps it. */
+  /** A secret already saved for this account: it is never shown, and blank keeps it. */
   protected saved(field: GatewayField): boolean {
-    return field.secret && !!this.connector()?.values[field.key];
+    return field.secret && !this.otherAccount() && !!this.connector()?.values[field.key];
   }
 
   protected set(key: string, value: string | null): void {

@@ -1,7 +1,7 @@
 import { IsObject, IsOptional } from 'class-validator';
 
 export class ConnectGatewayDto {
-  /** Fields of the gateway plus `environment`. A blank secret keeps the saved one. */
+  /** Fields of the gateway plus `environment`. A blank secret keeps the saved one of the same account. */
   @IsObject()
   config: Record<string, unknown>;
 }

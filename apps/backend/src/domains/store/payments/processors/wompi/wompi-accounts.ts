@@ -42,6 +42,11 @@ export function wompiAccounts(
   return [{ config: read(raw), replaced_at: null }, ...previous];
 }
 
+/** Whether a payment of `startedAt` may be alive in an account the store no longer uses. */
+export function startedInPreviousAccount(accounts: WompiAccount[], startedAt: Date): boolean {
+  return accounts.some(({ replaced_at }) => !!replaced_at && startedAt <= replaced_at);
+}
+
 const clientOf = (
   factory: WompiClientFactory,
   cacheKey: string,

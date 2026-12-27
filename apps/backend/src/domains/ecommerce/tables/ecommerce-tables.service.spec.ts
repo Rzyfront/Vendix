@@ -611,6 +611,40 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(prismaMock.payments.create).not.toHaveBeenCalled();
     });
 
+    describe('la tienda cambió de cuenta de Wompi después del intento (QUI-1405)', () => {
+      const before = { ...opened, created_at: new Date('2026-12-26T08:00:00Z') };
+      const after = { ...opened, created_at: new Date('2026-12-26T10:00:00Z') };
+      const change = (pending: any, txns: any[] = []) => {
+        const client = arrange(50000, [pending], txns);
+        const method = {
+          id: 1, state: 'enabled', system_payment_method: { type: 'wompi' },
+          custom_config: { a: 1, previous_keys: [{ a: 0, replaced_at: '2026-12-26T09:00:00Z' }] },
+        };
+        prismaMock.store_payment_methods.findFirst.mockResolvedValue(method);
+        (service as any).storePaymentMethodsService.findOne.mockResolvedValue(method);
+        return client;
+      };
+
+      it.each(['PENDING', 'APPROVED'])('con el mismo monto %s en la anterior no cobra otra vez', async (status) => {
+        change(before, [{ id: 'w', status, amount_in_cents: 5000000 }]);
+        await expect(pay()).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
+        expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('si no llegó a pagarse, cobra en la nueva con otra referencia', async () => {
+        change(before);
+        const result = await pay();
+        expect(result.payment_id).toBe(9);
+        expect(result.wompi_data.reference).not.toBe('ref-50');
+      });
+
+      it('un intento ya hecho en la nueva se reutiliza', async () => {
+        const client = change(after);
+        await expect(pay()).resolves.toMatchObject({ payment_id: 8, wompi_data: { reference: 'ref-50' } });
+        expect(client.getTransactionsByReference).not.toHaveBeenCalled();
+      });
+    });
+
     it('un intento rechazado en Wompi no estorba', async () => {
       arrange(60000, [opened], [{ id: 'w', status: 'DECLINED', amount_in_cents: 5000000 }]);
       await expect(pay()).resolves.toMatchObject({ payment_id: 9 });

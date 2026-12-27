@@ -33,6 +33,8 @@ export interface PaymentConnector {
   /** What is saved, with the secrets masked. */
   values: Record<string, string>;
   fields: GatewayField[];
+  /** Another value in this field is another account: no saved secret works for it. */
+  account_key: string;
   environments: GatewayEnvironment[];
   webhook_path: string | null;
   webhook_help: string | null;

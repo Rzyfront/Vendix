@@ -118,6 +118,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAY_GATEWAY_NOT_FOUND_001: 'Esta pasarela de pago no está disponible.',
   PAY_GATEWAY_NOT_CONNECTED_001: 'Conecta la pasarela en Conectores antes de activarla.',
   PAY_GATEWAY_KEYS_001: 'Revisa las llaves de la pasarela.',
+  PAY_GATEWAY_CHARGE_IN_PROGRESS_001:
+    'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
   PAY_GATEWAY_UNREACHABLE_001:
     'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
   PAY_PROCESSOR_001: 'Error en el procesador de pago. Intente más tarde.',

@@ -1188,6 +1188,14 @@ describe('PaymentsService', () => {
       const result = await service.findOne(paymentId, mockUser);
 
       expect(result.data).toEqual(mockPayment);
+      // The keys of the gateway never leave with the payment (QUI-1405).
+      expect(prisma.payments.findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            store_payment_method: { omit: { custom_config: true } },
+          }),
+        }),
+      );
     });
 
     it('should throw error if payment not found', async () => {

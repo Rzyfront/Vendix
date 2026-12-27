@@ -106,7 +106,7 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
     active();
     const before = JSON.stringify(row);
     check.mockResolvedValue({ result, message: 'no' });
-    await expect(service.connect('wompi', { public_key: 'pub_test_x' })).rejects.toThrow('no');
+    await expect(service.connect('wompi', { private_key: 'prv_test_x' })).rejects.toThrow('no');
     expect(JSON.stringify(row)).toBe(before);
   });
 
@@ -127,6 +127,13 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
     expect(ok).toBe(false);
     expect(connector).toMatchObject({ status: 'problem', problem: 'Wompi rechazó la llave privada.' });
     expect(row).toMatchObject({ state: 'enabled', custom_config: { private_key: keys } });
+  });
+
+  it('al aceptar las llaves aclara que los secretos no se comprueban', async () => {
+    active();
+    const { ok, message } = await service.test('wompi');
+    expect(ok).toBe(true);
+    expect(message).toContain('no se pueden comprobar');
   });
 
   it('dice qué se afecta antes de desconectar', async () => {
@@ -192,7 +199,21 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
       public_key: 'pub_test_other',
       private_key: 'prv_test_other',
       events_secret: 'test_events_other',
+      integrity_secret: 'test_integrity_other',
     };
+
+    it.each(['private_key', 'events_secret', 'integrity_secret'])(
+      'sin escribir %s no guarda ni prueba con el de la cuenta anterior',
+      async (blank) => {
+        active();
+        const before = JSON.stringify(row);
+        const input = { ...OTHER, [blank]: '' };
+        await expect(service.connect('wompi', input)).rejects.toThrow('Falta');
+        await expect(service.test('wompi', input)).rejects.toThrow('Falta');
+        expect(check).not.toHaveBeenCalled();
+        expect(JSON.stringify(row)).toBe(before);
+      },
+    );
 
     it.each([['desconectando antes', true], ['cambiando las llaves', false]])(
       '%s, con un pago en camino conserva las de la anterior y las borra a los 3 días',
@@ -205,7 +226,7 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
         expect(JSON.stringify(view)).not.toContain(PREVIOUS_KEYS_KEY);
         expect(row.custom_config[DISCONNECTED_AT_KEY]).toBeUndefined();
         const [current, previous] = wompiAccounts(row.custom_config, encryption);
-        expect(current.config).toMatchObject({ public_key: OTHER.public_key, private_key: OTHER.private_key });
+        expect(current.config).toEqual(OTHER);
         expect(previous.config).toEqual(KEYS);
         expect(JSON.stringify(row.custom_config)).not.toContain('secret1');
 

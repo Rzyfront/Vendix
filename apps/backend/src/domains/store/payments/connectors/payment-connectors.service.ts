@@ -40,6 +40,8 @@ export interface PaymentConnectorView {
   /** What is saved: open values as they are, secrets masked. */
   values: Record<string, string>;
   fields: readonly GatewayField[];
+  /** Another value in this field is another account: no saved secret works for it. */
+  account_key: string;
   environments: readonly GatewayEnvironment[];
   webhook_path: string | null;
   webhook_help: string | null;
@@ -168,7 +170,9 @@ export class PaymentConnectorsService {
     const check = await gateway.check(config);
     const ok = check.result === 'accepted';
     const message =
-      check.result === 'accepted' ? `${gateway.label} aceptó las llaves.` : check.message;
+      check.result === 'accepted'
+        ? [`${gateway.label} aceptó las llaves.`, gateway.unchecked_help].filter(Boolean).join(' ')
+        : check.message;
     // Not reaching the gateway says nothing about the keys: the card does not change.
     if (!input && row && check.result !== 'unreachable') {
       await this.prisma.store_payment_methods.updateMany({
@@ -425,7 +429,11 @@ export class PaymentConnectorsService {
     });
   }
 
-  /** What was typed over what is saved; a disconnected gateway starts from zero. */
+  /**
+   * What was typed over what is saved. A disconnected gateway starts from zero,
+   * and so does another account: its charges signed with the secrets of the
+   * previous one would be refused.
+   */
   private merge(
     gateway: PaymentGateway,
     input: Record<string, unknown>,
@@ -433,12 +441,16 @@ export class PaymentConnectorsService {
   ): GatewayConfig {
     const decrypted = this.decrypt(gateway, row);
     const saved = decrypted && !decrypted[DISCONNECTED_AT_KEY] ? decrypted : {};
-    const pick = (key: string): string => {
-      const typed = input[key];
-      return typeof typed === 'string' && typed.trim() ? typed.trim() : String(saved[key] ?? '');
+    const typed = (key: string): string => {
+      const value = input[key];
+      return typeof value === 'string' ? value.trim() : '';
     };
+    const pick = (key: string): string => typed(key) || String(saved[key] ?? '');
+    const sameAccount = pick(gateway.account_key) === String(saved[gateway.account_key] ?? '');
     return {
-      ...Object.fromEntries(gateway.fields.map(({ key }) => [key, pick(key)])),
+      ...Object.fromEntries(
+        gateway.fields.map(({ key }) => [key, sameAccount ? pick(key) : typed(key)]),
+      ),
       environment: pick('environment') || gateway.default_environment,
     };
   }
@@ -490,6 +502,7 @@ export class PaymentConnectorsService {
           .map(({ key }) => [key, String(masked[key])]),
       ),
       fields: gateway.fields,
+      account_key: gateway.account_key,
       environments: gateway.environments,
       webhook_path: gateway.webhook_path,
       webhook_help: gateway.webhook_help,
