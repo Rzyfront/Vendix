@@ -226,7 +226,7 @@ function quantity(min: number, max: number) {
             (uploaded)="onConfigChanged()"
           />
           <!-- Sólo aparece si otro software del mismo NIT ya está habilitado. -->
-          @if (!passed() && !view()?.running) {
+          @if (offersInheritance() && !passed() && !view()?.running) {
             <app-dian-enablement-inheritance-panel
               [configId]="row.id"
               (inherited)="onConfigChanged()"
@@ -545,6 +545,8 @@ export class DianPayrollEnablementComponent implements OnInit {
 
   /** En organización: la fila propia, no la de una de sus tiendas. */
   readonly orgOwned = input(false);
+  /** Quien la monta decide si esta persona puede heredar la habilitación. */
+  readonly offersInheritance = input(true);
   /** Cambió la configuración o el estado: quien la monta relee lo suyo. */
   readonly changed = output<void>();
 

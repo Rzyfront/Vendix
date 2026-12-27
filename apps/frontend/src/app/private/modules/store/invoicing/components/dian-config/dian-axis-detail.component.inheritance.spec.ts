@@ -45,8 +45,14 @@ describe('DianAxisDetailComponent — heredar habilitación', () => {
     const fixture = TestBed.createComponent(DianAxisDetailComponent);
     await fixture.whenStable();
     const root: HTMLElement = fixture.nativeElement;
-    expect(root.querySelector('app-dian-test-set-panel')).not.toBeNull();
     if (hasPermission.calls.any()) expect(hasPermission).toHaveBeenCalledWith('invoicing:write');
+    if (type === 'payroll') {
+      // La nómina monta su propia guía, y es ella la que muestra el recuadro.
+      const guide = root.querySelector('app-dian-payroll-enablement');
+      expect(guide).not.toBeNull();
+      return (guide as unknown as { offersInheritance: boolean }).offersInheritance;
+    }
+    expect(root.querySelector('app-dian-test-set-panel')).not.toBeNull();
     return root.querySelector('app-dian-enablement-inheritance-panel') !== null;
   }
 

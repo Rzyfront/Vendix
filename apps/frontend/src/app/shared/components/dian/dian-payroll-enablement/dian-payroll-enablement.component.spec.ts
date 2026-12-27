@@ -196,6 +196,15 @@ describe('DianPayrollEnablementComponent', () => {
     expect(api.confirmPayrollTestSet).toHaveBeenCalledOnceWith(9);
   });
 
+  it('offers inheriting the enablement only when its host allows it', async () => {
+    await mount([CONFIG], view());
+    const panel = () => el().querySelector('app-dian-enablement-inheritance-panel');
+    expect(panel()).not.toBeNull();
+    fixture.componentRef.setInput('offersInheritance', false);
+    await settle();
+    expect(panel()).toBeNull();
+  });
+
   it('creates the payroll configuration with the NIT already registered', async () => {
     await mount([{ ...CONFIG, id: 1, configuration_type: 'invoicing' }], view());
     expect(api.getPayrollTestSet).not.toHaveBeenCalled();

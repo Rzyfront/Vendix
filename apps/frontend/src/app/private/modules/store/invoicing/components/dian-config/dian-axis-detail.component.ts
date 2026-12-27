@@ -137,7 +137,9 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
         >
           {{ axisLabel() }}
         </h1>
-        <app-dian-payroll-enablement></app-dian-payroll-enablement>
+        <app-dian-payroll-enablement
+          [offersInheritance]="offersInheritance()"
+        ></app-dian-payroll-enablement>
       } @else if (loading()) {
         <div class="py-10 text-center text-sm text-[var(--color-text-secondary)]">
           Cargando la habilitación…
@@ -595,6 +597,8 @@ export class DianAxisDetailComponent {
     () =>
       INHERITANCE_CONFIGURATION_TYPES.includes(this.configurationType() ?? 'invoicing') &&
       this.fiscalScope() !== 'ORGANIZATION' &&
+      // La guía de nómina se ve antes de saber de quién es la habilitación.
+      (this.configurationType() !== 'payroll' || this.fiscalScope() !== null) &&
       this.auth.hasPermission('invoicing:write'),
   );
 
@@ -677,9 +681,24 @@ export class DianAxisDetailComponent {
 
   reload(): void {
     const type = this.configurationType();
-    // La nómina se carga sola en su guía.
-    if (!type || type === 'payroll') {
+    if (!type) {
       this.loading.set(false);
+      return;
+    }
+    // La nómina se carga sola en su guía; aquí solo falta saber de quién es la
+    // habilitación. Si no se puede leer, no se ofrece heredar.
+    if (type === 'payroll') {
+      this.loading.set(false);
+      this.api
+        .getFiscalReadiness()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (response: any) =>
+            this.fiscalScope.set(
+              (response?.data ?? response)?.fiscal_scope ?? null,
+            ),
+          error: () => this.fiscalScope.set(null),
+        });
       return;
     }
 
