@@ -25,6 +25,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { providerDisplayName } from './providers/provider-name.util';
 import { stationsServingProductWhere } from './station-coverage.util';
+import { STATION_TERMS_SELECT, buildStationTerms, termsBelongTo } from '../service-stations/booking-offer/booking-offer.util';
 
 const ACTIVE_STATES = ['held', 'payment_pending', 'confirmed', 'in_service'];
 const DEFAULT_OPEN_END_BLOCK_MINUTES = 360;
@@ -129,7 +130,7 @@ export class ServiceAllocationCoordinator {
 
     const station = await tx.service_stations.findFirst({
       where: { id: stationId, store_id: input.storeId, status: 'active', capacity: 1 },
-      select: { id: true, booking_duration_mode: true, open_end_block_minutes: true, rental_block_minutes: true, service_optional: true, provider_optional: true },
+      select: { id: true, booking_duration_mode: true, open_end_block_minutes: true, rental_block_minutes: true, service_optional: true, provider_optional: true, booking_product_id: true },
     });
     const stationService = station && !stationOnly && await tx.service_station_services.findFirst({
       where: { store_id: input.storeId, station_id: stationId, product_id: input.productId! },
@@ -329,6 +330,11 @@ export class ServiceAllocationCoordinator {
 
     if (options.checkOnly) return null;
 
+    // QUI-1413: a booking of the station's own service keeps the conditions it was made with.
+    const stationTerms = input.productId && station.booking_product_id === input.productId
+      ? await this.termsOfBooking(tx, input.storeId, input.bookingId, stationId, input.productId)
+      : null;
+
     let allocation: { id: number };
     try {
       allocation = await tx.service_allocations.create({
@@ -343,6 +349,7 @@ export class ServiceAllocationCoordinator {
           end_at: endAt,
           expires_at: input.expiresAt ?? null,
           state: input.state ?? (input.expiresAt ? 'held' : 'confirmed'),
+          ...(stationTerms ? { station_terms: stationTerms } : {}),
         },
         select: { id: true },
       });
@@ -365,6 +372,31 @@ export class ServiceAllocationCoordinator {
     }
     if (linked.count !== 1) throw new VendixHttpException(ErrorCodes.STATION_001);
     return { id: allocation.id, station_id: stationId, provider_id: input.providerId ?? null, start_at: startAt, end_at: endAt, end_time: endTimeOut, end_date: endDateOut, is_open_ended: isOpenEnded };
+  }
+
+  /** Terms already accepted by the booking (it is being moved), or the ones the station has right now. */
+  private async termsOfBooking(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    bookingId: number,
+    stationId: number,
+    productId: number,
+  ): Promise<Prisma.InputJsonObject | null> {
+    const previous = await tx.service_allocations.findFirst({
+      where: { store_id: storeId, booking_id: bookingId },
+      orderBy: { id: 'desc' },
+      select: { station_terms: true },
+    });
+    if (termsBelongTo(previous?.station_terms, productId)) return previous!.station_terms as Prisma.InputJsonObject;
+    const [station, windows] = await Promise.all([
+      tx.service_stations.findFirst({ where: { id: stationId, store_id: storeId }, select: STATION_TERMS_SELECT }),
+      tx.service_station_rate_windows.findMany({
+        where: { store_id: storeId, station_id: stationId, is_active: true },
+        orderBy: [{ weekday: 'asc' }, { block_order: 'asc' }],
+        select: { weekday: true, start_time: true, end_time: true, block_price: true },
+      }),
+    ]);
+    return station ? buildStationTerms(station, productId, windows) : null;
   }
 
   /**

@@ -1,3 +1,4 @@
+import { assertNotStationProduct } from '../../service-stations/booking-offer/station-product-lock.util';
 import {
   Injectable,
   Logger,
@@ -138,6 +139,7 @@ export class ProductVariantService {
       if (!product) {
         throw new BadRequestException('Producto no encontrado o inactivo');
       }
+      await assertNotStationProduct(prisma, product);
 
       // Cross-validation: service-specific fields only for service products
       const isService = product.product_type === 'service';
@@ -399,6 +401,7 @@ export class ProductVariantService {
       if (!existingVariant) {
         throw new NotFoundException('Variante no encontrada');
       }
+      await assertNotStationProduct(prisma, existingVariant.products);
 
       // BLOCK: Check for active stock reservations on this variant
       const hasActiveReservations = await prisma.stock_reservations.findFirst({
@@ -748,12 +751,16 @@ export class ProductVariantService {
   async removeVariant(variantId: number) {
     const existingVariant = await this.prisma.product_variants.findUnique({
       where: { id: variantId },
-      include: { product_images: { select: { image_url: true } } },
+      include: {
+        product_images: { select: { image_url: true } },
+        products: { select: { id: true, requires_station: true } },
+      },
     });
 
     if (!existingVariant) {
       throw new NotFoundException('Variante no encontrada');
     }
+    await assertNotStationProduct(this.prisma, existingVariant.products);
 
     // BLOCK: cannot delete variant with active stock reservations
     const activeReservationsCount = await this.prisma.stock_reservations.count({

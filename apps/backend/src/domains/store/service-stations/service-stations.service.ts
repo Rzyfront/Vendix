@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -30,6 +31,8 @@ import {
   assertDurationFitsBlocks,
   assertStationFitsLinkedServices,
 } from './station-duration-block.util';
+import { StationBookingOfferService } from './booking-offer/booking-offer.service';
+import { stationProductLocked } from './booking-offer/station-product-lock.util';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 
 @Injectable()
@@ -37,6 +40,8 @@ export class ServiceStationsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly shippingTax: ShippingTaxService,
+    /** QUI-1413: the service each bookable station keeps up to date. */
+    @Optional() private readonly bookingOffer?: StationBookingOfferService,
   ) {}
 
   private get storeId(): number {
@@ -159,15 +164,20 @@ export class ServiceStationsService {
     const providerById = new Map<number, (typeof providers)[number]>(
       providers.map((provider) => [provider.id, provider] as const),
     );
+    const booking_service = station.booking_product_id
+      ? ((await this.bookingOffer?.describe(station)) ?? null)
+      : null;
     return {
       ...station,
+      booking_service,
       qr_status: station.public_id ? 'ready' : 'unavailable',
       services: services.map((item) => ({ ...item, product: productById.get(item.product_id) ?? null })),
       providers: assignments.map((item) => ({ ...item, provider: providerById.get(item.provider_id) ?? null })),
       // QUI-1167: one usage rule per station, read the same way by every channel.
       usage_rules: resolveStationUsageRules(station, {
         hasActiveProviders: providers.some((provider) => provider.is_active),
-        hasServices: services.length > 0,
+        // Its own booking service is the station itself: someone who walks in still needs no service.
+        hasServices: services.some((item) => !station.booking_product_id || item.product_id !== station.booking_product_id),
       }),
     };
   }
@@ -221,7 +231,8 @@ export class ServiceStationsService {
   async create(rawDto: CreateServiceStationDto) {
     // Cada estación nace con su plantilla: define qué se pide al ingresar un cliente.
     let dto = rawDto;
-    if (!dto.intake_template_id) {
+    // QUI-1413: the quick setup of a bookable station does not ask for one; it can be chosen later.
+    if (!dto.intake_template_id && !dto.booking_offer?.enabled) {
       throw new BadRequestException('Elige la plantilla de la estación (o diséñala primero).');
     }
     await this.assertIntakeTemplate(dto.intake_template_id);
@@ -242,6 +253,7 @@ export class ServiceStationsService {
       this.assertInheritedTimeRate(dto, dto.rental_block_minutes, dto.rental_block_price);
     }
     this.assertDepositRulesCoherent(dto);
+    let createdId: number;
     try {
       const station = await this.prisma.service_stations.create({
         data: {
@@ -268,13 +280,23 @@ export class ServiceStationsService {
           booking_duration_mode: dto.booking_duration_mode ?? 'free',
         },
       });
-      return this.findOne(station.id);
+      createdId = station.id;
     } catch (error) {
       if (error?.code === 'P2002') {
         throw new ConflictException('Ya existe una estación con ese nombre en esta tienda');
       }
       throw error;
     }
+    if (dto.booking_offer?.enabled && this.bookingOffer) {
+      try {
+        await this.bookingOffer.apply(createdId, dto.booking_offer);
+      } catch (error) {
+        // Without its service the station cannot be booked: nothing half done is left behind.
+        await this.destroy(createdId);
+        throw error;
+      }
+    }
+    return this.findOne(createdId);
   }
 
   async update(id: number, rawDto: UpdateServiceStationDto) {
@@ -321,8 +343,10 @@ export class ServiceStationsService {
         id,
         name: dto.name?.trim() || current.name,
         rental_block_minutes: dto.rental_block_minutes,
-      });
+      }, current.booking_product_id);
     }
+    const offer = this.bookingOffer && (dto.booking_offer || current.is_bookable) ? this.bookingOffer : null;
+    const before = offer ? await offer.snapshot(id) : null;
     try {
       await this.prisma.service_stations.updateMany({
         where: { id, store_id: this.storeId },
@@ -350,6 +374,15 @@ export class ServiceStationsService {
         throw new ConflictException('Ya existe una estación con ese nombre en esta tienda');
       }
       throw error;
+    }
+    if (offer && before) {
+      try {
+        await offer.apply(id, dto.booking_offer, current.name);
+      } catch (error) {
+        // The station and what is sold of it never disagree: a failed save leaves both as they were.
+        await offer.restore(before);
+        throw error;
+      }
     }
     return this.findOne(id);
   }
@@ -505,7 +538,19 @@ export class ServiceStationsService {
       });
       return { ...saved, applied_to: applied.count };
     });
+    await this.refreshOffersOfType(stationType);
     return result;
+  }
+
+  /** QUI-1413: the heirs that are booked publish the new rules too (one refresh per shared service). */
+  private async refreshOffersOfType(stationType: string): Promise<void> {
+    if (!this.bookingOffer) return;
+    const bookable = await this.prisma.service_stations.findMany({
+      where: { store_id: this.storeId, station_type: stationType, inherits_type_rules: true, is_bookable: true },
+      distinct: ['booking_product_id'],
+      select: { id: true },
+    });
+    for (const { id } of bookable) await this.bookingOffer.apply(id);
   }
 
   /**
@@ -606,6 +651,13 @@ export class ServiceStationsService {
    */
   async setProductStations(productId: number, dto: SetProductStationsDto) {
     const product = await this.assertServiceProduct(productId);
+    const owner = this.bookingOffer
+      ? await this.prisma.service_stations.findFirst({
+          where: { store_id: this.storeId, booking_product_id: productId },
+          select: { name: true },
+        })
+      : null;
+    if (owner) throw stationProductLocked(owner.name);
     const ids = dto.station_ids;
     if (ids.length) {
       const stations = await this.prisma.service_stations.findMany({
@@ -643,7 +695,9 @@ export class ServiceStationsService {
 
   async setServices(id: number, dto: SetStationServicesDto) {
     const station = await this.findOne(id);
-    const ids = dto.product_ids;
+    // QUI-1413: its own booking service is not part of the list the store chooses.
+    const own = station.is_bookable ? station.booking_product_id : null;
+    const ids = own ? [...new Set([...dto.product_ids, own])] : dto.product_ids;
     const products = ids.length
       ? await this.prisma.products.findMany({
           where: { id: { in: ids }, store_id: this.storeId },
@@ -656,6 +710,13 @@ export class ServiceStationsService {
     if (products.some((product) => product.product_type !== 'service')) {
       throw new BadRequestException('Las estaciones solo pueden asignarse a productos de tipo servicio');
     }
+    const foreign = this.bookingOffer && ids.length
+      ? await this.prisma.service_stations.findFirst({
+          where: { store_id: this.storeId, booking_product_id: { in: ids, ...(own ? { not: own } : {}) } },
+          select: { name: true },
+        })
+      : null;
+    if (foreign) throw stationProductLocked(foreign.name);
     for (const product of products) {
       assertDurationFitsBlocks(product, [station]);
     }
@@ -672,7 +733,7 @@ export class ServiceStationsService {
   }
 
   async setProviders(id: number, dto: SetStationProvidersDto) {
-    await this.findOne(id);
+    const station = await this.findOne(id);
     const ids = dto.provider_ids;
     const providers = ids.length
       ? await this.prisma.service_providers.findMany({
@@ -692,15 +753,19 @@ export class ServiceStationsService {
         });
       }
     });
+    if (station.is_bookable && station.booking_product_id) {
+      await this.bookingOffer?.linkStaff(id, station.booking_product_id);
+    }
     return this.findOne(id);
   }
 
   async deactivate(id: number) {
-    await this.findOne(id);
+    const station = await this.findOne(id);
     await this.prisma.service_stations.updateMany({
       where: { id, store_id: this.storeId },
       data: { status: 'inactive', updated_at: new Date() },
     });
+    await this.bookingOffer?.refreshState(station.booking_product_id);
     return this.findOne(id);
   }
 
@@ -750,6 +815,8 @@ export class ServiceStationsService {
       });
       await tx.service_stations.delete({ where: { store_id_id: { store_id: this.storeId, id } } });
     });
+    // Hidden, not deleted: its past bookings and reports keep their service.
+    await this.bookingOffer?.refreshState(station.booking_product_id);
     return station;
   }
 

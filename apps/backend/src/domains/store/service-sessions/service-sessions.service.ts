@@ -47,6 +47,7 @@ import { getSettledOrderAmount } from '../payments/services/payment-validator.se
 import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid, paymentsKept } from '../reservations/booking-order-paid.util';
 import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
 import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
+import { termsBelongTo, termsRateWindows, withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
 import { STATION_CHARGE_SELECT, depositCoveredValueCents, stationBookingCharge, stationDepositMinimumCents, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
@@ -353,11 +354,15 @@ export class ServiceSessionsService {
     const autoPicked = !bookingAllocation && !dto.station_id;
     // Without a station, the early guard above guarantees a service to pick one with.
     const stationId = bookingAllocation?.station_id ?? dto.station_id ?? await this.pickWalkInStation(storeId, productId!, providerId, dto.planned_end_at, now, excludedStationIds, dto.product_variant_id);
-    const station = await this.prisma.service_stations.findFirst({
-      where: { id: stationId, store_id: storeId, status: 'active', capacity: 1 },
+    // QUI-1413: a booking of the station's own service is attended with the conditions it was made with,
+    // even if the station stopped taking bookings since then.
+    const bookingTerms = termsBelongTo(bookingAllocation?.station_terms, booking?.product_id) ? bookingAllocation!.station_terms : null;
+    const liveStation = await this.prisma.service_stations.findFirst({
+      where: { id: stationId, store_id: storeId, ...(bookingTerms ? {} : { status: 'active' as const }), capacity: 1 },
       select: {
         id: true,
         name: true,
+        booking_product_id: true,
         // deposit_policy / deposit_amount come with STATION_CHARGE_SELECT below.
         deposit_exhausted_policy: true,
         leftover_policy: true,
@@ -376,6 +381,7 @@ export class ServiceSessionsService {
         rental_at_start_same_account: true,
       },
     });
+    const station = liveStation && withStationTerms(liveStation, bookingTerms);
     // Paquete estaciones: a booking-only station is never opened as a walk-in.
     if (station && !booking && station.booking_only) {
       throw new VendixHttpException(ErrorCodes.STATION_001, 'Esta estación solo se usa con reserva. Agéndala desde Reservas.');
@@ -385,7 +391,15 @@ export class ServiceSessionsService {
       // A station with no linked service at all is used for its space only (cava / mesa VIP): it can never
       // demand a service it does not offer, so the walk-in opens without one instead of a dead-end 400.
       const linkedService = station && !station.service_optional
-        ? await this.prisma.service_station_services.findFirst({ where: { store_id: storeId, station_id: stationId }, select: { id: true } })
+        ? await this.prisma.service_station_services.findFirst({
+            where: {
+              store_id: storeId,
+              station_id: stationId,
+              // Its own booking service is the station itself, not one the walk-in must choose.
+              ...(station.booking_product_id ? { product_id: { not: station.booking_product_id } } : {}),
+            },
+            select: { id: true },
+          })
         : null;
       if (!station || resolveStationUsageRules(station, { hasActiveProviders: false, hasServices: Boolean(linkedService) }).service_required) {
         throw new VendixHttpException(ErrorCodes.STATION_001, 'El walk-in requiere un servicio.');
@@ -423,7 +437,7 @@ export class ServiceSessionsService {
     }
     // El servicio tiene que estar asignado a la estación (reserva o walk-in) y,
     // para un walk-in, activo en el catálogo.
-    if (product && (!stationService || (!bookingAllocation && product.state !== 'active'))) {
+    if (product && ((!stationService && !bookingTerms) || (!bookingAllocation && product.state !== 'active'))) {
       throw new VendixHttpException(ErrorCodes.STATION_001, 'El servicio no está activo para esta estación.');
     }
     const customerId = booking?.customer_id ?? dto.customer_id ?? null;
@@ -502,7 +516,7 @@ export class ServiceSessionsService {
     // station never reprices an open session. A station without the new columns = legacy session.
     const hasTimeRate = (station.rental_block_minutes ?? 0) > 0 && Number(station.rental_block_price ?? 0) > 0;
     const windowRows = station.rental_billing_mode && hasTimeRate
-      ? await this.prisma.service_station_rate_windows.findMany({
+      ? termsRateWindows(bookingTerms) ?? await this.prisma.service_station_rate_windows.findMany({
           where: { store_id: storeId, station_id: stationId, is_active: true },
           orderBy: [{ weekday: 'asc' }, { block_order: 'asc' }],
           select: { weekday: true, start_time: true, end_time: true, block_price: true },
