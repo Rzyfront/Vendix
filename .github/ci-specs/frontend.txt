@@ -326,6 +326,7 @@
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
+**/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
 **/organization/shared/components/org-fiscal-scope-selector.component.spec.ts
 **/organization/stores/stores.component.spec.ts
@@ -609,6 +610,8 @@
 **/shared/components/date-range-picker/date-range-picker.component.spec.ts
 **/shared/components/dialog/dialog.service.confirm-choice.spec.ts
 **/shared/components/dian/dian-numbering-range-panel/dian-numbering-range-panel.component.spec.ts
+**/shared/components/dian/dian-resolution-form/dian-resolution-form.component.spec.ts
+**/shared/components/dian/note-prefix-notice/note-prefix-notice.component.spec.ts
 **/shared/components/dropdown/dropdown.component.spec.ts
 **/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts
 **/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts
