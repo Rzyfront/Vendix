@@ -8,7 +8,7 @@ import {
   BANK_GUIDE_STEP_PARAM,
   BankGuideProgress,
   connectionOverview,
-  noticeProblem,
+  currentProblem,
   readyRequestedBanks,
 } from '../../interfaces/bank-guide.interface';
 import { AssistantSettings, AssistantTestResult } from '../../interfaces/payment-assistant.interface';
@@ -72,7 +72,7 @@ export class BankConnectionStripComponent {
   readonly problem = computed(() => {
     const latest = this.latest();
     if (this.overview()?.state === 'connected' && latest?.state === 'discarded') return null;
-    return noticeProblem(latest);
+    return currentProblem(this.guide(), latest);
   });
   readonly params = computed(() => ({
     [BANK_GUIDE_STEP_PARAM]: this.problem()?.step ?? this.overview()?.step ?? 1,

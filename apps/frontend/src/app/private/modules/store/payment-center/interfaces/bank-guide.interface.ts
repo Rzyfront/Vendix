@@ -15,6 +15,13 @@ export interface BankGuideProgress {
   alerts_ready: boolean;
   forwarding_confirmed: boolean;
   requested_banks: string[];
+  /** When the connection was corrected: mails from before no longer tell how it is. */
+  changed_at: string | null;
+  /** Latest accepted notice, of any bank and of the chosen one. */
+  accepted_at: string | null;
+  bank_accepted_at: string | null;
+  /** The latest notice of the bank was not accepted. */
+  refused: { reason: string; received_at: string } | null;
 }
 
 export type BankGuideUpdate = Partial<{
@@ -67,11 +74,47 @@ export function guessMailProvider(email: string | null | undefined): MailProvide
   return null;
 }
 
-/** A notice reached the CURRENT Vendix address (a changed address has to be connected again). */
-export function hasReceivedNotice(s: AssistantSettings): boolean {
-  if (!s.last_notice_at) return false;
+/** The notice, if it reached the CURRENT Vendix address (a changed address has to be connected again). */
+export function currentNotice(s: AssistantSettings, receivedAt: string | null): string | null {
+  if (!receivedAt) return null;
   const rotated = s.mailbox.rotated_at ? new Date(s.mailbox.rotated_at).getTime() : 0;
-  return new Date(s.last_notice_at).getTime() >= rotated;
+  return new Date(receivedAt).getTime() >= rotated ? receivedAt : null;
+}
+
+/** Accepted, or from a bank whose signature Vendix cannot check yet (a person reviews those). */
+export function acceptedNotice(result: AssistantTestResult): boolean {
+  return result.state === 'notice' && (result.trusted || result.untrusted_reason === 'signer_pending');
+}
+
+/** The latest notice of the bank was refused: how to fix it. Mails from before a correction do not count. */
+export function refusalProblem(guide: BankGuideProgress | null, latest: AssistantTestResult | null): NoticeProblem | null {
+  if (latest?.state === 'notice') {
+    return acceptedNotice(latest) || isOld(guide, latest.received_at) ? null : refusedText(latest.untrusted_reason);
+  }
+  return guide?.refused ? refusedText(guide.refused.reason) : null;
+}
+
+/** What to explain now: a refused notice first, because it is what stops the connection. */
+export function currentProblem(guide: BankGuideProgress | null, latest: AssistantTestResult | null): NoticeProblem | null {
+  const refused = refusalProblem(guide, latest);
+  if (refused || !latest || !('received_at' in latest) || isOld(guide, latest.received_at)) return refused;
+  return noticeProblem(latest);
+}
+
+function isOld(guide: BankGuideProgress | null, receivedAt: string): boolean {
+  return !!guide?.changed_at && new Date(receivedAt).getTime() <= new Date(guide.changed_at).getTime();
+}
+
+const plain = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+/** Some chosen account can be of this bank: only the ones that name another bank are left out. */
+export function hasAccountOfBank(s: AssistantSettings, bank: string | null): boolean {
+  if (!s.destination_bank_account_ids.length) return false;
+  if (!bank || !s.destination_accounts.length) return true;
+  return s.destination_accounts.some((account) => {
+    const named = s.supported_banks.filter((b) => plain(account.bank_name ?? '').includes(plain(b.name)));
+    return !named.length || named.some((b) => b.key === bank);
+  });
 }
 
 /** One clear state for the whole connection, with the step that fixes it. */
@@ -102,7 +145,12 @@ export function connectionOverview(
   if (!s.destination_bank_account_ids.length) return missing('Falta la cuenta', GUIDE_STEP.account);
   if (!s.authorized_forwarder_email) return missing('Falta el correo', GUIDE_STEP.mail);
 
-  if (!hasReceivedNotice(s)) {
+  // Notices arrive but are refused: that is not a working connection.
+  const refused = refusalProblem(guide, latest);
+  if (refused?.step) return missing('Los avisos no se aceptan', refused.step);
+
+  const received = currentNotice(s, guide ? guide.accepted_at : s.last_notice_at);
+  if (!received) {
     if (!guide?.forwarding_confirmed) {
       const provider = guide?.mail_provider ?? guessMailProvider(s.authorized_forwarder_email);
       const label =
@@ -114,11 +162,7 @@ export function connectionOverview(
     return { state: 'waiting', label: 'Esperando el primer aviso', step: GUIDE_STEP.test, action: 'Hacer la prueba', variant: 'info' };
   }
 
-  // Notices arrive but are refused: that is not a working connection.
-  const refused = latest?.state === 'notice' ? noticeProblem(latest) : null;
-  if (refused?.step) return missing('Los avisos no se aceptan', refused.step);
-
-  const days = Math.floor((now - new Date(s.last_notice_at as string).getTime()) / DAY_MS);
+  const days = Math.floor((now - new Date(received).getTime()) / DAY_MS);
   if (days >= 1) {
     return {
       state: 'quiet',
@@ -138,24 +182,26 @@ export interface NoticeProblem {
   step: number | null;
 }
 
+function refusedText(reason: string | null | undefined): NoticeProblem {
+  if (reason === 'forwarder_not_authorized') {
+    return {
+      title: 'Llegó un aviso del banco, pero desde otro correo',
+      fix: 'El reenvío salió de un correo distinto al que autorizaste. Corrige el correo autorizado o haz el reenvío desde el correo correcto.',
+      step: GUIDE_STEP.mail,
+    };
+  }
+  return {
+    title: 'Llegó un aviso, pero no pudimos comprobar que lo envió el banco',
+    fix: 'Suele pasar cuando el correo se modifica o se reenvía a mano. Revisa que el reenvío sea automático, con el filtro o la regla de este paso.',
+    step: GUIDE_STEP.forwarding,
+  };
+}
+
 /** Why the latest mail was not accepted and how to fix it; `null` when there is nothing to explain. */
 export function noticeProblem(result: AssistantTestResult | null): NoticeProblem | null {
   if (!result) return null;
   if (result.state === 'notice') {
-    if (!result.trusted && result.untrusted_reason === 'forwarder_not_authorized') {
-      return {
-        title: 'Llegó un aviso del banco, pero desde otro correo',
-        fix: 'El reenvío salió de un correo distinto al que autorizaste. Corrige el correo autorizado o haz el reenvío desde el correo correcto.',
-        step: GUIDE_STEP.mail,
-      };
-    }
-    if (!result.trusted && result.untrusted_reason === 'unsigned') {
-      return {
-        title: 'Llegó un aviso, pero no pudimos comprobar que lo envió el banco',
-        fix: 'Suele pasar cuando el correo se modifica o se reenvía a mano. Revisa que el reenvío sea automático, con el filtro o la regla de este paso.',
-        step: GUIDE_STEP.forwarding,
-      };
-    }
+    if (!acceptedNotice(result)) return refusedText(result.untrusted_reason);
     if (!result.readable) {
       return {
         title: 'Llegó un aviso que no pudimos leer',
@@ -197,8 +243,6 @@ export function noticeProblem(result: AssistantTestResult | null): NoticeProblem
       };
   }
 }
-
-const plain = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
 /** Banks the store asked for that can be connected now. */
 export function readyRequestedBanks(s: AssistantSettings, guide: BankGuideProgress | null): string[] {

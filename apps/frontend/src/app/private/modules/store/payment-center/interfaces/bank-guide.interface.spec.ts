@@ -3,7 +3,9 @@ import {
   BankGuideProgress,
   GUIDE_STEP,
   connectionOverview,
+  currentProblem,
   guessMailProvider,
+  hasAccountOfBank,
   noticeProblem,
   readyRequestedBanks,
 } from './bank-guide.interface';
@@ -33,6 +35,10 @@ const guide = (over: Partial<BankGuideProgress> = {}): BankGuideProgress => ({
   alerts_ready: true,
   forwarding_confirmed: false,
   requested_banks: [],
+  changed_at: null,
+  accepted_at: null,
+  bank_accepted_at: null,
+  refused: null,
   ...over,
 });
 
@@ -74,6 +80,34 @@ describe('Conectar mi banco · estado de la conexión (QUI-1447)', () => {
     expect(connectionOverview(settings(), null, latest, NOW)).toEqual(
       jasmine.objectContaining({ label: 'Los avisos no se aceptan', step: GUIDE_STEP.mail }),
     );
+  });
+
+  it('a refused notice still counts after a discarded mail, until the connection is corrected', () => {
+    const at = '2026-12-27T14:00:00Z';
+    const g = guide({ accepted_at: '2026-12-27T10:00:00Z', refused: { reason: 'forwarder_not_authorized', received_at: at } });
+    expect(connectionOverview(settings(), g, refused('spam'), NOW).label).toBe('Los avisos no se aceptan');
+    expect(currentProblem(g, refused('spam'))?.step).toBe(GUIDE_STEP.mail);
+    const fixed = guide({ changed_at: '2026-12-27T14:10:00Z', forwarding_confirmed: true });
+    expect(connectionOverview(settings(), fixed, null, NOW).label).toBe('Esperando el primer aviso');
+    expect(currentProblem(fixed, refused('manual_forward'))).toBeNull();
+  });
+
+  it('a bank whose signature cannot be checked yet is not a refusal', () => {
+    const latest: AssistantTestResult = {
+      state: 'notice', notice_id: 1, bank: 'nequi', bank_name: 'Nequi', readable: true, trusted: false,
+      untrusted_reason: 'signer_pending', received_at: '2026-12-27T14:00:00Z',
+    };
+    const g = guide({ bank: 'nequi', accepted_at: '2026-12-27T14:00:00Z' });
+    expect(connectionOverview(settings(), g, latest, NOW).label).toBe('Conectado');
+    expect(currentProblem(g, latest)).toBeNull();
+  });
+
+  it('the account of another bank does not complete the step, one with an unknown bank name does', () => {
+    const account = (bank_name: string) =>
+      settings({ destination_accounts: [{ id: 3, name: 'Principal', bank_name, last4: '1234' }] } as Partial<AssistantSettings>);
+    expect(hasAccountOfBank(account('Bancolombia'), 'nequi')).toBeFalse();
+    expect(hasAccountOfBank(account('Bancolombia'), 'bancolombia')).toBeTrue();
+    expect(hasAccountOfBank(account('Nombre del titular'), 'nequi')).toBeTrue();
   });
 
   it('starts from the first step, or where the person left off', () => {

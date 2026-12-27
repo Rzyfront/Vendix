@@ -42,7 +42,8 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
   async function open(opts: { step?: number; settings?: Partial<AssistantSettings>; guide?: Partial<BankGuideProgress>; canEdit?: boolean } = {}) {
     let current = settings(opts.settings);
     let guide: BankGuideProgress = {
-      bank: 'bancolombia', step: null, mail_provider: 'gmail', alerts_ready: true, forwarding_confirmed: false, requested_banks: [], ...opts.guide,
+      bank: 'bancolombia', step: null, mail_provider: 'gmail', alerts_ready: true, forwarding_confirmed: false, requested_banks: [],
+      changed_at: null, accepted_at: null, bank_accepted_at: null, refused: null, ...opts.guide,
     };
     api = jasmine.createSpyObj<PaymentAssistantService>('PaymentAssistantService', [
       'settings', 'update', 'bankGuide', 'updateBankGuide', 'bankGuideImages', 'gmailCode', 'testResult',
@@ -165,6 +166,75 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     await page.createAccount();
     expect(center.createBankAccount).toHaveBeenCalledOnceWith({ name: 'Bancolombia', bank_name: 'Bancolombia', account_number: '000-005678' });
     expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] });
+  });
+
+  it('without a chosen bank no account is created: the bank is asked first', async () => {
+    const page = await open({ step: 2, guide: { bank: null }, settings: { destination_bank_account_ids: [], destination_accounts: [] } });
+    page.accounts.set([]);
+    await settle();
+    expect(text()).toContain('Primero elige tu banco');
+    expect(text()).not.toContain('Cuenta nueva de');
+    expect(fixture?.nativeElement.querySelector('form')).toBeNull();
+    page.accountForm.setValue({ name: '', account_number: '000-005678' });
+    await page.createAccount();
+    expect(center.createBankAccount).not.toHaveBeenCalled();
+    await page.chooseBank('bancolombia');
+    await settle();
+    expect(text()).toContain('Cuenta nueva de Bancolombia');
+  });
+
+  const refusedNotice = {
+    state: 'notice' as const, notice_id: 9, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: false,
+    untrusted_reason: 'forwarder_not_authorized', received_at: NOTICE_AT, since: NOTICE_AT,
+  };
+
+  it('a refused notice does not pass the test, and correcting the mail clears it', async () => {
+    const page = await open({ step: 5, guide: { mail_provider: 'outlook', forwarding_confirmed: true } });
+    api.testResult.and.returnValue(of(refusedNotice));
+    page.goTo(GUIDE_STEP.test);
+    await settle();
+    expect(text()).toContain('desde otro correo');
+    expect(fixture?.nativeElement.querySelector('[data-testid="test-notice"]')).toBeNull();
+    expect(page.listening()).toBeTrue();
+    expect(page.done()[GUIDE_STEP.forwarding]).toBeFalse();
+    expect(page.done()[GUIDE_STEP.test]).toBeFalse();
+    api.testResult.and.returnValue(of({ state: 'waiting', since: NOTICE_AT }));
+    page.goTo(GUIDE_STEP.mail);
+    page.emailCtrl.setValue('otro@gmail.com');
+    await page.saveEmail();
+    await settle();
+    expect(api.updateBankGuide).toHaveBeenCalledWith({ mail_provider: 'outlook', forwarding_confirmed: false });
+    expect(page.problem()).toBeNull();
+    page.goTo(GUIDE_STEP.test);
+    await settle();
+    expect(page.listening()).toBeTrue();
+  });
+
+  it('a notice of the bank already connected does not complete the new one', async () => {
+    const page = await open({ step: 5, guide: { bank: 'nequi', mail_provider: 'outlook', alerts_ready: false, accepted_at: NOTICE_AT } });
+    expect(page.done()[GUIDE_STEP.alerts]).toBeFalse();
+    expect(page.done()[GUIDE_STEP.forwarding]).toBeFalse();
+    api.testResult.and.returnValue(of({ ...refusedNotice, trusted: true, untrusted_reason: null }));
+    page.goTo(GUIDE_STEP.test);
+    await settle();
+    expect(page.testNotice()).toBeNull();
+    expect(page.listening()).toBeTrue();
+  });
+
+  it('the steps are sent by WhatsApp only when they carry the address', async () => {
+    const page = await open({ step: 3, settings: { mailbox: { address: null, rotated_at: null } } });
+    expect(page.whatsappUrl()).toBeNull();
+    page.settings.set(settings());
+    expect(decodeURIComponent(page.whatsappUrl() ?? '')).toContain(ADDRESS);
+  });
+
+  it('who only reads cannot search for the Gmail code', async () => {
+    const page = await open({ step: 5, canEdit: false });
+    expect(text()).toContain('Todavía no llega el código');
+    expect(text()).not.toContain('Buscar de nuevo');
+    page.listenAgain();
+    expect(page.listening()).toBeFalse();
+    expect(api.testResult).not.toHaveBeenCalled();
   });
 
   it('the mail is saved once as the authorized one and turns the mailbox on', async () => {

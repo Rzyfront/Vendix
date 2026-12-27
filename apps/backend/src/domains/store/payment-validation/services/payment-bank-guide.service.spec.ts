@@ -4,7 +4,17 @@ import { BANK_GUIDE_IMAGES_PREFIX, PaymentBankGuideService } from './payment-ban
 describe('PaymentBankGuideService (QUI-1447)', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  function build(initial: Record<string, unknown> | null = null) {
+  type Notice = { bank: string; status_reason: string | null; received_at: Date; status?: string };
+
+  /** Applies the filters the service uses, over the notices of the store (newest first). */
+  const matches = (notice: Notice, where: any): boolean =>
+    (notice.status ?? 'untrusted') !== where.status.not &&
+    (!where.received_at || notice.received_at > where.received_at.gt) &&
+    (!where.bank || notice.bank === where.bank) &&
+    (!where.OR ||
+      where.OR.some((o: any) => notice.status_reason === o.status_reason && (!o.bank || o.bank.in.includes(notice.bank))));
+
+  function build(initial: Record<string, unknown> | null = null, notices: Notice[] = []) {
     mockRequestContext({ store_id: 7, organization_id: 1 });
     const state: { row: any } = { row: initial };
     const upsert = jest.fn(async ({ create, update }: any) => {
@@ -12,6 +22,12 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
     });
     const prisma: any = {
       payment_assistant_settings: { findFirst: jest.fn(async () => state.row) },
+      bank_payment_notices: {
+        findFirst: jest.fn(async ({ where }: any) => {
+          expect(where.store_id).toBe(7);
+          return notices.find((notice) => matches(notice, where)) ?? null;
+        }),
+      },
       $transaction: jest.fn(async (fn: any) => fn({ payment_assistant_settings: { upsert } })),
     };
     const s3: any = { listObjectsPage: jest.fn(), signUrl: jest.fn(async (key: string) => `https://signed.example/${key}`) };
@@ -24,6 +40,7 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
     const { service, upsert } = build();
     expect(await service.get()).toEqual({
       bank: null, step: null, mail_provider: null, alerts_ready: false, forwarding_confirmed: false, requested_banks: [],
+      changed_at: null, accepted_at: null, bank_accepted_at: null, refused: null,
     });
     await service.update({ bank: 'bancolombia', step: 2 });
     expect(upsert).toHaveBeenCalledWith({
@@ -55,6 +72,41 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
     await service.update({ bank: 'bancolombia', alerts_ready: true, forwarding_confirmed: true });
     expect(await service.update({ bank: 'bancolombia' })).toMatchObject({ alerts_ready: true, forwarding_confirmed: true });
     expect(await service.update({ bank: 'nequi' })).toMatchObject({ alerts_ready: false, forwarding_confirmed: false });
+  });
+
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000);
+
+  it('a refused notice is not a working connection, even if a discarded mail arrives later', async () => {
+    const notices: Notice[] = [
+      { bank: 'bancolombia', status_reason: 'not_bank_sender', status: 'discarded', received_at: at(1) },
+      { bank: 'bancolombia', status_reason: 'forwarder_not_authorized', received_at: at(5) },
+    ];
+    const { service } = build(connected(), notices);
+    expect(await service.get()).toMatchObject({
+      accepted_at: null,
+      refused: { reason: 'forwarder_not_authorized', received_at: notices[1].received_at.toISOString() },
+    });
+    // Corrected: what arrived before no longer counts, until a new notice proves it.
+    expect(await service.update({ forwarding_confirmed: true })).toMatchObject({ accepted_at: null, refused: null });
+    notices.unshift({ bank: 'bancolombia', status_reason: null, received_at: at(-1) });
+    expect((await service.get()).accepted_at).toBe(notices[0].received_at.toISOString());
+  });
+
+  it('confirming again a connection that works keeps it working; changing the mail does not', async () => {
+    const { service } = build(connected(), [{ bank: 'bancolombia', status_reason: null, received_at: at(5) }]);
+    expect(await service.update({ forwarding_confirmed: true })).toMatchObject({ changed_at: null, accepted_at: expect.any(String) });
+    expect(await service.update({ forwarding_confirmed: false })).toMatchObject({ accepted_at: null });
+  });
+
+  it('a notice of the first bank does not prove the second one', async () => {
+    const { service } = build(connected(), [{ bank: 'bancolombia', status_reason: null, received_at: at(5) }]);
+    expect(await service.update({ bank: 'nequi' })).toMatchObject({ accepted_at: expect.any(String), bank_accepted_at: null });
+    expect((await service.update({ bank: 'bancolombia' })).bank_accepted_at).not.toBeNull();
+  });
+
+  it('ignores an empty list of requested banks sent as null', async () => {
+    const { service } = build(connected());
+    expect((await service.update({ requested_banks: null as any })).requested_banks).toEqual([]);
   });
 
   it('replaces illustrations with the uploaded images, by name, and ignores other files', async () => {

@@ -70,7 +70,9 @@
               } @else {
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <p class="text-sm text-text-secondary">Todavía no llega el código.</p>
-                  <app-button variant="outline" size="sm" (clicked)="listenAgain()">Buscar de nuevo</app-button>
+                  @if (canEdit()) {
+                    <app-button variant="outline" size="sm" (clicked)="listenAgain()">Buscar de nuevo</app-button>
+                  }
                 </div>
               }
             </div>
@@ -242,7 +244,9 @@
                   </div>
 
                   @if (canEdit()) {
-                    @if (addingAccount() || !accounts().length) {
+                    @if ((addingAccount() || !accounts().length) && !chosenBankName()) {
+                      <div class="mt-4"><ng-container [ngTemplateOutlet]="needsBank" /></div>
+                    } @else if (addingAccount() || !accounts().length) {
                       <form [formGroup]="accountForm" (ngSubmit)="createAccount()" class="mt-4 space-y-3 rounded-xl border border-border p-4">
                         <p class="text-sm font-semibold text-text-primary">Cuenta nueva de {{ bankName() }}</p>
                         <app-input
@@ -409,7 +413,7 @@
                     </div>
                     <div class="flex min-h-[52px] items-center gap-3 px-4 py-2">
                       <dt class="w-24 shrink-0 text-text-secondary">Último aviso</dt>
-                      <dd class="min-w-0 flex-1 font-medium">{{ done()[STEP.test] ? formatDate(s.last_notice_at) : 'Aún no llega ninguno' }}</dd>
+                      <dd class="min-w-0 flex-1 font-medium">{{ receivedAt() ? formatDate(receivedAt()) : refused() ? 'El último no se aceptó' : 'Aún no llega ninguno' }}</dd>
                       @if (canEdit()) { <app-button variant="ghost" size="sm" (clicked)="goTo(STEP.test)">Probar</app-button> }
                     </div>
                   </dl>
@@ -436,7 +440,7 @@
               @if (canEdit()) {
                 @switch (step()) {
                   @case (STEP.account) {
-                    <app-button variant="primary" [disabled]="!done()[STEP.account] || saving()" (clicked)="goTo(STEP.alerts)">Continuar</app-button>
+                    <app-button variant="primary" [disabled]="!s.destination_bank_account_ids.length || saving()" (clicked)="goTo(STEP.alerts)">Continuar</app-button>
                   }
                   @case (STEP.alerts) {
                     <app-button variant="primary" [disabled]="!bank()" [loading]="saving()" (clicked)="confirmAlerts()">Ya las activé</app-button>

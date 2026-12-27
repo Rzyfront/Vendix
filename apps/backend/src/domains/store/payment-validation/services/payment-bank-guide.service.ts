@@ -4,6 +4,7 @@ import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { S3Service } from '../../../../common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { SUPPORTED_BANKS, signerPending, supportedBank } from '../payment-validation.types';
 import type { BankGuideMailProvider, UpdateBankGuideDto } from '../dto/bank-guide.dto';
 
 /**
@@ -24,6 +25,8 @@ interface StoredGuide {
   alerts_ready?: boolean;
   /** Dirección y correo para los que se confirmó el reenvío: si alguno cambia, hay que rehacerlo. */
   forwarding_for?: string | null;
+  /** Cuándo se corrigió la conexión: lo que llegó antes ya no dice cómo está. */
+  changed_at?: string;
   requested_banks?: string[];
 }
 
@@ -34,7 +37,24 @@ export interface BankGuideProgress {
   alerts_ready: boolean;
   forwarding_confirmed: boolean;
   requested_banks: string[];
+  changed_at: string | null;
+  /** Último aviso aceptado de cualquier banco, y del banco elegido en la guía. */
+  accepted_at: string | null;
+  bank_accepted_at: string | null;
+  /** El último aviso del banco no se aceptó, y por qué. */
+  refused: { reason: string; received_at: string } | null;
 }
+
+type NoticeFacts = Pick<BankGuideProgress, 'accepted_at' | 'bank_accepted_at' | 'refused'>;
+
+interface NoticeRow {
+  bank: string | null;
+  status_reason: string | null;
+  received_at: Date;
+}
+
+/** Bancos cuya firma aún no se puede comprobar: sus avisos llegan bien y los revisa una persona. */
+const SIGNER_PENDING_BANKS = SUPPORTED_BANKS.filter(signerPending).map((bank) => bank.key);
 
 interface GuideRow {
   connection_guide: unknown;
@@ -82,7 +102,44 @@ export class PaymentBankGuideService {
       : null;
   }
 
-  private view(row: GuideRow | null, guide: StoredGuide): BankGuideProgress {
+  private accepted(notice: NoticeRow): boolean {
+    return !notice.status_reason || (notice.status_reason === 'unsigned' && signerPending(supportedBank(notice.bank)));
+  }
+
+  /** Lo que dicen los avisos recibidos desde la última corrección. Los descartados no cuentan. */
+  private async noticeFacts(storeId: number, guide: StoredGuide): Promise<NoticeFacts> {
+    const latest = (where: Record<string, unknown> = {}): Promise<NoticeRow | null> =>
+      this.prisma.bank_payment_notices.findFirst({
+        where: {
+          store_id: storeId,
+          status: { not: 'discarded' },
+          ...(guide.changed_at ? { received_at: { gt: new Date(guide.changed_at) } } : {}),
+          ...where,
+        },
+        orderBy: [{ received_at: 'desc' }, { id: 'desc' }],
+        select: { bank: true, status_reason: true, received_at: true },
+      });
+    const acceptedOnly = {
+      OR: [{ status_reason: null }, { status_reason: 'unsigned', bank: { in: SIGNER_PENDING_BANKS } }],
+    };
+    const last = await latest();
+    const refused = last && !this.accepted(last) ? last : null;
+    const accepted = refused ? await latest(acceptedOnly) : last;
+    const ofBank =
+      !accepted || !guide.bank || accepted.bank === guide.bank
+        ? accepted
+        : await latest({ ...acceptedOnly, bank: guide.bank });
+    const iso = (notice: NoticeRow | null) => (notice ? new Date(notice.received_at).toISOString() : null);
+    return {
+      accepted_at: iso(accepted),
+      bank_accepted_at: iso(ofBank),
+      refused: refused
+        ? { reason: refused.status_reason as string, received_at: new Date(refused.received_at).toISOString() }
+        : null,
+    };
+  }
+
+  private view(row: GuideRow | null, guide: StoredGuide, facts: NoticeFacts): BankGuideProgress {
     const key = this.forwardingKey(row);
     return {
       bank: guide.bank ?? null,
@@ -91,12 +148,16 @@ export class PaymentBankGuideService {
       alerts_ready: guide.alerts_ready === true,
       forwarding_confirmed: key !== null && guide.forwarding_for === key,
       requested_banks: guide.requested_banks ?? [],
+      changed_at: guide.changed_at ?? null,
+      ...facts,
     };
   }
 
   async get(): Promise<BankGuideProgress> {
-    const row = await this.load(this.getStoreId());
-    return this.view(row, this.stored(row));
+    const storeId = this.getStoreId();
+    const row = await this.load(storeId);
+    const guide = this.stored(row);
+    return this.view(row, guide, await this.noticeFacts(storeId, guide));
   }
 
   async update(dto: UpdateBankGuideDto): Promise<BankGuideProgress> {
@@ -116,8 +177,12 @@ export class PaymentBankGuideService {
     if (dto.alerts_ready !== undefined) guide.alerts_ready = dto.alerts_ready;
     if (dto.forwarding_confirmed !== undefined) {
       guide.forwarding_for = dto.forwarding_confirmed ? this.forwardingKey(row) : null;
+      // Se corrigió algo: los avisos anteriores ya no prueban nada. Confirmar de
+      // nuevo una conexión que ya funciona no la pone en duda.
+      const facts = dto.forwarding_confirmed ? await this.noticeFacts(storeId, guide) : null;
+      if (!facts?.accepted_at || facts.refused) guide.changed_at = new Date().toISOString();
     }
-    if (dto.requested_banks !== undefined) {
+    if (dto.requested_banks) {
       guide.requested_banks = [...new Set(dto.requested_banks.map((name) => name.trim()).filter(Boolean))];
     }
     // Mismo patrón de guardado que la configuración: la fila nace con todo apagado.
@@ -128,7 +193,7 @@ export class PaymentBankGuideService {
         update: { connection_guide: guide },
       }),
     );
-    return this.view(row, guide);
+    return this.view(row, guide, await this.noticeFacts(storeId, guide));
   }
 
   /** Imágenes subidas por Vendix, por nombre de ilustración. Sin ellas (o si falla) se usan las incluidas. */

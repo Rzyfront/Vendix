@@ -28,10 +28,13 @@ import {
   GUIDE_STEP,
   GUIDE_STEPS,
   MailProvider,
+  acceptedNotice,
   connectionOverview,
+  currentNotice,
+  currentProblem,
   guessMailProvider,
-  hasReceivedNotice,
-  noticeProblem,
+  hasAccountOfBank,
+  refusalProblem,
 } from '../../interfaces/bank-guide.interface';
 import {
   ASSISTANT_TEST_MAX_MS,
@@ -52,6 +55,10 @@ const EMPTY_GUIDE: BankGuideProgress = {
   alerts_ready: false,
   forwarding_confirmed: false,
   requested_banks: [],
+  changed_at: null,
+  accepted_at: null,
+  bank_accepted_at: null,
+  refused: null,
 };
 /** The Gmail step is long: it listens for the code longer than a test. */
 const GMAIL_LISTEN_MS = 30 * 60_000;
@@ -130,9 +137,11 @@ export class BankGuidePageComponent {
   readonly address = computed(() => this.settings()?.mailbox.address ?? null);
   readonly current = computed(() => GUIDE_STEPS[this.step() - 1]);
   readonly bank = computed<GuideBank | null>(() => GUIDE_BANKS[this.guide().bank ?? ''] ?? null);
-  readonly bankName = computed(
-    () => this.settings()?.supported_banks.find((b) => b.key === this.guide().bank)?.name ?? 'tu banco',
+  /** `null` until a bank is chosen: an account is never created without its real bank. */
+  readonly chosenBankName = computed(
+    () => this.settings()?.supported_banks.find((b) => b.key === this.guide().bank)?.name ?? null,
   );
+  readonly bankName = computed(() => this.chosenBankName() ?? 'tu banco');
   readonly activeBanks = computed(
     () => this.settings()?.supported_banks.filter((b) => b.status === 'active' && !!GUIDE_BANKS[b.key]) ?? [],
   );
@@ -146,7 +155,13 @@ export class BankGuidePageComponent {
     const s = this.settings();
     return s ? connectionOverview(s, this.guide(), this.latest()) : null;
   });
-  readonly problem = computed(() => noticeProblem(this.latest()));
+  readonly problem = computed(() => currentProblem(this.guide(), this.latest()));
+  readonly refused = computed(() => !!refusalProblem(this.guide(), this.latest()));
+  /** Latest accepted notice of the chosen bank. */
+  readonly receivedAt = computed(() => {
+    const s = this.settings();
+    return s && this.mailOn() ? currentNotice(s, this.guide().bank_accepted_at) : null;
+  });
   readonly provider = computed<MailProvider>(
     () => this.guide().mail_provider ?? guessMailProvider(this.settings()?.authorized_forwarder_email) ?? 'gmail',
   );
@@ -171,15 +186,17 @@ export class BankGuidePageComponent {
   readonly done = computed<Record<number, boolean>>(() => {
     const s = this.settings();
     const g = this.guide();
-    const received = !!s && this.mailOn() && hasReceivedNotice(s);
+    const received = !!this.receivedAt();
+    const account = !!s && hasAccountOfBank(s, g.bank);
+    const working = received && !this.refused();
     return {
       [GUIDE_STEP.bank]: !!g.bank || received,
-      [GUIDE_STEP.account]: !!s?.destination_bank_account_ids.length,
+      [GUIDE_STEP.account]: account,
       [GUIDE_STEP.alerts]: g.alerts_ready || received,
       [GUIDE_STEP.mail]: this.mailOn(),
-      [GUIDE_STEP.forwarding]: g.forwarding_confirmed || received,
-      [GUIDE_STEP.test]: received,
-      [GUIDE_STEP.done]: received && !!s?.destination_bank_account_ids.length,
+      [GUIDE_STEP.forwarding]: !this.refused() && (g.forwarding_confirmed || received),
+      [GUIDE_STEP.test]: working,
+      [GUIDE_STEP.done]: working && account,
     };
   });
 
@@ -274,6 +291,18 @@ export class BankGuidePageComponent {
     return save;
   }
 
+  /** Reads again what the received notices say, after any save in progress. */
+  private refreshGuide(): Promise<unknown> {
+    this.pendingSave = this.pendingSave.then(async () => {
+      try {
+        this.guide.set(await firstValueFrom(this.api.bankGuide()));
+      } catch {
+        // The next save or visit brings it.
+      }
+    });
+    return this.pendingSave;
+  }
+
   private async advance(changes: BankGuideUpdate, step: number): Promise<void> {
     if (!this.canEdit() || this.saving()) return;
     this.saving.set(true);
@@ -285,6 +314,7 @@ export class BankGuidePageComponent {
   // ---------- 1 · bank ----------
 
   chooseBank(key: string): Promise<void> {
+    if (key !== this.guide().bank) this.forgetTest();
     return this.advance({ bank: key }, GUIDE_STEP.account);
   }
 
@@ -316,15 +346,16 @@ export class BankGuidePageComponent {
 
   async createAccount(): Promise<void> {
     this.accountForm.markAllAsTouched();
-    if (!this.canEdit() || this.saving() || this.accountForm.invalid) return;
+    const bank = this.chosenBankName();
+    if (!bank || !this.canEdit() || this.saving() || this.accountForm.invalid) return;
     const { name, account_number } = this.accountForm.getRawValue();
     this.saving.set(true);
     let id: number;
     try {
       const created = await firstValueFrom(
         this.center.createBankAccount({
-          name: name.trim() || this.bankName(),
-          bank_name: this.bankName(),
+          name: name.trim() || bank,
+          bank_name: bank,
           account_number: account_number.trim(),
         }),
       );
@@ -363,18 +394,33 @@ export class BankGuidePageComponent {
   async saveEmail(): Promise<void> {
     this.emailCtrl.markAsTouched();
     if (this.emailCtrl.invalid) return;
+    const email = this.emailCtrl.value.trim().toLowerCase();
+    const changed = email !== (this.settings()?.authorized_forwarder_email ?? '').toLowerCase();
     const saved = await this.saveSettings({
       enabled: true,
       notices_email_enabled: true,
-      authorized_forwarder_email: this.emailCtrl.value.trim().toLowerCase(),
+      authorized_forwarder_email: email,
     });
-    if (saved) await this.advance({ mail_provider: this.provider() }, GUIDE_STEP.forwarding);
+    if (!saved) return;
+    // What arrived through the previous mail says nothing about the new one.
+    if (changed) this.forgetTest();
+    await this.advance(
+      { mail_provider: this.provider(), ...(changed ? { forwarding_confirmed: false } : {}) },
+      GUIDE_STEP.forwarding,
+    );
   }
 
   // ---------- 5 · forwarding ----------
 
   confirmForwarding(): Promise<void> {
+    // A test that already passed stays; an old refusal does not.
+    if (!this.testNotice()) this.latest.set(null);
     return this.advance({ forwarding_confirmed: true }, GUIDE_STEP.test);
+  }
+
+  private forgetTest(): void {
+    this.latest.set(null);
+    this.testNotice.set(null);
   }
 
   async copy(value: string | null, message: string): Promise<void> {
@@ -389,7 +435,9 @@ export class BankGuidePageComponent {
 
   readonly whatsappUrl = computed(() => {
     const bank = this.bank();
-    return bank ? whatsappShareUrl(whatsappSteps(this.provider(), bank, this.address())) : null;
+    const address = this.address();
+    // Without the address whoever receives the steps cannot finish them.
+    return bank && address ? whatsappShareUrl(whatsappSteps(this.provider(), bank, address)) : null;
   });
 
   askVex(): void {
@@ -413,6 +461,7 @@ export class BankGuidePageComponent {
 
   /** «Buscar de nuevo» after the time ran out, or another test. */
   listenAgain(): void {
+    if (!this.canEdit()) return;
     this.testNotice.set(null);
     if (this.step() === GUIDE_STEP.forwarding) void this.refreshCode();
     this.listen(this.step() === GUIDE_STEP.forwarding ? GMAIL_LISTEN_MS : ASSISTANT_TEST_MAX_MS);
@@ -449,12 +498,17 @@ export class BankGuidePageComponent {
       if (result.state === 'waiting' || result.state === 'disabled') return;
       // Keep listening from the next mail on: a refused one does not end the test.
       session.since = new Date(new Date(result.received_at).getTime() + 1).toISOString();
-      if (result.state === 'gmail_code') {
-        await this.refreshCode();
+      // Only the newest mail is returned: a notice may hide the code that came just before it.
+      if (result.state === 'gmail_code' || this.step() === GUIDE_STEP.forwarding) await this.refreshCode();
+      if (result.state === 'gmail_code') return;
+      this.latest.set(result);
+      if (result.state !== 'notice') return;
+      if (this.passesTest(result)) {
+        await this.onNotice(result.notice_id);
         return;
       }
-      this.latest.set(result);
-      if (result.state === 'notice') await this.onNotice(result.notice_id);
+      if (!acceptedNotice(result)) this.testNotice.set(null);
+      await this.refreshGuide();
     } catch {
       // A network blip does not end the wait; the next check tries again.
     } finally {
@@ -462,13 +516,18 @@ export class BankGuidePageComponent {
     }
   }
 
+  /** Accepted and from the bank being connected: another one already connected proves nothing. */
+  private passesTest(result: Extract<AssistantTestResult, { state: 'notice' }>): boolean {
+    const bank = this.guide().bank;
+    return acceptedNotice(result) && (!bank || !result.bank || result.bank === bank);
+  }
+
   private async onNotice(id: number): Promise<void> {
     if (this.step() === GUIDE_STEP.test) this.stopListening();
-    const [notice, settings] = await Promise.all([
+    const [notice] = await Promise.all([
       firstValueFrom(this.center.notice(id)).catch((): BankNotice => ({ id, status: 'unassigned', received_at: null })),
-      firstValueFrom(this.api.settings()).catch(() => null),
+      this.refreshGuide(),
     ]);
-    if (settings) this.settings.set(settings);
     this.testNotice.set(notice);
   }
 
