@@ -2,8 +2,8 @@ export interface ErrorCodeEntry {
   code: string;
   httpStatus: number;
   devMessage: string;
-  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. */
-  suggested_action?: { label: string; route: string };
+  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. `environment` va solo si la ruta es de OTRO panel: hay que cambiar de ambiente antes de abrirla. */
+  suggested_action?: { label: string; route: string; environment?: 'ORG_ADMIN' };
   /** Campo del formulario al que apunta el error; viaja en `details.field`. */
   field?: string;
 }
@@ -8860,8 +8860,10 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'This NIT is already configured for another store of the organization',
     suggested_action: {
-      label: 'Configurar el modo fiscal de la organización',
-      route: '/admin/fiscal/wizard',
+      label: 'Mis tiendas usan el mismo NIT',
+      // En la tienda, `/admin/fiscal/wizard` es el asistente que acaba de fallar.
+      route: '/admin/settings/fiscal-scope',
+      environment: 'ORG_ADMIN',
     },
   },
 

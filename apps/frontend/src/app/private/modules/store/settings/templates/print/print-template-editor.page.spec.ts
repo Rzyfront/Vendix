@@ -128,6 +128,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       'getLibraryTemplate',
       'previewFormat',
       'updateFormat',
+      'useNewKitchenDesign',
       'updateLibraryTemplate',
       'listFormats',
       'getRecentDocuments',
@@ -1097,6 +1098,64 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       await setup({ id: '7' });
       const factory = page()['menuActions']().find((action) => action.id === 'factory');
       expect(factory?.label).toBe('Volver a la primera versión');
+    });
+  });
+
+  /**
+   * QUI-1443 · Como dueño de un restaurante que ya había personalizado su
+   * comanda, quiero ver que hay una nueva y pasarme con un botón, para no
+   * perder la mía hasta que yo decida.
+   */
+  describe('QUI-1443: usar la nueva comanda', () => {
+    const kitchen = (available: boolean): StorePrintFormatDetail => ({
+      ...detail(),
+      format_type: 'kitchen_ticket',
+      name: 'Comanda de cocina',
+      new_design_available: available,
+    });
+    const banner = () => fixture.debugElement.query(By.css('[data-testid="print-editor-new-kitchen-design"]'));
+
+    it('la tienda con su comanda anterior ve el botón; al usarlo queda con la nueva y el aviso desaparece', async () => {
+      await setup({ formatType: 'kitchen_ticket' }, () => {
+        client.getFormatDetail.and.returnValue(of(kitchen(true)));
+        client.useNewKitchenDesign.and.returnValue(of(kitchen(false)));
+      });
+      expect(banner().nativeElement.textContent).toContain('Usar la nueva comanda');
+
+      banner().query(By.css('button')).nativeElement.click();
+      await settle();
+
+      expect(client.useNewKitchenDesign).toHaveBeenCalledTimes(1);
+      expect(banner()).toBeNull();
+    });
+
+    it('con la comanda nueva no hay pestaña «Columnas»: ahí no cambiaría nada', async () => {
+      const columnsTab = () => fixture.debugElement.query(By.css('[data-testid="print-editor-tab-columns"]'));
+      const sheet = kitchen(false);
+      sheet.definition.sections[0].layout = 'sheet';
+      await setup({ formatType: 'kitchen_ticket' }, () => {
+        client.getFormatDetail.and.returnValue(of(kitchen(true)));
+        client.useNewKitchenDesign.and.returnValue(of(sheet));
+      });
+      page()['editTab'].set('columns');
+      await settle();
+      expect(columnsTab()).not.toBeNull();
+
+      banner().query(By.css('button')).nativeElement.click();
+      await settle();
+      expect(columnsTab()).toBeNull();
+      expect(page()['activeEditTab']()).toBe('blocks');
+    });
+
+    it('sin comanda anterior no hay aviso', async () => {
+      await setup({ formatType: 'kitchen_ticket' }, () => client.getFormatDetail.and.returnValue(of(kitchen(false))));
+      expect(banner()).toBeNull();
+    });
+
+    it('quien no puede cambiar plantillas no ve el aviso', async () => {
+      permissions = ['store:templates:read'];
+      await setup({ formatType: 'kitchen_ticket' }, () => client.getFormatDetail.and.returnValue(of(kitchen(true))));
+      expect(banner()).toBeNull();
     });
   });
 });

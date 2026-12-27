@@ -6,6 +6,7 @@ import {
   UpdateOrgInventorySettingsDto,
   UpdateOrgFiscalDataDto,
 } from './dto';
+import { FiscalNitCheckQueryDto } from '@common/dto/fiscal-nit-check-query.dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 
@@ -97,6 +98,15 @@ export class SettingsController {
     const storeId = storeIdRaw ? Number(storeIdRaw) : undefined;
     const fiscalData = await this.settingsService.getFiscalData(storeId);
     return { fiscal_data: fiscalData };
+  }
+
+  @Get('fiscal-data/nit-check')
+  @Permissions('organization:settings:fiscal_data:read')
+  @ApiOperation({
+    summary: 'Whether another store of the organization already uses this NIT',
+  })
+  async checkFiscalNit(@Query() query: FiscalNitCheckQueryDto) {
+    return this.settingsService.checkFiscalNit(query.nit, query.store_id);
   }
 
   @Patch('fiscal-data')
