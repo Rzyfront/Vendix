@@ -31,8 +31,9 @@ import {
  *
  * Editar en lote exige EXACTAMENTE lo mismo que editar un cliente:
  * `store:customers:update` en el POST. Las lecturas del panel (listado e ids)
- * exigen `store:customers:read`, igual que el listado individual. No hay
- * permiso nuevo: no se está concediendo ninguna capacidad que el CRUD no
+ * exigen `store:customers:read`, igual que el listado individual. Asignar
+ * responsable y mover de segmento piden además su permiso del CRM, que valida
+ * el servicio. No hay permiso nuevo: no se está concediendo ninguna capacidad que el CRUD no
  * concediera ya, solo aplicándola a N filas.
  *
  * `PermissionsGuard` resuelve por NOMBRE además de por ruta, y estas rutas no

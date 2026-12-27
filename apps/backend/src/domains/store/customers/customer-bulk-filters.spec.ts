@@ -78,7 +78,7 @@ describe('Filtros de la edición masiva de clientes (QUI-1411)', () => {
     expect(whereOf({ missing: ['email', 'phone'] })).toEqual([
       {
         OR: [
-          { OR: [{ email: null }, { email: '' }] },
+          { OR: expect.arrayContaining([{ email: null }, { email: '' }]) },
           { OR: [{ phone: null }, { phone: '' }] },
         ],
       },
@@ -86,6 +86,34 @@ describe('Filtros de la edición masiva de clientes (QUI-1411)', () => {
     expect(
       whereOf({ missing: ['email', 'phone'], missing_match: 'all' }),
     ).toHaveLength(2);
+  });
+
+  it('un correo de relleno también es «le falta el correo»', () => {
+    const [where] = whereOf({ missing: ['email'] }) as any[];
+    expect(
+      where.OR[0].OR.map((option: any) => option.email?.endsWith).filter(Boolean),
+    ).toEqual(['@noemail.local', '@placeholder.vendix.com']);
+  });
+
+  it('un plan separé con saldo también es deuda', () => {
+    expect((debtWhere(STORE) as any).OR).toContainEqual({
+      layaway_plans_as_customer: {
+        some: {
+          store_id: STORE,
+          state: { in: ['active', 'overdue'] },
+          remaining_amount: { gt: 0 },
+        },
+      },
+    });
+  });
+
+  it('el sobrante de un pago en línea también es saldo a favor', () => {
+    const [where] = bulkCustomerFilterWhere(
+      STORE,
+      { has_credit: true },
+      { surplus_customers: [9] },
+    ).slice(3);
+    expect(where).toEqual({ OR: [creditWhere(STORE), { id: { in: [9] } }] });
   });
 
   it('si debe o tiene saldo usa la misma regla que el aviso al desactivar', () => {
@@ -110,5 +138,16 @@ describe('Filtros de la edición masiva de clientes (QUI-1411)', () => {
     expect(parse({ state: 'archived' }).errors).toHaveLength(1);
     expect(parse({ source: 'inventado' }).errors).toHaveLength(1);
     expect(parse({ tag_match: 'some' }).errors).toHaveLength(1);
+  });
+
+  it('pasarse de 50 valores se rechaza, no se recorta', () => {
+    const list = (n: number) =>
+      Array.from({ length: n }, (_, i) => i + 1).join(',');
+    for (const key of ['tag_ids', 'segment_ids', 'price_tier_id']) {
+      expect(parse({ [key]: list(50) }).errors).toEqual([]);
+      expect(parse({ [key]: list(51) }).errors[0].constraints).toEqual({
+        arrayMaxSize: 'Elige hasta 50 valores en cada filtro',
+      });
+    }
   });
 });

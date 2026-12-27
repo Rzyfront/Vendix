@@ -22,9 +22,12 @@ import {
   input,
   output,
 } from '@angular/core';
+import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormGroup, ReactiveFormsModule } from '@angular/forms';
+import { of, startWith, switchMap } from 'rxjs';
 
 import {
+  ButtonComponent,
   IconComponent,
   InputButtonsComponent,
   InputComponent,
@@ -37,7 +40,10 @@ import {
 } from '../../../../../shared/components/index';
 import { MARKETING_CONSENT_COPY } from '../../../../../shared/constants/marketing-consent.constants';
 import { MAX_CONSENT_ORIGIN_LENGTH } from './bulk-edit-customers.interface';
-import type { BulkCustomerField } from './bulk-editable-customer-fields.constant';
+import {
+  EMPTY_OPTION_VALUE,
+  type BulkCustomerField,
+} from './bulk-editable-customer-fields.constant';
 
 @Component({
   selector: 'app-bulk-customer-field-control',
@@ -45,6 +51,7 @@ import type { BulkCustomerField } from './bulk-editable-customer-fields.constant
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ReactiveFormsModule,
+    ButtonComponent,
     IconComponent,
     InputComponent,
     InputButtonsComponent,
@@ -83,113 +90,128 @@ import type { BulkCustomerField } from './bulk-editable-customer-fields.constant
 
       @if (active()) {
         <div class="border-t border-border/60 p-3" [formGroup]="form()">
-          @switch (field().control) {
-            @case ('toggle') {
-              <app-setting-toggle
-                [formControlName]="field().key"
-                label="Nuevo valor"
-                description="Activado: se marca en todos los seleccionados. Desactivado: se desmarca en todos."
-              />
-            }
-
-            @case ('selector') {
-              <app-selector
-                [formControlName]="field().key"
-                [options]="options()"
-                placeholder="Selecciona un valor"
-                size="sm"
-              />
-            }
-
-            @case ('price-tier') {
-              <app-selector
-                [formControlName]="field().key"
-                [options]="options()"
-                placeholder="Elige una tarifa"
-                size="sm"
-              />
-              <p class="mt-1.5 text-[10px] leading-tight text-text-secondary">
-                «Sin tarifa» deja al cliente sin tarifa preferencial en esta
-                tienda. Un cliente tiene UNA sola tarifa: asignar sobrescribe la
-                que tuviera.
+          @if (clearing()) {
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs font-semibold text-error" role="status">
+                Se borrará en todos los seleccionados.
               </p>
-            }
+              <app-button variant="outline" size="xsm" (clicked)="onClear(false)">
+                No borrar
+              </app-button>
+            </div>
+          } @else {
+            @switch (field().control) {
+              @case ('toggle') {
+                <app-setting-toggle
+                  [formControlName]="field().key"
+                  label="Nuevo valor"
+                  description="Activado: se marca en todos los seleccionados. Desactivado: se desmarca en todos."
+                />
+              }
 
-            @case ('multiselect') {
-              <app-multi-selector
-                [formControlName]="field().key"
-                [options]="multiOptions()"
-                placeholder="Selecciona una o varias"
-                size="sm"
-              />
-              @if (field().hint) {
+              @case ('selector') {
+                <app-selector
+                  [formControlName]="field().key"
+                  [options]="options()"
+                  placeholder="Selecciona un valor"
+                  size="sm"
+                />
+              }
+
+              @case ('price-tier') {
+                <app-selector
+                  [formControlName]="field().key"
+                  [options]="options()"
+                  placeholder="Elige una tarifa"
+                  size="sm"
+                />
                 <p class="mt-1.5 text-[10px] leading-tight text-text-secondary">
-                  {{ field().hint }}
+                  «Sin tarifa» deja al cliente sin tarifa preferencial en esta
+                  tienda. Un cliente tiene UNA sola tarifa: asignar sobrescribe la
+                  que tuviera.
                 </p>
               }
-            }
 
-            @case ('owner') {
-              <app-selector
-                [formControlName]="field().key"
-                [options]="options()"
-                [searchable]="true"
-                placeholder="Elige a la persona"
-                size="sm"
-              />
-            }
-
-            @case ('consent') {
-              <div class="flex flex-col gap-3" [formGroupName]="field().key">
-                <app-input-buttons
-                  formControlName="contact"
-                  [label]="consentCopy.contact.label"
-                  [helperText]="consentCopy.contact.staffDescription"
-                  [options]="consentOptions"
-                />
-                <app-input-buttons
-                  formControlName="smart_ads"
-                  [label]="consentCopy.smartAds.label"
-                  [helperText]="consentCopy.smartAds.staffDescription"
-                  [options]="consentOptions"
-                />
-                <app-input
-                  formControlName="origin"
-                  size="sm"
-                  label="¿De dónde salió la autorización?"
-                  placeholder="Ej.: firmaron la planilla de la feria del 12 de diciembre"
-                  helperText="Obligatorio para registrar un permiso. Retirarlo no lo necesita."
-                  [maxlength]="maxOriginLength"
-                />
-              </div>
-            }
-
-            @case ('tag-action') {
-              <div class="flex flex-col gap-2" [formGroupName]="field().key">
-                <app-input-buttons
-                  formControlName="mode"
-                  [options]="tagModeOptions"
-                />
+              @case ('multiselect') {
                 <app-multi-selector
-                  formControlName="ids"
+                  [formControlName]="field().key"
                   [options]="multiOptions()"
-                  [placeholder]="field().placeholder ?? ''"
+                  placeholder="Selecciona una o varias"
                   size="sm"
                 />
-                <p class="text-[10px] leading-tight text-text-secondary">
-                  {{ field().hint }}
-                </p>
-              </div>
-            }
+              }
 
-            @default {
-              <app-input
-                [formControlName]="field().key"
-                size="sm"
-                [maxlength]="field().maxLength ?? null"
-                placeholder="Nuevo valor"
-                helperText="Si lo dejas vacío, se borra en todos los seleccionados."
-              />
+              @case ('owner') {
+                <app-selector
+                  [formControlName]="field().key"
+                  [options]="options()"
+                  [searchable]="true"
+                  placeholder="Elige a la persona"
+                  size="sm"
+                />
+              }
+
+              @case ('consent') {
+                <div class="flex flex-col gap-3" [formGroupName]="field().key">
+                  <app-input-buttons
+                    formControlName="contact"
+                    [label]="consentCopy.contact.label"
+                    [helperText]="consentCopy.contact.staffDescription"
+                    [options]="consentOptions"
+                  />
+                  <app-input-buttons
+                    formControlName="smart_ads"
+                    [label]="consentCopy.smartAds.label"
+                    [helperText]="consentCopy.smartAds.staffDescription"
+                    [options]="consentOptions"
+                  />
+                  <app-input
+                    formControlName="origin"
+                    size="sm"
+                    label="¿De dónde salió la autorización?"
+                    placeholder="Ej.: firmaron la planilla de la feria del 12 de diciembre"
+                    helperText="Obligatorio para registrar un permiso. Retirarlo no lo necesita."
+                    [maxlength]="maxOriginLength"
+                  />
+                </div>
+              }
+
+              @case ('tag-action') {
+                <div class="flex flex-col gap-2" [formGroupName]="field().key">
+                  <app-input-buttons
+                    formControlName="mode"
+                    [options]="tagModeOptions"
+                  />
+                  <app-multi-selector
+                    formControlName="ids"
+                    [options]="multiOptions()"
+                    [placeholder]="field().placeholder ?? ''"
+                    size="sm"
+                  />
+                  <p class="text-[10px] leading-tight text-text-secondary">
+                    {{ field().hint }}
+                  </p>
+                </div>
+              }
+
+              @default {
+                <app-input
+                  [formControlName]="field().key"
+                  size="sm"
+                  [maxlength]="field().maxLength ?? null"
+                  placeholder="Nuevo valor"
+                />
+              }
+            }
+            @if (clearable()) {
+              <app-button
+                class="mt-2 block"
+                variant="ghost"
+                size="xsm"
+                (clicked)="onClear(true)"
+              >
+                Borrar en todos
+              </app-button>
             }
           }
         </div>
@@ -240,6 +262,39 @@ export class BulkCustomerFieldControlComponent {
       label: option.label,
     })),
   );
+
+  /** Textos y listas: se borran a propósito, nunca por dejarlos en blanco. */
+  readonly clearable = computed<boolean>(() =>
+    ['text', 'multiselect'].includes(this.field().control),
+  );
+
+  /** `control.value` no es una señal: se sigue con `valueChanges`. */
+  private readonly value = toSignal(
+    toObservable(
+      computed(() => this.form().get(this.field().key)),
+    ).pipe(
+      switchMap((control) =>
+        control
+          ? control.valueChanges.pipe(startWith(control.value as unknown))
+          : of(null),
+      ),
+    ),
+    { initialValue: null as unknown },
+  );
+
+  readonly clearing = computed<boolean>(
+    () => this.clearable() && this.value() === EMPTY_OPTION_VALUE,
+  );
+
+  onClear(clear: boolean): void {
+    const control = this.form().get(this.field().key);
+    // `reset` devuelve el control a su valor inicial (vacío o lista vacía).
+    if (clear) {
+      // El valor no es una lista ni un texto que el control deba pintar.
+      control?.setValue(EMPTY_OPTION_VALUE, { emitModelToViewChange: false });
+    }
+    else control?.reset();
+  }
 
   onToggleActive(event: Event): void {
     const target = event.target as HTMLInputElement | null;

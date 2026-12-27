@@ -155,6 +155,7 @@ src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
+src/domains/store/customers/customers-bulk-edit.controller.spec.ts
 src/domains/store/customers/customers-bulk-edit.service.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts

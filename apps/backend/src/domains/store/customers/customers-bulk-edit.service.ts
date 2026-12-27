@@ -33,6 +33,14 @@ import {
 } from './crm/shared/crm-access';
 import { RECEIVABLE_READ_PERMISSION } from './crm/shared/open-receivables';
 import { storeAddressWhere } from './store-address-where';
+import {
+  customerPendingSurplus,
+  HELD_PAYMENT_STATES,
+} from '../payments/utils/credit-payment-legs.util';
+import {
+  paymentFullyReturned,
+  RETURNED_PAYMENT_REFUND_SELECT,
+} from '../payments/utils/gateway-refund-claim.util';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import {
   BulkCustomerFieldDiffDto,
@@ -93,6 +101,7 @@ const AUDITED_FIELDS = [
 /** Un responsable tiene que poder ver clientes. */
 const CUSTOMER_OWNER_PERMISSION = 'store:customers:read';
 const WALLET_READ_PERMISSION = 'store:wallets:read';
+const SEGMENTS_MANAGE_PERMISSION = 'store:crm_segments:manage';
 const MAX_PLACE_OPTIONS = 2000;
 const MAX_STAFF_OPTIONS = 200;
 
@@ -976,6 +985,10 @@ export class CustomersBulkEditService {
     action: BulkEditableCustomerChangesDto['segment_action'],
   ): Promise<BatchContext['segments']> {
     if (!action) return undefined;
+    // En grupo pide lo mismo que cargar clientes al segmento desde el CRM.
+    if (!this.can(SEGMENTS_MANAGE_PERMISSION)) {
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+    }
     const ids = [...new Set(action.ids)];
     const items = await this.prisma.crm_segments.findMany({
       where: { id: { in: ids } },
@@ -1209,15 +1222,57 @@ export class CustomersBulkEditService {
       });
       return new Set<number>(rows.map((row: { id: number }) => row.id));
     };
+    const surplus = await this.customersWithSurplus(storeId, ids);
     const [staff, other_store, debt, credit] = await Promise.all([
       matching({
         user_roles: { some: { roles: { name: { not: CUSTOMER_ROLE_NAME } } } },
       }),
       matching({ store_users: { some: { store_id: { not: storeId } } } }),
       matching(debtWhere(storeId)),
-      matching(creditWhere(storeId)),
+      matching(creditWhere(storeId, surplus)),
     ]);
     return { staff, other_store, debt, credit };
+  }
+
+  /**
+   * Clientes con un sobrante de pago en línea «Por conciliar» (QUI-1360): la
+   * misma regla con la que Cartera deja devolverlo o abonarlo.
+   */
+  private async customersWithSurplus(
+    storeId: number,
+    ids?: number[],
+  ): Promise<number[]> {
+    const payments = await this.prisma.payments.findMany({
+      where: {
+        state: { in: [...HELD_PAYMENT_STATES] },
+        gateway_response: { path: ['reconciliation_required'], equals: true },
+        orders: {
+          store_id: storeId,
+          payment_form: '2',
+          customer_id: ids ? { in: ids } : { not: null },
+        },
+      },
+      select: {
+        id: true,
+        state: true,
+        amount: true,
+        gateway_response: true,
+        orders: { select: { customer_id: true, payment_form: true } },
+        refunds: { select: RETURNED_PAYMENT_REFUND_SELECT },
+      },
+    });
+    const customers = new Set<number>();
+    for (const payment of payments) {
+      const customerId = payment.orders.customer_id;
+      if (
+        customerId !== null &&
+        customerPendingSurplus(payment) > 0 &&
+        !paymentFullyReturned(payment, payment.refunds)
+      ) {
+        customers.add(customerId);
+      }
+    }
+    return [...customers];
   }
 
   // ===========================================================================
@@ -1420,6 +1475,9 @@ export class CustomersBulkEditService {
     this.assertCanFilterByBalance(filters);
     const resolved: ResolvedFilterRanges = {
       spent: await this.resolveSpent(storeId, filters),
+      ...(filters.has_credit !== undefined && {
+        surplus_customers: await this.customersWithSurplus(storeId),
+      }),
     };
     const {
       created_from,
@@ -1444,14 +1502,14 @@ export class CustomersBulkEditService {
   private assertCanFilterByBalance(filters: BulkCustomerFilters): void {
     if (
       (filters.has_debt !== undefined &&
-        !this.canRead(RECEIVABLE_READ_PERMISSION)) ||
-      (filters.has_credit !== undefined && !this.canRead(WALLET_READ_PERMISSION))
+        !this.can(RECEIVABLE_READ_PERMISSION)) ||
+      (filters.has_credit !== undefined && !this.can(WALLET_READ_PERMISSION))
     ) {
       throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
     }
   }
 
-  private canRead(permission: string): boolean {
+  private can(permission: string): boolean {
     const context = RequestContextService.getContext();
     return (
       !!context?.is_super_admin ||
@@ -1533,8 +1591,9 @@ export class CustomersBulkEditService {
         name: personName(user) ?? 'Sin nombre',
       })),
       can_assign_owner: canAssign,
-      can_filter_debt: this.canRead(RECEIVABLE_READ_PERMISSION),
-      can_filter_credit: this.canRead(WALLET_READ_PERMISSION),
+      can_manage_segments: this.can(SEGMENTS_MANAGE_PERMISSION),
+      can_filter_debt: this.can(RECEIVABLE_READ_PERMISSION),
+      can_filter_credit: this.can(WALLET_READ_PERMISSION),
     };
   }
 

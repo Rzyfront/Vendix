@@ -70,7 +70,7 @@ export interface BulkCustomerField {
   optionsRef?: BulkCustomerOptionsRef;
   /** Largo máximo que acepta el backend (se aplica al input). */
   maxLength?: number;
-  /** Valor que se envía cuando el input queda vacío. */
+  /** Valor que se envía al elegir «Borrar». */
   emptyValue?: string | null;
 }
 
@@ -109,8 +109,8 @@ export const BULK_CUSTOMER_FIELD_GROUPS: readonly BulkCustomerFieldGroup[] = [
 ];
 
 /**
- * Opción explícita para dejar un dato vacío. `app-selector` no distingue `null`
- * de «no elegí», y dejar un selector en blanco no debe borrar nada.
+ * Opción explícita para dejar un dato vacío: «Sin definir» en los selectores y
+ * «Borrar» en textos y listas. Dejar un campo en blanco no debe borrar nada.
  */
 export const EMPTY_OPTION_VALUE = '__empty__';
 
@@ -161,7 +161,7 @@ export const BULK_CUSTOMER_EDITABLE_FIELDS: readonly BulkCustomerField[] = [
   {
     key: 'first_name',
     label: 'Nombre',
-    description: 'Vacío deja al cliente sin nombre; el backend lo bloquea si es una persona natural.',
+    description: 'Una persona natural no puede quedar sin nombre ni apellido.',
     group: 'identity',
     control: 'text',
     maxLength: 100,
@@ -241,7 +241,6 @@ export const BULK_CUSTOMER_EDITABLE_FIELDS: readonly BulkCustomerField[] = [
     description: 'Reemplaza la lista completa del cliente con la que elijas.',
     group: 'tax',
     control: 'multiselect',
-    hint: 'Si no eliges ninguna, se borran en todos los seleccionados.',
     options: FISCAL_RESPONSIBILITY_OPTIONS,
   },
 

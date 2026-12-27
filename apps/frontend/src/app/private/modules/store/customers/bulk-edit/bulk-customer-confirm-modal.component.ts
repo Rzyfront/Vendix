@@ -64,12 +64,13 @@ import {
   findBulkCustomerField,
   PERSON_TYPE_OPTIONS,
 } from './bulk-editable-customer-fields.constant';
-import type {
-  BulkCustomerItemStatus,
-  BulkCustomerPreviewItem,
-  BulkCustomerPreviewResult,
-  BulkCustomerResult,
-  BulkEditableCustomerChanges,
+import {
+  MAX_BULK_EDIT_CUSTOMER_IDS,
+  type BulkCustomerItemStatus,
+  type BulkCustomerPreviewItem,
+  type BulkCustomerPreviewResult,
+  type BulkCustomerResult,
+  type BulkEditableCustomerChanges,
 } from './bulk-edit-customers.interface';
 import {
   CustomersBulkEditService,
@@ -148,9 +149,21 @@ export class BulkCustomerConfirmModalComponent {
     return Math.round((progress.doneIds / progress.totalIds) * 100);
   });
 
-  /** Clientes que de verdad cambian. */
-  readonly changingCount = computed<number>(
-    () => this.previewItems().filter((item) => this.changesItem(item)).length,
+  /**
+   * Clientes que de verdad cambian, y los únicos que se envían: a quien la
+   * revisión dijo «No se puede» (o no se alcanzó a revisar) no se le toca nada.
+   */
+  readonly changingIds = computed<number[]>(() =>
+    (this.previewResult()?.items ?? [])
+      .filter((item) => this.changesItem(item))
+      .map((item) => item.id),
+  );
+
+  readonly changingCount = computed<number>(() => this.changingIds().length);
+
+  /** Lotes en los que se va a aplicar. */
+  readonly applyBatches = computed<number>(() =>
+    Math.ceil(this.changingCount() / MAX_BULK_EDIT_CUSTOMER_IDS),
   );
 
   /** Ya tenían esos valores: no se tocan. */
@@ -214,7 +227,7 @@ export class BulkCustomerConfirmModalComponent {
     this.requestError.set(null);
 
     this.bulkEditService
-      .applyInBatches(this.ids(), this.changes(), this.resolveName())
+      .applyInBatches(this.changingIds(), this.changes(), this.resolveName())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {

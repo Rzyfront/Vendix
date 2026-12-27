@@ -68,13 +68,16 @@ describe('coerceCustomerFieldValue', () => {
     return found;
   };
 
-  it('el texto vacío LIMPIA el dato cuando el registro lo declara nulo', () => {
-    expect(coerceCustomerFieldValue(field('legal_name'), '   ')).toBeNull();
-    expect(coerceCustomerFieldValue(field('phone'), '')).toBeNull();
-  });
-
-  it('el texto vacío de nombre/apellido se envía como cadena vacía', () => {
-    expect(coerceCustomerFieldValue(field('first_name'), '  ')).toBe('');
+  it('un texto en blanco no cambia nada; solo «Borrar en todos» limpia (QUI-1411)', () => {
+    expect(coerceCustomerFieldValue(field('legal_name'), '   ')).toBeUndefined();
+    expect(coerceCustomerFieldValue(field('phone'), '')).toBeUndefined();
+    expect(coerceCustomerFieldValue(field('phone'), null)).toBeUndefined();
+    expect(
+      coerceCustomerFieldValue(field('phone'), EMPTY_OPTION_VALUE),
+    ).toBeNull();
+    expect(
+      coerceCustomerFieldValue(field('first_name'), EMPTY_OPTION_VALUE),
+    ).toBe('');
   });
 
   it('el texto se recorta antes de viajar', () => {
@@ -156,7 +159,13 @@ describe('coerceCustomerFieldValue', () => {
       coerceCustomerFieldValue(field('fiscal_responsibilities'), ['O-13', 15]),
     ).toEqual(['O-13', '15']);
     expect(
-      coerceCustomerFieldValue(field('fiscal_responsibilities'), null),
+      coerceCustomerFieldValue(field('fiscal_responsibilities'), []),
+    ).toBeUndefined();
+    expect(
+      coerceCustomerFieldValue(
+        field('fiscal_responsibilities'),
+        EMPTY_OPTION_VALUE,
+      ),
     ).toEqual([]);
   });
 

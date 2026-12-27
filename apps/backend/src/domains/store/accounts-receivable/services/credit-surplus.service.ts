@@ -8,12 +8,10 @@ import { SessionsService } from '../../cash-registers/sessions/sessions.service'
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   CREDIT_SURPLUS_RESOLVED_EVENT,
-  creditPendingSurplus,
   CreditSurplusResolvedEvent,
   creditUnappliedAmount,
+  customerPendingSurplus,
   fromCents,
-  isCreditOnlineMoney,
-  isLateUnappliedPayment,
   pendingCreditOnlineCents,
   readSurplusResolutions,
   SURPLUS_ABONO_REFERENCE,
@@ -29,8 +27,6 @@ import {
 import { AccountsReceivableService } from '../accounts-receivable.service';
 import { ApplySurplusDto, ReturnSurplusDto } from '../dto/resolve-surplus.dto';
 
-/** Estados en los que el dinero del pago sigue en la tienda. */
-const HELD_STATES = ['succeeded', 'captured', 'partially_refunded', 'cancelled'];
 const OWING = ['open', 'partial', 'overdue'];
 
 const ORDER_SELECT = {
@@ -64,7 +60,7 @@ export class CreditSurplusService {
   /** Cuánto falta por resolver y a qué ventas del cliente se puede abonar. */
   async getOptions(payment_id: number) {
     const payment = await this.findPayment(payment_id);
-    const surplus = this.pendingOf(payment);
+    const surplus = customerPendingSurplus(payment);
     const pending =
       surplus > 0 && (await this.wasFullyReturned(this.prisma, payment)) ? 0 : surplus;
     // Se avisa al abrir, no después de elegir y confirmar.
@@ -184,7 +180,7 @@ export class CreditSurplusService {
             store_payment_method_id: true,
           },
         });
-        const pending = payment ? this.pendingOf({ ...payment, orders: order }) : 0;
+        const pending = payment ? customerPendingSurplus({ ...payment, orders: order }) : 0;
         if (!payment || pending <= 0) {
           throw new VendixHttpException(ErrorCodes.PAY_SURPLUS_NOT_FOUND_001);
         }
@@ -280,20 +276,6 @@ export class CreditSurplusService {
       select: RETURNED_PAYMENT_REFUND_SELECT,
     });
     return paymentFullyReturned(payment, refunds);
-  }
-
-  /** De contado el dinero de más tiene su propio camino: cancelar lo devuelve. */
-  private pendingOf(payment: {
-    state: string;
-    amount: unknown;
-    gateway_response: unknown;
-    orders: { payment_form: string | null };
-  }): number {
-    return payment.orders.payment_form === '2' &&
-      HELD_STATES.includes(payment.state) &&
-      (isCreditOnlineMoney(payment) || isLateUnappliedPayment(payment))
-      ? creditPendingSurplus(payment)
-      : 0;
   }
 
   /** Ventas a crédito que deben: la del pago primero, y las demás del cliente. */

@@ -59,6 +59,7 @@ describe('CustomersBulkEditService', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       orders: { groupBy: jest.fn().mockResolvedValue([]) },
+      payments: { findMany: jest.fn().mockResolvedValue([]) },
       crm_consent_events: { createMany: jest.fn().mockResolvedValue({}) },
       crm_segments: { findMany: jest.fn().mockResolvedValue([]) },
       crm_segment_members: {
@@ -581,6 +582,47 @@ describe('CustomersBulkEditService', () => {
     expect(result.items[1].message).toContain('saldo a favor');
   });
 
+  it('busca el sobrante de pagos en línea y descarta el que ya se resolvió', async () => {
+    const { service, prisma } = createService();
+    withAccounts(prisma, [row({ id: 10 })]);
+    const payment = (customer_id: number, over: object = {}, refunds: object[] = []) => ({
+      id: customer_id,
+      state: 'succeeded',
+      amount: 30000,
+      gateway_response: {
+        reconciliation_required: true,
+        applied_amount: 10000,
+        ...over,
+      },
+      orders: { customer_id, payment_form: '2' },
+      refunds,
+    });
+    prisma.payments.findMany.mockResolvedValue([
+      payment(10),
+      payment(11, { surplus_resolutions: [{ kind: 'returned', amount: 20000 }] }),
+      payment(12, {}, [
+        { state: 'completed', payment_id: 12, refund_method: 'original_payment' },
+      ]),
+    ]);
+
+    await service.preview(2, { ids: [10, 11, 12], changes: { state: 'inactive' } });
+
+    expect(prisma.payments.findMany.mock.calls[0][0].where.orders).toEqual({
+      store_id: 2,
+      payment_form: '2',
+      customer_id: { in: [10, 11, 12] },
+    });
+    const conditions = prisma.users.findMany.mock.calls.map(
+      ([args]: any[]) => args.where.AND?.[2],
+    );
+    expect(conditions).toContainEqual({
+      OR: [
+        { wallets: { some: { store_id: 2, balance: { gt: 0 } } } },
+        { id: { in: [10] } },
+      ],
+    });
+  });
+
   it('activar devuelve la cuenta a como estaba y no toca a quien ya está activo', async () => {
     const { service, prisma } = createService();
     withAccounts(prisma, [
@@ -721,6 +763,27 @@ describe('CustomersBulkEditService', () => {
     expect(result).toMatchObject({ successful: 1, skipped: 1 });
     expect(prisma.crm_segment_members.createMany).toHaveBeenCalledTimes(1);
     expect(refreshCounts).toHaveBeenCalledTimes(1);
+  });
+
+  it('mover de segmento en grupo exige poder manejar segmentos', async () => {
+    const { service, prisma } = createService();
+    const lote = {
+      ids: [10],
+      changes: {
+        segment_action: { mode: BulkCustomerTagActionMode.ADD, ids: [3] },
+      },
+    };
+    prisma.users.findMany.mockResolvedValue([row()]);
+    prisma.crm_segments.findMany.mockResolvedValue([{ id: 3, name: 'VIP' }]);
+
+    as({ permissions: ['store:customers:update'] });
+    await expect(service.apply(2, lote)).rejects.toMatchObject({
+      errorCode: 'AUTH_PERM_001',
+    });
+    expect(prisma.crm_segment_members.createMany).not.toHaveBeenCalled();
+
+    as({ permissions: ['store:customers:update', 'store:crm_segments:manage'] });
+    await expect(service.apply(2, lote)).resolves.toMatchObject({ successful: 1 });
   });
 
   it('un cliente sin nombre se puede desactivar o etiquetar', async () => {

@@ -222,6 +222,7 @@ export interface BulkCustomerOptions {
   tags: { id: number; name: string }[];
   staff: { id: number; name: string }[];
   can_assign_owner: boolean;
+  can_manage_segments: boolean;
   can_filter_debt: boolean;
   can_filter_credit: boolean;
 }
@@ -233,6 +234,7 @@ export const EMPTY_BULK_CUSTOMER_OPTIONS: BulkCustomerOptions = {
   tags: [],
   staff: [],
   can_assign_owner: false,
+  can_manage_segments: false,
   can_filter_debt: false,
   can_filter_credit: false,
 };

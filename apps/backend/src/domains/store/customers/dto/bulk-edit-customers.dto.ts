@@ -336,6 +336,7 @@ export class BulkEditableCustomerChangesDto {
   @Min(1)
   owner_user_id?: number | null;
 
+  /** Exige `store:crm_segments:manage`, como cargar clientes a un segmento. */
   @ApiPropertyOptional({ type: BulkCustomerSegmentActionDto })
   @IsOptional()
   @IsObject()
@@ -371,6 +372,11 @@ export class BulkEditCustomersDto {
   changes: BulkEditableCustomerChangesDto;
 }
 
+const MaxFilterValues = () =>
+  ArrayMaxSize(MAX_BULK_CUSTOMER_FILTER_VALUES, {
+    message: `Elige hasta ${MAX_BULK_CUSTOMER_FILTER_VALUES} valores en cada filtro`,
+  });
+
 /** Lista de textos en la query: `a=1&a=2` (o un solo valor). */
 const TextList = () =>
   applyDecorators(
@@ -378,7 +384,7 @@ const TextList = () =>
       toClassOnly: true,
     }),
     IsArray(),
-    ArrayMaxSize(MAX_BULK_CUSTOMER_FILTER_VALUES),
+    MaxFilterValues(),
   );
 
 /** Lista de ids en la query: `1,2,3`. */
@@ -386,6 +392,7 @@ const IdList = () =>
   applyDecorators(
     Transform(({ value }) => parseIdList(value)),
     IsArray(),
+    MaxFilterValues(),
     IsInt({ each: true }),
   );
 
@@ -566,7 +573,7 @@ export class BulkCustomerFilterDto {
   @IsBoolean()
   has_debt?: boolean;
 
-  /** Tiene saldo a favor en su billetera. Exige poder ver las billeteras. */
+  /** Tiene saldo a favor (billetera o sobrante en línea). Exige poder ver las billeteras. */
   @ApiPropertyOptional()
   @IsOptional()
   @QueryBoolean()
@@ -598,8 +605,9 @@ export class BulkCustomerListQueryDto extends BulkCustomerFilterDto {
    */
   @ApiPropertyOptional({ type: [Number] })
   @IsOptional()
-  @Transform(({ value }) => parseIdList(value, MAX_BULK_EDIT_CUSTOMER_IDS))
+  @Transform(({ value }) => parseIdList(value))
   @IsArray()
+  @ArrayMaxSize(MAX_BULK_EDIT_CUSTOMER_IDS)
   @IsInt({ each: true })
   ids?: number[];
 }
@@ -618,10 +626,10 @@ export type BulkCustomerFilters = BulkCustomerFilterDto & {
 
 /**
  * `1,2,3` (o `[1,2,3]`) → `[1,2,3]`. Los valores inválidos se descartan en vez
- * de romper el listado, y se corta en `MAX_BULK_CUSTOMER_TAGS` para que un
- * query absurdo no genere un `IN` gigante.
+ * de romper el listado. No recorta: pasarse del tope lo rechaza el validador,
+ * para que la pantalla no muestre como activo un valor que no se filtró.
  */
-function parseIdList(value: unknown, max = MAX_BULK_CUSTOMER_TAGS): number[] {
+function parseIdList(value: unknown): number[] {
   const raw = Array.isArray(value)
     ? value
     : typeof value === 'string'
@@ -633,7 +641,6 @@ function parseIdList(value: unknown, max = MAX_BULK_CUSTOMER_TAGS): number[] {
     // Fuera del rango `INT4`: Postgres reventaría el `IN` con un 500.
     if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) continue;
     ids.add(id);
-    if (ids.size >= max) break;
   }
   return [...ids];
 }
@@ -728,6 +735,7 @@ export class BulkCustomerOptionsDto {
   /** Vacío si la persona no puede asignar responsables. */
   staff: { id: number; name: string }[];
   can_assign_owner: boolean;
+  can_manage_segments: boolean;
   can_filter_debt: boolean;
   can_filter_credit: boolean;
 }

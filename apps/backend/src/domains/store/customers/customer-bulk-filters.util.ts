@@ -25,9 +25,10 @@ export const purchaseWhere = (storeId: number): Prisma.ordersWhereInput => ({
 });
 
 /**
- * Debe dinero en esta tienda: una cuenta por cobrar abierta, o una compra «Sin
- * pagar» (la misma definición del filtro de órdenes, QUI-1314). Lo usan el
- * filtro y el aviso al desactivar, para que nunca digan cosas distintas.
+ * Debe dinero en esta tienda: una cuenta por cobrar abierta, una compra «Sin
+ * pagar» (la misma definición del filtro de órdenes, QUI-1314) o un plan separé
+ * con saldo (lo que ese módulo suma como por cobrar). Lo usan el filtro y el
+ * aviso al desactivar, para que nunca digan cosas distintas.
  */
 export const debtWhere = (storeId: number): Where => ({
   OR: [
@@ -45,13 +46,34 @@ export const debtWhere = (storeId: number): Where => ({
         some: { AND: [purchaseWhere(storeId), pendingBalanceOrderWhere()] },
       },
     },
+    {
+      layaway_plans_as_customer: {
+        some: {
+          store_id: storeId,
+          state: { in: ['active', 'overdue'] },
+          remaining_amount: { gt: 0 },
+        },
+      },
+    },
   ],
 });
 
-/** Tiene saldo a favor: plata en su billetera de esta tienda. */
-export const creditWhere = (storeId: number): Where => ({
-  wallets: { some: { store_id: storeId, balance: { gt: 0 } } },
-});
+/**
+ * Tiene saldo a favor: plata en su billetera de esta tienda, o un sobrante de
+ * pago en línea «Por conciliar». Este último vive en el pago, así que quien
+ * llama trae ya resueltos esos clientes.
+ */
+export const creditWhere = (
+  storeId: number,
+  surplusCustomerIds: number[] = [],
+): Where => {
+  const wallet: Where = {
+    wallets: { some: { store_id: storeId, balance: { gt: 0 } } },
+  };
+  return surplusCustomerIds.length
+    ? { OR: [wallet, { id: { in: surplusCustomerIds } }] }
+    : wallet;
+};
 
 /** Lo que el servicio resuelve antes, porque necesita consultar la base. */
 export interface ResolvedFilterRanges {
@@ -59,6 +81,8 @@ export interface ResolvedFilterRanges {
   last_purchase?: InstantRange;
   /** Clientes por monto comprado: solo estos, o todos menos estos. */
   spent?: { in: number[] } | { notIn: number[] };
+  /** Clientes con sobrante de pago en línea «Por conciliar». */
+  surplus_customers?: number[];
 }
 
 /**
@@ -204,9 +228,8 @@ export function bulkCustomerFilterWhere(
     add(filters.has_debt ? debtWhere(storeId) : { NOT: debtWhere(storeId) });
   }
   if (filters.has_credit !== undefined) {
-    add(
-      filters.has_credit ? creditWhere(storeId) : { NOT: creditWhere(storeId) },
-    );
+    const credit = creditWhere(storeId, resolved.surplus_customers);
+    add(filters.has_credit ? credit : { NOT: credit });
   }
 
   return and;
@@ -217,8 +240,22 @@ const sameText = (value: string) => ({
   mode: 'insensitive' as const,
 });
 
+/**
+ * Correos de relleno de los clientes creados sin correo (importación de
+ * miembros, fila de clientes): los mismos que `membership-access` trata así.
+ */
+const PLACEHOLDER_EMAIL_DOMAINS = ['@noemail.local', '@placeholder.vendix.com'];
+
 const MISSING_WHERE: Record<MissingContactField, Where> = {
-  email: { OR: [{ email: null }, { email: '' }] },
+  email: {
+    OR: [
+      { email: null },
+      { email: '' },
+      ...PLACEHOLDER_EMAIL_DOMAINS.map((domain) => ({
+        email: { endsWith: domain, mode: 'insensitive' as const },
+      })),
+    ],
+  },
   phone: { OR: [{ phone: null }, { phone: '' }] },
   document: { OR: [{ document_number: null }, { document_number: '' }] },
 };

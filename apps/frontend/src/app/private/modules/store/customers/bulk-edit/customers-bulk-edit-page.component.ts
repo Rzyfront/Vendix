@@ -51,7 +51,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { AbstractControl, FormControl, FormGroup } from '@angular/forms';
-import type { Observable } from 'rxjs';
+import type { Observable, Subscription } from 'rxjs';
 
 import {
   ButtonComponent,
@@ -240,7 +240,9 @@ export class CustomersBulkEditPageComponent {
       return field.control === 'consent' &&
         [consents?.contact, consents?.smart_ads].includes('grant')
         ? 'Escribe de dónde salió la autorización para registrar el permiso'
-        : `Elige un valor en «${field.label}» o desactívalo`;
+        : field.control === 'text' || field.control === 'multiselect'
+          ? `Completa «${field.label}», elige «Borrar en todos» o desactívalo`
+          : `Elige un valor en «${field.label}» o desactívalo`;
     }
     return '';
   });
@@ -269,9 +271,14 @@ export class CustomersBulkEditPageComponent {
     ...this.options().staff.map(({ id, name }) => ({ value: id, label: name })),
   ]);
 
-  readonly hiddenFields = computed<BulkCustomerFieldKey[]>(() =>
-    this.options().can_assign_owner ? [] : ['owner_user_id'],
-  );
+  /** Lo que esta persona no puede cambiar no se le ofrece. */
+  readonly hiddenFields = computed<BulkCustomerFieldKey[]>(() => {
+    const { can_assign_owner, can_manage_segments } = this.options();
+    const hidden: BulkCustomerFieldKey[] = [];
+    if (!can_assign_owner) hidden.push('owner_user_id');
+    if (!can_manage_segments) hidden.push('segment_action');
+    return hidden;
+  });
 
   /** Opciones del selector de tarifa: «Sin tarifa» + catálogo de cliente. */
   readonly priceTierOptions = computed<SelectorOption[]>(() => [
@@ -360,9 +367,14 @@ export class CustomersBulkEditPageComponent {
   // Carga de datos
   // ───────────────────────────────────────────────────────────────────────────
 
+  private pageRequest?: Subscription;
+
   private fetchPage(): void {
+    // Solo vale la última consulta: una anterior más lenta pintaría la lista y
+    // el total de otro filtro.
+    this.pageRequest?.unsubscribe();
     this.fetching.set(true);
-    this.bulkEditService
+    this.pageRequest = this.bulkEditService
       .getPage(this.filters(), this.page(), this.limit)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -649,8 +661,8 @@ export function buildChangesForm(): FormGroup<{
  * rechazaría con un 400 para el lote entero.
  *
  * Criterio para el vacío:
- * - texto → se envía el `emptyValue` del registro (`''` o `null`), porque
- *   activar el campo y dejarlo en blanco es la única forma de BORRAR el dato;
+ * - texto y responsabilidades → `undefined` en blanco; solo «Borrar en todos»
+ *   envía el vacío (`emptyValue` del registro, o la lista vacía);
  * - selector, tarifa y responsable → `undefined` si no se eligió nada (no se
  *   toca), `null` solo con la opción explícita «Sin definir», «Sin tarifa»…;
  * - etiquetas y segmentos → `undefined` si no hay ids;
@@ -665,7 +677,8 @@ export function coerceCustomerFieldValue(
       return Boolean(raw);
 
     case 'multiselect': {
-      if (!Array.isArray(raw)) return [];
+      if (raw === EMPTY_OPTION_VALUE) return [];
+      if (!Array.isArray(raw) || raw.length === 0) return undefined;
       return raw.map((entry) => String(entry));
     }
 
@@ -720,9 +733,9 @@ export function coerceCustomerFieldValue(
 
     case 'text':
     default: {
+      if (raw === EMPTY_OPTION_VALUE) return field.emptyValue ?? null;
       const text = raw === null || raw === undefined ? '' : String(raw).trim();
-      if (text === '' && field.emptyValue === null) return null;
-      return text;
+      return text === '' ? undefined : text;
     }
   }
 }

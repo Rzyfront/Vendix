@@ -117,9 +117,9 @@
         </app-alert-banner>
       }
 
-      @if (progress().totalBatches > 1) {
+      @if (applyBatches() > 1) {
         <p class="text-[11px] text-text-secondary">
-          Se enviará en {{ progress().totalBatches }} lotes de 100 clientes.
+          Se enviará en {{ applyBatches() }} lotes de 100 clientes.
         </p>
       }
 
@@ -258,16 +258,16 @@
           <app-alert-banner variant="success" icon="circle-check">
             Los {{ applyResult()!.successful }} clientes quedaron con los cambios
             aplicados.
-            @if (applyResult()!.skipped > 0) {
-              {{ applyResult()!.skipped }} ya tenían esos valores y no se tocaron.
+            @if (unchangedCount() + applyResult()!.skipped > 0) {
+              {{ unchangedCount() + applyResult()!.skipped }} ya tenían esos
+              valores y no se tocaron.
             }
           </app-alert-banner>
         } @else {
           <app-alert-banner variant="warning" icon="alert-triangle">
             {{ applyResult()!.successful }} clientes se editaron y
-            {{ applyResult()!.failed }} fallaron. Los que fallaron pueden haber
-            quedado con parte de los cambios guardada: revisa el detalle de cada
-            uno antes de repetir el lote.
+            {{ applyResult()!.failed }} fallaron. Revisa el motivo de cada uno
+            antes de repetir.
           </app-alert-banner>
 
           <div class="max-h-[35vh] overflow-y-auto rounded-xl border border-border">
@@ -285,6 +285,17 @@
             </ul>
           </div>
         }
+      }
+
+      @if (previewResult() && previewResult()!.errors > 0) {
+        <p class="text-[11px] text-text-secondary">
+          Además, {{ previewResult()!.errors }}
+          {{
+            previewResult()!.errors === 1
+              ? 'cliente que no se podía cambiar quedó igual.'
+              : 'clientes que no se podían cambiar quedaron igual.'
+          }}
+        </p>
       }
 
       @if (requestError()) {
