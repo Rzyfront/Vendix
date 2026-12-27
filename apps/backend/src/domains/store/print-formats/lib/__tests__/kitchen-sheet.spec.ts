@@ -1,0 +1,205 @@
+/**
+ * QUI-1443 · Nueva comanda.
+ *
+ * Como cocinero en una cocina con ruido, quiero leer la comanda a un metro
+ * (mesa, platos, lo que se quita y las notas) para no equivocarme de plato.
+ *
+ * Pasos: enviar a cocina un pedido de mesa con nota → imprimir la comanda en
+ * 80 y en 58 mm → sale sin logo, con la nota en el cuadro negro y cada plato en
+ * su bloque. Una tienda con la comanda personalizada sigue con la suya hasta
+ * que use «Usar la nueva comanda».
+ */
+import { SYSTEM_PRINT_TEMPLATES } from '../../../../../../prisma/seeds/print-templates.seed';
+import type { PrintFormatDefinition } from '../../interfaces/print-format.interface';
+import type { StandardPrintDataModel } from '../../interfaces/standard-print-data.model';
+import { PrintFormatsService } from '../../services/print-formats.service';
+import { PrintGatewayService } from '../../services/print-gateway.service';
+import { PrintLayoutComposerService } from '../../services/print-layout-composer.service';
+import { PrintTemplateCompilerService } from '../../services/print-template-compiler.service';
+import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../kitchen-fire-log';
+import { isDrinksArea, kitchenRestLabel, kitchenTime, shortOrderNumber } from '../kitchen-sheet';
+import { CLASSIC_KITCHEN_SECTIONS, usesKitchenSheet } from '../kitchen-sheet-definition';
+
+const factory = (): PrintFormatDefinition =>
+  structuredClone(
+    SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === 'kitchen_ticket')!.definition,
+  ) as unknown as PrintFormatDefinition;
+
+const on58 = (definition: PrintFormatDefinition): PrintFormatDefinition => ({
+  ...definition,
+  paper: { ...definition.paper, format: 'thermal_58', width_mm: 58 },
+});
+
+const composer = new PrintLayoutComposerService(new PrintTemplateCompilerService());
+
+/** Solo lo impreso: sin la hoja de estilos. */
+const print = (data: unknown, definition = factory()): string =>
+  composer
+    .compose(definition, data as StandardPrintDataModel, 'dummy')
+    .replace(/<style[\s\S]*?<\/style>/g, '');
+
+const order = (over: Record<string, unknown> = {}, doc: Record<string, unknown> = {}) => ({
+  store: { name: 'Restaurante de ejemplo', logo_url: 'https://cdn.test/logo.png' },
+  document: { is_kitchen_ticket: true, waiter_name: 'Carlos', notes: 'Todo junto, por favor', ...doc },
+  kitchen: {
+    area: 'Cocina',
+    time: '8:42 p. m.',
+    place: 'Mesa 12',
+    zone: 'Terraza',
+    guests: 4,
+    order_number: 'ORD2612260128',
+    round: 1,
+    rest: 'Bebidas: salen en Barra',
+  },
+  items: [
+    { index: 1, quantity: 2, product_name: 'Bandeja paisa', kitchen: { lines: ['Agregado: huevo extra', 'Sin chicharrón'] } },
+    { index: 2, quantity: 1, product_name: 'Sopa del día', notes: 'Bien caliente', packaging_label: 'PARA LLEVAR' },
+  ],
+  taxes: [],
+  totals: {},
+  ...over,
+});
+
+describe('la comanda impresa', () => {
+  it('pedido nuevo en 80 mm: área, hora, mesa, ronda, nota, platos y total, sin logo', () => {
+    const html = print(order());
+    for (const text of [
+      'COCINA', '8:42 p. m.', 'Mesa 12', 'Ronda 1 · Pedido #128', 'Terraza', '4 personas', 'Mesero: Carlos',
+      'NOTA DE LA ORDEN', 'Todo junto, por favor', 'Bandeja paisa', 'Agregado: huevo extra', 'SIN chicharrón',
+      'Sopa del día', 'Bien caliente', 'PARA LLEVAR', '3 platos', 'Bebidas: salen en Barra',
+    ]) {
+      expect(html).toContain(text);
+    }
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('Restaurante de ejemplo');
+    expect(html.indexOf('Todo junto')).toBeLessThan(html.indexOf('Bandeja paisa'));
+  });
+
+  it('en 58 mm salen los mismos datos y el mesero sin rótulo', () => {
+    const html = print(order(), on58(factory()));
+    expect(html).toContain('Bandeja paisa');
+    expect(html).toContain('<div>Carlos</div>');
+    expect(html).not.toContain('Mesero:');
+  });
+
+  it('sin nota no queda el cuadro negro; sin ronda, personas, zona ni mesero no queda el rótulo', () => {
+    const html = print(order({ kitchen: { place: 'Mesa 12', order_number: '128' } }, { notes: '  ', waiter_name: undefined }));
+    expect(html).not.toContain('ks-note');
+    expect(html).not.toMatch(/Ronda|persona|Mesero|ks-side|ks-mark/);
+    expect(html).toContain('Pedido #128');
+  });
+
+  it('cancelación: CANCELADO, plato tachado y cuántos quedan', () => {
+    const html = print(
+      order({
+        kitchen: { area: 'Cocina', place: 'Mesa 12', mark: 'CANCELADO' },
+        items: [{ index: 1, quantity: 1, product_name: 'Bandeja paisa', kitchen: { cancelled: { units: 1, before: 2, left: 1 } } }],
+      }),
+    );
+    expect(html).toContain('<div class="ks ks-mark">CANCELADO</div>');
+    expect(html).toContain('<div class="ks-name ks-gone">Bandeja paisa</div>');
+    expect(html).toContain('Eran 2, queda 1');
+  });
+
+  it('en una barra cuenta bebidas y escapa lo que escriba la persona', () => {
+    const html = print(
+      order(
+        { kitchen: { area: 'Barra', mark: 'AGREGADO' }, items: [{ index: 1, quantity: 3, product_name: 'Limonada' }] },
+        { notes: '<b>rápido</b>' },
+      ),
+    );
+    expect(html).toContain('<div class="ks ks-mark">AGREGADO</div>');
+    expect(html).toContain('3 bebidas');
+    expect(html).not.toContain('<b>rápido</b>');
+  });
+});
+
+describe('las personalizadas no cambian', () => {
+  const gateway: PrintGatewayService = Object.create(PrintGatewayService.prototype);
+  const classic = (over: Record<string, unknown> = {}) => ({
+    ...factory(),
+    sections: structuredClone(CLASSIC_KITCHEN_SECTIONS),
+    ...over,
+  });
+
+  it('una comanda con el encabezado apagado sigue con sus bloques de antes', () => {
+    const sections = structuredClone(CLASSIC_KITCHEN_SECTIONS);
+    sections[0].enabled = false;
+    const merged = gateway.mergeDefinition(factory(), classic({ sections }));
+    expect(usesKitchenSheet(merged)).toBe(false);
+    expect(merged.sections.map((s) => [s.id, s.order, s.enabled])).toEqual([
+      ['sec_header', 1, false],
+      ['sec_table_info', 2, true],
+      ['sec_items', 3, true],
+      ['sec_notes', 4, true],
+    ]);
+  });
+
+  it('cambiar solo la letra también es personalizar', () => {
+    expect(usesKitchenSheet(gateway.mergeDefinition(factory(), { styles: { font_size_base_pt: 9 } }))).toBe(false);
+  });
+
+  it('elegir solo el papel no: usa la nueva en su papel', () => {
+    const merged = gateway.mergeDefinition(factory(), classic({ paper: on58(factory()).paper }));
+    expect(usesKitchenSheet(merged)).toBe(true);
+    expect(merged.paper.format).toBe('thermal_58');
+  });
+
+  it('«Usar la nueva comanda» quita la personalización y conserva el papel', async () => {
+    const paper = on58(factory()).paper;
+    const service = Object.create(PrintFormatsService.prototype);
+    service.gateway = { resolveEffectiveConfig: jest.fn().mockResolvedValue({ definition: classic({ paper }) }) };
+    service.updateStoreFormat = jest.fn().mockResolvedValue({});
+    await service.useNewKitchenDesign(10, 3);
+    expect(service.updateStoreFormat).toHaveBeenCalledWith(
+      10,
+      3,
+      'kitchen_ticket',
+      { template_id: null, overrides: { v: 2, paper } },
+      { label: 'Nueva comanda' },
+    );
+  });
+});
+
+describe('rondas del pedido', () => {
+  const fired = (payload: Record<string, unknown>, second = 0): KitchenOrderEvent => ({
+    event_type: 'kitchen_fired',
+    order_item_id: null,
+    payload,
+    created_at: new Date(Date.UTC(2026, 11, 24, 1, 0, second)),
+  });
+
+  it('cada envío es una ronda; un reenvío no cuenta', () => {
+    const log = readKitchenFires([
+      fired({ ticket_ids: [1, 2] }),
+      fired({ ticket_ids: [3], resend: true }, 100),
+      fired({ ticket_ids: [4] }, 200),
+    ]);
+    expect([...log.rounds]).toEqual([[1, 1], [2, 1], [4, 2]]);
+    expect([...log.resent]).toEqual([3]);
+    expect(log.together.get(1)).toEqual([1, 2]);
+  });
+
+  it('la hora de una cancelación es la de esas mismas unidades', () => {
+    const cancel = (units: number, minute: number): KitchenOrderEvent => ({
+      event_type: 'item_cancelled',
+      order_item_id: 7,
+      payload: { quantity_cancelled: units },
+      created_at: new Date(Date.UTC(2026, 11, 24, 1, minute)),
+    });
+    const events = [cancel(1, 5), cancel(2, 9)];
+    expect(cancelledAt(events, 7, 1)).toEqual(events[0].created_at);
+    expect(cancelledAt(events, 8, 1)).toBeUndefined();
+  });
+});
+
+describe('textos de la comanda', () => {
+  it('número corto, hora de la tienda y dónde sale el resto', () => {
+    expect(shortOrderNumber('ORD2612260128')).toBe('128');
+    expect(shortOrderNumber('SVC-10')).toBe('SVC-10');
+    expect(kitchenTime(new Date('2026-12-24T01:42:00Z'), 'America/Bogota').replace(/\s/g, ' ')).toBe('8:42 p. m.');
+    expect(kitchenRestLabel(['Barra', 'Parrilla'])).toBe('Resto: sale en Parrilla · Bebidas: salen en Barra');
+    expect(kitchenRestLabel([])).toBeUndefined();
+    expect(isDrinksArea('Barra de sushi')).toBe(false);
+  });
+});

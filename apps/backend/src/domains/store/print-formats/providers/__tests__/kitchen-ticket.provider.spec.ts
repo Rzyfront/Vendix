@@ -329,6 +329,49 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.items[1].addons).toBeUndefined();
   });
 
+  describe('QUI-1443: ronda, agregado y reenvío', () => {
+    const fired = (ticket_ids: number[], extra: any = {}) => ({
+      event_type: 'kitchen_fired',
+      order_item_id: null,
+      payload: { ticket_ids, ...extra },
+      created_at: new Date('2026-10-07T15:00:00Z'),
+    });
+    /** `unlogged`: queda una comanda del pedido fuera del historial. */
+    const fetch = async (events: any[], unlogged = false) => {
+      const { provider, prisma } = build();
+      prisma.order_events = { findMany: jest.fn().mockResolvedValue(events) };
+      prisma.kitchen_tickets.findFirst = jest.fn(({ where }: any) =>
+        Promise.resolve(where.id?.notIn ? (unlogged ? { id: 99 } : null) : ticketRow()),
+      );
+      return (await provider.fetchDocumentData(3, 1)).kitchen!;
+    };
+
+    it('el primer envío es la ronda 1, sin marca, con mesa y zona', async () => {
+      const kitchen = await fetch([fired([1])]);
+      expect(kitchen).toMatchObject({ round: 1, place: 'Mesa 4' });
+      expect(kitchen.mark).toBeUndefined();
+    });
+
+    it('lo que se pide después sale AGREGADO en la ronda 2', async () => {
+      expect(await fetch([fired([5]), fired([1])])).toMatchObject({ round: 2, mark: 'AGREGADO' });
+    });
+
+    it('un reenvío dice REENVÍO y no inventa ronda', async () => {
+      const kitchen = await fetch([fired([5]), fired([1], { resend: true })]);
+      expect(kitchen.mark).toBe('REENVÍO');
+      expect(kitchen.round).toBeUndefined();
+    });
+
+    it.each([
+      ['sin historial', [], false],
+      ['con una comanda fuera del historial', [fired([5]), fired([1])], true],
+    ])('%s no se imprime la ronda', async (_case, events, unlogged) => {
+      const kitchen = await fetch(events as any[], unlogged as boolean);
+      expect(kitchen.round).toBeUndefined();
+      expect(kitchen.mark).toBeUndefined();
+    });
+  });
+
   it('composer: el HTML de la comanda contiene "SIN " y "PARA LLEVAR"', async () => {
     const { provider } = build({
       ticket: ticketRow({
