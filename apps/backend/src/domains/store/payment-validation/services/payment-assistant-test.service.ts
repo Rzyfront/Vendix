@@ -3,7 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { SUPPORTED_BANKS } from '../payment-validation.types';
+import { signerPending, supportedBank } from '../payment-validation.types';
 
 /** How far back the «Probar» button may look. */
 const MAX_LOOKBACK_MS = 24 * 60 * 60 * 1000;
@@ -22,7 +22,10 @@ export type AssistantTestState =
       readable: boolean;
       /** `false` when the notice was not signed by the bank or not sent by the authorized forwarder. */
       trusted: boolean;
-      /** Why it is not trusted: `unsigned` (no bank signature) or `forwarder_not_authorized`. */
+      /**
+       * Why it is not trusted: `unsigned` (no bank signature), `forwarder_not_authorized` or
+       * `signer_pending` (Vendix cannot check this bank's signature yet; nothing for the store to fix).
+       */
       untrusted_reason: string | null;
       received_at: string;
     }
@@ -97,12 +100,15 @@ export class PaymentAssistantTestService {
       state: 'notice',
       notice_id: notice.id,
       bank: notice.bank ?? null,
-      bank_name: SUPPORTED_BANKS.find((b) => b.key === notice.bank)?.name ?? null,
+      bank_name: supportedBank(notice.bank)?.name ?? null,
       readable: notice.parse_status !== 'unrecognized',
       // From the reception verdict, not the current status (a notice linked by
       // hand becomes `assigned` but stays untrusted).
       trusted: !notice.status_reason,
-      untrusted_reason: notice.status_reason ?? null,
+      untrusted_reason:
+        notice.status_reason === 'unsigned' && signerPending(supportedBank(notice.bank))
+          ? 'signer_pending'
+          : (notice.status_reason ?? null),
       received_at: receivedAt,
       ...at,
     };

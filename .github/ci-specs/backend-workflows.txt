@@ -331,6 +331,7 @@ src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
 src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
 src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/email-signature-verifier.service.spec.ts
+src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
 src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
 src/domains/store/payment-validation/services/payment-matching.service.spec.ts
