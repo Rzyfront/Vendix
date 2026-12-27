@@ -5,6 +5,7 @@ import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test, type TestingModule } from '@nestjs/testing';
 import type { Prisma } from '@prisma/client';
 import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
+import { DEFAULT_STORE_TIMEZONE, localDateString } from '@common/utils/store-timezone.util';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalProcessReadinessService } from '@common/services/fiscal-process-readiness.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -760,18 +761,22 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
   });
 
   it('inventario y asientos en la misma importación: la respuesta de la vista previa vale cuando la carga inicial ya está en los libros', async () => {
-    const store = await readyStore();
-    const job = await createRun(store, [{ target: 'inventory_adjustments', rows: [{ sku: 'A' }] }, sheet(purchase('FC-1', 1_000))]);
+    // The stock of this import is posted today, so the history has to reach this month to be compared with it.
+    const today = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
+    const [year, month, day] = today.split('-');
+    const store = await createStore();
+    await period(store, 'Mes actual', `${year}-${month}-01`, new Date(Date.UTC(Number(year), Number(month), 0)).toISOString().slice(0, 10));
+    const job = await createRun(store, [{ target: 'inventory_adjustments', rows: [{ sku: 'A' }] }, sheet(purchase('FC-1', 1_000, `${day}/${month}/${year}`))]);
     const [card] = (await preview(store, job)).cards;
     expect(card.options[0].description).toContain('se compara al cargar');
     expect(await respond(store, job, REVERT)).toEqual([]);
     // What the module of the stock leaves when its table loads, before this one.
     await db().import_tables.updateMany({ where: { run_id: job.run_id, target_key: 'inventory_adjustments' }, data: { status: 'applied' } });
-    const loads = await stock(store, [600, 400], { imported: false });
+    const loads = await stock(store, [600, 400], { imported: false, day: today });
     await stockRun(store, loads.adjustments, 'posted', job.run_id);
     await execute(store, job);
     expect(await errorsOf(job)).toEqual([]);
-    expect([await inventory(store), await Promise.all(loads.entries.map(chainOf))]).toEqual([1_000, [['posted'], ['posted']]]);
+    expect([(await historical(store)).length, await Promise.all(loads.entries.map(chainOf))]).toEqual([1, [['posted'], ['posted']]]);
   });
 
   it('dos hojas: se comparan juntas, la carga inicial sale una vez y vuelve con el último asiento de las dos', async () => {
