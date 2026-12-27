@@ -31,14 +31,17 @@ describe('AccountsReceivableService — cuentas canceladas y fecha del documento
 
   it('castigar una cancelada se rechaza y no emite `ar.written_off`', async () => {
     const { service, tx, emit } = setup();
-    await expect(service.writeOff(1, 5)).rejects.toThrow('cuenta cancelada');
+    await expect(service.writeOff(1, 5)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('cuenta cancelada') });
     expect(tx.accounts_receivable.update).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
   });
 
   it('cobrar una cancelada se rechaza y no emite `ar.payment_registered`', async () => {
     const { service, tx, emit } = setup();
-    await expect(service.registerPayment(1, { amount: 10, payment_method: 'transfer' } as any, 5)).rejects.toThrow();
+    await expect(service.registerPayment(1, { amount: 10, payment_method: 'transfer' } as any, 5)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('cuenta cancelada'),
+    });
     expect(tx.ar_payments.create).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
   });

@@ -173,6 +173,12 @@ describe('AccountsPayableService — castigo con el saldo vigente (QUI-1382)', (
     expect(tx.accounts_payable.update.mock.calls[0][0].data.notes).toContain('Nota de ajuste NA1');
   });
 
+  it('castigar una cancelada da 409 (u3-12)', async () => {
+    const { service, emit } = setup({ balance: 0, status: 'cancelled', notes: null });
+    await expect(service.writeOff(1, 5)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('cuenta cancelada') });
+    expect(emit).not.toHaveBeenCalled();
+  });
+
   it.each(['paid', 'written_off', 'cancelled'])('si entretanto quedó «%s» no la castiga', async (status) => {
     const { service, tx, emit } = setup({ balance: 0, status, notes: null });
     await expect(service.writeOff(1, 5)).rejects.toThrow();
@@ -195,7 +201,10 @@ describe('AccountsPayableService — cuentas canceladas y fecha del documento (u
       { accounts_payable: { findFirst: jest.fn().mockResolvedValue(cancelled) }, $transaction } as any,
       { emit } as any,
     );
-    await expect(service.registerPayment(1, { amount: 10 } as any, 5)).rejects.toThrow('cuenta cancelada');
+    await expect(service.registerPayment(1, { amount: 10 } as any, 5)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('cuenta cancelada'),
+    });
     expect($transaction).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
   });

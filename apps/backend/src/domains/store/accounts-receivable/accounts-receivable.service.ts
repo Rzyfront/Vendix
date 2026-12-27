@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
@@ -365,13 +366,19 @@ export class AccountsReceivableService {
     if (!currentAr) {
       throw new NotFoundException(`Cuenta por cobrar #${ar_id} no encontrada`);
     }
+    // Antes que el saldo: una cancelada queda en 0 y lo que falla es su estado.
+    if (currentAr.status === 'cancelled') {
+      throw new ConflictException(
+        'No se puede registrar un pago en una cuenta cancelada: no tiene saldo por cobrar',
+      );
+    }
     const current_balance = Number(currentAr.balance);
     if (dto.amount > current_balance) {
       throw new BadRequestException(
         `El monto del pago ($${dto.amount}) excede el saldo pendiente ($${current_balance})`,
       );
     }
-    if (['paid', 'written_off', 'cancelled'].includes(currentAr.status)) {
+    if (['paid', 'written_off'].includes(currentAr.status)) {
       throw new BadRequestException(
         `No se puede registrar un pago en una cuenta con estado "${currentAr.status}"`,
       );
@@ -651,7 +658,7 @@ export class AccountsReceivableService {
         }
         // QUI-1361 — castigada, «Reactivar» ya no le devolvería la deuda.
         if (current.status === 'cancelled') {
-          throw new BadRequestException(
+          throw new ConflictException(
             'No se puede castigar una cuenta cancelada: no tiene saldo por cobrar',
           );
         }

@@ -38,7 +38,7 @@ const PERM_AP_READ = 'store:accounts_payable:read';
 const PERM_AP_PAYMENT = 'store:accounts_payable:payment';
 
 const AR_STATUSES = ['open', 'partial', 'overdue', 'paid', 'written_off'] as const;
-const PAYABLE_FINAL = ['paid', 'written_off'] as const;
+const PAYABLE_FINAL = ['paid', 'written_off', 'cancelled'] as const;
 
 const guard =
   (

@@ -40,6 +40,7 @@ export enum ArStatusFilter {
   OVERDUE = 'overdue',
   PAID = 'paid',
   WRITTEN_OFF = 'written_off',
+  CANCELLED = 'cancelled',
 }
 
 export class ArQueryDto {

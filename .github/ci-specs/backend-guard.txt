@@ -84,6 +84,9 @@ src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
 src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
 src/domains/store/accounts-payable/accounts-payable.service.spec.ts
+src/domains/store/accounts-payable/dto/ap-query.dto.spec.ts
+src/domains/store/accounts-receivable/accounts-receivable.service.spec.ts
+src/domains/store/accounts-receivable/dto/ar-query.dto.spec.ts
 src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
 src/domains/store/attendance/attendance-rules.spec.ts

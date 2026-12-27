@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -252,7 +253,7 @@ export class AccountsPayableService {
   ): void {
     // Antes que el saldo: una cancelada queda en 0 y lo que falla es su estado.
     if (ap.status === 'cancelled') {
-      throw new BadRequestException(
+      throw new ConflictException(
         'No se puede registrar un pago en una cuenta cancelada: no tiene saldo por pagar',
       );
     }
@@ -594,7 +595,7 @@ export class AccountsPayableService {
         throw new BadRequestException('Esta cuenta ya fue castigada');
       }
       if (current.status === 'cancelled') {
-        throw new BadRequestException(
+        throw new ConflictException(
           'No se puede castigar una cuenta cancelada: no tiene saldo por pagar',
         );
       }

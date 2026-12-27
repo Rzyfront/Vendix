@@ -23,7 +23,7 @@ export class ApSchedulingService {
       throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
     }
 
-    if (ap.status === 'paid' || ap.status === 'written_off') {
+    if (['paid', 'written_off', 'cancelled'].includes(ap.status)) {
       throw new BadRequestException(
         `No se puede programar un pago en una cuenta con estado "${ap.status}"`,
       );
