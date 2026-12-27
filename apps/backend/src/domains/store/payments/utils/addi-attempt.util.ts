@@ -4,6 +4,9 @@ export const ADDI_REQUEST_LIFE_MS = 2 * 60 * 60_000;
 /** `payment_links.wompi_link_id` of the Addi attempts of a payment page. */
 export const ADDI_LINK_PREFIX = 'addi_';
 
+/** What a customer who tries to pay again an approved page reads. */
+export const ADDI_LINK_APPROVED_MESSAGE = 'Addi ya aprobó tu compra y la estamos registrando. No pagues de nuevo.';
+
 /** QUI-1406 · What is kept of a request to Addi, under the key `addi`. */
 export interface AddiAttempt {
   /** `orderId` in Addi: ties the notice and the refund to this payment. */

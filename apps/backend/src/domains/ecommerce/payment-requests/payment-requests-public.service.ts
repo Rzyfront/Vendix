@@ -9,6 +9,7 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { PaymentLinksService } from '../../store/payment-links/payment-links.service';
 import { AddiPaymentsService } from '../../store/payments/services/addi-payments.service';
+import { ADDI_LINK_APPROVED_MESSAGE } from '../../store/payments/utils/addi-attempt.util';
 import { hashPaymentRequestToken } from '../../store/payment-requests/payment-requests.service';
 import { listOnlinePageMethods } from '../checkout/utils/online-payment-methods.util';
 import { StartAddiDto, StartWompiDto, SubmitTransferDto } from './dto/payment-requests-public.dto';
@@ -382,6 +383,9 @@ export class PaymentRequestsPublicService {
   /** Two gateways never charge the same payment: first the one that is open. */
   private async assertNotWaitingAddi(row: { id: number; store_id: number }): Promise<void> {
     const attempt = await this.addi.paymentRequestAttempt(row.store_id, row.id);
+    if (attempt?.approved) {
+      throw new VendixHttpException(ErrorCodes.PAY_ADDI_APPROVED_001, ADDI_LINK_APPROVED_MESSAGE);
+    }
     if (attempt?.waiting) throw new VendixHttpException(ErrorCodes.PAY_ADDI_WAITING_001);
   }
 

@@ -129,7 +129,7 @@ describe('PaymentRequestsPublicService', () => {
       paymentLinks.create.mockResolvedValue({ data: { id: 9, checkout_url: 'https://wompi.test/9' } });
       paymentLinks.deactivate.mockResolvedValue(undefined);
       prisma.payment_requests.updateMany.mockResolvedValue({ count: 0 });
-      await expect(service.startWompi('t', {})).rejects.toMatchObject({ errorCode: 'PAY_ADDI_WAITING_001' });
+      await expect(service.startWompi('t', {})).rejects.toMatchObject({ errorCode: 'PAY_ADDI_APPROVED_001' });
       expect(paymentLinks.deactivate).toHaveBeenCalledWith(9);
     });
   });

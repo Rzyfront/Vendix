@@ -18,6 +18,7 @@ import {
 import { AddiApiError, AddiClient } from '../processors/addi/addi.client';
 import type { AddiCustomer, AddiItem, AddiNotice } from '../processors/addi/addi.types';
 import {
+  ADDI_LINK_APPROVED_MESSAGE,
   ADDI_LINK_PREFIX,
   ADDI_REQUEST_LIFE_MS,
   type AddiAttempt,
@@ -64,8 +65,6 @@ const EXPIRY_MARGIN_MS = 35 * 60_000;
 const EXPIRY_BATCH = 200;
 /** How long a pending correction (a late approval, a cancellation that failed) is looked for. */
 const REPAIR_WINDOW_MS = 7 * 24 * 60 * 60_000;
-
-const LINK_APPROVED_MESSAGE = 'Addi ya aprobó tu compra y la estamos registrando. No pagues de nuevo.';
 
 const CLOSED_ORDER_STATES = ['cancelled', 'refunded'];
 
@@ -439,7 +438,7 @@ export class AddiPaymentsService {
     const claim = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM payment_requests WHERE id = ${request.id} FOR UPDATE`;
       if (await this.hasApprovedLink(tx, storeId, request.id)) {
-        throw new VendixHttpException(ErrorCodes.PAY_ADDI_APPROVED_001, LINK_APPROVED_MESSAGE);
+        throw new VendixHttpException(ErrorCodes.PAY_ADDI_APPROVED_001, ADDI_LINK_APPROVED_MESSAGE);
       }
       const last = await tx.payment_links.findFirst({
         where: this.openLinksOf(storeId, request.id),
