@@ -5,10 +5,15 @@ import {
   offerDurationMinutes,
   offerPrice,
   termsBelongTo,
+  termsDurationMinutes,
+  termsPricingMode,
   termsRateWindows,
   withStationTerms,
 } from './booking-offer.util';
 import { assertNotStationProduct } from './station-product-lock.util';
+import { ServiceStationsService } from '../service-stations.service';
+import { PriceTiersService } from '../../price-tiers/price-tiers.service';
+import { MenuSectionsService } from '../../menus/menu-sections.service';
 
 const STORE = 7;
 type Row = Record<string, any>;
@@ -188,6 +193,44 @@ describe('StationBookingOfferService (QUI-1413)', () => {
     expect(products_rows[0].state).toBe('active');
   });
 
+  it('a join that fails leaves the station and its own service visible, as they were', async () => {
+    const [one, two] = [station(1), station(2)];
+    const { service, products, products_rows } = setup([one, two]);
+    await service.apply(1, { enabled: true });
+    await service.apply(2, { enabled: true });
+    const own = products_rows.find((row) => row.id === two.booking_product_id)!;
+    const before = await service.snapshot(2);
+    before.stations = before.stations.map((row) => ({ ...row }));
+    before.links = before.links.map((link) => ({ ...link }));
+
+    const update = products.update.getMockImplementation()!;
+    products.update.mockImplementation(async (id: number, dto: Row) => {
+      if (id === one.booking_product_id) throw new Error('product not saved');
+      return update(id, dto);
+    });
+    await expect(service.apply(2, { enabled: true, join_station_id: 1 })).rejects.toThrow('product not saved');
+    expect(own.state).toBe('inactive');
+
+    await service.restore(before);
+    expect(two).toMatchObject({ is_bookable: true, booking_product_id: own.id });
+    expect(own.state).toBe('active');
+  });
+
+  it('new rules of a type reach every service even if one fails, and name the one that was not updated', async () => {
+    const rows = [station(1), station(2), station(3)].map((row) => ({
+      ...row, station_type: 'cava', inherits_type_rules: true, is_bookable: true, booking_product_id: 100 + row.id,
+    }));
+    const { prisma } = setup(rows);
+    prisma.service_station_type_rules = { upsert: jest.fn(async () => ({ station_type: 'cava' })) };
+    const offer = { apply: jest.fn(async (id: number) => { if (id === 2) throw new Error('down'); }) };
+    const stations = new ServiceStationsService(prisma as any, {} as any, offer as any);
+    jest.spyOn((stations as any).logger, 'error').mockImplementation(() => undefined);
+
+    const saved = await stations.saveTypeRules('cava', { rules: {} } as any);
+    expect(offer.apply.mock.calls.map(([id]) => id)).toEqual([1, 2, 3]);
+    expect(saved).toMatchObject({ applied_to: 3, not_refreshed: ['Billar 2'] });
+  });
+
   it('does nothing to a station that keeps its manual services', async () => {
     const row = station(1);
     const { service, products } = setup([row]);
@@ -208,12 +251,14 @@ describe('station booking offer rules', () => {
 
   it('a booking keeps the conditions it was made with', () => {
     const accepted = { cancel_refund_hours: 24, booking_prepay_mode: 'partial', booking_prepay_percent: '50' };
-    const terms = buildStationTerms(accepted, 9, [{ weekday: 1, start_time: '18:00', end_time: '22:00', block_price: '30000' }]);
+    const terms = buildStationTerms(accepted, { id: 9, rental_pricing_mode: 'station_rate', service_duration_minutes: 60 }, [{ weekday: 1, start_time: '18:00', end_time: '22:00', block_price: '30000' }]);
     const today = { id: 1, cancel_refund_hours: null, booking_prepay_mode: 'full', booking_prepay_percent: null };
     const seen = withStationTerms(today, terms);
     expect(seen).toMatchObject({ id: 1, cancel_refund_hours: 24, booking_prepay_mode: 'partial' });
     expect(Number(seen.booking_prepay_percent)).toBe(50);
     expect(termsBelongTo(terms, 9)).toBe(true);
+    expect(termsPricingMode(terms)).toBe('station_rate');
+    expect(termsDurationMinutes(terms)).toBe(60);
     expect(termsRateWindows(terms)).toEqual([{ weekday: 1, start_time: '18:00', end_time: '22:00', block_price: 30000 }]);
     expect(withStationTerms(today, null)).toBe(today);
     expect(termsRateWindows(null)).toBeNull();
@@ -225,5 +270,23 @@ describe('station booking offer rules', () => {
     await assertNotStationProduct(prisma, { id: 1, requires_station: false });
     expect(findFirst).not.toHaveBeenCalled();
     await expect(assertNotStationProduct(prisma, { id: 1, requires_station: true })).rejects.toThrow('Billar 1');
+  });
+
+  it('neither a special price nor the menu change the service of a station', async () => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: STORE } as any);
+    const product = { id: 9, name: 'Mesa VIP', requires_station: true, is_sellable: true, available_for_ecommerce: false };
+    const prisma: Row = {
+      service_stations: { findFirst: jest.fn().mockResolvedValue({ name: 'Mesa VIP' }) },
+      products: { findFirst: jest.fn().mockResolvedValue(product), updateMany: jest.fn() },
+      price_tiers: { findFirst: jest.fn().mockResolvedValue({ id: 4, kind: 'customer_tier' }) },
+      menu_sections: { findFirst: jest.fn().mockResolvedValue({ id: 2, menu_id: 1 }) },
+      menu_section_items: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    const tiers = new PriceTiersService(prisma as any);
+    await expect(tiers.upsertProductOverride(9, 4, { override_price: 1 } as any)).rejects.toThrow('Mesa VIP');
+    const menus = new MenuSectionsService(prisma as any, {} as any);
+    await expect(menus.addItem(1, 2, { product_id: 9 } as any)).rejects.toThrow('Mesa VIP');
+    expect(prisma.products.updateMany).not.toHaveBeenCalled();
+    jest.restoreAllMocks();
   });
 });

@@ -119,6 +119,12 @@ export class StationBookingOfferService {
         await tx.service_station_services.createMany({ data: snapshot.links.map((link) => ({ store_id, ...link })) });
       }
     });
+    // The failed save may have hidden the service it was leaving: its visibility follows the restored stations.
+    for (const productId of new Set(snapshot.stations.map((row) => row.booking_product_id))) {
+      await this.refreshState(productId).catch((error: unknown) =>
+        this.logger.error(`Service ${productId} kept a wrong state after a failed save: ${error instanceof Error ? error.message : error}`),
+      );
+    }
   }
 
   /**

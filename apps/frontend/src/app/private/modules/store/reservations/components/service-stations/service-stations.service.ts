@@ -84,6 +84,8 @@ export interface StationTypeRulesSaved {
   rules: StationTypeRulesBody;
   updated_at: string | null;
   applied_to: number;
+  /** Stations whose booking service could not be updated with the new rules. */
+  not_refreshed?: string[];
 }
 
 /** GET /store/service-sessions/deposit-quote. */

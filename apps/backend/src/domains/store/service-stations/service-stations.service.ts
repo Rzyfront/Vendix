@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -37,6 +38,8 @@ import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 
 @Injectable()
 export class ServiceStationsService {
+  private readonly logger = new Logger(ServiceStationsService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly shippingTax: ShippingTaxService,
@@ -538,19 +541,31 @@ export class ServiceStationsService {
       });
       return { ...saved, applied_to: applied.count };
     });
-    await this.refreshOffersOfType(stationType);
-    return result;
+    const not_refreshed = await this.refreshOffersOfType(stationType);
+    return { ...result, not_refreshed };
   }
 
-  /** QUI-1413: the heirs that are booked publish the new rules too (one refresh per shared service). */
-  private async refreshOffersOfType(stationType: string): Promise<void> {
-    if (!this.bookingOffer) return;
+  /**
+   * QUI-1413: the heirs that are booked publish the new rules too (one refresh per shared service).
+   * The rules are already saved, so one that fails does not stop the rest: its station is named in the answer.
+   */
+  private async refreshOffersOfType(stationType: string): Promise<string[]> {
+    if (!this.bookingOffer) return [];
     const bookable = await this.prisma.service_stations.findMany({
       where: { store_id: this.storeId, station_type: stationType, inherits_type_rules: true, is_bookable: true },
       distinct: ['booking_product_id'],
-      select: { id: true },
+      select: { id: true, name: true },
     });
-    for (const { id } of bookable) await this.bookingOffer.apply(id);
+    const failed: string[] = [];
+    for (const { id, name } of bookable) {
+      try {
+        await this.bookingOffer.apply(id);
+      } catch (error) {
+        this.logger.error(`Booking service of station ${id} not refreshed: ${error instanceof Error ? error.message : error}`);
+        failed.push(name);
+      }
+    }
+    return failed;
   }
 
   /**
