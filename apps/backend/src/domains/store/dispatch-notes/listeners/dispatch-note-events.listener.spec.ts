@@ -1409,6 +1409,7 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       undefined,
       events as any,
     );
+    stockLevelManagerMock.updateStock.mockResolvedValue({ cost_snapshot: { total_cost: 3000 } });
     prismaMock.stores.findUnique = jest.fn().mockResolvedValue({ organization_id: 1 });
     const note = buildReturnNote([item({ sales_order_item_id: 1 })], { related_dispatch_id: 900 });
     prismaMock.dispatch_notes.findFirst
