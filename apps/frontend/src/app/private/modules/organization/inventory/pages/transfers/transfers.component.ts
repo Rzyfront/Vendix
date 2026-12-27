@@ -38,9 +38,13 @@ import { OrgTransferCreateModalComponent } from './components/transfer-create-mo
 import { OrgTransferDetailModalComponent } from './components/transfer-detail-modal.component';
 import { TransferQuickMoveModalComponent } from '../../../../store/inventory/transfers/quick-move/transfer-quick-move-modal.component';
 import type {
-  TransferCloseWithLossRequest,
   TransferDispatchRequest,
 } from '../../../../store/inventory/transfers/advanced/transfer-flow-panel.component';
+import {
+  SHORTAGE_SUCCESS,
+  type ShortageDecision,
+  type TransferShortageRequest,
+} from '../../../../store/inventory/transfers/advanced/transfer-shortage';
 import type { TransferFlowNote } from '../../../../store/inventory/transfers/advanced/transfer-advanced';
 import type {
   TransferPayload,
@@ -207,9 +211,9 @@ const LIST_URL: ListUrlConfig = {
           (approveTransfer)="onApprove($event)"
           (dispatchTransfer)="onDispatch($event)"
           (dispatchWithCount)="onDispatchWithCount($event)"
-          (closeWithLoss)="onCloseWithLoss($event)"
+          (shortage)="onShortage($event)"
           (openNote)="onOpenNote($event)"
-          (completeTransfer)="onComplete($event.transfer, $event.items)"
+          (completeTransfer)="onComplete($event.transfer, $event.items, $event.shortages)"
           (cancelTransfer)="onCancel($event)"
         />
       }
@@ -471,22 +475,24 @@ export class OrgTransfersComponent implements OnInit {
   }
 
   /** D4 — cierra el pendiente como pérdida (solo tras la fecha límite). */
-  onCloseWithLoss(body: TransferCloseWithLossRequest): void {
+  onShortage(request: TransferShortageRequest): void {
     const transfer = this.selectedTransfer();
-    if (!transfer || !this.canComplete() || this.isSubmitting()) return;
+    const allowed =
+      request.path === 'resend' ? this.canDispatch() : this.canComplete();
+    if (!transfer || !allowed || this.isSubmitting()) return;
     this.isSubmitting.set(true);
     this.orgTransfers
-      .closeWithLoss(transfer.id, body)
+      .shortage(transfer.id, request)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (updated) => {
-          this.toast.success('Pendiente cerrado como pérdida.');
+          this.toast.success(SHORTAGE_SUCCESS[request.path]);
           if (updated) this.selectedTransfer.set(updated);
           this.isSubmitting.set(false);
           this.refresh();
         },
         error: (err) => {
-          this.toast.error(err?.message || 'Error al cerrar como pérdida');
+          this.toast.error(err?.message || 'No se pudo registrar lo que faltaba');
           this.isSubmitting.set(false);
         },
       });
@@ -626,15 +632,19 @@ export class OrgTransfersComponent implements OnInit {
   onComplete(
     transfer: OrgTransfer,
     items: CompleteOrgTransferItemRequest[],
+    shortages?: ShortageDecision[],
   ): void {
     if (!this.canComplete()) return;
-    if (items.length === 0) {
+    if (items.length === 0 && !shortages?.length) {
       this.toast.error('Indica al menos una cantidad recibida.');
       return;
     }
     this.isSubmitting.set(true);
     this.orgTransfers
-      .complete(transfer.id, { items })
+      .complete(transfer.id, {
+        items,
+        ...(shortages?.length ? { shortages } : {}),
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (updated) => {
@@ -643,7 +653,9 @@ export class OrgTransfersComponent implements OnInit {
           this.toast.success(
             fully
               ? 'Transferencia recibida en su totalidad'
-              : 'Recepción parcial registrada',
+              : shortages?.length
+                ? 'Recepción registrada con lo que faltó'
+                : 'Recepción parcial registrada',
           );
           this.selectedTransfer.set(updated);
           this.isSubmitting.set(false);

@@ -1,3 +1,9 @@
+import type {
+  ShortageDecision,
+  TransferEvent,
+  TransferShortageCounts,
+} from '../advanced/transfer-shortage';
+
 /**
  * Estados de `transfer_status_enum`.
  *
@@ -65,6 +71,8 @@ export interface StockTransfer {
   dispatch_note?: TransferLinkedNote | null;
   receipt_note?: TransferLinkedNote | null;
   stock_transfer_items: StockTransferItem[];
+  stock_transfer_events?: TransferEvent[];
+  dispatcher?: { first_name: string; last_name: string } | null;
 }
 
 /** Remisión ligada a la transferencia (`transfer_out` / `transfer_in`). */
@@ -84,9 +92,10 @@ export interface InventoryLocation {
   name: string;
   code?: string;
   type?: string;
+  store_id?: number | null;
 }
 
-export interface StockTransferItem {
+export interface StockTransferItem extends TransferShortageCounts {
   id: number;
   stock_transfer_id: number;
   product_id: number;
@@ -159,6 +168,14 @@ export interface CreateTransferItemRequest {
 export interface CompleteTransferItem {
   id: number;
   quantity_received: number;
+  /** Pendiente que se mostró: si otra persona ya recibió, se rechaza. */
+  expected_pending?: number;
+}
+
+export interface ReceiveTransferRequest {
+  items: CompleteTransferItem[];
+  /** Qué pasa con lo que no llegó (QUI-1452). */
+  shortages?: ShortageDecision[];
 }
 
 export interface LocationStock {

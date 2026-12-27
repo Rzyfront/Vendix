@@ -5,6 +5,7 @@ import {
   input,
   output,
   effect,
+  signal,
 } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -18,10 +19,9 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { activeStoreId } from '../../../../../../core/utils/store-scoped-cache';
 
-import { StockTransfer, StockTransferItem, TransferStatus, CompleteTransferItem } from '../interfaces';
+import { StockTransfer, TransferStatus, CompleteTransferItem, ReceiveTransferRequest } from '../interfaces';
 import {
   TransferFlowPanelComponent,
-  type TransferCloseWithLossRequest,
   type TransferDispatchRequest,
 } from '../advanced/transfer-flow-panel.component';
 import {
@@ -31,6 +31,16 @@ import {
   isNeverDispatched,
   receiptStoreBlock,
 } from '../advanced/transfer-advanced';
+import {
+  itemNetLost,
+  itemPending,
+  rowsMissing,
+  transferSides,
+  type ShortageDecision,
+  type ShortageRow,
+  type TransferShortageRequest,
+} from '../advanced/transfer-shortage';
+import { TransferShortageFormComponent } from '../advanced/transfer-shortage-form.component';
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
@@ -44,6 +54,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
     ButtonComponent,
     IconComponent,
     TransferFlowPanelComponent,
+    TransferShortageFormComponent,
   ],
   template: `
     <app-modal
@@ -96,14 +107,14 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           </div>
         </div>
 
-        <!-- Orden avanzada: remisiones, transporte, despacho y pérdida (P3) -->
+        <!-- Orden avanzada: remisiones, transporte, despacho y faltantes -->
         <app-transfer-flow-panel
           [transfer]="flowView()"
           surface="store"
           [currentStoreId]="currentStoreId()"
           [isProcessing]="isProcessing()"
           (dispatch)="dispatchTransfer.emit($event)"
-          (closeWithLoss)="closeWithLoss.emit($event)"
+          (shortage)="shortage.emit($event)"
           (openNote)="openNote.emit($event)"
         ></app-transfer-flow-panel>
 
@@ -176,7 +187,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
               <div class="col-span-2 text-right">Pedido</div>
               <div class="col-span-2 text-right">Enviado</div>
               <div class="col-span-2 text-right">
-                {{ isCompleting ? 'Llegó ahora' : 'Recibido' }}
+                {{ isCompleting() ? 'Llegó ahora' : 'Recibido' }}
               </div>
               <div class="col-span-2 text-right">Estado</div>
             </div>
@@ -184,7 +195,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
             <!-- Items -->
             @for (item of transfer()!.stock_transfer_items; track item.id; let i = $index) {
               <div class="grid grid-cols-12 gap-2 p-3 items-center border-b border-border last:border-b-0"
-                [class.bg-primary/5]="isCompleting">
+                [class.bg-primary/5]="isCompleting()">
                 <div class="col-span-4 min-w-0">
                   <p class="text-sm font-medium text-text-primary">
                     {{ item.products.name || 'Producto' }}
@@ -203,7 +214,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
                   {{ item.quantity_dispatched ?? (transfer()!.dispatched_at ? item.quantity : '-') }}
                 </div>
                 <div class="col-span-2 text-right">
-                  @if (isCompleting) {
+                  @if (isCompleting()) {
                     <input
                       type="number"
                       [min]="0"
@@ -218,8 +229,10 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
                 </div>
                 <div class="col-span-2 text-right">
                   @if (item.quantity_received !== undefined && item.quantity_received !== null) {
-                    @if (pendingQuantity(item) === 0 && (item.quantity_lost ?? 0) > 0) {
-                      <span class="text-xs text-error font-medium">Pérdida {{ item.quantity_lost }}</span>
+                    @if (pendingQuantity(item) === 0 && netLost(item) > 0) {
+                      <span class="text-xs text-error font-medium">Pérdida {{ netLost(item) }}</span>
+                    } @else if (pendingQuantity(item) === 0 && (item.quantity_returned ?? 0) > 0) {
+                      <span class="text-xs text-text-secondary font-medium">Devuelto {{ item.quantity_returned }}</span>
                     } @else if (pendingQuantity(item) === 0 && item.quantity_received > 0) {
                       <span class="text-xs text-success font-medium">Completo</span>
                     } @else if (item.quantity_received > 0) {
@@ -236,7 +249,22 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           </div>
         </div>
 
-        @if (confirmingReception) {
+        @if (missingRows(); as rows) {
+          <app-transfer-shortage-form
+            [rows]="rows"
+            [sameStore]="sides().sameStore"
+            [senderName]="transfer()!.from_location.name"
+            [receiverName]="transfer()!.to_location?.name"
+            [intro]="receptionWarning()"
+            confirmLabel="Confirmar recepción"
+            [allowEmpty]="receivedTotal() > 0"
+            [isProcessing]="isProcessing()"
+            (decided)="onComplete($event)"
+            (back)="missingRows.set(null)"
+          />
+        }
+
+        @if (confirmingReception()) {
           <div class="p-3 mt-4 bg-warning/10 rounded-xl border border-warning/30 flex items-start gap-2">
             <app-icon name="alert-triangle" [size]="18" class="text-warning mt-0.5 shrink-0"></app-icon>
             <div>
@@ -253,8 +281,8 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         class="flex justify-between gap-3 px-6 py-4 bg-gray-50 rounded-b-xl"
       >
         <div>
-          @if (isCompleting) {
-            <app-button variant="outline" (clicked)="isCompleting = false; confirmingReception = false" customClasses="!rounded-xl">
+          @if (isCompleting()) {
+            <app-button variant="outline" (clicked)="cancelCompleting()" customClasses="!rounded-xl">
               Cancelar Recepción
             </app-button>
           }
@@ -271,17 +299,17 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
             </app-button>
           }
 
-          @if (canReceive() && !isCompleting) {
+          @if (canReceive() && !isCompleting()) {
             <app-button variant="primary" (clicked)="startCompleting()" customClasses="!rounded-xl font-bold">
               <app-icon name="check-circle" [size]="14" class="mr-1.5" slot="icon" ></app-icon>
               Recibir
             </app-button>
           }
 
-          @if (isCompleting && !confirmingReception) {
+          @if (isCompleting() && !confirmingReception() && !missingRows()) {
             <app-button
               variant="primary"
-              (clicked)="confirmingReception = true"
+              (clicked)="reviewReception()"
               customClasses="!rounded-xl font-bold shadow-md shadow-primary-200"
             >
               <app-icon name="check-circle" [size]="14" class="mr-1.5" slot="icon" ></app-icon>
@@ -289,7 +317,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
             </app-button>
           }
 
-          @if (confirmingReception) {
+          @if (confirmingReception()) {
             <app-button
               variant="primary"
               (clicked)="onComplete()"
@@ -302,7 +330,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           }
 
           @if (canCancel()) {
-            @if (!isCompleting) {
+            @if (!isCompleting()) {
               <app-button variant="outline" (clicked)="cancelTransfer.emit(transfer()!)" customClasses="!rounded-xl font-bold !text-error !border-error hover:!bg-error/5">
                 <app-icon name="x-circle" [size]="14" class="mr-1.5" slot="icon" ></app-icon>
                 Cancelar
@@ -323,9 +351,9 @@ export class TransferDetailModalComponent {
   readonly closed = output<void>();
   readonly approveTransfer = output<StockTransfer>();
   readonly cancelTransfer = output<StockTransfer>();
-  readonly completeTransfer = output<CompleteTransferItem[]>();
+  readonly completeTransfer = output<ReceiveTransferRequest>();
   readonly dispatchTransfer = output<TransferDispatchRequest>();
-  readonly closeWithLoss = output<TransferCloseWithLossRequest>();
+  readonly shortage = output<TransferShortageRequest>();
   readonly openNote = output<TransferFlowNote>();
 
   private toastService = inject(ToastService);
@@ -404,6 +432,8 @@ export class TransferDetailModalComponent {
         (item) => item.quantity_dispatched == null,
       );
     if (transfer.movement_mode && neverDispatched) return false;
+    // Entre tiendas, lo que llega lo confirma la que recibe.
+    if (!this.sides().isReceiver) return false;
     // R3-2 — las entregas siguen en la tienda de la primera remisión de
     // entrada: el panel lo explica y aquí no se ofrece el botón.
     return (
@@ -426,40 +456,62 @@ export class TransferDetailModalComponent {
     return '-';
   });
 
-  isCompleting = false;
-  confirmingReception = false;
-  receivedQuantities: Map<number, number> = new Map();
+  readonly isCompleting = signal(false);
+  readonly confirmingReception = signal(false);
+  readonly receivedQuantities = signal<ReadonlyMap<number, number>>(new Map());
+  /** Llegó menos de lo enviado: se pregunta qué pasa con el resto. */
+  readonly missingRows = signal<ShortageRow[] | null>(null);
+  readonly receivedTotal = computed(() =>
+    [...this.receivedQuantities().values()].reduce((sum, q) => sum + q, 0),
+  );
+  readonly sides = computed(() =>
+    transferSides(this.transfer() ?? {}, 'store', this.currentStoreId()),
+  );
 
   constructor() {
     effect(() => {
       if (this.isOpen()) {
-        this.isCompleting = false;
-        this.confirmingReception = false;
-        this.receivedQuantities.clear();
+        this.isCompleting.set(false);
+        this.confirmingReception.set(false);
+        this.missingRows.set(null);
+        this.receivedQuantities.set(new Map());
       }
     });
   }
 
   startCompleting(): void {
-    this.isCompleting = true;
-    if (this.transfer()?.stock_transfer_items) {
-      for (const item of this.transfer()!.stock_transfer_items) {
-        this.receivedQuantities.set(item.id, this.pendingQuantity(item));
-      }
-    }
-  }
-
-  /** Saldo por recibir: lo que salió menos lo recibido y lo perdido. */
-  pendingQuantity(item: StockTransferItem): number {
-    const dispatched = item.quantity_dispatched ?? item.quantity;
-    return Math.max(
-      0,
-      dispatched - (item.quantity_received ?? 0) - (item.quantity_lost ?? 0),
+    this.isCompleting.set(true);
+    this.receivedQuantities.set(
+      new Map(
+        (this.transfer()?.stock_transfer_items ?? []).map((item) => [
+          item.id,
+          this.pendingQuantity(item),
+        ]),
+      ),
     );
   }
 
+  cancelCompleting(): void {
+    this.isCompleting.set(false);
+    this.confirmingReception.set(false);
+    this.missingRows.set(null);
+  }
+
+  /** Completo → confirmar; incompleto → «¿Qué pasa con lo que falta?». */
+  reviewReception(): void {
+    const missing = rowsMissing(
+      this.transfer()?.stock_transfer_items ?? [],
+      (id) => this.getReceivedQuantity(id),
+    );
+    if (missing.length > 0) this.missingRows.set(missing);
+    else this.confirmingReception.set(true);
+  }
+
+  readonly pendingQuantity = itemPending;
+  readonly netLost = itemNetLost;
+
   getReceivedQuantity(itemId: number): number {
-    return this.receivedQuantities.get(itemId) ?? 0;
+    return this.receivedQuantities().get(itemId) ?? 0;
   }
 
   updateReceivedQuantity(itemId: number, event: Event): void {
@@ -475,19 +527,28 @@ export class TransferDetailModalComponent {
         'Cantidad ajustada',
       );
     }
-    this.receivedQuantities.set(itemId, clamped);
+    // Cambiar un conteo invalida lo que se estaba decidiendo o confirmando.
+    this.missingRows.set(null);
+    this.confirmingReception.set(false);
+    this.receivedQuantities.update((all) => new Map(all).set(itemId, clamped));
   }
 
-  onComplete(): void {
-    const items: CompleteTransferItem[] = [];
-    this.receivedQuantities.forEach((quantity_received, id) => {
-      items.push({ id, quantity_received });
+  onComplete(shortages: ShortageDecision[] = []): void {
+    const items: CompleteTransferItem[] = (
+      this.transfer()?.stock_transfer_items ?? []
+    ).map((item) => ({
+      id: item.id,
+      quantity_received: this.getReceivedQuantity(item.id),
+      expected_pending: this.pendingQuantity(item),
+    }));
+    this.completeTransfer.emit({
+      items,
+      ...(shortages.length ? { shortages } : {}),
     });
-    this.completeTransfer.emit(items);
   }
 
   onClose(): void {
-    this.isCompleting = false;
+    this.cancelCompleting();
     this.closed.emit();
   }
 

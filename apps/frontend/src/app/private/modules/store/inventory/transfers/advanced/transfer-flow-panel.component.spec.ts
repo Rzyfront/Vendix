@@ -28,8 +28,8 @@ function transfer(over: Partial<TransferFlowView> = {}): TransferFlowView {
 
 /**
  * Panel del detalle de la orden avanzada (P3): despacho con conteo, alerta de
- * salida sin soporte, aviso de tienda de la recepción y cierre con pérdida
- * solo con la fecha límite vencida (D4).
+ * salida sin soporte, aviso de tienda de la recepción y qué pasa con lo que
+ * falta (QUI-1452).
  */
 describe('TransferFlowPanelComponent', () => {
   let fixture: ComponentFixture<TransferFlowPanelComponent>;
@@ -50,7 +50,6 @@ describe('TransferFlowPanelComponent', () => {
     }).compileComponents();
     fixture = TestBed.createComponent(TransferFlowPanelComponent);
     component = fixture.componentInstance;
-    fixture.componentRef.setInput('now', new Date('2026-11-19T12:00:00Z'));
   });
 
   function render(
@@ -72,34 +71,92 @@ describe('TransferFlowPanelComponent', () => {
     expect(q(el, 'shipping-cost')?.textContent?.trim()).toBe('$ 25.000');
   });
 
-  it('muestra "Cerrar pendiente como pérdida" solo con la fecha límite vencida', () => {
-    let el = render(transfer());
-    expect(q(el, 'flow-loss-open')).not.toBeNull();
-    expect(q(el, 'flow-loss-hint')).toBeNull();
-
-    el = render(transfer({ expected_date: '2026-11-25T00:00:00Z' }));
-    expect(q(el, 'flow-loss-open')).toBeNull();
-    expect(q(el, 'flow-loss-hint')).not.toBeNull();
+  it('QUI-1452: decidir lo que falta no espera la fecha límite', () => {
+    const el = render(transfer({ expected_date: '2099-11-25T00:00:00Z' }));
+    expect(q(el, 'shortage-open')?.textContent).toContain('(3)');
+    expect(
+      q(render(transfer(), { allowShortage: false }), 'shortage-open'),
+    ).toBeNull();
   });
 
-  it('respeta el permiso de cierre de la superficie', () => {
-    const el = render(transfer(), { allowCloseWithLoss: false });
-    expect(q(el, 'flow-loss-open')).toBeNull();
+  it('QUI-1452: nada viene marcado y la pérdida exige motivo y quién la asume', () => {
+    const sent: unknown[] = [];
+    component.shortage.subscribe((v) => sent.push(v));
+    const el = render(
+      transfer({
+        from_location: { name: 'Bodega Norte', store_id: 3 },
+        to_location: { name: 'Bodega Sur', store_id: 4 },
+      }),
+      { surface: 'store', currentStoreId: 4 },
+    );
+    const click = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    click('shortage-open');
+    expect(el.querySelectorAll('[aria-pressed="true"]').length).toBe(0);
+    click('shortage-confirm');
+    expect(q(el, 'shortage-error')).not.toBeNull();
+
+    click('shortage-11-lost');
+    const reason = q(el, 'shortage-reason-11') as HTMLTextAreaElement;
+    reason.value = 'Se rompió en el camino';
+    reason.dispatchEvent(new Event('input'));
+    click('shortage-confirm');
+    expect(q(el, 'shortage-error')?.textContent).toContain('quién asume');
+    expect(sent).toEqual([]);
+
+    click('shortage-bearer-11-receiver');
+    click('shortage-confirm');
+    expect(sent).toEqual([
+      {
+        path: 'shortages',
+        body: {
+          shortages: [
+            {
+              id: 11,
+              action: 'lost',
+              quantity: 3,
+              expected_pending: 3,
+              reason: 'Se rompió en el camino',
+              loss_bearer: 'receiver',
+            },
+          ],
+        },
+      },
+    ]);
   });
 
-  it('exige motivo para cerrar como pérdida', () => {
-    const emitted: unknown[] = [];
-    component.closeWithLoss.subscribe((v) => emitted.push(v));
-    render(transfer());
-    component.lossOpen.set(true);
-    component.lossReason.set('  ');
-    component.confirmLoss();
-    expect(emitted).toEqual([]);
-    expect(component.lossError()).toContain('motivo');
+  it('QUI-1452: el reenvío le aparece a quien envió y pide decir dónde estaban', () => {
+    const sent: unknown[] = [];
+    component.shortage.subscribe((v) => sent.push(v));
+    const view = transfer({
+      from_location: { name: 'Bodega Norte', store_id: 3 },
+      to_location: { name: 'Bodega Sur', store_id: 4 },
+    });
+    view.stock_transfer_items[0].quantity_resend_requested = 3;
+    let el = render(view, { surface: 'store', currentStoreId: 4 });
+    expect(q(el, 'shortage-resend')).toBeNull();
+    expect(q(el, 'shortage-waiting')).not.toBeNull();
 
-    component.lossReason.set('Se dañó en el camino');
-    component.confirmLoss();
-    expect(emitted).toEqual([{ reason: 'Se dañó en el camino' }]);
+    el = render({ ...view }, { surface: 'store', currentStoreId: 3 });
+    expect(q(el, 'shortage-resend')).not.toBeNull();
+    const press = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    press('resend-confirm');
+    expect(sent).toEqual([]);
+    press('resend-11-at_origin');
+    press('resend-confirm');
+    expect(sent).toEqual([
+      {
+        path: 'resend',
+        body: { items: [{ id: 11, quantity: 3, missing_were: 'at_origin' }] },
+      },
+    ]);
   });
 
   it('muestra la alerta de salida sin documento ni motivo', () => {
