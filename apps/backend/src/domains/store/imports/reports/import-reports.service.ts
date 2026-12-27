@@ -10,6 +10,7 @@ import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { LOADED_NOTICES, LOADED_OUTCOMES, isLoadedNotice } from '../outcomes/import-loaded-notices';
+import { IMPORT_EXCLUSION_CODES, type ImportExclusionCode } from '../outcomes/import-row-outcomes.types';
 import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
@@ -24,6 +25,9 @@ import { buildImportReportWorkbook, type ImportReportSheet } from './import-repo
 
 /** Rows read per query: a run has up to 50.000 rows (D6), never one big read. */
 export const IMPORT_REPORT_PAGE_SIZE = 2_000;
+
+/** Reasons a module leaves a row out that go in the errors file; a total or a line in zero has nothing to load. */
+const LEFT_OUT_CODES: readonly ImportExclusionCode[] = IMPORT_EXCLUSION_CODES.filter((code) => code !== 'total_row' && code !== 'zero_balance');
 
 /** A built download, ready for `sendXlsxReport`. */
 export interface ImportReportFile {
@@ -250,6 +254,8 @@ export class ImportReportsService {
               { errors: { array_contains: [{ code: IMPORT_STOCK_NOT_LOADED }] } },
               // And, once loaded, the ones that kept something to check.
               ...(run.undo_until ? LOADED_NOTICES.map((notice) => ({ errors: { array_contains: [{ ...notice }] } })) : []),
+              // Rows the module left out, each with its reason (D21).
+              { action: 'skip', OR: LEFT_OUT_CODES.map((code) => ({ errors: { array_contains: [{ code }] } })) },
             ],
             ...(lastId !== null ? { id: { gt: lastId } } : {}),
           },
@@ -270,7 +276,8 @@ export class ImportReportsService {
             if (!isRecord(issue)) continue;
             const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
             const notice = loaded.has(staged.id) && isLoadedNotice(issue);
-            if (issue.severity === 'warning' && !withoutStock && !notice) continue;
+            const leftOut = staged.action === 'skip' && LEFT_OUT_CODES.includes(issue.code as ImportExclusionCode);
+            if (issue.severity === 'warning' && !withoutStock && !notice && !leftOut) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
             const spec = field ? specsByTable.get(String(staged.table_id))?.get(field) : undefined;
             // «Detalle» explains the module's own code in words; a code without a text leaves it to «Mensaje».
@@ -290,7 +297,7 @@ export class ImportReportsService {
               textCell(
                 withoutStock
                   ? staged.action === 'update' ? 'Ya existía: sin su inventario' : 'Creado sin inventario'
-                  : notice ? 'Cargada con aviso' : staged.excluded ? 'Excluida' : 'Con error',
+                  : notice ? 'Cargada con aviso' : staged.excluded || leftOut ? 'Excluida' : 'Con error',
               ),
             ]);
           }

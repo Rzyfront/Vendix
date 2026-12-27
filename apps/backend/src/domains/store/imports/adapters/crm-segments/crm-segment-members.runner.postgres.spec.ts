@@ -12,6 +12,7 @@ import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../../app
 import { ImportApplyRepository } from '../../apply/import-apply.repository';
 import { ImportApplyRunner } from '../../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../../apply/import-apply.types';
+import type { ImportTargetHandler } from '../../contracts/import-target-handler.types';
 import type { ImportRunItem } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { CrmSegmentsImportTargetsRegistrar } from './crm-segments-import-targets.registrar';
@@ -121,7 +122,7 @@ describeDestructiveE2E('u3-20 · segment members through the real runner (Postgr
   });
 
   it('50 identifiers → 35 items, 5 errors, 10 left as they were; the undo removes only those 35; without the permission, nothing', async () => {
-    const people = [];
+    const people: Awaited<ReturnType<typeof user>>[] = [];
     for (let i = 0; i < 45; i++) people.push(await user(`c${i}`, store.organization_id));
     await db().store_users.createMany({ data: people.map((p) => ({ store_id: store.store_id, user_id: p.id })) });
     // The count of a segment only sees people with the customer role.
@@ -168,7 +169,7 @@ describeDestructiveE2E('u3-20 · segment members through the real runner (Postgr
       const item = { ...row, id: Number(row.id), table_id: String(row.table_id), applied_at: row.applied_at.toISOString() } as unknown as ImportRunItem;
       const [outcome] = await inStore(() =>
         db().$transaction(
-          (tx) => registry.require('crm_segment_members').revert([item], [], { tx, revert_public_id: job.public_id, now: new Date() } as never),
+          (tx) => (registry.require('crm_segment_members') as ImportTargetHandler).revert([item], [], { tx, revert_public_id: job.public_id, now: new Date() } as never),
           { isolationLevel: 'Serializable' },
         ),
       );

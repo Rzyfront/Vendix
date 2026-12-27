@@ -19,10 +19,9 @@ import type {
   ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
 } from '../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  ImportTargetHandlerF0,
-} from '../contracts/imports-f0-legacy.types';
+import { MenuItemsImportTarget, RecipesImportTarget } from './bulk-import-target.handler';
+import { ProductsImportTargetAdapter } from './products-import-target.adapter';
+import type { BulkImportUndoItem as ImportRunItem } from './bulk-import-target.adapter';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import {
   DISH_PRODUCT_DEPENDENTS,
@@ -149,7 +148,7 @@ describe('MenuItemsImportTargetAdapter — contract', () => {
     expect(adapter.key).toBe('menu_items');
     expect(adapter.requiredPermission).toBe('store:menus:update');
     expect(adapter.movements).toEqual(['create']);
-    expect(adapter.dependsOn).toEqual(['products', 'recipes']);
+    expect(adapter.dependsOn).toEqual(['products']);
     expect(
       adapter.relations.map((r) => [r.field, r.target, r.on_missing]),
     ).toEqual([
@@ -162,7 +161,7 @@ describe('MenuItemsImportTargetAdapter — contract', () => {
     ]);
   });
 
-  it('loads after products and recipes (products → recetas → platos)', () => {
+  it('loads between products and recipes (products → platos → recetas)', () => {
     const { adapter, prisma } = setup();
     const registry = new ImportTargetRegistry();
     const recipes = new RecipesImportTargetAdapter(
@@ -172,20 +171,14 @@ describe('MenuItemsImportTargetAdapter — contract', () => {
       } as unknown as RecipesBulkImportHandler,
       prisma as unknown as StorePrismaService,
     );
-    const products = {
-      key: 'products',
-      entity: 'products',
-      requiredPermission: 'store:products:create',
-      movements: ['create'],
-      dependsOn: [],
-    } as unknown as ImportTargetHandlerF0;
-    registry.registerF0(adapter);
-    registry.registerF0(recipes);
-    registry.registerF0(products);
+    const products = new ProductsImportTargetAdapter({ entity: 'products' } as never, {} as never, {} as never, new BulkColumnMapperService());
+    registry.register(new MenuItemsImportTarget(adapter));
+    registry.register(new RecipesImportTarget(recipes));
+    registry.register(products);
     expect(registry.loadOrder(['menu_items', 'recipes', 'products'])).toEqual([
       'products',
-      'recipes',
       'menu_items',
+      'recipes',
     ]);
   });
 
@@ -216,7 +209,8 @@ describe('MenuItemsImportTargetAdapter — contract', () => {
 
 describe('MenuItemsImportTargetAdapter.validateRows', () => {
   it('requires menu, section and a dish, and flags the same dish twice in a section', async () => {
-    const { adapter } = setup();
+    const { adapter, prisma } = setup();
+    prisma.products.findMany.mockResolvedValue([{ id: 5, name: 'Sopa', sku: null, usage_nature: 'sale', is_ingredient: false, is_sellable: true, lodging_unit_type: null }]);
     const result = await adapter.validateRows(
       [
         row(1, { product_name: 'Sopa' }),

@@ -15,6 +15,7 @@ import { RecipesBulkImportHandler } from '../../bulk-import/handlers/recipes-bul
 import { InventoryCostingModule } from '../../inventory/shared/inventory-costing.module';
 import { PriceTiersService } from '../../price-tiers/price-tiers.service';
 import { PriceTierOverridesImportTarget } from '../adapters/price-tier-overrides.import-target';
+import { RecipesImportTarget } from '../adapters/bulk-import-target.handler';
 import { RecipesImportTargetAdapter } from '../adapters/recipes-import-target.adapter';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
 import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
@@ -251,7 +252,7 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     // Targets a later delivery registers in the module.
     const registry = app.get(ImportTargetRegistry, { strict: false });
     if (!registry.has('price_tier_overrides')) registry.register(new PriceTierOverridesImportTarget(prisma, new PriceTiersService(prisma)));
-    if (!registry.has('recipes')) registry.registerF0(new RecipesImportTargetAdapter(app.get(RecipesBulkImportHandler, { strict: false }), prisma));
+    if (!registry.has('recipes')) registry.register(new RecipesImportTarget(new RecipesImportTargetAdapter(app.get(RecipesBulkImportHandler, { strict: false }), prisma)));
     for (const sql of INDEXES) await db().$executeRawUnsafe(sql);
   });
 

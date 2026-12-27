@@ -113,8 +113,6 @@ describe('ImportsController', () => {
     expect(runs.create).toHaveBeenCalledWith({
       context: { module: 'customers', movement: undefined },
       origin: 'ui',
-      // An analysis queued before any file exists fails the run and every upload answers 409.
-      analyze: false,
     });
   });
 
@@ -161,7 +159,6 @@ describe('ImportsController', () => {
       expect(runs.create).toHaveBeenCalledWith({
         context: { module: 'org_inventory_adjustments', movement: undefined, scope: 'organization' },
         origin: 'ui',
-        analyze: false,
       });
     });
 

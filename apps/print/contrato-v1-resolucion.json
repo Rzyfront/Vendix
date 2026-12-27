@@ -1,0 +1,31 @@
+{
+  "nota": "Agregado a contrato-v1.json: la resolución del cabezal elegida en Vendix. `dpi` es 180, 203 o null (automática) y puede faltar. La app solo la lee: no envía nada nuevo, así que sirve con un servidor anterior. Lo comprueban crates/core/src/api.rs y vendix-print.contract.spec.ts.",
+  "respuestas": {
+    "printers": [
+      { "printer_key": "192.168.1.50:9100", "name": "Caja", "paper_width_mm": 80, "is_active": true, "dpi": 180 },
+      { "printer_key": "POS-80", "name": "Cocina", "paper_width_mm": 80, "is_active": true, "dpi": null }
+    ],
+    "claim": [
+      {
+        "id": 31,
+        "claim_id": "3f0e8c1a-5b7d-4c2e-9a61-0d4f7b8e2c13",
+        "printer_key": "192.168.1.50:9100",
+        "paper_width_mm": 80,
+        "copies": 1,
+        "title": "Ticket",
+        "html": "<p>1 Piña colada</p>",
+        "dpi": 180
+      },
+      {
+        "id": 32,
+        "claim_id": "7c1b2f4e-9a3d-4e58-8f07-2b6a5d9c0e41",
+        "printer_key": "POS-80",
+        "paper_width_mm": 80,
+        "copies": 1,
+        "title": "Comanda",
+        "html": "<p>1 Piña colada</p>",
+        "dpi": null
+      }
+    ]
+  }
+}

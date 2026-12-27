@@ -174,6 +174,15 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     expect(events).toEqual(['conflict']);
   });
 
+  it('parte 2 antes que la 1: cierra y deja que Revisar lo diga con su enlace (u5-03)', () => {
+    render(file412());
+    button('Cargar').click();
+    http
+      .expectOne(CONFIRM)
+      .flush({ error_code: 'IMPORT_SPLIT_ORDER', message: 'x' }, { status: 409, statusText: 'Conflict' });
+    expect(events).toEqual(['closed', 'refused']);
+  });
+
   it('un rechazo dice su motivo; una falla nuestra, qué hacer; y se puede intentar de nuevo', () => {
     render(file412());
     const notStored = 'No pudimos guardar tu archivo, así que no cargamos nada. Intenta de nuevo.';

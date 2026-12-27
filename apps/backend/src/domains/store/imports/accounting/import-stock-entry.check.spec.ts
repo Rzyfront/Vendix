@@ -6,6 +6,7 @@ import * as path from 'path';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { TestingModule } from '@nestjs/testing';
 import type { Cache } from 'cache-manager';
+import { canonicalMappingKey } from '@common/services/data/default-account-mappings.data';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import type { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -254,11 +255,15 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
   }
 
   /** The merchant chose for the concept an account of income: it does not mean it. */
-  async function breakMapping(store: SpecStore, mapping_key: string): Promise<void> {
+  async function breakMapping(store: SpecStore, key: string): Promise<void> {
     const entity = await db().accounting_entities.findFirstOrThrow({ where: { store_id: store.store_id } });
     const account = await db().chart_of_accounts.findFirstOrThrow({
       where: { accounting_entity_id: entity.id, account_type: 'revenue', accepts_entries: true, is_active: true },
     });
+    // A key of a balance group posts with its group's row (u3-10: the initial
+    // stock follows «Apertura: patrimonio»), so that is the row that breaks it.
+    const mapping_key = canonicalMappingKey(key);
+    await db().accounting_account_mappings.deleteMany({ where: { organization_id: store.organization_id, store_id: store.store_id, mapping_key } });
     await db().accounting_account_mappings.create({
       data: { organization_id: store.organization_id, store_id: store.store_id, accounting_entity_id: entity.id, mapping_key, account_id: account.id, origin: 'user' },
     });

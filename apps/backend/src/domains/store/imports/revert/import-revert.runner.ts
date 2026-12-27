@@ -176,7 +176,7 @@ export class ImportRevertRunner {
     const plan = await this.engine.planData(base, run);
     const scope = this.scopeOf(state, plan);
     const left = scope.filter((i) => i.revert_id !== revert.id);
-    if (!importRevertCanSeeRun(run, data.user_id, granted) || importRevertMissingPermissions(left, granted).length > 0) {
+    if (!importRevertCanSeeRun(run, data.user_id, granted) || (await this.engine.missingPermissions(base, run, left, granted)).length > 0) {
       return this.finish(state, 'forbidden', revert.status === 'running');
     }
     // Like its load (§5.5): the permission is read in every store it writes.
@@ -361,6 +361,8 @@ export class ImportRevertRunner {
       if (stop?.kind === 'chain') return 'chained';
       if (stop?.kind === 'stop') return this.finish(state, stop.code, true);
     }
+    // Too many records for the transaction of the last item go by pages here (§6.5.1).
+    await this.engine.settle(run);
     return this.finish(state, undefined, true);
   }
 

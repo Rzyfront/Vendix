@@ -12,6 +12,7 @@ import { Store } from '@ngrx/store';
 import { map } from 'rxjs';
 
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DianConfig } from '../../interfaces/invoice.interface';
 import {
@@ -35,7 +36,9 @@ import {
   DIAN_CONFIGURATION_TYPE_LABELS,
   DIAN_ENABLEMENT_STATUS_LABELS,
   DIAN_ENVIRONMENT_LABELS,
+  INHERITANCE_CONFIGURATION_TYPES,
   DianCertificatePanelComponent,
+  DianEnablementInheritancePanelComponent,
   DianNumberingRangePanelComponent,
   DianResolutionFormComponent,
   DianTestSetPanelComponent,
@@ -102,6 +105,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     IconComponent,
     DianCertificatePanelComponent,
     DianTestSetPanelComponent,
+    DianEnablementInheritancePanelComponent,
     DianNumberingRangePanelComponent,
     DianResolutionFormComponent,
     DianSetupGuideComponent,
@@ -333,6 +337,14 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
             (uploaded)="reload()"
           ></app-dian-certificate-panel>
 
+          <!-- Heredar va antes del set: si se puede heredar, no hay que enviarlo. -->
+          @if (offersInheritance()) {
+            <app-dian-enablement-inheritance-panel
+              [configId]="id"
+              (inherited)="reload()"
+            ></app-dian-enablement-inheritance-panel>
+          }
+
           <!-- Set de pruebas -->
           <app-dian-test-set-panel
             [configId]="id"
@@ -538,6 +550,7 @@ export class DianAxisDetailComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly actions$ = inject(Actions);
   private readonly store = inject(Store);
+  private readonly auth = inject(AuthFacade);
 
   /**
    * El eje viene del path. Se lee por `paramMap` y no del snapshot para que
@@ -558,6 +571,7 @@ export class DianAxisDetailComponent {
   readonly loadError = signal<string | null>(null);
   readonly axis = signal<FiscalReadinessAxis | null>(null);
   readonly config = signal<DianConfig | null>(null);
+  private readonly fiscalScope = signal<string | null>(null);
   readonly lastTestResult = signal<DianTechnicalResponseData | null>(null);
   readonly promoting = signal(false);
   readonly promoteConfirmVisible = signal(false);
@@ -573,6 +587,18 @@ export class DianAxisDetailComponent {
   });
 
   readonly configId = computed(() => this.axis()?.config_id ?? null);
+
+  /**
+   * La factura de venta hereda desde su asistente de activación, y aquí rige su
+   * misma condición de solo lectura: sin permiso de escritura, o si la
+   * habilitación la lleva la organización, no se ofrece.
+   */
+  readonly offersInheritance = computed(
+    () =>
+      INHERITANCE_CONFIGURATION_TYPES.includes(this.configurationType() ?? 'invoicing') &&
+      this.fiscalScope() !== 'ORGANIZATION' &&
+      this.auth.hasPermission('invoicing:write'),
+  );
 
   readonly summary = computed(() => summarizeReadiness(this.axis()?.readiness));
 
@@ -681,6 +707,7 @@ export class DianAxisDetailComponent {
               (candidate) => candidate.configuration_type === type,
             ) ?? null;
           this.axis.set(axis);
+          this.fiscalScope.set(payload?.fiscal_scope ?? null);
           this.loadError.set(null);
           this.loading.set(false);
 

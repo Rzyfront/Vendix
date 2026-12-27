@@ -3,7 +3,8 @@ import {
   AgentDeadline,
   agentDeadlineContext,
 } from '../../tasks/agent-deadline';
-import { internalApiText, internalAuthHeaders } from './internal-http';
+import { internalApiText, internalAuthHeaders, runAsAgentTool } from './internal-http';
+import { AIToolRegistry } from '../ai-tool-registry';
 import { createApiBridgeTools } from './api-bridge.tools';
 
 describe('D2 guarded bridge cancellation', () => {
@@ -151,5 +152,54 @@ describe('D2 guarded bridge cancellation', () => {
     await jest.advanceTimersByTimeAsync(100);
     await assertion;
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('u5-12a: el puente dice qué asistente llama', () => {
+  const context = { user_id: 8, store_id: 3, access_token: 'synthetic-test-only', request_id: 'req-1', permissions: [], is_owner: false, is_super_admin: false };
+  const asPerson = <T>(work: () => T): T => RequestContextService.runIsolated(context as any, work) as T;
+
+  it('conserva los encabezados previos y siempre agrega X-Vendix-Agent', () => {
+    expect(asPerson(() => internalAuthHeaders({ 'Content-Type': 'application/json' }))).toEqual({
+      Authorization: 'Bearer synthetic-test-only',
+      Accept: 'application/json',
+      'X-Request-Id': 'req-1',
+      'Content-Type': 'application/json',
+      'X-Vendix-Agent': 'agent',
+    });
+    expect(
+      asPerson(() => runAsAgentTool({ agent_key: 'vexi', conversation_id: 77 }, () => internalAuthHeaders())),
+    ).toMatchObject({ 'X-Vendix-Agent': 'vexi', 'X-Vendix-Conversation': '77' });
+  });
+
+  it('una herramienta no puede hacerse pasar por la pantalla ni por otra conversación', () => {
+    const forged = { 'x-vendix-agent': '', 'X-Vendix-Agent': 'x', 'x-vendix-conversation': '1' };
+    const sent = new Headers(asPerson(() => runAsAgentTool({ agent_key: 'vex\r\nX-Evil: 1', conversation_id: 77 }, () => internalAuthHeaders(forged))));
+    expect([sent.get('x-vendix-agent'), sent.get('x-vendix-conversation')]).toEqual(['vexX-Evil1', '77']);
+  });
+
+  it('el registro pasa el agente y la conversación a la vista previa y a la ejecución, también anidadas', async () => {
+    const seen: Record<string, string>[] = [];
+    const registry = new AIToolRegistry({ issue: jest.fn(async () => 't'), redeem: jest.fn(async () => 'ok') } as any);
+    const base = { version: '1', domain: 'x', access: 'public' as const, accessReason: 'spec', description: 'd', parameters: { type: 'object', properties: {} } };
+    registry.registerMany([
+      { ...base, name: 'inner_tool', readOnly: true, handler: async () => { seen.push(internalAuthHeaders()); return '{}'; } },
+      {
+        ...base, name: 'outer_tool', requiresConfirmation: true,
+        preview: async (_args, ctx) => {
+          expect([ctx?.agent_key, ctx?.conversation_id]).toEqual(['vex', 77]);
+          seen.push(internalAuthHeaders());
+          return { status: 'ok', target: 't', changes: [] };
+        },
+        handler: async () => { await registry.executeTool('inner_tool', {}); return '{}'; },
+      },
+    ]);
+    const options = { invokingAgentKey: 'vex', conversationId: 77 };
+    await asPerson(async () => {
+      await registry.executeTool('outer_tool', {}, options).catch(() => undefined);
+      await registry.executeTool('outer_tool', {}, { ...options, confirmationToken: 't' });
+      await registry.executeTool('inner_tool', {});
+    });
+    expect(seen.map((h) => [h['X-Vendix-Agent'], h['X-Vendix-Conversation']])).toEqual([['vex', '77'], ['vex', '77'], ['agent', undefined]]);
   });
 });

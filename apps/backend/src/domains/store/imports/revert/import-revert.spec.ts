@@ -481,6 +481,8 @@ class FakeHandler implements ImportRevertHandler {
   /** Own items of the run that use the key item: like `own_items`, one left blocked or failed keeps it. */
   readonly usedBy = new Map<number, number[]>();
   revertApprovalState?: ImportRevertHandler['revertApprovalState'];
+  scopeActivity?: ImportRevertHandler['scopeActivity'];
+  revertPermissions?: ImportRevertHandler['revertPermissions'];
   revertRejections?: ImportRevertHandler['revertRejections'];
   requestRevertApprovals?: (items: ImportRunItem[]) => Promise<{ required: number; approved: number; rejected: number; pending: number }>;
 
@@ -532,7 +534,7 @@ class Harness {
   readonly queue = new MemoryQueue();
   readonly tx = new MemoryTransactions(this.store);
   readonly handlers = new Map<ImportTargetKey, FakeHandler>();
-  readonly registry = { get: (key: ImportTargetKey) => this.handlers.get(key) ?? null } as unknown as ImportTargetRegistry;
+  readonly registry = { get: (key: ImportTargetKey) => this.handlers.get(key) ?? null, list: () => [...this.handlers.values()] } as unknown as ImportTargetRegistry;
   readonly notify = jest.fn(async (_input: unknown): Promise<{ status: string }[]> => [{ status: 'delivered' }]);
   readonly interrupted = new MemoryInterrupted();
   readonly hooks = { afterMove: jest.fn(async (_move: ImportRunMove) => undefined) };
@@ -2100,6 +2102,45 @@ describe('permissions', () => {
     const withVoid = [...permissions, ...(importRevertPermissions('journal_entries') ?? [])];
     await h.as({ permissions: withVoid }, () => h.service.start(RUN_UUID, { scope: 'all' }));
     expect(h.store.run().status).toBe('reverting');
+  });
+
+  it('a permission the module asks for by what this undo moves: 403 in the preview, the start and the job', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('journal_entries'), 1, 'journal_entries', 800);
+    const shared = 'organization:accounting:journal_entries:void';
+    const revertPermissions = jest.fn(async () => [shared]);
+    h.handler('journal_entries').revertPermissions = revertPermissions;
+    const permissions = [IMPORT_PERMISSIONS.revert, IMPORT_PERMISSIONS.read, IMPORT_PERMISSIONS.use, ...(importRevertPermissions('journal_entries') ?? [])];
+    const { preview } = await h.as({ permissions }, () => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(preview.missing_permissions).toEqual([{ target: 'journal_entries' }]);
+    expect(revertPermissions).toHaveBeenCalledWith(expect.objectContaining({ id: h.store.run().id }), [1], expect.anything());
+    const error = await failure(h.as({ permissions }, () => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect([error.getStatus(), error.errorCode]).toEqual([403, 'AUTH_PERM_001']);
+
+    // Taken away between the click and the job: nothing is undone.
+    await h.as({ permissions: [...permissions, shared] }, () => h.service.start(RUN_UUID, { scope: 'all' }));
+    h.perms.granted = permissions;
+    await h.drain();
+    expect(h.handler('journal_entries').calls).toHaveLength(0);
+  });
+
+  it('what only shows with the whole scope: asked once with every item, and the undo leaves them all', async () => {
+    const h = new Harness();
+    h.addRun();
+    const table = h.table('customers');
+    for (let id = 1; id <= 101; id += 1) h.addItem(table, id, 'customers', id);
+    h.handler('customers').blocked.set(7, { reason: 'changed_after_import' });
+    const scopeActivity = jest.fn(async (items: readonly { id: number }[]) => items.map((i) => ({ item_id: i.id, reason: 'period_closed' as const })));
+    h.handler('customers').scopeActivity = scopeActivity;
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(scopeActivity).toHaveBeenCalledTimes(1);
+    expect(scopeActivity.mock.calls[0][0]).toHaveLength(100);
+    expect([preview.to_revert, preview.blocked_total]).toEqual([0, 101]);
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    await h.drain();
+    expect(h.handler('customers').calls).toHaveLength(0);
+    expect(h.statuses([1, 7, 101])).toEqual(['1:blocked/period_closed', '7:blocked/changed_after_import', '101:blocked/period_closed']);
   });
 
   it("someone else's run: without store:imports:read 403, with it the undo goes", async () => {

@@ -15,6 +15,7 @@ import {
 } from '../common/import-tenant-sql';
 import type { RevertBlockReason } from '../contracts/imports-contract';
 import type { RevertCtx } from '../contracts/import-target-handler.types';
+import { entryReversalChain, type EntryChainLink } from './entry-reversal-chain';
 
 /**
  * Accounting undo of the importer (odd/tasks/importador-universal.md §6.6,
@@ -51,6 +52,11 @@ export interface ImportEntryReversalInput {
   run_number: number;
   /** Overrides the default reason in the reversal description («Motivo: …»). */
   reason?: string | null;
+  /**
+   * §6.5.1 point 1.2: the entry must be in an `open` period. Without it a
+   * closed month of the current year is reversed with today's date (P-FQ6.2 B).
+   */
+  open_period_only?: boolean;
 }
 
 /** Decision of the read-only check (also the preview of u3-13). */
@@ -83,6 +89,15 @@ export type ImportEntryReversalResult =
       ref?: { ref_table: string; ref_id: number };
     }
   | { status: 'not_applicable'; reason: 'not_found' };
+
+/**
+ * What the caller wants of the effect of `entry_id`: out (`revert`), or
+ * counted again after a reversal (`restore`, §6.5.1 point 1.4).
+ */
+type ReversalGoal = 'revert' | 'restore';
+
+/** Most times `write` follows a chain that moved while it waited for the lock. */
+const MAX_CHAIN_MOVES = 3;
 
 /** P-FQ6.2 B blocks mapped to the importer's closed list (§6.6 step 4). */
 const PLACEMENT_BLOCKS: Record<string, RevertBlockReason> = {
@@ -152,7 +167,9 @@ type LoadedEntry = Omit<VoidableEntry, 'accounting_entity_id'> & {
 
 /** True for the errors after which the caller retries its transaction. */
 export function isEntryReversalRetryable(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  // A raw query (the row locks) reports the same conflict as `P2010` with the text of Postgres.
+  if (code === 'P2010') return /could not serialize|deadlock detected/i.test(String(message ?? ''));
   return typeof code === 'string' && RETRYABLE_CODES.has(code);
 }
 
@@ -316,16 +333,36 @@ export class ImportEntryReversalAdapter {
 
   /**
    * Read-only decision (§6.6 steps 1–4): never writes, never throws on a
-   * block. Order: not found → already reverted → reconciled → declaration
+   * block. Order: not found → already reverted (by the live end of the chain
+   * of reversals, §6.5.1 point 1.5) → reconciled → declaration
    * covering the date (also in an open month) → placement.
    */
   async check(
     input: ImportEntryReversalInput,
     ctx: Pick<RevertCtx, 'tx'> & Partial<Pick<RevertCtx, 'now'>>,
   ): Promise<ImportEntryReversalCheck> {
-    const entry = await this.loadEntry(input, ctx.tx);
-    if (!entry) return { kind: 'not_found' };
-    const decision = await this.decide(entry, input, ctx.tx, ctx.now);
+    return this.read(input, 'revert', ctx);
+  }
+
+  /**
+   * `check` of {@link restore}: `already_reverted` = the effect already counts
+   * again (`reversal_entry_id` is the entry that carries it).
+   */
+  async checkRestore(
+    input: ImportEntryReversalInput,
+    ctx: Pick<RevertCtx, 'tx'> & Partial<Pick<RevertCtx, 'now'>>,
+  ): Promise<ImportEntryReversalCheck> {
+    return this.read(input, 'restore', ctx);
+  }
+
+  private async read(
+    input: ImportEntryReversalInput,
+    goal: ReversalGoal,
+    ctx: Pick<RevertCtx, 'tx'> & Partial<Pick<RevertCtx, 'now'>>,
+  ): Promise<ImportEntryReversalCheck> {
+    const target = await this.target(input, goal, ctx.tx);
+    if ('kind' in target) return target;
+    const decision = await this.decide(target.entry, input, ctx.tx, ctx.now);
     return decision.kind === 'revertible'
       ? { kind: 'revertible', placement: decision.placement }
       : decision;
@@ -334,8 +371,10 @@ export class ImportEntryReversalAdapter {
   /**
    * Reverts the entry inside `ctx.tx` (the item's Serializable transaction).
    * Repeating it is idempotent: an entry already voided with its reversal
-   * comes back `reverted / already_reverted` without writing. With a closed
-   * month of the current year, the reversal is dated `ctx.now`.
+   * comes back `reverted / already_reverted` without writing. If that reversal
+   * was itself reversed, the effect is live again and what is reverted is the
+   * last entry of the chain (§6.6 step 2). With a closed month of the current
+   * year, the reversal is dated `ctx.now`.
    *
    * Contract for every caller (u3-05, u3-10, u3-11, u3-12, u3-13): `P2002`
    * and `P2034` propagate, because Postgres aborts the transaction on them and
@@ -355,14 +394,35 @@ export class ImportEntryReversalAdapter {
     input: ImportEntryReversalInput,
     ctx: EntryReversalCtx,
   ): Promise<ImportEntryReversalResult> {
+    return this.write(input, 'revert', ctx);
+  }
+
+  /**
+   * The effect of a reverted entry counts ONCE again (§6.5.1 point 1.4): its
+   * reversal is reversed, with the same function and the same contract as
+   * {@link revert}. The original is never reopened nor written again and no
+   * account is resolved. Idempotent: when it already counts, it comes back
+   * `reverted / already_reverted` without writing.
+   */
+  async restore(
+    input: ImportEntryReversalInput,
+    ctx: EntryReversalCtx,
+  ): Promise<ImportEntryReversalResult> {
+    return this.write(input, 'restore', ctx);
+  }
+
+  private async write(
+    input: ImportEntryReversalInput,
+    goal: ReversalGoal,
+    ctx: EntryReversalCtx,
+  ): Promise<ImportEntryReversalResult> {
     if (!ctx.attempt || !MINTED_ATTEMPTS.has(ctx.attempt)) {
       throw new Error(
         'ImportEntryReversalAdapter.revert must run inside withEntryReversalRetry (pass its attempt in ctx)',
       );
     }
     const tx = ctx.tx;
-    let entry = await this.loadEntry(input, tx);
-    if (!entry) return { status: 'not_applicable', reason: 'not_found' };
+    let target = await this.target(input, goal, tx);
 
     // Numbering lock (§6.6 step 5) and row lock of the entry, then a second
     // read. The row lock waits for any writer of the entry, «Anular» included
@@ -370,17 +430,23 @@ export class ImportEntryReversalAdapter {
     // on the caller's isolation level: under Read Committed the second read
     // sees a void committed while waiting; under Serializable the row lock
     // (or the write below) fails with P2034 and the caller's retry decides
-    // again (see `withEntryReversalRetry` and `lockEntryRow`).
-    if (entry.accounting_entity_id != null && entry.status === 'posted') {
+    // again (see `withEntryReversalRetry` and `lockEntryRow`). The second read
+    // follows the chain again: if it moved to another entry, that one is
+    // locked too before writing.
+    for (let moves = 0; 'entry' in target; moves += 1) {
+      const { entry }: { entry: LoadedEntry } = target;
+      if (entry.accounting_entity_id == null) break;
+      if (moves === MAX_CHAIN_MOVES) return { status: 'blocked', reason: 'changed_after_import' };
       const locked =
         (await lockEntryNumbering(tx, input.organization_id, entry.accounting_entity_id)) &&
         (await lockEntryRow(tx, input.organization_id, entry.accounting_entity_id, entry.id));
       if (!locked) return { status: 'not_applicable', reason: 'not_found' };
-      entry = await this.loadEntry(input, tx);
-      if (!entry) return { status: 'not_applicable', reason: 'not_found' };
+      target = await this.target(input, goal, tx);
+      if ('entry' in target && target.entry.id === entry.id) break;
     }
 
-    const decision = await this.decide(entry, input, tx, ctx.now);
+    const entry = 'entry' in target ? target.entry : null;
+    const decision: Decision = 'entry' in target ? await this.decide(target.entry, input, tx, ctx.now) : target;
     switch (decision.kind) {
       case 'not_found':
         return { status: 'not_applicable', reason: 'not_found' };
@@ -403,6 +469,7 @@ export class ImportEntryReversalAdapter {
       case 'revertible':
         break;
     }
+    if (!entry) return { status: 'not_applicable', reason: 'not_found' };
 
     const { reversal_entry } = await voidEntryWithReversal(
       tx,
@@ -412,13 +479,53 @@ export class ImportEntryReversalAdapter {
       input.reason?.trim() || `Reversión de importación #${input.run_number}`,
     );
     this.logger.log(
-      `import undo ${ctx.revert_public_id}: entry #${entry.id} voided, reversal #${reversal_entry.id}`,
+      `import ${goal} ${ctx.revert_public_id}: entry #${entry.id} voided, reversal #${reversal_entry.id}`,
     );
     return {
       status: 'reverted',
       compensation: { ref_table: 'accounting_entries', ref_id: reversal_entry.id },
       reversal_entry_number: reversal_entry.entry_number,
     };
+  }
+
+  /**
+   * Entry to void for `goal`, following the chain of reversals from the
+   * original to its live end (`entryReversalChain`), or why there is none.
+   */
+  private async target(
+    input: ImportEntryReversalInput,
+    goal: ReversalGoal,
+    tx: Prisma.TransactionClient,
+  ): Promise<{ entry: LoadedEntry } | Exclude<ImportEntryReversalCheck, { kind: 'revertible' }>> {
+    const original = await this.loadEntry(input, tx);
+    if (!original) return { kind: 'not_found' };
+    const links: EntryChainLink[] = [];
+    let last: Pick<EntryChainLink, 'id' | 'status'> = original;
+    while (last.status === 'voided') {
+      const reversal = await tx.accounting_entries.findFirst({
+        where: {
+          organization_id: input.organization_id,
+          reversal_of_entry_id: last.id,
+          source_type: 'reversal',
+        },
+        select: { id: true, status: true },
+        orderBy: { id: 'asc' },
+      });
+      if (!reversal || links.some((l) => l.id === reversal.id)) break;
+      links.push({ ...reversal, reversal_of_entry_id: last.id });
+      last = reversal;
+    }
+    const chain = entryReversalChain(original, links);
+    if (chain.kind === 'broken') {
+      // Voided without a reversal: nobody can tell what to undo here.
+      return { kind: 'blocked', reason: chain.last_status === 'voided' ? 'changed_after_import' : 'entry_pending' };
+    }
+    if ((chain.kind === 'live') !== (goal === 'revert')) {
+      return { kind: 'already_reverted', reversal_entry_id: chain.last_id };
+    }
+    const entry =
+      chain.last_id === original.id ? original : await this.loadEntry({ ...input, entry_id: chain.last_id }, tx);
+    return entry ? { entry } : { kind: 'not_found' };
   }
 
   private async loadEntry(
@@ -449,24 +556,6 @@ export class ImportEntryReversalAdapter {
     tx: Prisma.TransactionClient,
     now?: Date,
   ): Promise<Decision> {
-    if (entry.status === 'voided') {
-      const reversal = await tx.accounting_entries.findFirst({
-        where: {
-          organization_id: input.organization_id,
-          reversal_of_entry_id: entry.id,
-          source_type: 'reversal',
-        },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-      });
-      return reversal
-        ? { kind: 'already_reverted', reversal_entry_id: reversal.id }
-        : // Voided without a reversal: nobody can tell what to undo here.
-          { kind: 'blocked', reason: 'changed_after_import' };
-    }
-    if (entry.status !== 'posted') {
-      return { kind: 'blocked', reason: 'entry_pending' };
-    }
     if (entry.accounting_entity_id == null || !entry.fiscal_period) {
       // Without an entity or a period the reversal has no safe placement.
       // Same closed-list reason, but the text does not claim a closed month.
@@ -527,6 +616,17 @@ export class ImportEntryReversalAdapter {
           entry_date: entry.entry_date,
           description_suffix: '',
         },
+      };
+    }
+
+    if (input.open_period_only) {
+      return {
+        kind: 'blocked',
+        reason: 'period_closed',
+        message:
+          `El mes ${entry.fiscal_period.name} del asiento ${entry.entry_number} no está abierto. ` +
+          'Reabre el mes o registra el ajuste con un asiento manual.',
+        ref: { ref_table: 'fiscal_periods', ref_id: entry.fiscal_period.id },
       };
     }
 

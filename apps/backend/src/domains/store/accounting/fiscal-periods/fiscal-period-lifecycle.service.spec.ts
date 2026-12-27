@@ -43,6 +43,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
     const row = overrides.period ?? period;
     const tx: any = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       fiscal_periods: {
         findUnique: jest.fn().mockResolvedValue(row),
         // r2 H13: the lifecycle reads the period by id with findFirst (tenant
@@ -181,6 +182,24 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       expect(error).toBeInstanceOf(VendixHttpException);
       expect(error.getStatus()).toBe(409);
       expect(error.errorCode).toBe('FISCAL_PERIOD_HAS_DRAFT_ENTRIES');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('an import took its initial stock out and has not published the entries -> ACC_CONFLICT_001 (importer §6.5.1)', async () => {
+      const { service, tx } = build();
+      tx.$queryRaw.mockResolvedValueOnce([{ run_id: 3, status: 'applying', prefix: '1435', entry_id: 5, entity_id: 77 }]);
+      // The load is out: voided, and its reversal counts.
+      tx.accounting_entries.findMany = jest.fn()
+        .mockResolvedValueOnce([{ id: 5, status: 'voided', reversal_of_entry_id: null }])
+        .mockResolvedValueOnce([{ id: 6, status: 'posted', reversal_of_entry_id: 5 }]);
+      const error: any = await run(manager, () =>
+        service.closePeriod(6, { source: 'accounting' }),
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('ACC_CONFLICT_001');
+      expect(error.message).toContain('Inventario inicial revertido, falta publicar los asientos');
+      // The way out when somebody voided the entries by hand.
+      expect(error.message).toContain('deshaz la importación en el Importador');
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
     });
 

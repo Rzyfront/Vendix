@@ -347,4 +347,72 @@ describe('ProvidersService — proveedores como usuarios de tienda', () => {
       });
     });
   });
+
+  describe('QUI-1425 — asignar o quitar varios servicios de una vez', () => {
+    const active = { id: 5, store_id: STORE_ID, is_active: true, schedules: [] };
+    const saved = [{ id: 1, provider_id: 5, product_id: 10 }];
+
+    beforeEach(() => {
+      prisma.service_providers.findFirst.mockResolvedValue(active);
+      prisma.products = { findMany: jest.fn().mockResolvedValue([{ id: 10 }, { id: 11 }]) };
+      prisma.provider_services = {
+        createMany: jest.fn().mockResolvedValue({ count: 2 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 2 }),
+        findMany: jest.fn().mockResolvedValue(saved),
+      };
+    });
+
+    it('asigna todos en una sola escritura, tolerando los ya asignados', async () => {
+      const result = await service.bulkUpdateServices(5, 'assign', [10, 11]);
+
+      expect(prisma.provider_services.createMany).toHaveBeenCalledWith({
+        data: [
+          { provider_id: 5, product_id: 10 },
+          { provider_id: 5, product_id: 11 },
+        ],
+        skipDuplicates: true,
+      });
+      expect(result).toMatchObject({ total: 2, successful: 2, failed: 0, services: saved });
+    });
+
+    it('un servicio ajeno o inexistente se informa y el resto queda aplicado', async () => {
+      const result = await service.bulkUpdateServices(5, 'assign', [10, 99, 11]);
+
+      expect(prisma.products.findMany.mock.calls[0][0].where).toEqual({
+        id: { in: [10, 99, 11] },
+        store_id: STORE_ID,
+      });
+      expect(prisma.provider_services.createMany.mock.calls[0][0].data).toHaveLength(2);
+      expect(result).toMatchObject({ successful: 2, failed: 1 });
+      expect(result.results[1]).toMatchObject({ product_id: 99, status: 'error', code: 'not_found' });
+    });
+
+    it('quita solo los servicios pedidos de ese profesional', async () => {
+      const result = await service.bulkUpdateServices(5, 'remove', [10, 11]);
+
+      expect(prisma.provider_services.deleteMany).toHaveBeenCalledWith({
+        where: { provider_id: 5, product_id: { in: [10, 11] } },
+      });
+      expect(prisma.provider_services.createMany).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ successful: 2, failed: 0 });
+    });
+
+    it('a un profesional inactivo no se le asigna, pero sí se le puede quitar', async () => {
+      prisma.service_providers.findFirst.mockResolvedValue({ ...active, is_active: false });
+
+      const error = await service.bulkUpdateServices(5, 'assign', [10]).catch((e) => e);
+      expect(error.errorCode).toBe('PROVIDER_INACTIVE_001');
+      expect(prisma.provider_services.createMany).not.toHaveBeenCalled();
+
+      await service.bulkUpdateServices(5, 'remove', [10]);
+      expect(prisma.provider_services.deleteMany).toHaveBeenCalled();
+    });
+
+    it('un profesional de otra tienda responde 404 sin tocar nada', async () => {
+      prisma.service_providers.findFirst.mockResolvedValue(null);
+
+      await expect(service.bulkUpdateServices(5, 'remove', [10])).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.provider_services.deleteMany).not.toHaveBeenCalled();
+    });
+  });
 });

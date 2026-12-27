@@ -1342,6 +1342,12 @@ export class PaymentsService {
   }
 
   async findAll(query: PaymentQueryDto, user: any) {
+    // Sin tienda en el contexto, el scope relacional queda en
+    // `orders: { store_id: undefined }` y Prisma devolvería los pagos de todas.
+    if (!RequestContextService.getContext()?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+
     const {
       page = 1,
       limit = 10,
@@ -1438,10 +1444,18 @@ export class PaymentsService {
               },
             },
           },
-          payment_methods: {
-            select: { id: true, name: true, type: true },
+          store_payment_method: {
+            select: {
+              id: true,
+              display_name: true,
+              system_payment_method: {
+                select: { name: true, display_name: true, type: true },
+              },
+            },
           },
-        },
+          // El cliente con scope es `any`: sin `satisfies`, una relación
+          // inexistente solo se descubre como error 500 en ejecución.
+        } satisfies Prisma.paymentsInclude,
       }),
       this.prisma.payments.count({ where }),
     ]);

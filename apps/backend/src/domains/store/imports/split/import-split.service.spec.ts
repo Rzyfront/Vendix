@@ -1084,7 +1084,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       );
 
       await RequestContextService.runIsolated(
-        { store_id: a.store_id, organization_id: a.organization_id, user_id: h.a.user_id, roles: ['owner'], permissions: ['store:imports:use', 'store:imports:read', 'store:products:create', 'store:products:read'] },
+        { store_id: a.store_id, organization_id: a.organization_id, user_id: h.a.user_id, is_super_admin: false, is_owner: false, roles: ['owner'], permissions: ['store:imports:use', 'store:imports:read', 'store:products:create', 'store:products:read'] },
         async () => {
           const beforeRun = (await h.tx.import_runs.findFirst({ where: { id: a.id, store_id: a.store_id } })) as any;
           const viewBefore = await views.view(beforeRun);

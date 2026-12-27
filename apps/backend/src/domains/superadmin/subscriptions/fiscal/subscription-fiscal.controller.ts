@@ -50,6 +50,7 @@ import {
   UpdatePlatformResolutionDto,
   UpsertSubscriptionFiscalConfigDto,
 } from './dto/subscription-fiscal.dto';
+import { CheckNotePrefixQueryDto } from '../../../store/invoicing/resolutions/dto/check-note-prefix-query.dto';
 import { ArchiveResolutionDto } from '../../../store/invoicing/resolutions/dto/archive-resolution.dto';
 import { SubscriptionFiscalService } from './subscription-fiscal.service';
 import { withListMoneyFields } from './transmission-list-money.util';
@@ -581,6 +582,16 @@ export class SubscriptionFiscalController {
       data,
       'Platform resolutions in use retrieved',
     );
+  }
+
+  @Get('resolutions/note-prefix')
+  @Permissions('superadmin:subscriptions:fiscal:read')
+  @ApiOperation({
+    summary: 'Whether another account with the same NIT already uses the note prefix',
+  })
+  async checkNotePrefix(@Query() query: CheckNotePrefixQueryDto): Promise<any> {
+    const data = await this.fiscalService.checkNotePrefix(query);
+    return this.responseService.success(data, 'Note prefix checked');
   }
 
   /**

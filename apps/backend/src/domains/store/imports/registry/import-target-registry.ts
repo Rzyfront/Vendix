@@ -1,20 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import type { ImportTargetHandler } from '../contracts/import-target-handler.types';
-import type { ImportTargetHandlerF0 } from '../contracts/imports-f0-legacy.types';
 import {
-  IMPORT_MOVEMENT_KINDS,
   IMPORT_TARGET_KEYS,
   importHandlerPermissionProblems,
   type ImportTargetKey,
 } from '../contracts/imports-contract';
-
-/**
- * What the registry holds: v2 handlers plus the F0 adapters that still run at
- * boot next to the legacy importers (D4) until u0-01 / u3-04 port them.
- */
-export type RegisteredImportTargetHandler =
-  | ImportTargetHandler
-  | ImportTargetHandlerF0;
 
 /** A handler whose `dependsOn` closes a loop: the load order would not exist. */
 export class ImportTargetCycleError extends Error {
@@ -41,7 +31,7 @@ const catalogueRank = (key: ImportTargetKey): number =>
 export class ImportTargetRegistry {
   private readonly handlers = new Map<
     ImportTargetKey,
-    RegisteredImportTargetHandler
+    ImportTargetHandler
   >();
 
   register(handler: ImportTargetHandler): void {
@@ -52,37 +42,7 @@ export class ImportTargetRegistry {
     if (problems.length > 0) {
       throw new Error(`Import target "${handler.key}": ${problems.join('; ')}`);
     }
-    this.add(handler);
-  }
 
-  /**
-   * F0 adapters (one `requiredPermission` string for every movement, undo per
-   * item). Kept so the backend boots while they coexist with the legacy
-   * importers (D4); u0-01 / u3-04 port them to `register` and remove this.
-   */
-  registerF0(handler: ImportTargetHandlerF0): void {
-    const problems: string[] = [];
-    if (
-      typeof handler.requiredPermission !== 'string' ||
-      handler.requiredPermission.trim() === ''
-    ) {
-      problems.push('F0 handler has no requiredPermission');
-    }
-    if (!handler.movements || handler.movements.length === 0) {
-      problems.push('F0 handler declares no movements');
-    }
-    for (const movement of handler.movements ?? []) {
-      if (!(IMPORT_MOVEMENT_KINDS as readonly string[]).includes(movement)) {
-        problems.push(`unknown movement "${String(movement)}"`);
-      }
-    }
-    if (problems.length > 0) {
-      throw new Error(`Import target "${handler.key}": ${problems.join('; ')}`);
-    }
-    this.add(handler);
-  }
-
-  private add(handler: RegisteredImportTargetHandler): void {
     const { key } = handler;
     if (this.handlers.has(key)) {
       throw new Error(`Import target "${key}" is already registered`);
@@ -100,11 +60,11 @@ export class ImportTargetRegistry {
     return this.handlers.has(key);
   }
 
-  get(key: ImportTargetKey): RegisteredImportTargetHandler | undefined {
+  get(key: ImportTargetKey): ImportTargetHandler | undefined {
     return this.handlers.get(key);
   }
 
-  require(key: ImportTargetKey): RegisteredImportTargetHandler {
+  require(key: ImportTargetKey): ImportTargetHandler {
     const handler = this.handlers.get(key);
     if (!handler) {
       throw new Error(`Import target "${key}" is not registered`);
@@ -118,7 +78,7 @@ export class ImportTargetRegistry {
   }
 
   /** Every registered handler, in load order. */
-  list(): RegisteredImportTargetHandler[] {
+  list(): ImportTargetHandler[] {
     return this.keys().map((key) => this.require(key));
   }
 

@@ -15,6 +15,7 @@ import type {
   ImportTargetKey,
   MovementKind,
 } from '../contracts/imports-contract';
+import type { ImportApplyDb } from './import-apply.repository';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { isChosenRow, shownChanges } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
@@ -181,6 +182,12 @@ export interface ImportApplyRowItem {
  */
 export interface ImportApplyHandlerHooks {
   /**
+   * Permissions loading this target in this store asks for besides
+   * `requiredPermission` (§5.5: accounting of the whole organization). The
+   * preview, «Confirmar», «Continuar» and the job ask it; read-only.
+   */
+  loadPermissions?(tenant: { organization_id: number; store_id: number }): Promise<readonly string[]>;
+  /**
    * Committed step before the first page of a table (§6.1: the seed of the
    * PUC), for a writer that takes no transaction. Idempotent: a load that
    * resumes runs it again. The undo does not reach it.
@@ -190,7 +197,9 @@ export interface ImportApplyHandlerHooks {
     decisions: Partial<Record<string, string>>,
     /** Permissions of the person who loads, read again when the job starts. */
     granted?: readonly string[] | 'all',
-  ): Promise<void>;
+    /** The load it belongs to, for a step long enough to go by committed pages. */
+    control?: ImportPrepareControl,
+  ): Promise<void | 'stopped'>;
   requestApprovals?(
     rows: ImportStagingRow[],
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
@@ -211,6 +220,23 @@ export interface ImportApplyHandlerHooks {
    * little as possible).
    */
   finishTable?(ctx: ApplyCtx): Promise<void>;
+  /**
+   * The load or the undo of a run ended: what {@link prepareTable} committed
+   * for a table that did not load, or what the undo leaves for the end, is put
+   * in its place (§6.5.1). Idempotent; the reconciler calls it again after a cut.
+   */
+  settle?(run: { id: number; store_id: number }): Promise<{ restored: number; waiting: number }>;
+}
+
+/** What a long {@link ImportApplyHandlerHooks.prepareTable} needs of the load. */
+export interface ImportPrepareControl {
+  table_id: bigint;
+  /** Throws inside `tx` when the job no longer owns the run. */
+  assertOwner(tx: ImportApplyDb): Promise<void>;
+  /** Between pages: heartbeat, locks, «Descartar» and the time of the job. `true` = return `'stopped'`. */
+  shouldStop(): Promise<boolean>;
+  /** What the bar of the run says meanwhile. */
+  report(message: string): Promise<void>;
 }
 
 /**

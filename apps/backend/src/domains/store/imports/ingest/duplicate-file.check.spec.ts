@@ -177,6 +177,49 @@ const refusal = async (promise: Promise<unknown>) => {
 };
 
 describe('u5-10 · archivo repetido entre vías', () => {
+  describe('«Analizar» en otra pestaña mientras se calcula la huella (u3-22)', () => {
+    /** Runs `work` once, when the fingerprint of the next file has been worked out. */
+    const meanwhile = (w: ReturnType<typeof world>, method: 'received' | 'stored', work: () => void) => {
+      const real = (w.check as any)[method].bind(w.check);
+      jest.spyOn(w.check as any, method).mockImplementationOnce(async (...args: unknown[]) => {
+        const out = await real(...args);
+        work();
+        return out;
+      });
+    };
+    const current = (w: ReturnType<typeof world>, r: Row) => w.db.tables.import_runs.find((x) => x.id === r.id) as Row;
+
+    it('la importación pasó a «analizando»: el archivo se rechaza, no queda olvidado', async () => {
+      const w = world();
+      const run = w.run();
+      meanwhile(w, 'received', () => Object.assign(current(w, run), { status: 'analyzing', revision: (current(w, run).revision ?? 0) + 1 }));
+      await refusal(w.upload(run, FILE));
+      expect(w.db.tables.import_sources).toEqual([]);
+    });
+
+    it('lo mismo con un adjunto de Vex', async () => {
+      const w = world();
+      const run = w.run();
+      (w.lifecycle as any).ingest.copyVexAttachment = async () => ({
+        s3_key: 'k', s3_version_id: null, sha256: sha256Hex(FILE), size_bytes: FILE.length, mime: XLSX_MIME, file_name: 'productos.xlsx', origin_ref: 'vex:1',
+      });
+      jest.spyOn(w.check, 'stored').mockImplementationOnce(async () => {
+        Object.assign(current(w, run), { status: 'analyzing', revision: (current(w, run).revision ?? 0) + 1 });
+        return {} as never;
+      });
+      await refusal(asUser(ANA, () => w.lifecycle.attachVex(run.public_id, { attachment_id: 1 } as never)));
+      expect(w.db.tables.import_sources).toEqual([]);
+    });
+
+    it('el análisis ya terminó cuando llega: el archivo entra y espera a «Analizar»', async () => {
+      const w = world();
+      const run = w.run({ revision: 1 });
+      meanwhile(w, 'received', () => Object.assign(current(w, run), { status: 'ready', revision: 3, expires_at: at(30) }));
+      const { source_id } = await w.upload(run, FILE);
+      expect(current(w, run)).toMatchObject({ revision: 4, context: { pending_analysis_sources: [source_id] } });
+    });
+  });
+
   describe('contra «Carga con plantilla» y Vex', () => {
     it('el mismo Excel ya cargado por plantilla avisa al subirlo, antes de analizar', async () => {
       const w = world();

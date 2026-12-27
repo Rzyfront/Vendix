@@ -18,7 +18,7 @@ import type {
   ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
 } from '../contracts/imports-contract';
-import type { ImportRunItemF0 as ImportRunItem } from '../contracts/imports-f0-legacy.types';
+import type { BulkImportUndoItem as ImportRunItem } from './bulk-import-target.adapter';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
 import {
   RecipesImportTargetAdapter,
@@ -137,7 +137,7 @@ describe('RecipesImportTargetAdapter — contract', () => {
     expect(adapter.key).toBe('recipes');
     expect(adapter.requiredPermission).toBe('store:recipes:create');
     expect(adapter.movements).toEqual(['create', 'update']);
-    expect(adapter.dependsOn).toEqual(['products']);
+    expect(adapter.dependsOn).toEqual(['products', 'menu_items']);
     expect(
       adapter.relations.map((r) => [
         r.field,

@@ -14,9 +14,7 @@ import type {
   ImportValidateScope,
   RevertCtx,
 } from '../contracts/import-target-handler.types';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-} from '../contracts/imports-f0-legacy.types';
+import type { BulkImportUndoItem as ImportRunItem } from './bulk-import-target.adapter';
 import { Prisma } from '@prisma/client';
 import { Logger } from '@nestjs/common';
 import { RequestContextService } from '../../../../common/context/request-context.service';

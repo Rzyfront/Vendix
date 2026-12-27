@@ -22,6 +22,7 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { INITIAL_STOCK_REGISTER } from '../accounting/initial-stock-period';
 import { clearRowOutcomes, settleRowOutcomes, writeOutcomesOutsideTheLoad } from '../outcomes/import-row-outcomes.store';
 import { derivedIssues } from '../match/import-existing.core';
 import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
@@ -905,7 +906,9 @@ export class ImportApplyRepository {
       0,
     );
     if (pages > 0) return pages;
-    return Number((await db.import_run_items.findFirst({ where, select: { id: true } })) !== null);
+    // The initial loads a table of entries took out are not something it loaded (u3-11).
+    const written = await db.import_run_items.findFirst({ where: { ...where, entity: { not: INITIAL_STOCK_REGISTER } }, select: { id: true } });
+    return Number(written !== null);
   }
 
   /** Some row failed while loading, or a table did: the run did not just find everything there. */

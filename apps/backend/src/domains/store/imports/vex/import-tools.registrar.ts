@@ -7,8 +7,8 @@ import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.se
 import { ImportRunsService } from '../runs/import-runs.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
-import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingService } from '../staging/import-staging.service';
+import { ImportVexEligibility } from './import-vex-eligibility';
 
 /**
  * Registers the Vex tools of the importer (u5-11, §10.2).
@@ -29,7 +29,7 @@ export class ImportToolsRegistrar implements OnModuleInit {
     private readonly runs: ImportRunsService,
     private readonly lifecycle: ImportRunLifecycleService,
     private readonly staging: ImportStagingService,
-    private readonly view: ImportRunViewService,
+    private readonly eligibility: ImportVexEligibility,
     private readonly access: ImportRunAccessService,
     private readonly plan: ImportPlanCapabilitiesService,
     private readonly attachments: VexiAttachmentsService,
@@ -42,7 +42,7 @@ export class ImportToolsRegistrar implements OnModuleInit {
         runs: this.runs,
         lifecycle: this.lifecycle,
         staging: this.staging,
-        view: this.view,
+        eligibility: this.eligibility,
         access: this.access,
         plan: this.plan,
         attachments: this.attachments,

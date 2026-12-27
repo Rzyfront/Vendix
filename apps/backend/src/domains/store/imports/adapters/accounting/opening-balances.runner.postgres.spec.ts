@@ -71,6 +71,16 @@ const PERMISSIONS = [
   VOID,
   CREATE_PERIOD,
 ];
+/** The same person with the accounting of the organization (§5.5). */
+const SHARED = {
+  permissions: [
+    ...PERMISSIONS,
+    'organization:accounting:journal_entries:create',
+    'organization:accounting:journal_entries:post',
+    'organization:accounting:journal_entries:void',
+    'organization:accounting:fiscal_periods:create',
+  ],
+};
 const CUTOFF = '31/12/2026';
 
 const migration = (name: string): string =>
@@ -210,10 +220,10 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
   }
 
   /** Answers every card with `choices`, as the person does, and leaves them stored. */
-  async function respond(store: SpecStore, job: ImportApplyJobData, choices: Record<string, Choice>): Promise<string[]> {
+  async function respond(store: SpecStore, job: ImportApplyJobData, choices: Record<string, Choice>, extra?: Partial<RequestContext>): Promise<string[]> {
     const decisions: Record<string, string> = {};
     for (let pass = 0; pass < 6; pass += 1) {
-      const { table, plan } = await preview(store, job, decisions);
+      const { table, plan } = await preview(store, job, decisions, extra);
       const card = plan.pending;
       const choice = card && choices[card.kind];
       if (!card || !choice) return card ? [card.kind] : [];
@@ -234,9 +244,9 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     }
   };
 
-  async function load(store: SpecStore, sheets: Sheet[], choices: Record<string, Choice> = {}, chartDecisions: Record<string, string> = {}): Promise<ImportApplyJobData> {
+  async function load(store: SpecStore, sheets: Sheet[], choices: Record<string, Choice> = {}, chartDecisions: Record<string, string> = {}, extra?: Partial<RequestContext>): Promise<ImportApplyJobData> {
     const job = await createRun(store, sheets, chartDecisions);
-    expect(await respond(store, job, { period: first, ...choices })).toEqual([]);
+    expect(await respond(store, job, { period: first, ...choices }, extra)).toEqual([]);
     await execute(store, job);
     return job;
   }
@@ -793,8 +803,26 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     const second = await db().stores.create({ data: { organization_id: one.organization_id, name: slug, slug: `s-${slug}` } });
     const two = { ...one, store_id: second.id };
 
-    const before = await load(one, [balance(SQUARE)]);
+    // Only with the permissions of the store: neither the period nor the balance.
+    expect(JSON.stringify((await preview(one, await createRun(one, [balance(SQUARE)]))).messages)).toContain('permiso para crear');
+    const refused = await createRun(one, [balance(SQUARE)]);
+    expect(await respond(one, refused, { period: first }, SHARED)).toEqual([]);
+    await execute(one, refused, PERMISSIONS);
+    expect((await errorsOf(refused))[0]).toMatchObject({ http_status: 403 });
+    expect([await entriesOf(one), await db().fiscal_periods.count({ where: { accounting_entity_id: one.entity } })]).toEqual([[], 0]);
+
+    const before = await load(one, [balance(SQUARE)], {}, {}, SHARED);
     expect(await openingsOf(one)).toHaveLength(1);
+    const asked = async (extra?: Partial<RequestContext>) => (await inStore(one, () => reverts.preview(before.public_id, { scope: 'all' }), extra)).preview;
+    const seen = await asked();
+    expect(seen.missing_permissions).toEqual([{ target: 'opening_balances' }]);
+    expect(JSON.stringify(seen.notices)).toContain('Esta reversión afecta la contabilidad de 2 tiendas');
+    await expect(inStore(one, () => reverts.start(before.public_id, { scope: 'all' }))).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    expect((await asked(SHARED)).missing_permissions).toEqual([]);
+    // «Reemplazar» undoes the other one: it asks for the pair too.
+    const replacing = async (extra?: Partial<RequestContext>) => (await preview(one, await createRun(one, [balance(NEW)]), {}, extra)).cards[0].options.map((o) => o.value);
+    expect(await replacing()).toEqual(['skip']);
+    expect(await replacing(SHARED)).toHaveLength(2);
     const job = await createRun(two, [balance(NEW)]);
     const { cards } = await preview(two, job);
     expect(cards).toEqual([expect.objectContaining({ kind: 'opening_exists', message: expect.stringContaining('Anula el asiento'), options: [expect.objectContaining({ value: 'skip' })] })]);

@@ -69,6 +69,10 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - The issuer NIT of an entity is resolved only by `issuerNitsOf` (shared by 017, 018, taken numbers and the advisory lock): the `dian_configurations.nit` values when at least one is readable, otherwise `accounting_entities.tax_id`. Never add `tax_id` on top: a store entity may carry the NIT inherited from the organization, which made stores with their own NIT look like one issuer. Several configs that disagree all count (any shared NIT = same issuer). Normalized by `normalizeIssuerNit` (digits only, DV dropped, also when a company NIT stores it glued without a hyphen).
 - Counts ARCHIVED rows too (they still occupy numbers). Inside a transaction pass `lock_in_transaction: true` to take the advisory lock by (NIT, prefix, type) so two accounts cannot pass the guard simultaneously.
 - **D10 exception:** types with an internal series (`internalSeriesPrefixFor !== null`) are skipped: that numbering is ours, not DIAN's.
+  The screen WARNS instead (QUI-1431): `GET .../resolutions/note-prefix` (`checkNotePrefix` in `resolution-selection.util.ts`, all five rails, declared before `:id`)
+  feeds `app-note-prefix-notice`. It never blocks saving, and a form only replaces the prefix it seeded itself, never a typed one.
+  Save stays disabled only while the lookup is pending (`checking()`); a failed or timed-out lookup says so and re-enables it.
+  Every rail that writes a note series takes the issuer lock (`lockSameIssuerNumbering`), Super Admin included.
 - The error exposes only the requested range and the occupied ranges, never ids, names or accounts of the other party.
 
 ### Rule 4a - Document type of a synced range (QUI-1429)
@@ -82,7 +86,7 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - "It does not matter that different stores share a prefix as long as numbering is independent." NEVER block by prefix alone.
 - `assertNoSameIssuerRangeOverlap` (`BE/utils/same-issuer-numbering.util.ts`) rejects only a same prefix + type whose range overlaps another series of the SAME issuer in the organization (same `accounting_entity_id`, or sibling entity with the same issuer NIT, Rule 4). Covers internal series and archived-but-consumed rows; `SETP` exempt. Called by store/org create, edit/reactivate and archive-with-replacement.
 - Different NIT + same prefix + overlapping ranges is valid. Taken numbers, recycling and `invoice_number_reservations` are scoped by issuer (`accounting_entity_id` + prefix, unique `invoice_number_reservations_entity_prefix_number_key`), never by organization: store B must not skip store A's numbers.
-- Internal-series auto-provisioning (`pickInternalSeriesPrefix`) derives a store prefix only when the default prefix is taken under the same issuer.
+- Internal-series auto-provisioning (`pickInternalSeriesPrefix`) derives a store prefix only when the default prefix is taken under the same issuer, in the organization OR in any other account with that NIT (`issuerPrefixesElsewhere`; e.g. a demo store and Super Admin, QUI-1431).
 
 ## Rule 5 - Enablement inheritance (D12, D13)
 
@@ -91,6 +95,8 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - **D13:** the source is NOT revalidated afterwards. If the original is suspended, the inheritor is not notified; emission errors tell the user. Do not add suspension polling.
 - Audited, not silent: the target gets `enablement_inherited_from_id` (self-FK `ON DELETE SET NULL`, migration `20261022130000_dian_config_enablement_inheritance`), `enablement_evidence.inheritance` (source id, status, environment, NIT, software, `inherited_by_user_id`, `legal_notice`) and a `dian_audit_logs` row `enablement_inherited`.
 - Evidence is sanitized: only the minimal verdict is copied. Never copy `resolution_id`, CUFEs, zip keys or `raw_response` from another tenant's evidence.
+- **One source lookup:** `findEnablementSource` (`BE/dian-config/enablement-source.util.ts`). `assertTestSetNotInheritable` reuses it so `enqueueTestSet` and `executeTestSet` refuse (`DIAN_TEST_SET_ALREADY_APPROVED`) a support-document or payroll set that DIAN already approved on another configuration (QUI-1428). It runs BEFORE the per-type lock of Rule 8 and before reading numbering, so an inheritable set answers "inherit", not `DIAN_TEST_SET_011`. Sales invoice is excluded on purpose.
+- **Same NIT in several stores of one organization:** creating or changing a store configuration to a NIT another store has is refused (`FISCAL_NIT_DUPLICATE`), except the platform's own NIT (`isPlatformNit`, `BE/dian-config/platform-nit.util.ts`), so several demo stores can use it (QUI-1430). Never hardcode that NIT.
 - Documents issued by a demo are legally valid in the name of the NIT that owns the software (D6); the `legal_notice` must stay visible to the user.
 
 ## Rule 6 - What never leaves the backend

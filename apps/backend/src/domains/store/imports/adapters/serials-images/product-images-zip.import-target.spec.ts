@@ -105,6 +105,34 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
     });
   });
 
+  it('un SKU con dos espacios seguidos se encuentra, aunque la lectura los junte', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const sku = unique('DOS  ESPACIOS');
+      const product = await createProduct(h, h.a, { sku });
+      const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${sku.replace('  ', ' ')}/1.png`]: await photo(1) }));
+      const { results } = await loadPage(h, h.a, run, target, rows);
+      expect(results.map((r) => r.status)).toEqual(['created']);
+      expect(await imagesOf(h, product.id)).toHaveLength(1);
+    });
+  });
+
+  it('la foto que una venta copió en su orden sigue en S3 al deshacer; las demás se borran', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const [sold, unsold] = [await createProduct(h, h.a), await createProduct(h, h.a)];
+      const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${sold.sku}/1.png`]: await photo(1), [`${unsold.sku}/1.png`]: await photo(2) }));
+      const { items } = await loadPage(h, h.a, run, target, rows);
+      const [{ image_url: kept }] = await imagesOf(h, sold.id);
+      const [{ image_url: gone }] = await imagesOf(h, unsold.id);
+      const order = await h.tx.orders.create({ data: { store_id: h.a.store_id, order_number: unique('V'), subtotal_amount: 1, grand_total: 1 } as never });
+      await h.tx.order_items.create({ data: { order_id: order.id, product_id: sold.id, product_name: 'Vendido', quantity: 1, unit_price: 1, total_price: 1, variant_image_url: kept } as never });
+      expect((await undo(h, h.a, target, items)).map((o) => o.status)).toEqual(['reverted', 'reverted']);
+      expect(await imagesOf(h, sold.id)).toEqual([]);
+      expect([s3.objects.has(kept), s3.objects.has(gone)]).toEqual([true, false]);
+    });
+  });
+
   it('cada fila es su foto: la principal es la primera de la carpeta y la foto que ya tenía el producto no se toca', async () => {
     await withTwoStores(async (h) => {
       const { s3, target } = setup(h);

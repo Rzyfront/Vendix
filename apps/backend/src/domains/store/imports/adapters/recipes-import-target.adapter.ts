@@ -17,12 +17,10 @@ import {
   type MovementKind,
   type RelationSpec,
 } from '../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  RevertOutcomeF0 as RevertOutcome,
-} from '../contracts/imports-f0-legacy.types';
 import {
   BulkImportTargetAdapter,
+  type BulkImportUndoItem,
+  type BulkImportUndoOutcome,
   computeImportAfterHash,
   type BulkImportTargetAdapterConfig,
 } from './bulk-import-target.adapter';
@@ -176,7 +174,8 @@ export const RECIPES_IMPORT_TARGET_CONFIG: BulkImportTargetAdapterConfig = {
   movements: RECIPES_IMPORT_MOVEMENTS,
   fields: RECIPES_IMPORT_FIELDS,
   relations: RECIPES_IMPORT_RELATIONS,
-  dependsOn: ['products'],
+  // The menu of the same file may create the final product: products → platos → recetas.
+  dependsOn: ['products', 'menu_items'],
   // An ingredient line: final product (+ variant) + ingredient. The same
   // ingredient twice in one recipe is the writer's DUPLICATE_RECIPE_COMPONENT.
   matchKeys: [
@@ -474,6 +473,37 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
     });
   }
 
+  /**
+   * Final product of each line as the writer finds it (SKU, else name), read
+   * in the page: `key` is the one it groups the lines by.
+   */
+  async finalProducts(
+    lines: readonly Record<string, unknown>[],
+    ctx: ApplyCtx,
+  ): Promise<({ key: string; product_id: number; variant_id: number | null | undefined } | null)[]> {
+    const typed = (field: string) => [...new Set(lines.flatMap((data) => keyValue(data[field]) ?? []))];
+    const products = await ctx.tx.products.findMany({
+      where: {
+        store_id: ctx.snapshot.store_id,
+        state: { not: 'archived' },
+        OR: [
+          ...typed('recipe_product_sku').map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })),
+          ...typed('recipe_product_name').map((name) => ({ name: { equals: name, mode: 'insensitive' as const } })),
+        ],
+      },
+      select: { id: true, sku: true, name: true, product_variants: { select: { id: true, sku: true, name: true } } },
+    });
+    return lines.map((data) => {
+      const [sku, name, variant] = [keyValue(data.recipe_product_sku), keyValue(data.recipe_product_name), keyValue(data.variant_sku)];
+      const product =
+        (sku ? products.find((p) => keyValue(p.sku) === sku) : undefined) ??
+        (name ? products.find((p) => keyValue(p.name) === name) : undefined);
+      if (!product) return null;
+      const found = product.product_variants.find((v) => keyValue(v.sku) === variant || keyValue(v.name) === variant);
+      return { key: `${product.id}|${variant ?? ''}`, product_id: product.id, variant_id: variant ? found?.id : null };
+    });
+  }
+
   /** `sku|name|variant` of the line's recipe, as typed. */
   private recipeKey(data: Record<string, unknown>): string {
     return [
@@ -676,9 +706,9 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
 
   /** Restore the ingredient lines, only while nobody changed them after. */
   protected override async revertUpdated(
-    item: ImportRunItem,
+    item: BulkImportUndoItem,
     tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
+  ): Promise<BulkImportUndoOutcome> {
     const before = item.before?.[RECIPE_ITEMS_FIELD];
     if (!Array.isArray(before)) {
       return {

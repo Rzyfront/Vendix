@@ -1376,6 +1376,15 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         expect((await outcomesOf(job)).map(([, ...rest]) => rest)).toEqual([['updated', null], ['error', 'IMPORT_ROW_INTERRUPTED'], ['pending', null]]);
       });
 
+      it('a supplier somebody turned off after the cut is not adopted: with no item, the undo cannot turn it on again (u3-22)', async () => {
+        const { job, old } = await cutUpdate(a, 2, 2);
+        await db().suppliers.update({ where: { id: old[1].id }, data: { state: 'inactive' } });
+        expect(await inStore(a, () => control().closePartial({ id: job.run_id, store_id: a.store_id }, 'auto_closed', at(8)))).toBe(true);
+        expect((await itemsOf(job)).map((i) => i.entity_id)).toEqual([old[0].id]);
+        expect((await outcomesOf(job)).map(([, ...rest]) => rest)).toEqual([['updated', null], ['error', 'IMPORT_ROW_INTERRUPTED']]);
+        expect((await suppliersOf(old)).map((s) => s.state)).toEqual(['active', 'inactive']);
+      });
+
       it('within its deadline «Continuar» goes on as always: every supplier changes and `before` is the one of the first attempt', async () => {
         const { job, old, rows, secrets } = await cutUpdate(a, 3, 2);
         // Eight days after it was created it loses its headers; it can still be continued.
