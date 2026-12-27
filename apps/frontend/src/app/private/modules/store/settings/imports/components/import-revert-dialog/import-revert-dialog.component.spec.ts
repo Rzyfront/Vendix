@@ -224,9 +224,13 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
       new Blob([JSON.stringify({ message: 'No tienes permiso para deshacer Productos.' })], { type: 'application/json' }),
       { status: 403, statusText: 'Forbidden' },
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    fixture.detectChanges();
-    expect(clean(el().querySelector('app-import-revert-download [role="alert"]'))).toBe('No tienes permiso para deshacer Productos.');
+    // The refusal is read from the Blob: wait for it, not a fixed time (a busy CI takes longer).
+    const alert = (): Element | null => el().querySelector('app-import-revert-download [role="alert"]');
+    for (let i = 0; i < 100 && !alert(); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      fixture.detectChanges();
+    }
+    expect(clean(alert())).toBe('No tienes permiso para deshacer Productos.');
   });
 
   it('una aprobación rechazada dice quién y por qué, y no se cuenta como en espera; un bloqueado dice su texto', () => {
