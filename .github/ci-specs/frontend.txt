@@ -496,6 +496,7 @@
 **/reports/config/report-registry-qui1284.spec.ts
 **/reports/guards/report-industry.guard.spec.ts
 **/reports/hotel-night-audit-access.spec.ts
+**/reports/pages/accounting/accounting-report-page/accounting-report-page.component.spec.ts
 **/reports/pages/sales-by-dimension-report/sales-by-dimension-report.component.spec.ts
 **/reports/pages/support-documents/support-documents-report-page.component.spec.ts
 **/reports/services/report-data-adapter.service.spec.ts
@@ -713,7 +714,10 @@
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
+**/store/accounting/components/journal-entries/journal-entries-source.spec.ts
+**/store/accounting/components/journal-entries/journal-entry-create/journal-entry-create.component.spec.ts
 **/store/accounting/components/receivables/receivables.cancelled.spec.ts
+**/store/accounting/components/reports/shared/current-fiscal-period.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
 **/store/accounting/utils/cartera-response.spec.ts
 **/store/apps/**/*.spec.ts
