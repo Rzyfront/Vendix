@@ -1450,6 +1450,22 @@ export function orderEventLabel(
     const base = `Listo en ${typeof station === 'string' && station ? station : 'barra'}`;
     return typeof product === 'string' && product ? `${base} — ${product}` : base;
   }
+  if (evt.event_type === 'item_delivered' && evt.payload?.['automatic'] === true) {
+    return 'Entregado automáticamente';
+  }
+  if (
+    evt.event_type === 'item_auto_delivery_failed' ||
+    evt.event_type === 'item_awaiting_confirmation'
+  ) {
+    const base =
+      evt.event_type === 'item_auto_delivery_failed'
+        ? 'No se pudo entregar automáticamente'
+        : 'Pedido por QR: se entrega al enviarse';
+    const product = evt.payload?.['product_name'];
+    const reason = evt.payload?.['reason'];
+    const named = typeof product === 'string' && product ? `${base} — ${product}` : base;
+    return typeof reason === 'string' && reason ? `${named}: ${reason}` : named;
+  }
   if (evt.event_type === 'credit_debt_reduced') {
     return `La deuda bajó ${formatAmount(evt.amount)} por el producto cancelado`;
   }

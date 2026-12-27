@@ -169,6 +169,10 @@ export class KdsTicketCardComponent {
   /** Líneas cuyo «Listo» aún no se confirma: «Entregar» espera. */
   readonly deliverLockedItemIds = input<ReadonlySet<number>>(new Set<number>());
   readonly showDelivered = input<boolean>(true);
+  /** QUI-1458 — «Entregas automáticas» encendida. */
+  readonly autoDelivery = input<boolean>(false);
+  /** QUI-1458 — se acaba de entregar solo: unos segundos a la vista y sale. */
+  readonly autoDelivered = input<boolean>(false);
 
   readonly startClicked = output<KitchenTicket>();
   readonly readyClicked = output<KitchenTicket>();
@@ -400,7 +404,9 @@ export class KdsTicketCardComponent {
    * Esa reversa vive solo en el modal de detalle, con confirmación.
    */
   canToggleItem(item: KitchenTicketItem): boolean {
-    return this.ticket().status !== 'ready' && canToggleDish(this.ticket(), item);
+    return (
+      this.ticket().status !== 'ready' && canToggleDish(this.ticket(), item, this.autoDelivery())
+    );
   }
 
   /** R48 — línea «Por entregar» sin despachar dentro de una comanda con platos. */

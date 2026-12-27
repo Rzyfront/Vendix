@@ -281,6 +281,7 @@
                 [serviceActive]="!isClosed() && !accountCancelledFromOrder()"
                 [editable]="!isClosed() && !accountLocked()"
                 [timezone]="timezone()"
+                [autoDeliveringIds]="autoDelivery.waiting()"
                 (sessionChanged)="onItemsSessionChanged($event)"
                 (refreshRequested)="refreshSession()"
                 (removeRequested)="removeItem($event)"

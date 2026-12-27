@@ -1620,6 +1620,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   KITCHEN_FIRE_ALL_ALREADY_CONSUMED: 'Este plato ya se envió a cocina.',
   KITCHEN_TICKET_NOT_TAKEAWAY:
     'Este ticket incluye platos de mesa. Entrégalos desde la mesa, no desde cocina.',
+  ORDER_ITEM_UNDO_UNAVAILABLE:
+    'Ya no se puede deshacer. Si fue un error, cancela el producto desde la cuenta.',
   ORDER_ITEM_NOT_DELIVERABLE:
     'Aún no está listo. Podrás entregarlo cuando cocina o la barra lo marque «Listo» en el KDS.',
   KITCHEN_TICKET_NOT_READY:

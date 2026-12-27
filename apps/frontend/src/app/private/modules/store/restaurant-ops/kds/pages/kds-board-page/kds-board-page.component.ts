@@ -309,6 +309,14 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       ),
   );
 
+  /** QUI-1458 — «Entregas automáticas» encendida en la tienda. */
+  readonly autoDelivery = computed(
+    () => this.storeSettings.settings()?.restaurant?.auto_delivery === true,
+  );
+
+  /** Tickets que se acaban de entregar solos y siguen unos segundos en «Listos». */
+  readonly autoDeliveredIds = this.kdsSse.autoDelivered;
+
   /** El ticket como se dibuja: el confirmado más los toques que van en camino. */
   private withTouches(ticket: KitchenTicket): KitchenTicket {
     return this.pendingTouches()
@@ -322,7 +330,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    */
   readonly boardTickets = computed<KitchenTicket[]>(() => {
     const mode = this.viewFilter();
-    const all = this.visibleTickets().map((t) => this.withTouches(t));
+    const autoDelivered = this.autoDeliveredIds();
+    const all = this.visibleTickets().map((t) =>
+      autoDelivered.has(t.id) && t.status === 'delivered'
+        ? { ...t, status: 'ready' as const }
+        : this.withTouches(t),
+    );
     if (mode === 'all') return all;
     if (mode === 'prepare') {
       return all.filter((t) => (t.items ?? []).some((it) => !it.is_delivery_only));
@@ -1526,7 +1539,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     const ticketId = item.kitchen_ticket_id;
     const ticket = this.tickets().find((t) => t.id === ticketId);
     const status = ticket?.status;
-    const ready = item.status !== 'ready';
+    // QUI-1458: un plato ya entregado solo también se desmarca (vuelve a preparación).
+    const ready = item.status !== 'ready' && item.status !== 'delivered';
     const request = () => this.ticketsService.setItemReady(item.id, ready);
     const touch: KdsTouch = { kind: 'item', itemId: item.id, ready };
     // El segundo toque de un doble toque no deshace el primero.

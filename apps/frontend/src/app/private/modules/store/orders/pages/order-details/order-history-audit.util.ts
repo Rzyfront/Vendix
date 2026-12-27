@@ -35,6 +35,8 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   item_outcome_explained: 'items',
   item_ready: 'items',
   item_delivered: 'items',
+  item_auto_delivery_failed: 'items',
+  item_awaiting_confirmation: 'items',
   item_delivery_reverted: 'items',
   return_decided: 'items',
   replacement_delivered: 'items',

@@ -96,8 +96,11 @@ export function dishProgress(ticket: KitchenTicket | null | undefined): KdsItemP
 export function canToggleDish(
   ticket: KitchenTicket | null | undefined,
   item: KitchenTicketItem,
+  /** QUI-1458: con «Entregas automáticas» el «Listo» de un plato ya entregado se puede deshacer. */
+  autoDelivery = false,
 ): boolean {
   if (!ticket || !isOpenTicket(ticket)) return false;
+  if (autoDelivery && item.status === 'delivered') return true;
   if (ticket.status === 'pending' && item.is_delivery_only !== true) {
     const startable = (ticket.items ?? []).every(
       (it) => it.is_delivery_only === true || itemHasActiveRecipe(it),

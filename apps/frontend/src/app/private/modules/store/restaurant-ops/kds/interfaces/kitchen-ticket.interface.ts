@@ -335,6 +335,8 @@ export type KdsEvent =
       type: 'ticket.updated';
       ticket: KitchenTicket;
       ts: number;
+      /** QUI-1458 — el plato se entregó solo al darle «Listo». */
+      meta?: { auto_delivered?: boolean };
     }
   | {
       type: 'ticket.delivered';

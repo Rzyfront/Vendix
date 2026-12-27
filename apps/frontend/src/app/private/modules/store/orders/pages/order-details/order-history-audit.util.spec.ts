@@ -41,6 +41,21 @@ describe('order-history-audit.util', () => {
       ).toBe('Orden creada — POS');
     });
 
+    it('la entrega automática se distingue, y si falló dice por qué (QUI-1458)', () => {
+      const delivered = evt({ event_type: 'item_delivered', payload: { automatic: true } });
+      expect(orderEventLabel(delivered, money)).toBe('Entregado automáticamente');
+      const byHand = evt({ event_type: 'item_delivered' });
+      expect(orderEventLabel(byHand, money)).not.toBe('Entregado automáticamente');
+      const failed = evt({
+        event_type: 'item_auto_delivery_failed',
+        payload: { product_name: 'Agua', reason: 'No hay existencias suficientes.' },
+      });
+      expect(orderEventLabel(failed, money)).toBe(
+        'No se pudo entregar automáticamente — Agua: No hay existencias suficientes.',
+      );
+      expect(orderEventCategory(failed)).toBe('items');
+    });
+
     it('Pedido programado con su fecha en la zona de la tienda', () => {
       expect(
         orderEventLabel(

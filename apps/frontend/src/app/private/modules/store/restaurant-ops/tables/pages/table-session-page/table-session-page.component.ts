@@ -716,6 +716,9 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     }
     if (status == null) {
       if (!this.needsKitchen(item)) {
+        if (this.autoDelivery.waiting().has(item.id)) {
+          return { label: 'Entregando…', variant: this.kitchenBadgeVariant('delivered'), icon: 'check' };
+        }
         return { label: 'Por entregar', variant: this.kitchenBadgeVariant('ready'), icon: 'check' };
       }
       return this.isItemFired(item)
@@ -807,6 +810,8 @@ export class TableSessionPageComponent extends TableAccountActions implements On
    * los ya entregados o cancelados no ofrecen de nuevo la acción.
    */
   canDeliver(item: TableSessionOrderItem): boolean {
+    // QUI-1458: el servidor ya la está entregando.
+    if (this.autoDelivery.waiting().has(item.id)) return false;
     // QUI-1192: the rule lives in the shared util (also used by stations).
     return canDeliverLine({
       delivered: this.isDelivered(item),

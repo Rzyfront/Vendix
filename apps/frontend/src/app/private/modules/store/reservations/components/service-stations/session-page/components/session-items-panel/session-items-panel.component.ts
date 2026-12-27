@@ -147,6 +147,8 @@ export class SessionItemsPanelComponent {
   /** One notice for a charged account: any live line whose API reason is «charged». */
   readonly accountCharged = computed(() => this.items().some((item) => !item.cancelled_at && item.remove_blocked_reason === CHARGED_LINE_TEXT));
   readonly timezone = input<string | null>(null);
+  /** QUI-1458: just added, the server is delivering them on its own: no «Entregar» meanwhile. */
+  readonly autoDeliveringIds = input<ReadonlySet<number>>(new Set<number>());
 
   /** The backend returns the whole attention after a delivery. */
   readonly sessionChanged = output<unknown>();
@@ -307,6 +309,7 @@ export class SessionItemsPanelComponent {
     if (this.awaitsStation(item)) return awaitingStationLabel(this.stationNameOf(item));
     if (phase === 'in_kitchen' && this.kitchenStatus(item) === 'in_preparation') return 'En preparación';
     if (phase === 'to_deliver' && this.needsKitchen(item)) return 'Listo para entregar';
+    if (phase === 'to_deliver' && this.autoDeliveringIds().has(item.id)) return 'Entregando…';
     return PHASE_LABEL[phase];
   }
 
@@ -317,7 +320,7 @@ export class SessionItemsPanelComponent {
   }
 
   canDeliver(item: StationServiceLine): boolean {
-    if (!this.serviceActive()) return false;
+    if (!this.serviceActive() || this.autoDeliveringIds().has(item.id)) return false;
     return canDeliverLine({
       delivered: this.isDelivered(item),
       cancelled: item.cancelled_at != null,

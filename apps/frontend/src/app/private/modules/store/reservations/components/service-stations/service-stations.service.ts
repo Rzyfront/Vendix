@@ -741,6 +741,13 @@ export class ServiceStationsService {
       .pipe(map((r) => this.unwrap(r)));
   }
 
+  /** QUI-1458: «Deshacer» what was just added, with «Entregas automáticas». */
+  undoAddedItems(orderId: number, orderItemIds: number[]): Observable<unknown> {
+    return this.http.post(`${environment.apiUrl}/store/orders/${orderId}/flow/items/undo-added`, {
+      order_item_ids: orderItemIds,
+    });
+  }
+
   /** QUI-1192: «Entregar» a line of the attention; returns the full session, as `GET /service-sessions/:id`. */
   deliverItem(sessionId: number, itemId: number): Observable<any> {
     return this.http
