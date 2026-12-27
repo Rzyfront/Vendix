@@ -189,6 +189,7 @@ import { promotionDiscountByLine } from '../promotions/promotion-line-discount.u
 import {
   loadCategoryIdsByProduct,
   persistedLineToPromotionQuoteItem,
+  promotionLinePricing,
   resolvePreDiscountLineTax,
   resolveRetaxRate,
   retaxOpenOrderLines,
@@ -4825,9 +4826,9 @@ export class PaymentsService {
    * auto-applied promotions. Returns the full quote result including the
    * `order_promotions_snapshot` ready to persist 1 row per applied promotion.
    *
-   * The cart items passed by POS already contain the catalog `final_unit_price`
-   * (tax-inclusive). Promotions in Vendix operate on this same unit price,
-   * matching the legacy behavior in `PromotionEngineService.validatePromotion`.
+   * QUI-1404 — promotions are quoted on the price the customer sees (tax
+   * included). The POS only sends `final_unit_price` on edited lines, so the
+   * price comes from `orderLines`, the lines the server built for this sale.
    */
   private async calculatePosPromotionQuote(
     dto: CreatePosPaymentDto,
@@ -4849,6 +4850,8 @@ export class PaymentsService {
       items: [],
       lineOffset: 0,
     },
+    /** Línea de la orden que corresponde a cada ítem de `dto.items`. */
+    orderLines: ReadonlyArray<unknown> = [],
   ): Promise<PromotionQuoteResult> {
     const dtoItems: PromotionQuoteItemInput[] = (dto.items || [])
       .map((item, index) => ({ item, index }))
@@ -4859,9 +4862,9 @@ export class PaymentsService {
         variant_id: item.product_variant_id ?? null,
         category_id: item.category_id ?? null,
         category_ids: item.category_ids ?? null,
-        unit_price: Number(
-          item.final_unit_price ?? item.unit_price ?? 0,
-        ),
+        ...(orderLines[index]
+          ? promotionLinePricing(orderLines[index])
+          : { unit_price: Number(item.final_unit_price ?? item.unit_price ?? 0) }),
         quantity: Number(item.quantity || 0),
         applied_price_tier_id: item.applied_price_tier_id ?? null,
         // El motor lee `stock_units_consumed` como "vendido por
@@ -7178,6 +7181,7 @@ export class PaymentsService {
         : dto,
       session.order_id ?? null,
       { items: persistedQuoteItems, lineOffset: existingItems.length },
+      newItems,
     );
     const couponInfo = await this.calculatePosCouponDiscount(
       dto,
@@ -8587,9 +8591,19 @@ export class PaymentsService {
           calculatedSubtotal + preDiscountTaxAmount,
         );
 
+        // Orden adoptada: manda el precio de la línea guardada, el mismo que
+        // vio el cajero al abrirla.
+        const adoptedLineOf = existingOrder
+          ? this.matchDtoItemsToPersistedLines(items, adoptedItems)
+          : null;
         const promotionQuote = await this.calculatePosPromotionQuote(
           dto,
           existingOrder?.id ?? null,
+          undefined,
+          orderItems.map((line, index) => {
+            const adopted = adoptedLineOf?.[index];
+            return adopted != null ? adoptedItems[adopted] : line;
+          }),
         );
         const couponInfo = await this.calculatePosCouponDiscount(
           dto,
@@ -8613,9 +8627,6 @@ export class PaymentsService {
         // F1: la promoción de producto/categoría/escala va sólo a sus líneas.
         // Venta nueva: `orderItems[i]` es `dto.items[i]`. Orden adoptada: el
         // motor cotizó `dto.items` y el retax corre sobre las persistidas.
-        const adoptedLineOf = existingOrder
-          ? this.matchDtoItemsToPersistedLines(items, adoptedItems)
-          : null;
         const discountSplit = this.buildPosDiscountSplit(
           promotionQuote,
           couponInfo.discount_amount,

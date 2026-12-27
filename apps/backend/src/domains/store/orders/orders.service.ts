@@ -204,6 +204,7 @@ import {
   type GrossDiscountSplit,
 } from '../taxes/utils/order-discount-tax.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
+import { promotionPriceUnits } from '../promotions/open-order-promotion.util';
 import { AuditService, AuditAction, AuditResource } from '@common/audit/audit.service';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import { differsByAtLeastCents } from '@common/money-kernel';
@@ -6339,6 +6340,10 @@ export class OrdersService {
             category_ids:
               editorCategoryMap.get(Number(item.product_id)) ?? null,
             unit_price: Number(item.final_unit_price ?? item.unit_price ?? 0),
+            price_units: promotionPriceUnits({
+              ...item,
+              price_unit_quantity: priceUnits.priceUnitByIndex[index],
+            }),
             quantity: Number(item.quantity || 0),
             applied_price_tier_id: item.applied_price_tier_id ?? null,
             stock_units_consumed: null,

@@ -45,6 +45,12 @@ export interface PromotionQuoteItemInput {
    * medias.
    */
   stock_units_consumed?: number | null;
+  /**
+   * Multiplicador de dinero de la línea cuando el caller ya lo conoce (el peso
+   * en una línea pesada, la cantidad entre la escala del precio en las demás).
+   * Sin él, el motor lo deduce del producto, y una pesada valdría un solo kilo.
+   */
+  price_units?: number | null;
 }
 
 export interface PromotionQuoteInput {

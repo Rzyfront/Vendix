@@ -3750,6 +3750,54 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
       expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 4000, taxAmount: 5130, total: 36130 }));
     });
 
+    describe('QUI-1404: la pantalla muestra lo mismo que cobra el servidor', () => {
+      const soapPromo = {
+        ...cookiePromo, id: 4, name: 'Jabón', type: 'percentage', value: 10, promotion_products: [{ product_id: 1 }],
+      };
+      const rules = (promotions: Record<string, unknown>) =>
+        spyOn(TestBed.inject(StoreSettingsFacade) as any, 'settings').and.returnValue({ promotions });
+      const applied = () => service.getCurrentState().appliedDiscounts.map((d) => [d.promotion_id, d.amount]);
+
+      it('10 % sobre un producto con IVA sumado', async () => {
+        await firstValueFrom(service.applyPromotions([soapPromo]));
+        expect(applied()).toEqual([[4, 3570]]);
+        expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 3000, taxAmount: 5130, total: 37130 }));
+      });
+
+      it('con «Se acumulan» muestra las dos automáticas', async () => {
+        rules({ evaluation_strategy: 'stacking_groups' });
+        await firstValueFrom(service.applyPromotions([cookiePromo, soapPromo]));
+        expect(applied()).toEqual([[4, 3570], [5, 1000]]);
+        expect(service.getCurrentState().appliedDiscounts.map((d) => d.affected_products))
+          .toEqual([['Jabón'], ['Galleta']]);
+        expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 4000, taxAmount: 5130, total: 36130 }));
+      });
+
+      it('con «Se acumulan», la de toda la orden va sobre lo que queda', async () => {
+        rules({ evaluation_strategy: 'stacking_groups' });
+        await firstValueFrom(service.applyPromotions([
+          soapPromo, { ...cookiePromo, scope: 'order', type: 'percentage', value: 10, promotion_products: [] },
+        ]));
+        expect(applied()).toEqual([[4, 3570], [5, 3713]]);
+        expect(summary().total).toBe(33417);
+      });
+
+      it('si dos comparten el producto, solo descuenta una', async () => {
+        rules({ evaluation_strategy: 'stacking_groups' });
+        await firstValueFrom(service.applyPromotions([
+          soapPromo, { ...cookiePromo, promotion_products: [{ product_id: 1 }] },
+        ]));
+        expect(applied()).toEqual([[4, 3570]]);
+      });
+
+      it('respeta el tope de descuento de la tienda', async () => {
+        rules({ max_combined_discount_percentage: 5 });
+        await firstValueFrom(service.applyPromotions([soapPromo]));
+        expect(applied()).toEqual([[4, 2035]]);
+        expect(summary().total).toBe(38665);
+      });
+    });
+
     it('código con escala en porcentaje: usa el tramo que alcanzó', () => {
       service.setActivePromotions([{
         ...cookiePromo, rule_type: 'quantity_tiered', promotion_products: [{ product_id: 1 }],
@@ -3759,7 +3807,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         ],
       }]);
       expect((service as any).codePromotion(5)).toEqual({
-        line_scope: { product_ids: [1], priority: 0, tier_percentage: 10 }, full_amount: 3570,
+        line_scope: { product_ids: [1], priority: 0, tier_percentage: 10 }, full_amount: 3570, priority: 0,
       });
     });
 
@@ -3973,7 +4021,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         expect(service.getCurrentState().appliedDiscounts.map((d) => d.amount)).toEqual([1000]);
       });
 
-      it('al cambiar, sale la que perdió; con «Se acumulan» se queda', async () => {
+      it('al cambiar, sale la que perdió; con «Se acumulan» se aplican las dos', async () => {
         const better = { ...cookiePromo, id: 4, value: 3570, promotion_products: [{ product_id: 1 }] };
         const amounts = () => service.getCurrentState().appliedDiscounts.map((d) => d.amount);
         open(cookiePromo);
@@ -3985,7 +4033,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         });
         open(cookiePromo);
         await firstValueFrom(service.applyPromotions([better, cookiePromo]));
-        expect(amounts()).toEqual([1000, 3570]);
+        expect(amounts()).toEqual([3570, 1000]);
       });
     });
 

@@ -14,8 +14,6 @@ import type { CartDiscount, CartItem, CartSummary, PromotionLineScope } from '..
 import {
   isLegacyWeightLine,
   resolveLineUnits,
-  resolvePriceUnitQuantity,
-  resolveStockUnitsConsumed,
 } from './line-units.util';
 
 interface DiscountLine {
@@ -35,6 +33,8 @@ export interface PromotionRules {
   allowOrderStacking?: boolean;
   /** Las líneas con precio mayorista no entran en promociones de producto o categoría. */
   excludeTierPricedLines?: boolean;
+  /** Tope de todas las promociones juntas, en % de la compra. */
+  maxCombinedPercentage?: number | null;
 }
 
 export interface DiscountedCartTotals {
@@ -86,9 +86,7 @@ function clearUnit(finalPrice: number, rates: ReadonlyArray<number>): { base: nu
 }
 
 function toDiscountLine(item: CartItem): DiscountLine {
-  // El servidor guarda el peso con 3 decimales y multiplica por ese.
-  const rawUnits = resolveLineUnits(item);
-  const units = isLegacyWeightLine(item) ? Math.round(rawUnits * 1000) / 1000 : rawUnits;
+  const units = lineUnits(item);
   const rates = lineRates(item);
   if (rates.length > 0) {
     const unit = clearUnit(item.finalPrice, rates);
@@ -102,21 +100,18 @@ function toDiscountLine(item: CartItem): DiscountLine {
   return { base, gross: round2(base + tax), rates: base > 0 && tax > 0 ? [tax / base] : [] };
 }
 
+/** El servidor guarda el peso con 3 decimales y multiplica por ese. */
+function lineUnits(item: CartItem): number {
+  const units = resolveLineUnits(item);
+  return isLegacyWeightLine(item) ? Math.round(units * 1000) / 1000 : units;
+}
+
 /**
- * Peso de la línea en el reparto de una promoción: el total con el que la cotiza
- * el servidor, que usa el precio que le manda la caja (`mapCartItemsForPos`).
+ * Total de la línea para las promociones: con impuesto y adiciones, como la
+ * cotiza el servidor (`promotionLinePricing`). 0 en un ítem libre, que no entra.
  */
-function promotionLineWeight(item: CartItem): number {
-  const price =
-    item.isPriceOverridden === true || item.itemType === 'custom'
-      ? item.finalPrice
-      : item.unitPrice - (item.option_delta ?? 0);
-  const quantity = Number(item.quantity) || 0;
-  const byPresentation =
-    item.applied_price_tier_id != null ||
-    (!isLegacyWeightLine(item) && resolveStockUnitsConsumed(item) != null);
-  const scale = byPresentation ? 1 : resolvePriceUnitQuantity(item.price_unit_quantity);
-  return Math.max(0, round2(price) * (quantity / scale));
+export function promotionLineTotal(item: CartItem): number {
+  return item.itemType === 'custom' ? 0 : Math.max(0, round2(item.finalPrice) * lineUnits(item));
 }
 
 function itemCategoryIds(item: CartItem): number[] {
@@ -132,12 +127,11 @@ function scopeWeights(
   rules: PromotionRules,
 ): number[] {
   return items.map((item) => {
-    if (item.itemType === 'custom') return 0;
     if (rules.excludeTierPricedLines && Number(item.applied_price_tier_id) > 0) return 0;
     const inScope =
       (!scope.product_ids || scope.product_ids.includes(Number(item.product?.id))) &&
       (!scope.category_ids || itemCategoryIds(item).some((id) => scope.category_ids?.includes(id)));
-    return inScope ? promotionLineWeight(item) : 0;
+    return inScope ? promotionLineTotal(item) : 0;
   });
 }
 
@@ -193,84 +187,123 @@ function promotionByLine(
     : null;
 }
 
+/** Tope de todas las promociones juntas, con los límites del servidor (1 a 90 %). */
+export function combinedPromotionLimit(items: ReadonlyArray<CartItem>, rules: PromotionRules): number {
+  const percentage = Number(rules.maxCombinedPercentage ?? 0);
+  if (!(percentage > 0)) return Infinity;
+  const limit = round2(
+    round2(sum(items.map(promotionLineTotal))) * (Math.min(90, Math.max(1, percentage)) / 100),
+  );
+  return limit > 0 ? limit : Infinity;
+}
+
+interface PromotionShares {
+  promotion: CartDiscount;
+  shares: number[];
+}
+
+/** Orden en que el servidor prefiere una promoción: menor prioridad y luego menor id. */
+const priorityOf = (promotion: CartDiscount): number =>
+  Number(promotion.line_scope?.priority ?? promotion.priority ?? 0);
+const promotionIdOf = (promotion: CartDiscount): number =>
+  Number(promotion.promotion_id ?? promotion.code_promotion_id ?? 0);
+
 /**
  * Tienda que acumula, en el orden del servidor: cada promoción a sus líneas, la
  * de toda la orden sobre el saldo y, si se pasa del tope de descuento
- * combinado, todas bajan en proporción.
+ * combinado, todas bajan en proporción. `total` es el descuento ya mostrado; sin
+ * él se calcula con las reglas de la tienda.
  */
-function stackedPromotionsByLine(
+function stackedShares(
   items: ReadonlyArray<CartItem>,
   promotions: ReadonlyArray<CartDiscount>,
-  promotionTotal: number,
   rules: PromotionRules,
-): number[] | null {
-  const scoped: Array<{ promotion: CartDiscount; shares: number[] }> = [];
+  total?: number,
+): PromotionShares[] {
+  const applied: PromotionShares[] = [];
   const orderWide: CartDiscount[] = [];
   for (const promotion of promotions) {
     const amount = promotion.full_amount ?? promotion.amount;
     const shares = promotionByLine(items, promotion.line_scope, amount, rules);
-    if (shares) scoped.push({ promotion, shares });
-    else orderWide.push(promotion);
+    if (shares) applied.push({ promotion, shares });
+    else if (!promotion.line_scope) orderWide.push(promotion);
   }
-  if (scoped.length === 0) return null;
 
   // Una línea admite una sola promoción: gana la de menor prioridad y, si
   // empatan, la que más le descuenta.
-  const code = scoped.find((entry) => entry.promotion.code_promotion_id != null);
-  const priorityOf = (entry: { promotion: CartDiscount }) =>
-    entry.promotion.line_scope?.priority ?? 0;
-  for (const other of code ? scoped.filter((entry) => entry !== code) : []) {
-    items.forEach((_, i) => {
-      const mine = code!.shares[i];
-      const theirs = other.shares[i];
-      if (!(mine > 0 && theirs > 0)) return;
-      const order =
-        priorityOf(code!) - priorityOf(other) ||
-        theirs - mine ||
-        Number(code!.promotion.code_promotion_id) - Number(other.promotion.promotion_id);
-      (order < 0 ? other : code!).shares[i] = 0;
-    });
-  }
+  items.forEach((_, i) => {
+    const rivals = applied
+      .filter((entry) => entry.shares[i] > 0)
+      .sort(
+        (a, b) =>
+          priorityOf(a.promotion) - priorityOf(b.promotion) ||
+          b.shares[i] - a.shares[i] ||
+          promotionIdOf(a.promotion) - promotionIdOf(b.promotion),
+      );
+    for (const loser of rivals.slice(1)) loser.shares[i] = 0;
+  });
 
-  const applied = scoped.map((entry) => entry.shares);
-  const scopedTotal = round2(sum(applied.map(sum)));
-  const weights = items.map((item) => (item.itemType === 'custom' ? 0 : promotionLineWeight(item)));
-  const orderTotal = round2(
-    sum(orderWide.map((promotion) => orderAmountOverBalance(promotion, scopedTotal, sum(weights)))),
-  );
-  const capped = scopedTotal + orderTotal > promotionTotal + 0.02;
-  if (orderWide.length > 0) {
-    const balance = weights.map((w, i) => Math.max(0, w - sum(applied.map((shares) => shares[i]))));
+  const scopedTotal = round2(sum(applied.map((entry) => sum(entry.shares))));
+  const weights = items.map(promotionLineTotal);
+  // De toda la orden entra una sola.
+  const order =
+    rules.allowOrderStacking === false && scopedTotal > 0
+      ? undefined
+      : [...orderWide].sort(
+          (a, b) => priorityOf(a) - priorityOf(b) || promotionIdOf(a) - promotionIdOf(b),
+        )[0];
+  const orderTotal = order
+    ? orderAmountOverBalance(order, Math.max(0, round2(round2(sum(weights)) - scopedTotal)))
+    : 0;
+  const limit = total ?? combinedPromotionLimit(items, rules);
+  const capped = scopedTotal + orderTotal > limit + (total == null ? 0 : 0.02);
+  if (order) {
+    const balance = weights.map((w, i) =>
+      Math.max(0, w - sum(applied.map((entry) => entry.shares[i]))),
+    );
     // Sin tope, a la de toda la orden le queda lo que falta para el total mostrado.
-    const amount = capped ? orderTotal : round2(promotionTotal - scopedTotal);
-    if (amount > 0) applied.push(shareByWeight(balance, amount) ?? items.map(() => 0));
+    const amount = capped || total == null ? orderTotal : round2(total - scopedTotal);
+    const shares = amount > 0 ? shareByWeight(balance, amount) : null;
+    if (shares) applied.push({ promotion: order, shares });
   }
   if (capped) {
-    const uncapped = sum(applied.map(sum));
+    const uncapped = sum(applied.map((entry) => sum(entry.shares)));
     let assigned = 0;
-    applied.forEach((shares, k) => {
+    applied.forEach((entry, k) => {
       const amount =
         k === applied.length - 1
-          ? round2(promotionTotal - assigned)
-          : round2((sum(shares) * promotionTotal) / uncapped);
+          ? round2(limit - assigned)
+          : round2((sum(entry.shares) * limit) / uncapped);
       assigned = round2(assigned + amount);
-      applied[k] = shareByWeight(shares, amount) ?? shares;
+      entry.shares = shareByWeight(entry.shares, amount) ?? entry.shares;
     });
   }
-  return items.map((_, i) => round2(sum(applied.map((shares) => shares[i]))));
+  return applied;
+}
+
+/**
+ * Promociones automáticas que aplica una tienda que acumula, cada una con lo que
+ * de verdad descuenta. `full_amount` conserva lo que descontaría por sí sola:
+ * con eso se vuelve a repartir por línea al calcular el IVA.
+ */
+export function stackPromotions(
+  items: ReadonlyArray<CartItem>,
+  candidates: ReadonlyArray<CartDiscount>,
+  rules: PromotionRules,
+): Array<{ discount: CartDiscount; items: CartItem[] }> {
+  return stackedShares(items, candidates, rules)
+    .map(({ promotion, shares }) => ({
+      discount: { ...promotion, full_amount: promotion.amount, amount: round2(sum(shares)) },
+      items: items.filter((_, i) => shares[i] > 0),
+    }))
+    .filter(({ discount }) => discount.amount > 0);
 }
 
 /** Monto de la promoción de toda la orden sobre el saldo que dejan las demás. */
-function orderAmountOverBalance(
-  promotion: CartDiscount,
-  scopedTotal: number,
-  weightTotal: number,
-): number {
+function orderAmountOverBalance(promotion: CartDiscount, balance: number): number {
   const full = promotion.full_amount ?? promotion.amount;
   const rate = promotion.type === 'percentage' ? Number(promotion.value) / 100 : 0;
-  // Con su propio tope de monto (o de monto fijo) no baja con el saldo.
-  if (!(rate > 0) || full < rate * weightTotal - 0.01) return full;
-  return Math.max(0, full - rate * scopedTotal);
+  return round2(Math.min(full, rate > 0 ? balance * rate : balance));
 }
 
 /** Descuento de promociones por línea; `null` = se reparte entre todas por su bruto. */
@@ -287,7 +320,9 @@ function promotionsByLine(
     code?.line_scope != null &&
     promotions.every((d) => d === code || !d.line_scope);
   if (rules.stacking && !codeReplacesOrder) {
-    return stackedPromotionsByLine(items, promotions, promotionTotal, rules);
+    const applied = stackedShares(items, promotions, rules, promotionTotal);
+    if (!applied.some((entry) => entry.promotion.line_scope)) return null;
+    return items.map((_, i) => round2(sum(applied.map((entry) => entry.shares[i]))));
   }
   // Gana una sola promoción: la del código escrito reemplaza a la automática y
   // su monto en el carrito es lo que agrega, así que todo va a sus líneas.

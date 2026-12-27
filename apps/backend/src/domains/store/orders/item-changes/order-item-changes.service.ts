@@ -78,6 +78,7 @@ import { hasOpenServiceSession } from '../utils/open-service-session.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
+import { promotionPriceUnits } from '../../promotions/open-order-promotion.util';
 
 type Client = Prisma.TransactionClient | StorePrismaService;
 
@@ -1971,6 +1972,7 @@ export class OrderItemChangesService {
           product_id: r.line.product_id as number | null,
           variant_id: r.line.product_variant_id ?? null,
           unit_price: Number(r.line.final_unit_price ?? r.line.unit_price ?? 0),
+          price_units: promotionPriceUnits({ ...r.line, quantity: r.quantity }) as number | null,
           quantity: r.quantity,
           tier: r.line.applied_price_tier_id ?? null,
         })),
@@ -1978,6 +1980,7 @@ export class OrderItemChangesService {
           product_id: a.product.id as number | null,
           variant_id: a.variant?.id ?? null,
           unit_price: a.resolution.finalUnitPrice,
+          price_units: null,
           quantity: a.quantity,
           tier: null,
         })),
@@ -2032,6 +2035,7 @@ export class OrderItemChangesService {
             category_id: null,
             category_ids: categoriesOf(it.product_id),
             unit_price: it.unit_price,
+            price_units: it.price_units,
             quantity: Number(it.quantity || 0),
             applied_price_tier_id: it.tier,
             stock_units_consumed: null,

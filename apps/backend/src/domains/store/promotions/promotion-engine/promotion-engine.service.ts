@@ -40,6 +40,7 @@ type ScalableLine = {
   quantity?: unknown;
   stock_units_consumed?: unknown;
   applied_price_tier_id?: unknown;
+  price_units?: unknown;
 };
 
 /** Tier row resolved from DB; `type` and `value` mirror a flattened promotion. */
@@ -448,6 +449,11 @@ export class PromotionEngineService {
           category_ids: item.category_ids ?? null,
           unit_price: unitPrice,
           quantity,
+          // El total de la línea es el que ve el cajero (peso y escala incluidos).
+          price_units:
+            unitPrice > 0 && Number(item.line_total) > 0
+              ? Number(item.line_total) / unitPrice
+              : null,
         };
       });
     const { code_discount, applied } = await this.quoteWithPromotionCode(
@@ -612,11 +618,16 @@ export class PromotionEngineService {
    *
    * Con escala 1 —todo el catálogo vendido por pieza— devuelve `quantity`
    * intacto y la aritmética queda idéntica a la histórica.
+   *
+   * Si el caller manda `price_units`, ese es el multiplicador con el que se
+   * cobra la línea y no se deduce nada.
    */
   private toPriceUnits(
     item: ScalableLine,
     scaleByProduct: ReadonlyMap<number, number>,
   ): number {
+    const priceUnits = Number(item.price_units);
+    if (Number.isFinite(priceUnits) && priceUnits > 0) return priceUnits;
     const quantity = Number(item.quantity) || 0;
     if (this.isSoldByPresentation(item)) return quantity;
     return resolvePriceUnits(

@@ -7,6 +7,7 @@ import type { StorePrismaService } from 'src/prisma/services/store-prisma.servic
 import type { CouponsService } from '../../coupons/coupons.service';
 import type { PromotionEngineService } from '../../promotions/promotion-engine/promotion-engine.service';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
+import { promotionPriceUnits } from '../../promotions/open-order-promotion.util';
 import { syncOrderPromotionUsage } from '../../promotions/promotion-usage.util';
 import { roundMoney } from '../../products/services/price-unit.util';
 import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
@@ -282,6 +283,7 @@ export async function executeApplyOrderCoupon(
           category_id: null,
           category_ids: categoryMap.get(Number(item.product_id)) ?? null,
           unit_price: Number(item.final_unit_price ?? item.unit_price ?? 0),
+          price_units: promotionPriceUnits(item),
           quantity: Number(item.quantity || 0),
           applied_price_tier_id: item.applied_price_tier_id ?? null,
           stock_units_consumed: null,

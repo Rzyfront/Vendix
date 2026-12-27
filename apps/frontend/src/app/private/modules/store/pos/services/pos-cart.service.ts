@@ -89,7 +89,10 @@ import {
   savedOrderTipBase,
   lineTaxBeforeDiscount,
   promotionLineScope,
+  combinedPromotionLimit,
   PromotionRules,
+  promotionLineTotal,
+  stackPromotions,
 } from '../utils/pos-discount-tax.util';
 import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.util';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
@@ -2871,30 +2874,9 @@ export class PosCartService {
   }
 
   /**
-   * Apply eligible promotions to the cart.
-   *
-   * Phase 3b / Section 6: when a promotion has
-   * `rule_type === 'quantity_tiered'`, a SINGLE tier is resolved from the
-   * AGGREGATED scope quantity (`scopedQty` = sum of `line.quantity` across
-   * every in-scope item) and then applied to each line. Tier selection order
-   * matches the backend engine byte-for-byte (see
-   * `computeTierDiscountForResolvedTier` in
-   * `apps/backend/src/domains/store/promotions/promotion-engine/promotion-engine.service.ts`):
-   *
-   *   1. Sort tiers by `(min_quantity ASC, sort_order ASC, id ASC)`.
-   *   2. Pick the first tier where `min_quantity <= scopedQty` and
-   *      (`max_quantity` is null OR `>= scopedQty`) — resolved ONCE, not per line.
-   *   3. `percentage`: per line `lineTotal * tier.value / 100` (summed).
-   *      `fixed_amount`: a FLAT `tier.value` applied ONCE over the scope
-   *      subtotal (`applicableTotal`), never `tier.value × units`.
-   *   4. Cap each line discount at its line total (never-negative line).
-   *   5. Sum across lines, cap by `max_discount_amount`, then by
-   *      `applicableTotal` (scoped total ceiling).
-   *   6. Scale per-line discounts proportionally so their sum equals the
-   *      final aggregate (persisted snapshot must match per-item breakdown).
-   *
-   * With `quantity_grouping: 'per_product'` each product resolves its own tier;
-   * see `quotePromotion`.
+   * Aplica las promociones automáticas vigentes con las reglas del motor del
+   * servidor (`PromotionEngineService.quoteDiscounts`), que recalcula al cobrar:
+   * una sola por venta o, si la tienda acumula, todas las que correspondan.
    */
   applyPromotions(activePromotions: any[]): Observable<CartState> {
     this.setActivePromotions(activePromotions);
@@ -2909,33 +2891,12 @@ export class PosCartService {
         const subtotal = this.calculateSubtotal(
           currentState.items.filter((item) => item.itemType !== 'custom'),
         );
+        const rules = this.promotionRules();
         const quotedIds = new Set<number>();
 
-        // Discounts evaluated this pass — only the single winner (highest
-        // priority, lowest id on ties) ends up in `promoDiscounts`. All
-        // other candidates are discarded. See the comment block below.
-        const promoDiscounts: CartDiscount[] = [];
-
-        // ---------------------------------------------------------------
-        // WINNER-TAKES-ALL: an order has at most ONE active promotion.
-        // Mirrors the backend engine rule (PromotionEngineService.
-        // quoteDiscounts): the highest-priority candidate wins, ties broken
-        // by lowest promotion_id. All other candidates are discarded even
-        // if they apply to non-overlapping products. See skills/vendix-
-        // date-timezone and the engine fix in commit ac12eda13 for the
-        // canonical algorithm.
-        //
-        // The preview math (per-line shares, tier resolution, cap, etc.) is
-        // unchanged — only the selection step changes. The "winner" is
-        // recomputed in the backend at charge time; this just makes the
-        // cashier preview match the authoritative backend value.
-        // ---------------------------------------------------------------
-        let winner: {
-          discount: CartDiscount;
-          priority: number;
-          id: number;
-        } | null = null;
-
+        // Todas las que aplican, en el orden del motor: menor prioridad y, si
+        // empatan, menor id. El servidor recalcula al cobrar con estas reglas.
+        const candidates: Array<{ discount: CartDiscount; items: CartItem[] }> = [];
         for (const promo of promotions) {
           if (!promo.is_auto_apply) continue;
 
@@ -2947,16 +2908,8 @@ export class PosCartService {
           const quoted = this.quotePromotion(promo, currentState.items);
           if (!quoted) continue;
 
-          const priority = Number(promo.priority ?? 0);
-          const id = Number(promo.id);
-          quotedIds.add(id);
-          if (
-            winner !== null &&
-            (priority > winner.priority || (priority === winner.priority && id >= winner.id))
-          ) {
-            continue;
-          }
-          winner = {
+          quotedIds.add(Number(promo.id));
+          candidates.push({
             discount: {
               id: 'PROMO_' + promo.id,
               type: promo.type === 'percentage' ? 'percentage' : 'fixed',
@@ -2965,34 +2918,49 @@ export class PosCartService {
               amount: quoted.amount,
               promotion_id: promo.id,
               is_auto_applied: true,
+              priority: Number(promo.priority ?? 0),
               // Presentation-only tier label (mirrors backend "Desde N und: -X%").
               ...(quoted.tier ? { badge_label: this.buildTierBadgeLabel(quoted.tier) } : {}),
-              // Empty for `scope: 'order'`: the UI hides the suffix.
-              affected_products: this.collectAffectedProducts(promo, quoted.items),
               line_scope: quoted.line_scope,
             },
-            priority,
-            id,
-          };
+            items: quoted.items,
+          });
         }
+        candidates.sort(
+          (a, b) =>
+            Number(a.discount.priority) - Number(b.discount.priority) ||
+            Number(a.discount.promotion_id) - Number(b.discount.promotion_id),
+        );
 
-        // Push ONLY the winner to the final discounts list. All other
-        // evaluated candidates are discarded by the "highest priority wins"
-        // rule. If no candidate passed the guards, `winner` is null and
-        // `promoDiscounts` remains empty.
-        if (winner) {
-          promoDiscounts.push(winner.discount);
-        }
+        // «Se acumulan»: todas las que el servidor va a aplicar, cada una con su
+        // monto. Si no, solo la primera, con el tope de descuento de la tienda.
+        const limit = combinedPromotionLimit(currentState.items, rules);
+        const applied = rules.stacking
+          ? stackPromotions(
+              currentState.items,
+              candidates.map(({ discount }) => discount),
+              rules,
+            )
+          : candidates.slice(0, 1).map(({ discount, items }) => ({
+              discount: { ...discount, amount: Math.min(discount.amount, limit) },
+              items,
+            }));
+        const promoDiscounts: CartDiscount[] = applied.map(({ discount, items }) => ({
+          ...discount,
+          // Empty for `scope: 'order'`: the UI hides the suffix.
+          affected_products: discount.line_scope ? this.productNames(items) : undefined,
+        }));
 
         // La orden sin tocar conserva los montos que guardó el servidor.
-        const winnerId: number | null = promoDiscounts[0]?.promotion_id ?? null;
         const saved = manualDiscounts.filter((d) => this.isSavedPromotion(d));
         if (
           currentState.linkedOrderId != null &&
           !currentState.hasUnsavedChanges &&
           saved.length > 0 &&
           manualDiscounts.length === currentState.appliedDiscounts.length &&
-          (winnerId === null || saved.some((d) => Number(d.promotion_id) === Number(winnerId)))
+          promoDiscounts.every((applies) =>
+            saved.some((d) => Number(d.promotion_id) === Number(applies.promotion_id)),
+          )
         ) {
           return currentState;
         }
@@ -3000,7 +2968,7 @@ export class PosCartService {
         const kept = manualDiscounts.filter(
           (d) =>
             !this.isSavedPromotion(d) ||
-            this.keepsSavedPromotion(d, promotions, currentState.items, winnerId, quotedIds),
+            this.keepsSavedPromotion(d, promotions, currentState.items, quotedIds),
         );
         const updatedDiscounts = [...kept, ...promoDiscounts];
 
@@ -3023,21 +2991,18 @@ export class PosCartService {
   /**
    * Al recalcular, una automática vigente ya compitió con las demás: conservar
    * también la guardada la sumaría dos veces. Se queda si no está vigente, si se
-   * puso a mano, si no se puede recalcular (categoría desconocida) o si la
-   * tienda acumula y todavía aplica.
+   * puso a mano o si no se puede recalcular (categoría desconocida).
    */
   private keepsSavedPromotion(
     saved: CartDiscount,
     promotions: any[],
     items: CartItem[],
-    winnerId: number | null,
     quotedIds: ReadonlySet<number>,
   ): boolean {
     const id = Number(saved.promotion_id);
-    if (id === Number(winnerId)) return false;
     const promo = promotions.find((p) => Number(p.id) === id);
     if (!promo?.is_auto_apply) return true;
-    if (quotedIds.has(id)) return this.promotionRules().stacking === true;
+    if (quotedIds.has(id)) return false;
     return (
       promo.scope === 'category' &&
       !items.some((item) => item.saved_category_promotion_id === id) &&
@@ -3062,7 +3027,8 @@ export class PosCartService {
     promo: any,
     items: CartItem[],
   ): { amount: number; items: CartItem[]; line_scope?: PromotionLineScope; tier?: any } | null {
-    const totalOf = (list: CartItem[]) => list.reduce((sum, item) => sum + item.totalPrice, 0);
+    const totalOf = (list: CartItem[]) =>
+      this.roundMoney(list.reduce((sum, item) => sum + promotionLineTotal(item), 0));
     let lines = this.getPromotionApplicableItems(promo, items);
     // Líneas de una orden guardada, sin categorías: el alcance son sus productos.
     const scope = lines.some((item) => item.saved_category_promotion_id === Number(promo.id))
@@ -3075,26 +3041,28 @@ export class PosCartService {
     let line_scope = scope;
     let tier: any;
 
+    // Al acumular, el motor cotiza la de toda la orden con su valor general, sin
+    // tramos, aunque tenga escala.
+    const flatOrderScale = !scope && this.promotionRules().stacking === true;
     if (promo.rule_type === 'quantity_tiered') {
       const groups = this.matchedTiers(promo, lines);
       if (groups.length === 0) return null;
       for (const group of groups) {
         const value = Number(group.tier.value);
-        raw +=
+        const total = totalOf(group.items);
+        const rate =
           group.tier.type === 'percentage'
-            ? group.items.reduce(
-                (sum, item) =>
-                  sum +
-                  this.computeTierDiscountForResolvedTier(
-                    Number(item.finalPrice),
-                    Number(item.quantity),
-                    group.tier,
-                  ),
-                0,
-              )
-            : value > 0
-              ? Math.min(value, totalOf(group.items))
+            ? value / 100
+            : total > 0
+              ? Math.min(value, total) / total
               : 0;
+        // El servidor redondea el descuento de cada línea.
+        if (rate > 0) {
+          raw += group.items.reduce(
+            (sum, item) => sum + this.roundMoney(promotionLineTotal(item) * Math.min(1, rate)),
+            0,
+          );
+        }
         if (!tier || value > Number(tier.value)) tier = group.tier;
       }
       lines = groups.flatMap((group) => group.items);
@@ -3112,7 +3080,8 @@ export class PosCartService {
       } else if (scope && tier.type === 'percentage') {
         line_scope = { ...scope, tier_percentage: Number(tier.value) };
       }
-    } else {
+    }
+    if (promo.rule_type !== 'quantity_tiered' || (raw > 0 && flatOrderScale)) {
       raw =
         promo.type === 'percentage'
           ? totalOf(lines) * (Number(promo.value) / 100)
@@ -3157,19 +3126,21 @@ export class PosCartService {
       stacking: settings?.evaluation_strategy === 'stacking_groups',
       allowOrderStacking: settings?.allow_order_promo_stacking !== false,
       excludeTierPricedLines: settings?.exclude_tier_priced_lines === true,
+      maxCombinedPercentage: settings?.max_combined_discount_percentage ?? null,
     };
   }
 
   /** Alcance y monto propio de la promoción de un código escrito en la casilla de cupón. */
-  private codePromotion(promotionId: number): Pick<CartDiscount, 'line_scope' | 'full_amount'> {
+  private codePromotion(promotionId: number): Pick<CartDiscount, 'line_scope' | 'full_amount' | 'priority'> {
     const promo = this.activePromotions.find((p) => Number(p.id) === promotionId);
     if (!promo) return {};
     const quoted = this.quotePromotion(promo, this.cartState().items);
-    if (!quoted) return { line_scope: promotionLineScope(promo) };
+    const priority = Number(promo.priority ?? 0);
+    if (!quoted) return { line_scope: promotionLineScope(promo), priority };
     // Al acumular, el motor no usa el tramo en una escala de toda la orden: ahí
     // solo es confiable el monto que respondió al validar el código.
-    if (promo.rule_type === 'quantity_tiered' && !quoted.line_scope) return {};
-    return { line_scope: quoted.line_scope, full_amount: quoted.amount };
+    if (promo.rule_type === 'quantity_tiered' && !quoted.line_scope) return { priority };
+    return { line_scope: quoted.line_scope, full_amount: quoted.amount, priority };
   }
 
   /**
@@ -3222,68 +3193,9 @@ export class PosCartService {
     return items;
   }
 
-  /**
-   * Build a deduplicated list of product names affected by the promotion.
-   * Returns `undefined` (not an empty array) when the promo is order-wide so
-   * the template can use a single `@if (disc.affected_products?.length)` to
-   * distinguish "no scope restriction" from "restriction with zero matches".
-   *
-   * Mirrors the ecommerce `applicable_descriptions` array but the POS only
-   * renders product names (categories are a softer signal that the operator
-   * can derive from the line items below).
-   */
-  private collectAffectedProducts(
-    promo: any,
-    applicableItems: CartItem[],
-  ): string[] | undefined {
-    if (promo.scope === 'order') return undefined;
-    const seen = new Set<string>();
-    const names: string[] = [];
-    for (const item of applicableItems) {
-      const name = item.product?.name?.trim();
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      names.push(name);
-    }
-    return names;
-  }
-
-  /**
-   * Compute per-line discount for a `quantity_tiered` promotion once the winning
-   * tier is ALREADY resolved from the aggregated scope quantity (scopedQty) by
-   * the caller. The tier is fixed for every line in scope, so this helper never
-   * does a `find`. MIRROR of `computeTierDiscountForResolvedTier` in the backend
-   * engine — KEEP percentage math byte-identical.
-   *  - percentage: lineTotal × tier.value / 100
-   *  - fixed_amount: NOT priced here — it is a FLAT amount resolved ONCE over
-   *    the scope subtotal by the caller; this defensive fallback only caps the
-   *    flat value to the line total and never multiplies by quantity.
-   */
-  private computeTierDiscountForResolvedTier(
-    unitPrice: number,
-    quantity: number,
-    tier: any,
-  ): number {
-    const qty = Number(quantity);
-    const price = Number(unitPrice);
-    if (!Number.isFinite(qty) || qty <= 0) return 0;
-    if (!Number.isFinite(price) || price <= 0) return 0;
-
-    const tierValue = Number(tier.value);
-    if (!Number.isFinite(tierValue) || tierValue <= 0) return 0;
-
-    const lineTotal = price * qty;
-    let discount = 0;
-    if (tier.type === 'percentage') {
-      discount = (lineTotal * tierValue) / 100;
-    } else {
-      // fixed_amount is a FLAT amount (resolved once over the scope subtotal by
-      // the caller); never tier.value × units. Defensive per-line cap only.
-      discount = Math.min(tierValue, lineTotal);
-    }
-
-    discount = Math.max(0, Math.min(discount, lineTotal));
-    return this.roundMoney(discount);
+  /** Product names a promotion discounts, without repeats, for the cart label. */
+  private productNames(items: CartItem[]): string[] {
+    return [...new Set(items.map((item) => item.product?.name?.trim()).filter(Boolean))] as string[];
   }
 
   /**
