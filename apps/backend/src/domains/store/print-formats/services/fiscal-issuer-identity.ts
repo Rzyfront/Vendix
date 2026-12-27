@@ -36,7 +36,7 @@ import {
 import { normalizeFiscalResponsibilityCode } from '@common/constants/fiscal-responsibilities';
 import {
   formatEstablishmentAddress,
-  pickEstablishmentAddress,
+  resolvePrintedSellingAddress,
 } from '../../invoicing/utils/establishment-address.util';
 
 /**
@@ -176,6 +176,8 @@ export function resolveFiscalIssuerForPrint(
    * de la organización.
    */
   selling_store_address = false,
+  /** Documento ya firmado: manda la dirección que declaró. */
+  signed_xml?: string | null,
 ): FiscalIssuerPrintIdentity {
   const scope: string = org?.fiscal_scope ?? 'STORE';
   const scoped_settings =
@@ -229,7 +231,7 @@ export function resolveFiscalIssuerForPrint(
 
   const selling =
     selling_store_address && scope === 'ORGANIZATION'
-      ? pickEstablishmentAddress(store?.addresses)
+      ? resolvePrintedSellingAddress(signed_xml, store?.addresses)
       : null;
 
   const address_line = selling

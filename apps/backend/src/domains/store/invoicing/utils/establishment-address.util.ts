@@ -1,4 +1,8 @@
-import { resolveDianMunicipality } from '../providers/dian-direct/constants/dian-geography';
+import {
+  findDianMunicipality,
+  findDianMunicipalityByName,
+  type DianMunicipality,
+} from '../providers/dian-direct/constants/dian-geography';
 import { findDianDepartmentCodeByName } from '../providers/dian-direct/xml/ubl-common.builder';
 
 /** Columnas de `addresses` que hacen falta para declarar un establecimiento. */
@@ -50,6 +54,39 @@ const isColombia = (country?: string | null): boolean => {
   return value === '' || value === 'CO' || value === 'COL';
 };
 
+const normalize = (value: string): string =>
+  value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+/**
+ * Editar la tienda cambia la ciudad escrita pero no `municipality_code`, así
+ * que el código puede ser el de la ciudad anterior. Manda la ciudad escrita; el
+ * código solo vale si no la contradice.
+ */
+function resolveMunicipality(
+  row: EstablishmentAddressRow,
+): DianMunicipality | null {
+  const by_name = findDianMunicipalityByName(
+    row.city,
+    findDianDepartmentCodeByName(row.state_province),
+  );
+  if (by_name) return by_name;
+  const by_code = findDianMunicipality(row.municipality_code);
+  const city = normalize(row.city ?? '');
+  if (!by_code || !city) return by_code;
+  // Sin departamento reconocible: «Bogotá» y «Bogotá, D.C.» son la misma.
+  const official = normalize(by_code.name);
+  return official === city ||
+    official.startsWith(`${city} `) ||
+    city.startsWith(`${official} `)
+    ? by_code
+    : null;
+}
+
 /**
  * QUI-1451 · Dirección de la tienda que vende, para la factura de una
  * organización con un solo NIT. Los datos legales siguen siendo los de la
@@ -75,13 +112,7 @@ export function pickEstablishmentAddress(
   for (const row of ordered) {
     const address_line = (row.address_line1 ?? '').trim();
     if (!address_line || !isColombia(row.country_code)) continue;
-    const municipality = resolveDianMunicipality({
-      city_code: row.municipality_code,
-      city_name: row.city,
-      department_code: findDianDepartmentCodeByName(
-        row.state_province ?? undefined,
-      ),
-    });
+    const municipality = resolveMunicipality(row);
     if (!municipality) continue;
     const postal_code = (row.postal_code ?? '').trim();
     return {
@@ -97,9 +128,60 @@ export function pickEstablishmentAddress(
   return null;
 }
 
+export type PrintableEstablishmentAddress = Pick<
+  EstablishmentAddress,
+  'address_line' | 'city_name' | 'department_name'
+>;
+
+const XML_ENTITIES: Record<string, string> = {
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': "'",
+  '&amp;': '&',
+};
+
+/** Lugar de la venta que declara el documento ya firmado, o `null`. */
+export function readSignedSellingAddress(
+  xml: string | null | undefined,
+): PrintableEstablishmentAddress | null {
+  const inside = (source: string | undefined, tag: string) =>
+    source
+      ?.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))?.[1]
+      .trim();
+  const location = inside(
+    inside(xml ?? undefined, 'cac:AccountingSupplierParty'),
+    'cac:PhysicalLocation',
+  );
+  const text = (tag: string) =>
+    (inside(location, tag) ?? '').replace(
+      /&(?:lt|gt|quot|apos|amp);/g,
+      (entity) => XML_ENTITIES[entity],
+    );
+  const address_line = text('cbc:Line');
+  if (!address_line) return null;
+  return {
+    address_line,
+    city_name: text('cbc:CityName'),
+    department_name: text('cbc:CountrySubentity'),
+  };
+}
+
+/**
+ * Dirección del local para el papel. Un documento ya firmado se imprime con la
+ * que se firmó, aunque la tienda se mude o se haya emitido antes de QUI-1451;
+ * uno sin firmar, con la que se va a declarar.
+ */
+export function resolvePrintedSellingAddress(
+  signed_xml: string | null | undefined,
+  rows: EstablishmentAddressRow[] | null | undefined,
+): PrintableEstablishmentAddress | null {
+  return readSignedSellingAddress(signed_xml) ?? pickEstablishmentAddress(rows);
+}
+
 /** Renglón listo para pantalla o papel: «Calle 1 # 2-3, Yopal, Casanare». */
 export function formatEstablishmentAddress(
-  address: EstablishmentAddress | null,
+  address: PrintableEstablishmentAddress | null,
 ): string | null {
   if (!address) return null;
   return [address.address_line, address.city_name, address.department_name]

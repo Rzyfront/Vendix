@@ -5,6 +5,7 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -151,13 +152,15 @@ import { OrgSupportDocumentSetupComponent } from '../dian-config/org-support-doc
                     size="sm"
                     customClasses="min-h-11"
                     [variant]="importing() === option.axis ? 'primary' : 'outline'"
+                    [disabled]="applyingNumbering()"
                     (clicked)="toggleImport(option.axis)"
                   >
                     {{ option.label }}
                   </app-button>
                 }
               </div>
-              @if (importConfigId(); as configId) {
+              <!-- Un panel por documento: al cambiar no quedan filas del anterior -->
+              @for (configId of importConfigIds(); track configId) {
                 <app-dian-numbering-range-panel
                   [configId]="configId"
                   (changed)="load()"
@@ -281,6 +284,16 @@ export class OrgEstablishmentsComponent {
     () =>
       this.importable().find((option) => option.axis === this.importing())
         ?.config_id ?? null,
+  );
+
+  readonly importConfigIds = computed(() => {
+    const id = this.importConfigId();
+    return id === null ? [] : [id];
+  });
+  private readonly rangePanel = viewChild(DianNumberingRangePanelComponent);
+  /** Mientras se guardan numeraciones no se cambia de documento. */
+  readonly applyingNumbering = computed(
+    () => this.rangePanel()?.applying() ?? false,
   );
 
   /** La recién creada primero; el resto, en el orden que llega (por nombre). */

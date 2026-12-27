@@ -78,7 +78,9 @@ export function missingFor(
     case 'exhausted':
       return 'Su numeración se acabó. Necesita una nueva.';
     case 'test':
-      return 'Solo tiene numeración de pruebas. Le falta la definitiva.';
+      return 'Está usando la numeración de pruebas de la DIAN. Le falta la definitiva.';
+    case 'invalid_key':
+      return 'Su numeración no tiene bien la clave técnica. Tráela otra vez de la DIAN o corrígela.';
     default: {
       const enabled =
         organization.find((item) => item.axis === document.axis)?.status ===

@@ -434,6 +434,7 @@ export function mapFiscalDocumentToPrintData(
     store,
     invoice.dian_status !== 'not_applicable',
     declaresSellingStore(invoice.invoice_type),
+    invoice.xml_document,
   );
 
   const PAYMENT_MEANS_LABELS: Record<string, string> = {

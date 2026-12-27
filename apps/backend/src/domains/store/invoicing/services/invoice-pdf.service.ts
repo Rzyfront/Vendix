@@ -34,7 +34,7 @@ import { resolvePaperDefinition } from '../../print-formats/print-templates/pape
 import {
   declaresSellingStore,
   formatEstablishmentAddress,
-  pickEstablishmentAddress,
+  resolvePrintedSellingAddress,
 } from '../utils/establishment-address.util';
 
 /**
@@ -235,6 +235,7 @@ export class InvoicePdfService {
       store,
       is_electronic_document,
       declaresSellingStore(invoice.invoice_type),
+      invoice.xml_document,
     );
 
     // Optionally download logo
@@ -673,6 +674,7 @@ export class InvoicePdfService {
     strict = true,
     /** QUI-1451 · `false` en documento soporte: es una compra, no una venta. */
     selling_store_address = true,
+    signed_xml?: string | null,
   ) {
     const scope: string = org?.fiscal_scope ?? 'STORE';
     const scoped_settings =
@@ -723,10 +725,10 @@ export class InvoicePdfService {
       : tryResolveTenantFiscalIdentity(source).identity;
 
     // QUI-1451 · NIT único de la organización: la dirección impresa es la de la
-    // tienda que vende, la misma que declara el XML.
+    // tienda que vende, la misma que declara el documento firmado.
     const selling =
       selling_store_address && scope === 'ORGANIZATION'
-        ? pickEstablishmentAddress(store?.addresses)
+        ? resolvePrintedSellingAddress(signed_xml, store?.addresses)
         : null;
     const address_line = selling
       ? (formatEstablishmentAddress(selling) ?? undefined)

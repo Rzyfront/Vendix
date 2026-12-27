@@ -71,13 +71,15 @@ import {
               <app-badge [variant]="nomina.view.variant" size="xs">{{ nomina.view.label }}</app-badge>
             </div>
           }
-          <p class="text-sm text-text-secondary" data-testid="managed-invoicing-help">
-            {{
-              pending()
-                ? 'Pídele a quien administra la organización que lo complete en Facturación, Establecimientos.'
-                : 'No te falta nada.'
-            }}
-          </p>
+          <div class="flex flex-col gap-1" data-testid="managed-invoicing-help">
+            <p class="text-sm text-text-primary">{{ summary() }}</p>
+            @if (inactive(); as names) {
+              <p class="text-sm text-text-secondary">
+                Aún no puedes emitir: {{ names }}. Eso no te impide facturar; si lo
+                necesitas, pídeselo a quien administra la organización.
+              </p>
+            }
+          </div>
         }
       </div>
     </app-card>
@@ -98,14 +100,39 @@ export class ManagedInvoicingComponent {
       : null;
   });
 
-  /** Algo le impide emitir, o la factura saldría sin su dirección. */
-  readonly pending = computed(() => {
+  private readonly canInvoice = computed(
+    () =>
+      this.data()?.establishment?.documents.some(
+        (document) => document.axis === 'invoicing' && document.can_issue,
+      ) ?? false,
+  );
+
+  /** Los demás documentos son aparte: no tenerlos no impide facturar. */
+  readonly inactive = computed(() => {
     const data = this.data();
-    return (
-      !data?.establishment?.address ||
-      data.establishment.documents.some((document) => !document.can_issue) ||
-      data.documents.some((document) => document.status !== 'enabled')
-    );
+    if (!this.canInvoice() || !data) return null;
+    const names = [
+      ...(data.establishment?.documents ?? [])
+        .filter((document) => document.axis !== 'invoicing' && !document.can_issue)
+        .map((document) => FISCAL_AXIS_LABELS[document.axis]),
+      ...data.documents
+        .filter(
+          (document) =>
+            document.axis === 'payroll' && document.status !== 'enabled',
+        )
+        .map((document) => FISCAL_AXIS_LABELS[document.axis]),
+    ];
+    return names.length ? names.join(' y ') : null;
+  });
+
+  readonly summary = computed(() => {
+    if (!this.canInvoice()) {
+      return 'Todavía no puedes facturar. Pídele a quien administra la organización que lo complete en Facturación, Establecimientos.';
+    }
+    if (!this.data()?.establishment?.address) {
+      return 'Ya puedes facturar. Falta completar la dirección de la tienda.';
+    }
+    return this.inactive() ? 'Ya puedes facturar.' : 'No te falta nada.';
   });
 
   constructor() {

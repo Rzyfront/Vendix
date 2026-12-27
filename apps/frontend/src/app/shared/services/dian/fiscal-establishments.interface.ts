@@ -39,9 +39,26 @@ export interface EstablishmentDocument {
    * `unassigned`: la organización tiene una numeración sin tienda que hay que
    * asignar antes de que alguien la use.
    */
-  state: 'ready' | 'missing' | 'unassigned' | 'expired' | 'exhausted' | 'test';
-  /** Documento habilitado en la organización Y numeración utilizable. */
+  state:
+    | 'ready'
+    | 'missing'
+    | 'unassigned'
+    | 'expired'
+    | 'exhausted'
+    | 'test'
+    | 'invalid_key';
+  /**
+   * Documento habilitado en la organización, numeración utilizable Y las mismas
+   * compuertas de la emisión (plan de la tienda, área fiscal, pendientes).
+   */
   can_issue: boolean;
+  /** Lo que respondería la emisión hoy, aparte de la numeración; `null` = nada. */
+  blocked_reason: string | null;
+  /**
+   * Numeración que ya existe y se corrige editándola: la que está sin tienda o
+   * la que tiene mal la clave técnica. `null` = hace falta una nueva.
+   */
+  fix_resolution_id: number | null;
   numbering: EstablishmentNumbering | null;
 }
 

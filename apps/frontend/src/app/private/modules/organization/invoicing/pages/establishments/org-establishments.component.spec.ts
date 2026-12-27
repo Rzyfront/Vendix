@@ -39,6 +39,8 @@ const store = (
       document_type: 'sales_invoice',
       state: ready ? 'ready' : 'missing',
       can_issue: ready,
+      blocked_reason: null,
+      fix_resolution_id: null,
       numbering: ready
         ? {
             prefix: 'NTE',
@@ -137,6 +139,48 @@ describe('OrgEstablishmentsComponent (QUI-1451)', () => {
     expect(cmp.importConfigId()).toBe(6);
     cmp.toggleImport('support_document');
     expect(cmp.importConfigId()).toBeNull();
+  });
+
+  it('al cambiar de documento abre un panel nuevo, sin filas del anterior', () => {
+    const { fixture, host } = create();
+    const cmp = fixture.componentInstance;
+    const panel = () => host.querySelector('app-dian-numbering-range-panel');
+    cmp.toggleImport('invoicing');
+    fixture.detectChanges();
+    const first = panel();
+    expect(first).not.toBeNull();
+    cmp.toggleImport('support_document');
+    fixture.detectChanges();
+    expect(panel()).not.toBeNull();
+    expect(panel()).not.toBe(first);
+  });
+
+  it('con la numeración lista pero sin plan no cuenta la tienda y dice el motivo', () => {
+    const blocked = store(11, 'Tienda Norte', true);
+    blocked.documents[0] = {
+      ...blocked.documents[0],
+      can_issue: false,
+      blocked_reason: 'Tu plan Básico no tiene facturación electrónica.',
+    };
+    const { text } = create({ response: { ...RESPONSE, establishments: [blocked] } });
+    expect(text()).toContain('0 de 1 tienda ya puede facturar.');
+    expect(text()).toContain('No puede emitir');
+    expect(text()).toContain('Tu plan Básico no tiene facturación electrónica.');
+  });
+
+  it('una numeración que ya existe se edita, no se crea otra', () => {
+    const link = (state: 'unassigned' | 'invalid_key') => {
+      const target = store(12, 'Tienda Sur', false);
+      target.documents[0] = { ...target.documents[0], state, fix_resolution_id: 8 };
+      const { host } = create({ response: { ...RESPONSE, establishments: [target] } });
+      const href =
+        host.querySelector('[data-testid="establishment"] a')?.getAttribute('href') ?? '';
+      TestBed.resetTestingModule();
+      return href;
+    };
+    expect(link('unassigned')).toContain('edit=8&establishment_store_id=12');
+    expect(link('unassigned')).not.toContain('create=');
+    expect(link('invalid_key')).toMatch(/edit=8$/);
   });
 
   it('la tienda recién creada sale de primera', () => {

@@ -353,6 +353,7 @@ export class FiscalInvoicePdfRenderService {
       invoice.store,
       strict,
       declaresSellingStore(invoice.invoice_type),
+      invoice.xml_document,
     );
 
     // Logo best-effort — igual que generatePdf: un logo ausente no invalida

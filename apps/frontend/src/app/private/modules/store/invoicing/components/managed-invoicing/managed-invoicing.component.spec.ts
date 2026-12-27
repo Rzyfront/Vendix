@@ -10,11 +10,13 @@ import {
 import { ManagedInvoicingComponent } from './managed-invoicing.component';
 
 describe('ManagedInvoicingComponent (QUI-1451)', () => {
-  const response = (ready: boolean): StoreEstablishmentResponse => ({
+  const response = (ready: boolean, payroll: boolean): StoreEstablishmentResponse => ({
     managed_by_organization: true,
     documents: [
       { axis: 'invoicing', config_id: 5, status: 'enabled', next_step: null },
-      { axis: 'payroll', config_id: 7, status: 'enabled', next_step: null },
+      payroll
+        ? { axis: 'payroll', config_id: 7, status: 'enabled', next_step: null }
+        : { axis: 'payroll', config_id: null, status: 'not_configured', next_step: 'start' },
     ],
     establishment: {
       store_id: 11,
@@ -26,20 +28,22 @@ describe('ManagedInvoicingComponent (QUI-1451)', () => {
           document_type: 'sales_invoice',
           state: ready ? 'ready' : 'exhausted',
           can_issue: ready,
+          blocked_reason: null,
+          fix_resolution_id: null,
           numbering: null,
         },
       ],
     },
   });
 
-  function render(ready: boolean): HTMLElement {
+  function render(ready: boolean, payroll = true): HTMLElement {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
         {
           provide: DianConfigApiService,
-          useValue: { getOwnEstablishment: () => of({ data: response(ready) }) },
+          useValue: { getOwnEstablishment: () => of({ data: response(ready, payroll) }) },
         },
       ],
     });
@@ -60,5 +64,14 @@ describe('ManagedInvoicingComponent (QUI-1451)', () => {
     const host = render(true);
     expect(host.textContent).toContain('Ya puede emitir');
     expect(host.textContent).toContain('No te falta nada.');
+  });
+
+  it('sin nómina activada igual puede facturar, y lo dice por su nombre', () => {
+    const help = render(true, false).querySelector(
+      '[data-testid="managed-invoicing-help"]',
+    )?.textContent;
+    expect(help).toContain('Ya puedes facturar.');
+    expect(help).toContain('Aún no puedes emitir: Nómina electrónica.');
+    expect(help).not.toContain('Todavía no puedes facturar');
   });
 });

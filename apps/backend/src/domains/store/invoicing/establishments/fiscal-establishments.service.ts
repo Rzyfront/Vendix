@@ -1,18 +1,24 @@
 import { Injectable } from '@nestjs/common';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { TechnicalKeyVaultService } from '@common/services/technical-key-vault.service';
+import { isHabilitacionResolution } from '@common/interfaces/fiscal-status.interface';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { isHabilitationNumbering } from '../dian-config/habilitation-numbering.util';
+import { isWellFormedTechnicalKey } from '../fiscal-document-requirements';
+import { InvoiceEmissionGateService } from '../services/invoice-emission-gate.service';
 import {
   ESTABLISHMENT_ADDRESS_SELECT,
   formatEstablishmentAddress,
   pickEstablishmentAddress,
 } from '../utils/establishment-address.util';
 import {
-  findStoreActiveResolution,
   isResolutionExhausted,
+  listStoreResolutionCandidates,
   resolveStoreNumberingScope,
   storeOwnershipCondition,
+  type StoreResolutionCandidates,
 } from '../utils/resolution-selection.util';
 import type {
   Establishment,
@@ -35,10 +41,29 @@ const AXES: readonly FiscalDocumentAxis[] = [
 const NUMBERED: ReadonlyArray<{
   axis: NumberedAxis;
   document_type: 'sales_invoice' | 'support_document';
+  /** Documento por el que preguntan las compuertas de emisión. */
+  emission: 'invoice' | 'support_document';
 }> = [
-  { axis: 'invoicing', document_type: 'sales_invoice' },
-  { axis: 'support_document', document_type: 'support_document' },
+  {
+    axis: 'invoicing',
+    document_type: 'sales_invoice',
+    emission: 'invoice',
+  },
+  {
+    axis: 'support_document',
+    document_type: 'support_document',
+    emission: 'support_document',
+  },
 ];
+
+const UNKNOWN_BLOCK =
+  'No pudimos comprobar si esta tienda puede emitir. Vuelve a cargar en un momento.';
+
+/** Numeración que la DIAN presta para pruebas: nunca sirve para facturar. */
+const isTestNumbering = (row: any): boolean =>
+  row.is_test_numbering === true ||
+  isHabilitacionResolution(row.prefix ?? null) ||
+  isHabilitationNumbering(row);
 
 /** Tiendas que se consultan a la vez: acota conexiones con muchas tiendas. */
 const STORE_CHUNK = 5;
@@ -60,15 +85,18 @@ interface StoreRow {
 
 /**
  * QUI-1451 (Entrega 3) · Los tres documentos de la organización y el estado de
- * cada tienda como establecimiento. Solo lee: usa la MISMA selección de
- * numeración que el generador, así que «puede emitir» coincide con lo que pasará
- * al facturar. Nunca devuelve la clave técnica ni datos del certificado.
+ * cada tienda como establecimiento. Solo lee: usa las MISMAS candidatas que el
+ * generador de consecutivos y las MISMAS compuertas que la emisión
+ * (`InvoiceEmissionGateService`), así que «puede emitir» coincide con lo que
+ * pasará al facturar. Nunca devuelve la clave técnica ni datos del certificado.
  */
 @Injectable()
 export class FiscalEstablishmentsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScope: FiscalScopeService,
+    private readonly emissionGate: InvoiceEmissionGateService,
+    private readonly technicalKeyVault: TechnicalKeyVaultService,
   ) {}
 
   /** Panel de la organización. Con un NIT por tienda no hay nada que mostrar. */
@@ -91,7 +119,12 @@ export class FiscalEstablishmentsService {
           stores
             .slice(i, i + STORE_CHUNK)
             .map((store) =>
-              this.buildEstablishment(store, accounting_entity_id, documents),
+              this.buildEstablishment(
+                store,
+                organization_id,
+                accounting_entity_id,
+                documents,
+              ),
             ),
         )),
       );
@@ -126,6 +159,7 @@ export class FiscalEstablishmentsService {
       establishment: stores[0]
         ? await this.buildEstablishment(
             stores[0],
+            organization_id,
             accounting_entity_id,
             documents,
           )
@@ -199,6 +233,7 @@ export class FiscalEstablishmentsService {
 
   private async buildEstablishment(
     store: StoreRow,
+    organization_id: number,
     accounting_entity_id: number | null,
     documents: FiscalDocumentStatus[],
   ): Promise<Establishment> {
@@ -212,23 +247,41 @@ export class FiscalEstablishmentsService {
             store_id: store.id,
           });
     const rows: EstablishmentDocument[] = [];
-    for (const { axis, document_type } of NUMBERED) {
+    for (const { axis, document_type, emission } of NUMBERED) {
       const enabled =
         documents.find((document) => document.axis === axis)?.status ===
         'enabled';
-      const pick =
+      const blocked_reason = enabled
+        ? await this.blockedReason(emission, organization_id, store.id)
+        : null;
+      const { candidates, unassigned }: StoreResolutionCandidates =
         scope && accounting_entity_id != null
-          ? await findStoreActiveResolution(client, {
+          ? await listStoreResolutionCandidates(client, {
               accounting_entity_id,
               document_type,
               now,
               scope,
             })
+          : { candidates: [], unassigned: null };
+      const active = candidates.map((candidate) => candidate.row);
+      // Como el generador: salta la agotada y la de clave técnica inservible.
+      const has_key = (candidate: any) =>
+        document_type !== 'sales_invoice' ||
+        isWellFormedTechnicalKey(this.technicalKeyVault.reveal(candidate));
+      const pending = active.filter(
+        (candidate) => !isResolutionExhausted(candidate, document_type),
+      );
+      const current = pending.find(has_key) ?? pending[0] ?? active[0] ?? null;
+      // Una de pruebas sin tienda no se ofrece para asignar.
+      const assignable =
+        !current && unassigned && !isTestNumbering(unassigned)
+          ? unassigned
           : null;
-      // Sin vigente: la vencida explica mejor qué pasó que «no tiene».
+      // Sin vigente ni una por asignar: la vencida explica mejor qué pasó que
+      // «no tiene».
       const row =
-        pick?.row ??
-        (accounting_entity_id == null
+        current ??
+        (accounting_entity_id == null || assignable
           ? null
           : await client.invoice_resolutions.findFirst({
               where: {
@@ -241,22 +294,25 @@ export class FiscalEstablishmentsService {
               },
               orderBy: { valid_to: 'desc' },
             }));
-      const state = !row
-        ? pick?.ambiguous
-          ? 'unassigned'
-          : 'missing'
-        : !pick?.row
-          ? 'expired'
-          : row.is_test_numbering
-            ? 'test'
-            : isResolutionExhausted(row, document_type)
-              ? 'exhausted'
-              : 'ready';
+      const state = this.numberingState({
+        row,
+        assignable,
+        is_current: current !== null,
+        exhausted: pending.length === 0,
+        has_key,
+      });
       rows.push({
         axis,
         document_type,
         state,
-        can_issue: enabled && state === 'ready',
+        can_issue: enabled && state === 'ready' && blocked_reason === null,
+        blocked_reason,
+        fix_resolution_id:
+          state === 'unassigned'
+            ? assignable.id
+            : state === 'invalid_key'
+              ? row.id
+              : null,
         numbering: row
           ? {
               prefix: row.prefix ?? null,
@@ -282,6 +338,37 @@ export class FiscalEstablishmentsService {
       address: formatEstablishmentAddress(address),
       documents: rows,
     };
+  }
+
+  private numberingState(params: {
+    row: any | null;
+    assignable: any | null;
+    is_current: boolean;
+    exhausted: boolean;
+    has_key: (row: any) => boolean;
+  }): EstablishmentDocument['state'] {
+    const { row } = params;
+    if (params.assignable) return 'unassigned';
+    if (!row) return 'missing';
+    if (!params.is_current) return 'expired';
+    if (isTestNumbering(row)) return 'test';
+    if (params.exhausted) return 'exhausted';
+    return params.has_key(row) ? 'ready' : 'invalid_key';
+  }
+
+  /** El motivo de la compuerta real de emisión, o `null` si deja pasar. */
+  private async blockedReason(
+    emission: 'invoice' | 'support_document',
+    organization_id: number,
+    store_id: number,
+  ): Promise<string | null> {
+    const result = await this.emissionGate.evaluate('invoicing', emission, {
+      organization_id,
+      store_id,
+    });
+    if (result.ready) return null;
+    // Sin código es una falla interna: no se muestra su texto.
+    return result.code && result.reason ? result.reason : UNKNOWN_BLOCK;
   }
 
   /** Otras tiendas con la misma numeración (compartidas desde antes). */

@@ -127,8 +127,8 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - Only `fiscal_scope=ORGANIZATION`. `STORE` organizations keep their own flow: the endpoints answer empty and the UI hides the tab.
 - One certificate, three documents: `updateCertificate` (organization rail) propagates in the same transaction to `store_id NULL` siblings of the same NIT that have none, an expired one or the certificate being replaced. A different valid certificate or another NIT is never touched.
 - One DIAN range belongs to one store. `apply` accepts `store_id` per range and refuses a range of another store (`INVOICING_RESOLUTION_ESTABLISHMENT_003`). A range already shared by backfill F8 stays shared: show it, never split it silently.
-- `BE/establishments/fiscal-establishments.service.ts` is the single reader of "can this store issue and what is missing": `GET organization/invoicing/establishments` and `GET store/invoicing/establishment` (read only). Do not recompute it in the frontend.
-- The signed XML and the invoice PDF carry the organization legal data and the SELLING store address (`BE/utils/establishment-address.util.ts`). Incomplete store address -> organization address, never a block. Never read buyer shipping addresses that share `store_id`.
+- `BE/establishments/fiscal-establishments.service.ts` is the single reader of "can this store issue and what is missing": `GET organization/invoicing/establishments` and `GET store/invoicing/establishment` (read only). It asks the real locks (`InvoiceEmissionGateService.evaluate` per store and document, usable ClTec, no habilitation numbering). Do not recompute it in the frontend.
+- The signed XML and the invoice PDF carry the organization legal data and the SELLING store address (`BE/utils/establishment-address.util.ts`). The written city wins over a stale `municipality_code`; a signed document prints the address in its XML. Incomplete store address -> organization address, never a block. Never read buyer shipping addresses that share `store_id`.
 
 ## Review
 

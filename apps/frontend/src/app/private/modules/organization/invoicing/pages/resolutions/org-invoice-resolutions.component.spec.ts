@@ -408,6 +408,29 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       );
     });
 
+    it('QUI-1451 · con ?edit=… abre la numeración que ya existe con la tienda elegida', () => {
+      configure();
+      const service = TestBed.inject(OrgInvoicingService) as jasmine.SpyObj<OrgInvoicingService>;
+      const row = { ...base, id: 8, prefix: 'NTE', current_number: 0, store_id: null };
+      service.getResolutions.and.returnValue(of({ success: true, data: [row] } as any));
+      TestBed.overrideProvider(ActivatedRoute, {
+        useValue: {
+          queryParamMap: of(
+            convertToParamMap({ edit: '8', establishment_store_id: '12' }),
+          ),
+        },
+      });
+      const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
+
+      expect(cmp.resolutionModalOpen()).toBeTrue();
+      expect(cmp.editingResolution()?.id).toBe(8);
+      expect(cmp.resolutionForm.controls.store_id.value).toBe(12);
+      cmp.submitResolution();
+      const [id, payload] = service.updateResolution.calls.mostRecent().args as [number, any];
+      expect(id).toBe(8);
+      expect(payload.store_id).toBe(12);
+    });
+
     it('F-03 · ofrece documento soporte, notas de ajuste y POS, y el acceso rápido respeta el tipo', () => {
       const { cmp } = setup();
       const values = cmp.documentTypeOptions().map((o) => o.value);

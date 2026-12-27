@@ -1,4 +1,5 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import type { EmissionEvaluation } from '@common/services/fiscal-process-readiness.service';
 import {
   describeAxis,
   FiscalEstablishmentsService,
@@ -10,6 +11,7 @@ import {
  */
 const FUTURE = new Date('2099-01-01T00:00:00Z');
 const PAST = new Date('2020-01-01T00:00:00Z');
+const KEY = 'a1'.repeat(20);
 const CONFIG = {
   id: 1,
   configuration_type: 'invoicing',
@@ -31,7 +33,7 @@ const resolution = (over: Record<string, unknown> = {}) => ({
   valid_from: PAST,
   valid_to: FUTURE,
   is_test_numbering: false,
-  technical_key: 'secreta',
+  technical_key: KEY,
   created_at: PAST,
   ...over,
 });
@@ -42,12 +44,15 @@ describe('FiscalEstablishmentsService', () => {
     owned?: any[];
     shared?: any[];
     expired?: any;
+    legacy?: any[];
     names?: string[];
+    blocked?: Partial<EmissionEvaluation>;
+    configs?: any[];
   }) => {
     const byType = (rows: any[] | undefined, where: any) =>
       (rows ?? []).filter((r) => r.document_type === where.document_type);
     const client = {
-      dian_configurations: { findMany: jest.fn().mockResolvedValue([CONFIG]) },
+      dian_configurations: { findMany: jest.fn().mockResolvedValue(opts.configs ?? [CONFIG]) },
       stores: {
         count: jest.fn().mockResolvedValue(2),
         findMany: jest.fn().mockResolvedValue([
@@ -83,7 +88,7 @@ describe('FiscalEstablishmentsService', () => {
         findMany: jest.fn(async ({ where }: any) => {
           if (where.AND) return byType(opts.shared, where);
           if (where.OR) return byType(opts.owned, where);
-          return [];
+          return byType(opts.legacy, where);
         }),
         findFirst: jest.fn(async ({ where }: any) =>
           opts.expired && where.document_type === 'sales_invoice'
@@ -98,6 +103,14 @@ describe('FiscalEstablishmentsService', () => {
       },
       invoices: { findMany: jest.fn().mockResolvedValue([]) },
     };
+    const evaluate = jest.fn().mockResolvedValue({
+      ready: !opts.blocked,
+      code: null,
+      reason: null,
+      pending: [],
+      alert: false,
+      ...opts.blocked,
+    });
     const service = new FiscalEstablishmentsService(
       { withoutScope: () => client } as any,
       {
@@ -106,10 +119,12 @@ describe('FiscalEstablishmentsService', () => {
           .mockResolvedValue(opts.scope ?? 'ORGANIZATION'),
         findFiscalAccountingEntityId: jest.fn().mockResolvedValue(77),
       } as any,
+      { evaluate } as any,
+      { reveal: (row: any) => row.technical_key } as any,
     );
     const run = <T>(fn: () => Promise<T>, store_id?: number) =>
       RequestContextService.run({ organization_id: 9, store_id } as any, fn);
-    return { service, client, run };
+    return { service, client, run, evaluate };
   };
 
   it('la tienda con numeración propia puede emitir y muestra el siguiente número', async () => {
@@ -133,7 +148,7 @@ describe('FiscalEstablishmentsService', () => {
       can_issue: false,
       numbering: null,
     });
-    expect(JSON.stringify(result)).not.toContain('secreta');
+    expect(JSON.stringify(result)).not.toContain(KEY);
   });
 
   it('una numeración compartida desde antes sigue sirviendo y dice con quién', async () => {
@@ -163,6 +178,90 @@ describe('FiscalEstablishmentsService', () => {
     await expect(
       state({ owned: [resolution({ is_test_numbering: true })] }),
     ).resolves.toMatchObject({ state: 'test', can_issue: false });
+  });
+
+  const invoiceOf = async (opts: Parameters<typeof build>[0]) => {
+    const { service, run, evaluate } = build(opts);
+    const { establishments } = await run(() => service.getForOrganization());
+    return { document: establishments[0].documents[0], evaluate };
+  };
+
+  it.each([
+    ['PLAN_MODULE_NOT_INCLUDED', 'Tu plan Básico no tiene facturación electrónica.'],
+    ['INVOICING_AREA_001', 'Falta activar la facturación electrónica.'],
+    ['INVOICING_PENDING_001', 'Falta la responsabilidad fiscal.'],
+  ])('si la emisión se rechazaría por %s no dice que puede y muestra el motivo', async (code, reason) => {
+    const { document, evaluate } = await invoiceOf({
+      owned: [resolution()],
+      blocked: { ready: false, code, reason },
+    });
+    expect(document).toMatchObject({
+      state: 'ready',
+      can_issue: false,
+      blocked_reason: reason,
+    });
+    // La compuerta de ESA tienda; soporte no está activado y no se pregunta.
+    expect(evaluate.mock.calls).toEqual([
+      ['invoicing', 'invoice', { organization_id: 9, store_id: 11 }],
+    ]);
+  });
+
+  it('una falla interna de la compuerta no enseña su texto', async () => {
+    const { document } = await invoiceOf({
+      owned: [resolution()],
+      blocked: { ready: false, code: null, reason: 'connection refused' },
+    });
+    expect(document.can_issue).toBe(false);
+    expect(document.blocked_reason).toContain('No pudimos comprobar');
+  });
+
+  it('documento soporte habilitado pregunta por su propio documento', async () => {
+    const { evaluate } = await invoiceOf({
+      configs: [CONFIG, { ...CONFIG, id: 2, configuration_type: 'support_document' }],
+    });
+    expect(evaluate.mock.calls.map((call) => call[1])).toEqual([
+      'invoice',
+      'support_document',
+    ]);
+  });
+
+  it('la numeración SETP de la DIAN sin marcar es de pruebas', async () => {
+    const { document } = await invoiceOf({
+      owned: [
+        resolution({
+          prefix: 'SETP',
+          resolution_number: '18760000001',
+          range_from: 990000000,
+          range_to: 995000000,
+        }),
+      ],
+    });
+    expect(document).toMatchObject({ state: 'test', can_issue: false });
+  });
+
+  it('salta la de clave técnica inservible, como el generador', async () => {
+    const broken = resolution({ id: 5, technical_key: 'secreta' });
+    await expect(invoiceOf({ owned: [broken] })).resolves.toMatchObject({
+      document: { state: 'invalid_key', can_issue: false, fix_resolution_id: 5 },
+    });
+    await expect(
+      invoiceOf({ owned: [broken, resolution({ id: 6, prefix: 'OK', range_from: 2 })] }),
+    ).resolves.toMatchObject({
+      document: { state: 'ready', can_issue: true, numbering: { prefix: 'OK' } },
+    });
+  });
+
+  it('una numeración sin tienda se ofrece para asignarla, salvo la de pruebas', async () => {
+    await expect(
+      invoiceOf({ legacy: [resolution({ id: 8, store_id: null })] }),
+    ).resolves.toMatchObject({
+      document: { state: 'unassigned', fix_resolution_id: 8, numbering: null },
+    });
+    await expect(
+      invoiceOf({ legacy: [resolution({ id: 8, store_id: null, prefix: 'SETP' })] }),
+    ).resolves.toMatchObject({
+      document: { state: 'missing', fix_resolution_id: null },
+    });
   });
 
   it('con un NIT por tienda no cambia nada: ni panel ni aviso', async () => {

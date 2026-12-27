@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { RouterLink, type Params } from '@angular/router';
 
 import type {
   EstablishmentDocument,
@@ -44,12 +44,15 @@ import {
           @if (row.missing) {
             <p class="text-sm text-text-primary">{{ row.missing }}</p>
           }
+          @if (row.blocked) {
+            <p class="text-sm text-text-primary break-words">{{ row.blocked }}</p>
+          }
           @if (row.link; as params) {
             <a
               routerLink="/admin/invoicing/resolutions"
               [queryParams]="params"
               class="inline-flex min-h-11 items-center self-start text-sm font-medium text-primary underline"
-              >Asignar numeración</a
+              >{{ row.fix ? 'Corregir numeración' : 'Asignar numeración' }}</a
             >
           }
         </li>
@@ -71,13 +74,29 @@ export class FiscalEstablishmentDocumentsComponent {
       numbering: document.numbering ? numberingLine(document.numbering) : null,
       shared: document.numbering?.shared_with.join(', ') || null,
       missing: missingFor(document, this.organization()),
+      blocked: document.blocked_reason,
+      fix: document.state === 'invalid_key',
       link:
         this.assignTo() !== null && needsNumbering(document)
-          ? {
-              create: document.document_type,
-              establishment_store_id: this.assignTo(),
-            }
+          ? this.numberingLink(document)
           : null,
     })),
   );
+
+  /** Si la numeración ya existe se edita esa; si no, se crea una nueva. */
+  private numberingLink(document: EstablishmentDocument): Params {
+    if (document.fix_resolution_id === null) {
+      return {
+        create: document.document_type,
+        establishment_store_id: this.assignTo(),
+      };
+    }
+    return {
+      edit: document.fix_resolution_id,
+      // Corregir la clave no cambia de quién es la numeración.
+      ...(document.state === 'unassigned'
+        ? { establishment_store_id: this.assignTo() }
+        : {}),
+    };
+  }
 }
