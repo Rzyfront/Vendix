@@ -141,12 +141,29 @@ describe('CreditInstallmentRemindersJob', () => {
     expect(db.orders.groupBy.mock.calls[0][0].where).toEqual({
       payment_form: '2',
       state: { not: 'cancelled' },
-      order_installments: { some: { state: { in: ['pending', 'partial'] } } },
+      order_installments: {
+        some: {
+          state: { in: ['pending', 'partial'] },
+          due_date: { gte: new Date('2026-11-21T00:00:00.000Z') },
+        },
+      },
     });
     expect(db.store_settings.findMany.mock.calls[0][0].where).toEqual({
       store_id: { in: [1] },
       stores: { is_active: true },
     });
+  });
+
+  it('la fecha mínima nunca deja por fuera una cuota que las reglas buscan (QUI-1439)', async () => {
+    // Todas las horas de 60 días: incluye festivos, domingos y cambio de año.
+    for (let h = 0; h < 60 * 24; h++) {
+      const { job, db } = build({ installments: [] });
+      await job.run(new Date(Date.UTC(2026, 10, 20, h)));
+      const oldest = db.orders.groupBy.mock.calls[0][0].where.order_installments.some.due_date.gte;
+      for (const [args] of db.order_installments.findMany.mock.calls) {
+        expect(args.where.due_date.getTime()).toBeGreaterThanOrEqual(oldest.getTime());
+      }
+    }
   });
 
   it('antes de la hora de envío local no envía (02:00 en Bogotá)', async () => {

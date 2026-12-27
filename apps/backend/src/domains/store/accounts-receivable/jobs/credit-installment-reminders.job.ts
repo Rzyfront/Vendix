@@ -18,6 +18,13 @@ import {
  */
 export const CREDIT_REMINDER_SEND_HOUR = 8;
 
+/**
+ * Lo más atrás que puede vencer una cuota avisable, contado desde hoy en UTC:
+ * 7 días de recuperación (`customerCatchUpDays`) + 1 por la zona horaria + 1 de
+ * margen.
+ */
+const OLDEST_DUE_DAYS = 9;
+
 /** Solo cuotas con saldo vivo reciben aviso (pagadas/condonadas/anuladas no). */
 const REMINDABLE_STATES = ['pending', 'partial'] as const;
 
@@ -110,14 +117,27 @@ export class CreditInstallmentRemindersJob {
   /** Devuelve cuántos recordatorios (por canal) se emitieron. */
   async run(now: Date): Promise<number> {
     const db = this.prisma.withoutScope();
-    // QUI-1439: solo las tiendas con cuotas por cobrar (mismo filtro que la
-    // búsqueda de cada regla, sin fecha); las demás no tienen a quién avisar.
+    // QUI-1439: solo las tiendas con cuotas que alguna regla aún pueda avisar.
+    // Toda regla avisa antes o el mismo día del vencimiento: la fecha mínima no
+    // deja a nadie por fuera y permite partir del índice de cuotas
+    // (due_date, state) en vez de recorrer todas las órdenes.
+    const oldestDue = addDaysToCivilDate(
+      now.getUTCFullYear(),
+      now.getUTCMonth() + 1,
+      now.getUTCDate(),
+      -OLDEST_DUE_DAYS,
+    );
     const pending = await db.orders.groupBy({
       by: ['store_id'],
       where: {
         payment_form: '2',
         state: { not: 'cancelled' },
-        order_installments: { some: { state: { in: [...REMINDABLE_STATES] } } },
+        order_installments: {
+          some: {
+            state: { in: [...REMINDABLE_STATES] },
+            due_date: { gte: new Date(`${oldestDue}T00:00:00.000Z`) },
+          },
+        },
       },
     });
     if (pending.length === 0) return 0;
