@@ -1093,12 +1093,18 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
       });
 
       it('the address the customer already had adds nothing to withdraw', async () => {
-        const record = await customer([s]);
+        const [same, asked] = [await customer([s]), await customer([s])];
         const before = await photo();
-        const job = await update('customers', 'upsert', [customerRow(record, { address_line_1: 'calle 10 # 20-30', city: 'medellín' })]);
+        const cells = { address_line_1: 'calle 10 # 20-30', city: 'medellín' };
+        const job = await update('customers', 'upsert', [customerRow(same, cells), customerRow(asked, { ...cells, contact_consent: 'No' })]);
+        const loaded = await photo();
+        expect(loaded.addresses).toEqual(before.addresses);
+        // Only the one whose permissions changed has something to undo.
+        expect((await itemsOf(job)).map(({ entity_id }) => entity_id)).toEqual([asked.id]);
+        expect(await db().import_run_effects.count({ where: { run_id: job.run_id, ref_table: 'addresses' } })).toBe(0);
+
+        expect(await undo(s, job)).toEqual({ 'customers:updated': 'reverted' });
         expect(await photo()).toEqual(before);
-        expect(await itemsOf(job)).toEqual([]);
-        expect(await db().import_run_effects.count({ where: { run_id: job.run_id } })).toBe(0);
       });
 
       it('the added address another record already uses stays', async () => {
@@ -1157,16 +1163,17 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
       });
 
       it('cut, and somebody changed the address before the undo: it is not adopted nor touched', async () => {
-        const record = await customer([s]);
+        const [touched, other] = [await customer([s]), await customer([s])];
         const before = await photo();
-        const job = await cut('customers', 'upsert', [customerRow(record)]);
+        const job = await cut('customers', 'upsert', [customerRow(touched), customerRow(other)]);
         const [mine] = added(before, await photo());
         await db().addresses.update({ where: { id: mine.id }, data: { address_line2: 'Piso 9' } });
         const edited = await photo();
 
-        expect(await adopt(job)).toEqual({ adopted: 0, unrecognised: 1, gone: 0 });
-        expect(await undo(s, job)).toEqual({});
-        expect(await photo()).toEqual(edited);
+        // The other customer of the page is undone as always.
+        expect(await adopt(job)).toEqual({ adopted: 1, unrecognised: 1, gone: 0 });
+        expect(await undo(s, job)).toEqual({ 'customers:updated': 'reverted' });
+        expect(await photo()).toEqual({ ...edited, addresses: edited.addresses.filter(({ user_id, id }) => user_id !== other.id || before.addresses.some((a) => a.id === id)) });
       });
 
       it.each([
