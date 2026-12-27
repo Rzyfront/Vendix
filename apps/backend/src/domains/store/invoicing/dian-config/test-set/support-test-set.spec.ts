@@ -442,7 +442,11 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       // Sin notas que sirvan el set no puede aprobarse: no queda esperando.
       const result = held(true);
       expect(
-        aggregateSupportTestSet(result, result.zip_keys, result.zip_verdicts),
+        aggregateSupportTestSet(
+          result,
+          result.zip_keys,
+          result.zip_verdicts as Record<string, any>,
+        ),
       ).toMatchObject({ pending: false, rejected: true });
     });
   });
