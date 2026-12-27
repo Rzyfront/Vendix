@@ -209,8 +209,12 @@ export interface EmployeeAdvanceMoneyEvent extends ExpensePaymentOrigin {
   payment_date?: string;
 }
 
+export type EmployeeAdvanceStep = 'delivered' | 'payment' | 'cancelled';
+
 /** Dónde quedó (o quedará, si está en la bandeja) la entrega de un anticipo. */
 interface AdvanceDelivery {
+  /** Medio de la entrega, si falló antes de tener cuentas. */
+  origin?: ExpensePaymentOrigin;
   store_id?: number;
   accounting_entity_id?: number;
   receivable?: AdvanceDeliveryAccount;
@@ -223,6 +227,10 @@ type AdvanceDeliveryAccount = Pick<
 
 /** La cuenta que acredita el descuento por nómina: todo el anticipo va ahí. */
 const EMPLOYEE_ADVANCE_KEY = 'payroll.approved.advance_deduction';
+
+/** Fecha del pago, solo día: medianoche UTC es la convención del asiento. */
+const advancePaymentDay = (payment_date: string): Date =>
+  new Date(`${payment_date.slice(0, 10)}T00:00:00.000Z`);
 
 const roundCents = (value: number): number => Math.round(value * 100) / 100;
 
@@ -826,6 +834,11 @@ export interface AutoEntryEventData {
   accounts_validated?: true;
   /** What `source_id` identifies in an `expense.*` entry; kept for retries. */
   expense_kind?: ExpenseEventKind;
+  /**
+   * QUI-1399: solo en la bandeja, sin líneas. El paso de un anticipo falló antes
+   * de armar su asiento: el reintento lo repite entero.
+   */
+  employee_advance?: { step: EmployeeAdvanceStep; event: EmployeeAdvanceMoneyEvent };
 }
 
 /**
@@ -9949,6 +9962,89 @@ export class AutoEntryService {
 
   // ===== ANTICIPOS A EMPLEADOS (QUI-1399) =====
 
+  bookEmployeeAdvance(step: EmployeeAdvanceStep, event: EmployeeAdvanceMoneyEvent) {
+    if (step === 'delivered') return this.onEmployeeAdvanceDelivered(event);
+    if (step === 'payment') return this.onEmployeeAdvancePayment(event);
+    return this.onEmployeeAdvanceCancelled(event);
+  }
+
+  /**
+   * Falló un paso de un anticipo. Si su asiento no alcanzó a quedar en la bandeja
+   * (falló al leer la entrega o las cuentas), se guarda el aviso. No lanza.
+   */
+  async recordEmployeeAdvanceFailure(
+    step: EmployeeAdvanceStep,
+    event: EmployeeAdvanceMoneyEvent,
+    error: unknown,
+  ): Promise<void> {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    if (this.errors_in_tray.has(cause)) return;
+    const labels = { delivered: 'Entrega', payment: 'Pago', cancelled: 'Cancelación' };
+    await this.entry_failure_service.recordFailure(
+      {
+        source_type: `employee_advance.${step}`,
+        source_id: (step === 'payment' && event.payment_id) || event.advance_id,
+        organization_id: event.organization_id,
+        store_id: event.store_id,
+        user_id: event.user_id,
+        description: `${labels[step]} de anticipo ${event.advance_number}`,
+        lines: [],
+        employee_advance: { step, event },
+      },
+      cause,
+    );
+  }
+
+  /** Reintento de esa fila. `true` = no queda nada pendiente. */
+  async retryEmployeeAdvance(
+    step: EmployeeAdvanceStep,
+    event: EmployeeAdvanceMoneyEvent,
+  ): Promise<boolean> {
+    const enabled = await this.fiscal_gate.isSubflowEnabled(
+      event.organization_id,
+      event.store_id ?? null,
+      'payroll',
+    );
+    if (!enabled || (await this.bookEmployeeAdvance(step, event))) return true;
+    // Sin asiento: solo está bien si la entrega nunca pasó por la contabilidad.
+    return step !== 'delivered' && !(await this.advanceDelivery(event));
+  }
+
+  /**
+   * `true` si el pago de un anticipo con esa fecha no se podría asentar porque el
+   * mes (o el año) está cerrado en los libros de la entrega.
+   */
+  async isEmployeeAdvancePaymentDateClosed(data: {
+    advance_id: number;
+    organization_id: number;
+    store_id?: number;
+    payment_date: string;
+  }): Promise<boolean> {
+    const { organization_id } = data;
+    const enabled = await this.fiscal_gate.isSubflowEnabled(
+      organization_id,
+      data.store_id ?? null,
+      'payroll',
+    );
+    if (!enabled) return false;
+    const delivery = await this.advanceDelivery(data);
+    if (!delivery) return false;
+    const accounting_entity_id =
+      delivery.accounting_entity_id ??
+      (
+        await this.fiscal_scope_service.resolveAccountingEntityForFiscal({
+          organization_id,
+          store_id: delivery.store_id,
+        })
+      ).id;
+    const closed = await findClosedPeriodCovering(this.prisma.withoutScope(), {
+      organization_id,
+      accounting_entity_id,
+      date: advancePaymentDay(data.payment_date),
+    });
+    return closed !== null;
+  }
+
   /**
    * employee_advance.delivered: DR Anticipos a trabajadores (el empleado lo
    * debe) → CR caja, banco o el medio elegido. La cuenta es la misma que
@@ -10001,9 +10097,8 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: delivery.store_id,
       accounting_entity_id: delivery.accounting_entity_id,
-      // Fecha del pago, solo día: medianoche UTC es la convención del asiento.
       ...(data.payment_date && {
-        entry_date: new Date(`${data.payment_date.slice(0, 10)}T00:00:00.000Z`),
+        entry_date: advancePaymentDay(data.payment_date),
       }),
       description: `Pago de anticipo ${data.advance_number}`,
       lines,
@@ -10018,7 +10113,7 @@ export class AutoEntryService {
   async onEmployeeAdvanceCancelled(data: EmployeeAdvanceMoneyEvent) {
     const delivery = await this.advanceDelivery(data);
     if (!delivery) return null;
-    const booked = { ...data, store_id: delivery.store_id };
+    const booked = { ...data, ...delivery.origin, store_id: delivery.store_id };
     const label = `Cancelación de anticipo ${data.advance_number}`;
     const lines = await Promise.all([
       delivery.money
@@ -10136,9 +10231,9 @@ export class AutoEntryService {
       where: { ...where, resolved_at: null },
       select: { store_id: true, event_payload: true },
     });
-    const lines = (
-      pending?.event_payload as unknown as Partial<AutoEntryEventData> | null
-    )?.lines;
+    const payload =
+      pending?.event_payload as unknown as Partial<AutoEntryEventData> | null;
+    const lines = payload?.lines;
     if (!pending || !Array.isArray(lines)) {
       this.logger.log(
         `Anticipo #${data.advance_id}: su entrega no está en la contabilidad; ` +
@@ -10159,6 +10254,12 @@ export class AutoEntryService {
       store_id: pending.store_id ?? undefined,
       receivable: waiting(true),
       money: waiting(false),
+      ...(payload?.employee_advance && {
+        origin: {
+          payment_source: payload.employee_advance.event.payment_source,
+          bank_account_id: payload.employee_advance.event.bank_account_id,
+        },
+      }),
     };
   }
 

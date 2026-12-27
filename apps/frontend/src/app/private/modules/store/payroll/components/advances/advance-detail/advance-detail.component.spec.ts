@@ -6,6 +6,7 @@ import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { EmployeeAdvance } from '../../../interfaces/payroll.interface';
 import { PayrollService } from '../../../services/payroll.service';
@@ -26,11 +27,14 @@ describe('AdvanceDetailComponent', () => {
       approveAdvance: response,
       registerAdvancePayment: response,
       markInstallmentPaid: response,
+      cancelAdvance: response,
     });
+    const dialog = jasmine.createSpyObj('DialogService', ['confirm']);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         { provide: PayrollService, useValue: service },
+        { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: { show: () => undefined } },
         {
           provide: CurrencyFormatService,
@@ -45,7 +49,7 @@ describe('AdvanceDetailComponent', () => {
     const fixture = TestBed.createComponent(AdvanceDetailComponent);
     fixture.componentRef.setInput('advanceInput', advance);
     await fixture.whenStable();
-    return { component: fixture.componentInstance, fixture, service };
+    return { component: fixture.componentInstance, dialog, fixture, service };
   };
 
   it('no aprueba hasta saber de dónde sale el dinero', async () => {
@@ -86,5 +90,20 @@ describe('AdvanceDetailComponent', () => {
       }),
     );
     expect(component.payingInstallment()).toBeNull();
+  });
+
+  it('cancelar confirma el valor y a dónde vuelve antes de mover el dinero', async () => {
+    const { component, dialog, service } = await setup('approved');
+    dialog.confirm.and.resolveTo(false);
+    await component.onCancel();
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toMatch(
+      /\$300000.*caja o al banco/,
+    );
+    expect(service.cancelAdvance).not.toHaveBeenCalled();
+    expect(component.actionLoading()).toBeFalse();
+
+    dialog.confirm.and.resolveTo(true);
+    await component.onCancel();
+    expect(service.cancelAdvance).toHaveBeenCalledOnceWith(3);
   });
 });

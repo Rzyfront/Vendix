@@ -1,4 +1,5 @@
 import { AutoEntryService } from './auto-entry.service';
+import { AccountingEventsListener } from './accounting-events.listener';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.service';
 
 /**
@@ -18,7 +19,9 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
   };
 
   /** Libro en memoria: lo asentado se puede volver a leer, como en la base. */
-  const build = (opts: { fail_delivery?: boolean; bank_code?: string } = {}) => {
+  const build = (
+    opts: { fail_delivery?: boolean; bank_code?: string; closed?: boolean } = {},
+  ) => {
     const posted: any[] = [];
     let failure: any = null;
     const prisma: any = {
@@ -41,6 +44,10 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
           }),
         },
         accounting_entry_failures: { findFirst: jest.fn(async () => failure) },
+        fiscal_periods: {
+          findFirst: jest.fn(async () => (opts.closed ? { id: 1, name: '2026-10' } : null)),
+        },
+        fiscal_close_sessions: { findFirst: jest.fn(async () => null) },
       }),
     };
     const resolve = jest.fn(async (_org: number, key: string) => {
@@ -51,8 +58,13 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
       prisma,
       { resolveForPosting: resolve, configuredMapping: resolve } as any,
       {} as any,
-      {} as any,
-      { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+      { isSubflowEnabled: jest.fn(async () => true) } as any,
+      {
+        recordFailure: jest.fn(async (e: any) => {
+          failure = { store_id: e.store_id, event_payload: JSON.parse(JSON.stringify(e)) };
+        }),
+        recordSkip: jest.fn(),
+      } as any,
     );
     jest
       .spyOn(service as any, 'resolveBankAccountChartCode')
@@ -149,6 +161,58 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
     await service.onEmployeeAdvancePayment({ ...event, payment_id: 71 });
     await service.onEmployeeAdvanceCancelled(event);
     expect(posted).toHaveLength(0);
+  });
+
+  it('una entrega que falla antes de su asiento queda en la bandeja y se repite entera', async () => {
+    const { service, balance, failed } = build({ bank_code: '11100501' });
+    const listener = Object.create(
+      AccountingEventsListener.prototype,
+    ) as AccountingEventsListener;
+    Object.assign(listener, {
+      auto_entry_service: service,
+      logger: { log: jest.fn(), error: jest.fn() },
+      isFlowEnabled: jest.fn(async () => true),
+    });
+    jest
+      .spyOn(service as any, 'resolveBankAccountChartCode')
+      .mockRejectedValueOnce(new Error('timeout'));
+    await listener.handleEmployeeAdvanceDelivered({
+      ...event,
+      payment_source: 'bank',
+      bank_account_id: 5,
+    });
+    expect(failed().event_payload).toMatchObject({
+      source_type: 'employee_advance.delivered',
+      source_id: 3,
+      lines: [],
+      employee_advance: { step: 'delivered' },
+    });
+
+    // La cancelación usa el banco de la entrega aunque ella siga pendiente.
+    await service.onEmployeeAdvanceCancelled(event);
+    expect(balance('11100501')).toBe(300_000);
+
+    const saved = failed().event_payload.employee_advance;
+    await expect(service.retryEmployeeAdvance(saved.step, saved.event)).resolves.toBe(true);
+    expect(balance(ADVANCES)).toBe(0);
+    expect(balance('11100501')).toBe(0);
+  });
+
+  it('un pago con fecha de un mes cerrado solo se frena si la entrega está en la contabilidad', async () => {
+    const payment = {
+      advance_id: 3,
+      organization_id: 1,
+      store_id: 2,
+      payment_date: '2026-10-20',
+    };
+    const { service } = build({ closed: true });
+    await expect(service.isEmployeeAdvancePaymentDateClosed(payment)).resolves.toBe(false);
+    await service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    await expect(service.isEmployeeAdvancePaymentDateClosed(payment)).resolves.toBe(true);
+
+    const open = build();
+    await open.service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    await expect(open.service.isEmployeeAdvancePaymentDateClosed(payment)).resolves.toBe(false);
   });
 
   it('si la entrega espera en la bandeja, cancelar la reversa igual', async () => {

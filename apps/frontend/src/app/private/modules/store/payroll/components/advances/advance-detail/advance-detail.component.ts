@@ -30,6 +30,7 @@ import {
 import { ExpensePaymentSourceComponent } from '../../../../expenses/components/expense-payment-source/expense-payment-source.component';
 import { PayExpenseDto } from '../../../../expenses/interfaces/expense.interface';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
@@ -461,6 +462,7 @@ export class AdvanceDetailComponent {
   private destroyRef = inject(DestroyRef);
   private payrollService = inject(PayrollService);
   private toastService = inject(ToastService);
+  private dialogService = inject(DialogService);
   private currencyService = inject(CurrencyFormatService);
 
   readonly isOpen = model<boolean>(false);
@@ -715,10 +717,25 @@ export class AdvanceDetailComponent {
       });
   }
 
-  onCancel(): void {
+  /** Mueve dinero y no se deshace: se confirma con el valor y a dónde vuelve. */
+  async onCancel(): Promise<void> {
     const adv = this.advance();
-    if (!adv) return;
+    if (!adv || this.actionLoading()) return;
     this.actionLoading.set(true);
+    const confirmed = await this.dialogService.confirm({
+      title: 'Cancelar adelanto',
+      message:
+        `¿El empleado ya devolvió ${this.formatNumber(adv.amount_pending)}? ` +
+        'Ese dinero vuelve a la caja o al banco de donde salió (si esa caja ya cerró, a la que tengas abierta) ' +
+        'y el adelanto queda sin deuda. No se puede deshacer.',
+      confirmText: 'Sí, cancelar adelanto',
+      cancelText: 'Volver',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) {
+      this.actionLoading.set(false);
+      return;
+    }
     this.payrollService
       .cancelAdvance(adv.id)
       .pipe(takeUntilDestroyed(this.destroyRef))

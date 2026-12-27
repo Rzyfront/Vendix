@@ -14,18 +14,23 @@ const buildService = (prisma: any) => {
     ),
   };
   const movements = { recordModuleCashMovement: jest.fn() };
+  const accounting = {
+    isEmployeeAdvancePaymentDateClosed: jest.fn().mockResolvedValue(false),
+  };
   const service = new AdvancesService(
     prisma,
     emitter as any,
     flow as any,
     movements as any,
+    { get: () => accounting } as any,
   );
-  return { service, emitter, flow, movements };
+  return { service, emitter, flow, movements, accounting };
 };
 
 describe('AdvancesService.revertDeductionsForRun (N-08)', () => {
   const build = (payments: any[], advance: any) => {
     const tx = {
+      $executeRaw: jest.fn(),
       employee_advances: {
         findFirst: jest.fn().mockResolvedValue(advance),
         update: jest.fn().mockResolvedValue({}),
@@ -182,7 +187,10 @@ describe('AdvancesService — filtro por empleados de la tienda', () => {
 describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
   const build = (
     over: Record<string, unknown> = {},
-    opts: { changed?: boolean; cash_out?: { session_id: number } | null } = {},
+    opts: {
+      changed?: boolean;
+      cash_out?: { session_id: number; store_id: number; store?: { name: string } };
+    } = {},
   ) => {
     const advance = {
       id: 3,
@@ -204,8 +212,11 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
       .fn()
       .mockResolvedValue({ count: opts.changed ? 0 : 1 });
     const prisma: any = {
+      $executeRaw: jest.fn(),
       employee_advances: {
         findFirst: jest.fn().mockResolvedValue(advance),
+        findMany: jest.fn().mockResolvedValue([advance]),
+        update: jest.fn(),
         updateMany,
       },
       employee_advance_installments: {
@@ -231,6 +242,7 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
       },
     };
     prisma.$transaction = jest.fn((cb: any) => cb(prisma));
+    prisma.withoutScope = () => prisma;
     return { prisma, updateMany, ...buildService(prisma) };
   };
   const run = <T>(fn: () => Promise<T>) =>
@@ -298,6 +310,7 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
         s.payInstallment(3, 8, { amount: 1, payment_date: '2026-12-20' }),
     ],
     ['cancelar', 'approved', (s: AdvancesService) => s.cancel(3)],
+    ['rechazar lo que otro aprobó', 'pending', (s: AdvancesService) => s.reject(3)],
   ])(
     '%s dos veces a la vez: la segunda no mueve dinero ni avisa',
     async (_name, status, action) => {
@@ -343,7 +356,7 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
         amount_paid: new Prisma.Decimal(100_000),
         amount_pending: new Prisma.Decimal(200_000),
       },
-      { cash_out: { session_id: 6 } },
+      { cash_out: { session_id: 6, store_id: 2 } },
     );
     await run(() => service.cancel(3));
     const { data } = updateMany.mock.calls.at(-1)[0];
@@ -357,6 +370,70 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
     expect(emitter.emitAsync).toHaveBeenCalledWith(
       'employee_advance.cancelled',
       expect.objectContaining({ amount: 200_000 }),
+    );
+  });
+
+  it('si el dinero salió de la caja de otra tienda, no se cancela desde aquí', async () => {
+    const { service, emitter, updateMany } = build(
+      {},
+      { cash_out: { session_id: 6, store_id: 5, store: { name: 'Centro' } } },
+    );
+    await expect(run(() => service.cancel(3))).rejects.toMatchObject({
+      errorCode: 'ADV_CANCEL_OTHER_STORE_001',
+      message: expect.stringContaining('Centro'),
+    });
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(emitter.emitAsync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'pago manual',
+      (s: AdvancesService) =>
+        s.registerManualPayment(3, { amount: 1, payment_date: '2026-10-20' }),
+    ],
+    [
+      'pago de cuota',
+      (s: AdvancesService) =>
+        s.payInstallment(3, 8, { amount: 1, payment_date: '2026-10-20' }),
+    ],
+  ])('%s con fecha de un mes cerrado: avisa y no recibe el dinero', async (_n, pay) => {
+    const { service, accounting, updateMany } = build();
+    accounting.isEmployeeAdvancePaymentDateClosed.mockResolvedValue(true);
+    await expect(run(() => pay(service) as any)).rejects.toMatchObject({
+      errorCode: 'FISCAL_PERIOD_CLOSED',
+    });
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('si no se puede consultar el periodo, el pago sigue', async () => {
+    const { service, accounting, emitter } = build();
+    accounting.isEmployeeAdvancePaymentDateClosed.mockRejectedValue(new Error('x'));
+    await run(() =>
+      service.registerManualPayment(3, { amount: 1, payment_date: '2026-12-20' }),
+    );
+    expect(emitter.emitAsync).toHaveBeenCalled();
+  });
+
+  it('la nómina bloquea el anticipo antes de leerlo y dice cuánto descontó de verdad', async () => {
+    const { service, prisma } = build({ amount_pending: new Prisma.Decimal(50_000) });
+    const next = prisma.employee_advance_installments.findFirst;
+    next.mockResolvedValueOnce({ id: 8, amount: 150_000 });
+    await expect(service.applyPayrollDeduction(4, 90, 150_000)).resolves.toBe(50_000);
+    expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.employee_advances.findMany.mock.invocationCallOrder[0],
+    );
+    const { data } = prisma.employee_advances.update.mock.calls[0][0];
+    expect(Number(data.amount_pending)).toBe(0);
+  });
+
+  it('sin poder leer el nombre del empleado, la contabilidad igual recibe el aviso', async () => {
+    const { service, prisma, emitter } = build({ status: 'pending' });
+    prisma.employees.findFirst.mockRejectedValue(new Error('x'));
+    await run(() => service.approve(3, { payment_source: 'other' }));
+    expect(emitter.emitAsync).toHaveBeenCalledWith(
+      'employee_advance.delivered',
+      expect.objectContaining({ employee: { id: 4 } }),
     );
   });
 

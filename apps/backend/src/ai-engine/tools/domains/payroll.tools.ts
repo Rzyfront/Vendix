@@ -1875,6 +1875,11 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ' Revisa el estado con list_employee_advances.',
           };
         }
+        // QUI-1399: anular uno ya entregado mueve dinero; se dice antes de confirmar.
+        const returned =
+          args.action === 'cancel' && advance.status !== 'pending'
+            ? toNumberOrNull(advance.amount_pending)
+            : null;
         const actionLabel =
           args.action === 'approve'
             ? 'Aprobar'
@@ -1922,9 +1927,27 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
                   },
                 ]
               : []),
+            ...(returned !== null
+              ? [
+                  {
+                    field: 'pendiente',
+                    label: 'Pendiente del empleado',
+                    from: returned,
+                    to: 0,
+                  },
+                  {
+                    field: 'vuelve_a',
+                    label: 'Ese dinero vuelve a',
+                    from: null,
+                    to: 'La caja o el banco de donde salió',
+                  },
+                ]
+              : []),
           ],
           message:
-            'El anticipo admite esta decisión. Aprobar arma las cuotas que se descuentan por nómina.',
+            returned !== null
+              ? 'El anticipo admite esta decisión. Anular da por devuelto todo lo pendiente: el dinero vuelve a la caja o al banco de donde salió y no se puede deshacer. Confirma solo si el empleado ya lo devolvió.'
+              : 'El anticipo admite esta decisión. Aprobar arma las cuotas que se descuentan por nómina.',
           domain: 'payroll',
         };
       },

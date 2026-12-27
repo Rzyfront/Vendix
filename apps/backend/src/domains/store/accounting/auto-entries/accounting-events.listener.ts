@@ -6,7 +6,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
-import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -792,29 +792,22 @@ export class AccountingEventsListener {
   // nómina que lo descuenta).
   @OnEvent('employee_advance.delivered')
   async handleEmployeeAdvanceDelivered(event: EmployeeAdvanceMoneyEvent) {
-    await this.bookEmployeeAdvance('delivered', event, () =>
-      this.auto_entry_service.onEmployeeAdvanceDelivered(event),
-    );
+    await this.bookEmployeeAdvance('delivered', event);
   }
 
   @OnEvent('employee_advance.payment')
   async handleEmployeeAdvancePayment(event: EmployeeAdvanceMoneyEvent) {
-    await this.bookEmployeeAdvance('payment', event, () =>
-      this.auto_entry_service.onEmployeeAdvancePayment(event),
-    );
+    await this.bookEmployeeAdvance('payment', event);
   }
 
   @OnEvent('employee_advance.cancelled')
   async handleEmployeeAdvanceCancelled(event: EmployeeAdvanceMoneyEvent) {
-    await this.bookEmployeeAdvance('cancelled', event, () =>
-      this.auto_entry_service.onEmployeeAdvanceCancelled(event),
-    );
+    await this.bookEmployeeAdvance('cancelled', event);
   }
 
   private async bookEmployeeAdvance(
-    step: 'delivered' | 'payment' | 'cancelled',
+    step: EmployeeAdvanceStep,
     event: EmployeeAdvanceMoneyEvent,
-    book: () => Promise<unknown>,
   ) {
     try {
       if (
@@ -825,7 +818,7 @@ export class AccountingEventsListener {
         ))
       )
         return;
-      if (await book()) {
+      if (await this.auto_entry_service.bookEmployeeAdvance(step, event)) {
         this.logger.log(
           `Auto-entry created for employee_advance.${step} #${event.advance_id}`,
         );
@@ -835,6 +828,7 @@ export class AccountingEventsListener {
         `Failed to create auto-entry for employee_advance.${step} #${event.advance_id}: ${error.message}`,
         error.stack,
       );
+      await this.auto_entry_service.recordEmployeeAdvanceFailure(step, event, error);
     }
   }
 

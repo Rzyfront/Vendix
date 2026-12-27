@@ -1514,6 +1514,29 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(card.message).toMatch(/de dónde sale el dinero/);
     });
 
+    it('QUI-1399: anular uno entregado muestra cuánto vuelve y a dónde', async () => {
+      const { deps, tools } = buildTools();
+      deps.advancesService.findOne.mockResolvedValue({
+        ...pendingAdvance,
+        status: 'repaying',
+        amount_pending: '200000.00',
+      });
+      const input = { advance_id: 9, action: 'cancel' };
+
+      const card = await preview(tools, 'approve_advance', input);
+      expect(card.changes).toContainEqual({
+        field: 'pendiente',
+        label: 'Pendiente del empleado',
+        from: 200000,
+        to: 0,
+      });
+      expect(card.message).toMatch(/vuelve a la caja o al banco/);
+
+      deps.advancesService.findOne.mockResolvedValue(pendingAdvance);
+      const pending = await preview(tools, 'approve_advance', input);
+      expect(pending.changes).toHaveLength(1);
+    });
+
     it('(b) happy: aprueba y delega al service dueño', async () => {
       const { deps, tools } = buildTools();
       deps.advancesService.findOne.mockResolvedValue(pendingAdvance);

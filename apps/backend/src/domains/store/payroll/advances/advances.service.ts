@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -15,7 +16,10 @@ import { AdvanceMoneyOriginDto } from './dto/advance-money-origin.dto';
 import { validateAdvanceTransition } from './utils/advance-state-machine';
 import { ExpenseFlowService } from '../../expenses/expense-flow/expense-flow.service';
 import { MovementsService } from '../../cash-registers/movements/movements.service';
-import type { EmployeeAdvanceMoneyEvent } from '../../accounting/auto-entries/auto-entry.service';
+import {
+  AutoEntryService,
+  type EmployeeAdvanceMoneyEvent,
+} from '../../accounting/auto-entries/auto-entry.service';
 
 /** `cash_register_movements.source_type` del dinero de un anticipo en la caja. */
 const ADVANCE_CASH_SOURCE = 'employee_advance';
@@ -62,6 +66,7 @@ export class AdvancesService {
     private readonly event_emitter: EventEmitter2,
     private readonly expense_flow: ExpenseFlowService,
     private readonly movements: MovementsService,
+    private readonly module_ref: ModuleRef,
   ) {}
 
   private getContext() {
@@ -241,6 +246,53 @@ export class AdvancesService {
   }
 
   /**
+   * Bloquea los anticipos hasta el final de la transacción. Lo que se lea
+   * después ya incluye el pago o la cancelación que se cruzó.
+   */
+  private async lockAdvances(
+    tx: Prisma.TransactionClient,
+    where: Prisma.Sql,
+  ): Promise<void> {
+    await tx.$executeRaw(
+      Prisma.sql`SELECT id FROM employee_advances WHERE ${where} ORDER BY id FOR UPDATE`,
+    );
+  }
+
+  /**
+   * Un pago con fecha de un mes cerrado no se puede asentar: se avisa antes de
+   * recibir el dinero. Si la contabilidad no responde, el pago sigue y su asiento
+   * queda en la bandeja, como cualquier otro fallo contable.
+   */
+  private async assertPaymentDateOpen(
+    advance_id: number,
+    payment_date: string,
+  ): Promise<void> {
+    const context = this.getContext();
+    let closed = false;
+    try {
+      // `ModuleRef` perezoso: Nómina no importa el módulo de Contabilidad.
+      closed = await this.module_ref
+        .get(AutoEntryService, { strict: false })
+        .isEmployeeAdvancePaymentDateClosed({
+          advance_id,
+          payment_date,
+          organization_id: context.organization_id!,
+          store_id: context.store_id,
+        });
+    } catch (error) {
+      this.logger.error(
+        `Could not check the accounting period of a payment for advance #${advance_id}: ${(error as Error).message}`,
+      );
+    }
+    if (closed) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_CLOSED,
+        'El mes de esa fecha ya está cerrado en contabilidad. Usa una fecha de un mes abierto o reabre el periodo.',
+      );
+    }
+  }
+
+  /**
    * Avisa a la contabilidad y espera a que registre: así cancelar justo después
    * de entregar ya encuentra el asiento. Un fallo contable queda en su bandeja y
    * no deshace la operación.
@@ -255,10 +307,13 @@ export class AdvancesService {
   ): Promise<void> {
     try {
       const context = this.getContext();
-      const employee = await this.prisma.employees.findFirst({
-        where: { id: advance.employee_id },
-        select: { first_name: true, last_name: true, document_number: true },
-      });
+      // Sin el nombre el asiento igual sirve: no se pierde el aviso por él.
+      const employee = await this.prisma.employees
+        .findFirst({
+          where: { id: advance.employee_id },
+          select: { first_name: true, last_name: true, document_number: true },
+        })
+        .catch(() => null);
       const payload: EmployeeAdvanceMoneyEvent = {
         ...event,
         advance_id: advance.id,
@@ -473,14 +528,13 @@ export class AdvancesService {
       throw new VendixHttpException(ErrorCodes.ADV_STATUS_001);
     }
 
-    const updated = await this.prisma.employee_advances.update({
-      where: { id },
-      data: { status: 'rejected' },
-      include: ADVANCE_INCLUDE,
-    });
+    // Si alguien lo aprobó mientras tanto, el dinero ya salió: no se rechaza.
+    await this.prisma.$transaction((tx: any) =>
+      this.updateIfUnchanged(tx, advance, { status: 'rejected' }),
+    );
 
     this.logger.log(`Advance #${id} rejected`);
-    return updated;
+    return this.findOne(id);
   }
 
   async cancel(id: number) {
@@ -501,16 +555,29 @@ export class AdvancesService {
     const outstanding = Number(advance.amount_pending);
     // El dinero vuelve a la caja de la que salió si sigue abierta, o a la que la
     // persona tenga abierta. Sin salida de caja no hay nada que devolverle.
-    const cash_out = delivered && this.getContext().store_id
-      ? await this.prisma.cash_register_movements.findFirst({
-          where: {
-            source_type: ADVANCE_CASH_SOURCE,
-            source_id: id,
-            type: 'cash_out',
-          },
-          select: { session_id: true },
-        })
+    // Se busca en todas las tiendas: el empleado puede trabajar en varias.
+    const cash_out = delivered
+      ? await this.prisma
+          .withoutScope()
+          .cash_register_movements.findFirst({
+            where: {
+              source_type: ADVANCE_CASH_SOURCE,
+              source_id: id,
+              type: 'cash_out',
+            },
+            select: {
+              session_id: true,
+              store_id: true,
+              store: { select: { name: true } },
+            },
+          })
       : null;
+    if (cash_out && cash_out.store_id !== this.getContext().store_id) {
+      throw new VendixHttpException(
+        ErrorCodes.ADV_CANCEL_OTHER_STORE_001,
+        `El dinero de este adelanto salió de la caja de «${cash_out.store.name}». Cancélalo desde esa tienda para que vuelva a su caja.`,
+      );
+    }
     const cash_session_id = cash_out
       ? await this.expense_flow.resolveCashSession(
           undefined,
@@ -569,6 +636,7 @@ export class AdvancesService {
     if (!['approved', 'repaying'].includes(advance.status)) {
       throw new VendixHttpException(ErrorCodes.ADV_STATUS_001);
     }
+    await this.assertPaymentDateOpen(id, dto.payment_date);
 
     const new_amount_paid = this.round(
       Number(advance.amount_paid) + dto.amount,
@@ -708,6 +776,8 @@ export class AdvancesService {
     if (payments.length === 0) return;
 
     await this.prisma.$transaction(async (tx: any) => {
+      const advance_ids = payments.map(({ advance_id }) => advance_id);
+      await this.lockAdvances(tx, Prisma.sql`id IN (${Prisma.join(advance_ids)})`);
       for (const payment of payments) {
         const advance = await tx.employee_advances.findFirst({
           where: { id: payment.advance_id },
@@ -757,26 +827,28 @@ export class AdvancesService {
 
   /**
    * Apply a payroll deduction to an employee's active advances (FIFO order).
-   * Called after payroll items are created.
+   * Called after payroll items are created. Returns what was really deducted:
+   * less than `amount` when the advance was paid or cancelled meanwhile.
    */
   async applyPayrollDeduction(
     employee_id: number,
     payroll_item_id: number,
     amount: number,
-  ): Promise<void> {
-    if (amount <= 0) return;
-
-    const advances = await this.prisma.employee_advances.findMany({
-      where: {
-        employee_id,
-        status: { in: ['approved', 'repaying'] },
-      },
-      orderBy: { advance_date: 'asc' },
-    });
+  ): Promise<number> {
+    if (amount <= 0) return 0;
 
     let remaining = amount;
 
     await this.prisma.$transaction(async (tx: any) => {
+      await this.lockAdvances(tx, Prisma.sql`employee_id = ${employee_id}`);
+      const advances = await tx.employee_advances.findMany({
+        where: {
+          employee_id,
+          status: { in: ['approved', 'repaying'] },
+        },
+        orderBy: { advance_date: 'asc' },
+      });
+
       for (const advance of advances) {
         if (remaining <= 0) break;
 
@@ -847,6 +919,7 @@ export class AdvancesService {
         );
       }
     });
+    return this.round(amount - remaining);
   }
 
   async payInstallment(
@@ -879,6 +952,7 @@ export class AdvancesService {
     if (payment_amount > current_pending) {
       throw new VendixHttpException(ErrorCodes.ADV_PAYMENT_001);
     }
+    await this.assertPaymentDateOpen(advance_id, dto.payment_date);
 
     const new_amount_paid = this.round(
       Number(advance.amount_paid) + payment_amount,

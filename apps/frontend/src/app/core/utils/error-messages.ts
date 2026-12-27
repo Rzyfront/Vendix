@@ -728,6 +728,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Employee Advances - Installments
   ADV_CHANGED_001:
     'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  ADV_CANCEL_OTHER_STORE_001:
+    'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
+  PAYROLL_ADVANCE_CHANGED_001:
+    'Un adelanto cambió mientras se calculaba la nómina. Vuelve a calcularla.',
   ADV_ALREADY_CANCELLED_001:
     'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
   ADV_INSTALLMENT_001: 'Cuota no encontrada',

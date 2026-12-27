@@ -6496,6 +6496,18 @@ export const ErrorCodes = {
     devMessage:
       'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
   },
+  ADV_CANCEL_OTHER_STORE_001: {
+    code: 'ADV_CANCEL_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
+  },
+  PAYROLL_ADVANCE_CHANGED_001: {
+    code: 'PAYROLL_ADVANCE_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Un adelanto cambió mientras se calculaba la nómina. Vuelve a calcularla.',
+  },
   ADV_ALREADY_CANCELLED_001: {
     code: 'ADV_ALREADY_CANCELLED_001',
     httpStatus: 409,
@@ -11240,7 +11252,7 @@ export const ErrorCodes = {
   EXPENSE_PAY_BANK_ACCOUNT_REQUIRED: {
     code: 'EXPENSE_PAY_BANK_ACCOUNT_REQUIRED',
     httpStatus: 400,
-    devMessage: 'Elige la cuenta bancaria de la que salió el dinero.',
+    devMessage: 'Elige la cuenta bancaria del pago.',
   },
   EXPENSE_PAY_BANK_ACCOUNT_INVALID: {
     code: 'EXPENSE_PAY_BANK_ACCOUNT_INVALID',
