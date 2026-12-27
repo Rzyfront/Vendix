@@ -78,6 +78,7 @@ import {
   assertStockUomEligible as assertStockUomEligibleShared,
   derivePurchaseToStockFactor as derivePurchaseToStockFactorShared,
   assertPieceStockNotReinterpreted,
+  assertPricingTypeFitsSaleUnit,
   resolveStockUomChange,
   resolveStockUomCarry,
   principalSaleUomId,
@@ -4995,6 +4996,25 @@ export class ProductsService {
       sanitizedDto.pricing_type ?? existingProduct.pricing_type,
     );
 
+    // QUI-1410 — solo si el tipo CAMBIA: repetir el guardado no se rechaza.
+    const newPricingType =
+      bulk &&
+      sanitizedDto.pricing_type != null &&
+      sanitizedDto.pricing_type !== existingProduct.pricing_type
+        ? sanitizedDto.pricing_type
+        : null;
+    if (newPricingType !== null && sale_uoms === undefined) {
+      const saved = await this.prisma.product_sale_uoms.findMany({
+        where: { product_id: id },
+        select: { uom_id: true, is_principal: true },
+      });
+      await assertPricingTypeFitsSaleUnit(
+        this.prisma,
+        newPricingType,
+        principalSaleUomId(saved),
+      );
+    }
+
     // QUI-978 — cambiar (o quitar) la unidad de stock sin reenviar
     // `sale_uoms` no puede dejar unidades de venta que la nueva unidad ya no
     // admite (otra dimensión, o menores que el stock: "g" con stock en kg).
@@ -5031,6 +5051,7 @@ export class ProductsService {
       existing_stock_uom_id: existingProduct.stock_uom_id,
       new_stock_uom_id: sanitizedDto.stock_uom_id,
       stock_uom_conversion: sanitizedDto.stock_uom_conversion,
+      bulk: !!bulk,
     });
     // QUI-1410 — en bloque nadie revisa el costo de cada producto (el editor sí
     // lo muestra y lo reenvía): lo lleva el servidor a la unidad nueva.
@@ -5051,12 +5072,16 @@ export class ProductsService {
       stockCarry !== null &&
       principalScale === null &&
       sanitizedDto.price_unit_quantity === undefined;
-    if (bulk && changesUnits) {
+    const becomesWeight = newPricingType === 'weight';
+    if (bulk && (changesUnits || becomesWeight)) {
       await assertPieceStockNotReinterpreted(stockReader, {
         product_id: id,
         existing_stock_uom_id: existingProduct.stock_uom_id,
         new_stock_uom_id: effectiveStockUomId,
+        becomes_weight: becomesWeight,
       });
+    }
+    if (bulk && changesUnits) {
       // Los apartados (también los de variantes) guardan su cantidad en la
       // unidad vieja y la conversión no los toca: al entregarlos se liberaría
       // otra cantidad.

@@ -5,6 +5,7 @@ import {
   asIntegerRatio,
   integerRatio,
   isBaseUnit,
+  pricingTypeFor,
   roundUomMoney,
   uomRatio,
   validateProductUoms,
@@ -288,6 +289,8 @@ export async function resolveStockUomChange(
     existing_stock_uom_id: number | null | undefined;
     new_stock_uom_id: number | null | undefined;
     stock_uom_conversion?: string | null;
+    /** QUI-1410 — en bloque, de «Unidad» a «Pieza» no hay nada que convertir. */
+    bulk?: boolean;
   },
 ): Promise<{ from: number; to: number } | null> {
   const { product_id: id, existing_stock_uom_id, new_stock_uom_id } = params;
@@ -296,6 +299,12 @@ export async function resolveStockUomChange(
     existing_stock_uom_id != null &&
     Number(new_stock_uom_id) !== Number(existing_stock_uom_id);
   if (!stockUomChanged) return null;
+  if (params.bulk && new_stock_uom_id === null) {
+    const from: UomCatalogRow | null = await prisma.units_of_measure.findFirst({
+      where: { id: Number(existing_stock_uom_id) },
+    });
+    if (from && isPieceUnit(from)) return null;
+  }
 
   const [levels, layers, batches, recipeLines] = await Promise.all([
     prisma.stock_levels.count({
@@ -362,6 +371,9 @@ export interface PieceStockReader extends StockUomDataReader {
  * leerse como 50 g. En la edición masiva nadie revisa producto por producto:
  * la fila se rechaza con las cantidades. Pasar a la unidad de conteo base
  * (`unit`) sí vale: 50 piezas son 50 unidades.
+ *
+ * Lo mismo si pasa a venderse por peso y se sigue contando por pieza, unidad o
+ * docena: el precio sería por kilo y las 50 piezas se venderían como 50 kg.
  */
 export async function assertPieceStockNotReinterpreted(
   prisma: PieceStockReader,
@@ -369,15 +381,34 @@ export async function assertPieceStockNotReinterpreted(
     product_id: number;
     existing_stock_uom_id: number | null | undefined;
     new_stock_uom_id: number | null | undefined;
+    /** El cambio lo pasa a «Tipo de Venta: por peso» y antes no lo era. */
+    becomes_weight?: boolean;
   },
 ): Promise<void> {
-  if (params.existing_stock_uom_id != null || params.new_stock_uom_id == null) {
+  const unitOf = async (id: number | null | undefined): Promise<UomRef | null> =>
+    id == null
+      ? PIECE_UNIT
+      : prisma.units_of_measure.findFirst({ where: { id: Number(id) } });
+  const [from, stock] = await Promise.all([
+    unitOf(params.existing_stock_uom_id),
+    unitOf(params.new_stock_uom_id),
+  ]);
+  if (!from || !stock) return;
+  const readsAsKilos =
+    !!params.becomes_weight &&
+    from.dimension === 'count' &&
+    stock.dimension === 'count';
+  if (
+    !readsAsKilos &&
+    (params.existing_stock_uom_id != null || isPieceUnit(stock))
+  ) {
     return;
   }
-  const to: UomCatalogRow | null = await prisma.units_of_measure.findFirst({
-    where: { id: Number(params.new_stock_uom_id) },
-  });
-  if (!to || (to.dimension === 'count' && isBaseUnit(to))) return;
+  const to = readsAsKilos ? KILO_UNIT : stock;
+  const counted = isPieceUnit(from) ? 'piezas' : from.code;
+  const before = readsAsKilos
+    ? 'antes de venderlo por peso'
+    : 'antes de cambiar la unidad';
 
   const product_id = params.product_id;
   const [levels, layers, batches, recipes] = await Promise.all([
@@ -401,11 +432,33 @@ export async function assertPieceStockNotReinterpreted(
   );
   const reason =
     pieces !== 0
-      ? `Tiene ${pieces} piezas en inventario y quedarían leídas como ${pieces} ${to.code}. Deja sus existencias en cero antes de cambiar la unidad.`
+      ? `Tiene ${pieces} ${counted} en inventario y quedarían leídas como ${pieces} ${to.code}. Deja sus existencias en cero ${before}.`
       : recipes > 0
-        ? `Hay recetas que lo piden por pieza y quedarían pidiéndolo en ${to.code}. Quítalo de esas recetas antes de cambiar la unidad.`
-        : `Tiene inventario contado por pieza y quedaría leído en ${to.code}. Deja sus existencias en cero antes de cambiar la unidad.`;
+        ? `Hay recetas que lo piden por pieza y quedarían pidiéndolo en ${to.code}. Quítalo de esas recetas ${before}.`
+        : `Tiene inventario contado por pieza y quedaría leído en ${to.code}. Deja sus existencias en cero ${before}.`;
   throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_001, reason);
+}
+
+/**
+ * QUI-1410 — en bloque se puede cambiar solo «Tipo de Venta»; en la ficha sale
+ * de la misma elección que la unidad de venta. La unidad principal guardada
+ * sigue mandando, así que el tipo nuevo no la puede contradecir.
+ */
+export async function assertPricingTypeFitsSaleUnit(
+  prisma: UomCatalogReader,
+  pricing_type: string,
+  principal_uom_id: number | null,
+): Promise<void> {
+  if (principal_uom_id == null) return;
+  const principal: UomCatalogRow | null = await prisma.units_of_measure.findFirst(
+    { where: { id: principal_uom_id } },
+  );
+  if (!principal || pricingTypeFor(principal) === pricing_type) return;
+  const kind = pricing_type === 'weight' ? 'no se vende por peso' : 'se vende por peso';
+  throw new VendixHttpException(
+    ErrorCodes.PROD_VALIDATE_001,
+    `Su unidad de venta es ${principal.name} y ${kind}. Para cambiarlo, elige otra «Unidad de venta» en vez de solo el «Tipo de Venta».`,
+  );
 }
 
 /** Qué pasa con el precio y los mínimos al cambiar la unidad de inventario. */

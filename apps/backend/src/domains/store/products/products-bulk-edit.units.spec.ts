@@ -282,6 +282,27 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
     expect(tables.stock_levels[0].quantity_on_hand).toBe(50);
   });
 
+  it('unidad → pieza con existencias: 1 unidad es 1 pieza, no pide convertir', async () => {
+    for (const convert of [{}, CONVERT]) {
+      const { saved, tables } = await run(
+        { stock_uom_id: 3, purchase_uom_id: 4, purchase_to_stock_factor: 12 },
+        { ...PIECE, ...convert },
+        { stock_levels: [level({ quantity_on_hand: 50 })] },
+      );
+      expect(saved).toMatchObject({
+        stock_uom_id: null,
+        cost_price: 8000,
+        purchase_uom_id: null,
+        purchase_to_stock_factor: null,
+      });
+      expect(tables.stock_levels[0].quantity_on_hand).toBe(50);
+    }
+    const dozens = await run({ stock_uom_id: 4 }, PIECE, {
+      stock_levels: [level({ quantity_on_hand: 50 })],
+    });
+    expect(dozens.preview.status).toBe('error');
+  });
+
   it('unidad → kg y kg → pieza con existencias: la vista previa ya dice que no se puede', async () => {
     const stock = { stock_levels: [level({ quantity_on_hand: 50 })] };
     const toKg = await run({ stock_uom_id: 3 }, { ...KG, ...CONVERT }, structuredClone(stock));
@@ -974,6 +995,43 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
       const { preview, saved } = await run(row, { pricing_type });
       expect(preview.message).toContain(notice);
       expect(saved).toMatchObject({ pricing_type, base_price: (row as Row).base_price ?? 12000 });
+    });
+
+    it.each([
+      ['un queso por kilo → «por unidad»', inGrams, 2, 'unit', 'Su unidad de venta es Kilogramo y se vende por peso.'],
+      [
+        'un jugo por litro → «por peso»',
+        { stock_uom_id: 5, price_unit_quantity: 1000 },
+        6,
+        'weight',
+        'Su unidad de venta es Litro y no se vende por peso.',
+      ],
+    ])('%s: contradice su unidad de venta guardada y no cambia', async (_name, row, uom_id, pricing_type, reason) => {
+      const units = () => ({ product_sale_uoms: [{ product_id: 1, uom_id, is_principal: true }] });
+      const { preview } = await run(row, { pricing_type }, units());
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain(reason);
+      // El tipo que ya tenía no se rechaza, tampoco si el dato viejo se contradice.
+      const same = await run({ ...row, pricing_type }, { pricing_type, base_price: 9000 }, units());
+      expect(same.saved).toMatchObject({ pricing_type, base_price: 9000 });
+    });
+
+    it('por pieza con existencias → solo «por peso»: las 50 piezas no se venden como 50 kg', async () => {
+      for (const [stock_uom_id, counted] of [[null, '50 piezas'], [3, '50 piezas'], [4, '50 doc']]) {
+        const { preview } = await run({ stock_uom_id }, { pricing_type: 'weight' }, {
+          stock_levels: [level({ quantity_on_hand: 50 })],
+        });
+        expect(preview.status).toBe('error');
+        expect(preview.message).toContain(`Tiene ${counted} en inventario y quedarían leídas como 50 kg`);
+      }
+      const inRecipe = await run({}, { pricing_type: 'weight' }, {
+        recipe_items: [{ id: 3, component_product_id: 1, quantity: 2 }],
+      });
+      expect(inRecipe.preview.message).toContain('Hay recetas que lo piden por pieza');
+      const grams = await run({ stock_uom_id: 1, price_unit_quantity: 1000, cost_price: 8 }, { pricing_type: 'weight' }, {
+        stock_levels: [level({ quantity_on_hand: 500 })],
+      });
+      expect(grams.saved.pricing_type).toBe('weight');
     });
 
     it('un precio nuevo sale con su unidad; por pieza no hace falta', async () => {
