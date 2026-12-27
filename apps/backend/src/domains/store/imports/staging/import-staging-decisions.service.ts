@@ -90,7 +90,7 @@ const isTypedConfirmation = (kind: string, value: string): boolean =>
   (kind === 'opening_exists' && REPLACE_BESIDE.test(value)) ||
   (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value));
 
-/** The card admits this answer: one of its options, or other groups of initial stock than the ones it proposes (§6.5.1). */
+/** The card admits this answer: one of its options, or a pick of other groups of initial stock, to see their figures (§6.5.1). */
 export const isDecisionAnswer = (kind: string, options: readonly { value: string }[], details: unknown, value: string): boolean =>
   options.some((o) => o.value === value) || (kind === 'auto_entries_overlap' && isPickedInitialStock(value, options, details));
 
@@ -165,7 +165,8 @@ export class ImportStagingDecisionsService {
       const chosen = valueOf(existing.chosen);
       const stillOffered =
         !!chosen &&
-        isDecisionAnswer(draft.kind, draft.options, draft.details, chosen) &&
+        // Only what the card lists now: picked groups come back as an option with their own figures.
+        draft.options.some((o) => o.value === chosen) &&
         (draft.subject === undefined || fieldOf<string>(existing.suggested, 'subject') === draft.subject) &&
         !(this.requiresTypedConfirmation(draft.kind, chosen) && listsMore(existing.suggested, draft.details));
       await this.prisma.import_decisions.updateMany({

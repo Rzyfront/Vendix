@@ -1,3 +1,4 @@
+import { AUTO_ENTRIES_CHOICE_MAX } from '../accounting/auto-entries-choice';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
@@ -276,10 +277,10 @@ export class ExcludePagesDto extends RevisionDto {
 }
 
 export class DecideDto extends RevisionDto {
-  /** Up to 2.000: the groups of initial stock to revert go in the answer (§6.5.1). */
+  /** Long: the groups of initial stock to revert, by day and store, go in the answer (§6.5.1). */
   @ApiProperty()
   @IsString()
-  @MaxLength(2_000)
+  @MaxLength(AUTO_ENTRIES_CHOICE_MAX)
   value: string;
 
   @ApiPropertyOptional({ description: 'Typed confirmation of risky choices (CARGAR)' })
