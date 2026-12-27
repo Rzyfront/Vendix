@@ -12,7 +12,7 @@ import {
   type TwoStoreHarness,
 } from '../../../../../test/imports/two-store.harness';
 import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
-import { expenseDocumentHeaderOf } from '../adapters/expenses/expenses.import-target';
+import { expenseDocumentHeaderOf, MAX_DOCUMENT_LINES } from '../adapters/expenses/expenses.import-target';
 import { ImportFastLanePipeline } from '../analysis/import-fast-lane.pipeline';
 import type { ImportAnalysisContext } from '../analysis/import-analysis-pipeline';
 import { ImportSourceDisposalService } from '../cleanup/import-source-disposal.service';
@@ -540,6 +540,34 @@ describe('ImportSplitService · archivo agregado y sin analizar (u5-27)', () => 
       });
       expect(h.lifecycle.analyze).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it('«Importar esta hoja» en un libro ya leído: aunque todas las filas pasen el máximo no corta, lee ese archivo y corta al final', async () => {
+    const pdf = { id: 2, row_count_estimate: null, lane: 'ai', pages_pending: [] as number[] };
+    const book = [table, { id: 12n, source_id: 1, status: 'pending', row_count: 0 }];
+    for (const [run, sources] of [
+      [{ ...reviewing, error_detail: notice }, [read, pdf]],
+      [{ status: 'ready', split_group_id: GROUP, split_part: 1 }, [read, pdf]],
+      [{ ...reviewing, error_detail: notice }, [read]],
+    ] as const) {
+      const h = unitHarness({ run: { ...run, context: { pending_analysis_sources: [1] } }, sources: [...sources], tables: book, staged: 51_000 });
+      await expect(h.service.requestSplit(PUBLIC_ID)).resolves.toEqual({ public_id: PUBLIC_ID });
+      expect(h.access.edit).not.toHaveBeenCalled(); // `cutNow`
+      const written = h.prisma.import_runs.updateMany.mock.calls as any[][];
+      expect(written[0][0].data).toEqual({ context: { pending_analysis_sources: [1] } });
+      expect(h.lifecycle.analyze).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('si el pendiente ya leído y otro archivo sin filas son todos, la marca los nombra a los dos', async () => {
+    const h = unitHarness({
+      run: { ...reviewing, error_detail: notice, context: { pending_analysis_sources: [1] } },
+      sources: [read, { id: 2, row_count_estimate: 15_000, lane: 'fast' }],
+      tables: [table],
+      staged: 51_000,
+    });
+    await h.service.requestSplit(PUBLIC_ID);
+    expect((h.prisma.import_runs.updateMany.mock.calls as any[][])[0][0].data).toEqual({ context: { pending_analysis_sources: [1, 2] } });
   });
 
   it('las páginas que esperan a la IA también cuentan como sin leer; las ya leídas no', async () => {
@@ -1162,6 +1190,37 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       expect(holding).toEqual([{ run_id: expect.any(Number), lines: 300, total: '300000' }]);
       const parts = await h.tx.import_runs.findMany({ where: { split_group_id: GROUP, store_id: a.store_id } });
       expect(parts.reduce((sum, p) => sum + (p.row_count ?? 0), 0)).toBe(51_000);
+    });
+  });
+
+  it('un recibo sin fecha ni total leídos va entero a una parte; una lista sin columna de fecha se reparte', async () => {
+    await withTwoStores(async (h) => {
+      const { service } = pgService(h);
+      const a = await analyzingRun(h);
+      const tenant = { run_id: a.id, store_id: a.store_id, organization_id: a.organization_id };
+      const table = async (table_key: string, header: string, field: string | null) =>
+        (await h.insert('import_tables', {
+          ...tenant, source_id: a.source_id, table_key, atomicity: 'page', status: 'ready', target_key: 'expenses',
+          column_map: [{ column_index: 0, header, field }], document_header: { detected: [], assigned: {} },
+        })) as number;
+      // The biggest a receipt may be, and one line more than that is a list.
+      const receipt = await table('p1-t1', 'Descripción', 'description');
+      const long = await table('p2-t1', 'Descripción', 'description');
+      const dated = await table('p3-t1', 'Fecha', null);
+      await stage(h, a, a.table_id, 50_000);
+      await stage(h, a, receipt, MAX_DOCUMENT_LINES, 'r');
+      await stage(h, a, long, MAX_DOCUMENT_LINES + 1, 'l');
+      await stage(h, a, dated, 10, 'd');
+      const all = (await h.tx.import_tables.findMany({ where: { run_id: a.id, store_id: a.store_id }, orderBy: { id: 'asc' } })) as any[];
+      const planned = jest.spyOn(service as any, 'documentOf');
+
+      await expect(service.closeStructure({ id: a.id })).resolves.toMatchObject({ kind: 'split' });
+      const documents = new Map(planned.mock.calls.map(([t]: any, i) => [t.table_key, planned.mock.results[i].value]));
+      expect(all.slice(1).map((t) => documents.get(t.table_key))).toEqual([`table:${receipt}`, null, null]);
+      const holding = await h.tx.$queryRaw<{ lines: number }[]>(Prisma.sql`
+        SELECT count(*)::int AS lines FROM import_staging_rows r JOIN import_tables t ON t.id = r.table_id
+        WHERE t.store_id = ${a.store_id} AND t.table_key = 'p1-t1' GROUP BY r.run_id`);
+      expect(holding).toEqual([{ lines: MAX_DOCUMENT_LINES }]);
     });
   });
 

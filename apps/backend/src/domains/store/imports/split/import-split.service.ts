@@ -22,6 +22,7 @@ import {
 } from '../contracts/imports-contract';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { downloadSource } from '../analysis/import-analysis-pipeline';
+import { expenseTableMayBeDocument, MAX_DOCUMENT_LINES } from '../adapters/expenses/expenses.import-target';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import {
   importRowLimitOptions,
@@ -246,13 +247,18 @@ export class ImportSplitService implements ImportSplitStage {
       if (staged <= IMPORT_MAX_ROWS && noticed?.can_split !== null) {
         throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       }
-      const unread = await this.unreadFiles(run, live_ids);
+      // A file waiting for «Analizar» may already have the rows of another of
+      // its sheets («Importar esta hoja»): never cut without reading it, part 1
+      // could no longer be analyzed nor confirmed.
+      const waiting = importPendingAnalysis(run).filter((id) => live_ids.includes(id));
+      const unread = [...new Set([...waiting, ...(await this.unreadFiles(run, live_ids))])];
       // The rows are all in the preview (recount after the AI, §12.1 point 5):
       // the cut runs now and nothing is read again.
       if (staged > IMPORT_MAX_ROWS && !unread.length) return this.cutNow(run);
       // The analysis stopped at the cap without the rows of some file: only
       // those are read, so what was reviewed of the others stays.
-      if (unread.length && unread.length < live_ids.length) await this.leavePending(run, unread);
+      // With none waiting and all of them unread, the analysis already reads all.
+      if (unread.length && (waiting.length || unread.length < live_ids.length)) await this.leavePending(run, unread);
     }
     await this.mark(run);
     // The one analysis of the file (u2-04 `analyze`): a retry after a queue
@@ -266,7 +272,7 @@ export class ImportSplitService implements ImportSplitStage {
     const pending = run.status === 'uploaded' ? [] : importPendingAnalysis(run);
     if (!pending.length) return false;
     // One already read waits again when «Quitar archivo» leaves it without its
-    // rows: «Dividir» reads it.
+    // rows, or by «Importar esta hoja»: «Dividir» reads it.
     return (await this.sourcesOf(run.id)).some((s) => pending.includes(s.id) && !s.lane);
   }
 
@@ -450,7 +456,7 @@ export class ImportSplitService implements ImportSplitStage {
       target_key: t.target_key,
       atomicity: this.atomicityOf(t),
       ai: t.table_key.startsWith('ai-'),
-      document: this.documentOf(t),
+      document: this.documentOf(t, (byTable.get(String(t.id)) ?? []).reduce((sum, g) => sum + g.rows, 0)),
       groups: byTable.get(String(t.id)) ?? [],
     }));
     const plan = planImportSplit(cutTables, this.parentsOf(inCut, cutTables));
@@ -523,7 +529,7 @@ export class ImportSplitService implements ImportSplitStage {
     const run = await this.access.authored(publicId);
     if (!run.split_group_id || (run.split_part ?? 1) <= 1) return;
     const previous = (await this.prisma.import_runs.findFirst({
-      where: { split_group_id: run.split_group_id, split_part: (run.split_part as number) - 1 },
+      where: { store_id: run.store_id, split_group_id: run.split_group_id, split_part: (run.split_part as number) - 1 },
       select: { id: true, public_id: true, number: true, status: true, completed_at: true },
     })) as { id: number; public_id: string; number: number; status: string; completed_at: Date | null } | null;
     if (previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus)) {
@@ -746,14 +752,19 @@ export class ImportSplitService implements ImportSplitStage {
    * The document a table is the lines of, or `null` when each row stands
    * alone. An expense with «Datos del documento» is one table; a purchase may
    * take several tables of its file, so the file goes together.
+   *
+   * The cut runs before anybody reviews: expenses without a date column may be
+   * a receipt whose date and total are still to be written, and in two parts
+   * each would get the whole total. Past the lines a receipt admits it is a
+   * list, and is shared out.
    */
-  private documentOf(t: CutTable): string | null {
+  private documentOf(t: CutTable, rows: number): string | null {
     if (t.target_key === 'purchase_orders') return `source:${t.source_id}`;
     if (t.target_key === 'document_lines') return `table:${t.id}`;
     if (t.target_key !== 'expenses') return null;
     const handler = this.registry.get('expenses');
     const covered = handler?.headerCoveredFields?.({ document_header: t.document_header, column_map: t.column_map });
-    return covered?.length ? `table:${t.id}` : null;
+    return covered?.length || (rows <= MAX_DOCUMENT_LINES && expenseTableMayBeDocument(t)) ? `table:${t.id}` : null;
   }
 
   /** Parent tables (§12.1 rule 1): another table of the run, of another target, uses them. */

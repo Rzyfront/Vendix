@@ -1,11 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
 
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Client } from 'pg';
 import type { TestingModule } from '@nestjs/testing';
+import * as XLSX from 'xlsx';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -18,6 +19,9 @@ import { PriceTiersService } from '../../price-tiers/price-tiers.service';
 import { PriceTierOverridesImportTarget } from '../adapters/price-tier-overrides.import-target';
 import { RecipesImportTarget } from '../adapters/bulk-import-target.handler';
 import { RecipesImportTargetAdapter } from '../adapters/recipes-import-target.adapter';
+import { ImportAnalysisPipeline } from '../analysis/import-analysis-pipeline';
+import { ImportAnalyzeProcessor } from '../analysis/import-analyze.processor';
+import { ImportTableAnalysisService } from '../analysis/import-table-analysis.service';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
 import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
@@ -29,10 +33,14 @@ import type { MovementKind } from '../contracts/imports-contract';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportsController } from '../imports.controller';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { ImportRunLimitsService } from '../runs/import-run-limits.service';
 import { ImportRunsService } from '../runs/import-runs.service';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportRunViewService } from '../staging/import-run-view.service';
+import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
+import { importPendingAnalysis } from '../staging/staging.types';
 import { ImportSplitService } from './import-split.service';
 
 /**
@@ -429,6 +437,80 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     expect(tree(saved)).toContainEqual([`P-${t}`, [`P-${t}-38`]]);
     // The repeated names were never joined: each row still loads, or fails, on its own.
     expect((await rowsOf(part2)).map((r) => r.group_key)).toEqual([...new Set((await rowsOf(part2)).map((r) => r.row_ref))]);
+  });
+
+  it('un libro ya leído y una hoja que se puso en «Importar esta hoja»: «Dividir» la lee antes de cortar y las dos partes suman todas las filas', async () => {
+    const [a, b] = [await createStore('A'), await createStore('B')];
+    const t = uid();
+    const header = ['Nombre', 'SKU', 'Precio'];
+    const items = (prefix: string, n: number): Cells[] => Array.from({ length: n }, (_, i) => [`Silla ${prefix} ${i} ${t}`, `${prefix}${i}-${t}`, 9_000]);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([header, ...items('P', 6)]), 'Productos');
+    // Left out by the analysis: its rows are not in the preview.
+    const left_out = items('C', 4).map(([name, , price]): Cells => [name, price]);
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Activo fijo', 'Valor'], ...left_out]), 'Muebles');
+    const body = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    // Each module of this graph gets its own empty S3: the two that read the file get one that has it.
+    for (const reader of [ImportAnalysisPipeline, ImportTableAnalysisService] as any[]) {
+      app.get(reader, { strict: false }).s3 = { downloadFile: async () => body };
+    }
+    jest.spyOn(app.get(ImportRunLimitsService, { strict: false }), 'acquireAnalysisSlot').mockResolvedValue(true);
+
+    const tenant = { store_id: a.store_id, organization_id: a.organization_id };
+    const created = await db().import_runs.create({ data: { ...tenant, user_id: a.user_id, number: ++sequence, status: 'uploaded' } });
+    const run: Run = { id: created.id, public_id: created.public_id, tables: [] };
+    const sha256 = createHash('sha256').update(body).digest('hex');
+    const source = await db().import_sources.create({
+      data: {
+        ...tenant, run_id: run.id, file_name: 'libro.xlsx', sha256, size_bytes: body.length, storage_status: 'stored',
+        mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        s3_key: `imports/${a.organization_id}/${a.store_id}/${run.public_id}/${sha256}`,
+      },
+    });
+    /** The job «Analizar» and «Dividir» leave in the queue. */
+    const analyze = async () => {
+      const data = {
+        run_id: run.id, public_id: run.public_id, ...a, roles: ['owner'], permissions: PERMISSIONS,
+        request_id: `import-run-${run.public_id}`, revision: (await current(run)).revision, enqueued_at: new Date().toISOString(),
+      };
+      expect(await app.get(ImportAnalyzeProcessor, { strict: false }).process({ data, moveToDelayed: async () => undefined } as any, 'token')).toEqual({ outcome: 'analyzed' });
+    };
+    const tablesOf = (id: number): Promise<any[]> => db().import_tables.findMany({ where: { run_id: id }, orderBy: { id: 'asc' } });
+
+    await analyze();
+    const [read, left] = await tablesOf(run.id);
+    expect([read.target_key, read.row_count, left.status, left.row_count]).toEqual(['products', 6, 'unsupported', 0]);
+    // The recount after the AI said there are too many rows for one import.
+    const row_limit = { rows: 50_001, max: 50_000, split_max: 100_000, can_split: null };
+    await db().import_runs.update({ where: { id: run.id }, data: { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit } } });
+    await inStore(a, async () =>
+      app.get(ImportStagingDecisionsService, { strict: false }).ensure(await current(run), {
+        kind: 'row_limit', table_id: null, impact: 'high', options: [{ value: 'split', label: 'Dividir en 2 importaciones' }], details: row_limit,
+      }),
+    );
+    await inStore(a, async () =>
+      app.get(ImportStagingService, { strict: false }).moveTable(run.public_id, left.id, { revision: (await current(run)).revision, target_key: 'products' }),
+    );
+    expect(await current(run)).toMatchObject({ status: 'needs_input', context: { pending_analysis_sources: [source.id] } });
+
+    const split = app.get(ImportSplitService, { strict: false });
+    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_001);
+    await expect(inStore(b, () => split.requestSplit(run.public_id))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
+    await inStore(a, () => split.requestSplit(run.public_id));
+    // Nothing was cut: that file is read first.
+    const asked = await current(run);
+    expect(asked).toMatchObject({ status: 'analyzing', split_part: 1, context: { analysis_sources: [source.id], pending_analysis_sources: [] } });
+    expect(await db().import_runs.count({ where: { split_group_id: asked.split_group_id } })).toBe(1);
+
+    await analyze();
+    const parts: any[] = await db().import_runs.findMany({ where: { split_group_id: asked.split_group_id }, orderBy: { split_part: 'asc' } });
+    expect(parts.map((p) => [p.split_part, p.store_id])).toEqual([[1, a.store_id], [2, a.store_id]]);
+    const names = (await Promise.all(parts.map((p) => rowsOf({ ...run, id: p.id })))).map((rows) => rows.map((r) => String(r.raw.cells[0])));
+    expect(names.every((part) => part.length > 0)).toBe(true);
+    expect(names.flat().sort()).toEqual([...items('P', 6), ...left_out].map((r) => r[0]).sort());
+    // Part 1 is not stuck: none of its files waits for an analysis it no longer admits.
+    expect(importPendingAnalysis(parts[0])).toEqual([]);
+    expect(await see(a, run)).toMatchObject({ status: 'ready', can_confirm: true });
   });
 
   it('corte en curso y «Nueva importación» en la misma tienda: no espera, y los números no se repiten; la otra tienda sigue con los suyos', async () => {
