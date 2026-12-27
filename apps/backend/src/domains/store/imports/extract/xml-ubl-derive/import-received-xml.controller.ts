@@ -6,6 +6,7 @@ import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { IMPORT_PERMISSIONS } from '../../contracts/imports-contract';
 import { ImportRunViewService } from '../../staging/import-run-view.service';
 import { ImportReceivedXmlService } from './import-received-xml.service';
+import { AgentImportGuard } from '../../vex/agent-import.guard';
 
 /**
  * «Registrar en Documentos recibidos» (u3-18, §5.3.3). The guard asks
@@ -23,6 +24,7 @@ export class ImportReceivedXmlController {
 
   @ApiOperation({ summary: 'Registrar en Documentos recibidos el XML que trajo la importación (o reintentarlo)' })
   @Post(':public_id/tables/:table_id/received-document')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async register(@Param('public_id') publicId: string, @Param('table_id') tableId: string) {
