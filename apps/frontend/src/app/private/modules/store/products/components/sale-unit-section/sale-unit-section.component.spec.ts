@@ -135,6 +135,15 @@ describe('SaleUnitSectionComponent', () => {
     expect(emitted[emitted.length - 1].purchase_uom_id).toBe(8);
   });
 
+  it('QUI-1410: in bulk, nobody touching «Compra» leaves it empty', async () => {
+    const { cmp, emitted, fixture } = setup(emptySaleUnitState());
+    fixture.componentRef.setInput('keepsPurchase', true);
+    await cmp.onPrincipalChange(3);
+    expect(emitted[emitted.length - 1].purchase_uom_id).toBeNull();
+    cmp.onPurchaseChange(2);
+    expect(emitted[emitted.length - 1].purchase_uom_id).toBe(2);
+  });
+
   it('QUI-978: shows the purchase selector without opening Avanzado', () => {
     const state = fromProduct(
       { stock_uom_id: 1, sale_uoms: [{ uom_id: 3, is_principal: true }] },
