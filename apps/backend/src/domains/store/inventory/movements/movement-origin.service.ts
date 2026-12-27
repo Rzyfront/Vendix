@@ -8,6 +8,7 @@ import {
   orderSeller,
   personName,
 } from '../../sellers/order-people.util';
+import { INTEREST_KEPT_OWED_WHERE } from '../../orders/shared/credit-interest-return.util';
 import { computeOrderPendingBalance } from '../../orders/shared/pending-balance.util';
 import {
   MovementRefs,
@@ -530,7 +531,10 @@ export class MovementOriginService {
               },
             },
           },
-          refunds: { select: { state: true, interest_kept_owed: true } },
+          refunds: {
+            where: INTEREST_KEPT_OWED_WHERE,
+            select: { state: true, interest_kept_owed: true },
+          },
           users_orders_seller: { select: ORDER_PERSON_SELECT },
           users_orders_created_by: { select: ORDER_CREATOR_SELECT },
           table_sessions: {

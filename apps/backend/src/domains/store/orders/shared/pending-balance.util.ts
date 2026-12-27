@@ -97,9 +97,9 @@ export function orderBalanceDue(
  * (`getUnpaidBalanceForFinish`).
  */
 export function computeOrderPendingBalance(
-  order: { state: string; refunds?: readonly RefundInterestRow[] | null } & Pick<
+  order: { state: string } & Pick<
     OrderActionSnapshot,
-    'grand_total' | 'remaining_balance' | 'payment_form' | 'payments'
+    'grand_total' | 'remaining_balance' | 'payment_form' | 'payments' | 'refunds'
   >,
 ): number {
   if (PENDING_BALANCE_VOID_STATES.includes(order.state as order_state_enum)) {
