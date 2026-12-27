@@ -610,6 +610,33 @@ describe('settings-admin.tools · F-82..F-94', () => {
     });
   });
 
+  describe('NIT de otra tienda de la organización (QUI-1451)', () => {
+    const shared = {
+      settingsService: {
+        getFiscalData: jest.fn().mockResolvedValue({ nit: '900123456' }),
+        checkFiscalNit: jest
+          .fn()
+          .mockResolvedValue({ in_use: true, store_name: 'Centro' }),
+      },
+    };
+
+    it('get_fiscal_data lo explica y dice qué sigue', async () => {
+      const { tools } = buildTools(shared);
+      const out = await run(tools, 'get_fiscal_data', {});
+      expect(out.nit_en_otra_tienda).toContain('la tienda «Centro»');
+      expect(out.next_step).toContain('Modo fiscal');
+    });
+
+    it('update_fiscal_data lo avisa en la tarjeta antes de aprobar', async () => {
+      const { tools } = buildTools(shared);
+      const out = await preview(tools, 'update_fiscal_data', { nit: '900123456' });
+      expect(out).toMatchObject({
+        status: 'warning',
+        message: expect.stringContaining('la tienda «Centro»'),
+      });
+    });
+  });
+
   describe('F-84 update_fiscal_data', () => {
     it('preview: difiere campo por campo con sujeto humano', async () => {
       const { tools, deps } = buildTools();

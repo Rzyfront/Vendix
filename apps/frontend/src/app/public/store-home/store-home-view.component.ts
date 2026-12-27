@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
 import { RouterModule } from '@angular/router';
 import { AppPageViewComponent } from '../app-page/app-page-view.component';
 import type { StoreHomePublic } from './store-home.service';
+import { VendixWebpPipe } from '../../shared/pipes/vendix-webp.pipe';
 
 /** Vendix's own brand, used when neither the store nor its organization has one. */
 const VENDIX_LOGO = 'vlogomono.png';
@@ -30,7 +31,7 @@ export interface StoreHomeDomainFallback {
 @Component({
   selector: 'app-store-home-view',
   standalone: true,
-  imports: [RouterModule, AppPageViewComponent],
+  imports: [VendixWebpPipe, RouterModule, AppPageViewComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -83,12 +84,15 @@ export interface StoreHomeDomainFallback {
         [style.background]="heroBackground()"
       >
         <section class="w-full max-w-xl text-center">
-          <img
-            [src]="logo()"
-            [alt]="name()"
-            class="mx-auto mb-6 h-24 w-24 rounded-2xl bg-white object-contain p-2 shadow-sm"
-            data-testid="store-home-logo"
-          />
+          <picture class="contents">
+            <source type="image/webp" [attr.srcset]="logo() | vendixWebp" />
+            <img
+              [src]="logo()"
+              [alt]="name()"
+              class="mx-auto mb-6 h-24 w-24 rounded-2xl bg-white object-contain p-2 shadow-sm"
+              data-testid="store-home-logo"
+            />
+          </picture>
           <h1 class="text-3xl font-bold text-white md:text-4xl" data-testid="store-home-name">
             {{ name() }}
           </h1>
