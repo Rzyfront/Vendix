@@ -625,8 +625,14 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         return client;
       };
 
-      it.each(['PENDING', 'APPROVED'])('con el mismo monto %s en la anterior no cobra otra vez', async (status) => {
-        change(before, [{ id: 'w', status, amount_in_cents: 5000000 }]);
+      const during = { ...opened, created_at: new Date('2026-12-26T09:00:03Z') };
+
+      it.each([
+        ['PENDING', 'antes del cambio', before],
+        ['APPROVED', 'antes del cambio', before],
+        ['PENDING', 'mientras se cambiaban las llaves', during],
+      ])('con el mismo monto %s en la anterior, creado %s, no cobra otra vez', async (status, _when, pending) => {
+        change(pending, [{ id: 'w', status, amount_in_cents: 5000000 }]);
         await expect(pay()).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
         expect(prismaMock.payments.create).not.toHaveBeenCalled();
       });

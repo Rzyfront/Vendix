@@ -210,6 +210,18 @@ describe('PaymentsSettingsComponent · activar desde la tabla', () => {
       });
     }
 
+    it('dos toques seguidos la activan una sola vez y, si falla, se puede reintentar', () => {
+      setup(wompiRow('disabled', true));
+      const pending = new Subject<never>();
+      api.enableStorePaymentMethod.and.returnValue(pending);
+      activate(row('Wompi'));
+      activate(row('Wompi'));
+      expect(api.enableStorePaymentMethod).toHaveBeenCalledTimes(1);
+      expect(visible(row('Wompi'))[0].disabled?.(row('Wompi'))).toBeTrue();
+      pending.error(new Error('Sin conexión'));
+      expect(component.enabling_method_id()).toBeNull();
+    });
+
     it('si la persona no puede abrir Conectores, la conecta aquí mismo', () => {
       connectorsVisible = false;
       setup();

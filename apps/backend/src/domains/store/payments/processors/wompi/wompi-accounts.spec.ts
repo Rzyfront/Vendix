@@ -78,7 +78,8 @@ describe('Cuentas de Wompi de una tienda (QUI-1405)', () => {
       await expect(validate('test_events_a')).resolves.toMatchObject({ valid: true });
       expect(ownPayments.mock.calls[0][0].where).toMatchObject({
         orders: { store_id: 3 },
-        created_at: { lte: new Date('2026-12-26T09:00:00Z') },
+        // 5 minutes more: one prepared during the change was saved after it.
+        created_at: { lte: new Date('2026-12-26T09:05:00Z') },
       });
       ownPayments.mockResolvedValue(0);
       await expect(validate('test_events_a')).resolves.toMatchObject({ valid: false });
@@ -99,6 +100,18 @@ describe('Cuentas de Wompi de una tienda (QUI-1405)', () => {
     });
     expect(outcome).toBe('transitioned');
     expect(applyWompiTransaction).toHaveBeenCalledWith(PAID, expect.anything());
+  });
+
+  it('al confirmar, solo la cuenta anterior tiene un límite de espera', async () => {
+    const service = new WompiReconciliationService({} as any, factory, encryption, {
+      applyWompiTransaction: async () => 'succeeded',
+    } as any);
+    await (service as any).reconcileOne({
+      id: 8, store_id: 3, gateway_reference: REFERENCE, transaction_id: null,
+      store_payment_method: { custom_config: CONFIG },
+    });
+    expect(clients.get('pub_test_a')!.getTransactionsByReference).toHaveBeenCalledWith(REFERENCE, 10_000);
+    expect(clients.get('pub_test_b')!.getTransactionsByReference).toHaveBeenCalledWith(REFERENCE, undefined);
   });
 
   it('si la cuenta anterior no responde, no da el pago por no encontrado', async () => {

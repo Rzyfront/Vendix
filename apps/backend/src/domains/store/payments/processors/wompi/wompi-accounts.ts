@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import {
   type GatewayConfig,
+  lastStartWith,
   previousKeysOf,
   refusedByGateway,
 } from '../../connectors/payment-gateways';
@@ -52,11 +53,11 @@ export function wompiAccounts(
 
 /** Whether a payment of `startedAt` may be alive in an account the store no longer uses. */
 export function startedInPreviousAccount(accounts: WompiAccount[], startedAt: Date): boolean {
-  return accounts.some(({ replaced_at }) => !!replaced_at && startedAt <= replaced_at);
+  return accounts.some(({ replaced_at }) => !!replaced_at && startedAt <= lastStartWith(replaced_at));
 }
 
-/** A payment being prepared while the keys changed was saved after the change, with the old ones. */
-const CHANGE_MARGIN_MS = 5 * 60_000;
+/** Somebody is waiting, to charge or to see the payment confirmed. */
+const WAITING_TIMEOUT_MS = 10_000;
 
 /**
  * Clients of the accounts that may hold a payment of `startedAt` (unknown: all). A
@@ -69,7 +70,7 @@ const clientsFor = (
   startedAt: Date | null | undefined,
 ): WompiClient[] =>
   accounts.flatMap(({ config, replaced_at }, index) =>
-    replaced_at && startedAt && startedAt.getTime() > replaced_at.getTime() + CHANGE_MARGIN_MS
+    replaced_at && startedAt && startedAt > lastStartWith(replaced_at)
       ? []
       : [factory.getClient(index ? `${cacheKey}-previous-${index}` : cacheKey, config)],
   );
@@ -87,8 +88,16 @@ export function wompiLookup(
   const clients = clientsFor(factory, cacheKey, accounts, startedAt);
   if (clients.length === 1) return clients[0];
 
-  const askAll = async <T>(ask: (client: WompiClient) => Promise<T>) => {
-    const answers = await Promise.allSettled(clients.map(ask));
+  const askAll = async <T>(
+    ask: (client: WompiClient, timeoutMs?: number) => Promise<T>,
+    timeoutMs?: number,
+  ) => {
+    const answers = await Promise.allSettled(
+      // The current account goes first; a previous one never holds the answer for long.
+      clients.map((client, index) =>
+        ask(client, timeoutMs ?? (index ? WAITING_TIMEOUT_MS : undefined)),
+      ),
+    );
     const failures = answers.filter((a): a is PromiseRejectedResult => a.status === 'rejected');
     return {
       answered: answers.flatMap((a) => (a.status === 'fulfilled' ? [a.value] : [])),
@@ -98,14 +107,18 @@ export function wompiLookup(
   };
   return {
     async getTransaction(id, timeoutMs) {
-      const { answered, failed } = await askAll((client) => client.getTransaction(id, timeoutMs));
+      const { answered, failed } = await askAll(
+        (client, limit) => client.getTransaction(id, limit),
+        timeoutMs,
+      );
       const found = answered.find((answer) => answer?.data?.id);
       if (!found && failed) throw failed.reason;
       return found ?? answered[0];
     },
     async getTransactionsByReference(reference, timeoutMs) {
-      const { answered, failed } = await askAll((client) =>
-        client.getTransactionsByReference(reference, timeoutMs),
+      const { answered, failed } = await askAll(
+        (client, limit) => client.getTransactionsByReference(reference, limit),
+        timeoutMs,
       );
       const data: WompiTransactionData[] = answered.flatMap((answer) => answer?.data ?? []);
       // A declined attempt proves nothing while another account does not answer.
@@ -115,9 +128,6 @@ export function wompiLookup(
     },
   };
 }
-
-/** Somebody is waiting to charge. */
-const RETRY_CHECK_TIMEOUT_MS = 10_000;
 
 /**
  * Before charging again a reference issued before the store changed accounts: the
@@ -144,7 +154,7 @@ export async function assertNotPaidInPreviousAccount(
       cacheKey,
       accounts,
       payment.created_at,
-    ).getTransactionsByReference(payment.gateway_reference, RETRY_CHECK_TIMEOUT_MS);
+    ).getTransactionsByReference(payment.gateway_reference, WAITING_TIMEOUT_MS);
     statuses = (found?.data ?? []).map(({ status }) => String(status));
   } catch (error) {
     logger.warn(

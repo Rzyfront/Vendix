@@ -252,6 +252,38 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
       },
     );
 
+    describe('al pasar de pruebas a producción', () => {
+      const LIVE = {
+        public_key: 'pub_prod_x',
+        private_key: 'prv_prod_x',
+        events_secret: 'prod_events_x',
+        integrity_secret: 'prod_integrity_x',
+        environment: 'PRODUCTION',
+      };
+      const publicKeys = () =>
+        wompiAccounts(row.custom_config, encryption).map(({ config }) => config.public_key);
+
+      it.each([['desconectando antes', true], ['cambiando las llaves', false]])(
+        '%s, no conserva las de pruebas aunque haya pagos en camino',
+        async (_how, disconnectFirst) => {
+          active();
+          inFlight = 1;
+          if (disconnectFirst) await service.disconnect('wompi');
+          await service.connect('wompi', LIVE);
+          expect(publicKeys()).toEqual([LIVE.public_key]);
+        },
+      );
+
+      it('las de producción se conservan aunque en medio haya estado en pruebas', async () => {
+        inFlight = 1;
+        await service.connect('wompi', LIVE);
+        await service.connect('wompi', KEYS);
+        expect(publicKeys()).toEqual([KEYS.public_key, LIVE.public_key]);
+        await service.connect('wompi', { ...LIVE, public_key: 'pub_prod_y' });
+        expect(publicKeys()).toEqual(['pub_prod_y', LIVE.public_key]);
+      });
+    });
+
     it('sin nada en camino no guarda las anteriores', async () => {
       active();
       await service.connect('wompi', OTHER);

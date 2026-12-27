@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { WompiClientFactory } from '../processors/wompi/wompi.factory';
+import { lastStartWith } from '../connectors/payment-gateways';
 import { wompiAccounts } from '../processors/wompi/wompi-accounts';
 import { WompiWebhookEvent } from '../processors/wompi/wompi.types';
 
@@ -104,7 +105,7 @@ export class WompiWebhookValidatorService {
           (await baseClient.payments.count({
             where: {
               orders: { store_id: storeId },
-              created_at: { lte: signedBy.replaced_at },
+              created_at: { lte: lastStartWith(signedBy.replaced_at) },
               OR: [{ gateway_reference: reference }, { transaction_id: reference }],
             },
           })) > 0);

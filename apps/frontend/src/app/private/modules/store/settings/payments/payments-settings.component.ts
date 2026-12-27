@@ -821,7 +821,9 @@ export class PaymentsSettingsComponent implements OnInit {
       variant: 'ghost',
       action: (item: CombinedPaymentMethod) => this.toggleMethod(item),
       show: (item: CombinedPaymentMethod) =>
-        this.can_manage() && !this.needsActivation(item) && item.is_store_method},
+        this.can_manage() && !this.needsActivation(item) && item.is_store_method,
+      disabled: (item: CombinedPaymentMethod) =>
+        item.state !== 'enabled' && this.enabling_method_id() !== null},
     {
       // QUI-1415: «Disponible» y «Config. Requerida» se activan desde su fila.
       label: 'Activar',
@@ -1616,12 +1618,15 @@ onSearchChange(term: string): void {
   }
 
   private enableStoreMethod(store_method: StorePaymentMethod): void {
+    if (this.enabling_method_id() !== null) return;
+    this.enabling_method_id.set(store_method.id);
     this.payment_methods_service
       .enableStorePaymentMethod(store_method.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.toast_service.success('Método de pago activado');
+          this.enabling_method_id.set(null);
           this.loadPaymentMethods();
           this.loadPaymentMethodStats();
         },
@@ -1629,6 +1634,7 @@ onSearchChange(term: string): void {
           this.toast_service.error(
             'Error al activar método: ' + error.message,
           );
+          this.enabling_method_id.set(null);
         }});
   }
 

@@ -25,6 +25,14 @@ export function previousKeysOf(config: GatewayConfig | null | undefined): Previo
   return Array.isArray(saved) ? (saved as PreviousKeys[]) : [];
 }
 
+/** A payment being prepared while the keys changed was saved after the change, with the old ones. */
+const CHANGE_MARGIN_MS = 5 * 60_000;
+
+/** Until when a payment may have started with keys replaced at `replacedAt`. */
+export function lastStartWith(replacedAt: Date): Date {
+  return new Date(replacedAt.getTime() + CHANGE_MARGIN_MS);
+}
+
 export interface GatewayField {
   readonly key: string;
   readonly label: string;

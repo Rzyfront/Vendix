@@ -20,6 +20,7 @@ import {
   environmentOf,
   findPaymentGateway,
   gatewayStatus,
+  lastStartWith,
   missingFields,
   previousKeysOf,
 } from './payment-gateways';
@@ -332,7 +333,8 @@ export class PaymentConnectorsService {
   /**
    * The keys still needed after connecting `next`. Another public key is another
    * account: what was on its way there is only confirmed with its own keys.
-   * Changing the secrets of the same account keeps nothing.
+   * Changing the secrets of the same account keeps nothing. Nor do test keys once
+   * the store charges for real: a test payment would mark a sale as paid.
    */
   private previousKeys(
     gateway: PaymentGateway,
@@ -340,9 +342,14 @@ export class PaymentConnectorsService {
     next: GatewayConfig,
   ): PreviousKeys[] {
     const saved = (row?.custom_config ?? null) as GatewayConfig | null;
-    const previous = previousKeysOf(saved);
+    const real = environmentOf(gateway, next).kind === 'production';
+    const stillCounts = (keys: GatewayConfig): boolean =>
+      !real || environmentOf(gateway, keys).kind === 'production';
+    const previous = previousKeysOf(saved).filter(stillCounts);
     const account = gateway.account_key;
-    if (!saved?.[account] || saved[account] === next[account]) return previous;
+    if (!saved?.[account] || saved[account] === next[account] || !stillCounts(saved)) {
+      return previous;
+    }
     const keys = [...gateway.fields.map(({ key }) => key), 'environment'].filter((key) => saved[key]);
     return [
       ...previous,
@@ -389,7 +396,7 @@ export class PaymentConnectorsService {
     if (Date.now() - Date.parse(at) < IN_FLIGHT_MS) return false;
     const open = await this.prisma
       .withoutScope()
-      .refunds.count({ where: this.openRefundsOf(methodId, new Date(at)) });
+      .refunds.count({ where: this.openRefundsOf(methodId, lastStartWith(new Date(at))) });
     return open === 0;
   }
 
