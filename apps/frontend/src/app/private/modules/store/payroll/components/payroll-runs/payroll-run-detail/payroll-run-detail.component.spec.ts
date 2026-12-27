@@ -353,6 +353,41 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       });
     }
 
+    for (const [step, status, transmits, pending, asks] of [
+      ['onNextStep', 'approved', false, true, true],
+      ['onNextStep', 'sent', true, true, true],
+      ['onNextStep', 'accepted', true, true, true],
+      ['onFastTrack', 'approved', false, true, true],
+      ['onNextStep', 'approved', false, false, false],
+    ] as const) {
+      it(`${step} en «${status}» ${asks ? 'pide confirmar antes de pagar con la retención pendiente' : 'paga de una vez sin retención pendiente'}`, async () => {
+        await setup(status, transmits, transmits);
+        fixture.componentRef.setInput('payrollRun', {
+          ...run(status),
+          can_transmit: transmits,
+          withholdings_pending: pending,
+        });
+        fixture.detectChanges();
+        const paid = () =>
+          (store.dispatch as jasmine.Spy).calls
+            .allArgs()
+            .filter(([action]) => action.type === payPayrollRun.type).length;
+
+        if (asks) {
+          confirm.and.resolveTo(false);
+          await fixture.componentInstance[step]();
+          expect(confirm.calls.mostRecent().args[0].message).toContain('por última vez');
+          expect(paid()).toBe(0);
+          expect(fixture.componentInstance.loading()).toBeFalse();
+          confirm.and.resolveTo(true);
+        }
+        void fixture.componentInstance[step]();
+        await settle();
+        expect(confirm).toHaveBeenCalledTimes(asks ? 2 : 0);
+        expect(paid()).toBe(1);
+      });
+    }
+
     it('una nómina «Rechazada» no muestra un botón vacío', async () => {
       await setup('rejected', false, false);
       expect(fixture.componentInstance.canProcess).toBeFalse();

@@ -34,6 +34,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         approve: jest.fn(),
         pay: jest.fn(),
         sendToDian: jest.fn(),
+        withTransmission: jest.fn(async (r: any) => r),
       },
       pilaReportService: {
         getContributionsForPeriod: jest.fn(),
@@ -978,8 +979,34 @@ describe('payroll.tools · contrato canónico T4', () => {
         const out = await run(tools, name, { payroll_run_id: 12 });
         expect(out.error).toBeUndefined();
         expect(out.accounting_warnings).toEqual(warned ? accounting_warnings : undefined);
-        expect(out.summary).toBe(warned ? accounting_warnings[0] : undefined);
+        if (!warned) {
+          expect(out.summary).toBeUndefined();
+          continue;
+        }
+        // The card cuts at 200 characters: where to fix it must fit.
+        expect(out.summary).not.toContain('…');
+        expect(out.summary).toContain(
+          name === 'pay_payroll' ? 'Pide a tu contador' : 'Tipos de retención',
+        );
       }
+    });
+
+    it('pay_payroll avisa antes de pagar que es el último intento', async () => {
+      const { deps, tools } = buildTools();
+      const saved = { ...calculatedRun, status: 'approved' };
+      deps.payrollRunsService.findOne.mockResolvedValue(saved);
+      deps.payrollFlowService.withTransmission.mockResolvedValueOnce({
+        ...saved,
+        withholdings_pending: true,
+      });
+      const pending = await preview(tools, 'pay_payroll', { payroll_run_id: 12 });
+      expect(pending.status).toBe('warning');
+      expect(pending.message).toContain('por última vez');
+
+      deps.payrollFlowService.withTransmission.mockRejectedValueOnce(new Error('db'));
+      const unknown = await preview(tools, 'pay_payroll', { payroll_run_id: 12 });
+      expect(unknown.status).toBe('warning');
+      expect(unknown.message).toContain('No pude comprobar');
     });
   });
 

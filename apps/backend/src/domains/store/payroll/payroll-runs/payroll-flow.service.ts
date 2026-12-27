@@ -147,7 +147,7 @@ const WITHHOLDING_CONCEPTS_PLACE_ES =
   'Contabilidad → Retenciones y declaraciones → Tipos de retención';
 
 /** QUI-1417: what is missing, and where, when no labor concept can be used. */
-const LABOR_CONCEPT_MISSING_ES = `Falta el concepto «${LABOR_WITHHOLDING_CONCEPT_NAME}»: créalo con ese mismo nombre, tipo «Retefuente» y aplica a «Otros», en ${WITHHOLDING_CONCEPTS_PLACE_ES}.`;
+const LABOR_CONCEPT_MISSING_ES = `Falta el concepto «${LABOR_WITHHOLDING_CONCEPT_NAME}»: créalo con ese mismo nombre, tipo «Retefuente» y aplica a «Otros», en ${WITHHOLDING_CONCEPTS_PLACE_ES}. El código es libre y la tasa no cambia lo ya retenido.`;
 const LABOR_CONCEPT_AMBIGUOUS_ES = `Hay más de un concepto activo llamado «${LABOR_WITHHOLDING_CONCEPT_NAME}»: deja activo solo uno en ${WITHHOLDING_CONCEPTS_PLACE_ES}.`;
 const laborConceptInactiveEs = (name: string) =>
   `El concepto «${name}» está inactivo: edítalo y actívalo en ${WITHHOLDING_CONCEPTS_PLACE_ES}.`;

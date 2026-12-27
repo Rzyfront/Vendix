@@ -474,6 +474,7 @@ export const PAYROLL_PLAN_NOTICE =
                 } @else {
                   Antes de marcarla como pagada, revisa que haya un solo concepto activo «Salarios y pagos laborales»,
                   tipo «Retefuente» y aplica a «Otros», en Contabilidad → Retenciones y declaraciones → Tipos de retención.
+                  El código es libre y la tasa no cambia lo ya retenido.
                   Se vuelve a intentar al marcarla como pagada.
                 }
               </p>
@@ -995,6 +996,13 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       this.loading.set(false);
       return;
     }
+    const pays =
+      ['sent', 'accepted'].includes(status) ||
+      (status === 'approved' && !this.canTransmit());
+    if (pays && !(await this.confirmPendingWithholdings())) {
+      this.loading.set(false);
+      return;
+    }
 
     const actionMap: Record<string, () => void> = {
       draft: () => this.store.dispatch(calculatePayrollRun({ id })),
@@ -1058,6 +1066,22 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     });
   }
 
+  /**
+   * QUI-1417: paying is the last attempt to record the withholding; with it
+   * still pending, the person decides. Whether the concept was already fixed is
+   * only known when paying.
+   */
+  private async confirmPendingWithholdings(): Promise<boolean> {
+    if (!this.withholdingsPending()) return true;
+    return this.dialogService.confirm({
+      title: 'La retención sigue pendiente',
+      message:
+        'Al marcarla como pagada se intenta registrar la retención por última vez. Si ya corregiste el concepto «Salarios y pagos laborales», continúa. Si no, vuelve y corrígelo primero: después tendría que sumarla tu contador a la declaración.',
+      confirmText: 'Marcar pagada',
+      cancelText: 'Volver',
+    });
+  }
+
   onRevertApproval(): void {
     const run = this.payrollRun();
     if (run) {
@@ -1097,6 +1121,11 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     if (!run || !this.detailReady()) return;
     this.loading.set(true);
     if (run.status === 'draft' && !(await this.confirmLegalValues(run.id))) {
+      this.loading.set(false);
+      return;
+    }
+    // This path always ends paying the run.
+    if (!(await this.confirmPendingWithholdings())) {
       this.loading.set(false);
       return;
     }

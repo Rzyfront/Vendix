@@ -7,7 +7,7 @@ import {
 } from '../interfaces/tool.interface';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
-import { cautionSummary, readBack, warningsLine } from './read-back';
+import { cautionSummary, readBack } from './read-back';
 import {
   ADVANCE_STATUS_LABELS,
   NOVELTY_STATUS_LABELS,
@@ -408,13 +408,27 @@ function projectFiscalProfile(profile: Record<string, any>) {
   };
 }
 
-/** QUI-1417: what the operation left undone (the withholding), for the person. */
-function accountingWarnings(source: { accounting_warnings?: string[] }) {
+/** One line that fits the card (200 characters): what to do and where. */
+const WITHHOLDING_PENDING_SUMMARY =
+  'Antes de pagar, revisa el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y declaraciones → Tipos de retención: falta registrar la retención.';
+const WITHHOLDING_PAID_SUMMARY =
+  'Pide a tu contador que revise la retención de esta nómina antes de presentar la declaración: no quedó confirmada.';
+
+/**
+ * QUI-1417: what the operation left undone (the withholding), for the person.
+ * The full notice goes in `accounting_warnings`; once paid nothing retries it.
+ */
+function accountingWarnings(
+  source: { accounting_warnings?: string[] },
+  paid: boolean,
+) {
   const warnings = source.accounting_warnings ?? [];
   return warnings.length > 0
     ? {
         accounting_warnings: warnings,
-        ...cautionSummary(warningsLine(warnings)),
+        ...cautionSummary(
+          paid ? WITHHOLDING_PAID_SUMMARY : WITHHOLDING_PENDING_SUMMARY,
+        ),
       }
     : {};
 }
@@ -467,6 +481,20 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       };
     }
     return { ok: true, run };
+  };
+
+  /** QUI-1417: what to warn before paying (same flag the run detail shows). */
+  const withholdingsCaution = async (
+    run: PayrollRunDetail,
+  ): Promise<string | null> => {
+    try {
+      const detail = await payrollFlowService.withTransmission(run);
+      return detail.withholdings_pending === true
+        ? 'La retención de esta nómina no está en la declaración y al pagar se intenta registrar por última vez. Si aún no corriges el concepto «Salarios y pagos laborales», hazlo antes en Contabilidad → Retenciones y declaraciones → Tipos de retención; después tendría que sumarla tu contador.'
+        : null;
+    } catch {
+      return 'No pude comprobar si la retención de esta nómina ya está registrada: míralo en el detalle de la nómina antes de pagar.';
+    }
   };
 
   /** Lo que quedó guardado de la nómina, leído de nuevo. */
@@ -689,7 +717,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ...dian,
               status_code: (raw_response as any)?.status_code,
             },
-            ...accountingWarnings(status),
+            ...accountingWarnings(status, false),
             ...(args.detail === true &&
               raw_response !== undefined && {
                 respuesta_completa: JSON.stringify(raw_response).slice(0, 4000),
@@ -943,7 +971,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
-            ...accountingWarnings(updated),
+            ...accountingWarnings(updated, false),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -996,8 +1024,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             message: `${gate.message} ${gate.next_step}`,
           };
         }
+        const caution = await withholdingsCaution(gate.run);
         return {
-          status: 'ok',
+          status: caution ? 'warning' : 'ok',
           target: `Pagar ${runSubject(gate.run)}`,
           changes: [
             {
@@ -1019,8 +1048,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               to: gate.run.payroll_items.length,
             },
           ],
-          message:
-            'La nómina está aprobada o enviada. El pago genera el asiento contable del desembolso.',
+          message: caution
+            ? `${caution} El pago genera el asiento contable del desembolso.`
+            : 'La nómina está aprobada o enviada. El pago genera el asiento contable del desembolso.',
           domain: 'payroll',
         };
       },
@@ -1044,7 +1074,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
-            ...accountingWarnings(updated),
+            ...accountingWarnings(updated, true),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1184,7 +1214,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: result.dian_summary.all_success,
               message: result.dian_summary.message ?? null,
             },
-            ...accountingWarnings(result),
+            ...accountingWarnings(result, result.payroll_run.status === 'paid'),
             ...(await readSavedRun(runId)),
             next_step:
               'Verifica el estado con get_payroll_dian_status.',
