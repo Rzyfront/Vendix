@@ -39,7 +39,10 @@ import {
 // Se importa desde el sub-barril `shared/components/dian`, que es de donde lo
 // toma el asistente de tiendas: el barril raíz `shared/components` no lo
 // reexporta.
-import { DianNumberingRangePanelComponent } from '../../../../../../../shared/components/dian';
+import {
+  DianNumberingRangePanelComponent,
+  testSetNumberings,
+} from '../../../../../../../shared/components/dian';
 import { computeNitDv } from '../../../../../../../shared/utils/nit.util';
 import {
   SubscriptionFiscalEnvironment,
@@ -333,6 +336,22 @@ export class PlatformDianConfigComponent {
     return state === 'processing' || state === 'stalled';
   });
 
+  /**
+   * La plataforma envía el set con la numeración asignada. Si es la real, se
+   * bloquea aquí con la explicación (el servidor también la rechaza). Con el set
+   * ya aprobado no aplica: ahí lo correcto es tener asignada la real.
+   */
+  readonly testSetNumberingProblem = computed<string | null>(() => {
+    const status = this.store.dianConfig()?.enablement_status;
+    if (status === 'test_set_passed' || status === 'enabled') return null;
+    const id = this.store.settings()?.invoice_resolution_id ?? null;
+    const assigned = this.store.resolutions().find((row) => row.id === id);
+    if (!assigned || testSetNumberings('invoicing', [assigned]).length) {
+      return null;
+    }
+    return `La numeración asignada (${assigned.prefix} ${assigned.range_from}-${assigned.range_to}) no es de pruebas de factura. Asigna la de pruebas que muestra el portal de la DIAN en «Resolución de numeración» y guarda: el set nunca gasta numeración real.`;
+  });
+
   readonly testSetStateLabel = computed(() => {
     switch (this.testSetWait()?.state) {
       case 'processing':
@@ -556,6 +575,7 @@ export class PlatformDianConfigComponent {
    */
   onRunTestSet(): void {
     if (!this.store.configured() || this.testSetBusy()) return;
+    if (this.testSetNumberingProblem()) return;
     // PR 7 — guard UI anti-doble-click. PR 4+5 ya rechazan server-side con 409,
     // pero esto evita un viaje de red y un toast de error cuando el usuario
     // hace doble-click antes de que la primera llamada termine.
