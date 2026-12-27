@@ -35,15 +35,24 @@ pub struct Height {
 pub enum Route {
     /// Por el controlador, con la página a la medida.
     Fitted,
-    /// Por el controlador, con una página del alto de su papel. Mide lo mismo que
-    /// el papel, así que WebView2 no tiene nada que centrar y empieza arriba.
+    /// Por el controlador, con su papel de siempre y una página de ese mismo alto:
+    /// WebView2 no tiene nada que centrar y empieza arriba.
     DriverSheet(f64),
     /// Sin controlador.
     Direct,
 }
 
-/// `accepted` es el papel que devuelve el controlador al pedirle esa página.
-pub fn choose(way: Way, escpos: bool, height: Height, paper_mm: u32, accepted: Option<DriverPage>) -> Route {
+/// `escpos`: la impresora entiende ese idioma y su controlador lo deja pasar.
+/// `usual` es el papel que tiene puesto el controlador; `accepted`, el que devuelve al
+/// pedirle esa página, que puede ser un tercero.
+pub fn choose(
+    way: Way,
+    escpos: bool,
+    height: Height,
+    paper_mm: u32,
+    usual: Option<DriverPage>,
+    accepted: Option<DriverPage>,
+) -> Route {
     if way == Way::Direct {
         return Route::Direct;
     }
@@ -55,10 +64,10 @@ pub fn choose(way: Way, escpos: bool, height: Height, paper_mm: u32, accepted: O
         return Route::Direct;
     }
     // Una láser con carta o A4 sigue igual que antes.
-    if !same && matches_paper(a, paper_mm) {
-        return Route::DriverSheet(sheet);
+    match usual.filter(|u| !same && matches_paper(*u, paper_mm)) {
+        Some(u) => Route::DriverSheet(u.paper_height_mm),
+        None => Route::Fitted,
     }
-    Route::Fitted
 }
 
 /// Familias de impresoras de tickets que entienden ESC/POS con imágenes. Solo las
@@ -128,6 +137,11 @@ mod tests {
         })
     }
 
+    /// Con el mismo papel puesto que devuelto.
+    fn choose(way: Way, escpos: bool, height: Height, paper_mm: u32, sheet: Option<DriverPage>) -> Route {
+        super::choose(way, escpos, height, paper_mm, sheet, sheet)
+    }
+
     fn tall(mm: f64) -> Height {
         Height {
             content_mm: mm,
@@ -189,6 +203,12 @@ mod tests {
         assert_eq!(
             choose(Way::Auto, false, tall(150.0), 80, page(72.0, 3276.0)),
             Route::DriverSheet(3276.0)
+        );
+        // Al rechazar la medida, algunos vuelven a carta y no al rollo que tienen puesto.
+        let (roll, letter) = (page(76.2, 127.0), page(215.9, 279.4));
+        assert_eq!(
+            super::choose(Way::Auto, false, tall(150.0), 80, roll, letter),
+            Route::DriverSheet(127.0)
         );
     }
 

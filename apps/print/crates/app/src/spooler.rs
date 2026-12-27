@@ -9,15 +9,16 @@ use windows::Win32::Graphics::Gdi::{
     DeleteDC, GetDeviceCaps, HORZRES, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALWIDTH,
 };
 use windows::Win32::Graphics::Printing::{
-    AbortPrinter, ClosePrinter, DOC_INFO_1W, DocumentPropertiesW, EndDocPrinter, EndPagePrinter, EnumJobsW,
-    EnumPrintersW, GetPrinterW, JOB_CONTROL_DELETE, JOB_INFO_1W, JOB_STATUS_BLOCKED_DEVQ, JOB_STATUS_COMPLETE,
-    JOB_STATUS_DELETED, JOB_STATUS_DELETING, JOB_STATUS_ERROR, JOB_STATUS_OFFLINE, JOB_STATUS_PAPEROUT,
-    JOB_STATUS_PRINTED, JOB_STATUS_PRINTING, JOB_STATUS_USER_INTERVENTION, OpenPrinterW,
-    PRINTER_ATTRIBUTE_WORK_OFFLINE, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W,
-    PRINTER_STATUS_DOOR_OPEN, PRINTER_STATUS_ERROR, PRINTER_STATUS_NOT_AVAILABLE, PRINTER_STATUS_OFFLINE,
-    PRINTER_STATUS_PAPER_JAM, PRINTER_STATUS_PAPER_OUT, PRINTER_STATUS_PAUSED, SetJobW, StartDocPrinterW,
-    StartPagePrinter, WritePrinter,
+    AbortPrinter, ClosePrinter, DOC_INFO_1W, DRIVER_INFO_8W, DocumentPropertiesW, EndDocPrinter, EndPagePrinter,
+    EnumJobsW, EnumPrintersW, GetPrinterDriverW, GetPrinterW, JOB_CONTROL_DELETE, JOB_INFO_1W, JOB_STATUS_BLOCKED_DEVQ,
+    JOB_STATUS_COMPLETE, JOB_STATUS_DELETED, JOB_STATUS_DELETING, JOB_STATUS_ERROR, JOB_STATUS_OFFLINE,
+    JOB_STATUS_PAPEROUT, JOB_STATUS_PRINTED, JOB_STATUS_PRINTING, JOB_STATUS_USER_INTERVENTION, OpenPrinterW,
+    PRINTER_ATTRIBUTE_WORK_OFFLINE, PRINTER_DRIVER_XPS, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE,
+    PRINTER_INFO_2W, PRINTER_STATUS_DOOR_OPEN, PRINTER_STATUS_ERROR, PRINTER_STATUS_NOT_AVAILABLE,
+    PRINTER_STATUS_OFFLINE, PRINTER_STATUS_PAPER_JAM, PRINTER_STATUS_PAPER_OUT, PRINTER_STATUS_PAUSED, SetJobW,
+    StartDocPrinterW, StartPagePrinter, WritePrinter,
 };
+use windows::Win32::Storage::Xps::{DC_PAPERS, DeviceCapabilitiesW};
 use windows::Win32::UI::WindowsAndMessaging::IDOK;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -136,11 +137,16 @@ pub fn find(name: &str) -> Result<WinPrinter, String> {
 /// El papel que usaría el controlador si se le pide una página de esa medida. Se
 /// pregunta igual que WebView2 al imprimir, pero sin mandar nada: muchos aceptan el
 /// pedido y devuelven su propio papel sin avisar.
-pub fn accepted(name: &str, width_mm: f64, height_mm: f64) -> Option<DriverPage> {
-    let printer = Printer::open(name).ok()?;
-    let name = HSTRING::from(name);
+pub fn accepted(p: &WinPrinter, width_mm: f64, height_mm: f64) -> Option<DriverPage> {
+    let printer = Printer::open(&p.name).ok()?;
+    let name = HSTRING::from(&p.name);
     let tenths = |mm: f64| (mm * 10.0).round().min(f64::from(i16::MAX)) as i16;
     unsafe {
+        // Un controlador viejo sin lista de papeles puede cerrar la app al preguntarle;
+        // Chromium hace esta misma revisión.
+        if DeviceCapabilitiesW(&name, &HSTRING::from(&p.port), DC_PAPERS, None, None) <= 0 {
+            return None;
+        }
         let size = DocumentPropertiesW(None, printer.0, &name, None, None, 0);
         if size < size_of::<DEVMODEW>() as i32 {
             return None;
@@ -165,6 +171,25 @@ pub fn accepted(name: &str, width_mm: f64, height_mm: f64) -> Option<DriverPage>
         }
         driver_page(&name, got).map(|(page, _)| page)
     }
+}
+
+/// Los controladores modernos (versión 4 o XPS) se tragan los bytes directos: Windows
+/// dice que imprimió y no sale nada. Si no se puede saber, se responde que no.
+pub fn passes_raw(name: &str) -> bool {
+    let Ok(printer) = Printer::open(name) else { return false };
+    let mut needed = 0;
+    let _ = unsafe { GetPrinterDriverW(printer.0, PCWSTR::null(), 8, None, &mut needed) };
+    if needed == 0 {
+        return false;
+    }
+    let mut buffer = Buffer::new(needed);
+    let read = unsafe { GetPrinterDriverW(printer.0, PCWSTR::null(), 8, Some(buffer.bytes()), &mut needed) };
+    if !read.as_bool() {
+        return false;
+    }
+    // SAFETY: Windows llenó una estructura al inicio del bloque, que está alineado.
+    let info = unsafe { &*buffer.0.as_ptr().cast::<DRIVER_INFO_8W>() };
+    info.cVersion < 4 && info.dwPrinterDriverAttributes & PRINTER_DRIVER_XPS == 0
 }
 
 /// La impresora, si se le puede mandar algo. Con ella apagada o sin papel la hoja

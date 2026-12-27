@@ -16,7 +16,7 @@ import time
 
 from comparar import compare
 from impresora_falsa import CUT, RASTER, draw
-from rollo_falso import ROLL_58, ROLL_80, read_pdf, set_paper
+from rollo_falso import NARROW, ROLL_58, ROLL_80, only_long_rolls, read_pdf, set_paper
 from vendix_falso import STORE, TOKEN, Vendix
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -28,7 +28,8 @@ NET = f"127.0.0.1:{PAPER}"
 RAW, DRIVER, STUCK = "Prueba rapida", "Prueba diseno", "Prueba atascada"
 # De rollo, con un controlador que ignora la medida pedida y usa su hoja.
 EPSON, POS58, BY_HAND, UNKNOWN = "EPSON TM-T88V Receipt", "POS-58 barra", "TM-T88V a mano", "Tirilla sin marca"
-ROLLS = {EPSON: ROLL_80, POS58: ROLL_58, BY_HAND: ROLL_80, UNKNOWN: ROLL_80}
+TEXT, PDF = "Generic / Text Only", "Microsoft Print To PDF"
+ROLLS = {EPSON: (TEXT, ROLL_80), POS58: (TEXT, ROLL_58), BY_HAND: (PDF, NARROW), UNKNOWN: (PDF, NARROW)}
 log = []
 
 
@@ -126,11 +127,12 @@ def main():
         "Add-PrinterPort -Name muerta -PrinterHostAddress 127.0.0.1 -PortNumber 9199;"
         f"Add-Printer -Name '{STUCK}' -DriverName 'Microsoft Print To PDF' -PortName muerta"
     )
-    for name, paper in ROLLS.items():
+    only_long_rolls()
+    for name, (driver, paper) in ROLLS.items():
         port = OUT / f"{name}.prn"
         powershell(
             f"Add-PrinterPort -Name '{port}';"
-            f"Add-Printer -Name '{name}' -DriverName 'Microsoft Print To PDF' -PortName '{port}'"
+            f"Add-Printer -Name '{name}' -DriverName '{driver}' -PortName '{port}'"
         )
         set_paper(name, paper)
     vendix, printer = Vendix(API), Printer()
@@ -353,7 +355,7 @@ def main():
             (UNKNOWN, "con su controlador"),
         ):
             assert f"{name} · Vía: {way}. La hoja mide" in journal, f"{name}: el registro no dice su vía"
-        assert "el controlador aceptó 76 × 127 mm" in journal
+        assert "el controlador aceptó 80 × 297 mm" in journal, "el registro no dice el papel aceptado"
         say("El registro dice por qué vía salió y qué papel aceptó el controlador")
 
         slow_job = vendix.send(kitchen, STUCK)

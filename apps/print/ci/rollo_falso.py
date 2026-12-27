@@ -1,22 +1,73 @@
-"""Impresora de rollo de mentira: «Microsoft Print To PDF» con un papel angosto puesto.
-Hace lo mismo que el controlador de la Epson: acepta el pedido de otra medida y sigue con
-su propio papel, sin avisar.
+"""Impresoras de rollo de mentira, con controladores que hacen lo mismo que el de la Epson:
+aceptan el pedido de otra medida y siguen con su propio papel, sin avisar.
+
+- «Microsoft Print To PDF» con un papel angosto: deja ver dónde empieza la hoja.
+- «Generic / Text Only» con rollos de largo fijo: deja pasar los datos directos, como los
+  controladores de tickets.
 """
 
 import ctypes
+import pathlib
 import re
 import struct
+import subprocess
 import zlib
 from ctypes import wintypes
 
 DM_OUT, DM_IN = 2, 8
 DC_PAPERS, DC_PAPERNAMES = 2, 16
-# Los papeles de ese controlador que la app toma como rollo de 80 y de 58 mm.
-ROLL_80, ROLL_58 = "North America 3x 5", "Business Card 55x 91mm"
+# Papel de «Microsoft Print To PDF» que la app toma como rollo de 80 mm: 76 x 127.
+NARROW = "North America 3x 5"
+# Los de «Generic / Text Only», como los de un controlador de tickets.
+ROLL_80, ROLL_58 = "Rollo 80 x 297 mm", "Rollo 58 x 297 mm"
+ROLLS = [(ROLL_80, 80, 297), (ROLL_58, 58, 297)]
 
 
 class Defaults(ctypes.Structure):
     _fields_ = [("pDatatype", wintypes.LPWSTR), ("pDevMode", ctypes.c_void_p), ("DesiredAccess", wintypes.DWORD)]
+
+
+def only_long_rolls():
+    """Cambia el papel a la medida de «Generic / Text Only» por dos rollos de largo fijo.
+    Ese controlador ya debe estar instalado y sin usar.
+    Cambia un archivo de Windows: solo para la máquina de Actions, que se bota al terminar."""
+    gpd = pathlib.Path(r"C:\Windows\System32\spool\drivers\x64\3\TTY.GPD")
+    subprocess.run(["net", "stop", "spooler", "/y"], check=True, capture_output=True)
+    try:
+        gpd.write_text(fixed_papers(gpd.read_text("latin-1")), "latin-1")
+        gpd.with_suffix(".BUD").unlink(missing_ok=True)  # la copia ya leída
+    finally:
+        subprocess.run(["net", "start", "spooler"], check=True, capture_output=True)
+
+
+def fixed_papers(gpd):
+    """El archivo que describe la impresora, con `ROLLS` en vez del papel a la medida."""
+    start = gpd.index("*Option: CUSTOMSIZE")
+    depth, at = 0, gpd.index("{", start)
+    while True:
+        depth += {"{": 1, "}": -1}.get(gpd[at], 0)
+        at += 1
+        if depth == 0:
+            break
+    options = ""
+    for i, (name, *size) in enumerate(ROLLS):
+        width, length = (round(mm / 25.4 * 600) for mm in size)
+        options += f"""*Option: ROLLO{i}
+    {{
+        *Name: "{name}"
+        *PageDimensions: PAIR({width}, {length})
+        *PrintableArea: PAIR({width}, {length})
+        *PrintableOrigin: PAIR(0, 0)
+        *Command: CmdSelect
+        {{
+            *Order: DOC_SETUP.2
+            *CallbackID: 3
+        }}
+    }}
+    """
+    # Al no conocer la medida vuelve al primer rollo, como la Epson a su 80 x 297.
+    before = gpd[:start].replace("*DefaultOption: LETTER", "*DefaultOption: ROLLO0")
+    return before + options + gpd[at:]
 
 
 def set_paper(name, paper):
@@ -27,6 +78,8 @@ def set_paper(name, paper):
         if not ok:
             raise AssertionError(f"{name}: {step}: {ctypes.WinError(ctypes.get_last_error())}")
 
+    handle = wintypes.HANDLE()
+    check(spool.OpenPrinterW(name, ctypes.byref(handle), ctypes.byref(Defaults(None, None, 0xF000C))), "abrir")
     count = spool.DeviceCapabilitiesW(name, None, DC_PAPERS, None, None)
     ids = (ctypes.c_uint16 * count)()
     names = ctypes.create_unicode_buffer(64 * count)
@@ -34,8 +87,6 @@ def set_paper(name, paper):
     spool.DeviceCapabilitiesW(name, None, DC_PAPERNAMES, names, None)
     known = {names[64 * i : 64 * (i + 1)].split("\0")[0].strip(): ids[i] for i in range(count)}
 
-    handle = wintypes.HANDLE()
-    check(spool.OpenPrinterW(name, ctypes.byref(handle), ctypes.byref(Defaults(None, None, 0xF000C))), "abrir")
     room = spool.DocumentPropertiesW(None, handle, name, None, None, 0)
     mode, merged = ctypes.create_string_buffer(room * 2), ctypes.create_string_buffer(room * 2)
     check(spool.DocumentPropertiesW(None, handle, name, mode, None, DM_OUT) == 1, "leer")

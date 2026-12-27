@@ -235,12 +235,12 @@ impl Engine {
         }
     }
 
-    /// Con `own_paper`, si el controlador rechaza el papel a la medida se usa el suyo.
-    pub fn print(&self, printer: &str, page: Page, own_paper: bool) -> Result<Printed, Fault> {
-        let mut custom = true;
+    /// `custom`: con papel a la medida; si no, con el que el controlador tiene puesto.
+    /// Con `own_paper`, si rechaza la medida se usa el suyo.
+    pub fn print(&self, printer: &str, page: Page, mut custom: bool, own_paper: bool) -> Result<Printed, Fault> {
         let mut result = self.print_once(printer, page, custom)?;
         // Solo se reintenta cuando rechazó los ajustes: en ese caso no imprimió nada.
-        if matches!(&result, Err(e) if e.code() == E_INVALIDARG) {
+        if custom && matches!(&result, Err(e) if e.code() == E_INVALIDARG) {
             if !own_paper {
                 return Ok(Printed::Refused);
             }

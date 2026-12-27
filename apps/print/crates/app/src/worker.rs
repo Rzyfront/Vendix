@@ -268,6 +268,10 @@ impl Worker {
         } else {
             direct
         })?;
+        m.notes.push(format!(
+            "Página pedida de {:.0} × {:.0} mm",
+            page.width_mm, page.height_mm
+        ));
         if let Some(p) = &printer {
             m.prepare_ms = ms(start);
             let handing = Instant::now();
@@ -315,30 +319,38 @@ impl Plan {
         let accepted = if way == Way::Direct {
             None
         } else {
-            spooler::accepted(&p.name, page.width_mm, page.height_mm)
+            spooler::accepted(p, page.width_mm, page.height_mm)
         };
-        let escpos = speaks_escpos(&p.driver, &p.name, paper_mm, p.page);
-        let route = route::choose(way, escpos, height, paper_mm, accepted);
+        let known = way == Way::Auto && speaks_escpos(&p.driver, &p.name, paper_mm, p.page);
+        let escpos = known && spooler::passes_raw(&p.name);
+        let route = route::choose(way, escpos, height, paper_mm, p.page, accepted);
+        let mut note = route::explain(route, way, page.width_mm, height, accepted);
+        if known && !escpos {
+            note.push_str(". Este controlador no deja pasar la vía directa");
+        }
         Self {
             route,
-            may_go_direct: way == Way::Auto && escpos,
-            note: route::explain(route, way, page.width_mm, height, accepted),
+            may_go_direct: escpos,
+            note,
         }
     }
 
     /// Imprime por el controlador. `None`: no se mandó nada y va directo.
     fn print(&mut self, engine: &Engine, name: &str, mut page: Page, copies: u32) -> Result<Option<Printed>, Fault> {
-        match self.route {
+        let custom = match self.route {
             Route::Direct => return Ok(None),
-            Route::DriverSheet(height_mm) => page.height_mm = height_mm,
-            Route::Fitted => {}
-        }
+            Route::DriverSheet(height_mm) => {
+                page.height_mm = height_mm;
+                false
+            }
+            Route::Fitted => true,
+        };
         let mut last = Printed::Fitted;
         for done in 0..copies {
             // Con una copia afuera ya no se cambia de vía.
             let own_paper = done > 0 || !self.may_go_direct;
             last = engine
-                .print(name, page, own_paper)
+                .print(name, page, custom, own_paper)
                 .map_err(|f| partial(f, done, copies))?;
             if let Printed::Refused = last {
                 self.note = "Vía: directo, sin controlador, elegido por la app. El controlador rechazó la hoja".into();
