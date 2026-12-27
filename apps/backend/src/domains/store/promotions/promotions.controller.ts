@@ -18,7 +18,11 @@ import { PromotionsService } from './promotions.service';
 import { PromotionEngineService } from './promotion-engine/promotion-engine.service';
 import { ResponseService } from '../../../common/responses/response.service';
 import { CouponsService } from '../coupons/coupons.service';
-import { ValidateCouponDto } from '../coupons/dto';
+import {
+  QuoteAutomaticPromotionsDto,
+  ValidateCouponDto,
+  ValidateDiscountCodeDto,
+} from '../coupons/dto';
 import {
   CreatePromotionDto,
   UpdatePromotionDto,
@@ -99,6 +103,16 @@ export class PromotionsController {
     });
   }
 
+  /** Promociones automáticas de una venta nueva, como las aplicará el cobro. */
+  @Post('quote-automatic')
+  @Permissions('store:promotions:read')
+  @HttpCode(HttpStatus.OK)
+  async quoteAutomatic(@Body() dto: QuoteAutomaticPromotionsDto) {
+    const result =
+      await this.promotion_engine_service.previewAutomaticPromotions(dto);
+    return this.response_service.success(result);
+  }
+
   /**
    * Casilla única de código del POS: el mismo cuerpo de la validación de
    * cupones. Primero busca un cupón (comportamiento idéntico al de
@@ -109,7 +123,7 @@ export class PromotionsController {
   @Post('discount-code/validate')
   @Permissions('store:coupons:validate')
   @HttpCode(HttpStatus.OK)
-  async validateDiscountCode(@Body() dto: ValidateCouponDto) {
+  async validateDiscountCode(@Body() dto: ValidateDiscountCodeDto) {
     const target = await this.promotion_engine_service.resolveDiscountCode(
       dto.code,
     );
@@ -120,7 +134,10 @@ export class PromotionsController {
       );
       return this.response_service.success(result, 'Promoción aplicada');
     }
-    const coupon = await this.coupons_service.validate(dto);
+    const coupon = await this.coupons_service.validateForOrder(
+      dto,
+      dto.order_id,
+    );
     return this.response_service.success(
       { ...coupon, kind: 'coupon', coupon_code: coupon.code },
       'Cupón validado exitosamente',

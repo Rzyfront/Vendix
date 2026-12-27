@@ -314,7 +314,14 @@ export type KdsEvent =
       server_ts: number;
       window_minutes: number;
       closed?: KdsClosedTicketRef[];
+      confirm_status_change?: boolean;
       error?: string;
+    }
+  | {
+      /** QUI-1457 — la tienda cambió un ajuste: aplica sin recargar. */
+      type: 'settings.updated';
+      confirm_status_change: boolean;
+      ts: number;
     }
   | {
       type: 'ticket.created';
@@ -361,6 +368,8 @@ export interface KdsSnapshotResponse {
   window_minutes: number;
   /** Índice de los cerrados del día; solo si se pidió `closedLimit`. */
   closed?: KdsClosedTicketRef[];
+  /** QUI-1457 — ¿la tienda pide confirmar «Iniciar» y «Listo»? */
+  confirm_status_change?: boolean;
 }
 
 /**

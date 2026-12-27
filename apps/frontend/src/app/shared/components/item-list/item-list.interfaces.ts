@@ -82,6 +82,11 @@ export interface ItemListCardConfig {
   footerTransform?: (value: any, item?: any) => string;
   /** Optional display value for null/undefined (and empty strings); omitted preserves legacy fallbacks. */
   footerDefaultValue?: string;
+  /** Optional second value next to the footer value (e.g. stock beside the price). */
+  footerSecondary?: Pick<
+    ItemListDetailField,
+    'key' | 'label' | 'transform' | 'defaultValue'
+  > & { valueStyle?: (item: any) => Record<string, string> };
   /**
    * Avatar shape: 'circle' (default, for users/profiles) or 'square' (for products with images)
    * Only applies when avatarKey or avatarFallbackIcon is defined

@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Prisma } from '@prisma/client';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RecipesService, BomExplosionLine } from '../recipes/recipes.service';
 import {
@@ -17,6 +17,10 @@ import {
   StockDemandLine,
   type InsufficientStockItem,
 } from '../inventory/shared/services/stock-validator.service';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  type StoreSettingsUpdatedEvent,
+} from '../../../common/constants/store-settings-events';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { S3Service } from '../../../common/services/s3.service';
 import { signProductImageUrls } from '../../../common/helpers/sign-product-images.helper';
@@ -37,6 +41,7 @@ import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
+  confirmsKdsStatusChange,
   type HybridPrintPolicy,
   resolveHybridPrintPolicy,
   resolveKitchenMode,
@@ -465,7 +470,10 @@ export interface KdsSseEvent {
     | 'ticket.delivered'
     | 'ticket.cancelled'
     | 'ticket.reverted'
+    | 'settings.updated'
     | 'ping';
+  /** QUI-1457 — solo en `settings.updated`. */
+  confirm_status_change?: boolean;
   ticket?: any;
   tickets?: any[];
   ts?: number;
@@ -585,10 +593,40 @@ export class KitchenFireService {
 
   /** Fecha de negocio 'YYYY-MM-DD' en tz de la tienda, desplazada por la hora de corte (default 3 AM → un ticket a la 1 AM cuenta para el día anterior). Configurable vía store_settings.settings.operations.ticket_closing_hour (con fallback legado a restaurant_ops.business_day_cutoff_hour). */
   private async getBusinessDate(store_id: number): Promise<string> {
+    return resolveKitchenBusinessDate(await this.readStoreSettings(store_id), new Date());
+  }
+
+  private async readStoreSettings(store_id: number): Promise<unknown> {
     const row = await this.prisma.store_settings.findUnique({
       where: { store_id }, select: { settings: true },
     });
-    return resolveKitchenBusinessDate(row?.settings, new Date());
+    return row?.settings;
+  }
+
+  /**
+   * QUI-1457 — los tableros abiertos aplican el ajuste sin recargar. Sin alcance de
+   * tienda a propósito: también guardan los ajustes la organización y Vendix, y
+   * `store_id` viene del propio guardado. Un guardado masivo (`lazy`) no se avisa:
+   * cada tablero lo toma en su próxima foto.
+   */
+  @OnEvent(STORE_SETTINGS_UPDATED_EVENT)
+  async onStoreSettingsUpdated(event: StoreSettingsUpdatedEvent): Promise<void> {
+    if (!event?.store_id || event.lazy) return;
+    try {
+      const row = await this.prisma.withoutScope().store_settings.findUnique({
+        where: { store_id: event.store_id },
+        select: { settings: true },
+      });
+      this.pushKitchenEvent(event.store_id, {
+        type: 'settings.updated',
+        confirm_status_change: confirmsKdsStatusChange(row?.settings),
+        ts: Date.now(),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `KDS settings of store ${event.store_id} not announced: ${(err as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -3212,6 +3250,8 @@ export class KitchenFireService {
       addons: KitchenPreviewAddon[];
       has_active_recipe: boolean;
       excluded_component_ids: number[];
+      /** QUI-1457 — lo quitado, con nombre: puede ser una preparación por lotes. */
+      excluded_components: Array<{ component_product_id: number; name: string }>;
       components: Array<{
         component_product_id: number;
         name: string;
@@ -3220,6 +3260,8 @@ export class KitchenFireService {
         quantity: number;
         depth: number;
         path_recipe_ids: number[];
+        /** QUI-1457 — quitado por sí mismo o por venir de una preparación quitada. */
+        removed: boolean;
       }>;
     }>;
     skipped_item_ids: number[];
@@ -3291,6 +3333,30 @@ export class KitchenFireService {
       perItem.push({ item: it, bom });
     }
 
+    // QUI-1457 — al enviar, una preparación por lotes («Salsa BBQ») se quita
+    // entera, con su propio id, pero esta receta llega hasta sus insumos. Con la
+    // receta base de cada quitado que no es insumo se ubica lo que sale de él.
+    const preparationIds = new Set<number>();
+    for (const { item, bom } of perItem) {
+      const leafIds = new Set(bom.map((l) => l.component_product_id));
+      for (const e of item.exclusions ?? []) {
+        componentIds.add(e.component_product_id);
+        if (!leafIds.has(e.component_product_id)) preparationIds.add(e.component_product_id);
+      }
+    }
+    const recipeByPreparation = new Map<number, number>();
+    if (preparationIds.size > 0) {
+      const preparations = await this.prisma.recipes.findMany({
+        where: {
+          product_id: { in: [...preparationIds] },
+          product_variant_id: null,
+          is_active: true,
+        },
+        select: { id: true, product_id: true },
+      });
+      for (const r of preparations) recipeByPreparation.set(r.product_id, r.id);
+    }
+
     const meta =
       componentIds.size > 0
         ? await this.prisma.products.findMany({
@@ -3325,6 +3391,13 @@ export class KitchenFireService {
 
     for (const { item, bom } of perItem) {
       const qty = Number(item.quantity || 0);
+      const excludedIds: number[] = (item.exclusions ?? []).map(
+        (e: any) => e.component_product_id,
+      );
+      const excludedSet = new Set(excludedIds);
+      const excludedRecipeIds = new Set(
+        excludedIds.map((id) => recipeByPreparation.get(id)),
+      );
       items.push({
         order_item_id: item.order_item_id,
         product_id: item.product_id,
@@ -3338,9 +3411,12 @@ export class KitchenFireService {
         has_active_recipe: bom.length > 0,
         // Lo que ya venia excluido: el modal los arranca desmarcados y por lo tanto
         // TACHADOS, para que el cocinero vea "sin papas" sin leer una nota.
-        excluded_component_ids: (item.exclusions ?? []).map(
-          (e: any) => e.component_product_id,
-        ),
+        excluded_component_ids: excludedIds,
+        // Sin nombre no viaja: la ventana avisa que falta uno.
+        excluded_components: excludedIds.flatMap((id) => {
+          const name = byId.get(id)?.name;
+          return name ? [{ component_product_id: id, name }] : [];
+        }),
         components: bom.map((line) => {
           const m = byId.get(line.component_product_id);
           return {
@@ -3353,6 +3429,9 @@ export class KitchenFireService {
             quantity: line.quantity * qty,
             depth: line.depth,
             path_recipe_ids: line.path_recipe_ids,
+            removed:
+              excludedSet.has(line.component_product_id) ||
+              line.path_recipe_ids.some((id) => excludedRecipeIds.has(id)),
           };
         }),
       });
@@ -6220,6 +6299,8 @@ export class KitchenFireService {
     data: any[];
     total: number;
     server_ts: number;
+    /** QUI-1457 — la ventana de confirmación de la tienda. */
+    confirm_status_change: boolean;
     closed?: KdsClosedTicketRef[];
   }> {
     const context = RequestContextService.getContext();
@@ -6228,7 +6309,8 @@ export class KitchenFireService {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
     const now = new Date();
-    const businessDate = await this.getBusinessDate(store_id);
+    const settings = await this.readStoreSettings(store_id);
+    const businessDate = resolveKitchenBusinessDate(settings, now);
 
     const day = {
       store_id,
@@ -6255,6 +6337,7 @@ export class KitchenFireService {
       data,
       total: data.length,
       server_ts: now.getTime(),
+      confirm_status_change: confirmsKdsStatusChange(settings),
       ...(closed && { closed }),
     };
   }

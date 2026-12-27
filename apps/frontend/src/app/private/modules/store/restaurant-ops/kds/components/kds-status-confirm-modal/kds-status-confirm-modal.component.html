@@ -1,0 +1,231 @@
+<app-modal
+  [isOpen]="true"
+  customClasses="kds-confirm md:!max-w-3xl"
+  [fullScreenOnMobile]="true"
+  [showCloseButton]="false"
+  [canClose]="canClose()"
+  labelledBy="kds-confirm-title"
+  (cancel)="dismissed.emit()"
+>
+  <header class="head" [class.head--ready]="isReady()">
+    <div class="head__main">
+      <h2 id="kds-confirm-title" class="head__place">{{ destination() }}</h2>
+      @if (details()) {
+        <p class="head__details">{{ details() }}</p>
+      }
+    </div>
+    <p class="head__time">
+      {{ elapsed() }}
+      <small>{{ isReady() ? 'en cocina' : 'esperando' }}</small>
+    </p>
+  </header>
+
+  <div class="step">
+    <app-badge size="md" [variant]="statusVariant(ticket().status)">{{ statusLabel(ticket().status) }}</app-badge>
+    @if (!moved()) {
+      <app-icon name="arrow-right" [size]="20" />
+      <app-badge size="md" [variant]="statusVariant(target())">{{ statusLabel(target()) }}</app-badge>
+    }
+    <span class="step__count" data-testid="kds-confirm-count">
+      @if (isReady()) {
+        {{ checkedCount() }} de {{ dishes().length }} marcados
+      } @else {
+        {{ dishCount() }} {{ dishCount() === 1 ? 'plato' : 'platos' }}
+      }
+    </span>
+  </div>
+
+  <!-- Fuera de la lista: con 20 platos el aviso no puede quedar arriba, sin verse. -->
+  @if (moved()) {
+    <p class="notice" role="alert" data-testid="kds-confirm-moved">
+      <app-icon name="circle-alert" [size]="20" />
+      Este ticket ya cambió en otra pantalla: ahora está en «{{ statusLabel(ticket().status) }}». No hay nada que confirmar.
+    </p>
+  } @else {
+    @if (problem(); as text) {
+      <p class="notice notice--error" role="alert" data-testid="kds-confirm-problem">
+        <app-icon name="alert-triangle" [size]="20" />
+        {{ text }}
+      </p>
+    }
+    @if (cancelledNames().length > 0) {
+      <p class="notice" role="alert" data-testid="kds-confirm-cancelled">
+        <app-icon name="circle-alert" [size]="20" />
+        Se canceló: {{ cancelledNames().join(', ') }}
+      </p>
+    }
+  }
+
+  <div class="body">
+    @for (note of notes(); track note.label) {
+      <div class="order-note" role="note">
+        <small>{{ note.label }}</small>
+        <span class="vx-note-text">{{ note.text }}</span>
+      </div>
+    }
+
+    <ul class="dishes">
+      @for (dish of dishes(); track dish.id) {
+        <li class="dish" [class.dish--checked]="isReady() && dish.checked" data-testid="kds-confirm-dish">
+          @if (isReady()) {
+            <button
+              type="button"
+              class="dish__row dish__row--button"
+              role="checkbox"
+              [attr.aria-checked]="dish.checked"
+              [disabled]="dish.locked || saving() || moved()"
+              (click)="toggleMark(dish)"
+              data-testid="kds-confirm-check"
+            >
+              <span class="dish__check">
+                @if (dish.checked) {
+                  <app-icon name="check" [size]="28" />
+                }
+              </span>
+              <ng-container [ngTemplateOutlet]="summary" [ngTemplateOutletContext]="{ $implicit: dish }" />
+            </button>
+          } @else {
+            <div class="dish__row">
+              <ng-container [ngTemplateOutlet]="summary" [ngTemplateOutletContext]="{ $implicit: dish }" />
+            </div>
+          }
+
+          @if (dish.missesRemoved && recipesState() !== 'loading') {
+            <p class="dish__warning">
+              {{
+                dish.removed.length > 0
+                  ? 'A este plato le quitaron algo más y no se pudo cargar qué.'
+                  : 'A este plato le quitaron ingredientes y no se pudo cargar cuáles.'
+              }}
+              <button type="button" class="link" (click)="loadRecipes()">Reintentar</button>
+            </p>
+          }
+
+          @if (!dish.isDeliveryOnly && (recipesState() !== 'ready' || dish.recipe.length > 0)) {
+            <button
+              type="button"
+              class="link dish__recipe-toggle"
+              [attr.aria-expanded]="dish.recipeOpen"
+              (click)="toggleRecipe(dish.id)"
+              data-testid="kds-confirm-recipe-toggle"
+            >
+              {{ dish.recipeOpen ? 'Ocultar receta' : 'Ver receta' }}
+              <app-icon [name]="dish.recipeOpen ? 'chevron-up' : 'chevron-down'" [size]="18" />
+            </button>
+            @if (dish.recipeOpen) {
+              <div class="recipe" data-testid="kds-confirm-recipe">
+                @switch (recipesState()) {
+                  @case ('loading') {
+                    <p>Cargando receta…</p>
+                  }
+                  @case ('failed') {
+                    <p>
+                      No se pudo cargar la receta.
+                      <button type="button" class="link" (click)="loadRecipes()">Reintentar</button>
+                    </p>
+                  }
+                  @default {
+                    <h3 class="recipe__title">Receta para {{ dish.quantity }}</h3>
+                    <ul class="recipe__lines">
+                      @for (line of dish.recipe; track line.id) {
+                        <li [class.is-removed]="line.removed">
+                          <span>{{ line.name }}</span>
+                          <strong>{{ line.quantity }}</strong>
+                        </li>
+                      }
+                    </ul>
+                  }
+                }
+              </div>
+            }
+          }
+        </li>
+      } @empty {
+        <li class="dish">Este ticket ya no tiene platos por preparar.</li>
+      }
+    </ul>
+  </div>
+
+  <div slot="footer">
+    @if (isReady() && !moved()) {
+      <p class="hint">
+        El que no marques sigue {{ ticket().status === 'pending' ? 'pendiente' : 'en preparación' }}.
+        El ticket pasa a «Listos» cuando estén todos.
+      </p>
+    }
+    <div class="actions">
+      @if (moved()) {
+        <button type="button" class="action action--wide" (click)="dismissed.emit()" data-testid="kds-confirm-back">
+          Cerrar
+        </button>
+      } @else {
+        <button type="button" class="action" [disabled]="saving()" (click)="dismissed.emit()" data-testid="kds-confirm-back">
+          Volver
+        </button>
+        @if (isReady()) {
+          <button type="button" class="action" [disabled]="saving() || allChecked()" (click)="markAll()" data-testid="kds-confirm-all">
+            Marcar todos
+          </button>
+        }
+        <button
+          type="button"
+          class="action action--go"
+          [class.action--ready]="isReady()"
+          [disabled]="!canConfirm()"
+          (click)="confirm()"
+          data-testid="kds-confirm-go"
+        >
+          @if (saving()) {
+            <app-icon name="loader" [size]="20" class="animate-spin" /> Guardando…
+          } @else {
+            {{ confirmLabel() }}
+          }
+        </button>
+      }
+    </div>
+  </div>
+</app-modal>
+
+<ng-template #summary let-dish>
+  @if (dish.photo) {
+    <img [appImage]="dish.photo" display="96px" alt="" class="dish__photo" loading="lazy" />
+  }
+  <span class="dish__info">
+    <span class="dish__name">{{ dish.name }}</span>
+    @if (dish.variant || dish.addons.length > 0) {
+      <span class="dish__extras">
+        @if (dish.variant) {
+          <span>{{ dish.variant }}</span>
+        }
+        @for (addon of dish.addons; track $index) {
+          <span>{{ addon }}</span>
+        }
+      </span>
+    }
+    @for (name of dish.removed; track $index) {
+      <span class="dish__removed"><b>SIN</b> {{ name }}</span>
+    }
+    @if (dish.missesRemoved && recipesState() === 'loading') {
+      <span class="dish__removed">Cargando lo que le quitaron…</span>
+    }
+    @if (dish.note) {
+      <span class="dish__note vx-note-text">{{ dish.note }}</span>
+    }
+    @if (dish.isTakeaway || dish.isDeliveryOnly || dish.cancelledUnits > 0) {
+      <span class="dish__tags">
+        @if (dish.isTakeaway) {
+          <app-badge size="md" variant="info">Para llevar</app-badge>
+        }
+        @if (dish.isDeliveryOnly) {
+          <app-badge size="md" variant="info">{{ dish.locked ? 'Entregado' : 'Por entregar' }}</app-badge>
+        }
+        @if (dish.cancelledUnits > 0) {
+          <app-badge size="md" variant="error">
+            −{{ dish.cancelledUnits }} {{ dish.cancelledUnits === 1 ? 'cancelada' : 'canceladas' }}
+          </app-badge>
+        }
+      </span>
+    }
+  </span>
+  <span class="dish__quantity"><span class="sr-only">Cantidad: </span>{{ dish.quantity }}</span>
+</ng-template>

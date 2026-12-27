@@ -1848,6 +1848,16 @@ export class RestaurantSettingsDto {
   kds_voice_enabled?: boolean;
 
   @ApiProperty({
+    example: true,
+    required: false,
+    description:
+      'QUI-1457 — «Pedir confirmación al cambiar el estado de un ticket». Default true. When false, «Iniciar» and «Listo» change the ticket with one tap.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  kds_confirm_status_change?: boolean;
+
+  @ApiProperty({
     enum: ['off', 'selected', 'all'],
     example: 'off',
     required: false,

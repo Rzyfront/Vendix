@@ -4,6 +4,7 @@ import {
   PosPaymentStepComponent,
   isAdoptedOrEditedOrder,
 } from './pos-payment-step.component';
+import { PosPaymentService } from '../../../services/pos-payment.service';
 import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 
 describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque en «Cobrar»)', () => {
@@ -14,6 +15,7 @@ describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque e
       triggerSubmit: jasmine.createSpy('triggerSubmit'),
     };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       collector: () => collector,
     });
@@ -84,6 +86,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     const completed = jasmine.createSpy('completed');
     const step: any = {
       cartState: () => ({ summary: { total: 1000 }, customer: null, items: [] }),
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       settingsFacade: { tipPolicy: () => ({ manualEnabled: false, suggested: null }), pos: () => null },
       authFacade: { isRestaurant: () => false },
@@ -218,12 +221,24 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
       const flowPayOrder = jasmine.createSpy('flowPay').and.returnValue(of({ success: true, order: { id: 5 } }));
       const { step } = makeStep({
         tableId: () => 7, integration, editingOrderId: () => 5, ordersService: { flowPayOrder },
+        paymentService: { whenOrderSaved: (_cart: unknown, _id: unknown, pay: () => unknown) => pay() },
         resolveChargeRoute: () => ({ route: 'flow_pay', immediateSerials: false, walletMultiInExistingOrder: false }),
       });
       submit(step);
       expect(flowPayOrder).toHaveBeenCalledTimes(1);
       expect(ensureTableIsFree).not.toHaveBeenCalled();
     });
+  });
+
+  it('V12: con el cupón recalculándose no cobra; con el descuento al día sí', () => {
+    let blocked = true;
+    const { step, charge } = makeStep({ cartService: { couponBlocksCharge: () => blocked } });
+    const sale = { mode: 'contado', method: { id: '1', type: 'cash' } } as any;
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, sale);
+    expect(charge).not.toHaveBeenCalled();
+    blocked = false;
+    PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, sale);
+    expect(charge).toHaveBeenCalledTimes(1);
   });
 
   it('a normal exact-total sale charges directly with no abono flag', () => {
@@ -289,6 +304,7 @@ describe('PosPaymentStepComponent — B.5 cleaning warning', () => {
         previous_table_status: scenario.status,
       }));
       const step = {
+        cartService: { couponBlocksCharge: () => false },
         sellerCode: { ready: () => true, payload: () => ({}) },
         cartState: () => ({ summary: { total: 1000 }, customer: null }),
         authFacade: { isRestaurant: () => false },
@@ -343,6 +359,7 @@ describe('PosPaymentStepComponent — E.1 serial capture before immediate charge
       success: true, order: { id: 88, payment_status: 'succeeded' },
     }));
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       cartState: () => ({ items: [item], customer: { id: 1 }, summary: { total: 100 } }),
       autoExecute: () => true, checkoutIntent: () => 'pickup', fulfillment: () => 'entrega',
@@ -432,7 +449,7 @@ describe('PosPaymentStepComponent — tip contract', () => {
     else localStorage.setItem('pos_register_id', originalRegister);
   });
 
-  const makeStep = (editingOrderId: number | null = null) => {
+  const makeStep = (editingOrderId: number | null = null, savedOrder: object = {}) => {
     const charge = jasmine.createSpy('charge').and.returnValue(of({
       success: true, order: { id: 42 }, payment: { id: 77 },
     }));
@@ -443,6 +460,7 @@ describe('PosPaymentStepComponent — tip contract', () => {
       success: true, order: { id: 42 }, payment: { id: 77, state: 'succeeded' },
     }));
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       cartState: () => ({ items: [], customer: null, summary: { total: 1000 } }),
       cartWithConfirmedSerials: () => ({ items: [], customer: null, summary: { total: 1000 } }),
@@ -457,7 +475,10 @@ describe('PosPaymentStepComponent — tip contract', () => {
       isWithinBusinessHours: () => true,
       cashRegisterEnabled: () => false, autoCreateDefaultRegister: () => true,
       editingOrderId: () => editingOrderId,
-      paymentService: { processSaleWithPayment: charge, processExistingDigitalTip: digital },
+      paymentService: Object.assign(Object.create(PosPaymentService.prototype), {
+        processSaleWithPayment: charge, processExistingDigitalTip: digital,
+        ordersService: { getOrderById: () => of(savedOrder) }, _savedTotalDiffers: new Subject(),
+      }),
       ordersService: { flowPayOrder },
       processing: signal(false), submittedWompiSubMethod: signal(null),
       toastService: { info: jasmine.createSpy('info'), show: jasmine.createSpy('show') },
@@ -468,6 +489,29 @@ describe('PosPaymentStepComponent — tip contract', () => {
     });
     return { step, charge, flowPayOrder, digital };
   };
+
+  // QUI-1435 — la orden en edición también pasa por la puerta común.
+  it('con cambios sin guardar, o con otro total guardado, no cobra la orden en edición', () => {
+    const cash = { mode: 'contado', method: { id: '1', type: 'cash' } };
+    const wompi = {
+      mode: 'contado', method: { id: '5', type: 'wompi' }, tip: 100, tipType: 'fixed', tipValue: 100,
+      wompi: { subMethod: 'NEQUI', payload: { type: 'NEQUI' } },
+    };
+    for (const submit of [cash, wompi]) {
+      for (const [unsaved, total] of [[true, 1000], [false, 1200]] as const) {
+        const { step, flowPayOrder, digital } = makeStep(42, { grand_total: total });
+        step.cartWithConfirmedSerials = () => ({
+          items: [], customer: null, summary: { total: 1000 }, hasUnsavedChanges: unsaved,
+        });
+        step.handleStationDepositRejection = () => undefined;
+        step.onCollectorSubmit(submit as any);
+        expect(flowPayOrder).not.toHaveBeenCalled();
+        expect(digital).not.toHaveBeenCalled();
+        expect(step.paymentCompleted.emit).not.toHaveBeenCalled();
+        expect(step.processing()).toBeFalse();
+      }
+    }
+  });
 
   it('carries resolved tip and waiter to a fresh POS payment', () => {
     const { step, charge } = makeStep();
@@ -544,6 +588,7 @@ describe('PosPaymentStepComponent — cod-auto-invoicing S3 contra entrega → c
       switchToFreeCredit: jasmine.createSpy('switchToFreeCredit').and.returnValue(opts.switched ?? true),
     };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true, payload: () => ({}) },
       collector: () => collector,
       settingsFacade: {
@@ -594,6 +639,7 @@ describe('PosPaymentStepComponent — código de vendedor (QUI-1284)', () => {
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
       processing: () => false,
       cartState: () => ({ items: [], summary: {} }),
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: {
         ready: () => false,
         confirm: () => Promise.resolve(confirmed),

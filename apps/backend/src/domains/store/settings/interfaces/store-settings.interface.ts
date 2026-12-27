@@ -660,6 +660,10 @@ export interface StoreSettings {
   // Conciliación bancaria nueva (QUI-1330): sin clave = encendida (QUI-1438)
   bank_reconciliation?: BankReconciliationSettings;
 
+  // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
+  // `PUT store/purchase-due-rule`, no por el PATCH de ajustes.
+  purchases?: PurchasesSettings;
+
   // Secciones existentes
   general: GeneralSettings;
   inventory: InventorySettings;
@@ -670,6 +674,11 @@ export interface StoreSettings {
 
   // Legacy: Mantener por compatibilidad temporal (redundante con branding)
   app?: AppSettings;
+}
+
+export interface PurchasesSettings {
+  due_rule?: 'next_installment' | 'last_installment' | 'days';
+  due_days?: number;
 }
 
 /**
@@ -1446,6 +1455,11 @@ export interface RestaurantSettings {
    * quota of the plan; each screen still turns its own voice on.
    */
   kds_voice_enabled?: boolean;
+  /**
+   * QUI-1457 — the KDS asks for confirmation before «Iniciar» and «Listo»
+   * (absent/null => ON). Read via `kitchen-fire/kitchen-mode.util.ts`.
+   */
+  kds_confirm_status_change?: boolean;
   /**
    * QUI-1278 — «Enviar al KDS productos que no se preparan» (absent/null =>
    * 'off'). `selected`: only products marked «Sí»; `all`: every physical

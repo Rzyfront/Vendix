@@ -1,3 +1,4 @@
+import { linePackStockUnits } from '../products/services/packaging.util';
 import { resolvePriceUnits } from '../products/services/price-unit.util';
 import {
   applyGrossDiscountRetax,
@@ -86,7 +87,8 @@ export function persistedLineToPromotionQuoteItem(
     ? item.order_item_taxes
     : [];
   const snapshotGross = Number(item.final_unit_price || 0);
-  const multiplier = lineMultiplier(item);
+  const weight = Number(item.weight || 0);
+  const multiplier = weight > 0 ? weight : lineMultiplier(item);
   const unitGross =
     snapshotGross > 0
       ? snapshotGross
@@ -106,9 +108,8 @@ export function persistedLineToPromotionQuoteItem(
     unit_price: unitGross,
     quantity: Number(item.quantity || 0),
     applied_price_tier_id: item.applied_price_tier_id ?? null,
-    // Línea de PESO: `stock_units_consumed` es la pesada, no paquetes.
-    stock_units_consumed:
-      Number(item.weight || 0) > 0 ? null : (item.stock_units_consumed ?? null),
+    stock_units_consumed: linePackStockUnits(item),
+    ...(weight > 0 ? { weight } : {}),
   };
 }
 

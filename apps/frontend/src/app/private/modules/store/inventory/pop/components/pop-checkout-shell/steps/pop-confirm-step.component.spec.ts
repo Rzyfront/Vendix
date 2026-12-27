@@ -44,6 +44,8 @@ describe('PopConfirmStepComponent — retención de la compra (QUI-1208)', () =>
     expect(text).toContain('Retención estimada (Servicios generales, 4 %)');
     expect(text).toContain('$80000');
     expect(text).toContain('no se aplicó «Honorarios persona natural»');
+    expect(text).toContain('no se descuenta del total ni del pago');
+    expect(text).toContain('al emitir el «Documento soporte»');
     // El total de la orden no cambia.
     expect(text).toContain('Total$2000000');
   });

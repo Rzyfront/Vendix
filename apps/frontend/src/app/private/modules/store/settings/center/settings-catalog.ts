@@ -867,6 +867,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ],
       },
       {
+        id: 'compras',
+        label: 'Compras',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/inventario/compras`,
+        settings: [
+          {
+            id: 'vencimiento-compras', name: '¿Cuándo vence una compra a cuotas?', hint: 'Próxima cuota, última o a los días que digas',
+            keywords: 'vencimiento cuentas por pagar proveedor plazo fecha 30 días crédito',
+          },
+        ],
+      },
+      {
         id: 'bodegas',
         label: 'Bodegas',
         menu: '/admin/inventory/locations',
@@ -1136,6 +1149,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
               'Qué anunciar', 'Enviar al KDS productos que no se preparan', 'Estaciones que imprimen',
               'Usar voz en el KDS de esta tienda', 'Esta pantalla',
+              'Pedir confirmación al cambiar el estado de un ticket',
             ],
           },
         ],

@@ -925,7 +925,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       findMany: jest.fn().mockResolvedValue([ticket]),
       count: jest.fn().mockResolvedValue(1),
     };
-    jest.spyOn(service as any, 'getBusinessDate').mockResolvedValue('2026-09-22');
+    jest.spyOn(service as any, 'readStoreSettings').mockResolvedValue(null);
 
     const snapshot = await service.getActiveTicketsSnapshot();
     const list = await service.findTickets({ order_id: 100 });
@@ -950,7 +950,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       findMany: jest.fn().mockResolvedValue([ticket]),
       count: jest.fn().mockResolvedValue(1),
     };
-    jest.spyOn(service as any, 'getBusinessDate').mockResolvedValue('2026-09-22');
+    jest.spyOn(service as any, 'readStoreSettings').mockResolvedValue(null);
 
     const snapshot = await service.getActiveTicketsSnapshot();
     const list = await service.findTickets({ order_id: 100 });

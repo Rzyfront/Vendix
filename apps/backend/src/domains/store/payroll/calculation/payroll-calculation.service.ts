@@ -365,11 +365,14 @@ export class PayrollCalculationService {
           select: { id: true },
         });
         if (payroll_item) {
-          await this.advances_service.applyPayrollDeduction(
+          const deducted = await this.advances_service.applyPayrollDeduction(
             calc.employee_id,
             payroll_item.id,
             advance_deduction,
           );
+          if (deducted < advance_deduction) {
+            await this.discardStaleCalculation(payroll_run_id);
+          }
         }
       }
     }
@@ -380,6 +383,20 @@ export class PayrollCalculationService {
     );
 
     return calculations;
+  }
+
+  /**
+   * QUI-1399: an advance was paid or cancelled between computing its deduction
+   * and applying it, so this run would withhold money the employee no longer
+   * owes. It goes back to draft (it cannot be approved) and must be recalculated.
+   */
+  private async discardStaleCalculation(payroll_run_id: number): Promise<never> {
+    await this.advances_service.revertDeductionsForRun(payroll_run_id);
+    await this.prisma.payroll_runs.updateMany({
+      where: { id: payroll_run_id, status: 'calculated' },
+      data: { status: 'draft' },
+    });
+    throw new VendixHttpException(ErrorCodes.PAYROLL_ADVANCE_CHANGED_001);
   }
 
   /**

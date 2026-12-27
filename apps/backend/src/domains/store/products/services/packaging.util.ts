@@ -47,6 +47,39 @@ export function resolveStockUnitsConsumed(
   return packSize > 1 ? quantity * packSize : null;
 }
 
+/** Línea de venta, guardada o por cobrar, vista por su empaque. */
+export type PackLine = {
+  quantity?: unknown;
+  stock_units_consumed?: unknown;
+  weight?: unknown;
+  price_unit_quantity?: unknown;
+};
+
+/**
+ * QUI-1435 — unidades por empaque de una línea, o 1. Es LA regla que separa una
+ * caja de una lista de precios de cliente: con lista y sin empaque la línea
+ * sigue en la escala del producto (2.000 mm son 2 metros).
+ *
+ * Se lee de `stock_units_consumed`, que el servidor escribe SOLO si hay empaque
+ * (`resolveStockUnitsConsumed`: `null` = lista sin empaque o sin lista). No
+ * cuentan empaques la pesada, que guarda ahí sus gramos, ni la línea con precio
+ * por N unidades, que por definición no es una caja.
+ */
+export function resolveLinePackSize(line: PackLine): number {
+  if (Number(line.weight) > 0 || Number(line.price_unit_quantity) > 1) return 1;
+  const quantity = Number(line.quantity);
+  return quantity > 0
+    ? resolvePackSize(Number(line.stock_units_consumed) / quantity)
+    : 1;
+}
+
+/** Unidades de stock de una caja, para el motor de promociones; `null` si no lo es. */
+export function linePackStockUnits(line: PackLine): number | null {
+  return resolveLinePackSize(line) > 1
+    ? Number(line.stock_units_consumed)
+    : null;
+}
+
 /**
  * Unidades de stock que mueve una PORCIÓN de una línea ya vendida.
  *

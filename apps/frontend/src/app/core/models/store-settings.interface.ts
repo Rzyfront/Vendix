@@ -670,6 +670,8 @@ export interface RestaurantSettings {
   hybrid_printing?: HybridPrintingSettings;
   /** QUI-1272 — spoken KDS announcements (AI voice). Missing/null resolves to off. */
   kds_voice_enabled?: boolean;
+  /** QUI-1457 — the KDS confirms «Iniciar» and «Listo» in a window. Missing/null resolves to ON. */
+  kds_confirm_status_change?: boolean;
   /**
    * QUI-1278 — products that are not prepared (water, soda) reach the KDS as
    * «Por entregar». Missing/null resolves to `'off'`. Virtual kitchen only.

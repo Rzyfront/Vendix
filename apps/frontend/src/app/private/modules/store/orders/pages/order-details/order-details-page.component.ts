@@ -360,6 +360,7 @@ import {
   OrderPaymentModalComponent,
   type OrderPendingPaymentPreset,
 } from '../../components/order-payment-modal/order-payment-modal.component';
+import { isPromotionCodeOrder, orderDiscountRows } from '../../utils/order-discount-rows.util';
 import { OrderCouponSectionComponent } from '../../components/order-coupon-section/order-coupon-section.component';
 import {
   CreditInvoiceModalComponent,
@@ -1830,6 +1831,7 @@ export class OrderDetailsPageComponent {
     }
     const pendingCode = (order.coupon?.code ?? order.coupon_code ?? '').trim();
     if (!pendingCode && order.coupon_id == null) return [];
+    if (isPromotionCodeOrder(order)) return [];
     const promoSum = (order.order_promotions ?? []).reduce(
       (sum, op) => sum + Number(op.discount_amount || 0),
       0,
@@ -1870,6 +1872,21 @@ export class OrderDetailsPageComponent {
             : null,
       },
     ];
+  });
+
+  /** V16 — cada descuento una sola vez, y entre todos suman lo que baja el total. */
+  readonly discountRows = computed(() => {
+    const order = this.order();
+    return orderDiscountRows(
+      {
+        subtotal: Number(order?.subtotal_amount) || 0,
+        discount: Number(order?.discount_amount) || 0,
+        tax: Number(order?.tax_amount) || 0,
+      },
+      this.appliedPromotions().map((p) => p.discount_amount),
+      this.appliedCoupons().map((c) => c.discount_applied),
+      !this.totalsBreakdown(),
+    );
   });
 
   readonly isApplyingCoupon = signal<boolean>(false);

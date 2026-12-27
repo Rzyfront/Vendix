@@ -252,6 +252,7 @@
 **/invoice-sections/invoice-section-aiu.component.spec.ts
 **/invoice-sections/invoice-section-aiu.logic.spec.ts
 **/invoicing-not-configured/invoicing-not-configured.component.spec.ts
+**/invoicing/components/managed-invoicing/managed-invoicing.component.spec.ts
 **/invoicing/components/support-documents/support-document-create.component.spec.ts
 **/invoicing/components/support-documents/support-document-detail.component.spec.ts
 **/invoicing/components/support-documents/support-document-list.component.spec.ts
@@ -317,6 +318,7 @@
 **/orders/pages/order-details/order-seller.util.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.receipt-serials.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.support-action.spec.ts
+**/orders/purchase-orders/pages/detail/purchase-order-due-rule.component.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-support-document-card.component.spec.ts
 **/orders/services/order-detail-sse.service.spec.ts
 **/orders/services/order-ticket.service.spec.ts
@@ -326,18 +328,23 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
+**/orders/utils/order-discount-rows.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
+**/organization/accounting/pages/payables/payables.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
 **/organization/inventory/pages/adjustments/**/*.spec.ts
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
+**/organization/invoicing/invoicing.component.spec.ts
+**/organization/invoicing/invoicing.routes.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
+**/organization/invoicing/pages/establishments/org-establishments.component.spec.ts
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
 **/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
@@ -357,6 +364,7 @@
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
+**/payroll/components/advances/advance-detail/advance-detail.component.spec.ts
 **/payroll/components/payroll-runs/payroll-item-detail/payroll-item-detail.component.spec.ts
 **/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
@@ -388,6 +396,7 @@
 **/pos/components/pos-checkout-shell/steps/pos-entrega-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.collector-mount.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
+**/pos/components/pos-checkout-shell/steps/pos-payment-step.station-deposit.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts
 **/pos/components/pos-custom-item-modal/pos-custom-item-modal.component.spec.ts
@@ -476,6 +485,7 @@
 **/products/pages/product-create-page/product-create-page.state-options.spec.ts
 **/products/products.component.url-filters.spec.ts
 **/products/utils/product-list-url.util.spec.ts
+**/products/utils/product-stock-display.util.spec.ts
 **/products/utils/product.utils.spec.ts
 **/products/utils/reserved-inventory-change.util.spec.ts
 **/products/utils/sale-unit-form.util.spec.ts
@@ -530,6 +540,7 @@
 **/reservations/utils/scheduler-booking.util.spec.ts
 **/restaurant-ops/kds/components/kds-elapsed/kds-elapsed.component.spec.ts
 **/restaurant-ops/kds/components/kds-item-ready.spec.ts
+**/restaurant-ops/kds/components/kds-status-confirm-modal/kds-status-confirm-modal.component.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.cancelled-units.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-detail-modal/kds-ticket-detail-modal.addons.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts
@@ -846,6 +857,7 @@
 **/store/vex/state/vex-suggestions.util.spec.ts
 **/store/vex/state/vex-voice-mode.spec.ts
 **/store/withholding-tax/components/official-concepts-modal.component.spec.ts
+**/store/withholding-tax/components/purchase-withholding-notice.component.spec.ts
 **/stores/components/store-create-modal/store-create-modal.component.spec.ts
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts
