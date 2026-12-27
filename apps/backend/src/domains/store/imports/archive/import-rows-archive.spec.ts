@@ -343,6 +343,14 @@ it('una tabla de un PDF leído sin IA cuyas filas nadie guardó no se carga (u6-
   w.rowOf('import_sources', source.id).ai_batches.push({ pages: [2], status: 'saved', mode: 'text', dedup_id, calls: 0 });
   await w.confirm(run);
   expect((await w.rowsOf(run, source)).map((r) => r.table_key)).toEqual(['ai-p1', 'p2']);
+
+  // A retry brings the table without the batches: its parent already answered for them.
+  await w.finish(run, 'completed');
+  const { archive_key, archive_version_id, archived_at, archive_rows_key } = w.rowOf('import_sources', source.id);
+  const child = w.run({ parent_run_id: run.id });
+  const copy = w.source(child, FILE, { s3_key: null, storage_status: 'deleted', ai_batches: null, archive_key, archive_version_id, archived_at, archive_rows_key });
+  w.mem.insert('import_tables', { id: BigInt(9998), run_id: child.id, store_id: child.store_id, source_id: copy.id, table_key: 'p2', target_key: 'products', is_manual: false, column_map: [] });
+  await expect(w.confirm(child)).resolves.toMatchObject({ status: 'queued' });
 });
 
 it('eliminar el original mientras se guardan sus filas no deja ninguna copia (u6-23)', async () => {

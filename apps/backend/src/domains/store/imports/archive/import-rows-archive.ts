@@ -370,9 +370,11 @@ export class ImportRowsArchive {
    * A table read from a document without the AI (`p3`, never `ai-p3`) leaves
    * its rows with {@link writeReadBatch} like any other. No lane reads them
    * yet: the one that connects `PdfTextTableExtractor` finds out here, before
-   * an import loads without a copy of what it read.
+   * an import loads without a copy of what it read. A retry and the part 2 of
+   * «Dividir» do not carry the batches: the import that read them answers.
    */
   async assertReadKept(run: ImportRowsRun, sources: readonly Pick<ImportRowsSource, 'id' | 'ai_batches'>[]): Promise<void> {
+    if (run.parent_run_id != null) return;
     const tables = await this.prisma.import_tables.findMany({
       where: { run_id: run.id, store_id: run.store_id, is_manual: false, table_key: { startsWith: 'p' } },
       select: { source_id: true, table_key: true },
@@ -381,6 +383,7 @@ export class ImportRowsArchive {
       const page = documentTablePage({ table_key, is_manual: false, locator: null });
       if (page === null) continue;
       const batches = batchesOf(sources.find((s) => s.id === source_id)?.ai_batches);
+      if (!batches.length && run.split_group_id) continue;
       if (batches.some((b) => b.status === 'saved' && b.pages.includes(page))) continue;
       throw new Error(`the rows read in table ${table_key} of source ${source_id} were not kept`);
     }
