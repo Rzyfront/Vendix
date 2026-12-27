@@ -18,6 +18,7 @@ import {
   promotionCandidateWindowWhere,
   promotionDateWindowWhere,
 } from './promotion-schedule.util';
+import { countCustomerPromotionUsage } from './promotion-usage.util';
 import { normalizePromotionDate } from './utils/promotion-date.util';
 
 /**
@@ -260,6 +261,33 @@ export class PromotionsService {
         isPromotionActiveOnWeekday(promo, clock.weekday) &&
         !(promo.usage_limit && promo.usage_count >= promo.usage_limit),
     );
+  }
+
+  /**
+   * QUI-1404 — promociones que este cliente ya usó hasta su límite: el motor no
+   * se las aplica al cobrar, así que la caja tampoco debe mostrarlas.
+   */
+  async getExhaustedForCustomer(
+    customerId: number,
+    excludeOrderId?: number | null,
+  ): Promise<number[]> {
+    const limited = await this.prisma.promotions.findMany({
+      where: {
+        state: { in: ['active', 'scheduled'] },
+        per_customer_limit: { gt: 0 },
+        ...promotionCandidateWindowWhere(new Date()),
+      },
+      select: { id: true, per_customer_limit: true },
+    });
+    const usage = await countCustomerPromotionUsage(
+      this.prisma,
+      limited.map((promo) => promo.id),
+      customerId,
+      excludeOrderId,
+    );
+    return limited
+      .filter((promo) => (usage.get(promo.id) ?? 0) >= Number(promo.per_customer_limit))
+      .map((promo) => promo.id);
   }
 
   /**

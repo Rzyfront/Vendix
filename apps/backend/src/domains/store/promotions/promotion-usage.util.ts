@@ -75,3 +75,33 @@ export async function syncOrderPromotionUsage(
     });
   }
 }
+
+/**
+ * Usos de cada promoción por un cliente, como los cuenta `per_customer_limit`:
+ * solo órdenes con descuento y ni canceladas ni reembolsadas. La orden que se
+ * está cobrando o editando no cuenta contra sí misma.
+ */
+export async function countCustomerPromotionUsage(
+  prisma: PromotionUsageTx,
+  promotionIds: number[],
+  customerId: number,
+  excludeOrderId?: number | null,
+): Promise<Map<number, number>> {
+  if (promotionIds.length === 0) return new Map();
+  const rows: Array<{ promotion_id: number; _count: { _all: number } }> =
+    await prisma.order_promotions.groupBy({
+      by: ['promotion_id'],
+      where: {
+        promotion_id: { in: promotionIds },
+        customer_id: customerId,
+        discount_amount: { gt: 0 },
+        // Una orden cancelada o reembolsada no consume el límite por cliente.
+        orders: { state: { notIn: ['cancelled', 'refunded'] } },
+        ...(excludeOrderId != null ? { order_id: { not: excludeOrderId } } : {}),
+      },
+      _count: { _all: true },
+    });
+  return new Map(
+    rows.map((row) => [Number(row.promotion_id), Number(row._count._all)]),
+  );
+}

@@ -51,6 +51,21 @@ export class PromotionsController {
     return this.response_service.success(result);
   }
 
+  /** Ids de las promociones que el cliente ya agotó (`per_customer_limit`). */
+  @Get('customer-exhausted')
+  @Permissions('store:promotions:read')
+  async getExhaustedForCustomer(
+    @Query('customer_id', ParseIntPipe) customerId: number,
+    @Query('exclude_order_id', new ParseIntPipe({ optional: true }))
+    excludeOrderId?: number,
+  ) {
+    const result = await this.promotions_service.getExhaustedForCustomer(
+      customerId,
+      excludeOrderId,
+    );
+    return this.response_service.success(result);
+  }
+
   @Get()
   @Permissions('store:promotions:read')
   async findAll(@Query() query: QueryPromotionsDto) {

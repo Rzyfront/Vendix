@@ -176,6 +176,16 @@ export class PosApiService {
       .pipe(share()));
   }
 
+  /** Promociones que el cliente ya agotó; la orden abierta no cuenta contra sí misma. */
+  getExhaustedPromotions(customerId: number, orderId: number | null): Observable<any> {
+    return this.http.get(`${this.apiUrl}/store/promotions/customer-exhausted`, {
+      params: {
+        customer_id: customerId,
+        ...(orderId != null ? { exclude_order_id: orderId } : {}),
+      },
+    });
+  }
+
   validateCoupon(
     code: string,
     cartSubtotal?: number,

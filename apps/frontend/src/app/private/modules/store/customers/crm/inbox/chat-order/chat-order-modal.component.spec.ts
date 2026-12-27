@@ -226,6 +226,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
   let addresses: Array<Record<string, unknown>>;
   let phone: string;
   let promotions: jasmine.Spy;
+  let exhausted: jasmine.Spy;
   let methods: jasmine.Spy;
   let optionGroups: jasmine.Spy;
   let searchProducts: jasmine.Spy;
@@ -270,6 +271,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     };
     methods = jasmine.createSpy('getEnabledMethods').and.returnValue(of(METHODS));
     promotions = jasmine.createSpy('getActivePromotions').and.returnValue(of({ data: [] }));
+    exhausted = jasmine.createSpy('getExhaustedPromotions').and.returnValue(of({ data: [] }));
     inbox = jasmine.createSpyObj('CrmInboxService', ['orderDraft', 'createOrder', 'createCustomer', 'linkCustomer']);
     inbox.orderDraft.and.returnValue(of(draftOf()));
     inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: false }));
@@ -318,7 +320,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
           useValue: { searchProducts, getPosStockScope: () => stockScope },
         },
         { provide: PosCashRegisterService, useValue: register },
-        { provide: PosApiService, useValue: { getActivePromotions: promotions } },
+        { provide: PosApiService, useValue: { getActivePromotions: promotions, getExhaustedPromotions: exhausted } },
         {
           provide: PosSaleUnitService,
           useValue: saleUnits,
@@ -901,6 +903,21 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     promotions.and.returnValue(of({ data: [] }));
     await press('promotions-failed');
     expect(all('promotions-failed').length).toBe(0);
+  });
+
+  it('QUI-1404: a promotion the customer used up is not in the total', async () => {
+    promotions.and.returnValue(
+      of({
+        data: [{
+          id: 9, name: 'Mil menos', priority: 0, is_auto_apply: true, state: 'active', rule_type: 'flat',
+          type: 'fixed_amount', value: 1000, scope: 'order', per_customer_limit: 1,
+        }],
+      }),
+    );
+    exhausted.and.returnValue(of({ data: [9] }));
+    await open();
+    expect(exhausted).toHaveBeenCalledWith(5, null);
+    expect(text('order-total')).toContain('51000');
   });
 
   it('equal products whose notes together are too long say it before creating', async () => {

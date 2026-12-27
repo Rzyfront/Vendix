@@ -196,6 +196,13 @@ export class PosCartService {
 
   readonly cartState = signal<CartState>(this.getInitialState());
   private activePromotions: any[] = [];
+  /** Promociones que un cliente ya agotó. Solo valen para ese cliente y esa orden. */
+  private readonly exhaustedPromotions = signal<{
+    customerId: number;
+    orderId: number | null;
+    ids: ReadonlySet<number>;
+  } | null>(null);
+  private exhaustedPromotionsSeq = 0;
   readonly loading = signal<boolean>(false);
   /** Listas de precios que esperan los precios del servidor (`applyTierToCartItems`). */
   private readonly pendingTiers = signal(0);
@@ -2902,6 +2909,7 @@ export class PosCartService {
           currentState.items.filter((item) => item.itemType !== 'custom'),
         );
         const rules = this.promotionRules();
+        const exhausted = this.exhaustedPromotionIds();
         const quotedIds = new Set<number>();
 
         // Todas las que aplican, en el orden del motor: menor prioridad y, si
@@ -2909,6 +2917,8 @@ export class PosCartService {
         const candidates: Array<{ discount: CartDiscount; items: CartItem[] }> = [];
         for (const promo of promotions) {
           if (!promo.is_auto_apply) continue;
+          // El cliente ya la usó hasta su límite: el servidor no la aplica.
+          if (exhausted.has(Number(promo.id))) continue;
 
           // Check min purchase
           if (promo.min_purchase_amount && subtotal < Number(promo.min_purchase_amount)) continue;
@@ -2969,9 +2979,18 @@ export class PosCartService {
           !currentState.repricedBeforeCharge ||
           Math.round(Math.abs(d.amount - applies.amount) * 100) <= 1;
         const saved = manualDiscounts.filter((d) => this.isSavedPromotion(d));
+        // La guardada que el cliente agotó en otra orden sale al volver a calcular.
+        const dropsSaved =
+          !!currentState.repricedBeforeCharge &&
+          saved.some(
+            (d) =>
+              exhausted.has(Number(d.promotion_id)) &&
+              !this.keepsSavedPromotion(d, promotions, currentState.items, quotedIds),
+          );
         if (
           currentState.linkedOrderId != null &&
           !currentState.hasUnsavedChanges &&
+          !dropsSaved &&
           saved.length > 0 &&
           manualDiscounts.length === currentState.appliedDiscounts.length &&
           promoDiscounts.every((applies) =>
@@ -3024,7 +3043,7 @@ export class PosCartService {
     const id = Number(saved.promotion_id);
     const promo = promotions.find((p) => Number(p.id) === id);
     if (!promo?.is_auto_apply) return true;
-    if (quotedIds.has(id)) return false;
+    if (quotedIds.has(id) || this.exhaustedPromotionIds().has(id)) return false;
     return (
       promo.scope === 'category' &&
       !items.some((item) => item.saved_category_promotion_id === id) &&
@@ -3037,6 +3056,48 @@ export class PosCartService {
   /** Promociones vigentes de la tienda: dicen a qué líneas va la de un código. */
   setActivePromotions(promotions: any[]): void {
     this.activePromotions = promotions ?? [];
+  }
+
+  /**
+   * QUI-1404 — consulta qué promociones ya agotó el cliente (`Límite por
+   * cliente`), solo si alguna vigente tiene ese límite. Emite si hay que volver
+   * a aplicar las promociones. Si falla, se cotiza como antes.
+   */
+  loadExhaustedPromotions(
+    promotions: any[],
+    customerId: number | null,
+    orderId: number | null,
+  ): Observable<boolean> {
+    const seq = ++this.exhaustedPromotionsSeq;
+    const had = (this.exhaustedPromotions()?.ids.size ?? 0) > 0;
+    const limited = (promotions ?? []).some(
+      (promo) => promo?.is_auto_apply && Number(promo.per_customer_limit) > 0,
+    );
+    if (!limited || !customerId) {
+      this.exhaustedPromotions.set(null);
+      return of(had);
+    }
+    return this.posApi.getExhaustedPromotions(customerId, orderId).pipe(
+      map((response: any) => {
+        // Otra consulta más reciente ya manda (cambió el cliente o la orden).
+        if (seq !== this.exhaustedPromotionsSeq) return false;
+        const list = response?.data ?? response;
+        const ids = new Set<number>((Array.isArray(list) ? list : []).map(Number));
+        this.exhaustedPromotions.set({ customerId, orderId, ids });
+        return had || ids.size > 0;
+      }),
+      catchError(() => of(had && seq === this.exhaustedPromotionsSeq)),
+    );
+  }
+
+  private exhaustedPromotionIds(): ReadonlySet<number> {
+    const known = this.exhaustedPromotions();
+    const { customer, linkedOrderId } = this.cartState();
+    return known &&
+      known.customerId === Number(customer?.id) &&
+      known.orderId === (linkedOrderId ?? null)
+      ? known.ids
+      : new Set();
   }
 
   /**
@@ -3272,9 +3333,10 @@ export class PosCartService {
   ): PromotionTierProgress[] {
     const items = this.cartState().items;
     const progress: PromotionTierProgress[] = [];
+    const exhausted = this.exhaustedPromotionIds();
 
     for (const promo of activePromotions ?? []) {
-      if (!promo?.is_auto_apply) continue;
+      if (!promo?.is_auto_apply || exhausted.has(Number(promo.id))) continue;
       if (promo.rule_type !== 'quantity_tiered') continue;
 
       const sortedTiers = (promo.promotion_quantity_tiers ?? [])

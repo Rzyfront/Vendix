@@ -447,8 +447,8 @@ export interface CartState {
   hasUnsavedChanges?: boolean;
   /**
    * QUI-1404 — la orden se abrió para editarla: antes de cobrar se guarda con
-   * `PUT /editor`, que vuelve a calcular las promociones. Las demás órdenes
-   * enlazadas se cobran por el total que ya tienen guardado.
+   * `PUT /editor`, que vuelve a calcular las promociones. En las demás órdenes
+   * enlazadas la pantalla conserva el total guardado mientras no cambien.
    */
   repricedBeforeCharge?: boolean;
   /**

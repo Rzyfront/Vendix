@@ -10,6 +10,7 @@ import {
   isPromotionActiveOnWeekday,
   promotionDateWindowWhere,
 } from '../promotion-schedule.util';
+import { countCustomerPromotionUsage } from '../promotion-usage.util';
 import {
   ActiveProductPromotion,
   ActivePromotionProductInput,
@@ -789,8 +790,15 @@ export class PromotionEngineService {
     // CP-ECOM-PROMO-UX-001 convergence-R5-N+1: batch per-customer usage
     // counts via a single `groupBy` instead of issuing one `count` per
     // candidate promo.
-    const customerUsageByPromotion = new Map<number, number>();
     const candidateIds = candidates.map((c) => Number(c.id));
+    const customerUsageByPromotion = customerId
+      ? await countCustomerPromotionUsage(
+          this.prisma,
+          candidateIds,
+          customerId,
+          excludeOrderId,
+        )
+      : new Map<number, number>();
     // Promociones que ESTA orden ya consumió (su parte de `usage_count`).
     const ownPromotionIds = new Set<number>();
     if (excludeOrderId != null && candidateIds.length > 0) {
@@ -799,28 +807,6 @@ export class PromotionEngineService {
         select: { promotion_id: true },
       });
       for (const r of own) ownPromotionIds.add(Number(r.promotion_id));
-    }
-    if (customerId && candidateIds.length > 0) {
-      const rows = await this.prisma.order_promotions.groupBy({
-        by: ['promotion_id'],
-        where: {
-          promotion_id: { in: candidateIds },
-          customer_id: customerId,
-          discount_amount: { gt: 0 },
-          // Una orden cancelada o reembolsada no consume el límite por cliente.
-          orders: { state: { notIn: ['cancelled', 'refunded'] } },
-          ...(excludeOrderId != null
-            ? { order_id: { not: excludeOrderId } }
-            : {}),
-        },
-        _count: { _all: true },
-      });
-      for (const row of rows) {
-        customerUsageByPromotion.set(
-          Number(row.promotion_id),
-          Number(row._count._all),
-        );
-      }
     }
 
     // Evaluate all candidates against current items

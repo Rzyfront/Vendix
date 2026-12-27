@@ -866,6 +866,30 @@ protected cartService = inject(PosCartService);
    * the existing loosely-typed promotions payload.
    */
   readonly activePromotions = signal<any[]>([]);
+
+  /**
+   * De quién se miran las promociones agotadas. Cambia con el cliente, la orden
+   * o la lista de promociones; el contador vuelve a consultar cuando se elige
+   * al mismo cliente para otra venta.
+   */
+  private readonly promotionCustomer = computed(
+    () => {
+      const { customer, linkedOrderId } = this.cartService.cartState();
+      return {
+        promotions: this.activePromotions(),
+        customerId: Number(customer?.id) || null,
+        orderId: linkedOrderId ?? null,
+        selection: this.cartService.customerSelectionCount(),
+      };
+    },
+    {
+      equal: (a, b) =>
+        a.promotions === b.promotions &&
+        a.customerId === b.customerId &&
+        a.orderId === b.orderId &&
+        a.selection === b.selection,
+    },
+  );
   couponCode = '';
   couponLoading = false;
 
@@ -1056,6 +1080,23 @@ protected cartService = inject(PosCartService);
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe();
         }
+      });
+
+    // Las que el cliente ya agotó no se cobran: se consultan al elegirlo y se
+    // vuelve a calcular si cambian lo que se muestra.
+    toObservable(this.promotionCustomer)
+      .pipe(
+        switchMap(({ promotions, customerId, orderId }) =>
+          this.cartService.loadExhaustedPromotions(promotions, customerId, orderId),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((changed) => {
+        if (!changed || this.cartService.cartState().items.length === 0) return;
+        this.cartService
+          .applyPromotions(this.activePromotions())
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe();
       });
 
     // Re-apply promotions when a line changes. Solo mira datos que

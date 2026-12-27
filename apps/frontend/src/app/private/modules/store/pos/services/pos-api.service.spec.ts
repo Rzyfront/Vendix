@@ -47,6 +47,15 @@ describe('PosApiService · promociones activas', () => {
     expect(last).toEqual({ data: [] });
   });
 
+  it('pide las agotadas del cliente sin contar la orden abierta', () => {
+    const next = jasmine.createSpy('next');
+    service.getExhaustedPromotions(99, 700).subscribe(next);
+    const request = http.expectOne((r) => r.url.endsWith('/store/promotions/customer-exhausted'));
+    expect(request.request.params.toString()).toBe('customer_id=99&exclude_order_id=700');
+    request.flush({ data: [5] });
+    expect(next).toHaveBeenCalledOnceWith({ data: [5] });
+  });
+
   it('un fallo no queda pegado: se puede volver a pedir', () => {
     const failed = jasmine.createSpy('error');
     service.getActivePromotions().subscribe({ error: failed });

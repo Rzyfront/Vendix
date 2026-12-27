@@ -259,6 +259,12 @@ export class ChatOrderCartService {
     }
   }
 
+  /** Promotions this customer used up; true when the prices have to be redone. */
+  async loadCustomerPromotions(customerId: number | null): Promise<boolean> {
+    if (!this.promotions) return false;
+    return firstValueFrom(this.cart.loadExhaustedPromotions(this.promotions, customerId, null));
+  }
+
   /**
    * Rebuilds the cart with the lines on screen. Lines that cannot be sold yet
    * stay out of it and say why. Every step of the cart is synchronous.

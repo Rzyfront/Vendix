@@ -840,6 +840,8 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
   };
   const summary = () => service.getCurrentState().summary;
 
+  const getExhaustedPromotions = jasmine.createSpy('getExhaustedPromotions');
+
   function setup(activePromo: unknown): void {
     localStorage.removeItem('vendix_pos_cart_1');
     TestBed.configureTestingModule({
@@ -848,7 +850,7 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
         ...cartProviders(null),
         PosCartService,
         PriceResolverService,
-        { provide: PosApiService, useValue: loose({ getActivePromotions: () => of([activePromo]) }) },
+        { provide: PosApiService, useValue: loose({ getActivePromotions: () => of([activePromo]), getExhaustedPromotions }) },
         { provide: PosProductService, useValue: loose({}) },
         { provide: PosStationBookingService, useValue: loose({}) },
         {
@@ -902,6 +904,26 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
     service.applyTierToCartItem('b', null).subscribe();
     TestBed.tick();
     expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
+  });
+
+  it('QUI-1404: al elegir un cliente que ya agotó la promoción, sale; al quitarlo, vuelve', () => {
+    getExhaustedPromotions.and.callFake((id: number) => of({ data: id === 99 ? [5] : [] }));
+    setup({ ...promo, per_customer_limit: 1 });
+    expect(summary().total).toBe(39700);
+
+    service.setCustomer({ id: 99, first_name: 'Ana' } as any).subscribe();
+    TestBed.tick();
+    expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 0, total: 40700 }));
+
+    service.setCustomer({ id: 8, first_name: 'Luis' } as any).subscribe();
+    TestBed.tick();
+    expect(summary().total).toBe(39700);
+
+    service.setCustomer({ id: 99, first_name: 'Ana' } as any).subscribe();
+    TestBed.tick();
+    service.setCustomer(null).subscribe();
+    TestBed.tick();
+    expect(summary().total).toBe(39700);
   });
 
   it('editar el precio recalcula la promoción en porcentaje', () => {

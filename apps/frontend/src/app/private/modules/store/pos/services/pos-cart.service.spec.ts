@@ -3817,6 +3817,44 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         });
       });
 
+      it('no muestra la que el cliente ya agotó, solo mientras sea ese cliente', async () => {
+        rules({ evaluation_strategy: 'stacking_groups' });
+        const limited = { ...cookiePromo, per_customer_limit: 1 };
+        const exhausted = jasmine.createSpy('getExhaustedPromotions').and.returnValue(of({ data: [5] }));
+        (TestBed.inject(PosApiService) as any).getExhaustedPromotions = exhausted;
+        const pick = (id: number | null) =>
+          firstValueFrom(service.setCustomer(id ? ({ id, first_name: 'Ana' } as any) : null));
+
+        await pick(99);
+        expect(await firstValueFrom(service.loadExhaustedPromotions([soapPromo, limited], 99, null))).toBeTrue();
+        expect(exhausted).toHaveBeenCalledOnceWith(99, null);
+        await firstValueFrom(service.applyPromotions([soapPromo, limited]));
+        expect(applied()).toEqual([[4, 3570]]);
+        expect(summary().total).toBe(37130);
+
+        await pick(8);
+        await firstValueFrom(service.applyPromotions([soapPromo, limited]));
+        expect(summary().total).toBe(36130);
+
+        // Sin cliente o sin promociones con límite no se consulta.
+        await firstValueFrom(service.loadExhaustedPromotions([limited], null, null));
+        await firstValueFrom(service.loadExhaustedPromotions([soapPromo], 8, null));
+        expect(exhausted).toHaveBeenCalledTimes(1);
+      });
+
+      it('la respuesta atrasada de otro cliente no reemplaza la del actual', () => {
+        const limited = { ...cookiePromo, per_customer_limit: 1 };
+        const replies: Record<number, Subject<unknown>> = { 1: new Subject(), 2: new Subject() };
+        (TestBed.inject(PosApiService) as any).getExhaustedPromotions = (id: number) => replies[id];
+        service.setCustomer({ id: 2, first_name: 'Ana' } as any).subscribe();
+        service.loadExhaustedPromotions([limited], 1, null).subscribe();
+        service.loadExhaustedPromotions([limited], 2, null).subscribe();
+        replies[2].next({ data: [5] });
+        replies[1].next({ data: [] });
+        service.applyPromotions([limited]).subscribe();
+        expect(applied()).toEqual([]);
+      });
+
       it('si dos comparten el producto, solo descuenta una', async () => {
         rules({ evaluation_strategy: 'stacking_groups' });
         await firstValueFrom(service.applyPromotions([
@@ -4065,6 +4103,20 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         await firstValueFrom(service.applyPromotions([tenPercent]));
         expect(summary().total).toBe(37130);
         expect(service.getCurrentState().hasUnsavedChanges).toBeFalse();
+      });
+
+      it('QUI-1404: al editar, sale la guardada que el cliente agotó en otra orden', async () => {
+        const limited = { ...cookiePromo, per_customer_limit: 1 };
+        (TestBed.inject(PosApiService) as any).getExhaustedPromotions = () => of({ data: [5] });
+        open(limited);
+        service.cartState.update((state) => ({
+          ...state, customer: { id: 99 } as any, repricedBeforeCharge: true,
+        }));
+        await firstValueFrom(service.loadExhaustedPromotions([limited], 99, 7));
+        await firstValueFrom(service.applyPromotions([limited]));
+        expect(service.getCurrentState().appliedDiscounts).toEqual([]);
+        expect(summary().total).toBe(40700);
+        expect(service.getCurrentState().hasUnsavedChanges).toBeTrue();
       });
 
       it('conserva la que se puso con código y la de categoría que no se puede recalcular', async () => {
