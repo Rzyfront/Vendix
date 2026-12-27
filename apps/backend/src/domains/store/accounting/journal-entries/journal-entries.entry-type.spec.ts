@@ -126,7 +126,9 @@ describe('Asiento manual de tipo «Ajuste» ($6)', () => {
     const [direct] = (resolver.withoutSourceWhere() as any).OR;
     expect(direct.OR[1].source_type.notIn).toContain('manual_journal_entry');
     // …y el filtro «Manual» lo trae.
-    expect(resolver.manualWhere().OR).toContainEqual({ source_type: 'manual_journal_entry' });
+    expect(resolver.manualWhere().OR).toContainEqual({
+      source_type: { in: ['manual_journal_entry', 'manual_opening', 'manual_closing'] },
+    });
   });
 
   it('un saldo inicial escrito como «Ajuste» lo sigue viendo el importador', async () => {
