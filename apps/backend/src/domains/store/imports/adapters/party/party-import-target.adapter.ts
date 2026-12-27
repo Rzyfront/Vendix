@@ -623,7 +623,11 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
         ? v2Outcome(item.id, 'reverted')
         : v2Outcome(item.id, 'not_applicable', 'not_found');
     }
-    if (item.action === 'linked') return this.revertLinked(item, ctx);
+    if (item.action === 'linked') {
+      const outcome = await this.revertLinked(item, ctx);
+      // Somebody already removed the link; what the row added is still there.
+      return outcome.reason === 'already_reverted' && this.withdrawsMore(item, effects) ? v2Outcome(item.id, 'reverted') : outcome;
+    }
     const creation =
       item.action === 'created' ||
       (this.party.updatedIsCreation === true && item.action === 'updated');

@@ -81,7 +81,7 @@ import {
   recomputeValidation,
   v2Outcome,
 } from './party-import-target.adapter';
-import { changedAddresses, customerAddressOf } from './party-written-address';
+import { changedAddresses, customerAddressOf, withAddedAddress } from './party-written-address';
 
 const syn = profileSynonyms('customers');
 
@@ -1121,7 +1121,8 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
 
   /**
    * Links the run created (`linked` items, §5.3.1 «retirar el vínculo creado
-   * si no tiene actividad»): gone → `already_reverted`; the customer was used
+   * si no tiene actividad»): gone → `already_reverted`, unless the address the
+   * run added is still there to be taken away; the customer was used
    * in this store → `used_downstream`; the link itself carries data someone
    * gave it here (price tier, CRM owner or stage, contact permissions…) →
    * `changed_after_import`.
@@ -1159,9 +1160,11 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     );
     const usedIds = new Set(used.map((signal) => signal.item_id));
     const own: LaterActivity[] = [];
+    const left = await withAddedAddress(probe.run, this.key, ids.filter((id) => !links.has(id)), ctx);
     for (const item of linked) {
       const link = links.get(item.entity_id as number);
       if (!link) {
+        if (left.has(item.entity_id as number)) continue;
         own.push({ item_id: item.id, reason: 'already_reverted' });
       } else if (link.edited && !usedIds.has(item.id)) {
         own.push({

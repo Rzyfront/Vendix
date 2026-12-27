@@ -85,10 +85,11 @@ import {
   type MembershipsImportTargetAdapter,
   membershipCollateralItems,
 } from './memberships-import-target.adapter';
-import { CUSTOMER_ADDRESS, hasIncompleteAddress, SUPPLIER_ADDRESS, withoutIncompleteAddress } from './party-existing-address';
+import { ADDRESS_TABLE, CUSTOMER_ADDRESS, hasIncompleteAddress, SUPPLIER_ADDRESS, withoutIncompleteAddress } from './party-existing-address';
 import type { PartyImportTargetAdapter } from './party-import-target.adapter';
 import {
   cellText,
+  customerAddressOf,
   type CustomerStart,
   customerStarts,
   CustomerTraces,
@@ -798,10 +799,16 @@ function customerBatches(rows: readonly ImportStagingRow[]): ImportStagingRow[][
 interface CustomersPage {
   /** The customer before the first attempt of the page. */
   startOf(id: number): CustomerStart;
+  /** The mark of the page kept it: it was there before the first attempt. */
+  known(id: number): boolean;
   /** Last user of the organization: a higher one is of the page. */
   user_id: number;
+  /** When each attempt of the page started. */
+  attempts: readonly string[];
   /** An earlier attempt was cut: what it saved is there, without an item. */
   retried: boolean;
+  /** Start of the customers the page touched that were there before it. */
+  starts: Map<number, CustomerStart>;
   /** Customers whose link already has its item. */
   linked: Set<number>;
   /** What the rows already answered added. */
@@ -815,12 +822,23 @@ const CONSENTS_NOT_SAVED: ImportRowIssue = {
   severity: 'warning',
 };
 
+/** The writer saves the permissions after the address: they may fail on their own. */
+const CONSENTS_FAILED: ImportRowIssue = {
+  field: 'contact_consent',
+  code: 'consent_not_saved',
+  message: 'Los permisos de contacto de la fila no se pudieron guardar. Revísalos en la ficha del cliente.',
+  severity: 'warning',
+};
+
 /** Customers (writer `CustomersBulkService.uploadCustomers`). */
 export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImportTargetAdapter> {
   override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
 
   /** Customers whose name, phone or email changed, or that joined the store, by run: announced once the page is saved. */
   private readonly changedContacts = new Map<string, Set<number>>();
+
+  /** Customers a cut page created and «Continuar» recognised, by load: their item is saved with the page. */
+  private readonly recognised = new WeakMap<ApplyCtx['snapshot'], Set<number>>();
 
   private readonly existing: CustomersExistingWriter;
 
@@ -917,6 +935,9 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
    */
   override async adoptCreated(interrupted: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
     const out = await super.adoptCreated(interrupted, ctx);
+    const created = this.recognised.get(ctx.snapshot) ?? new Set<number>();
+    for (const answer of out.values()) if (answer?.entity_id) created.add(answer.entity_id);
+    this.recognised.set(ctx.snapshot, created);
     const rows = interrupted.unmatched.filter((row) => !isEmptyValue(row.data.address_line_1) && !hasIncompleteAddress(row.data, CUSTOMER_ADDRESS));
     if (rows.length === 0) return out;
     const owners = await this.adapter.customersOfRun(rows, interrupted.matched.map(({ record_id }) => record_id), ctx);
@@ -962,6 +983,8 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     const records = await this.savedCustomers([...starts.keys()], ctx);
     const traces = await CustomerTraces.read(starts, ctx);
     const linked = new Set<number>();
+    /** Rows whose address is nowhere: not written, or moved by somebody to another street or city. */
+    const missing: typeof own = [];
     for (const { row, record_id } of own) {
       const start = starts.get(record_id);
       if (!start) continue;
@@ -971,10 +994,12 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         if (start.linked) out.set(row.id, null);
         continue;
       }
-      const { effects, address } = traces.take(record_id, row.data, 'exact');
+      const { effects, address } = traces.take(record_id, row.data);
       const links = !start.linked && !linked.has(record_id);
+      const nowhere = address === 'none' && !record.addresses.some((saved) => savedAddress(row.data, saved, 'place'));
+      if (nowhere && customerAddressOf(row.data)) missing.push({ row, record_id });
       // Linked without the address of the row, nor one it already had: somebody else brought it.
-      const alone = links && address === 'none' && !record.addresses.some((saved) => savedAddress(row.data, saved, 'place'));
+      const alone = links && nowhere;
       if (address === 'changed' || alone) out.set(row.id, null);
       else if (links || effects.length > 0) {
         if (links) linked.add(record_id);
@@ -989,18 +1014,24 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         out.set(row.id, result);
       }
     }
+    for (const { row, record_id } of missing) if (traces.left(record_id).length > 0) out.set(row.id, null);
     return out;
   }
 
-  /** Of `ids`, the customers this run created: what else it gives them goes with their own item. */
-  private async createdByRun(ids: readonly number[], ctx: ApplyCtx): Promise<Set<number>> {
+  /**
+   * Of `ids`, the customers this run created: what else it gives them goes
+   * with their own item. One a cut attempt of this page created has none yet.
+   */
+  private async createdByRun(ids: readonly number[], page: CustomersPage, ctx: ApplyCtx): Promise<Set<number>> {
     if (ids.length === 0) return new Set();
     const { run_id, store_id } = ctx.snapshot;
     const found = await ctx.tx.import_run_items.findMany({
       where: { run_id, store_id, entity: this.key, action: 'created', entity_id: { in: [...ids] } },
       select: { entity_id: true },
     });
-    return new Set(found.flatMap(({ entity_id }) => entity_id ?? []));
+    const unknown = page.retried ? ids.filter((id) => !page.known(id)) : [];
+    const cut = await createdInWindow(ctx.tx as unknown as ExistingRawClient, ctx, 'customers', unknown, page.attempts);
+    return new Set([...found.flatMap(({ entity_id }) => entity_id ?? []), ...cut]);
   }
 
   private async savedCustomers(ids: readonly number[], ctx: ApplyCtx): Promise<Map<number, SavedCustomer>> {
@@ -1029,6 +1060,23 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
       if (index > 0 && this.outOfTime(ctx)) this.leaveForRetry(batch, results);
       else await this.writeBatch(batch, options, ctx, results, page);
     }
+    if (page.retried) await this.claimMoved(rows, ctx, results, page);
+  }
+
+  /**
+   * Somebody moved to another street or city the address a cut attempt had
+   * added, so the writer has just added it again. The first one goes with the
+   * row too: the undo finds it changed and leaves the customer as it is.
+   */
+  private async claimMoved(rows: readonly ImportStagingRow[], ctx: ApplyCtx, results: RowResults, page: CustomersPage): Promise<void> {
+    const traces = await CustomerTraces.read(page.starts, ctx, page.effects);
+    const done = new Set<number>();
+    for (const result of rows.flatMap((row) => results.get(row.id) ?? [])) {
+      const id = result.entity_id;
+      if (!id || done.has(id) || !result.effects?.some((effect) => effect.ref_table === ADDRESS_TABLE)) continue;
+      done.add(id);
+      result.effects = [...result.effects, ...traces.left(id)];
+    }
   }
 
   /** How the customers of `rows` were before the first attempt of the page. */
@@ -1036,10 +1084,14 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     const originals = (ctx as Partial<ImportApplyPageCtx>).options?.originals;
     const now = await customerStarts([...rows.flatMap((row) => (row.existing_id ? [Number(row.existing_id)] : [])), 0], ctx);
     const { user_id } = await this.watermark(ctx);
+    const attempts = await pageAttempts(rows[0].table_id, ctx);
     return {
       startOf: (id) => startOf(originals, id) ?? now.get(id) ?? { ...(now.get(0) as CustomerStart), linked: true },
+      known: (id) => startOf(originals, id) !== null,
       user_id,
-      retried: (await pageAttempts(rows[0].table_id, ctx)).length > 1,
+      attempts,
+      retried: attempts.length > 1,
+      starts: new Map(),
       linked: new Set(),
       effects: [],
     };
@@ -1085,9 +1137,14 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
       const id = result && result.status !== 'failed' && result.status !== 'created' ? (result.id ?? row.existing_id) : null;
       return id && id <= page.user_id ? [Number(id)] : [];
     });
-    const ofRun = await this.createdByRun(touched, ctx);
+    const ofRun = await this.createdByRun(touched, page, ctx);
     const starts = new Map(touched.filter((id) => !ofRun.has(id)).map((id) => [id, page.startOf(id)]));
+    starts.forEach((start, id) => page.starts.set(id, start));
     const traces = await CustomerTraces.read(starts, ctx, page.effects);
+    const withoutConsents = await this.consentsNotSaved(
+      ready.flatMap(({ row, prepared }) => (written.get(prepared.row_number)?.status === 'skipped' && row.existing_id ? [row] : [])),
+      ctx,
+    );
     const reported = new Set<number>();
     for (const { row, prepared } of ready) {
       const result = written.get(prepared.row_number);
@@ -1125,8 +1182,7 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
       const start = id === null ? undefined : starts.get(id);
       // The address and the permissions are not columns of the customer: without
       // their effects the undo would leave them there (u6-35).
-      const { effects } =
-        id !== null && start ? traces.take(id, row.data, result.status === 'updated' ? 'added' : page.retried ? 'exact' : 'none') : { effects: [] };
+      const { effects } = id !== null && start ? traces.take(id, row.data) : { effects: [] };
       page.effects.push(...effects);
       const added = effects.length > 0 ? { effects } : {};
       // The link of a customer this page created goes with its own item. One a
@@ -1137,14 +1193,32 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         page.linked.add(id);
         out.push({ row_id, status: 'updated', entity_id: id, item_action: 'linked', ...added });
       }
-      const warnings = result.status === 'skipped' && result.message ? { warnings: [result.message] } : {};
+      const said = {
+        ...(result.status === 'skipped' && result.message ? { warnings: [result.message] } : {}),
+        ...(withoutConsents.has(row.id) ? { notices: [CONSENTS_FAILED] } : {}),
+      };
+      // Another row of a customer the cut attempt created and «Continuar»
+      // recognised: this answer is saved first, and its item is the one of the creation.
+      const creation = id !== null && this.recognised.get(ctx.snapshot)?.has(id) ? { item_action: 'created' as const } : {};
       out.push(
         id !== null && (result.status === 'updated' || (effects.length > 0 && !links))
-          ? { row_id, status: 'updated', entity_id: id, ...(links ? {} : added), ...warnings }
-          : { row_id, status: 'skipped', ...(result.message ? { warnings: [result.message] } : {}) },
+          ? { row_id, status: 'updated', entity_id: id, ...creation, ...(links ? {} : added), ...said }
+          : { row_id, status: 'skipped', ...said },
       );
       results.set(row.id, out);
     }
+  }
+
+  /** Rows whose permissions are not the ones of the customer after the writer answered with a warning. */
+  private async consentsNotSaved(rows: readonly ImportStagingRow[], ctx: ApplyCtx): Promise<Set<number>> {
+    const asking = rows.filter((row) => Object.values(consentCells(row.data)).some((value) => value !== undefined));
+    const records = await this.savedCustomers(asking.map((row) => Number(row.existing_id)), ctx);
+    return new Set(
+      asking.flatMap((row) => {
+        const record = records.get(Number(row.existing_id));
+        return record && !savedConsents(row.data, record) ? [row.id] : [];
+      }),
+    );
   }
 }
 
@@ -1286,10 +1360,12 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
       ]);
     }
   }
-  /** Another address for each supplier whose row brings one it does not have, by row. */
+
+  /** Another address for each supplier whose row brings one it does not have, by row; of two rows of one supplier, the last. */
   private async moveSuppliers(wanted: readonly { row_id: number; supplier_id: number; address: WrittenAddress }[], ctx: ApplyCtx): Promise<Map<number, ImportApplyRowEffect>> {
     const out = new Map<number, ImportApplyRowEffect>();
-    for (const { row_id, supplier_id, address } of await suppliersToMove(wanted, ctx)) out.set(row_id, await moveSupplier(supplier_id, address, ctx));
+    const last = new Map(wanted.map((move) => [move.supplier_id, move]));
+    for (const { row_id, supplier_id, address } of await suppliersToMove([...last.values()], ctx)) out.set(row_id, await moveSupplier(supplier_id, address, ctx));
     return out;
   }
 }

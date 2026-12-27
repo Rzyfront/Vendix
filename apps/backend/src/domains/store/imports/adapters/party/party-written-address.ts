@@ -164,7 +164,7 @@ export interface CustomerStart {
 /** What a row left in a customer the store, or a sister store, already had. */
 export interface CustomerTrace {
   effects: ImportApplyRowEffect[];
-  /** `changed`: there is one in its street and city that is not what the row says. */
+  /** `changed`: the one in its street and city, in `effects` too, is not what the row says. */
   address: 'added' | 'changed' | 'none';
 }
 
@@ -238,24 +238,53 @@ export class CustomerTraces {
   }
 
   /**
-   * What the row of `data` left. `how` it looks for its address: `added`, the
-   * writer just said it added one; `exact`, an earlier attempt may have, so
-   * only one that says exactly what the row says is its own; `none`, it did not.
+   * What the row of `data` left, whatever the writer said of it: it answers
+   * «ya registrada» of an address an earlier attempt added, and only a warning
+   * when it added it and the permissions failed. One in its street and city
+   * that says something else was changed by somebody: it goes in the effects
+   * so the undo sees it and does not touch it (`changedAddresses`).
    */
-  take(customerId: number, data: Data, how: 'added' | 'exact' | 'none'): CustomerTrace {
+  take(customerId: number, data: Data): CustomerTrace {
     const consents = (this.consents.get(customerId) ?? []).splice(0).map((id) => collateralEffect(CONSENT_TABLE, id));
-    const written = how === 'none' ? null : customerAddressOf(data);
+    const written = customerAddressOf(data);
     if (!written) return { effects: consents, address: 'none' };
     const mine = this.addresses.get(customerId) ?? [];
     const near = mine.filter((stored) => nameKey(stored.address_line1) === nameKey(written.address_line1) && nameKey(stored.city) === nameKey(written.city));
-    const own = near.find((stored) => isWritten(stored, written)) ?? (how === 'added' ? near[0] : undefined);
-    if (!own) return { effects: consents, address: near.length > 0 ? 'changed' : 'none' };
+    const exact = near.find((stored) => isWritten(stored, written));
+    const own = exact ?? near[0];
+    if (!own) return { effects: consents, address: 'none' };
     mine.splice(mine.indexOf(own), 1);
-    return { effects: [collateralEffect(ADDRESS_TABLE, own.id), ...consents], address: 'added' };
+    return { effects: [collateralEffect(ADDRESS_TABLE, own.id), ...consents], address: exact ? 'added' : 'changed' };
+  }
+
+  /**
+   * Addresses of the customer no row took, once every row of the page asked: of
+   * a cut page, one somebody moved to another street or city, or added by hand.
+   * Nothing tells them apart (`addresses` keeps no date).
+   */
+  left(customerId: number): ImportApplyRowEffect[] {
+    return (this.addresses.get(customerId) ?? []).map(({ id }) => collateralEffect(ADDRESS_TABLE, id));
   }
 }
 
 // ─── Undo ───────────────────────────────────────────────────────────────────
+
+/** Of `customerIds`, the ones with an address this run added still there. */
+export async function withAddedAddress(run: Pick<PosteriorActivityProbe['run'], 'run_id' | 'store_id'>, entity: string, customerIds: readonly number[], ctx: RevertCtx): Promise<Set<number>> {
+  if (customerIds.length === 0) return new Set();
+  const { run_id, store_id } = run;
+  const found = await importScopedQueryRaw<{ entity_id: number }[]>(
+    ctx.tx as never,
+    importScopedSql`
+      SELECT DISTINCT i."entity_id"::int AS entity_id
+      FROM "import_run_items" i
+      JOIN "import_run_effects" f ON f."item_id" = i."id" AND f."kind" = ${COLLATERAL_EFFECT_KIND} AND f."ref_table" = ${ADDRESS_TABLE}
+      JOIN "addresses" d ON d."id" = f."ref_id" AND ${tenantSql({ store_id }, 'd')}
+      WHERE i."run_id" = ${run_id} AND ${tenantSql({ store_id }, 'i')} AND i."entity" = ${entity}
+        AND i."action" = 'linked' AND i."entity_id" = ANY(${[...new Set(customerIds)]}::int[])`,
+  );
+  return new Set(found.map(({ entity_id }) => Number(entity_id)));
+}
 
 /** What a row makes of an address, by target. */
 export type AddressOf = (data: Data) => WrittenAddress | null;
