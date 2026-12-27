@@ -960,7 +960,8 @@ const GROUP_ITEM_MS = 1_000;
 export function importRevertTxOptions(unit: Pick<ImportRevertUnit, 'items' | 'kind'>): ImportTransactionOptions {
   const { accountingTable, revertItem } = IMPORT_LIMITS.tx;
   // Undoing the last historical entry also brings back up to 500 initial loads (§6.5.1).
-  if (unit.kind === 'target' || unit.items.some((i) => i.target === 'journal_entries')) return accountingTable;
+  // One opening balance is one record with every line of its entry, up to 50,000 (u5-37).
+  if (unit.kind === 'target' || unit.items.some((i) => i.target === 'journal_entries' || i.target === 'opening_balances')) return accountingTable;
   return {
     ...revertItem,
     timeout: Math.min(accountingTable.timeout, revertItem.timeout + (unit.items.length - 1) * GROUP_ITEM_MS),
@@ -1311,6 +1312,14 @@ export function isRevertSerializationFailure(error: unknown): boolean {
   }
   return false;
 }
+
+/**
+ * `P2028`: the transaction ran out of time (it waited for somebody else) or
+ * could not start, and nothing of it stayed. The load repeats it too
+ * (`TRANSIENT_PRISMA_CODES`). The new attempt reads the items again, so one
+ * that did get undone is not undone twice.
+ */
+const isExpiredTransaction = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'P2028';
 
 const unwrapHandlerError = (error: unknown): { target: ImportTargetKey | null; cause: unknown } =>
   error instanceof ImportRevertHandlerError
@@ -1884,7 +1893,7 @@ export class ImportRevertEngine {
 
   /**
    * Undoes one unit in its own Serializable transaction (§9.3), retried on
-   * `P2034` / numbering `P2002` with the backoff of `IMPORT_LIMITS` through
+   * `P2034` / `P2028` / numbering `P2002` with the backoff of `IMPORT_LIMITS` through
    * the ONE retry loop of u3-02 (`withEntryReversalRetry`, which also mints
    * the proof accounting handlers need). Never throws for an item: a rollback
    * leaves it `blocked` with its reason, anything else `failed`. Only a lost
@@ -1902,7 +1911,7 @@ export class ImportRevertEngine {
             return await this.tx.serializable((tx) => this.revertInTx(tx, unit.items, { ...c, attempt: proof }), options);
           } catch (error) {
             const { cause } = unwrapHandlerError(error);
-            if (!isEntryReversalRetryable(error) && isRevertSerializationFailure(cause)) {
+            if (!isEntryReversalRetryable(error) && (isRevertSerializationFailure(cause) || isExpiredTransaction(cause))) {
               throw new ImportRevertSerializationError(cause);
             }
             throw error;
