@@ -33,6 +33,7 @@ import type {
 import { IMPORT_ENABLED_SCOPE, importUndoWindowOpen } from '../../contracts/import-decisions';
 import {
   IMPORT_TARGET_PERMISSIONS,
+  importTargetEnabled,
   IMPORT_UNDOABLE_STATUSES,
   type ImportDecisionOption,
   type ImportReplacedBy,
@@ -387,7 +388,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
               WHERE a."id" = e."source_id" AND a."organization_id" = e."organization_id" AND a."adjustment_type"::text = 'initial_load')))
           AND NOT EXISTS (SELECT 1 FROM "import_run_effects" f
             WHERE f."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'f')}
-              AND ((f."kind" = 'accounting_entry' AND f."ref_id" = e."id")
+              AND ((f."kind" = 'accounting_entry' AND f."ref_table" = 'accounting_entries' AND f."ref_id" = e."id")
                 OR (f."kind" = 'inventory_adjustment' AND f."ref_id" = e."source_id" AND e."source_type" = 'inventory.adjusted')))`,
     );
     if (found.length === 0) return { entry_ids: [], amounts: [] };
@@ -421,9 +422,11 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   /**
    * D17 (§6.4): stock or portfolio in the run and a balance that may already
    * include them, in the run or live in the books. `null`: nothing to ask,
-   * they post their entries.
+   * they post their entries. Until its phase turns the opening balances on
+   * (§16.1) nobody is asked: the initial stock keeps its entries (§18.4.2).
    */
   async subledgersCard(tenant: Tenant, run_id: number): Promise<SubledgersCard | null> {
+    if (!importTargetEnabled(this.key)) return null;
     const db = this.base();
     const store = { store_id: tenant.store_id };
     const tables = await query<{ id: string; target_key: string | null; movement: string | null; column_map: unknown }>(
@@ -445,7 +448,6 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     if (excluded && stock.length === 0) return null;
 
     const entity_id = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
-    const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
     let codes: string[] | null = null;
     let subject = 'run';
     const balance = excluded ? null : await balanceOfRun(db, this.reader, tenant.store_id, run_id);
@@ -466,6 +468,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       );
       codes = found.map((c) => c.code);
     }
+    const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
     const tops: string[] = [];
     for (const key of SUBLEDGER_KEYS) {
       const { account, configured_code } = await mappedAccount(this.mappings, tenant, entity_id, key, accounts);

@@ -85,15 +85,19 @@ export function isBelow(code: string, above: string, parentOf: (code: string) =>
  * 1. it is one of them → that one;
  * 2. only one hangs from it → that one («1435 se compara con 143505»);
  * 3. several or none → `asks`, until `chosen` names a leaf or {@link NOT_IN_FILE}.
+ * `empty`: leaves the file brings at zero. They answer for an account when no
+ * leaf with a balance does, and are offered when the person has to say it.
  */
 export function attributeRecorded(
   recorded: readonly RecordedAmount[],
   leaves: Iterable<string>,
   parentOf: (code: string) => string | null | undefined,
   chosen: (code: string) => string | null | undefined,
+  empty: readonly string[] = [],
 ): RecordedAccount[] {
   const file = [...new Set(leaves)].sort();
-  const known = new Set(file);
+  const all = [...new Set([...file, ...empty])].sort();
+  const known = new Set(all);
   const byCode = new Map<string, RecordedAmount[]>();
   for (const amount of recorded) {
     if (amount.net.isZero()) continue;
@@ -107,8 +111,10 @@ export function attributeRecorded(
       sources: new Set(amounts.map((a) => a.source)),
     };
     if (known.has(code)) return { ...own, options: [], leaf: code, how: 'same' };
-    const options = file.filter((leaf) => isBelow(leaf, code, parentOf));
-    if (options.length === 1) return { ...own, options, leaf: options[0], how: 'only_below' };
+    const below = file.filter((leaf) => isBelow(leaf, code, parentOf));
+    const options = all.filter((leaf) => isBelow(leaf, code, parentOf));
+    const only = below.length === 1 ? below[0] : options.length === 1 ? options[0] : null;
+    if (only) return { ...own, options, leaf: only, how: 'only_below' };
     const answer = chosen(code);
     if (answer === NOT_IN_FILE) return { ...own, options, leaf: null, how: 'absent' };
     if (answer && options.includes(answer)) return { ...own, options, leaf: answer, how: 'chosen' };

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
-import type { ImportStagingRow } from '../../contracts/imports-contract';
+import { importTargetEnabled, type ImportStagingRow } from '../../contracts/imports-contract';
 import { NOT_IN_FILE, attributeRecorded, isBelow, type RecordedAmount } from './double-count.rule';
+import { OpeningBalancesImportTarget } from './opening-balances.import-target';
 import {
   OPENING_SIDE_ISSUE,
   OPENING_VALUES,
@@ -199,11 +200,38 @@ describe('u3-12 · doble conteo del balance que llega después (§6.4)', () => {
     expect([...p.rows.values()].filter((r) => r.action === 'create')).toHaveLength(1);
   });
 
+  it('el archivo trae la cuenta en cero: lo registrado sale con su propia línea y la cuenta queda en 0', () => {
+    const file = [dc('143505', 0), dc('110505', 500), dc('370505', null, 500)];
+    const extra = {
+      recorded: [recorded('1435', 120), recorded('370505', -120)],
+      decisions: { [DOUBLE]: OPENING_VALUES.discount },
+    };
+    const p = plan(file, { ...extra, decisions: answerSides(file, extra) });
+    expect([p.pending, p.table_errors]).toEqual([null, []]);
+    expect(lines(p).sort()).toEqual([['110505', 500, 0], ['143505', 0, 120], ['370505', 0, 380]]);
+    expect(messages(p)[0]).toEqual([expect.stringContaining('El archivo trae 0')]);
+  });
+
+  it('entre una subcuenta en cero y otra con saldo, responde la que tiene saldo', () => {
+    const [only] = attributeRecorded([recorded('1435', 120)], ['143510'], () => null, () => null, ['143505']);
+    expect(only).toMatchObject({ leaf: '143510', how: 'only_below' });
+  });
+
   it('la cuenta se ubica por el plan, no por un código fijo', () => {
     const parents: Record<string, string> = { '1499': '1435', '1435': '14' };
     expect([isBelow('143505', '1435', () => null), isBelow('1435', '1435', () => null), isBelow('1499', '1435', (c) => parents[c]), isBelow('110505', '1435', () => null)]).toEqual([true, false, true, false]);
     // Entries that cancel each other leave nothing to place.
     expect(attributeRecorded([recorded('1435', 0)], ['143505'], () => null, () => null)).toEqual([]);
+  });
+});
+
+describe('u3-12 · D17 antes de su fase (§16.1, §18.4.2)', () => {
+  it('con los saldos iniciales sin encender no pregunta nada ni lee la base', async () => {
+    const unread = new Proxy({}, { get: () => { throw new Error('leyó la base'); } });
+    const card = (OpeningBalancesImportTarget.prototype.subledgersCard as (...args: unknown[]) => Promise<unknown>)
+      .call(Object.assign(Object.create(OpeningBalancesImportTarget.prototype), { key: 'opening_balances', prisma: unread }), { store_id: 1, organization_id: 1 }, 1);
+    expect(importTargetEnabled('opening_balances')).toBe(false);
+    await expect(card).resolves.toBeNull();
   });
 });
 

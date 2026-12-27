@@ -8,6 +8,7 @@ import type { AccountMappingService } from '../../../accounting/account-mappings
 import type { FiscalPeriodsService } from '../../../accounting/fiscal-periods/fiscal-periods.service';
 import {
   ENTRY_TOTAL_MAX,
+  OPENING_SOURCE_TYPE,
   findExistingOpenings,
   isEntryNumberConflict,
   type ImportedJournalLine,
@@ -420,6 +421,10 @@ export interface PortfolioDeps {
 }
 
 const SUBLEDGERS = 'opening_includes_subledgers';
+const BALANCE_NOT_POSTED =
+  'Dijiste que tus saldos contables ya incluyen esta cartera, pero no hay ningún balance publicado: carga primero el balance y vuelve a cargar esta tabla';
+const DISCOUNTED_NOTICE =
+  'Tus saldos iniciales se cargaron descontando esta cartera: si la deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 
 interface Evaluation {
   plan: PortfolioPlan;
@@ -677,6 +682,11 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       const question = await this.deps.opening?.()?.subledgersCard(tenant, info.run_id);
       if (question) throw new ImportTableError('decision_required', question.details.message);
     }
+    // «Sí» counts on a balance that has them: without it they would be in no books at all.
+    if (loads && !posts) {
+      const openings = await findExistingOpenings(tx, { organization_id: tenant.organization_id, accounting_entity_id: entity_id });
+      if (!openings.some((o) => o.status === 'posted')) throw new ImportTableError('IMPORT_ROW_INVALID', BALANCE_NOT_POSTED);
+    }
     if (loads && posts && cutoff.period_id === null && !waiting) {
       throw new ImportTableError('IMPORT_ROW_INVALID', `Ningún periodo abierto cubre el ${formatDay(cutoff.date)}: créalo en Contabilidad → Periodos y vuelve a cargar`);
     }
@@ -839,8 +849,26 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     return sharedRevertPermissions(db, this.key, run, undoing);
   }
 
-  revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
-    return sharedRevertNotices(db, run, undoing);
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+    const shared = await sharedRevertNotices(db, run, undoing);
+    return (await this.wasDiscounted(db, run, undoing)) ? [...shared, DISCOUNTED_NOTICE] : shared;
+  }
+
+  /** Whether a live opening balance was loaded later without what these entries already had (§6.4). */
+  private async wasDiscounted(db: Db, run: { id: number; store_id: number }, item_ids: readonly number[]): Promise<boolean> {
+    if (item_ids.length === 0) return false;
+    const [found] = await query<{ discounted: boolean }>(
+      db,
+      importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_run_items" i
+          JOIN "accounting_entries" e ON e."organization_id" = i."organization_id" AND e."id" = (i."receipt" ->> 'opening_entry_id')::int
+          JOIN "accounting_entries" b ON b."organization_id" = e."organization_id" AND b."accounting_entity_id" = e."accounting_entity_id"
+            AND b."source_type" = ${OPENING_SOURCE_TYPE} AND b."status" = 'posted' AND b."id" > e."id"
+          JOIN "import_decisions" d ON d."organization_id" = b."organization_id" AND d."run_id" = b."source_id"
+            AND d."kind" = 'opening_double_count' AND d."status" = 'resolved' AND d."chosen" ->> 'value' = ${OPENING_VALUES.discount}
+          WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')}
+            AND i."id" = ANY(${item_ids.map(BigInt)}::bigint[])) AS discounted`,
+    );
+    return !!found?.discounted;
   }
 
   async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<RevertOutcome[]> {

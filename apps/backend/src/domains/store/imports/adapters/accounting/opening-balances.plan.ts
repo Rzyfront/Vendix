@@ -597,9 +597,11 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
   if (!signed) return finish();
 
   // Rows without a balance have nothing to load.
+  const empty: Parsed[] = [];
   const withBalance = live.filter((p) => {
     if (!p.net.isZero() || p.outcome.issues.some((i) => i.severity === 'error')) return true;
     skip(p, 'zero_balance', 'Saldo en cero: no se carga.');
+    empty.push(p);
     return false;
   });
   const contrary = checkAccounts(withBalance, input);
@@ -613,7 +615,7 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
 
   const brought = resultAccounts(withBalance, input, add, skip);
   roundingNotice(brought, columns, accounts, notices);
-  const counted = doubleCount(brought, input, add, skip);
+  const counted = doubleCount(brought, usableEmpty(empty, input), input, add, skip);
   const loading = counted.rows;
   const lines: OpeningLine[] = loading.filter((p) => !p.net.isZero()).map((p) => ({
     row_id: p.row.id,
@@ -1047,12 +1049,20 @@ interface Counted {
   absent: RecordedAccount[];
 }
 
+/** Rows at zero whose account could take what is recorded out of it. */
+function usableEmpty(rows: readonly Parsed[], input: OpeningPlanInput): Parsed[] {
+  if (!input.recorded?.length) return [];
+  const probes = rows.filter((p) => p.code !== null && !isResult(p)).map((p) => ({ row: p, probe: { ...p, outcome: { ...p.outcome, issues: [] as ImportRowIssue[] } } }));
+  checkAccounts(probes.map((p) => p.probe), input);
+  return probes.filter((p) => p.probe.outcome.issues.length === 0).map((p) => p.row);
+}
+
 /**
  * The balance came after the entries of the initial stock or of the opening
  * portfolio: loading it whole counts them twice. «Descontar» loads only what
  * is missing in each leaf, so every subtree ends as the file says.
  */
-function doubleCount(rows: Parsed[], input: OpeningPlanInput, add: AddCard, skip: (p: Parsed, code: string, message: string) => void): Counted {
+function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPlanInput, add: AddCard, skip: (p: Parsed, code: string, message: string) => void): Counted {
   const recorded = (input.recorded ?? []).filter((r) => !r.net.isZero());
   if (recorded.length === 0 || rows.length === 0) return { rows, lines: [], absent: [] };
   const { accounts, decisions } = input;
@@ -1063,6 +1073,7 @@ function doubleCount(rows: Parsed[], input: OpeningPlanInput, add: AddCard, skip
     balance.map((r) => r.code),
     (code) => accounts.get(code)?.parent_code,
     (code) => decisions[importDecisionKey(DOUBLE_COUNT, doubleCountColumn(code))],
+    empty.map((p) => p.code as string),
   );
   const leaves = compareLeaves(attributed, balance);
   const what = [
@@ -1119,6 +1130,11 @@ function doubleCount(rows: Parsed[], input: OpeningPlanInput, add: AddCard, skip
     third_party_tax_id: l.third_party_tax_id,
     third_party_name: l.third_party_name,
   }));
+  // The file says zero: what is recorded comes out with a line of its own.
+  for (const { code, recorded: already, file } of leaves) {
+    const head = file.isZero() && !rows.some((p) => p.code === code) ? empty.find((p) => p.code === code) : undefined;
+    if (head) skip(head, 'already_recorded', `El archivo trae 0 y ya hay ${signed(already)} registrados: se descuentan para que la cuenta quede en 0.`);
+  }
   const kept: Parsed[] = [];
   const emptied: Parsed[] = [];
   for (const { row, net } of taken.rows) {

@@ -42,6 +42,15 @@ import {
   type ImportRevertJobData,
   type ImportRevertRequest,
 } from '../../revert/import-revert.service';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { InventoryAdjustmentsService } from '../../../inventory/adjustments/inventory-adjustments.service';
+import { CostingMethodResolverService } from '../../../inventory/shared/services/costing-method-resolver.service';
+import { CostingService } from '../../../inventory/shared/services/costing.service';
+import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
+import { InventoryTransactionsService } from '../../../inventory/transactions/inventory-transactions.service';
+import { ImportStockEntryCheck } from '../../accounting/import-stock-entry.check';
+import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
+import { InventoryAdjustmentsImportTargetsRegistrar } from '../inventory-adjustments-import-targets.registrar';
 import { ImportRowOutcomesService } from '../../outcomes/import-row-outcomes.service';
 import { importDecisionKey } from '../../staging/staging.types';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
@@ -116,7 +125,7 @@ interface SpecStore {
 }
 type Row = Record<string, unknown>;
 interface Sheet {
-  target: 'opening_balances' | 'chart_of_accounts' | 'receivables_opening' | 'payables_opening';
+  target: 'opening_balances' | 'chart_of_accounts' | 'receivables_opening' | 'payables_opening' | 'inventory_adjustments' | 'products';
   rows: Row[];
   /** Text of the date of the document. */
   date?: string | null;
@@ -126,6 +135,7 @@ type Choice = string | ((card: OpeningCard) => string);
 const balance = (rows: Row[], date: string | null = CUTOFF): Sheet => ({ target: 'opening_balances', rows, date });
 const receivables = (rows: Row[], date: string | null = CUTOFF): Sheet => ({ target: 'receivables_opening', rows, date });
 const payables = (rows: Row[], date: string | null = CUTOFF): Sheet => ({ target: 'payables_opening', rows, date });
+const stock = (rows: Row[]): Sheet => ({ target: 'inventory_adjustments', rows });
 const chart = (rows: Row[]): Sheet => ({ target: 'chart_of_accounts', rows });
 const dc = (account_code: string, debit: number | null, credit: number | null = null, extra: Row = {}): Row => ({ account_code, debit, credit, ...extra });
 const SQUARE = [dc('110505', 1_000_000), dc('220505', null, 400_000), dc('310505', null, 600_000)];
@@ -155,7 +165,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
   let revertRunner: ImportRevertRunner;
   let entries: JournalEntriesService;
   const queue = new MemoryQueue();
-  const events = { emit: jest.fn(() => true) };
+  const events = { emit: jest.fn(() => true), emitAsync: async (_name: string, _event: any): Promise<unknown[]> => [] };
   const hooks = { afterMove: jest.fn(async () => undefined) };
 
   const db = () => prisma.withoutScope() as any;
@@ -196,7 +206,9 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const table = await db().import_tables.create({
         data: {
           ...tenant, run_id: run.id, source_id: source.id, table_key: key, target_key: sheet.target,
-          movement: sheet.target === 'chart_of_accounts' ? 'chart_upsert' : 'opening_balance', status: 'ready',
+          movement: { chart_of_accounts: 'chart_upsert', inventory_adjustments: 'initial_stock', products: 'create' }[sheet.target as string] ?? 'opening_balance',
+          status: 'ready',
+          ...(sheet.target === 'products' ? { column_map: [{ column_index: 0, header: 'Cantidad', field: 'stock_quantity', movement: 'initial_stock' }] } : {}),
           ...(sheet.date ? { document_header: [{ key: 'date', value: sheet.date }] } : {}),
         },
       });
@@ -336,6 +348,8 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         ChartOfAccountsService, JournalEntriesService, FiscalPeriodLifecycleService, FiscalPeriodsService, FiscalProcessReadinessService,
         ImportTargetRegistry, ChartOfAccountsImportTargetsRegistrar, OpeningBalancesImportTargetsRegistrar,
         AccountsReceivableService, AccountsPayableService, OpeningPortfolioImportTargetsRegistrar,
+        OperatingScopeService, CostingMethodResolverService, CostingService, InventoryTransactionsService, StockLevelManager,
+        InventoryAdjustmentsService, InventoryAdjustmentsImportTargetsRegistrar,
         { provide: EventEmitter2, useValue: events },
         { provide: SessionsService, useValue: { assertSessionForSales: async () => undefined } },
         { provide: MovementsService, useValue: { recordModuleCashMovement: async () => undefined } },
@@ -1226,6 +1240,94 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await ask([balance([dc('110505', 5), dc('370505', null, 5)]), sheet])).toMatchObject({ suggested: 'no' });
     await load(store, [balance(SQUARE)]);
     expect(await ask([sheet])).toMatchObject({ subject: expect.stringMatching(/^live:/) });
+  });
+
+  it('D17 con los saldos iniciales sin encender: productos con stock y un balance manual vigente no preguntan nada', async () => {
+    const { store } = await ready();
+    await manual(store, SQUARE.map((r) => [r.account_code as string, Number(r.debit ?? 0), Number(r.credit ?? 0)]), { source_type: 'import_opening' });
+    const job = await createRun(store, [{ target: 'products', rows: [{ name: 'Café', stock_quantity: 5 }] }]);
+    const ask = () => inStore(store, () => target().subledgersCard({ organization_id: store.organization_id, store_id: store.store_id }, job.run_id));
+    expect(await ask()).toMatchObject({ subject: expect.stringMatching(/^live:/) });
+    // `useImportScope` puts the list back.
+    (IMPORT_DEFERRED_KINDS as Record<string, unknown>).opening_balances = 'O5';
+    expect(await ask()).toBeNull();
+  });
+
+  /** Balance, stock of a product the run created, and portfolio, in one import. */
+  async function everything(d17: 'yes' | 'no', inventory: number) {
+    const { store, customer } = await ready();
+    await db().inventory_locations.create({
+      data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Bodega', code: `B-${tag}-${++sequence}`, type: 'store', is_active: true, is_default: true },
+    });
+    const sku = `S-${tag}-${++sequence}`;
+    const product = await db().products.create({ data: { store_id: store.store_id, name: 'Café', slug: sku.toLowerCase(), sku, base_price: 10, state: 'active', track_inventory: true } });
+    const job = await createRun(store, [
+      stock([{ sku, quantity: 6, unit_cost: 10 }]),
+      balance(d17 === 'yes'
+        ? [dc('143505', 60), dc('130505', 100), dc('370505', null, 160)]
+        : [dc('110505', 500), dc('370505', null, 500)]),
+      receivables([doc('FV-1', customer.document_number, 100)]),
+    ]);
+    const { id: table_id } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'inventory_adjustments' } });
+    await db().import_run_items.create({
+      data: { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id, table_id, entity: 'products', entity_id: product.id, action: 'created' },
+    });
+    expect((await preview(store, job)).cards.map((c) => c.kind)).toEqual([]);
+    await answer({ id: job.run_id, ...store }, null, 'opening_includes_subledgers', d17);
+    const engine = new AutoEntryService(prisma, module.get(AccountMappingService), module.get(FiscalScopeService), { isSubflowEnabled: async () => true, isAreaEnabled: async () => true } as never, { recordSkip: jest.fn(), recordFailure: jest.fn(), resolveFor: jest.fn() } as never);
+    jest.spyOn(events, 'emitAsync').mockImplementation(async (name, event) => (name === 'inventory.adjusted' ? [await engine.onInventoryAdjusted(event)] : []));
+    await execute(store, job);
+    expect(await errorsOf(job)).toEqual([]);
+    expect(await statusOf(job)).toBe('completed');
+    expect((await db().stock_levels.findMany({ where: { product_id: product.id } })).map((s: any) => Number(s.quantity_on_hand))).toEqual([6]);
+    const check = new ImportStockEntryCheck(prisma, registry, module.get(AccountMappingService), module.get(FiscalScopeService), {} as never);
+    expect(await inStore(store, () => check.reconciliation({ ...store, public_id: job.public_id }))).toEqual({
+      inventory: '60.00', account_code: '1435', balance: inventory.toFixed(2), matches: true,
+    });
+    return { store };
+  }
+
+  it('balance, stock y cartera en una importación con «Sí»: un solo asiento, y el inventario valorizado es igual al saldo de 1435', async () => {
+    const { store } = await everything('yes', 60);
+    expect((await entriesOf(store)).map((e) => e.source_type)).toEqual(['import_opening']);
+    expect([await booked(store, '1305'), await booked(store, '3705')]).toEqual([100, -160]);
+  });
+
+  it('las tres con «No»: cada una publica lo suyo y el stock de la misma importación no abre el doble conteo', async () => {
+    const { store } = await everything('no', 60);
+    expect((await entriesOf(store)).map((e) => [e.source_type, e.status]).sort()).toEqual([
+      ['import_opening', 'posted'], ['import_opening_receivable', 'posted'], ['inventory.adjusted', 'posted'],
+    ]);
+    expect([await booked(store, '1105'), await booked(store, '1305')]).toEqual([500, 100]);
+  });
+
+  it('D17 «Sí» sin ningún balance publicado: la cartera no carga y dice qué hacer', async () => {
+    const { store, customer } = await ready();
+    // The balance does not square: nothing of it is posted.
+    const job = await run(store, [balance([dc('130505', 100), dc('370505', null, 90)]), receivables([doc('FV-1', customer.document_number, 100)])], 'yes');
+    expect((await errorsOf(job)).map((e) => e.message)).toContainEqual(expect.stringContaining('no hay ningún balance publicado'));
+    expect([await documents(store, 'accounts_receivable'), await entriesOf(store)]).toEqual([[], []]);
+  });
+
+  it('un efecto de la importación con el mismo número que un asiento previo, pero de otra tabla, no lo esconde', async () => {
+    const { store, customer } = await ready();
+    await run(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+    const [previous] = await entriesOf(store);
+    const job = await createRun(store, [balance([dc('130505', 100), dc('370505', null, 100)])]);
+    const { id: table_id } = await tableOf(job);
+    const own = { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id };
+    const item = await db().import_run_items.create({ data: { ...own, table_id, entity: 'inventory_adjustments', entity_id: 1, action: 'stock_set' } });
+    await db().import_run_effects.create({ data: { ...own, item_id: item.id, kind: 'accounting_entry', ref_table: 'inventory_adjustments', ref_id: previous.id, ref_status: 'pending' } });
+    expect((await preview(store, job)).cards.map((c) => c.kind)).toContain(DOUBLE);
+  });
+
+  it('deshacer una cartera que un balance posterior descontó avisa que contabilidad quedará corta', async () => {
+    const { store, customer } = await ready();
+    const cartera = await run(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+    const notices = async () => JSON.stringify(await inStore(store, () => reverts.preview(cartera.public_id, { scope: 'all' }), { is_super_admin: true }));
+    expect(await notices()).not.toContain('descontando esta cartera');
+    await load(store, [balance([dc('110505', 50), dc('130505', 100), dc('370505', null, 150)])], discount);
+    expect(await notices()).toContain('descontando esta cartera');
   });
 
   it('el balance llega después de la cartera: pregunta, y «Descontar» deja 1305 como dice el archivo', async () => {
