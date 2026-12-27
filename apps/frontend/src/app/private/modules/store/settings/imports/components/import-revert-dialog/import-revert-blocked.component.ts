@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, linkedSignal, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
@@ -6,7 +6,7 @@ import type { ImportRevertPreview } from '../../../../../../../shared/constants/
 import { IMPORT_REVERT_COPY, importRevertReasonText } from '../../constants/copy/revert';
 import { importRevertTally } from './import-revert-model';
 
-/** Lines painted before the person asks for the rest (§14.4). */
+/** Lines painted; the file has the rest (§14.4). */
 const FIRST_BLOCKED = 20;
 
 /**
@@ -42,14 +42,8 @@ const FIRST_BLOCKED = 20;
                 {{ line.place }} · <span class="font-medium text-text-primary">{{ line.reason }}</span>
               </li>
             }
-            @if (hidden() > 0) {
-              <li>
-                <app-button variant="ghost" size="sm" data-testid="blocked-more" (clicked)="all.set(true)">{{
-                  copy.blockedMore(hidden())
-                }}</app-button>
-              </li>
-            } @else if (unlisted() > 0) {
-              <li>{{ copy.blockedRest(unlisted()) }}</li>
+            @if (unlisted() > 0) {
+              <li data-testid="blocked-rest">{{ inFile() ? copy.blockedAll(total()) : copy.blockedRest(unlisted()) }}</li>
             }
           </ul>
         }
@@ -60,10 +54,11 @@ const FIRST_BLOCKED = 20;
 })
 export class ImportRevertBlockedComponent {
   readonly preview = input.required<ImportRevertPreview>();
+  /** The download is painted right under the list: it names the ones not listed. */
+  readonly inFile = input(false);
 
   readonly copy = IMPORT_REVERT_COPY;
   readonly open = signal(false);
-  readonly all = linkedSignal<ImportRevertPreview, boolean>({ source: this.preview, computation: () => false });
 
   /** The server counts records; without them, items. */
   readonly tally = computed(() => {
@@ -85,12 +80,10 @@ export class ImportRevertBlockedComponent {
     return Math.max(this.listed().length, blocked_total - (approval?.required ?? 0));
   });
   readonly lines = computed(() =>
-    (this.all() ? this.listed() : this.listed().slice(0, FIRST_BLOCKED)).map((item) => ({
+    this.listed().slice(0, FIRST_BLOCKED).map((item) => ({
       place: [item.file_name, item.locator, item.label].filter(Boolean).join(' · '),
       reason: item.message ?? importRevertReasonText(item.revert_reason, item.effect_kind),
     })),
   );
-  readonly hidden = computed(() => this.listed().length - this.lines().length);
-  /** The server sends the first ones; the rest is only counted. */
-  readonly unlisted = computed(() => this.total() - this.listed().length);
+  readonly unlisted = computed(() => this.total() - this.lines().length);
 }

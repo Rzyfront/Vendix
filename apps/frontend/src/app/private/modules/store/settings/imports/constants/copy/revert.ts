@@ -1,5 +1,6 @@
 import type {
   EffectKind,
+  ImportRevertEntries,
   ImportRevertNode,
   ImportRevertRecords,
   ImportRevertRejection,
@@ -22,6 +23,11 @@ const RECORD_NOUNS: Readonly<Partial<Record<ImportRevertNode, readonly [string, 
   brands: ['marca', 'marcas'],
   membership_plans: ['plan', 'planes'],
   employees: ['empleado', 'empleados'],
+  chart_of_accounts: ['cuenta', 'cuentas'],
+  opening_balances: ['asiento de saldos iniciales', 'asientos de saldos iniciales'],
+  journal_entries: ['asiento', 'asientos'],
+  receivables_opening: ['cuenta por cobrar', 'cuentas por cobrar'],
+  payables_opening: ['cuenta por pagar', 'cuentas por pagar'],
 };
 
 export function importRevertRecordText({ target, sizes }: Pick<ImportRevertRecords, 'target' | 'sizes'>, n: number): string {
@@ -49,6 +55,10 @@ export const IMPORT_REVERT_COPY = {
   includedWith: (parent: string): string => `Se incluye con ${parent}`,
   draggedWith: (n: number, parent: string): string =>
     `${plural(n, 'registro se incluye', 'registros se incluyen')} con ${parent}`,
+  /** What falls with the chart of accounts; `what` = how much, when it is known. */
+  includedByAccounts: (what: string): string =>
+    what ? `${what} · se incluye porque usa esas cuentas` : 'Se incluye porque usa esas cuentas',
+  entries: (n: number): string => plural(n, 'asiento', 'asientos'),
   needsPermission: (module: string): string => `Necesitas permiso para deshacer ${module}`,
   missingPermission: (modules: string): string =>
     `Necesitas permiso para deshacer ${modules}, que se incluye en tu selección`,
@@ -73,13 +83,46 @@ export const IMPORT_REVERT_COPY = {
   startError: 'No pudimos empezar a deshacer; intenta de nuevo',
   retry: 'Reintentar',
 
+  // Accounting (D17, §9.5)
+  /** Undoing only the balance: what it already included stays without entry. */
+  softOpening: (stock: boolean, portfolio: boolean): string => {
+    const many = stock && portfolio;
+    const what = many ? 'El stock y la cartera' : stock ? 'El stock' : 'La cartera';
+    const it = many ? 'los' : stock ? 'lo' : 'la';
+    return `${what} de esta importación se ${many ? 'cargaron' : 'cargó'} sin asiento porque tu balance ya ${it} incluía: si deshaces solo los saldos iniciales, ${many ? 'quedarán' : 'quedará'} sin su contrapartida contable`;
+  },
+  /** Undoing only what the balance included. */
+  softSubledger: (stock: boolean, portfolio: boolean): string => {
+    if (stock && portfolio) {
+      return 'Tus saldos iniciales incluyen este inventario y esta cartera: si los deshaces solos, la contabilidad seguirá mostrándolos';
+    }
+    return stock
+      ? 'Tus saldos iniciales incluyen este inventario: si lo deshaces solo, la contabilidad seguirá mostrándolo'
+      : 'Tus saldos iniciales incluyen esta cartera: si la deshaces sola, la contabilidad seguirá mostrándola';
+  },
+  softStock: (n: number): string => `Stock inicial (${importThousands(n)})`,
+  softPortfolio: (n: number): string => `Cartera (${importThousands(n)})`,
+  softBalance: (n: number): string => `Saldos iniciales (${plural(n, 'asiento', 'asientos')})`,
+  softAlso: (what: string): string => `Deshacer también ${what}`,
+  /** «Se creará la reversión de AE-2026-000451 con la misma fecha». */
+  reversal: ({ total, first, same_date }: ImportRevertEntries): string => {
+    const more = total - first.length;
+    const names = importRevertList([
+      ...first.map(({ number }) => number),
+      ...(more > 0 ? [`${importThousands(more)} ${more === 1 ? 'asiento' : 'asientos'} más`] : []),
+    ]);
+    const when = total === 1 ? 'con la misma fecha' : 'con sus mismas fechas';
+    return `Se creará la reversión de ${names}${same_date ? ` ${when}` : '; la de un mes cerrado queda en el mes actual'}`;
+  },
+  accountsHeld: (why: string): string => `Las cuentas no se pueden desactivar: el saldo inicial ${why}`,
+
   // Blocked
   blocked: (n: number): string => plural(n, 'no se puede deshacer', 'no se pueden deshacer'),
   blockedText: (what: string, n: number): string => `${what} no se ${n === 1 ? 'puede' : 'pueden'} deshacer`,
   blockedExtra: (what: string): string => `También se queda lo que usan: ${what}`,
   blockedShow: 'Ver cuáles',
   blockedHide: 'Ocultar',
-  blockedMore: (n: number): string => `Ver ${importThousands(n)} más`,
+  blockedAll: (n: number): string => `Ver los ${importThousands(n)} en un archivo:`,
   blockedRest: (n: number): string => `y ${importThousands(n)} más`,
   blockedDownload: 'Descargar bloqueados',
   blockedFile: (n: number): string => `importacion-${n}-bloqueados.xlsx`,
@@ -186,6 +229,13 @@ export const IMPORT_REVERT_REASONS: Readonly<Record<RevertBlockReason, string>> 
   tax_not_approved: 'Cambia su impuesto: lo deshace el dueño o el contador',
   not_found: 'Ya no existe',
   already_reverted: 'Ya se había deshecho',
+};
+
+/** Why the opening balance stays, inside a sentence. */
+export const IMPORT_REVERT_OPENING_HELD: Readonly<Partial<Record<RevertBlockReason, string>>> = {
+  declaration_presented: 'ya está en una declaración',
+  period_closed: 'es de un periodo cerrado',
+  entry_reconciled: 'ya está conciliado',
 };
 
 export const importRevertReasonText = (reason: RevertBlockReason, effect?: EffectKind): string =>

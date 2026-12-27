@@ -15,7 +15,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import type { ImportRevertPreview } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVERT_COPY } from '../../constants/copy/revert';
 import { ImportRevertApi, type ImportRevertRequest } from '../../services/revert.api';
-import { importRevertErrorText, importRevertTally } from './import-revert-model';
+import { importRevertErrorText, importRevertTally, importRevertUnasked } from './import-revert-model';
 
 /**
  * Stock of a store that approves its adjustments (§9.4, §14.4): how many wait,
@@ -88,12 +88,7 @@ export class ImportRevertApprovalComponent {
     if (!state) return 0;
     return state.required - (state.rejections ?? []).reduce((sum, { count }) => sum + count, 0);
   });
-  readonly unasked = computed(() => {
-    const state = this.approval();
-    if (!state) return false;
-    // An approved one may still wait behind another of the same product: there is nothing to ask for it.
-    return state.unrequested === undefined ? state.required > state.pending + state.rejected : state.unrequested > 0;
-  });
+  readonly unasked = computed(() => importRevertUnasked(this.preview()));
   /** Products that stay with their stock: not counted among the ones that cannot be undone. */
   readonly holds = computed(() => {
     const rows = (this.preview().records ?? []).filter(({ target }) => target === 'products');

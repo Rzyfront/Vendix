@@ -9,7 +9,7 @@ import {
   type ImportRevertPreview,
   type ImportRunView,
 } from '../../../../../../../shared/constants/imports-contract';
-import { importRevertReasonText } from '../../constants/copy/revert';
+import { IMPORT_REVERT_COPY, importRevertReasonText } from '../../constants/copy/revert';
 import { importReviewProviders, importTableFixture } from '../../pages/run/review/review.testing';
 import type { ImportRevertRetry } from '../../services/revert.api';
 import { importRunViewFixture } from '../../state/import-run.testing';
@@ -38,7 +38,7 @@ const mixedRun = (): ImportRunView =>
  * Como dueño de una tienda, quiero ver qué se deshace y qué se queda, con su
  * motivo, antes de aceptar, para no romper lo que ya vendí.
  */
-describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
+describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
   let fixture: ComponentFixture<ImportRevertDialogComponent>;
   let http: HttpTestingController;
   let events: string[];
@@ -195,17 +195,15 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     expect(part('approval-request')).toBe('');
   });
 
-  it('134 bloqueados: 20 a la vista, luego los 100 que envía el servidor y cuántos más hay; se descargan todos', async () => {
+  it('134 bloqueados: 20 a la vista y todos en «Descargar bloqueados»', async () => {
     open(productsRun());
     answer({ to_revert: 1, blocked: importRevertBlockedFixture(100), blocked_total: 134 });
     expect(part('to-revert')).toBe('Se deshará 1 registro');
     press('blocked-toggle');
     const count = (): number => el().querySelectorAll('[data-testid="blocked"] li').length;
     expect(count()).toBe(21);
-    expect(part('blocked-more')).toBe('Ver 80 más');
-    press('blocked-more');
-    expect(count()).toBe(101);
-    expect(part('blocked')).toContain('y 34 más');
+    expect(part('blocked-rest')).toBe('Ver los 134 en un archivo:');
+    expect(part('blocked-download')).toBe('Descargar bloqueados');
 
     const saved: string[] = [];
     spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
@@ -320,7 +318,11 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
       fixture.detectChanges();
     }
     expect(part('none')).toBe('Elige al menos un módulo');
-    expect(confirmButton().disabled).toBeTrue();
+    // The button takes the person to what is missing (§14.1 P1); it undoes nothing.
+    expect(confirmButton().disabled).toBeFalse();
+    confirmButton().click();
+    expect(document.activeElement).toBe(box('products:lookups'));
+    http.expectNone(`${RUN}/revert`);
     http.match(() => true);
   });
 
@@ -342,7 +344,9 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     // The server would refuse the file too.
     expect(part('blocked')).toContain('2');
     expect(fixture.nativeElement.querySelector('[data-testid="blocked-download"]')).toBeNull();
-    expect(confirmButton().disabled).toBeTrue();
+    confirmButton().click();
+    http.expectNone(`${RUN}/revert`);
+    expect(document.activeElement).toBe(el().querySelector('[data-testid="missing-permission"]'));
   });
 
   it('sin permiso de ningún módulo lo dice y no deja deshacer', () => {
@@ -404,7 +408,9 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     http.expectOne(`${RUN}/revert/preview`).flush({}, { status: 500, statusText: 'Error' });
     fixture.detectChanges();
     expect(part('load-error')).toContain('No pudimos calcular');
-    expect(confirmButton().disabled).toBeTrue();
+    confirmButton().click();
+    http.expectNone(`${RUN}/revert`);
+    expect(document.activeElement).toBe(el().querySelector('[data-testid="load-error"] button'));
     el().querySelector<HTMLButtonElement>('[data-testid="load-error"] button')!.click();
     fixture.detectChanges();
     answer({ to_revert: 2 });
@@ -422,12 +428,231 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     expect(confirmButton().disabled).toBeTrue();
   });
 
+  describe('contabilidad (u5-06, D17)', () => {
+    /** The balance, and the stock and receivables it already included, loaded without entry. */
+    const booksRun = (): ImportRunView =>
+      productsRun({
+        tables: [
+          importTableFixture({ target: 'opening_balances' }),
+          importTableFixture({ table_id: '11', target: 'inventory_adjustments' }),
+          importTableFixture({ table_id: '12', target: 'receivables_opening' }),
+        ],
+      });
+    const soft = (): HTMLInputElement | null => el().querySelector('[data-testid="soft"] input');
+    const pick = (...keys: string[]): void => {
+      for (const key of keys) box(key).click();
+      fixture.detectChanges();
+    };
+    const STOCK_AND_PORTFOLIO: Partial<ImportRevertPreview> = {
+      soft_dependencies: [
+        { target: 'inventory_adjustments', count: 412, direction: 'opening_only' },
+        { target: 'receivables_opening', count: 38, direction: 'opening_only' },
+      ],
+      notices: [
+        'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+        'Esta reversión afecta la contabilidad de 2 tiendas.',
+      ],
+    };
+
+    it('todo marcado no avisa nada', () => {
+      open(booksRun());
+      answer({ to_revert: 451 });
+      expect(part('soft')).toBe('');
+    });
+
+    it('solo Saldos iniciales: avisa y ofrece «Deshacer también» sin marcar; no bloquea, y marcarla lo suma', () => {
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('inventory_adjustments', 'receivables_opening');
+      expect(answer({ to_revert: 1, ...STOCK_AND_PORTFOLIO })).toEqual({ scope: 'modules', modules: ['opening_balances'] });
+      expect(part('soft')).toContain(
+        'El stock y la cartera de esta importación se cargaron sin asiento porque tu balance ya los incluía: si deshaces solo los saldos iniciales, quedarán sin su contrapartida contable',
+      );
+      expect(part('soft')).toContain('Deshacer también Stock inicial (412) y Cartera (38)');
+      expect(soft()!.checked).toBeFalse();
+      expect(confirmButton().disabled).toBeFalse();
+      // The same warning is not said twice; the rest of the server is.
+      expect(Array.from(el().querySelectorAll('[data-testid="notice"]')).map(clean)).toEqual([
+        'Esta reversión afecta la contabilidad de 2 tiendas.',
+      ]);
+
+      const input = soft()!;
+      input.focus();
+      input.click();
+      fixture.detectChanges();
+      // Reading again does not take the box away from who is on it.
+      expect(document.activeElement).toBe(input);
+      expect(answer({ to_revert: 451, ...STOCK_AND_PORTFOLIO })).toEqual({
+        scope: 'modules',
+        modules: ['opening_balances'],
+        include_soft: true,
+      });
+      expect(document.activeElement).toBe(soft()!);
+      expect(soft()!.checked).toBeTrue();
+      expect(part('soft')).not.toContain('contrapartida');
+      expect(module('inventory_adjustments')).toContain('Se incluye con Saldos iniciales');
+      expect(box('inventory_adjustments').checked && box('inventory_adjustments').disabled).toBeTrue();
+
+      confirmButton().click();
+      const start = http.expectOne(`${RUN}/revert`);
+      expect(start.request.body).toEqual({ scope: 'modules', modules: ['opening_balances'], include_soft: true });
+      start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
+    });
+
+    it('solo Stock inicial: aviso inverso y «Deshacer también Saldos iniciales» sin marcar, que se marca y se quita ahí mismo', () => {
+      const inverse: Partial<ImportRevertPreview> = {
+        to_revert: 412,
+        nodes: ['inventory_adjustments'],
+        soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only' }],
+        notices: ['El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.'],
+      };
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('opening_balances', 'receivables_opening');
+      expect(answer(inverse)).toEqual({ scope: 'modules', modules: ['inventory_adjustments'] });
+      expect(part('soft')).toContain('Tus saldos iniciales incluyen este inventario: si lo deshaces solo, la contabilidad seguirá mostrándolo');
+      expect(part('soft')).toContain('Deshacer también Saldos iniciales (1 asiento)');
+      expect(part('notice')).toBe('');
+      expect(soft()!.checked).toBeFalse();
+      expect(confirmButton().disabled).toBeFalse();
+
+      const input = soft()!;
+      input.focus();
+      input.click();
+      fixture.detectChanges();
+      expect(answer({ to_revert: 413, nodes: ['opening_balances', 'inventory_adjustments'] })).toEqual({
+        scope: 'modules',
+        modules: jasmine.arrayWithExactContents(['inventory_adjustments', 'opening_balances']),
+      });
+      expect(document.activeElement).toBe(input);
+      expect(input.checked && box('opening_balances').checked).toBeTrue();
+      expect(part('soft')).toBe('Deshacer también Saldos iniciales (1 asiento)');
+
+      input.click();
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(input);
+      expect(answer(inverse)).toEqual({ scope: 'modules', modules: ['inventory_adjustments'] });
+      expect(input.checked || box('opening_balances').checked).toBeFalse();
+    });
+
+    it('solo Cartera: el aviso inverso habla de la cartera', () => {
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('opening_balances', 'inventory_adjustments');
+      answer({
+        to_revert: 38,
+        nodes: ['receivables_opening'],
+        soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only' }],
+      });
+      expect(part('soft')).toContain('incluyen esta cartera: si la deshaces sola, la contabilidad seguirá mostrándola');
+    });
+
+    it('sin permiso para deshacer Saldos iniciales, la casilla del aviso va deshabilitada con su motivo', () => {
+      open(booksRun());
+      answer({ missing_permissions: [{ target: 'opening_balances' }] });
+      answer({
+        to_revert: 450,
+        nodes: ['inventory_adjustments', 'receivables_opening'],
+        soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only' }],
+      });
+      expect(soft()!.disabled).toBeTrue();
+      expect(part('soft')).toContain('Necesitas permiso para deshacer Saldos iniciales');
+      expect(part('soft')).toContain('este inventario y esta cartera');
+      expect(confirmButton().disabled).toBeFalse();
+    });
+
+    it('al reintentar los bloqueados no hay módulos que marcar: avisa del balance sin casilla', () => {
+      open(booksRun(), 'blocked');
+      answer({
+        to_revert: 3,
+        nodes: ['inventory_adjustments'],
+        soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only' }],
+      });
+      expect(part('soft')).toContain('la contabilidad seguirá mostrándolo');
+      expect(soft()).toBeNull();
+      expect(confirmButton().disabled).toBeFalse();
+    });
+
+    it('Plan de cuentas arrastra Saldos iniciales con su motivo, y dice qué asiento se reversa', () => {
+      open(
+        productsRun({
+          tables: [
+            importTableFixture({ target: 'chart_of_accounts' }),
+            importTableFixture({ table_id: '11', target: 'opening_balances' }),
+          ],
+        }),
+      );
+      answer({
+        to_revert: 13,
+        nodes: ['chart_of_accounts', 'opening_balances'],
+        records: [
+          importRevertRecordsFixture('chart_of_accounts', { reverted: 12 }),
+          importRevertRecordsFixture('opening_balances', { reverted: 1 }),
+        ],
+        entries: { total: 1, first: [{ id: 7, number: 'AE-2026-000451' }], same_date: true },
+      });
+      expect(module('chart_of_accounts')).toBe('Plan de cuentas · 12');
+      expect(module('opening_balances')).toBe('Saldos iniciales · 1 asiento · se incluye porque usa esas cuentas');
+      expect(box('opening_balances').checked && box('opening_balances').disabled).toBeTrue();
+      expect(part('to-revert')).toBe('Se desharán 12 cuentas y 1 asiento de saldos iniciales');
+      expect(part('reversal')).toBe('Se creará la reversión de AE-2026-000451 con la misma fecha');
+    });
+
+    it('el saldo que ya está en una declaración retiene sus cuentas, y lo dice', () => {
+      open(productsRun({ tables: [importTableFixture({ target: 'chart_of_accounts' })] }));
+      answer({
+        to_revert: 2,
+        records: [
+          importRevertRecordsFixture('chart_of_accounts', { reverted: 2, blocked: 10 }),
+          importRevertRecordsFixture('opening_balances', { blocked: 1 }),
+        ],
+        blocked_records: [...importRevertBlockedFixture(1, 'declaration_presented'), ...importRevertBlockedFixture(10)],
+      });
+      expect(part('accounts-held')).toBe('Las cuentas no se pueden desactivar: el saldo inicial ya está en una declaración');
+    });
+
+    it('varios asientos, y alguno de un mes cerrado: cuántos más hay y qué fecha llevan', () => {
+      const first = [{ id: 7, number: 'AE-1' }, { id: 8, number: 'AE-2' }];
+      expect(IMPORT_REVERT_COPY.reversal({ total: 2, first, same_date: true })).toBe(
+        'Se creará la reversión de AE-1 y AE-2 con sus mismas fechas',
+      );
+      expect(IMPORT_REVERT_COPY.reversal({ total: 42, first, same_date: false })).toBe(
+        'Se creará la reversión de AE-1, AE-2 y 40 asientos más; la de un mes cerrado queda en el mes actual',
+      );
+      open(booksRun());
+      answer();
+    });
+  });
+
+  it('nada se puede deshacer hasta que alguien apruebe: el botón lleva a «Solicitar…» y, ya solicitado, espera', () => {
+    open(productsRun());
+    const waiting = { to_revert: 0, blocked: importRevertBlockedFixture(14, 'approval_required'), blocked_total: 14 };
+    answer({ ...waiting, approval: { required: 14, requested: 0, approved: 0, rejected: 0, pending: 0 } });
+    confirmButton().click();
+    const ask = el().querySelector<HTMLButtonElement>('[data-testid="approval-request"] button')!;
+    expect(document.activeElement).toBe(ask);
+    ask.click();
+    http.expectOne(`${RUN}/revert/approval`).flush({ data: {} });
+    fixture.detectChanges();
+    answer({ ...waiting, approval: { required: 14, requested: 14, approved: 0, rejected: 0, pending: 14 } });
+    expect(part('approval')).toContain('Esperando aprobación · 0 de 14');
+    expect(confirmButton().disabled).toBeTrue();
+  });
+
+  it('una talla con inventario devuelto dice que quedó en 0 y qué hacer', () => {
+    open(productsRun());
+    const message = 'XL quedó en 0; elimínala desde el producto si ya no la necesitas';
+    answer({ to_revert: 5, blocked: [{ ...importRevertBlockedFixture(1)[0], message }], blocked_total: 1 });
+    press('blocked-toggle');
+    expect(part('blocked')).toContain(message);
+  });
+
   it('cada motivo tiene su texto y los iconos existen', () => {
     open(productsRun());
     answer();
     for (const reason of IMPORT_REVERT_BLOCK_REASONS) expect(importRevertReasonText(reason)).toBeTruthy();
     expect(importRevertReasonText('changed_after_import', 'cost_price_change')).toBe('El costo cambió después de la carga');
-    for (const icon of ['lock', 'shield-alert', 'rotate-ccw', 'check-circle', 'info', 'alert-triangle', 'alert-circle', 'refresh-cw', 'loader-2']) {
+    for (const icon of ['lock', 'shield-alert', 'rotate-ccw', 'check-circle', 'info', 'alert-triangle', 'alert-circle', 'refresh-cw', 'loader-2', 'landmark']) {
       expect(Object.keys(ICON_REGISTRY)).toContain(icon);
     }
   });
