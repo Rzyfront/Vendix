@@ -11052,6 +11052,10 @@ export class OrderFlowService {
    * pasarela). Las reservas que libera quedan anotadas en el historial
    * (`bookings_auto_released`) para que un pago tardío las recupere; las que
    * cancela una persona nunca vuelven solas.
+   *
+   * `options.assertStillCancelable` (llamadores internos automáticos, nunca
+   * HTTP): recibe la orden ya bloqueada, antes de cambiar nada. Si lanza, no se
+   * cancela.
    */
   /**
    * Paquete estaciones (P2-1): the consumable deposit of a booking or an attention is a payment of its order
@@ -11071,6 +11075,9 @@ export class OrderFlowService {
     options: {
       keepGatewayFunds?: boolean;
       autoReleaseReason?: string;
+      assertStillCancelable?: (
+        order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+      ) => void;
       /** Runs inside the cancellation transaction, after the claim and the
        * cancel metadata (`forceOrderState` writes its trace and
        * `state_forced` here). If it throws, the cancellation rolls back. */
@@ -11262,6 +11269,7 @@ export class OrderFlowService {
       await lockOrderLifecycle(tx, orderId, order.store_id);
       const freshOrder = await this.getOrder(orderId, tx);
       await this.assertNoOpenTableForDraft(freshOrder, tx);
+      options.assertStillCancelable?.(freshOrder);
       // ADR-12: la reversa pendiente ya no bloquea cancelOrder — cada pierna
       // recibida (`succeeded`/`captured`) no-efectivo deriva abajo a un
       // reembolso `requested` y el pago original queda como hecho histórico.

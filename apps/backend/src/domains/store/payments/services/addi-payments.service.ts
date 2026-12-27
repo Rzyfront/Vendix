@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
@@ -6,6 +6,7 @@ import { Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { publicApiBaseUrl } from '../../template-flows/email-asset-url.service';
 import { refusedByGateway } from '../connectors/payment-gateways';
@@ -132,6 +133,7 @@ export class AddiPaymentsService {
     private readonly webhookHandler: WebhookHandlerService,
     private readonly config: ConfigService,
     private readonly events: EventEmitter2,
+    @Optional() private readonly orderHistory?: OrderHistoryService,
   ) {}
 
   // ------------------------------------------------------------ availability
@@ -659,16 +661,20 @@ export class AddiPaymentsService {
     if (link) await this.applyToLink(link, known, matches ? outcome : null);
     else if (matches) await this.applyToPayment(payment!, known, outcome);
     else {
-      const { count } = await db.payments.updateMany({
-        // Also when it was already closed: Addi did approve something for this customer.
-        where: { id: payment!.id, state: { in: ['pending', 'failed', 'cancelled'] } },
-        data: {
-          gateway_response: {
-            ...jsonOf(payment!.gateway_response),
-            addi: known,
-          } as unknown as Prisma.InputJsonObject,
-          updated_at: new Date(),
-        },
+      const { count } = await db.$transaction(async (tx) => {
+        // Same lock as what closes the payment: neither one erases the other.
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${payment!.order_id} FOR UPDATE`;
+        return tx.payments.updateMany({
+          // Also when it was already closed: Addi did approve something for this customer.
+          where: { id: payment!.id, state: { in: ['pending', 'failed', 'cancelled'] } },
+          data: {
+            gateway_response: {
+              ...jsonOf(payment!.gateway_response),
+              addi: known,
+            } as unknown as Prisma.InputJsonObject,
+            updated_at: new Date(),
+          },
+        });
       });
       // It was already received: nothing changed, and the store is not told that it was not paid.
       if (count === 0) return 'applied';
@@ -937,7 +943,8 @@ export class AddiPaymentsService {
 
   /**
    * An order whose payment closed but could not be cancelled keeps its inventory
-   * apart. Only one that was NEVER cancelled: a person may have opened it again.
+   * apart. Only one that was NEVER cancelled nor charged another way: a person may
+   * have opened it again, voided its payment or taken part of the money.
    */
   @Cron('*/10 * * * *')
   async cancelUnreleasedOrders(now = Date.now()): Promise<void> {
@@ -949,8 +956,15 @@ export class AddiPaymentsService {
           store_payment_method: { system_payment_method: { type: 'addi' } },
           orders: {
             state: 'pending_payment',
-            payments: { none: { state: 'pending' } },
-            order_events: { none: { event_type: 'state_changed', to_state: 'cancelled' } },
+            payments: { none: { state: { notIn: ['failed', 'cancelled'] } } },
+            order_events: {
+              none: {
+                OR: [
+                  { event_type: 'state_changed', to_state: 'cancelled' },
+                  { event_type: 'payment_cancelled' },
+                ],
+              },
+            },
           },
         },
         select: { order_id: true, state: true, gateway_response: true },
@@ -1038,6 +1052,7 @@ export class AddiPaymentsService {
           tip_amount: true,
           payment_form: true,
           refunds: COMPLETED_REFUNDS_NET_SELECT,
+          stores: { select: { organization_id: true } },
         },
       });
       const payment = await tx.payments.findUnique({
@@ -1076,6 +1091,23 @@ export class AddiPaymentsService {
         },
       });
       if (paysOrder) await syncOrderBalanceFromPayments(tx, orderId);
+      if (paysOrder && order.state === 'created') {
+        // The store had voided this payment. Paid and `created`, nothing would let it go on:
+        // «Confirmar pago» is offered while it waits for its payment.
+        await tx.orders.update({
+          where: { id: orderId },
+          data: { state: 'pending_payment', updated_at: new Date() },
+        });
+        await this.orderHistory?.record(tx, {
+          orderId,
+          storeId: order.store_id,
+          organizationId: order.stores?.organization_id,
+          type: 'state_changed',
+          fromState: 'created',
+          toState: 'pending_payment',
+          source: 'system',
+        });
+      }
       return { order, attempt, closed, paysOrder, amount: Number(payment.amount) };
     });
     if (!claim) return;

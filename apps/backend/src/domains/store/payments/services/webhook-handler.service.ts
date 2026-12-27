@@ -1,6 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
+import { isLeftUnpaidByAddi, readAddiAttempt } from '../utils/addi-attempt.util';
 import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, LATE_APPROVAL_REASON, readCreditOnlineLeg, wasCreditOnlineApproved } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
@@ -366,6 +367,12 @@ export class WebhookHandlerService {
         if (!payment) return noChange;
         const base = { ...noChange, paymentId: payment.id, orderId: payment.order_id };
         const prior = payment.gateway_response;
+        // QUI-1406 — Addi approved another amount after this closing read the payment:
+        // it stays open until the store looks at it.
+        if (options?.addi && !approved && readAddiAttempt(prior)?.review &&
+            !readAddiAttempt(gatewayResponse)?.review) {
+          return base;
+        }
         const reservedWompi = payment.gateway_reference ===
           `vendix_${order.store_id}_${order.id}_${payment.id}`;
         const reservedWallet = payment.gateway_reference ===
@@ -581,7 +588,7 @@ export class WebhookHandlerService {
         (reopened && await this.isOrderFullyPaid(this.prisma.withoutScope() as unknown as Prisma.TransactionClient, result.orderId)))) {
       await this.confirmOrderPaid(result.orderId);
     } else if (result.transitioned && result.orderId && !result.posReservedPayment && ['failed', 'cancelled'].includes(status)) {
-      await this.cancelOrderIfOpen(result.orderId, status, gatewayResponse);
+      await this.cancelOrderIfOpen(result.orderId, status, gatewayResponse, options?.addi);
     }
     // Only the transition that won the CAS announces the failure, so a replayed
     // webhook never repeats it. Fire-and-forget: it must not alter the payment flow.
@@ -994,12 +1001,14 @@ export class WebhookHandlerService {
     orderId: number,
     paymentStatus: string,
     gatewayResponse: any,
+    addi = false,
   ): Promise<void> {
     try {
       const client = this.prisma.withoutScope();
       const order = await client.orders.findUnique({
         where: { id: orderId },
         include: {
+          payments: { select: { state: true, gateway_response: true } },
           order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
         },
       });
@@ -1010,6 +1019,10 @@ export class WebhookHandlerService {
       if (!(ORDER_OPEN_STATES as readonly string[]).includes(order.state)) {
         return;
       }
+
+      // QUI-1406 — un abono u otro cobro pendiente: la orden sigue viva y la decide
+      // la tienda. Con la orden bloqueada se mira otra vez.
+      if (addi && !isLeftUnpaidByAddi(order)) return;
 
       // Otro pago ya la cubre: cancelarla le devolvería al cliente un cobro bueno.
       if (await this.isOrderFullyPaid(client as unknown as Prisma.TransactionClient, orderId,
@@ -1024,6 +1037,13 @@ export class WebhookHandlerService {
         async () => {
           await this.orderFlowService.cancelOrder(orderId, { reason }, false, {
             autoReleaseReason: `payment_${paymentStatus}`,
+            ...(addi
+              ? {
+                  assertStillCancelable: (fresh: Parameters<typeof isLeftUnpaidByAddi>[0]) => {
+                    if (!isLeftUnpaidByAddi(fresh)) throw new Error('it has another payment now');
+                  },
+                }
+              : {}),
           });
         },
       );
@@ -1817,7 +1837,7 @@ export class WebhookHandlerService {
     status: 'failed' | 'cancelled',
     gatewayResponse: unknown,
   ): Promise<void> {
-    await this.cancelOrderIfOpen(orderId, status, gatewayResponse);
+    await this.cancelOrderIfOpen(orderId, status, gatewayResponse, true);
   }
 
   /**

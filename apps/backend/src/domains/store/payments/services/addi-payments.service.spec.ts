@@ -88,6 +88,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
   let refund: any;
   let otherPayments: any[];
   let events: { emit: jest.Mock; emitAsync: jest.Mock };
+  let history: { record: jest.Mock };
   let service: AddiPaymentsService;
 
   beforeEach(() => {
@@ -177,6 +178,11 @@ describe('AddiPaymentsService (QUI-1406)', () => {
           const states = where.state.in ?? [where.state];
           if (!states.includes(payment.state)) return [];
           if (where.created_at && !(payment.created_at < where.created_at.lt)) return [];
+          const none = where.orders?.payments?.none;
+          if (none && [payment, ...otherPayments].some((row) => !none.state.notIn.includes(row.state))) return [];
+          const events = where.orders?.order_events?.none.OR;
+          if (events && order.order_events.some((event: any) => events.some((rule: any) =>
+            Object.keys(rule).every((key) => rule[key] === event[key])))) return [];
           if (where.AND && payment.gateway_response?.reconciliation_required !== true) return [];
           return [payment];
         }),
@@ -250,8 +256,9 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         return [];
       }),
     };
+    history = { record: jest.fn(async () => null) };
     service = new AddiPaymentsService(
-      prisma, encryption, handler as any, { get: () => 'https://api.vendix.test' } as any, events as any,
+      prisma, encryption, handler as any, { get: () => 'https://api.vendix.test' } as any, events as any, history as any,
     );
   });
 
@@ -536,6 +543,19 @@ describe('AddiPaymentsService (QUI-1406)', () => {
     expect(handler.cancelUnpaidAddiOrder).toHaveBeenCalledWith(40, 'cancelled', payment.gateway_response);
   });
 
+  it.each([
+    ['la tienda anuló su pago', () => order.order_events.push({ event_type: 'payment_cancelled', to_state: null })],
+    ['tiene un abono', () => otherPayments.push({ id: 71, state: 'succeeded', amount: 50_000 })],
+    ['espera otro cobro', () => otherPayments.push({ id: 71, state: 'pending', amount: 200_000 })],
+    ['ya se había cancelado', () => order.order_events.push({ event_type: 'state_changed', to_state: 'cancelled' })],
+  ])('no se cancela solo un pedido si %s', async (_case, change) => {
+    await start();
+    await service.abandonOrder(40);
+    change();
+    await service.cancelUnreleasedOrders();
+    expect(handler.cancelUnpaidAddiOrder).not.toHaveBeenCalled();
+  });
+
   describe('aprobación tardía de un pedido', () => {
     beforeEach(async () => {
       await start();
@@ -656,6 +676,16 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       handler.applyAddiPayment.mockClear();
       await notice('APPROVED');
       expect(handler.applyAddiPayment).not.toHaveBeenCalled();
+    });
+
+    it('si la tienda había anulado el pago, el pedido queda donde sí se puede confirmar', async () => {
+      order.state = 'created';
+      await service.returnLateApprovals();
+      expect(order).toMatchObject({ state: 'pending_payment', total_paid: 200_000, remaining_balance: 0 });
+      expect(history.record.mock.calls.map(([, event]) => event)).toEqual([
+        expect.objectContaining({ type: 'state_changed', fromState: 'created', toState: 'pending_payment' }),
+      ]);
+      expect(told()).toEqual([expect.objectContaining({ body: expect.stringContaining('confírmalo') })]);
     });
 
     it.each([

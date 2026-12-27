@@ -356,11 +356,46 @@ describe('WebhookHandlerService', () => {
     );
 
     it('sin aprobar, cancela el pedido y con eso libera su inventario', async () => {
-      given('pending', 'pending_payment');
+      const db = given('pending', 'pending_payment');
+      const payment = await db.payments.findFirst();
+      db.payments.updateMany.mockImplementation(async ({ data }: any) => {
+        Object.assign(payment, data);
+        return { count: 1 };
+      });
       await service.applyAddiPayment(70, 'cancelled', { addi });
       expect(orderFlow.cancelOrder).toHaveBeenCalledTimes(1);
+      given('cancelled', 'pending_payment');
       await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
       expect(orderFlow.cancelOrder).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['tiene un abono', { state: 'succeeded', amount: 30 }],
+      ['le devolvieron parte de un abono', { state: 'partially_refunded', amount: 30 }],
+      ['queda por cobrar al entregar', { state: 'pending', amount: 100 }],
+      ['la tienda anuló un pago', { state: 'cancelled', amount: 100, gateway_response: { cancelled_by: 'owner' } }],
+    ])('no cancela solo el pedido si %s, tampoco si pasa mientras se bloquea', async (_case, other) => {
+      const db = given('cancelled', 'pending_payment');
+      const order = await db.orders.findUnique();
+      const attended = { ...order, payments: [...order.payments, other] };
+
+      await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
+      const { assertStillCancelable } = (orderFlow.cancelOrder as jest.Mock).mock.calls[0][3];
+      expect(() => assertStillCancelable(order)).not.toThrow();
+      expect(() => assertStillCancelable(attended)).toThrow();
+
+      (orderFlow.cancelOrder as jest.Mock).mockClear();
+      db.orders.findUnique.mockResolvedValue(attended);
+      await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
+      expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
+    });
+
+    it('si Addi aprobó otro valor mientras se cerraba, el pago sigue abierto para revisarlo', async () => {
+      const db = given('pending', 'pending_payment');
+      (await db.payments.findFirst()).gateway_response = { addi: { ...addi, review: true } };
+      await service.applyAddiPayment(70, 'cancelled', { addi });
+      expect(db.payments.updateMany).not.toHaveBeenCalled();
+      expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
     });
   });
 

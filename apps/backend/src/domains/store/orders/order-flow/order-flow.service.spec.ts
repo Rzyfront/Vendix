@@ -1521,6 +1521,21 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     expect(JSON.parse(notes)._flow_metadata.coupon_use_released).toBe(released || undefined);
   });
 
+  it('QUI-1406: si con la orden bloqueada ya no se debe cancelar, no cambia nada', async () => {
+    const { service, prismaMock, stock } = buildKitchenHarness('pending');
+    const assertStillCancelable = jest.fn(() => {
+      throw new Error('it has another payment now');
+    });
+
+    await expect(service.cancelOrder(ORDER_ID, { reason }, false, { assertStillCancelable })).rejects.toThrow(
+      'it has another payment now',
+    );
+
+    expect(assertStillCancelable).toHaveBeenCalledWith(expect.objectContaining({ id: ORDER_ID }));
+    expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+    expect(stock.releaseReservationsByReference).not.toHaveBeenCalled();
+  });
+
   it('QUI-1089 (P1-1): cancelar la orden cancela sus reservas activas en la misma transacción', async () => {
     const { service, prismaMock } = buildKitchenHarness('pending');
     const lineBookings = {

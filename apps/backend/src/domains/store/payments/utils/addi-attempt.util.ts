@@ -98,3 +98,21 @@ export interface OnlineMoneyAttentionEvent {
 export function isAddiLink(link: { wompi_link_id?: string | null } | null | undefined): boolean {
   return link?.wompi_link_id?.startsWith(ADDI_LINK_PREFIX) === true;
 }
+
+/**
+ * Whether an order that waited for Addi was left with nothing: it may be cancelled by
+ * itself. Not once the store voided a payment, sold it on credit, or has any other one
+ * that is received, returned or still to be collected.
+ */
+export function isLeftUnpaidByAddi(order: {
+  payment_form?: string | null;
+  payments?: ReadonlyArray<{ state: string; gateway_response?: unknown }> | null;
+}): boolean {
+  return (
+    order.payment_form !== '2' &&
+    (order.payments ?? []).every(
+      ({ state, gateway_response }) =>
+        ['failed', 'cancelled'].includes(state) && !record(gateway_response)?.cancelled_by,
+    )
+  );
+}
