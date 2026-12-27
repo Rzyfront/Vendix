@@ -92,7 +92,11 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
       return {
         tx,
         emitter,
-        service: new ExpenseFlowService(prisma as never, emitter as never),
+        service: new ExpenseFlowService(
+          prisma as never,
+          emitter as never,
+          {} as never,
+        ),
       };
     };
 

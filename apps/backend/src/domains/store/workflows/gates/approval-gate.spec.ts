@@ -270,7 +270,11 @@ describe('approval gate (P1.3)', () => {
     });
     expect(gates()).toHaveLength(0);
 
-    const expenses = new ExpenseFlowService(kit.prisma, { emit: jest.fn() } as any);
+    const expenses = new ExpenseFlowService(
+      kit.prisma,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
     await expect(expenses.approve(7)).rejects.toMatchObject({
       status: 409,
       response: expect.objectContaining({ error_code: 'WORKFLOW_APPROVAL_PENDING' }),
