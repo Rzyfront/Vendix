@@ -13,7 +13,7 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { finalize, forkJoin } from 'rxjs';
 import { ReservationsService } from '../../services/reservations.service';
-import { AvailableProviderUser, ServiceProvider } from '../../interfaces/reservation.interface';
+import { AvailableProviderUser, BulkProviderServicesResult, ServiceProvider } from '../../interfaces/reservation.interface';
 import {
   IconComponent,
   ToastService,
@@ -147,6 +147,18 @@ export class ScheduleManagementComponent {
     if (!query) return all;
     return all.filter(s => (s.name || '').toLowerCase().includes(query));
   });
+
+  /** QUI-1425: "Seleccionar todos" works on the services shown (search filter included). */
+  private readonly visibleAssignedCount = computed(() => {
+    const assigned = new Set((this.selectedProvider()?.services ?? []).map((s) => s.product_id));
+    return this.filteredServices().filter((s) => assigned.has(s.id)).length;
+  });
+  readonly allVisibleServicesAssigned = computed(
+    () => this.filteredServices().length > 0 && this.visibleAssignedCount() === this.filteredServices().length,
+  );
+  readonly someVisibleServicesAssigned = computed(
+    () => this.visibleAssignedCount() > 0 && !this.allVisibleServicesAssigned(),
+  );
 
   // Station management
   allStations = signal<ServiceStation[]>([]);
@@ -330,6 +342,8 @@ export class ScheduleManagementComponent {
     this.selectedProvider.set(null);
     this.ownScheduleDraft.set(false);
     this.activeTab.set('services');
+    // The search box is recreated empty: a leftover filter would hide services.
+    this.serviceSearchQuery.set('');
     this.liveWeeklyHours.set(null);
     this.liveActiveDays.set(null);
     this.assignedStationIds.set([]);
@@ -481,6 +495,62 @@ export class ScheduleManagementComponent {
       error: () =>
         this.toastService.error('Error al actualizar asignación de servicio'),
     });
+  }
+
+  /**
+   * QUI-1425: assigns every visible service, or removes them when all are
+   * already assigned. The checkbox only reflects saved data, so its own
+   * toggle is cancelled and it repaints when the answer arrives.
+   */
+  toggleAllVisibleServices(event: Event): void {
+    event.preventDefault();
+    const provider = this.selectedProvider();
+    if (!provider || this.savingServices()) return;
+
+    const assign = !this.allVisibleServicesAssigned();
+    const productIds = this.filteredServices()
+      .map((s) => s.id)
+      .filter((id) => this.isServiceAssigned(id) !== assign);
+    if (productIds.length === 0) return;
+
+    this.savingServices.set(true);
+    this.reservationsService
+      .bulkUpdateProviderServices(provider.id, assign ? 'assign' : 'remove', productIds)
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.savingServices.set(false)),
+      )
+      .subscribe({
+        next: (result) => {
+          const patch = (p: ServiceProvider): ServiceProvider =>
+            p.id === provider.id ? { ...p, services: result.services } : p;
+          this.selectedProvider.update((p) => (p ? patch(p) : p));
+          this.providers.update((list) => list.map(patch));
+          this.notifyBulkServices(assign, result);
+        },
+        error: (err) =>
+          this.toastService.error(
+            extractApiErrorMessage(err) || 'Error al actualizar los servicios del proveedor',
+          ),
+      });
+  }
+
+  /** One single notice for the whole action, naming the services that failed. */
+  private notifyBulkServices(assign: boolean, result: BulkProviderServicesResult): void {
+    const done = result.successful;
+    const summary =
+      done === 1
+        ? `1 servicio ${assign ? 'asignado' : 'quitado'}`
+        : `${done} servicios ${assign ? 'asignados' : 'quitados'}`;
+    if (result.failed === 0) {
+      this.toastService.success(summary);
+      return;
+    }
+    const names = result.results
+      .filter((row) => row.status === 'error')
+      .map((row) => this.allServices().find((s) => s.id === row.product_id)?.name || `Servicio #${row.product_id}`)
+      .join(', ');
+    this.toastService.warning(`${summary}. No se ${assign ? 'pudo asignar' : 'pudo quitar'}: ${names}`);
   }
 
   startEditName(): void {
