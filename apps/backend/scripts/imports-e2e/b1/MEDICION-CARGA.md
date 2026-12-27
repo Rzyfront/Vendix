@@ -4,6 +4,8 @@
 
 **Resultado: `no_cabe`.** Con los límites de producción, el peor escenario mata el worker por memoria. En el código integrado hoy, «Reemplazar» 50.000 saldos lo mata sin otra carga corriendo: una corrida con los límites de producción y dos con el heap bajado a 1.536 MB, las tres con el worker muerto.
 
+**Actualizado por u5-37 (27-dic):** los límites de saldos y numeración ya se cumplen. Ver [Saldos y cartera después de u5-37](#saldos-y-cartera-después-de-u5-37). Lo que sigue es lo medido antes de ese arreglo.
+
 Ocho límites no se cumplen y uno no se midió:
 
 | Objetivo | Medido |
@@ -96,6 +98,24 @@ La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000
 
 **Ritmo (u6-33).** Con cargas de 400 productos, el código actual tarda un 12 % más que el de `f669b25e63` y cerca de la mitad es el tamaño de página. El resto del 46 % y del 31 % no se reproduce con 400 productos; la causa no está probada. Conviene dejar páginas de 50.
 
+## Saldos y cartera después de u5-37
+
+Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez). Código: `3b4f86f09b` para las dos tiendas a la vez, `a8c08e9d1d` para saldos y `95bf0d7e8a` para cartera. Entre ellos, lo único que cambia fuera de pruebas y script son los reintentos del deshacer. En la evidencia, las líneas llevan `"unidad": "u5-37"`.
+
+| Qué | Antes | Ahora | Objetivo |
+|---|---|---|---|
+| «Reemplazar» 50.000 saldos | Worker muerto las tres veces | 23,9 s; pico de 1.838 MiB | 2.253 MiB: cumple |
+| Deshacer 50.000 saldos | 12 s, o `failed` a los 18,3 s | 1,6 s | 30 min: cumple |
+| Asiento manual durante «Reemplazar» | Falló tras 16,4 a 24,3 s | El más lento, 91 ms; un 409 por número repetido, a los 0,8 s | 2 s: cumple. El 409 sigue y es anterior al importador |
+| «Reemplazar» con otra tienda cargando 300 productos y otra deshaciendo 300, dos corridas | 15,4 s de espera por la numeración; el deshacer quedó `partial` | 2,2 y 0,9 s de espera; numeración tomada 2,2 y 1,3 s; las tres completas, 612 de 612 ítems deshechos; pico de 1.789 MiB | 5 s: cumple |
+| Cargar 10.000 documentos de cartera, con un flujo activo | 45,2 s; numeración tomada **20 s** | 29,8 s; numeración tomada 1,6 s; pico de 1.730 MiB | 10 min y 5 s: cumple |
+| Deshacerlos | 179,4 s; vista previa de 37,1 s | 119,7 s; vista previa de 32 s; 10.000 de 10.000 | 30 min y 60 s: cumple |
+
+- **Choques de número.** En esas dos corridas un ítem del deshacer llegó a su cuarto reintento; antes había tres. Los asientos automáticos no toman el candado de numeración, así que mientras otra tienda carga productos el choque es normal.
+- **La línea `dos-cargas-reemplazar` de `a8c08e9d1d` no terminó «Reemplazar»**, y está bien: la otra tienda registró su inventario después de analizar los saldos y la carga se frenó para no contarlo dos veces (§6.4). El script ahora lo registra antes.
+- **La espera por la apertura no cambió:** si dos tiendas cargan los saldos iniciales de la misma contabilidad a la vez, la segunda espera a que la primera termine (de 3,6 a 16,8 s) y se rechaza con aviso.
+- **No medido:** productos sin inventario con cuatro cargas a tamaño real. El peor escenario incluye leer el libro ancho, que no cabe hasta u5-18; hay que repetirlo ahí. El reintento del inventario se probó contra Postgres.
+
 ## Qué hacer con los límites (los integra el padre en `IMPORT_LIMITS`)
 
 | Valor | Hoy | Propuesta |
@@ -104,10 +124,10 @@ La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000
 | Análisis a la vez / IA a la vez | 3 / 3 | Sin cambio |
 | Tope descomprimido / heap del hilo | 128 MB / 512 MB | Sin cambio: 120 MB usan 451 |
 | Tiempo máximo de lectura (`xlsxParseTimeoutMs`) | 120 s | Sin cambio. Leer 100.000 × 40 tarda de 5 a 7 s a solas y hasta 31,3 s en el peor escenario: queda casi cuatro veces de margen |
-| Espera de un asiento a la vez (`accountingConcurrentWaitMs`) | 2 s | Sin cambio. Es un objetivo: ningún código lo hace cumplir. En la primera ronda el más lento tardó 458 ms, así que 2 s es alcanzable; en ② no se cumplió porque el worker murió. Subirlo escondería el defecto: se corrige en u5-37 y se vuelve a medir |
+| Espera de un asiento a la vez (`accountingConcurrentWaitMs`) | 2 s | Sin cambio. Es un objetivo: ningún código lo hace cumplir. En la primera ronda el más lento tardó 458 ms, así que 2 s es alcanzable; en ② no se cumplió porque el worker murió. Subirlo escondería el defecto. Corregido en u5-37: 91 ms |
 | `tx.applyPage` | 15 s | Se deja en 15 s, **pero con 4 cargas a la vez no alcanza**. Ver abajo |
-| `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda unos 12 s cuando termina. A los 18,3 s, la otra corrida ya había fallado sin deshacer nada. Dueña: u5-37 |
-| `tx.accountingTable` | 10 min | Sin cambio por ahora. La mayor duró 42 s, pero en la primera ronda; en el código integrado ningún «Reemplazar» terminó. Se decide cuando u5-37 lo arregle y se vuelva a medir |
+| `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda unos 12 s cuando termina. A los 18,3 s, la otra corrida ya había fallado sin deshacer nada. **Hecho en u5-37:** ahora tarda 1,6 s |
+| `tx.accountingTable` | 10 min | Sin cambio por ahora. La mayor duró 42 s, pero en la primera ronda; en el código integrado ningún «Reemplazar» terminó. Con u5-37 la mayor de saldos dura 27,9 s y la de cartera 28,7 s: sin cambio |
 
 **`tx.applyPage`, la transacción más larga de cada escenario:**
 
