@@ -3,7 +3,7 @@ import { IMPORT_DEFERRED_LABELS, IMPORT_UNSUPPORTED_LABELS } from '../classify/c
 import type { ImportRowOutcome } from '../contracts/imports-contract';
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
-import { IMPORT_OUTCOME_CODES } from './import-row-outcomes.types';
+import { IMPORT_OUTCOME_CODES, type ImportExclusionCode } from './import-row-outcomes.types';
 
 /** Why a product was saved without its stock (`stock_reasons` of the count, `reason` of the notice). */
 const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
@@ -86,6 +86,26 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   IMPORT_TABLE_ROLLED_BACK: 'Esta tabla se carga completa o nada, y otra fila tuvo un error.',
 };
 
+/** Why an accounting entry stayed out: it never loads in part. */
+const EXCLUSION_TEXTS: Readonly<Record<ImportExclusionCode, string>> = {
+  unbalanced: 'El asiento no cuadra: sus débitos y sus créditos son distintos.',
+  too_many_lines: 'El asiento tiene más líneas de las permitidas.',
+  empty_entry: 'Todas las líneas del asiento están en cero.',
+  amount_too_big: 'El asiento supera el valor máximo permitido.',
+  invalid_amount: 'Una línea del asiento trae un valor que no es válido.',
+  invalid_date: 'Una línea del asiento no trae una fecha válida.',
+  account_missing: 'Una cuenta del asiento no está en tu plan de cuentas.',
+  account_not_postable: 'Una cuenta del asiento está inactiva o no acepta movimiento.',
+  period_closed: 'El periodo del asiento está cerrado.',
+  period_missing: 'Ningún periodo contable cubre la fecha del asiento.',
+  declaration_presented: 'Ya presentaste la declaración del periodo del asiento.',
+  opening_overlap: 'El asiento es anterior a tus saldos iniciales, que ya lo incluyen.',
+  auto_entries_overlap: 'Vendix ya contabilizó ese periodo.',
+  excluded_by_decision: 'Elegiste no cargarla.',
+  total_row: 'Fila de totales.',
+  zero_balance: 'La línea está en cero.',
+};
+
 const REASON_TEXTS: Readonly<Record<string, string>> = {
   [IMPORT_EXISTING_CODES.existing]: 'Ya existe en la tienda.',
   [IMPORT_EXISTING_CODES.possible]: 'Posible repetido: ya hay un registro muy parecido.',
@@ -103,6 +123,7 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   total: 'Fila de totales.',
   footer: 'Pie de la tabla.',
   repeated_header: 'Encabezado repetido.',
+  ...EXCLUSION_TEXTS,
   ...ERROR_TEXTS,
 };
 

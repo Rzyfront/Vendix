@@ -6,6 +6,7 @@ import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../staging/staging.types';
 import {
+  IMPORT_EXCLUSION_CODES,
   IMPORT_OUTCOME_CODES,
   type ImportLoadedRow,
   type ImportOutcomeCounts,
@@ -37,6 +38,9 @@ const EXISTING_CODES: string[] = [
   // Chosen to change, and another row of the file goes instead of it.
   IMPORT_OUTCOME_CODES.duplicateInFile,
 ];
+
+/** Why an `excluded` row stayed out, when its staging says it. */
+const LEFT_OUT_CODES: string[] = [IMPORT_OUTCOME_CODES.duplicateInFile, ...IMPORT_EXCLUSION_CODES];
 
 /** A code of a module as it comes; anything that does not look like one is not kept. */
 const safeCode = (code: Prisma.Sql): Prisma.Sql =>
@@ -117,7 +121,7 @@ export async function saveStagedRows(
           WHERE CASE q.outcome
             WHEN 'error' THEN COALESCE(i.issue ->> 'severity', 'error') <> 'warning'
             WHEN 'existing' THEN i.issue ->> 'code' = ANY(${EXISTING_CODES}::text[])
-            ELSE i.issue ->> 'code' = ${IMPORT_OUTCOME_CODES.duplicateInFile} END
+            ELSE i.issue ->> 'code' = ANY(${LEFT_OUT_CODES}::text[]) END
           ORDER BY i.n DESC LIMIT 1
         ) AS code
         FROM (

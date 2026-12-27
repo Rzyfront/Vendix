@@ -93,6 +93,7 @@ import {
   type ImportApplyPageCtx,
   type ImportApplyRowError,
   type ImportApplyRowResult,
+  type ImportPrepareControl,
   type ImportStockNotLoaded,
 } from './import-apply.types';
 
@@ -728,6 +729,8 @@ export class ImportApplyRunner {
       // Fail closed: a movement the handler does not declare is denied.
       if (!importPermissionsSatisfied(granted, handler.requiredPermission[movement])) return false;
     }
+    const besides = (await handler.loadPermissions?.({ organization_id: run.organization_id, store_id: run.store_id })) ?? [];
+    if (!besides.every((permission) => granted.includes(permission))) return false;
     const counts = chosen && table.column_movements.some((movement) => STOCK_MOVEMENTS.has(movement));
     for (const movement of [...table.column_movements, ...(counts ? [IMPORT_CHOSEN_STOCK_MOVEMENT] : [])]) {
       if (STOCK_MOVEMENTS.has(movement) && !importCanLoad(STOCK_TARGET, movement, granted)) {
@@ -1023,10 +1026,21 @@ export class ImportApplyRunner {
     if (!handler?.prepareTable) return null;
     const { run, jobId } = state;
     if (!(await this.repo.isOwner(this.tx.base(), run.store_id, run.id, jobId))) return { kind: 'lost' };
+    let stop: LoopStop | null = null;
+    const control: ImportPrepareControl = {
+      table_id: plan.table.id,
+      assertOwner: (tx) => this.assertOwner(tx, state),
+      shouldStop: async () => {
+        stop = (await this.renewAfterCommit(state)) ?? (await this.yieldPoint(state));
+        return stop !== null;
+      },
+      report: (message) => this.progress(state, plan.target, message),
+    };
     try {
-      await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => handler.prepareTable!(state.data, decisions, state.granted));
-      return null;
+      const ended = await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => handler.prepareTable!(state.data, decisions, state.granted, control));
+      return ended === 'stopped' ? stop : null;
     } catch (error) {
+      if (error instanceof ImportApplyOwnershipLostError) return { kind: 'lost' };
       this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} prepare: ${(error as Error)?.message}`, (error as Error)?.stack);
       return { kind: 'infra', code: 'apply_infra' };
     }
@@ -2167,7 +2181,7 @@ export class ImportApplyRunner {
    * most every 5 s (at once on a new table) and sent to the author on every
    * page (the publisher throttles to 1 event/s).
    */
-  private async progress(state: LoadState, target: ImportTargetKey): Promise<void> {
+  private async progress(state: LoadState, target: ImportTargetKey, message = 'Cargando'): Promise<void> {
     const { run } = state;
     try {
       const apply: StageProgress = {
@@ -2186,7 +2200,7 @@ export class ImportApplyRunner {
           failed: state.delta.errors,
           skipped: state.delta.skipped,
         },
-        message: 'Cargando',
+        message,
       };
       const step = state.cadence.step([...state.stage.filter((s) => s.stage !== 'apply'), apply]);
       if (step.persist) {
@@ -2279,6 +2293,7 @@ export class ImportApplyRunner {
         outcome = 'partial';
       }
     }
+    if (outcome !== 'skipped' && stop.kind !== 'approval') await this.settle(run);
     // Only the owner that moved the run releases (every key of the run).
     if (outcome !== 'skipped') await this.locks.releaseRun(run.public_id, keys);
     return outcome;
@@ -2309,10 +2324,23 @@ export class ImportApplyRunner {
       ? await this.repo.moveRun(db, run, from, { status: 'completed', ...(detail ? { error_detail: detail } : {}) }, now)
       : await this.repo.moveRun(db, run, from, { status: 'failed', failure_code: 'apply_nothing_applied' }, now);
     if (!moved) return 'skipped';
+    await this.settle(run);
     // Every key of the run, also those of tables applied by an earlier job.
     await this.locks.releaseRun(run.public_id, keys);
     if (applied) await this.remember(run, plans);
     return ended ? 'completed' : 'failed';
+  }
+
+  /** What a table left committed without loading (`settle` of its target). Never fatal: the reconciler tries again. */
+  private async settle(run: ImportApplyRunRow): Promise<void> {
+    for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
+      if (!handler.settle) continue;
+      try {
+        await handler.settle({ id: run.id, store_id: run.store_id });
+      } catch (error) {
+        this.logger.warn(`[ImportApply] settle ${handler.key} run=${run.public_id}: ${(error as Error)?.message}`);
+      }
+    }
   }
 
   /**

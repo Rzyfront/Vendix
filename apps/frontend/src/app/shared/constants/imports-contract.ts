@@ -1474,6 +1474,8 @@ export const IMPORT_DECISION_KINDS = [
   'opening_exists',
   'opening_overlap',
   'auto_entries_overlap',
+  /** Historical entries without a voucher number: how their rows are grouped (§6.5, u3-11). */
+  'journal_grouping',
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',

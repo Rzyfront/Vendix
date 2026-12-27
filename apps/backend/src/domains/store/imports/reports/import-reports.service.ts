@@ -9,6 +9,7 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
+import { IMPORT_EXCLUSION_CODES, type ImportExclusionCode } from '../outcomes/import-row-outcomes.types';
 import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
@@ -23,6 +24,9 @@ import { buildImportReportWorkbook, type ImportReportSheet } from './import-repo
 
 /** Rows read per query: a run has up to 50.000 rows (D6), never one big read. */
 export const IMPORT_REPORT_PAGE_SIZE = 2_000;
+
+/** Reasons a module leaves a row out that go in the errors file; a total or a line in zero has nothing to load. */
+const LEFT_OUT_CODES: readonly ImportExclusionCode[] = IMPORT_EXCLUSION_CODES.filter((code) => code !== 'total_row' && code !== 'zero_balance');
 
 /** A built download, ready for `sendXlsxReport`. */
 export interface ImportReportFile {
@@ -245,13 +249,15 @@ export class ImportReportsService {
             OR: [
               { status: { in: ['error', 'excluded'] } },
               { errors: { array_contains: [{ code: IMPORT_STOCK_NOT_LOADED }] } },
+              // Rows the module left out, each with its reason (D21).
+              { action: 'skip', OR: LEFT_OUT_CODES.map((code) => ({ errors: { array_contains: [{ code }] } })) },
             ],
             ...(lastId !== null ? { id: { gt: lastId } } : {}),
           },
-          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true },
+          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true, action: true },
           orderBy: { id: 'asc' },
           take: IMPORT_REPORT_PAGE_SIZE,
-        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean }[];
+        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean; action: string | null }[];
         for (const staged of page) {
           const table = tableById.get(String(staged.table_id));
           if (!table || !Array.isArray(staged.errors)) continue;
@@ -260,7 +266,8 @@ export class ImportReportsService {
           for (const issue of staged.errors) {
             if (!isRecord(issue)) continue;
             const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
-            if (issue.severity === 'warning' && !withoutStock) continue;
+            const leftOut = staged.action === 'skip' && LEFT_OUT_CODES.includes(issue.code as ImportExclusionCode);
+            if (issue.severity === 'warning' && !withoutStock && !leftOut) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
             const spec = field ? specsByTable.get(String(staged.table_id))?.get(field) : undefined;
             // «Detalle» explains the module's own code in words; a code without a text leaves it to «Mensaje».
@@ -277,7 +284,7 @@ export class ImportReportsService {
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
               textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
-              textCell(withoutStock ? 'Creado sin inventario' : staged.excluded ? 'Excluida' : 'Con error'),
+              textCell(withoutStock ? 'Creado sin inventario' : staged.excluded || leftOut ? 'Excluida' : 'Con error'),
             ]);
           }
         }

@@ -371,6 +371,22 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.launcher.launch).not.toHaveBeenCalled();
   });
 
+  it('§5.5 · contabilidad de la organización: lo que el destino pide aparte bloquea la vista previa y confirmar', async () => {
+    const pair = 'organization:accounting:journal_entries:create';
+    const w = build({ handlers: [Object.assign(fakeHandler({ ...products }), { loadPermissions: async () => [pair] }) as any] });
+    const OWN = { ...AUTHOR, permissions: ['store:imports:use', ...IMPORT_TARGET_PERMISSIONS.products.load.upsert!] };
+    const { run, tableId } = await analyzed(w, OWN, [productRow(1)]);
+    const view = await asUser(OWN, async () => w.view.view(await w.access.reload(run)));
+    expect(view).toMatchObject({
+      can_confirm: false,
+      missing_permissions: [{ table_id: tableId.toString(), target: 'products', message: 'No tienes permiso para cargar Productos en la contabilidad de la organización.' }],
+    });
+    await expectHttp(asUser(OWN, () => w.lifecycle.confirm(run.public_id, { revision: run.revision })), 403, 'SYS_FORBIDDEN_001');
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+    const BOTH = { ...OWN, permissions: [...OWN.permissions, pair] };
+    expect((await asUser(BOTH, async () => w.view.view(await w.access.reload(run)))).missing_permissions).toEqual([]);
+  });
+
   it('§5.5 · una columna de stock (column_movement) exige el permiso de ajustes de inventario', async () => {
     const w = build();
     const NO_STOCK = { ...AUTHOR, permissions: ['store:imports:use', ...IMPORT_TARGET_PERMISSIONS.products.load.upsert!] };
@@ -1107,6 +1123,59 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(w.decisions.toView(beside as any).requires_typed_confirmation).toBe(true);
       expect(w.decisions.requiresTypedConfirmation('opening_exists', 'replace:41+0a1b2c3d')).toBe(true);
       expect(w.decisions.requiresTypedConfirmation('opening_exists', 'skip')).toBe(false);
+    });
+
+    it('inventario inicial (§6.5.1): elegir otras cargas de la tarjeta no pide CARGAR, pero vuelve a preguntar con sus cifras; una que no muestra, no', async () => {
+      const w = build({ handlers: [products, balances] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      const both = 'revert=r1s1+r2s1~0123456789ab';
+      const one = 'revert=r2s1!~ba9876543210';
+      const ask = (values: string[]) =>
+        asUser(AUTHOR, async () =>
+          w.decisions.ensure(await w.access.reload(run), {
+            kind: 'auto_entries_overlap', table_id: tableId, impact: 'high',
+            options: values.map((value) => ({ value, label: value })),
+            details: { groups: [{ key: 'r1s1' }, { key: 'r2s1' }] },
+          }),
+        );
+      const card = await ask([both, 'keep']);
+      expect(w.decisions.toView(card as any).requires_typed_confirmation).toBe(true);
+      const decide = (value: string, typed_confirmation?: string) =>
+        asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value, typed_confirmation }));
+      const stored = () => w.db.rows('import_decisions', { id: card.id })[0];
+      await expect(decide('revert=r9s1')).rejects.toThrow('Esa opción no está en la tarjeta.');
+      await expect(decide(one, 'CARGAR')).rejects.toThrow('Esa opción no está en la tarjeta.');
+      await decide('revert=r2s1');
+      expect(stored().chosen).toMatchObject({ value: 'revert=r2s1' });
+      // The target lists the pick with its figures: it is not an answer until they are accepted.
+      expect(await ask([both, one, 'keep'])).toMatchObject({ status: 'open', chosen: null });
+      await expect(decide(one)).rejects.toThrow('Escribe CARGAR para confirmar.');
+      await decide(one, 'CARGAR');
+      expect(await ask([both, one, 'keep'])).toMatchObject({ status: 'resolved' });
+      expect([both, 'keep', 'import_anyway'].map((v) => w.decisions.requiresTypedConfirmation('auto_entries_overlap', v))).toEqual([false, true, true]);
+    });
+
+    it('al cambiar una hoja de asientos, las otras que comparan el inventario se validan otra vez; las demás no', async () => {
+      const validateRows = jest.fn(async () => []);
+      const journal = Object.assign(
+        fakeHandler({ key: 'journal_entries', fields: [field('account_code', 'Cuenta', true, ['cuenta'])], matchKeys: [], movements: ['journal_entry'] }),
+        { validateRows },
+      );
+      const w = build({ handlers: [products, journal] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'journal_entries', movement: 'journal_entry' });
+      const record = await asUser(AUTHOR, () => w.access.reload(run));
+      const after = async (id: bigint) => {
+        validateRows.mockClear();
+        await asUser(AUTHOR, () => w.validation.revalidateStockSheets(record as any, { id, target_key: 'journal_entries', movement: 'journal_entry' } as any));
+        return validateRows.mock.calls.length > 0;
+      };
+      expect(await after(BigInt(9_999))).toBe(false);
+      await asUser(AUTHOR, () =>
+        w.decisions.ensure(record as any, { kind: 'auto_entries_overlap', table_id: tableId, impact: 'high', options: [{ value: 'keep', label: 'Cargar todo' }] }),
+      );
+      expect(await after(BigInt(9_999))).toBe(true);
+      expect(await after(tableId)).toBe(false);
     });
 
     it('los totales del balance salen en la tabla, se reemplazan al validar otra vez y respetan los demás avisos', async () => {

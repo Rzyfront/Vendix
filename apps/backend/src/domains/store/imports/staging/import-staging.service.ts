@@ -36,7 +36,7 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
-import { ImportStagingDecisionsService, decisionColumn } from './import-staging-decisions.service';
+import { ImportStagingDecisionsService, decisionColumn, isDecisionAnswer } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { stagingRowRef } from './import-staging-writer.service';
@@ -990,7 +990,7 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || (t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock'))
+      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || (t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock'))
     ) {
       return { revision };
     }
@@ -1032,7 +1032,7 @@ export class ImportStagingService {
       );
     }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
-    if (!options.some((o) => o.value === body.value)) throw invalid('Esa opción no está en la tarjeta.');
+    if (!isDecisionAnswer(card.kind, options, record(card.suggested).details, body.value)) throw invalid('Esa opción no está en la tarjeta.');
     if (this.decisions.requiresTypedConfirmation(card.kind, body.value) && (body.typed_confirmation ?? '').trim().toUpperCase() !== 'CARGAR') {
       throw invalid('Escribe CARGAR para confirmar.');
     }

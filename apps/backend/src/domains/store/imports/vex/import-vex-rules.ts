@@ -58,7 +58,7 @@ const STOCK_CARDS: readonly ImportDecisionKind[] = ['column_movement', 'location
 export const ACCOUNTING_CARDS: readonly ImportDecisionKind[] = [
   'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_double_count',
   'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'puc_seed', 'puc_intermediate', 'puc_existing_conflict', 'puc_nature_conflict',
-  'puc_leaf_with_entries', 'puc_leaf_mapped', 'fiscal_not_ready',
+  'puc_leaf_with_entries', 'puc_leaf_mapped', 'fiscal_not_ready', 'journal_grouping',
 ];
 
 export const importVexCount = (n: number, one: string, many: string): string => `${n.toLocaleString('es-CO')} ${n === 1 ? one : many}`;

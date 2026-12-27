@@ -513,6 +513,7 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
     it.each([
       ['puc_leaf_mapped', 'accounting', 'Decisión contable'],
       ['puc_nature_conflict', 'accounting', 'Decisión contable'],
+      ['journal_grouping', 'accounting', 'Decisión contable'],
       ['format', 'importer_action', 'Cómo leer la columna'],
       // A card another delivery adds: never announced as accounting.
       ['segment', 'importer_action', 'Decisión por responder'],

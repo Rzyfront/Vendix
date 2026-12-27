@@ -189,8 +189,11 @@ type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
 type CountsExisting = Pick<InventoryAdjustmentsImportTarget, 'existingCounts' | 'approvalCard'>;
 
 const OPENING_TARGET = 'opening_balances';
+const ENTRIES_TARGET = 'journal_entries';
 const SEGMENT_TARGET = 'crm_segment_members';
 const ORG_STOCK_TARGET = 'org_inventory_adjustments';
+/** What the historical entries look at in the other tables of the run (§6.5). */
+const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, STOCK_TARGET, ORG_STOCK_TARGET, 'products'];
 
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
@@ -534,6 +537,8 @@ export class ImportStagingValidationService {
     }
     await this.revalidateOpeningBalances(run, table, checkpoint);
     await this.revalidateSegmentSheets(run, table, checkpoint);
+    if (!table || ENTRIES_DEPEND_ON.includes(table.target_key)) await this.revalidateEntries(run, checkpoint);
+    else if (table.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, table.id);
   }
 
   /**
@@ -577,6 +582,34 @@ export class ImportStagingValidationService {
     })) as StagingTableRecord[];
     for (const sheet of sheets) {
       if (own && sheet.id <= table.id) continue;
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
+  }
+
+  /**
+   * Historical entries of the run after their accounts, the opening balance or
+   * the initial stock changed (§6.5, u3-11). `changed`: a sheet of entries
+   * did, so only the others that compare the inventory of the file ask again.
+   */
+  private async revalidateEntries(run: StagingRunRecord, checkpoint?: () => Promise<void>, changed?: bigint): Promise<void> {
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: ENTRIES_TARGET },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    const asking = changed === undefined
+      ? null
+      : new Set(
+          (
+            await this.prisma.import_decisions.findMany({
+              where: { run_id: run.id, kind: 'auto_entries_overlap', status: { not: 'obsolete' }, table_id: { not: changed } },
+              select: { table_id: true },
+            })
+          ).map((d: { table_id: bigint | null }) => String(d.table_id)),
+        );
+    for (const sheet of sheets) {
+      if (asking && !asking.has(String(sheet.id))) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
     }

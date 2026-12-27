@@ -44,6 +44,12 @@ export const IMPORT_TARGET_NOTICES = {
   openingTotals: 'imports.notice.opening_totals',
   /** The line «Cuadre de apertura» the person accepted (D16). */
   openingPlug: 'imports.notice.opening_plug',
+  /** «Cargar 1.204 asientos cuadrados y descargar los 3 descuadrados» (§6.5). */
+  journalEntries: 'imports.notice.journal_entries',
+  /** «Esta contabilidad es de la organización: afecta a 4 tiendas» (§5.5, §6.6). */
+  organizationAccounting: 'imports.notice.organization_accounting',
+  /** Initial stock an import took out and could not bring back (§6.5.1 point 1.3). */
+  initialStockWaiting: 'imports.notice.initial_stock_waiting',
 } as const;
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);
