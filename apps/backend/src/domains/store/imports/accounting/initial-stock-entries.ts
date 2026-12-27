@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { lockFiscalYear, yearsOfRange } from '../../accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { PRESENTED_DECLARATION_STATUSES } from '../../accounting/journal-entries/journal-entry-flow.service';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import type { RevertBlockReason } from '../contracts/imports-contract';
 import { readEntryChains, type EntryChainState } from './entry-reversal-chain';
-import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from './initial-stock-period';
+import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT, liveHistoricalEntries, type LiveHistoricalEntry } from './initial-stock-period';
 import {
   ImportEntryReversalAdapter,
   withEntryReversalRetry,
@@ -31,7 +32,12 @@ type Db = Prisma.TransactionClient;
 
 const REGISTER_ACTION = 'linked';
 
-/** Most loads reversed in the transaction of the entries; with more, by pages before it (§6.5.1 point 1.3). */
+/**
+ * Most loads reversed in the transaction of the entries; with more, by pages
+ * before it (§6.5.1 point 1.3). Measured with Postgres 15 on the development
+ * Mac: 500 loads in the table took 4 to 8 s and a page of 100 about 2 s, far
+ * from the 30 s that would ask for lower limits.
+ */
 export const INITIAL_STOCK_IN_TABLE_MAX = 500;
 export const INITIAL_STOCK_PAGE = 100;
 
@@ -204,20 +210,37 @@ export class InitialStockEntries {
     });
   }
 
-  /** Initial loads of this same run whose entry is not in the books yet: it is posted after their commit. */
-  async unposted(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>): Promise<number> {
-    const [found] = await importScopedQueryRaw<{ n: number }[]>(
+  /**
+   * Initial loads of this same run whose entry is not in the books: `pending`
+   * is posted after their commit; `failed` waits for a person. One that
+   * accounting left out on purpose (its flow is off) will never have an entry,
+   * so there is nothing to count twice.
+   */
+  async unposted(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>): Promise<{ pending: number; failed: number }> {
+    const [found] = await importScopedQueryRaw<{ pending: number; failed: number }[]>(
       db,
-      importScopedSql`SELECT COUNT(*)::int AS n FROM "import_run_effects" f
-        JOIN "inventory_adjustments" a ON a."id" = f."ref_id" AND a."organization_id" = f."organization_id" AND a."adjustment_type"::text = 'initial_load'
-        WHERE f."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'f')} AND f."kind" = 'inventory_adjustment'
-          AND f."compensated_by_ref_id" IS NULL
-          AND EXISTS (SELECT 1 FROM "import_run_effects" g WHERE g."item_id" = f."item_id" AND g."run_id" = f."run_id"
-            AND g."kind" = 'accounting_entry' AND g."ref_status" IN ('emit_pending', 'pending') AND COALESCE(g."amount", 0) <> 0)
-          AND NOT EXISTS (SELECT 1 FROM "accounting_entries" e WHERE e."organization_id" = f."organization_id"
-            AND e."source_type" = ${SOURCE_TYPE} AND e."source_id" = a."id")`,
+      importScopedSql`SELECT COUNT(*) FILTER (WHERE NOT x.failed AND (x.emitting OR NOT x.left_out))::int AS pending,
+          COUNT(*) FILTER (WHERE x.failed)::int AS failed
+        FROM (
+          SELECT EXISTS (SELECT 1 FROM "import_run_effects" g WHERE g."item_id" = f."item_id" AND g."run_id" = f."run_id"
+              AND g."kind" = 'accounting_entry' AND g."ref_status" = 'emit_pending') AS emitting,
+            EXISTS (SELECT 1 FROM "accounting_entry_failures" y WHERE y."organization_id" = f."organization_id" AND y."resolved_at" IS NULL
+              AND y."source_type" = ${SOURCE_TYPE} AND y."source_id" = a."id"
+              AND NOT (y."event_payload" ? 'skip_cause' OR y."error_message" LIKE 'SKIPPED\\_%')) AS failed,
+            EXISTS (SELECT 1 FROM "accounting_entry_failures" y WHERE y."organization_id" = f."organization_id" AND y."resolved_at" IS NULL
+              AND y."source_type" = ${SOURCE_TYPE} AND y."source_id" = a."id"
+              AND (y."event_payload" ? 'skip_cause' OR y."error_message" LIKE 'SKIPPED\\_%')) AS left_out
+          FROM "import_run_effects" f
+          JOIN "inventory_adjustments" a ON a."id" = f."ref_id" AND a."organization_id" = f."organization_id" AND a."adjustment_type"::text = 'initial_load'
+          WHERE f."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'f')} AND f."kind" = 'inventory_adjustment'
+            AND f."compensated_by_ref_id" IS NULL
+            AND EXISTS (SELECT 1 FROM "import_run_effects" g WHERE g."item_id" = f."item_id" AND g."run_id" = f."run_id"
+              AND g."kind" = 'accounting_entry' AND g."ref_status" IN ('emit_pending', 'pending') AND COALESCE(g."amount", 0) <> 0)
+            AND NOT EXISTS (SELECT 1 FROM "accounting_entries" e WHERE e."organization_id" = f."organization_id"
+              AND e."source_type" = ${SOURCE_TYPE} AND e."source_id" = a."id")
+        ) x`,
     );
-    return Number(found?.n ?? 0);
+    return { pending: Number(found?.pending ?? 0), failed: Number(found?.failed ?? 0) };
   }
 
   // ── What a run took out ────────────────────────────────────────────────────
@@ -260,66 +283,120 @@ export class InitialStockEntries {
     };
   }
 
-  /** Tables of the run that took loads out. */
-  async registers(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>): Promise<InitialStockRegister[]> {
-    const items = await importScopedQueryRaw<{ table_id: bigint }[]>(
+  /** Sheets of the run that took loads out. `outstanding`: only the ones with a load still out. */
+  async heads(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>, { outstanding = false } = {}): Promise<InitialStockRegisterHead[]> {
+    const found = await importScopedQueryRaw<{ id: bigint; table_id: bigint; group_key: string }[]>(
       db,
-      importScopedSql`SELECT i."table_id" FROM "import_run_items" i
-        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."entity" = ${INITIAL_STOCK_REGISTER} ORDER BY i."id"`,
+      importScopedSql`SELECT i."id", i."table_id", i."group_key" FROM "import_run_items" i
+        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."entity" = ${INITIAL_STOCK_REGISTER}
+          ${outstanding
+            ? Prisma.sql`AND EXISTS (SELECT 1 FROM "import_run_effects" f WHERE f."item_id" = i."id" AND f."run_id" = i."run_id"
+                AND f."kind" = ${INITIAL_STOCK_REGISTER_EFFECT} AND f."compensated_by_ref_id" IS NULL AND f."ref_status" = 'posted')`
+            : Prisma.empty}
+        ORDER BY i."id"`,
     );
+    return found.map((i) => ({ item_id: BigInt(i.id), table_id: BigInt(i.table_id), prefix: i.group_key }));
+  }
+
+  /** The same with their loads. */
+  async registers(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>, options: { outstanding?: boolean } = {}): Promise<InitialStockRegister[]> {
     const out: InitialStockRegister[] = [];
-    for (const { table_id } of items) {
-      const found = await this.register(db, run, BigInt(table_id));
+    for (const { table_id } of await this.heads(db, run, options)) {
+      const found = await this.register(db, run, table_id);
       if (found) out.push(found);
     }
     return out;
   }
 
   /**
-   * Historical entries of the run that still count and move inventory. `but`:
-   * items whose undo is being written now.
+   * Historical entries of the RUN that still count and move inventory: another
+   * sheet of the same import may bring part of what a load had (point 1.4).
    */
-  async historical(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>, register: Pick<InitialStockRegister, 'table_id' | 'prefix'>, but: readonly number[] = []): Promise<{ published: boolean; live: number[] }> {
-    const store = { store_id: run.store_id };
-    const [any] = await importScopedQueryRaw<{ id: bigint }[]>(
+  historical(db: Db, run: Pick<InitialStockRun, 'id' | 'organization_id'>, prefix: string, options?: { but?: readonly number[]; any?: boolean }): Promise<LiveHistoricalEntry[]> {
+    return liveHistoricalEntries(db, run, prefix, options);
+  }
+
+  /** Whether the entries of a sheet were ever published. */
+  private async published(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>, table_id: bigint): Promise<boolean> {
+    const found = await importScopedQueryRaw<{ id: bigint }[]>(
       db,
       importScopedSql`SELECT i."id" FROM "import_run_items" i
-        WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')} AND i."table_id" = ${register.table_id}
+        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."table_id" = ${table_id}
           AND i."entity" = 'journal_entries' AND i."action" = 'posted' LIMIT 1`,
     );
-    if (!any) return { published: false, live: [] };
-    const rows = await importScopedQueryRaw<{ id: bigint }[]>(
-      db,
-      importScopedSql`SELECT i."id" FROM "import_run_items" i
-        JOIN "accounting_entries" e ON e."id" = i."entity_id" AND e."organization_id" = i."organization_id"
-        WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')} AND i."table_id" = ${register.table_id}
-          AND i."entity" = 'journal_entries' AND i."action" = 'posted' AND i."revert_status" <> 'reverted'
-          AND e."status"::text = 'posted' AND i."id" <> ALL(${but.map(BigInt)}::bigint[])
-          AND EXISTS (SELECT 1 FROM "accounting_entry_lines" l JOIN "chart_of_accounts" c ON c."id" = l."account_id"
-            WHERE l."entry_id" = e."id" AND starts_with(c."code", ${register.prefix}))
-        ORDER BY i."id"`,
-    );
-    return { published: true, live: rows.map((r) => Number(r.id)) };
+    return found.length > 0;
   }
 
   /**
-   * Loads that have to count again, and the first one that cannot (§6.5.1
-   * point 1.4). A load whose stock was undone meanwhile stays out.
+   * Loads that have to count again (`entry_ids`, the ones that fit in their
+   * date) and the ones that cannot (§6.5.1 point 1.4). A load whose stock was
+   * undone meanwhile stays out.
    */
-  async toRestore(db: Db, scope: EntityScope, register: InitialStockRegister): Promise<{ entry_ids: number[]; problem: { reason: RevertBlockReason; entry_id: number } | null }> {
+  async toRestore(
+    db: Db,
+    scope: EntityScope,
+    register: Pick<InitialStockRegister, 'loads'>,
+  ): Promise<{ entry_ids: number[]; held: { reason: RevertBlockReason; entry_id: number; message: string }[] }> {
     const wanted = register.loads.filter((l) => l.restored_by === null && !l.stock_undone).map((l) => l.entry_id);
     const chains = await readEntryChains(db, scope, wanted);
     const out = wanted.filter((id) => chains.get(id)?.kind === 'reverted');
     const facts = await this.facts(db, scope, out.map((id) => chains.get(id)!.last_id));
+    const entry_ids: number[] = [];
+    const held: { reason: RevertBlockReason; entry_id: number; message: string }[] = [];
     for (const id of out) {
       const own = facts.get(chains.get(id)!.last_id);
-      const problem = own ? factsProblem(own) : { reason: 'not_found' as const };
-      if (problem) return { entry_ids: out, problem: { reason: problem.reason, entry_id: id } };
+      const problem = own ? factsProblem(own) : { reason: 'not_found' as const, message: 'no se encontró su reversión' };
+      if (problem) held.push({ ...problem, entry_id: id });
+      else entry_ids.push(id);
     }
-    return { entry_ids: out, problem: null };
+    return { entry_ids, held };
+  }
+
+  /** Whether any of these loads belongs to another store of the entity, or to its central warehouse. */
+  async ofOtherStores(db: Db, run: Pick<InitialStockRun, 'organization_id' | 'store_id'>, entry_ids: readonly number[]): Promise<boolean> {
+    if (entry_ids.length === 0) return false;
+    const found = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`SELECT e."id" FROM "accounting_entries" e
+        LEFT JOIN "inventory_adjustments" a ON a."id" = e."source_id" AND a."organization_id" = e."organization_id"
+        LEFT JOIN "inventory_locations" w ON w."id" = a."location_id"
+        WHERE e."id" = ANY(${[...entry_ids]}::int[]) AND ${tenantSql({ organization_id: run.organization_id }, 'e')}
+          AND COALESCE(e."store_id", w."store_id", 0) <> ${run.store_id}
+        LIMIT 1`,
+    );
+    return found.length > 0;
   }
 
   // ── Writes ─────────────────────────────────────────────────────────────────
+
+  /**
+   * Holds the months of `entry_ids` until `tx` ends: the close of a month (or
+   * of the year) takes the same lock first, so it waits and then sees what was
+   * written. A month closed meanwhile throws. Before any numbering lock, the
+   * order the annual close takes them.
+   */
+  async holdPeriods(tx: Db, scope: EntityScope, entry_ids: readonly number[]): Promise<void> {
+    if (entry_ids.length === 0) return;
+    const periods = await importScopedQueryRaw<{ id: number; name: string; start_date: Date; end_date: Date; entry_id: number }[]>(
+      tx,
+      importScopedSql`SELECT p."id", p."name", p."start_date", p."end_date", MIN(e."id")::int AS entry_id
+        FROM "accounting_entries" e JOIN "fiscal_periods" p ON p."id" = e."fiscal_period_id"
+        WHERE e."id" = ANY(${[...entry_ids]}::int[]) AND e."accounting_entity_id" = ${scope.accounting_entity_id}
+          AND ${tenantSql({ organization_id: scope.organization_id }, 'e')}
+        GROUP BY p."id" ORDER BY p."id"`,
+    );
+    const years = [...new Set(periods.flatMap((p) => yearsOfRange(new Date(p.start_date), new Date(p.end_date))))].sort((a, b) => a - b);
+    for (const year of years) await lockFiscalYear(tx, scope.accounting_entity_id, year);
+    for (const period of periods) {
+      // Locks the row too: under Serializable, a close committed while this waited is a conflict to run again.
+      const open = await importScopedExecuteRaw(
+        tx,
+        importScopedSql`SELECT 1 FROM "fiscal_periods" WHERE "id" = ${period.id} AND "status"::text = 'open'
+          AND ${tenantSql({ organization_id: scope.organization_id })} FOR SHARE`,
+      );
+      if (open === 0) throw new InitialStockBlockedError('period_closed', Number(period.entry_id), `el periodo ${period.name} está cerrado`);
+    }
+  }
 
   /**
    * Reverses `entry_ids` inside `tx` and writes them down. All or nothing: one
@@ -337,6 +414,7 @@ export class InitialStockEntries {
     attempt?: EntryReversalAttempt,
   ): Promise<void> {
     if (entry_ids.length === 0) return;
+    await this.holdPeriods(tx, scope, entry_ids);
     const item_id = (await this.head(tx, run, table_id))?.item_id ?? (await this.open(tx, run, table_id, prefix));
     for (const entry_id of entry_ids) {
       const done = await this.move('revert', tx, run, scope, entry_id, attempt);
@@ -367,6 +445,7 @@ export class InitialStockEntries {
 
   /** Makes `entry_ids` count again inside `tx`, once each. */
   async bringBack(tx: Db, run: InitialStockRun, scope: EntityScope, register: InitialStockRegister, entry_ids: readonly number[], attempt?: EntryReversalAttempt): Promise<void> {
+    await this.holdPeriods(tx, scope, entry_ids);
     for (const entry_id of entry_ids) {
       const done = await this.move('restore', tx, run, scope, entry_id, attempt);
       this.assertDone(done, entry_id);
@@ -413,47 +492,54 @@ export class InitialStockEntries {
 
   /**
    * Leaves the initial stock of a run as it must be (§6.5.1 points 1.3 and
-   * 1.4), in pages: what it took out comes back when its entries were never
-   * published, or when none that moves inventory is left. Idempotent and
-   * resumable: `page` opens one transaction per page. Returns how many loads
-   * came back and how many still wait.
+   * 1.4), in pages: what it took out comes back when no entry of the run that
+   * moves inventory counts any more, whether it was never published or it was
+   * undone. A load that does not fit waits by itself: the others come back.
+   * Idempotent and resumable: `page` opens one transaction per page. Returns,
+   * by sheet, how many loads came back and how many still wait.
    */
   async settle(
     db: Db,
     run: InitialStockRun,
     page: <T>(fn: (tx: Db, attempt: EntryReversalAttempt) => Promise<T>) => Promise<T>,
-  ): Promise<{ restored: number; waiting: number }> {
-    const out = { restored: 0, waiting: 0 };
-    for (const { table_id } of await this.registers(db, run)) {
+  ): Promise<{ table_id: bigint; restored: number; waiting: number }[]> {
+    const out: { table_id: bigint; restored: number; waiting: number }[] = [];
+    for (const { table_id } of await this.heads(db, run)) {
+      const sheet = { table_id, restored: 0, waiting: 0 };
+      out.push(sheet);
+      // Found blocked by its own write (it moved while this went on).
+      const refused = new Set<number>();
       for (;;) {
         const step = await page(async (tx, attempt) => {
           const register = await this.register(tx, run, table_id);
-          if (!register) return { done: true, restored: 0, waiting: 0 };
-          const { published, live } = await this.historical(tx, run, register);
-          if (live.length > 0) return { done: true, restored: 0, waiting: 0 };
+          if (!register || (await this.historical(tx, run, register.prefix, { any: true })).length > 0) return { done: true, restored: 0, waiting: 0 };
           const scope = await this.scopeOf(tx, run, register);
-          const ids = scope ? (await this.toRestore(tx, scope, register)).entry_ids : [];
+          const found = scope ? await this.toRestore(tx, scope, register) : { entry_ids: [], held: [] };
+          const ids = found.entry_ids.filter((id) => !refused.has(id));
+          const waiting = found.held.length + (found.entry_ids.length - ids.length);
           const part = ids.slice(0, INITIAL_STOCK_PAGE);
           if (scope) await this.bringBack(tx, run, scope, register, part, attempt);
           const left = ids.length - part.length;
           // A load that never got its entries starts from zero the next time.
-          if (left === 0) await (published ? this.close(tx, run, register) : this.forget(tx, run, register));
-          return { done: left === 0, restored: part.length, waiting: 0 };
+          if (left === 0 && waiting === 0) await ((await this.published(tx, run, table_id)) ? this.close(tx, run, register) : this.forget(tx, run, register));
+          return { done: left === 0, restored: part.length, waiting };
         }).catch((error: unknown) => {
-          if (!(error instanceof InitialStockBlockedError)) throw error;
+          if (!(error instanceof InitialStockBlockedError) || refused.has(error.entry_id)) throw error;
           this.logger.warn(`import ${run.public_id}: initial stock not restored: ${error.message}`);
-          return { done: true, restored: 0, waiting: 1 };
+          refused.add(error.entry_id);
+          return { done: false, restored: 0, waiting: 0 };
         });
-        out.restored += step.restored;
-        out.waiting += step.waiting;
+        sheet.restored += step.restored;
+        sheet.waiting = step.waiting;
         if (step.done) break;
       }
+      if (sheet.waiting > 0) this.logger.warn(`import ${run.public_id}: ${sheet.waiting} initial loads wait to count again`);
     }
     return out;
   }
 
   /** Entity of the loads: the one of their entries. */
-  async scopeOf(db: Db, run: Pick<InitialStockRun, 'organization_id'>, register: InitialStockRegister): Promise<EntityScope | null> {
+  async scopeOf(db: Db, run: Pick<InitialStockRun, 'organization_id'>, register: Pick<InitialStockRegister, 'loads'>): Promise<EntityScope | null> {
     if (register.loads.length === 0) return null;
     const entry = await db.accounting_entries.findFirst({
       where: { id: register.loads[0].entry_id, organization_id: run.organization_id },
