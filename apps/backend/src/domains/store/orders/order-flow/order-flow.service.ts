@@ -11936,6 +11936,7 @@ export class OrderFlowService {
         notes: true,
         gateway_response: true,
         withholding_reversed: true,
+        interest_refund: true,
         subtotal_refund: true,
         shipping_refund: true,
         tax_refund: true,
@@ -15220,6 +15221,7 @@ export class OrderFlowService {
         select: {
           payment_form: true,
           remaining_balance: true,
+          interest_rate: true,
           stores: { select: { organization_id: true } },
         },
       });
@@ -15270,6 +15272,8 @@ export class OrderFlowService {
             credit_note_id: creditNoteId,
             credit_note_number: part.invoiceNumber,
             return_dispatch_note_id: part.returnId,
+            // QUI-1398 — la nota solo trae la venta: aquí nadie decide por los intereses.
+            ...(Number(order?.interest_rate ?? 0) > 0 ? { interest_unchanged: true } : {}),
           },
         });
       }

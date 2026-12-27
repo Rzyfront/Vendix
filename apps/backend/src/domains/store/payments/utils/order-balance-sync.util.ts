@@ -130,13 +130,19 @@ export function creditOrderBalanceDue(
 
 interface ReturnableMoney {
   payments: ReadonlyArray<{ id: number; state: string; amount: unknown }>;
-  refunds: ReadonlyArray<{ payment_id: number | null; state: string; amount: unknown }>;
+  /** `interest_refund`: credit interest given back on top of `amount` (QUI-1398). */
+  refunds: ReadonlyArray<{
+    payment_id: number | null;
+    state: string;
+    amount: unknown;
+    interest_refund?: unknown;
+  }>;
 }
 
 const returnedOfPaymentCents = (order: ReturnableMoney, payment_id: number | null): number =>
   order.refunds
     .filter((row) => row.payment_id === payment_id && row.state === 'completed')
-    .reduce((sum, row) => sum + toCents(row.amount), 0);
+    .reduce((sum, row) => sum + toCents(row.amount) + toCents(row.interest_refund), 0);
 
 /**
  * QUI-1397 — dinero de los pagos de la orden que sigue en la tienda; en cero o menos,

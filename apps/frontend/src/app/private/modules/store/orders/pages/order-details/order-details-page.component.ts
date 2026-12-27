@@ -298,6 +298,7 @@ import {
   refundedStillOwed,
 } from '../../utils/order-net-total.util';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
+import { refundEventInterestText, refundInterestText } from '../../utils/refund-interest.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
@@ -1411,6 +1412,11 @@ export function orderEventLabel(
     const suffix = [amount, method].filter(Boolean).join(' — ');
     return suffix ? `Pago registrado — ${suffix}` : 'Pago registrado';
   }
+  if (evt.event_type === 'refund_created') {
+    // QUI-1398 — qué se decidió con los intereses de la venta a crédito.
+    const interest = refundEventInterestText(evt.payload, formatAmount);
+    if (interest) return `Reembolso creado. ${interest}`;
+  }
   if (evt.event_type === 'order_created_from_chat') {
     return 'Creada desde una conversación de WhatsApp';
   }
@@ -1454,7 +1460,8 @@ export function orderEventLabel(
   }
   if (evt.event_type === 'balance_adjusted') {
     if (evt.payload?.['reason'] === 'partial_delivery_credit_note') {
-      return `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
+      const note = `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
+      return evt.payload['interest_unchanged'] ? `${note}. Los intereses de la venta no cambiaron` : note;
     }
     // QUI-1127: partial route delivery collected only the delivered value.
     const returnNumber = evt.payload?.['return_dispatch_number'];
@@ -9403,6 +9410,11 @@ export class OrderDetailsPageComponent {
     failed: 'Fallido',
     cancelled: 'Cancelado',
   };
+
+  /** QUI-1398 — qué se decidió con los intereses de lo devuelto. */
+  refundInterest(refund: RefundRecord): string | null {
+    return refundInterestText(refund, (value) => this.currencyService.format(value));
+  }
 
   /**
    * Template adapter over `REFUND_STATE_LABELS`. Falls back to the

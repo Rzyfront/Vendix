@@ -2924,6 +2924,9 @@
                         {{ refundStateLabel(refund.state) }}
                       </span>
                     </div>
+                    @if (refundInterest(refund); as interest) {
+                      <p class="text-xs text-text-secondary mb-1 tabular-nums" data-testid="refund-interest">{{ interest }}</p>
+                    }
                     @if (refund.order_effect && refund.state === 'completed') {
                       <app-badge
                         [variant]="refund.order_effect === 'discount' ? 'info' : refundedOwedSettled() ? 'success' : 'warning'"

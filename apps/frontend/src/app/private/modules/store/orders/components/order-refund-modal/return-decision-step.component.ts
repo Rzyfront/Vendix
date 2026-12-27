@@ -52,7 +52,7 @@ interface SerialPick {
   needed: number;
 }
 
-const OPTION =
+export const OPTION =
   'w-full rounded-xl border text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20';
 
 /**

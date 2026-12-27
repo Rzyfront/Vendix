@@ -1,3 +1,4 @@
+import { REFUND_INTEREST_SELECT } from './shared/credit-interest-return.util';
 import { ORDER_LINK_EVENTS, continuesInNewOrder, isEmptiedOrder, readOrderLinks, retainedMoney } from './shared/emptied-order.util';
 import {
   ORDER_CREATOR_SELECT,
@@ -1952,7 +1953,9 @@ export class OrdersService {
     const [refunds, notes, folios, payments] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: { in: ids } },
-        select: { order_id: true, state: true, amount: true, payment_id: true, notes: true },
+        select: {
+          order_id: true, state: true, amount: true, interest_refund: true, payment_id: true, notes: true,
+        },
       }),
       this.prisma.dispatch_notes.findMany({
         where: { ...UNDELIVERED_DISPATCH_NOTE_WHERE, order_id: { in: ids } },
@@ -2366,6 +2369,7 @@ export class OrdersService {
             // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
             refund_method: true,
             withholding_reversed: true,
+            ...REFUND_INTEREST_SELECT,
             notes: true,
           },
         },

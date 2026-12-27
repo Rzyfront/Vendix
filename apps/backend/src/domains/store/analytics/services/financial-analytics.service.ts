@@ -1357,7 +1357,7 @@ export class FinancialAnalyticsService {
         COALESCE(SUM(cash_out.tax_refund) ${inPrevious}, 0) AS previous_tax_refund,
         COALESCE(SUM(cash_out.amount), 0) AS accumulated_amount
       FROM (
-        SELECT r.amount, r.tax_refund,
+        SELECT r.amount + r.interest_refund AS amount, r.tax_refund,
           COALESCE(r.processed_at, r.requested_at, r.created_at) AS at
         FROM refunds r
         INNER JOIN orders o ON o.id = r.order_id

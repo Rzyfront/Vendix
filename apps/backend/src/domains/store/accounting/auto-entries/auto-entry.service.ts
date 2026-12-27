@@ -1,4 +1,8 @@
 import type { ReturnDecisionCostEvent } from '../../orders/shared/return-decision-cost.event';
+import {
+  REFUND_INTEREST_SELECT,
+  decidedInterestOf,
+} from '../../orders/shared/credit-interest-return.util';
 import { unbookedRefundAmount } from './manual-refund-accounting.util';
 import { readManualItems } from '../../invoicing/credit-notes/manual-return-note.util';
 import { createHash } from 'crypto';
@@ -516,6 +520,8 @@ const CREDIT_SALE_INTEREST_ADJUSTED_SOURCE = 'credit_sale.interest_adjusted';
 const CREDIT_SALE_INTEREST_LINE = 'Intereses venta a crédito';
 /** Takes out of the returns the interest a refund had booked there as products. */
 const REFUNDED_INTEREST_LINE = 'Intereses devueltos al cliente';
+/** QUI-1398 — interest money given back when products are returned. `source_id` = refund. */
+const REFUND_INTEREST_SOURCE = 'refund.interest';
 
 /**
  * Its id as a `ReturnDocument`: refunds use theirs and return orders the negative
@@ -4975,6 +4981,7 @@ export class AutoEntryService {
       'refund.completed': 'auto_return',
       'refund.reclassification': 'auto_return',
       'refund.discounted': 'auto_return',
+      [REFUND_INTEREST_SOURCE]: 'auto_return',
       'return_order.refund': 'auto_return',
       'return_order.reclassification': 'auto_return',
       'purchase_order.received': 'auto_purchase',
@@ -8931,13 +8938,15 @@ export class AutoEntryService {
   /**
    * QUI-1398 — posts the difference between the interest in the books and the one
    * the sale keeps today: all of it while the sale is alive (cancelling a product
-   * keeps what was agreed), none when it is cancelled or left without products.
+   * keeps what was agreed) except what somebody chose to take off when products were
+   * returned, none when it is cancelled or left without products. The interest given
+   * back in money has its own entry (`onReturnedInterest`) and does not count here.
    * What the customer no longer owes leaves the receivable; what was paid and
    * given back leaves the returns, where the refund booked it as products.
    * Sales without an interest entry (no interest, or sold before it existed) are
    * not touched. Repeating it posts nothing.
    */
-  private async syncCreditSaleInterest(data: CreditSaleLifecycleEvent) {
+  async syncCreditSaleInterest(data: CreditSaleLifecycleEvent) {
     const { order_id, organization_id } = data;
     const find = (source_type: string, source_id: number) =>
       this.postedCreditSaleEntry(organization_id, source_type, source_id);
@@ -8950,11 +8959,20 @@ export class AutoEntryService {
         select: { state: true },
       });
       if (!order) return null;
+      const chosen = decidedInterestOf(
+        await db.refunds.findMany({
+          where: { order_id, state: 'completed' },
+          select: REFUND_INTEREST_SELECT,
+        }),
+      );
       const creditOf = (entry: CreditSaleEntry, label: string) =>
         entry.accounting_entry_lines
           .filter((line) => (line.description ?? '').startsWith(label))
           .reduce((sum, line) => sum + toCents(line.credit_amount) - toCents(line.debit_amount), 0n);
-      const agreed = creditOf(first, CREDIT_SALE_INTEREST_LINE);
+      const booked_interest = creditOf(first, CREDIT_SALE_INTEREST_LINE);
+      const given_back = BigInt(chosen.refunded);
+      const agreed = booked_interest > given_back ? booked_interest - given_back : 0n;
+      const forgiven = BigInt(chosen.forgiven);
       let last: CreditSaleEntry = first;
       const booked = { unowed: 0n, refunded: 0n };
       for (;;) {
@@ -8983,7 +9001,9 @@ export class AutoEntryService {
           : {
               // Reactivating the sale does not take back the money given to the customer.
               refunded: booked.refunded,
-              unowed: (await this.creditSaleEmptied(order_id)) ? agreed - booked.refunded : 0n,
+              unowed: (await this.creditSaleEmptied(order_id))
+                ? agreed - booked.refunded
+                : forgiven < agreed ? forgiven : agreed,
             };
       const unowed = today.unowed - booked.unowed;
       const refunded = today.refunded - booked.refunded;
@@ -9022,6 +9042,66 @@ export class AutoEntryService {
         user_id: data.user_id,
       });
     });
+  }
+
+  /**
+   * QUI-1398 — interest the customer had paid and got back with the products: it stops
+   * being income and leaves through the channel of the refund. A sale from before its
+   * interest was booked never had that income: what was paid is still in the receivable.
+   */
+  async onReturnedInterest(
+    data: {
+      refund_id: number;
+      order_id: number;
+      organization_id: number;
+      store_id?: number;
+      user_id?: number;
+      amount: number;
+      payouts: RefundPayoutPart[];
+    },
+    transaction?: Prisma.TransactionClient,
+  ) {
+    const { order_id, organization_id, store_id, amount } = data;
+    if (!(amount > 0)) return null;
+    const sale = await this.postedCreditSaleEntry(
+      organization_id, CREDIT_SALE_INTEREST_SOURCE, order_id,
+    );
+    const is_income =
+      sale !== null ||
+      (await this.pendingEntries(organization_id, {
+        source_type: CREDIT_SALE_INTEREST_SOURCE,
+        source_id: order_id,
+      })).length > 0;
+    const income = sale
+      ? AutoEntryService.mirrorLines(sale).find((line) => line.debit_amount > 0)
+      : undefined;
+    return this.createAutoEntry(
+      {
+        source_type: REFUND_INTEREST_SOURCE,
+        source_id: data.refund_id,
+        organization_id,
+        store_id,
+        description: `Intereses devueltos - Devolución #${data.refund_id}`,
+        lines: [
+          income
+            ? { ...income, description: REFUNDED_INTEREST_LINE, debit_amount: amount, credit_amount: 0 }
+            : await this.resolveAccountLine(
+                organization_id,
+                is_income
+                  ? 'credit_sale.created.interest_income'
+                  : 'credit_sale.created.accounts_receivable',
+                REFUNDED_INTEREST_LINE,
+                amount,
+                0,
+                store_id,
+              ),
+          ...(await this.refundChannelLines({ organization_id, store_id, amount, payouts: data.payouts,
+            effective_channel: data.payouts[0]?.effective_channel })),
+        ],
+        user_id: data.user_id,
+      },
+      transaction,
+    );
   }
 
   /** The last product was cancelled: nobody owes anything of the sale any more. */

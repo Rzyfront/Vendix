@@ -855,6 +855,7 @@ export class PaymentsService {
         state: true,
         amount: true,
         withholding_reversed: true,
+        interest_refund: true,
         order_effect: true,
         orders: { select: { order_number: true, store_id: true } },
       },
@@ -867,7 +868,10 @@ export class PaymentsService {
       // El dinero que salió: `amount` incluye la retención que solo se reversó.
       amount:
         Math.round(
-          (Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) * 100,
+          (Number(refund.amount) -
+            Number(refund.withholding_reversed ?? 0) +
+            Number(refund.interest_refund ?? 0)) *
+            100,
         ) / 100,
       // Lo que quedó: un descuento que ya no cupo al cerrar se guarda como deuda.
       order_effect: refund.order_effect,

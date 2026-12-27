@@ -641,7 +641,11 @@ export async function paidInOrder(
     where: { id },
     select: {
       payments: { select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true } },
-      refunds: { select: { state: true, amount: true, payment_id: true, ar_payment_id: true, notes: true } },
+      refunds: {
+        select: {
+          state: true, amount: true, interest_refund: true, payment_id: true, ar_payment_id: true, notes: true,
+        },
+      },
     },
   });
   if (!order) return null;
