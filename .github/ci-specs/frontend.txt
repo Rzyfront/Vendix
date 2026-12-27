@@ -598,10 +598,12 @@
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
 **/settings/imports/**/*.spec.ts
 **/settings/payments/payments-settings.component.spec.ts
+**/settings/print-formats/components/print-sections-editor/print-sections-editor.component.spec.ts
 **/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
 **/settings/templates/email/email-template-draft.spec.ts
 **/settings/templates/email/email-template-editor.page.spec.ts
+**/settings/templates/print/print-template-editor.page.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts

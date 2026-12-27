@@ -7,6 +7,8 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
+import { KitchenSheet, kitchenSheetVariables } from '../lib/kitchen-sheet';
+import { usesKitchenSheet } from '../lib/kitchen-sheet-definition';
 import { RollTableColumn, fitRollTableColumns } from '../lib/roll-table-columns';
 import { PRINT_LOGO_DEFAULT_SIZE_MM, resolveExactLogoWidthMm } from '../lib/print-logo-size';
 import {
@@ -218,6 +220,16 @@ export class PrintLayoutComposerService {
       .sort((a, b) => (a.order || 0) - (b.order || 0));
 
     const rendered: Array<{ section: any; html: string }> = [];
+    // QUI-1443 — la comanda con el diseño nuevo dibuja sus cuatro bloques; los
+    // que la tienda agregue (texto, imagen) siguen saliendo como siempre.
+    const sheet = usesKitchenSheet(definition)
+      ? new KitchenSheet(
+          mode === 'tokenized' ? kitchenSheetVariables() : data,
+          this.resolveDocumentGeometry(definition.paper).content_width_mm,
+          definition.styles?.font_size_base_pt,
+          (value) => this.compiler.escapeHtml(value),
+        )
+      : null;
     // QUI-1200 (S5, D10) — en un formato fiscal una imagen en línea entre las
     // secciones obligatorias desplazaría el CUFE o el QR: una definición vieja
     // o fusionada que la traiga se imprime sin esa imagen (nunca se mueve el
@@ -233,7 +245,9 @@ export class PrintLayoutComposerService {
         if (images?.preview) rendered.push({ section, html: this.renderMisplacedImagePlaceholder(section) });
         continue;
       }
-      const sectionHtml = this.renderSection(section, definition, data, mode, tz, images);
+      const sectionHtml =
+        (sheet && this.renderKitchenSheetSection(sheet, section, data, mode)) ??
+        this.renderSection(section, definition, data, mode, tz, images);
       if (sectionHtml) {
         rendered.push({ section, html: this.applySectionStyle(section, sectionHtml) });
       }
@@ -249,8 +263,20 @@ export class PrintLayoutComposerService {
       !rendered.some((r) => r.section?.type === 'custom_notes')
     ) {
       const fallbackSection = { id: 'sec_kitchen_notes', type: 'custom_notes' };
-      const notesHtml = this.renderNotesSection(fallbackSection, data, mode);
-      if (notesHtml) rendered.push({ section: fallbackSection, html: notesHtml });
+      const notesHtml = sheet
+        ? sheet.notes(fallbackSection.id)
+        : this.renderNotesSection(fallbackSection, data, mode);
+      if (notesHtml) {
+        // En la comanda nueva la nota va antes de los platos.
+        const itemsIdx = sheet ? rendered.findIndex((r) => r.section?.type === 'kitchen_items') : -1;
+        rendered.splice(itemsIdx >= 0 ? itemsIdx : rendered.length, 0, { section: fallbackSection, html: notesHtml });
+      }
+    }
+    // AGREGADO, REENVÍO y CANCELADO salen aunque la tienda oculte la barra.
+    const kitchenMark = sheet?.mark();
+    if (kitchenMark) {
+      const barIdx = rendered.findIndex((r) => r.section?.type === 'header');
+      rendered.splice(barIdx + 1, 0, { section: { type: 'kitchen_mark' }, html: kitchenMark });
     }
 
     // CP-REFUND-FLOW-REDESIGN paso 9b — sección Reembolsos ADITIVA en la
@@ -361,7 +387,38 @@ export class PrintLayoutComposerService {
       </div>
     `;
 
-    return this.wrapInHtmlDocument(definition, bodyContent, images?.fiscal === true);
+    return this.wrapInHtmlDocument(definition, bodyContent, images?.fiscal === true, sheet?.css());
+  }
+
+  /**
+   * QUI-1443 · Los cuatro bloques de la comanda nueva. `null` = no es uno de
+   * ellos (o la tienda le puso contenido propio) y se dibuja como siempre. Los
+   * campos que la tienda agregó a la mesa o a las notas salen debajo; el editor
+   * no ofrece columnas ni datos del encabezado, que este diseño no lleva.
+   */
+  private renderKitchenSheetSection(
+    sheet: KitchenSheet,
+    section: PrintSectionDefinition,
+    data: StandardPrintDataModel,
+    mode: 'dummy' | 'tokenized',
+  ): string | null {
+    if (section.custom_content) return null;
+    const id = section.id || section.type;
+    const ownNotes = new Set(['document.notes', 'document.table_note']);
+    const fields = (section.fields ?? []).filter((field) => !ownNotes.has(field.key));
+    const extra = fields.length ? this.renderGenericFieldsSection({ ...section, fields }, data, mode) : '';
+    switch (section.type) {
+      case 'header':
+        return sheet.bar(id);
+      case 'table_info':
+        return sheet.place(id) + extra;
+      case 'custom_notes':
+        return sheet.notes(id) + extra;
+      case 'kitchen_items':
+        return sheet.items(id);
+      default:
+        return null;
+    }
   }
 
   /**
@@ -3180,6 +3237,7 @@ export class PrintLayoutComposerService {
     definition: PrintFormatDefinition,
     bodyContent: string,
     fiscal = false,
+    kitchenCss = '',
   ): string {
     const paper = definition.paper;
     const styles = definition.styles || {};
@@ -3683,7 +3741,7 @@ export class PrintLayoutComposerService {
     body.print-roll .total-in-words-label {
       font-weight: 600 !important;
     }
-    ` : ''}
+    ` : ''}${kitchenCss}
   </style>
 </head>
 <body class="${isRoll ? 'print-roll' : 'print-sheet'}">

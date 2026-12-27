@@ -50,6 +50,7 @@ import {
   type TemplateSaveOptions,
 } from '../../templates/core/templates.types';
 import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
+import { usesKitchenSheet } from '../lib/kitchen-sheet-definition';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
 import { collectPrintImageMediaIds } from '../lib/print-image';
 import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
@@ -452,7 +453,34 @@ export class PrintFormatsService {
       definition: effective.definition,
       overrides: storeConfig?.overrides || null,
       available_tokens: provider.getAvailableTokens(),
+      // QUI-1443: la tienda sigue con su comanda anterior y puede pasarse.
+      ...(formatType === 'kitchen_ticket' && {
+        new_design_available: await this.offersKitchenSheet(storeId, effective.definition),
+      }),
     };
+  }
+
+  private async offersKitchenSheet(storeId: number, printed: PrintFormatDefinition): Promise<boolean> {
+    if (!printed.custom_template?.trim() && usesKitchenSheet(printed)) return false;
+    return usesKitchenSheet(await this.gateway.resolveBaseDefinition(storeId, 'kitchen_ticket', null));
+  }
+
+  /**
+   * QUI-1443 · «Usar la nueva comanda»: vuelve al diseño de fábrica y conserva
+   * el papel, las copias y la impresión automática. Lo que había queda en el
+   * historial, como con cualquier guardado.
+   */
+  async useNewKitchenDesign(storeId: number, organizationId: number) {
+    const { definition } = await this.gateway.resolveEffectiveConfig(storeId, 'kitchen_ticket', undefined, {
+      seed: false,
+    });
+    return this.updateStoreFormat(
+      storeId,
+      organizationId,
+      'kitchen_ticket',
+      { template_id: null, overrides: { v: 2, paper: definition.paper } } as UpdatePrintFormatConfigDto,
+      { label: 'Nueva comanda' },
+    );
   }
 
   /**
