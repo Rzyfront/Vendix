@@ -357,11 +357,11 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
 
   it('con unidad de venta principal guardada, la escala la sigue fijando ella', async () => {
     const { saved } = await run(
-      { ...DOZEN, sale_uoms: undefined, stock_uom_id: 4, price_unit_quantity: 1 },
+      { ...DOZEN, sale_uoms: undefined, stock_uom_id: 4, price_unit_quantity: 1, cost_price: 9600 },
       { stock_uom_id: 3 },
       { product_sale_uoms: [{ product_id: 1, uom_id: 4, is_principal: true }] },
     );
-    expect(saved.price_unit_quantity).toBe(12);
+    expect(saved).toMatchObject({ price_unit_quantity: 12, cost_price: 800 });
   });
 
   it('un costo escrito en el mismo cambio vale por la unidad elegida; uno ajustado parte del actual', async () => {
