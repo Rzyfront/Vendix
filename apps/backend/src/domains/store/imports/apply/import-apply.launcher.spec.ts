@@ -81,6 +81,15 @@ describe('ImportApplyQueueLauncher', () => {
     expect(deadline - Date.parse(data.enqueued_at)).toBeLessThanOrEqual(IMPORT_APPLY_JOB_DEADLINE_MS + 1_000);
   });
 
+  it.each(['confirm', 'continue'] as const)('u2-13 · «%s» quita la cancelación de la carga anterior en la misma escritura que toma el run en cola', async (kind) => {
+    const { db, launcher } = setup();
+    await launchAs(author, () => launcher.launch(RUN, kind));
+    expect(db.import_runs.updateMany).toHaveBeenCalledTimes(1);
+    const [[update]] = db.import_runs.updateMany.mock.calls as any[];
+    expect(update.where).toMatchObject({ id: RUN.id, store_id: 10, status: 'queued' });
+    expect(update.data).toEqual({ apply_job_id: expect.any(String), cancel_requested_at: null });
+  });
+
   it('otro actor (reconciliador, aprobación de otra persona) relanza con un snapshot vacío', async () => {
     const { enqueue, launcher } = setup();
     await launchAs({ ...author, user_id: 99 }, () => launcher.launch(RUN, 'continue'));
