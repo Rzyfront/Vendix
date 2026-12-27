@@ -7632,8 +7632,12 @@ export class PurchaseOrdersService {
 
         let alreadyPosted = 0;
         if (priorReceptionIds.length > 0) {
-          const priorEntries = await this.prisma.accounting_entries.findMany({
+          // QUI-1451 — sin scope: la recepción anterior pudo quedar en el libro de
+          // antes de un cambio de modo fiscal. Si no se ve, se contabiliza dos veces.
+          const ledger = this.prisma.withoutScope();
+          const priorEntries = await ledger.accounting_entries.findMany({
             where: {
+              organization_id: result.updated_po.organization_id,
               source_type: 'purchase_order.received',
               source_id: { in: priorReceptionIds },
             },

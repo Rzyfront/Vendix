@@ -185,7 +185,7 @@ describe('PurchaseOrdersService.receive()', () => {
       },
     });
 
-    const mockPrismaService = {
+    const mockPrismaService: any = {
       $transaction: jest.fn().mockImplementation(async (callback: any) => {
         return callback(buildTxMock());
       }),
@@ -198,6 +198,7 @@ describe('PurchaseOrdersService.receive()', () => {
       accounting_entries: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      withoutScope: () => mockPrismaService,
     };
 
     const mockStockLevelManager = {
@@ -2142,7 +2143,7 @@ describe('PurchaseOrdersService.receive()', () => {
         },
       });
 
-      const mockPrismaService = {
+      const mockPrismaService: any = {
         $transaction: jest.fn().mockImplementation(async (callback: any) => {
           return callback(buildTxMock());
         }),
@@ -2158,6 +2159,7 @@ describe('PurchaseOrdersService.receive()', () => {
               : [],
           ),
         },
+        withoutScope: () => mockPrismaService,
       };
 
       return mockPrismaService;
@@ -2424,7 +2426,7 @@ describe('PurchaseOrdersService.receive()', () => {
           },
         });
 
-        return {
+        const prisma: any = {
           $transaction: jest.fn().mockImplementation(async (callback: any) => {
             return callback(buildTxMock());
           }),
@@ -2440,7 +2442,9 @@ describe('PurchaseOrdersService.receive()', () => {
                 : [],
             ),
           },
+          withoutScope: () => prisma,
         };
+        return prisma;
       }
 
       const emittedAmounts: number[] = [];
@@ -3647,7 +3651,7 @@ describe('PurchaseOrdersService.update() — descuento: 0-100 % y precedencia mo
     // Solo necesitamos que el DI compile y que `$transaction` esté bajo
     // nuestro control. `update()` con items corre dentro del callback de la
     // tx; los demás providers no se ejercitan en este camino.
-    const mockPrismaService = {
+    const mockPrismaService: any = {
       $transaction: jest.fn(),
     } as any;
 
