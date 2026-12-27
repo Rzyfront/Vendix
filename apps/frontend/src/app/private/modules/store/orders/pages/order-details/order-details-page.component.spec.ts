@@ -188,6 +188,16 @@ describe('ItemCancellationModal — preview D.4 (espejo del recálculo backend)'
     expect(rederivePercentageTip(null, 10, 100, 19)).toBeNull();
   });
 
+  it('QUI-1440 · lo entregado se lleva el descuento guardado en su línea', () => {
+    const discounted = [
+      { id: 1, total_price: 20000, discount_amount: 2000 },
+      { id: 2, total_price: 60000, discount_amount: 6000 },
+    ];
+    const order = { discount_amount: 8000 };
+    expect(previewItemCancellation(discounted, 1, order, null, true)?.previewTotal).toBe(54000);
+    expect(previewItemCancellation(discounted, 1, order)?.previewTotal).toBe(52000);
+  });
+
   it('clamps the preview total at zero and returns null without the target line', () => {
     const p = previewItemCancellation(lines, 1, { discount_amount: 1000 });
     expect(p?.previewTotal).toBe(0);

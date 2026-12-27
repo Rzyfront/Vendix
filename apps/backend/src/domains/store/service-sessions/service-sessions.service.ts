@@ -187,6 +187,8 @@ const ITEM_SESSION_STATUSES = ACTIVE_SERVICE_SESSION_STATUSES;
 const SESSION_ITEM_SERVICE_STATE_INCLUDE = {
   products: { select: { product_type: true } },
   delivered_by_user: { select: { id: true, first_name: true, last_name: true } },
+  // QUI-1440: a line with a per-line add-on is only cancelled whole.
+  order_item_options: { select: { scope: true } },
   kitchen_ticket_items: {
     orderBy: { id: 'desc' },
     select: {

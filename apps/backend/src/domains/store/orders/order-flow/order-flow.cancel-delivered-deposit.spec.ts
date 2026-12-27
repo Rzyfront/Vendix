@@ -12,7 +12,10 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
   const ORDER = 100;
   const ITEM = 200;
 
-  type Payment = { id: number; state: string; amount: number; transaction_id?: string };
+  type Payment = {
+    id: number; state: string; amount: number; transaction_id?: string;
+    store_payment_method?: { system_payment_method: { processing_mode: string } };
+  };
   interface Opts {
     /** Producto que se cancela: 3 unidades. El otro producto completa el total. */
     line?: number;
@@ -23,6 +26,8 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     applied?: number[];
     /** Una ruta quitó del saldo lo que no entregó. */
     writtenOff?: boolean;
+    /** Descuento guardado en cada producto y el de la orden (por defecto, su suma). */
+    discounts?: { line?: number; other?: number; header?: number };
     /** Plato preparado: con o sin insumos gastados. */
     prepared?: { consumed: boolean };
   }
@@ -34,7 +39,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     const line: any = {
       id: ITEM, product_id: 11, product_variant_id: null, product_name: 'Hamburguesa',
       quantity, unit_price: (o.line ?? 20000) / quantity, total_price: o.line ?? 20000,
-      price_unit_quantity: null, discount_amount: null, tax_rate: null, tax_amount_item: null,
+      price_unit_quantity: null, discount_amount: o.discounts?.line ?? null, tax_rate: null, tax_amount_item: null,
       stock_units_consumed: null, weight: null, refunded_qty: null,
       inventory_consumed_at_fire: o.prepared?.consumed ?? false, inventory_committed: !o.prepared,
       delivered_at: new Date(), cancelled_at: null, fulfillment_destination: null,
@@ -43,12 +48,19 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     };
     const other: any = {
       total_price: o.other ?? 60000, tax_amount_item: null, quantity: 1, weight: null,
-      price_unit_quantity: null, order_item_taxes: [], cancelled_at: null,
+      price_unit_quantity: null, order_item_taxes: [], cancelled_at: null, discount_amount: o.discounts?.other ?? null,
     };
-    const header: any = { grand_total: line.total_price + other.total_price };
+    const discount =
+      o.discounts?.header ?? (o.discounts?.line ?? 0) + (o.discounts?.other ?? 0);
+    const header: any = {
+      grand_total: line.total_price + other.total_price - discount,
+      discount_amount: discount,
+    };
     const readOrder = () => ({
       id: ORDER, store_id: 4, state: 'processing', payment_form: '1', payments: [...payments],
-      refunds: [...refunds], tip_amount: 0, shipping_cost: 0, discount_amount: 0,
+      refunds: [...refunds], tip_amount: 0, shipping_cost: 0, discount_amount: header.discount_amount,
+      remaining_balance: header.remaining ?? null,
+      order_items: [line, other].filter((row) => !row.cancelled_at),
       grand_total: header.grand_total, order_promotions: [], stores: { organization_id: 1 },
       active_financial_split_id: null, _count: { order_events: o.writtenOff ? 1 : 0 },
     });
@@ -59,12 +71,23 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
         findUnique: jest.fn(async () => readOrder()),
         update: jest.fn(async ({ data }: any) => {
           if (data.grand_total != null) header.grand_total = Number(data.grand_total);
+          if (data.discount_amount != null) header.discount_amount = Number(data.discount_amount);
           header.remaining = Number(data.remaining_balance);
         }),
       },
       payments: {
         findFirst: jest.fn(async () => (payments.length ? { id: payments[0].id } : null)),
-        findMany: jest.fn(async () => [...payments]),
+        findMany: jest.fn(async ({ where }: any = {}) =>
+          payments.filter((p) => typeof where?.state !== 'string' || p.state === where.state)),
+        update: jest.fn(async ({ where, data }: any) => {
+          Object.assign(payments.find((p) => p.id === where.id)!, { amount: Number(data.amount) });
+        }),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          for (const p of payments.filter((row) => where.id.in.includes(row.id))) {
+            if (data.state) p.state = data.state;
+            if (data.amount != null) p.amount = Number(data.amount);
+          }
+        }),
       },
       refunds: { findMany: jest.fn(async () => refunds) },
       service_deposits: {
@@ -72,7 +95,8 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       },
       order_items: {
         findFirst: jest.fn(async () => ({ ...line })),
-        findMany: jest.fn(async () => [line, other].filter((row) => !row.cancelled_at)),
+        findMany: jest.fn(async ({ where }: any = {}) => [line, other].filter((row) =>
+          where?.id?.in ? where.id.in.includes(row.id) : !row.cancelled_at)),
         update: jest.fn(async ({ data }: any) => {
           for (const [key, value] of Object.entries(data)) {
             line[key] =
@@ -89,11 +113,13 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       // Una transacción que falla no deja nada escrito.
       $transaction: jest.fn(async (run: any) => {
         const before = [{ ...line }, { ...header }];
+        const paid = payments.map((p) => ({ ...p }));
         try {
           return await run(tx);
         } catch (error) {
           Object.assign(line, before[0]);
           Object.assign(header, before[1]);
+          payments.forEach((p, index) => Object.assign(p, paid[index]));
           throw error;
         }
       }),
@@ -137,7 +163,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
         { user_id: 7, store_id: 4, is_super_admin: false, is_owner: true },
         () => service.cancelDeliveredOrderItem(ORDER, ITEM, 'No le gustó', destination, options),
       ) as Promise<any>;
-    return { service, cancel, line, header, tx, stock, history, money };
+    return { service, cancel, line, header, payments, tx, stock, history, money };
   };
 
   const advance = { id: 1, state: 'succeeded', amount: 50000, transaction_id: 'SVC-9-ADVANCE-1' };
@@ -238,6 +264,61 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       await expect(ctx.cancel({ surplus: { method: 'cash', amount: 10000 } })).rejects.toThrow('caja cerrada');
       expect(ctx.line.cancelled_at).toBeNull();
       expect(ctx.header.grand_total).toBe(80000);
+    });
+  });
+
+  describe('con descuento', () => {
+    const paid = [{ id: 1, state: 'succeeded', amount: 70000 }];
+
+    it.each([
+      ['promoción propia de 5.000', { line: 5000 }, 60000, 10000],
+      ['10 % repartido en los productos', { line: 2000, other: 6000 }, 54000, 16000],
+    ])('%s: el descuento de lo cancelado sale con ello', async (_label, discounts, total, surplus) => {
+      const ctx = build({ payments: [...paid], discounts });
+      const error: any = await ctx.cancel().catch((caught) => caught);
+      expect(error.getResponse().details).toMatchObject({ surplus, new_total: total });
+
+      await ctx.cancel({ surplus: { method: 'cash', amount: surplus } });
+      expect(ctx.money.refund).toHaveBeenCalledTimes(1);
+      expect(ctx.money.refund.mock.calls[0][1]).toMatchObject({ amount: surplus });
+      expect(ctx.header).toMatchObject({ grand_total: total, remaining: 0 });
+    });
+
+    it('con un abono menor, el cliente queda debiendo lo justo', async () => {
+      const ctx = build({
+        payments: [{ id: 1, state: 'succeeded', amount: 50000 }], discounts: { line: 5000 },
+      });
+      await ctx.cancel();
+      expect(ctx.header).toMatchObject({ grand_total: 60000, discount_amount: 0, remaining: 10000 });
+    });
+
+    it('descuento general sin repartir: no devuelve dinero ni cancela, y dice qué hacer', async () => {
+      const ctx = build({ payments: [...paid], discounts: { header: 8000 } });
+      const error: any = await ctx
+        .cancel({ surplus: { method: 'cash', amount: 18000 } })
+        .catch((caught) => caught);
+      expect(error.errorCode).toBe('ORD_ITEM_CANCEL_SURPLUS_001');
+      expect(error.getResponse().details).toMatchObject({ methods: [] });
+      expect(ctx.money.refund).not.toHaveBeenCalled();
+      expect(ctx.line.cancelled_at).toBeNull();
+      expect(ctx.header.grand_total).toBe(72000);
+    });
+  });
+
+  describe('con un cobro contra entrega pendiente', () => {
+    const cod = (amount: number): Payment => ({
+      id: 2, state: 'pending', amount,
+      store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY' } },
+    });
+
+    it.each([
+      ['no queda saldo: se anula', 60000, { state: 'cancelled' }],
+      ['queda saldo: pide lo que falta', 50000, { state: 'pending', amount: 10000 }],
+    ])('%s', async (_label, amount, expected) => {
+      const ctx = build({ payments: [{ id: 1, state: 'succeeded', amount }, cod(80000 - amount)] });
+      await ctx.cancel();
+      expect(ctx.line.cancelled_at).toBeInstanceOf(Date);
+      expect(ctx.payments[1]).toMatchObject(expected);
     });
   });
 

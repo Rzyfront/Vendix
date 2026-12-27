@@ -9223,7 +9223,7 @@ export class OrderDetailsPageComponent {
       maxUnits: partialCancelMaxUnits(item, order),
       partialNotice: partialCancelPromoNotice(item, order),
       currentTotal: Number(order.grand_total) || 0,
-      preview: (units) => previewItemCancellation(order.order_items ?? [], item.id, order, units),
+      preview: (units) => previewItemCancellation(order.order_items ?? [], item.id, order, units, true),
     });
   }
 

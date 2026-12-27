@@ -484,6 +484,8 @@ class CancelLeavesSurplusError extends Error {
     readonly newTotal: number,
     readonly paid: number,
     readonly hasLiveAdvance: boolean,
+    /** Queda un descuento de toda la orden que ningún producto tiene repartido. */
+    readonly unsharedDiscount: boolean,
   ) {
     super('cancel leaves a surplus');
   }
@@ -8923,7 +8925,7 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     order: any,
     orderId: number,
-    cancelled: { orderItemIds: number[]; partialTax?: number },
+    cancelled: { orderItemIds: number[]; partialTax?: number; delivered?: boolean },
   ): Promise<boolean> {
     const before =
       order?.payment_form === '2'
@@ -8941,6 +8943,7 @@ export class OrderFlowService {
     // Cancelar solo unas unidades no se lleva la parte del descuento de la línea.
     const discountOverride = await this.discountWithoutCancelledLinesInTx(
       tx, order, orderId, cancelled.partialTax == null ? cancelled.orderItemIds : [],
+      cancelled.delivered,
     );
     const after = await this.recalcOrderTotalsFromActiveLinesInTx(
       tx, order, orderId, discountOverride != null ? { discountOverride } : undefined,
@@ -9133,16 +9136,20 @@ export class OrderFlowService {
    * QUI-1397 — con dinero devuelto como descuento, cada línea guarda su parte en
    * `discount_amount` (`forgiveReturnedMoney`). La línea cancelada se lleva la suya:
    * dejarla en el encabezado cobraría de menos por las que quedan. `null` = sin cambio.
+   * QUI-1440 — al cancelar lo entregado sale siempre: el total nuevo decide el sobrante.
    */
   private async discountWithoutCancelledLinesInTx(
     tx: Prisma.TransactionClient,
     order: any,
     orderId: number,
     cancelledItemIds: number[],
+    delivered = false,
   ): Promise<number | null> {
     if (cancelledItemIds.length === 0) return null;
-    const refunds = await this.completedRefundsOf(tx, { id: orderId, payments: order?.payments });
-    if (!refunds.some((refund) => Number(refund.order_discount_amount ?? 0) > 0)) return null;
+    if (!delivered) {
+      const refunds = await this.completedRefundsOf(tx, { id: orderId, payments: order?.payments });
+      if (!refunds.some((refund) => Number(refund.order_discount_amount ?? 0) > 0)) return null;
+    }
     const [header, lines] = await Promise.all([
       tx.orders.findFirst({ where: { id: orderId }, select: { discount_amount: true } }),
       tx.order_items.findMany({
@@ -9150,6 +9157,7 @@ export class OrderFlowService {
         select: { discount_amount: true },
       }),
     ]);
+    if (delivered && !lines.some((line) => Number(line.discount_amount ?? 0) > 0)) return null;
     const next = lines.reduce(
       (left, line) => left.minus(line.discount_amount ?? 0),
       new Prisma.Decimal(header?.discount_amount ?? 0),
@@ -9450,7 +9458,8 @@ export class OrderFlowService {
    *      `order_item_id` por la FK `Restrict`, igual que la reversa del
    *      seam); `waste` no toca stock: la merma queda auditada.
    *   6. SOFT CANCEL + recálculo filtrando `cancelled_at IS NULL` (mismo
-   *      patrón F-082 del seam: conserva envío/propina/descuento).
+   *      patrón F-082 del seam: conserva envío/propina; el descuento de la
+   *      línea sale con ella).
    *   7. AUDITORÍA — fila `order_item.cancel_delivered` vía `AuditService`
    *      con usuario, motivo y destino (best-effort post-commit, igual que
    *      `order.promoted_to_created`: nunca revierte la reversa).
@@ -9873,9 +9882,11 @@ export class OrderFlowService {
       });
 
       // Recálculo excluyendo cancelados (`cancelled_at IS NULL`) — mismo
-      // patrón F-082 del seam (conserva envío/propina/descuento, clamp 0).
+      // patrón F-082 del seam (conserva envío/propina, clamp 0). El descuento
+      // guardado en la línea sale con ella.
       creditReduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
         orderItemIds: [orderItemId],
+        delivered: true,
       });
       await this.settleAccountAfterDeliveredCancelInTx(tx, order, settledPayment != null);
       if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
@@ -10090,8 +10101,35 @@ export class OrderFlowService {
     const { paid, total, has_live_advance } = await this.readOrdinaryCharge(tx, order.id);
     const surplus = toCents(paid) - toCents(total);
     if (surplus > 1) {
-      throw new CancelLeavesSurplusError(fromCents(surplus), total, paid, has_live_advance);
+      throw new CancelLeavesSurplusError(
+        fromCents(surplus), total, paid, has_live_advance,
+        await this.hasUnsharedDiscountInTx(tx, order.id),
+      );
     }
+    // Ya no se debe nada: tampoco queda un contra entrega por cobrar.
+    if (surplus >= 0 && !has_live_advance) await this.voidCodPromisesInTx(tx, order.id);
+  }
+
+  /**
+   * ¿Queda en la orden un descuento que no está en sus productos? Se conserva completo al
+   * cancelar, así que el sobrante saldría inflado: no se devuelve dinero con ese valor.
+   */
+  private async hasUnsharedDiscountInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+  ): Promise<boolean> {
+    const order = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        discount_amount: true,
+        order_items: { where: { cancelled_at: null }, select: { discount_amount: true } },
+      },
+    });
+    const shared = (order?.order_items ?? []).reduce(
+      (sum, line) => sum + toCents(line.discount_amount),
+      0,
+    );
+    return toCents(order?.discount_amount) - shared > 1;
   }
 
   /**
@@ -10115,6 +10153,11 @@ export class OrderFlowService {
     if (found.hasLiveAdvance) {
       throw blocked(
         'Lo pagado supera el nuevo total y esta cuenta tiene un anticipo sin usar. En Estaciones, abre la atención y usa «Liquidar anticipo»; cuando la cuenta quede pagada, corrige este producto con Reembolso.',
+      );
+    }
+    if (found.unsharedDiscount) {
+      throw blocked(
+        'Lo pagado supera el nuevo total y el pedido tiene un descuento general que no está repartido entre los productos: no se puede calcular cuánto devolver. Cobra el saldo y devuelve este producto con Reembolso.',
       );
     }
     if (!this.moduleRef) throw blocked(ErrorCodes.ORD_ITEM_CANCEL_SURPLUS_001.devMessage);

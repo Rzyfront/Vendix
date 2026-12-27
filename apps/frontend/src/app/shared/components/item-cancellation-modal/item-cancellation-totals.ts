@@ -12,6 +12,7 @@
  *    (`Math.round((raw + EPSILON) * 100) / 100`). Fija o sin tipo: se respeta
  *    el `tip_amount` persistido.
  *  - Nuevo total = max(0, subtotal + impuesto + envío + propina − descuento).
+ *    Al cancelar lo entregado, el descuento guardado en la línea sale con ella.
  *
  * Módulo puro (sin imports de Angular) para que los specs puedan importarlo
  * sin levantar el TestBed.
@@ -138,15 +139,21 @@ export function previewItemCancellation(
    * (`keptPartialLineAmounts` = `splitLineForPartialCancel`).
    */
   cancelUnits?: number | null,
+  /** QUI-1440 — producto ya entregado: su descuento sale con la línea entera. */
+  delivered = false,
 ): ItemCancellationPreview | null {
   if (!lines.some((line) => line.id === targetItemId)) return null;
   let liveSubtotal = 0;
   let liveTax = 0;
+  let discount = toNum(order.discount_amount);
   for (const line of lines) {
     if (line.cancelled_at != null) continue;
     if (line.id === targetItemId) {
       const qty = Math.floor(toNum(line.quantity));
-      if (cancelUnits == null || !(qty > 1) || cancelUnits >= qty) continue;
+      if (cancelUnits == null || !(qty > 1) || cancelUnits >= qty) {
+        if (delivered) discount = round2(Math.max(0, discount - toNum(line.discount_amount)));
+        continue;
+      }
       const kept = keptPartialLineAmounts(line, qty - Math.max(1, Math.floor(cancelUnits)));
       liveSubtotal += kept.totalPrice;
       for (const tax of kept.taxRows) liveTax += tax;
@@ -165,7 +172,7 @@ export function previewItemCancellation(
   const newTip = rederived ?? currentTip;
   const previewTotal = Math.max(
     0,
-    liveSubtotal + liveTax + toNum(order.shipping_cost) + newTip - toNum(order.discount_amount),
+    liveSubtotal + liveTax + toNum(order.shipping_cost) + newTip - discount,
   );
   return { liveSubtotal, liveTax, currentTip, newTip, tipRederived: rederived != null, previewTotal };
 }
