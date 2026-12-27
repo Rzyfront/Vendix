@@ -10127,6 +10127,7 @@ export class AutoEntryService {
     }
     const allowed = await this.autoAccountingAllowed({
       source_type: `employee_advance.${step}`,
+      source_id: data.advance_id,
       organization_id,
       store_id,
       description: '',
