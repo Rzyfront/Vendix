@@ -3083,6 +3083,9 @@ model import_runs {
   vex_row_reservation       Json?
   // Aviso D-1 `import_undo_expiring` ya enviado (u3-13): una sola vez.
   undo_expiring_notified_at DateTime?            @db.Timestamptz(6)
+  // Recuento por tabla y total (§18.1, u6-21): { tables: [...], total }, solo
+  // ids y cifras. Se guarda al salir de `applying` y al continuar. No se purga.
+  tally                     Json?
   created_at                DateTime             @default(now()) @db.Timestamptz(6)
   updated_at                DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
   store                     stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -3097,6 +3100,7 @@ model import_runs {
   items                     import_run_items[]
   effects                   import_run_effects[]
   reverts                   import_reverts[]
+  row_outcomes              import_row_outcomes[]
 
   // Destino de la FK compuesta de las hijas.
   @@unique([id, store_id])
@@ -3136,6 +3140,15 @@ model import_sources {
   chat_attachment_kept    String?         @db.VarChar(8)
   // Claves S3 del adjunto de Vex pendientes de borrar (§10.2).
   chat_attachment_s3_keys Json?
+  // Original conservado (D21, §18.2): copia en imports-archive/ hecha al
+  // confirmar. archive_key sin archived_at = copia sin verificar. Los hijos de
+  // «Reintentar» y los hermanos de «Dividir» comparten la clave.
+  archive_key             String?         @db.VarChar(512)
+  archive_version_id      String?         @db.VarChar(255)
+  archived_at             DateTime?       @db.Timestamptz(6)
+  // Lo eliminó el dueño: vale para todas las fuentes con esa clave.
+  archive_deleted_at      DateTime?       @db.Timestamptz(6)
+  archive_deleted_by      Int?
   row_count_estimate      Int?
   pages_total             Int?
   pages_done              Int?
@@ -3149,6 +3162,7 @@ model import_sources {
   updated_at              DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
   run                     import_runs     @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   tables                  import_tables[]
+  row_outcomes            import_row_outcomes[]
 
   @@unique([id, run_id])
   @@index([run_id])
@@ -3158,6 +3172,7 @@ model import_sources {
   // De la F0: barrido de ImportCleanupService (deleted_at null + created_at).
   @@index([deleted_at, created_at])
   @@index([split_group_id])
+  @@index([store_id, archive_key])
   @@map("import_sources")
 }
 
@@ -3183,6 +3198,9 @@ model import_tables {
   status             String                @default("pending") @db.VarChar(16)
   deferred_kind      String?               @db.VarChar(32)
   unsupported_kind   String?               @db.VarChar(32)
+  // Hoja oculta con encabezados de empleados o nómina: descargar el original
+  // exige ese permiso (§18.2, u6-21a).
+  is_payroll         Boolean               @default(false)
   is_manual          Boolean               @default(false)
   // grid | raw
   layout             String?               @db.VarChar(8)
@@ -3192,9 +3210,17 @@ model import_tables {
   classifier_payload Json?
   // page | table (D9)
   atomicity          String?               @db.VarChar(8)
+  // Filas del staging. Las que trajo el archivo están en row_ledger.
   row_count          Int                   @default(0)
+  // { received, first_row, last_row, discarded: [{ from, to, reason }] }, sin
+  // valores (§18.1, u6-21a). No se purga.
+  row_ledger         Json?
   apply_order        Int?
   apply_cursor       Json?
+  // Página que un escritor confirma fuera de la transacción del runner: se
+  // guarda antes de escribirla y se quita en su commit. { last_row_id, at:
+  // [hora], missing: [id de fila], keyless: [id de fila] }, sin valores (§13.4).
+  page_mark          Json?
   created_at         DateTime              @default(now()) @db.Timestamptz(6)
   updated_at         DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
   run                import_runs           @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
@@ -3257,6 +3283,10 @@ model import_staging_rows {
   action                String        @db.VarChar(8)
   status                String        @db.VarChar(10)
   existing_id           Int?
+  // Dato que coincide con un registro (§18.4.1): sku | barcode | document | email | code | nit | name | other_store.
+  matched_by            String?       @db.VarChar(16)
+  // keep | update | replace | create_separate; B1 solo deja `keep`.
+  existing_choice       String        @default("keep") @db.VarChar(16)
   errors                Json          @default("[]")
   edited                Boolean       @default(false)
   excluded              Boolean       @default(false)
@@ -3321,6 +3351,37 @@ model import_run_items {
   @@index([run_id, table_id])
   @@index([run_id, revert_status])
   @@map("import_run_items")
+}
+
+// Qué pasó con cada fila que trajo el archivo (§18.1, u6-21): una por fila
+// recibida. Sin nombres, documentos ni valores, así que D15 no la purga.
+// `entity_id` va sin FK, como en import_run_items.
+model import_row_outcomes {
+  id              BigInt         @id @default(autoincrement())
+  run_id          Int
+  store_id        Int
+  organization_id Int
+  source_id       Int
+  table_key       String         @db.VarChar(64)
+  // Fila física del archivo, 1 = la primera.
+  row_number      Int
+  // created | updated | unchanged | existing | excluded | error | pending |
+  // out_of_scope | discarded
+  outcome         String         @db.VarChar(12)
+  // Código del motivo (duplicate_in_file, stock_not_loaded, blank…), nunca un texto.
+  failure_code    String?        @db.VarChar(64)
+  // Dato que coincidió con un registro (import_staging_rows.matched_by).
+  matched_by      String?        @db.VarChar(16)
+  entity          String?        @db.VarChar(40)
+  entity_id       Int?
+  created_at      DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
+  run             import_runs    @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  source          import_sources @relation(fields: [source_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([run_id, source_id, table_key, row_number])
+  @@index([store_id, run_id, outcome])
+  @@map("import_row_outcomes")
 }
 
 // Sin FK a tablas de negocio, a propósito (§4.2 regla 5): la integridad se
@@ -10015,6 +10076,9 @@ model invoice_resolutions {
   /// plataforma. Contra la columna cifrada esa igualdad nunca coincide y su
   /// vacío se lee como «no hay contaminación».
   technical_key_fingerprint String?                   @db.VarChar(64)
+  /// Numeración de PRUEBAS de un set DIAN: nunca se activa ni numera un
+  /// documento real, aunque no se haya usado.
+  is_test_numbering         Boolean                   @default(false)
   created_at                DateTime?                 @default(now()) @db.Timestamp(6)
   updated_at                DateTime?                 @default(now()) @db.Timestamp(6)
   /// Archivado lógico (nunca hay borrado físico). `null` = no archivada. Una fila
@@ -14922,6 +14986,8 @@ model print_printers {
   name           String    @db.VarChar(120)
   connection     String    @default("windows") @db.VarChar(20)
   paper_width_mm Int       @default(80)
+  /// Puntos por pulgada del cabezal (180 o 203). null = lo decide la app.
+  dpi            Int?
   /// La tienda la usa (interruptor en Vendix).
   is_active      Boolean   @default(true)
   /// El PC la ve hoy (lo reporta la app).
@@ -21704,6 +21770,8 @@ model bank_payment_notices {
   occurred_at               DateTime?                       @db.Timestamptz(6)
   destination_account_last4 String?                         @db.VarChar(8)
   payer_name                String?                         @db.VarChar(200)
+  /// Banco desde el que pagaron, si el aviso lo dice (QUI-1450). Solo informa.
+  payer_bank                String?                         @db.VarChar(80)
   reference                 String?                         @db.VarChar(120)
   /// `template` (lectura completa) | `partial` (valor y fecha leídos, cuenta
   /// ausente o dudosa: «Sin leer / revisar», D18) | `unrecognized` (formato

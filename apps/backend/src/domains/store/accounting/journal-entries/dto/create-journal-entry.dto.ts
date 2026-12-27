@@ -14,8 +14,12 @@ import {
 import { Type } from 'class-transformer';
 import { SOURCE_DOCUMENT_TYPES } from '../../source-documents/source-document-registry';
 
+/** Tipos que se aceptan al crear; `opening` y `closing` se guardan con `MANUAL_ENTRY_MARKS`. */
 export enum EntryTypeEnum {
   MANUAL = 'manual',
+  ADJUSTMENT = 'adjustment',
+  OPENING = 'opening',
+  CLOSING = 'closing',
   AUTO_INVOICE = 'auto_invoice',
   AUTO_PAYMENT = 'auto_payment',
   AUTO_EXPENSE = 'auto_expense',

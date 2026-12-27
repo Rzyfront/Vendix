@@ -35,6 +35,7 @@ import {
 } from '../../../store/invoicing/utils/invoice-number-generator';
 import { assertTechnicalKeyShape } from '../../../store/invoicing/utils/technical-key.util';
 import {
+  checkNotePrefix,
   deactivateOtherActiveSeries,
   isSingleActiveDocumentType,
   lockResolutionForMaintenance,
@@ -51,7 +52,9 @@ import {
 import { archiveResolutionInTx } from '../../../store/invoicing/utils/resolution-archive.util';
 import { assertNoCrossTenantNumberingOverlap } from '../../../store/invoicing/utils/cross-tenant-numbering-guard.util';
 import { assertNoSameIssuerRangeOverlap } from '../../../store/invoicing/utils/same-issuer-numbering.util';
+import { assertTestNumberingStaysTest } from '../../../store/invoicing/utils/test-numbering.util';
 import { ArchiveResolutionDto } from '../../../store/invoicing/resolutions/dto/archive-resolution.dto';
+import { CheckOrgNotePrefixQueryDto } from './dto/check-org-note-prefix-query.dto';
 import { CreateOrgInvoiceResolutionDto } from './dto/create-org-invoice-resolution.dto';
 import { UpdateOrgInvoiceResolutionDto } from './dto/update-org-invoice-resolution.dto';
 
@@ -200,6 +203,36 @@ export class OrgInvoiceResolutionsService {
       // F8 · con tienda elegida, la vista de emisión de ESA tienda (misma
       // selección que el generador); sin tienda, la de toda la entidad.
       store_id: typeof store_id === 'number' ? store_id : undefined,
+    });
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el mismo NIT ya usa ese prefijo de notas? */
+  async checkNotePrefix(query: CheckOrgNotePrefixQueryDto) {
+    const organization_id = this.requireOrganizationId();
+    // Mismo alcance que `create`: la entidad de la tienda elegida. Sin tienda
+    // solo hay una entidad que revisar en modo ORGANIZATION; en STORE todavía no
+    // se sabe con qué NIT saldría, así que no se avisa nada.
+    if (
+      query.store_id === undefined &&
+      (await this.fiscalScope.requireFiscalScope(organization_id)) !==
+        'ORGANIZATION'
+    ) {
+      return { used_elsewhere: false, suggested_prefix: null };
+    }
+    const store_id =
+      query.store_id === undefined
+        ? null
+        : await this.resolveStoreIdForWrite(organization_id, query.store_id);
+    const accounting_entity =
+      await this.fiscalScope.resolveAccountingEntityForFiscal({
+        organization_id,
+        store_id,
+      });
+    return checkNotePrefix(this.prisma.withoutScope(), {
+      accounting_entity_id: accounting_entity.id,
+      document_type: query.document_type,
+      prefix: query.prefix,
+      store_id,
     });
   }
 
@@ -431,6 +464,7 @@ export class OrgInvoiceResolutionsService {
         { resolution_id: id },
       );
     }
+    assertTestNumberingStaysTest(current, dto);
 
     // `current_number` arranca en `range_from - 1`. Alcanzar `range_from`
     // significa que la DIAN ya vio un consecutivo salido de este rango —incluido

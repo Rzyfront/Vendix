@@ -1335,6 +1335,12 @@ export class PaymentsService {
   }
 
   async findAll(query: PaymentQueryDto, user: any) {
+    // Sin tienda en el contexto, el scope relacional queda en
+    // `orders: { store_id: undefined }` y Prisma devolvería los pagos de todas.
+    if (!RequestContextService.getContext()?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+
     const {
       page = 1,
       limit = 10,
@@ -1431,10 +1437,18 @@ export class PaymentsService {
               },
             },
           },
-          payment_methods: {
-            select: { id: true, name: true, type: true },
+          store_payment_method: {
+            select: {
+              id: true,
+              display_name: true,
+              system_payment_method: {
+                select: { name: true, display_name: true, type: true },
+              },
+            },
           },
-        },
+          // El cliente con scope es `any`: sin `satisfies`, una relación
+          // inexistente solo se descubre como error 500 en ejecución.
+        } satisfies Prisma.paymentsInclude,
       }),
       this.prisma.payments.count({ where }),
     ]);
@@ -1620,6 +1634,11 @@ export class PaymentsService {
         status: claimed.orders.state,
         payment_status: claimed.state,
         total_amount: Number(claimed.orders.grand_total),
+        subtotal: Number(claimed.orders.subtotal_amount ?? 0),
+        tax_amount: Number(claimed.orders.tax_amount ?? 0),
+        discount_amount: Number(claimed.orders.discount_amount ?? 0),
+        shipping_cost: Number(claimed.orders.shipping_cost ?? 0),
+        tip_amount: Number(claimed.orders.tip_amount ?? 0),
       },
       payment: payments[0],
       payments,
@@ -3641,6 +3660,8 @@ export class PaymentsService {
             grand_total: true,
             total_paid: true,
             remaining_balance: true,
+            total_with_interest: true,
+            tip_amount: true,
           },
         });
         if (refreshed) {
@@ -3708,6 +3729,11 @@ export class PaymentsService {
             tax_amount: order.tax_amount,
             discount_amount: order.discount_amount,
             shipping_cost: order.shipping_cost,
+            // QUI-1436 — sin ellos la confirmación del POS no suma el total.
+            tip_amount: Number(refreshed?.tip_amount ?? order.tip_amount ?? 0),
+            ...(refreshed?.total_with_interest != null
+              ? { total_with_interest: Number(refreshed.total_with_interest) }
+              : {}),
             applied_promotions: appliedPromotionsResponse,
             applied_coupons: appliedCouponsResponse,
           },

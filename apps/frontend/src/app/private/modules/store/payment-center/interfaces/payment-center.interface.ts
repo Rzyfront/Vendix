@@ -23,6 +23,25 @@ export interface PaymentOrigin {
   reservation_id: number | null;
 }
 
+/** `neutral`: it is normal that it is missing (the bank never sends it…), not a failure. */
+export type ScoreItemState = 'ok' | 'partial' | 'missing' | 'against' | 'neutral';
+
+export interface ScoreItem {
+  key: string;
+  state: ScoreItemState;
+  text: string;
+  points: number;
+  max: number;
+  /** Adds if present, but it is never needed to reach «Verificado». */
+  optional: boolean;
+}
+
+export interface ScoreBreakdown {
+  conclusion: string;
+  items: ScoreItem[];
+  verified_from: number;
+}
+
 export interface NoticeCandidate {
   notice_id: number;
   payment_ref: string;
@@ -37,6 +56,8 @@ export interface NoticeCandidate {
   ai_signals?: string[];
   /** QUI-1197 F4 · The notice was read by AI: it only suggests, never validates. */
   ai_read_notice?: boolean;
+  /** The score explained item by item, in plain words (T153). */
+  breakdown?: ScoreBreakdown;
 }
 
 export interface PaymentCenterItem {
@@ -107,6 +128,7 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
     currency: string | null;
     occurred_at: string | null;
     payer_name: string | null;
+    payer_bank?: string | null;
     destination_account_last4: string | null;
     reference: string | null;
     used_at: string | null;
@@ -134,6 +156,8 @@ export interface BankNotice {
   occurred_at?: string | null;
   destination_account_last4?: string | null;
   payer_name?: string | null;
+  /** Bank the money came from, when the notice says it (Nequi). */
+  payer_bank?: string | null;
   reference?: string | null;
   parse_status?: string;
   suggestion_only?: boolean;
@@ -350,6 +374,19 @@ export const NOTICE_REASON_LABELS: Record<string, string> = {
   forwarder_not_authorized: 'Reenviado desde un correo no autorizado',
   manual: 'Descartado a mano',
 };
+
+/** Why a notice is not trusted, in plain words, next to the suggestion (T153). */
+export const UNTRUSTED_WHY: Record<string, string> = {
+  unsigned: 'No pudimos comprobar que el correo lo haya firmado el banco.',
+  forwarder_not_authorized: 'Llegó reenviado desde un correo distinto al autorizado en el asistente.',
+};
+
+/** «25 de 25», «opcional, hasta +15» for a reinforcement that is not there, or «−30». */
+export function scorePointsText(item: ScoreItem): string {
+  if (item.points < 0) return `−${Math.abs(item.points)}`;
+  if (item.optional) return item.points > 0 ? `+${item.points}` : `opcional, hasta +${item.max}`;
+  return `${item.points} de ${item.max}`;
+}
 
 export function historyLabel(action: string): string {
   return HISTORY_LABELS[action] ?? action.replace(/_/g, ' ');

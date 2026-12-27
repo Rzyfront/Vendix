@@ -6,6 +6,7 @@ import {
   canonBody,
   canonHeader,
   parseTags,
+  singleAddressOf,
   splitMessage,
   type CanonMode,
   type RawHeader,
@@ -24,6 +25,22 @@ export interface EmailSignatureResult {
   signing_domain: string | null;
   /** Stable code, never user text. */
   reason: string;
+  /**
+   * Only with `read_recipient`: the single `To` address, when the BANK's own
+   * signature covers that header; `null` when it cannot be proven.
+   */
+  signed_recipient?: string | null;
+}
+
+export interface VerifyOptions {
+  /** Exact domains that may sign (DKIM `d=`). */
+  allowed_domains: readonly string[];
+  /**
+   * `From` domains the bank uses with any of its `allowed_domains`, even when
+   * the signing domain is not the same or a parent of the `From` one.
+   */
+  from_domains?: readonly string[];
+  read_recipient?: boolean;
 }
 
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
@@ -65,6 +82,17 @@ function emptyB(raw: string): string {
   return raw.slice(0, colon + 1) + raw.slice(colon + 1).replace(/((?:^|;)[ \t\r\n]*b[ \t\r\n]*=)[^;]*/, '$1');
 }
 
+function signedNames(sig: RawHeader): string[] {
+  return (parseTags(sig.value)?.get('h') ?? '').split(':').map((n) => n.trim()).filter((n) => n !== '');
+}
+
+/** The only `To` address, if `sig` covers that header. */
+function recipientCoveredBy(headers: RawHeader[], sig: RawHeader): string | null {
+  const to = headers.filter((h) => h.lname === 'to');
+  if (to.length !== 1 || !selectHeaders(headers, signedNames(sig)).includes(to[0])) return null;
+  return singleAddressOf(to[0].value);
+}
+
 function selectHeaders(headers: RawHeader[], names: string[]): RawHeader[] {
   const used = new Map<string, number>();
   const out: RawHeader[] = [];
@@ -101,7 +129,7 @@ export class EmailSignatureVerifierService {
     this.resolver = resolver ?? ((name) => resolveTxt(name));
   }
 
-  async verify(raw: Buffer, opts: { allowed_domains: readonly string[] }): Promise<EmailSignatureResult> {
+  async verify(raw: Buffer, opts: VerifyOptions): Promise<EmailSignatureResult> {
     try {
       return await this.verifyInner(raw, opts);
     } catch {
@@ -110,7 +138,7 @@ export class EmailSignatureVerifierService {
     }
   }
 
-  private async verifyInner(raw: Buffer, opts: { allowed_domains: readonly string[] }): Promise<EmailSignatureResult> {
+  private async verifyInner(raw: Buffer, opts: VerifyOptions): Promise<EmailSignatureResult> {
     const allowed = opts.allowed_domains.map((d) => d.trim().toLowerCase()).filter((d) => d !== '');
     if (!allowed.length) return fail('none', 'no_allowed_domains');
     if (!Buffer.isBuffer(raw) || raw.length === 0 || raw.length > MAX_MESSAGE_BYTES) return fail('none', 'message_size');
@@ -120,6 +148,7 @@ export class EmailSignatureVerifierService {
     if (from.length !== 1) return fail('none', 'from_header_invalid');
     const fromDomain = addressDomain(from[0].value);
     if (!fromDomain) return fail('none', 'from_domain_invalid');
+    const paired = !!opts.from_domains?.includes(fromDomain);
 
     const ctx: Ctx = {
       headers: parsed.headers,
@@ -142,17 +171,25 @@ export class EmailSignatureVerifierService {
         reason = 'dkim_domain_not_allowed';
         continue;
       }
-      if (!aligned(fromDomain, d)) {
+      if (!paired && !aligned(fromDomain, d)) {
         reason = 'dkim_not_aligned';
         continue;
       }
       const checked = await this.checkSignature(ctx, sig, 'dkim');
-      if (checked.ok) return { method: 'dkim', verified: true, signing_domain: d, reason: 'ok' };
+      if (checked.ok) {
+        return {
+          method: 'dkim',
+          verified: true,
+          signing_domain: d,
+          reason: 'ok',
+          ...(opts.read_recipient ? { signed_recipient: recipientCoveredBy(ctx.headers, sig) } : {}),
+        };
+      }
       reason = `dkim_${checked.reason}`;
     }
 
     const hasArc = parsed.headers.some((h) => h.lname === 'arc-seal');
-    if (hasArc) return this.verifyArc(ctx, allowed, fromDomain);
+    if (hasArc) return this.verifyArc(ctx, allowed, fromDomain, paired, !!opts.read_recipient);
     return fail(dkimHeaders.length ? 'dkim' : 'none', reason);
   }
 
@@ -293,7 +330,13 @@ export class EmailSignatureVerifierService {
 
   // ---- ARC ----
 
-  private async verifyArc(ctx: Ctx, allowed: string[], fromDomain: string): Promise<EmailSignatureResult> {
+  private async verifyArc(
+    ctx: Ctx,
+    allowed: string[],
+    fromDomain: string,
+    paired: boolean,
+    readRecipient: boolean,
+  ): Promise<EmailSignatureResult> {
     const arcFail = (reason: string) => fail('arc', `arc_${reason}`);
     const collect = (lname: string) => ctx.headers.filter((h) => h.lname === lname);
     const seals = collect('arc-seal');
@@ -346,7 +389,7 @@ export class EmailSignatureVerifierService {
 
     const bankDomain = this.arcDkimPassDomain(aar.get(n)!, allowed);
     if (!bankDomain) return arcFail('no_bank_dkim_pass');
-    if (!aligned(fromDomain, bankDomain)) return arcFail('not_aligned');
+    if (!paired && !aligned(fromDomain, bankDomain)) return arcFail('not_aligned');
 
     const amsCheck = await this.checkSignature(ctx, ams.get(n)!, 'ams');
     if (!amsCheck.ok) return arcFail(`ams_${amsCheck.reason}`);
@@ -369,7 +412,28 @@ export class EmailSignatureVerifierService {
       const checked = await this.verifyWithKey(ctx, s, d, alg, Buffer.from(data, 'latin1'), b);
       if (!checked.ok) return arcFail(`seal_${checked.reason}`);
     }
-    return { method: 'arc', verified: true, signing_domain: bankDomain, reason: 'ok' };
+    return {
+      method: 'arc',
+      verified: true,
+      signing_domain: bankDomain,
+      reason: 'ok',
+      ...(readRecipient ? { signed_recipient: this.arcSignedRecipient(ctx, ams.get(n)!, bankDomain) } : {}),
+    };
+  }
+
+  /**
+   * The forwarder's seal covers `To` as IT received it, which does not prove the
+   * bank wrote it: somebody could resend their own genuine notice with another
+   * `To`. So the bank's DKIM signature (the one the sealer checked, itself
+   * covered by the seal) must cover `To` as well.
+   */
+  private arcSignedRecipient(ctx: Ctx, seal: RawHeader, bankDomain: string): string | null {
+    const bankSignatures = ctx.headers.filter(
+      (h) => h.lname === 'dkim-signature' && parseTags(h.value)?.get('d')?.toLowerCase() === bankDomain,
+    );
+    if (bankSignatures.length !== 1) return null;
+    if (!selectHeaders(ctx.headers, signedNames(seal)).includes(bankSignatures[0])) return null;
+    return recipientCoveredBy(ctx.headers, seal) && recipientCoveredBy(ctx.headers, bankSignatures[0]);
   }
 
   /** Bank domain named by a `dkim=pass` result of an ARC-Authentication-Results header. */

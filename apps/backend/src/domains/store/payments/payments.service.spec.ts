@@ -3749,6 +3749,8 @@ describe('PaymentsService', () => {
         grand_total: new Prisma.Decimal('119.25'),
         total_paid: new Prisma.Decimal('119.25'),
         remaining_balance: new Prisma.Decimal('0'),
+        tip_amount: new Prisma.Decimal('19.25'),
+        total_with_interest: null,
       };
 
       const { result, orderFindUnique } = await runCreditSale(refreshedOrder);
@@ -3762,13 +3764,18 @@ describe('PaymentsService', () => {
           grand_total: true,
           total_paid: true,
           remaining_balance: true,
+          total_with_interest: true,
+          tip_amount: true,
         },
       });
       expect(result.order).toMatchObject({
         grand_total: '119.25',
         total_paid: '119.25',
         remaining_balance: '0',
+        // QUI-1436 — la confirmación necesita la propina para sumar el total.
+        tip_amount: 19.25,
       });
+      expect(result.order).not.toHaveProperty('total_with_interest');
       expect(result.order?.total_amount).toEqual(staleOrder.grand_total);
     });
 

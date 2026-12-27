@@ -1,5 +1,5 @@
-import {Component, input, output, model, OnChanges, SimpleChanges, inject, signal, DestroyRef} from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import {Component, input, output, model, OnChanges, SimpleChanges, computed, inject, signal, DestroyRef} from '@angular/core';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
@@ -71,13 +71,14 @@ import {
               placeholder="0"
             ></app-input>
 
-            <!-- Payment Method (optional for AR) -->
+            <!-- Payment Method -->
             <app-selector
               label="Método de Pago"
               formControlName="payment_method"
               [options]="payment_method_options"
+              [required]="true"
               placeholder="Seleccionar método"
-              (valueChange)="form.get('payment_method')!.setValue('' + $event)"
+              [helpText]="payment_method_missing() ? 'Elige el método de pago para registrar el cobro.' : ''"
             ></app-selector>
 
             <!-- Reference -->
@@ -139,10 +140,17 @@ export class ReceivablePaymentModalComponent implements OnChanges {
 
   form = this.fb.group({
     amount: [null as number | null, [Validators.required, Validators.min(1)]],
-    payment_method: [''],
+    // Sin medio, el asiento no sabe si el dinero entró a Caja o a Bancos.
+    payment_method: ['', [Validators.required]],
     reference: [''],
     notes: [''],
   });
+
+  private readonly payment_method_value = toSignal(
+    this.form.controls.payment_method.valueChanges,
+    { initialValue: this.form.controls.payment_method.value },
+  );
+  readonly payment_method_missing = computed(() => !this.payment_method_value());
 
   get formatted_balance(): string {
     const rec = this.receivable();

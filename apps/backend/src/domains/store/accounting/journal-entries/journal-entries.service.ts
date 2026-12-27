@@ -22,9 +22,12 @@ import {
   SourceDocumentResolverService,
 } from '../source-documents/source-document-resolver.service';
 import {
+  MANUAL_ENTRY_MARKS,
+  MANUAL_SOURCE_TYPE,
   SOURCE_DOCUMENT_TYPES,
   SourceDocumentType,
   getSourceTypeEntry,
+  storedEntryType,
 } from '../source-documents/source-document-registry';
 import {
   findLockedYear,
@@ -38,6 +41,9 @@ import {
 } from '../shared/payroll-privacy';
 import { searchThirdParties, thirdPartyExactLineWhere } from '../third-parties/third-party-search';
 import { lineStoreOf, storeLineWhere } from '../reports/accounting-reports.service';
+import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { lockEntryNumbering } from '../../imports/accounting/import-entry-reversal.adapter';
+import { IMPORT_OPENING_LEGACY_MIN_ACCOUNTS } from '../../imports/contracts/import-decisions';
 
 const ENTRY_INCLUDE = {
   accounting_entry_lines: {
@@ -112,6 +118,8 @@ export async function entryFilterConditions(
   line_scope?: Prisma.accounting_entry_linesWhereInput,
 ): Promise<Prisma.accounting_entriesWhereInput[]> {
   const conditions = sourceFilterConditions(resolver, query);
+  const type_condition = query.entry_type ? resolver.entryTypeWhere(query.entry_type) : null;
+  if (type_condition) conditions.push(type_condition);
   const number = query.source_document_number?.trim();
   if (number) {
     conditions.push(
@@ -166,6 +174,9 @@ export interface ImportedJournalLine {
   third_party_tax_id?: string | null;
   third_party_dv?: string | null;
   third_party_name?: string | null;
+  /** Customer or supplier of the store the line belongs to, when it is known. */
+  third_party_id?: number | null;
+  third_party_type?: 'customer' | 'supplier' | null;
 }
 
 /** FV8 · TV8: one imported entry, as reviewed in the import preview. */
@@ -181,11 +192,143 @@ export interface ImportedJournalEntry {
 
 export interface ImportedJournalEntryResult {
   reference: string;
+  /** Id of the created entry. */
+  entry_id: number;
   entry_number: string;
   entry_date: string;
   total_debit: number;
   total_credit: number;
   line_count: number;
+}
+
+/**
+ * What the universal importer asks of the single entry writer (§6.1, D4).
+ * Without options `importEntries` behaves as it always did.
+ */
+export interface ImportEntriesOptions {
+  /** Every read and write goes through this transaction. */
+  tx?: Prisma.TransactionClient;
+  /** Same effect as `post()`, in the same transaction. Default: draft. */
+  post?: boolean;
+  /** Default `manual`. */
+  entry_type?: 'manual' | 'adjustment';
+  /** Must be registered in `SOURCE_TYPE_CATALOG`. */
+  source_type?: string;
+  /** One for every entry, or one per entry in the order of the input. */
+  source_id?: number | readonly number[];
+  /** One live opening balance per accounting entity (§6.3), checked under lock. */
+  enforce_opening_uniqueness?: boolean;
+  /**
+   * Older manual entries that look like an opening balance and the person
+   * accepted to keep («Cargar igual»). An `import_opening` is never accepted.
+   */
+  accepted_opening_entry_ids?: readonly number[];
+  /**
+   * `IMP-<run_public_id>-`: numbers without reading the maximum. The caller
+   * MUST finish with `renumberProvisionalEntries` in the same transaction;
+   * the `journal_entry.posted` event waits for it, to carry the final number.
+   */
+  provisional_number_prefix?: string;
+}
+
+/** `Decimal(12, 2)` of `total_debit` / `total_credit` (Q26). */
+export const ENTRY_TOTAL_MAX = new Prisma.Decimal('9999999999.99');
+export const ENTRY_TOTAL_MAX_MESSAGE =
+  'El balance supera el máximo de un asiento (9.999.999.999,99)';
+
+/** `accounting_entries.source_id` is a Postgres `Int`. */
+const SOURCE_ID_MAX = 2_147_483_647;
+const LINES_PER_INSERT = 1_000;
+
+/** `source_type` of the opening balance; the receivables/payables openings have their own. */
+export const OPENING_SOURCE_TYPE = 'import_opening';
+
+/** Lock that serializes the opening balances of one accounting entity (§6.1). */
+export const openingLockKey = (accounting_entity_id: number): string =>
+  `je-opening:${accounting_entity_id}`;
+
+export interface ExistingOpening {
+  /** `import`: loaded by the importer. `legacy`: a manual entry that looks like one. */
+  kind: 'import' | 'legacy';
+  entry_id: number;
+  entry_number: string;
+  /** AAAA-MM-DD. */
+  entry_date: string;
+  status: 'draft' | 'posted';
+  /** Run that loaded it (`import` only). */
+  source_id: number | null;
+  account_count: number;
+}
+
+type RawReader = Pick<Prisma.TransactionClient, '$queryRaw'>;
+
+/**
+ * §6.3 «Saldo inicial existente»: the single predicate, for the preview and
+ * again under `je-opening`, whatever the date. The old way left no mark, so a
+ * legacy opening is recognized by its shape: written by hand (manual without
+ * source, or an adjustment marked `manual_journal_entry`), with
+ * lines in classes 1, 2 AND 3 and at least 8 accounts. One saved as «Apertura»
+ * says so itself and needs no shape.
+ */
+export async function findExistingOpenings(
+  db: RawReader,
+  scope: { organization_id: number; accounting_entity_id: number },
+): Promise<ExistingOpening[]> {
+  const rows = await db.$queryRaw<
+    {
+      id: number;
+      entry_number: string;
+      entry_date: string;
+      status: string;
+      source_type: string | null;
+      source_id: number | null;
+      account_count: number;
+    }[]
+  >(Prisma.sql`
+    SELECT e.id, e.entry_number, to_char(e.entry_date, 'YYYY-MM-DD') AS entry_date,
+           e.status::text AS status, e.source_type, e.source_id,
+           COUNT(DISTINCT l.account_id)::int AS account_count
+    FROM accounting_entries e
+    LEFT JOIN accounting_entry_lines l ON l.entry_id = e.id
+    LEFT JOIN chart_of_accounts a ON a.id = l.account_id
+    WHERE e.organization_id = ${scope.organization_id}
+      AND e.accounting_entity_id = ${scope.accounting_entity_id}
+      AND e.status <> 'voided'
+      AND (e.source_type IN (${OPENING_SOURCE_TYPE}, ${MANUAL_ENTRY_MARKS.opening})
+        OR (e.source_type IS NULL AND e.entry_type = 'manual')
+        OR (e.source_type = ${MANUAL_SOURCE_TYPE} AND e.entry_type = 'adjustment'))
+    GROUP BY e.id
+    HAVING e.source_type IN (${OPENING_SOURCE_TYPE}, ${MANUAL_ENTRY_MARKS.opening})
+      OR (COUNT(DISTINCT l.account_id) >= ${IMPORT_OPENING_LEGACY_MIN_ACCOUNTS}
+        AND bool_or(a.code LIKE '1%') AND bool_or(a.code LIKE '2%') AND bool_or(a.code LIKE '3%'))
+    ORDER BY e.entry_date DESC, e.id DESC`);
+  return rows.map((row) => ({
+    kind: row.source_type === OPENING_SOURCE_TYPE ? 'import' : 'legacy',
+    entry_id: Number(row.id),
+    entry_number: row.entry_number,
+    entry_date: row.entry_date,
+    status: row.status === 'posted' ? 'posted' : 'draft',
+    source_id: row.source_id === null ? null : Number(row.source_id),
+    account_count: Number(row.account_count),
+  }));
+}
+
+/** An opening that stops another one: a legacy draft only deserves a notice. */
+export const blocksNewOpening = (opening: ExistingOpening): boolean =>
+  opening.kind === 'import' || opening.status === 'posted';
+
+/**
+ * Another writer took the same `AE-…` number: unique violation of
+ * `accounting_entries_entity_number_uidx`, from the client (`P2002`) or from
+ * raw SQL (`P2010`). The transaction is lost; the caller runs it again.
+ */
+export function isEntryNumberConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { code, message, meta } = error as { code?: unknown; message?: unknown; meta?: unknown };
+  if (code !== 'P2002' && code !== 'P2010') return false;
+  const detail = `${String(message ?? '')} ${JSON.stringify(meta ?? null)}`;
+  if (code === 'P2010' && !/23505|unique/i.test(detail)) return false;
+  return detail.includes('accounting_entries_entity_number_uidx') || detail.includes('entry_number');
 }
 
 /** QUI-1112: status names in user-facing messages, never raw enum values. */
@@ -259,7 +402,7 @@ export class JournalEntriesService {
         ],
       }),
       ...(fiscal_period_id && { fiscal_period_id }),
-      ...(entry_type && { entry_type: entry_type as any }),
+      ...(entry_type && { entry_type: storedEntryType(entry_type) as any }),
       ...(status && { status: status as any }),
       // store_id filter dropped (phase3-round2): StorePrismaService auto-scopes.
       // Fechas y demás filtros RT2.1 van en `filter_conditions`.
@@ -488,6 +631,8 @@ export class JournalEntriesService {
       source_document_id: null as number | null,
       source_reference: null as string | null,
     };
+    // «Apertura» y «Cierre» conservan su marca también con documento origen.
+    const mark = MANUAL_ENTRY_MARKS[dto.entry_type ?? ''] ?? null;
     let ref: DocumentRef | null = null;
     if (dto.source_document_type != null || dto.source_document_id != null) {
       if (!dto.source_document_type || dto.source_document_id == null) {
@@ -510,11 +655,15 @@ export class JournalEntriesService {
       // QUI-1112 (FQ7): sin documento origen, el asiento es una «Nota de
       // contabilidad» (ajustes, saldos iniciales, cierres) y su soporte es el
       // concepto: nunca queda sin explicación.
-      const is_manual = (dto.entry_type ?? 'manual') === 'manual';
-      if (is_manual && !dto.description?.trim()) {
+      const entry_type = dto.entry_type ?? 'manual';
+      const is_adjustment = entry_type === 'adjustment';
+      if ((storedEntryType(entry_type) === 'manual' || is_adjustment) && !dto.description?.trim()) {
         throw new VendixHttpException(ErrorCodes.ACC_NOTE_CONCEPT_REQUIRED);
       }
-      return none;
+      // Los ajustes automáticos comparten tipo: la marca dice que este lo
+      // escribió una persona. «Manual» no la necesita y queda como siempre.
+      const source_type = mark ?? (is_adjustment ? MANUAL_SOURCE_TYPE : null);
+      return { ...none, source_type };
     }
     const document = await this.source_documents.findDocument(
       this.raw(),
@@ -525,8 +674,8 @@ export class JournalEntriesService {
       throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_001);
     }
     return {
-      source_type: dto.source_type || null,
-      source_id: dto.source_type ? Number(dto.source_id) : null,
+      source_type: mark ?? (dto.source_type || null),
+      source_id: !mark && dto.source_type ? Number(dto.source_id) : null,
       source_document_type: ref.type,
       source_document_id: ref.id,
       source_reference: document.reference?.slice(0, 80) ?? null,
@@ -672,7 +821,7 @@ export class JournalEntriesService {
           store_id,
           accounting_entity_id: accounting_entity.id,
           entry_number,
-          entry_type: (create_dto.entry_type as any) || 'manual',
+          entry_type: storedEntryType(create_dto.entry_type ?? 'manual') as any,
           status: 'draft',
           fiscal_period_id: create_dto.fiscal_period_id,
           entry_date: new Date(create_dto.entry_date),
@@ -897,16 +1046,22 @@ export class JournalEntriesService {
    *
    * Entries are born in draft, like the manual screen: they do not touch the
    * books until someone posts them.
+   *
+   * §6.1 (D4): the universal importer writes through here too, with
+   * `options`. Without them nothing changes.
    */
   async importEntries(
     entries: ImportedJournalEntry[],
+    options?: ImportEntriesOptions,
   ): Promise<ImportedJournalEntryResult[]> {
+    const outer = options?.tx;
     if (!entries.length) {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_001,
         'No hay asientos para importar.',
       );
     }
+    const source_ids = this.importSourceIds(entries, options);
     const context = this.getContext();
     const store_id =
       context.app_type !== 'ORG_ADMIN' && context.store_id
@@ -916,21 +1071,28 @@ export class JournalEntriesService {
       await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: context.organization_id!,
         store_id,
+        ...(outer && { tx: outer }),
       });
+    // The scoped client filters by itself; a caller's transaction does not.
+    const reader: any = outer ?? this.prisma;
 
     const period_ids = [...new Set(entries.map((e) => e.fiscal_period_id))];
-    const periods = await this.prisma.fiscal_periods.findMany({
-      where: { id: { in: period_ids } },
+    const periods = await reader.fiscal_periods.findMany({
+      where: {
+        id: { in: period_ids },
+        ...(outer && { organization_id: context.organization_id }),
+      },
     });
     const period_by_id = new Map(periods.map((p: any) => [p.id, p]));
 
     const account_ids = [
       ...new Set(entries.flatMap((e) => e.lines.map((l) => l.account_id))),
     ];
-    const accounts = await this.prisma.chart_of_accounts.findMany({
+    const accounts = await reader.chart_of_accounts.findMany({
       where: {
         id: { in: account_ids },
         accounting_entity_id: accounting_entity.id,
+        ...(outer && { organization_id: context.organization_id }),
       },
     });
     const account_by_id = new Map(accounts.map((a: any) => [a.id, a]));
@@ -1015,6 +1177,12 @@ export class JournalEntriesService {
           `${where}: no cuadra (débitos ${total_debit.toFixed(2)}, créditos ${total_credit.toFixed(2)}).`,
         );
       }
+      if (options && total_debit.gt(ENTRY_TOTAL_MAX)) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_VALIDATE_001,
+          ENTRY_TOTAL_MAX_MESSAGE,
+        );
+      }
       return { entry, day, total_debit, total_credit };
     });
 
@@ -1024,7 +1192,7 @@ export class JournalEntriesService {
     ].sort((x, y) => x - y);
     for (const year of years_to_check) {
       const locked_year = await findLockedYear(
-        this.prisma.withoutScope(),
+        outer ?? this.prisma.withoutScope(),
         accounting_entity.id,
         [year],
       );
@@ -1036,49 +1204,75 @@ export class JournalEntriesService {
       }
     }
 
-    const first_number = await this.generateEntryNumber(
-      context.organization_id!,
-      accounting_entity.id,
-    );
-    const prefix = first_number.slice(0, first_number.lastIndexOf('-') + 1);
-    const first_sequence = parseInt(first_number.slice(prefix.length), 10);
-
-    const created = await this.prisma.$transaction(async (tx: any) => {
+    const write = async (
+      tx: any,
+      number_at: (index: number) => string,
+    ): Promise<ImportedJournalEntryResult[]> => {
+      if (options?.enforce_opening_uniqueness) {
+        await this.assertNoOpening(tx, accounting_entity.id, options);
+      }
       const out: ImportedJournalEntryResult[] = [];
+      const posted_at = new Date();
       for (const [index, item] of prepared.entries()) {
-        const entry_number = `${prefix}${String(first_sequence + index).padStart(6, '0')}`;
+        const entry_number = number_at(index);
         const row = await tx.accounting_entries.create({
           data: {
             organization_id: context.organization_id,
             store_id,
             accounting_entity_id: accounting_entity.id,
             entry_number,
-            entry_type: 'manual',
-            status: 'draft',
+            entry_type: options?.entry_type ?? 'manual',
+            status: options?.post ? 'posted' : 'draft',
             fiscal_period_id: item.entry.fiscal_period_id,
             entry_date: item.day,
             description: item.entry.description || null,
             total_debit: item.total_debit,
             total_credit: item.total_credit,
             created_by_user_id: context.user_id,
+            ...(options?.post && {
+              posted_by_user_id: context.user_id,
+              posted_at,
+            }),
+            ...(options?.source_type && {
+              source_type: options.source_type,
+              source_id: source_ids[index],
+            }),
           },
         });
-        await tx.accounting_entry_lines.createMany({
-          data: item.entry.lines.map((line) => ({
-            entry_id: row.id,
-            account_id: line.account_id,
-            description: line.description || null,
-            debit_amount: new Prisma.Decimal(line.debit_amount || 0),
-            credit_amount: new Prisma.Decimal(line.credit_amount || 0),
-            store_id: entryLineStoreId(null, row.store_id),
-            third_party_document_type: line.third_party_document_type || null,
-            third_party_tax_id: line.third_party_tax_id || null,
-            third_party_dv: line.third_party_dv || null,
-            third_party_name: line.third_party_name || null,
-          })),
-        });
+        const lines = item.entry.lines.map((line) => ({
+          entry_id: row.id,
+          account_id: line.account_id,
+          description: line.description || null,
+          debit_amount: new Prisma.Decimal(line.debit_amount || 0),
+          credit_amount: new Prisma.Decimal(line.credit_amount || 0),
+          store_id: entryLineStoreId(null, row.store_id),
+          third_party_document_type: line.third_party_document_type || null,
+          third_party_tax_id: line.third_party_tax_id || null,
+          third_party_dv: line.third_party_dv || null,
+          third_party_name: line.third_party_name || null,
+          ...(line.third_party_id && {
+            third_party_id: line.third_party_id,
+            third_party_type: line.third_party_type || null,
+          }),
+        }));
+        for (let from = 0; from < lines.length; from += LINES_PER_INSERT) {
+          await tx.accounting_entry_lines.createMany({
+            data: lines.slice(from, from + LINES_PER_INSERT),
+          });
+        }
+        // A provisional number is not news: the renumbering announces it.
+        if (options?.post && !options.provisional_number_prefix) {
+          await recordTriggerEvent(tx, 'journal_entry.posted', {
+            store_id: row.store_id ?? context.store_id,
+            journal_entry_id: row.id,
+            entry_number,
+            entry_type: options.entry_type ?? 'manual',
+            total_debit: item.total_debit,
+          });
+        }
         out.push({
           reference: item.entry.reference,
+          entry_id: row.id,
           entry_number,
           entry_date: item.entry.entry_date,
           total_debit: Number(item.total_debit.toFixed(2)),
@@ -1087,19 +1281,144 @@ export class JournalEntriesService {
         });
       }
       return out;
-    });
-    return created;
+    };
+
+    const provisional = options?.provisional_number_prefix;
+    let number_at = (index: number) => `${provisional}${index + 1}`;
+    if (!provisional) {
+      const first_number = await this.generateEntryNumber(
+        context.organization_id!,
+        accounting_entity.id,
+        reader,
+      );
+      const prefix = first_number.slice(0, first_number.lastIndexOf('-') + 1);
+      const first_sequence = parseInt(first_number.slice(prefix.length), 10);
+      number_at = (index) =>
+        `${prefix}${String(first_sequence + index).padStart(6, '0')}`;
+    }
+    return outer
+      ? write(outer, number_at)
+      : this.prisma.$transaction((tx: any) => write(tx, number_at));
+  }
+
+  /**
+   * Last step before the commit of a load (§6.1 «Locks y número»): takes the
+   * numbering lock, reads the maximum once and gives every `IMP-…` entry its
+   * final number, in the order they were created. The writers that do not
+   * take the lock (manual, automatic) may still win the number: the unique
+   * violation aborts the transaction and the caller runs it again.
+   */
+  async renumberProvisionalEntries(
+    tx: Prisma.TransactionClient,
+    accounting_entity_id: number,
+    prefix: string,
+  ): Promise<{ entry_id: number; entry_number: string }[]> {
+    if (!prefix) throw new Error('renumberProvisionalEntries: empty prefix');
+    const context = this.getContext();
+    const organization_id = context.organization_id!;
+    // The same lock the undo takes (§6.6 step 5), scoped by organization.
+    if (!(await lockEntryNumbering(tx, organization_id, accounting_entity_id))) {
+      throw new VendixHttpException(ErrorCodes.ACC_FIND_003);
+    }
+    const first_number = await this.generateEntryNumber(
+      organization_id,
+      accounting_entity_id,
+      tx,
+    );
+    const base = first_number.slice(0, first_number.lastIndexOf('-') + 1);
+    const first_sequence = parseInt(first_number.slice(base.length), 10);
+    const rows = await tx.$queryRaw<
+      {
+        id: number;
+        entry_number: string;
+        status: string;
+        entry_type: string;
+        store_id: number | null;
+        total_debit: Prisma.Decimal;
+      }[]
+    >(Prisma.sql`
+      UPDATE accounting_entries e
+      SET entry_number = ${base}::text || lpad(n.seq::text, GREATEST(6, length(n.seq::text)), '0')
+      FROM (
+        SELECT id, ${first_sequence}::bigint - 1 + row_number() OVER (ORDER BY id) AS seq
+        FROM accounting_entries
+        WHERE organization_id = ${organization_id}
+          AND accounting_entity_id = ${accounting_entity_id}
+          AND starts_with(entry_number, ${prefix}::text)
+      ) n
+      WHERE e.id = n.id AND e.organization_id = ${organization_id}
+      RETURNING e.id, e.entry_number, e.status::text AS status,
+        e.entry_type::text AS entry_type, e.store_id, e.total_debit`);
+    rows.sort((a, b) => a.id - b.id);
+    for (const row of rows) {
+      if (row.status !== 'posted') continue;
+      await recordTriggerEvent(tx as any, 'journal_entry.posted', {
+        store_id: row.store_id ?? context.store_id,
+        journal_entry_id: row.id,
+        entry_number: row.entry_number,
+        entry_type: row.entry_type,
+        total_debit: row.total_debit,
+      });
+    }
+    return rows.map((r) => ({ entry_id: r.id, entry_number: r.entry_number }));
+  }
+
+  /** `source_id` of each entry, checked before anything is read or written. */
+  private importSourceIds(
+    entries: ImportedJournalEntry[],
+    options?: ImportEntriesOptions,
+  ): (number | null)[] {
+    if (!options?.source_type) return entries.map(() => null);
+    const { source_id } = options;
+    const ids = Array.isArray(source_id)
+      ? [...(source_id as readonly number[])]
+      : entries.map(() => source_id as number);
+    if (ids.length !== entries.length) {
+      throw new Error('importEntries: one source_id per entry is required');
+    }
+    if (ids.some((id) => !Number.isInteger(id) || id < 1 || id > SOURCE_ID_MAX)) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_TABLE_SOURCE_ID_RANGE);
+    }
+    return ids;
+  }
+
+  private async assertNoOpening(
+    tx: Prisma.TransactionClient,
+    accounting_entity_id: number,
+    options: ImportEntriesOptions,
+  ): Promise<void> {
+    await tx.$executeRaw(
+      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${openingLockKey(accounting_entity_id)}::text))`,
+    );
+    const accepted = new Set(options.accepted_opening_entry_ids ?? []);
+    const live = (
+      await findExistingOpenings(tx, {
+        organization_id: this.getContext().organization_id!,
+        accounting_entity_id,
+      })
+    ).find(
+      (o) => blocksNewOpening(o) && !(o.kind === 'legacy' && accepted.has(o.entry_id)),
+    );
+    if (!live) return;
+    const [year, month, day] = live.entry_date.split('-');
+    throw new VendixHttpException(
+      ErrorCodes.IMPORT_TABLE_OPENING_EXISTS,
+      `Ya tienes saldos iniciales al ${day}/${month}/${year} (${live.entry_number}).`,
+      { entry_id: live.entry_id, entry_number: live.entry_number },
+    );
   }
 
   private async generateEntryNumber(
     organization_id: number,
     accounting_entity_id: number,
+    db: Pick<Prisma.TransactionClient, 'accounting_entries'> = this
+      .prisma as any,
   ): Promise<string> {
     const year = new Date().getFullYear();
     const prefix = `AE-${year}-`;
 
     // Find the latest entry number for this organization and year
-    const latest = await this.prisma.accounting_entries.findFirst({
+    const latest = await db.accounting_entries.findFirst({
       where: {
         organization_id,
         accounting_entity_id,

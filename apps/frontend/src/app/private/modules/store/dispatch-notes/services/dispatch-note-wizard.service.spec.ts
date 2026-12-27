@@ -1,9 +1,15 @@
+import { TestBed } from '@angular/core/testing';
+
 import type { Order } from '../../orders/interfaces/order.interface';
 import { DispatchNoteWizardService } from './dispatch-note-wizard.service';
 
+/** The service injects its DestroyRef, as when the wizard provides it. */
+const newWizard = (): DispatchNoteWizardService =>
+  TestBed.runInInjectionContext(() => new DispatchNoteWizardService());
+
 describe('DispatchNoteWizardService — valor de lo que se despacha (I17)', () => {
   it('huevos por docena con IVA valen su parte de la orden; por unidad no cambia', () => {
-    const wizard = new DispatchNoteWizardService();
+    const wizard = newWizard();
     wizard.setSelectedOrder({
       id: 1,
       customer_id: 9,
@@ -20,7 +26,7 @@ describe('DispatchNoteWizardService — valor de lo que se despacha (I17)', () =
   });
 
   it('compras y traslados siguen siendo precio por cantidad', () => {
-    const wizard = new DispatchNoteWizardService();
+    const wizard = newWizard();
     wizard.addItem({
       product_id: 1, product_name: 'Queso', requires_serial_numbers: false, unit_price: 20,
       ordered_quantity: 500, pending_quantity: 9999, dispatched_quantity: 500, tax_amount_unit: 0, discount_amount: 0,
@@ -30,7 +36,7 @@ describe('DispatchNoteWizardService — valor de lo que se despacha (I17)', () =
 
   describe('IVA de un producto pesado al vender', () => {
     const wizardWith = (line: object) => {
-      const wizard = new DispatchNoteWizardService();
+      const wizard = newWizard();
       wizard.setSelectedOrder({ id: 1, customer_id: 9, order_items: [{ id: 30, ...line }] } as unknown as Order);
       return wizard;
     };
@@ -86,7 +92,7 @@ describe('DispatchNoteWizardService — valor de lo que se despacha (I17)', () =
       ['sin IVA', { quantity: 2, unit_price: 5000, total_price: 10000 }, 1, 0],
     ];
     for (const [name, line, quantity, tax] of cases) {
-      const wizard = new DispatchNoteWizardService();
+      const wizard = newWizard();
       wizard.setSelectedOrder({ id: 1, customer_id: 9, order_items: [{ id: 40, ...line }] } as unknown as Order);
       wizard.updateItemQuantity(40, quantity);
       expect(wizard.totals().tax).withContext(name).toBeCloseTo(tax, 6);

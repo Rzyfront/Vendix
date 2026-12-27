@@ -7,12 +7,14 @@ import {
 } from '../../fiscal-document-requirements';
 import type { DianTestSetExecutor } from './dian-test-set-executor.interface';
 import { invoiceTestSetExecutor } from './invoice-test-set.executor';
+import { supportTestSetExecutor } from './support-test-set.executor';
 
 /** Un ejecutor por tipo de configuración. Sin ejecutor, el set está bloqueado. */
 export const DIAN_TEST_SET_EXECUTORS: Partial<
   Record<DianConfigurationType, DianTestSetExecutor>
 > = {
   invoicing: invoiceTestSetExecutor,
+  support_document: supportTestSetExecutor,
 };
 
 type TestSetConfig = {
@@ -27,11 +29,6 @@ export function resolveTestSetExecutor(
   const executor = DIAN_TEST_SET_EXECUTORS[config.configuration_type];
   if (executor) return executor;
   throw unavailable(config);
-}
-
-/** Notas crédito y débito retenidas: solo existen en el set de facturación. */
-export function assertInvoiceTestSetConfig(config: TestSetConfig): void {
-  if (config.configuration_type !== 'invoicing') throw unavailable(config);
 }
 
 /**
@@ -49,6 +46,7 @@ export function assertTestSetNumbering(
     | 'prefix'
     | 'range_from'
     | 'range_to'
+    | 'is_test_numbering'
   >,
 ): void {
   const label = requirementsFor(executor.numbering_document_type).label;

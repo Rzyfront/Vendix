@@ -18,6 +18,12 @@ export class ImportRunContextDto {
   @IsOptional()
   @IsIn(IMPORT_MOVEMENT_KINDS)
   movement?: MovementKind;
+
+  /** `organization`: opened from the organization panel (SP33); only for its own target. */
+  @ApiPropertyOptional({ enum: ['store', 'organization'] })
+  @IsOptional()
+  @IsIn(['store', 'organization'])
+  scope?: 'store' | 'organization';
 }
 
 /**

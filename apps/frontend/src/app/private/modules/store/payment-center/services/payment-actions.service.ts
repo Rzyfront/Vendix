@@ -19,6 +19,7 @@ const RISKS: Record<string, { text: string; flag: keyof Acknowledgements }> = {
   needs_review: { text: 'no se leyó con seguridad («Sin leer / revisar»)', flag: 'acknowledge_untrusted' },
   outside_window: { text: 'no cae en la ventana de tiempo del pago', flag: 'acknowledge_warnings' },
   account_not_configured: { text: 'llegó a una cuenta que no está configurada como destino', flag: 'acknowledge_warnings' },
+  account_unproven: { text: 'no dice a qué cuenta llegó el dinero', flag: 'acknowledge_warnings' },
 };
 
 export interface AcknowledgementPrompt {

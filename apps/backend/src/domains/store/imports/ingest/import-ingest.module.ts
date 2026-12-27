@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { S3Module } from '../../../../common/services/s3.module';
 import { ImportIngestService } from './import-ingest.service';
+import { ImportSourceRemoveService } from './import-source-remove.service';
 
 /**
  * Stage 0 of the importer (§3.1, §11.2): S3 ingest of the sources of a run.
@@ -10,11 +11,13 @@ import { ImportIngestService } from './import-ingest.service';
  *
  * `VexiAttachmentsService` is provided by the `@Global()` `AIEngineModule`
  * (one instance for the whole app); it is NOT redeclared here.
- * `StorePrismaService` is not used directly (prisma-singleton audit).
+ * `ImportSourceRemoveService` («Quitar archivo», u6-27) uses the global
+ * `StorePrismaService` and `AuditService`: not redeclared either
+ * (prisma-singleton audit).
  */
 @Module({
   imports: [S3Module],
-  providers: [ImportIngestService],
-  exports: [ImportIngestService],
+  providers: [ImportIngestService, ImportSourceRemoveService],
+  exports: [ImportIngestService, ImportSourceRemoveService],
 })
 export class ImportIngestModule {}

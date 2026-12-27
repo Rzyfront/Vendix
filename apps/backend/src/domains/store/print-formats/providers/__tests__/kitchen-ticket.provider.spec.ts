@@ -14,7 +14,7 @@
  *  8. Nota informal de la mesa (QUI-898): viaja como `document.table_note`
  *     y la comanda la imprime en el bloque de notas.
  */
-import { KitchenTicketDataProvider } from '../kitchen-ticket.provider';
+import { KitchenTicketDataProvider, kitchenItemLines } from '../kitchen-ticket.provider';
 import { PrintLayoutComposerService } from '../../services/print-layout-composer.service';
 
 describe('KitchenTicketDataProvider', () => {
@@ -329,6 +329,131 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.items[1].addons).toBeUndefined();
   });
 
+  describe('QUI-1443: ronda, agregado y reenvío', () => {
+    const fired = (ticket_ids: number[], extra: any = {}) => ({
+      event_type: 'kitchen_fired',
+      order_item_id: null,
+      payload: { ticket_ids, ...extra },
+      created_at: new Date('2026-10-07T15:00:00Z'),
+    });
+    /** `unlogged`: queda una comanda del pedido fuera del historial. */
+    const fetch = async (events: any[], unlogged = false) => {
+      const { provider, prisma } = build();
+      prisma.order_events = { findMany: jest.fn().mockResolvedValue(events) };
+      prisma.kitchen_tickets.findFirst = jest.fn(({ where }: any) =>
+        Promise.resolve(where.id?.notIn ? (unlogged ? { id: 99 } : null) : ticketRow()),
+      );
+      return (await provider.fetchDocumentData(3, 1)).kitchen!;
+    };
+
+    it('el primer envío es la ronda 1, sin marca, con mesa y zona', async () => {
+      const kitchen = await fetch([fired([1])]);
+      expect(kitchen).toMatchObject({ round: 1, place: 'Mesa 4' });
+      expect(kitchen.mark).toBeUndefined();
+    });
+
+    it('lo que se pide después sale AGREGADO en la ronda 2', async () => {
+      expect(await fetch([fired([5]), fired([1])])).toMatchObject({ round: 2, mark: 'AGREGADO' });
+    });
+
+    it('un reenvío dice REENVÍO y no inventa ronda', async () => {
+      const kitchen = await fetch([fired([5]), fired([1], { resend: true })]);
+      expect(kitchen.mark).toBe('REENVÍO');
+      expect(kitchen.round).toBeUndefined();
+    });
+
+    it.each([
+      ['sin historial', [], false],
+      ['con una comanda fuera del historial', [fired([5]), fired([1])], true],
+    ])('%s no se imprime la ronda', async (_case, events, unlogged) => {
+      const kitchen = await fetch(events as any[], unlogged as boolean);
+      expect(kitchen.round).toBeUndefined();
+      expect(kitchen.mark).toBeUndefined();
+    });
+  });
+
+  describe('QUI-1443: la cancelación en cocina física nombra el área del plato', () => {
+    const stations = [{ id: 11, name: 'Cocina' }, { id: 12, name: 'Barra' }];
+    const fetch = async (routes: Array<{ kds_id: number }>, mode = 'physical') => {
+      const ticket = ticketRow({
+        kds_id: 11,
+        items: [item(1, 'pending', { quantity: 2, product: { id: 10, name: 'Limonada', kds_id: 12 } })],
+      });
+      const { provider, prisma } = build({ mode, ticket, siblings: [ticket] });
+      prisma.print_routes = { findMany: jest.fn().mockResolvedValue(routes) };
+      prisma.kds = {
+        findMany: jest.fn(({ where }: any) => Promise.resolve(stations.filter((s) => where.id.in.includes(s.id)))),
+      };
+      return provider.fetchDocumentData(3, '1:correction:1:1:3');
+    };
+
+    it('con reglas por área dice BARRA, no COCINA', async () => {
+      const data = await fetch([{ kds_id: 12 }]);
+      expect(data.kitchen).toMatchObject({ mark: 'CANCELADO', area: 'Barra' });
+      expect(data.custom_variables).not.toHaveProperty('kds_name');
+    });
+
+    it.each([
+      ['sin reglas por área', [], 'physical'],
+      ['con la regla de una estación borrada', [{ kds_id: 99 }], 'physical'],
+      ['en virtual, donde ya la dice la comanda', [{ kds_id: 12 }], 'virtual'],
+    ])('%s no la cambia', async (_case, routes, mode) => {
+      expect((await fetch(routes as Array<{ kds_id: number }>, mode as string)).kitchen!.area).toBeUndefined();
+    });
+  });
+
+  describe('QUI-1443: hoja completa de cocina física', () => {
+    const fetch = async (drink: any) => {
+      const siblings = [
+        { ...ticketRow({ id: 1 }), items: [item(1, 'pending', { kitchen_ticket_id: 1 })] },
+        { ...ticketRow({ id: 2 }), items: [item(2, 'pending', { kitchen_ticket_id: 2, ...drink })] },
+      ];
+      const { provider, prisma } = build({ mode: 'physical', ticket: ticketRow({ kds_id: 11 }), siblings });
+      const event = (id: number, extra = {}) => ({
+        event_type: 'kitchen_fired',
+        order_item_id: null,
+        payload: { ticket_ids: [id], ...extra },
+        created_at: new Date('2026-10-07T15:00:00Z'),
+      });
+      prisma.order_events = {
+        findMany: jest.fn().mockResolvedValue([event(1), event(2, { kds_delivery: true })]),
+      };
+      prisma.kitchen_tickets.findFirst = jest.fn(({ where }: any) =>
+        Promise.resolve(where.id?.notIn ? null : ticketRow({ kds_id: 11 })),
+      );
+      return (await provider.fetchDocumentData(3, 1)).kitchen!;
+    };
+
+    it('un producto «Por entregar» de otra estación no quita la ronda, y el total no lo llama plato', async () => {
+      const kitchen = await fetch({ is_delivery_only: true, product: { id: 20, name: 'Gaseosa', kds_id: 12 } });
+      expect(kitchen).toMatchObject({ round: 1, several_areas: true });
+    });
+
+    it('un plato de cocina sin ronda conocida sí la quita', async () => {
+      const kitchen = await fetch({});
+      expect(kitchen.round).toBeUndefined();
+      expect(kitchen.several_areas).toBe(false);
+    });
+  });
+
+  it('QUI-1443: una opción con recargo lleva su grupo; solo un adicional dice «Agregado»', () => {
+    const option = (group_name: string, option_name: string, price_delta: number) => ({ group_name, option_name, price_delta });
+    const lines = kitchenItemLines(
+      {
+        order_item: {
+          order_item_options: [
+            option('Proteína', 'Camarón', 8000),
+            option('Tamaño', 'Grande', 3000),
+            option('Adiciones', 'Huevo', 2000),
+            option('', 'Tocineta', 2000),
+          ],
+        },
+      },
+      ['SIN cebolla'],
+    );
+    expect(lines).toEqual(['Proteína: Camarón', 'Tamaño: Grande', 'Agregado: Huevo', 'Agregado: Tocineta', 'SIN cebolla']);
+  });
+
   it('composer: el HTML de la comanda contiene "SIN " y "PARA LLEVAR"', async () => {
     const { provider } = build({
       ticket: ticketRow({
@@ -345,6 +470,7 @@ describe('KitchenTicketDataProvider', () => {
       escapeHtml: (v: any) => String(v ?? ''),
     } as any);
     const definition: any = {
+      paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 1.5 },
       columns: [
         { id: 'c1', key: 'product_name', label: 'Plato', enabled: true, width_percent: 100, align: 'left' },
       ],

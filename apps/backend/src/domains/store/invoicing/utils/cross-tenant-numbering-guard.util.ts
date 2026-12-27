@@ -168,7 +168,7 @@ async function entityIdsSharingNits(
   // Candidatos crudos: el valor guardado puede traer DV (`900123456-7`), por eso
   // `startsWith`. La confirmación exacta se hace en memoria tras normalizar.
   const candidates: Array<{ id: number } & IssuerNitSource> =
-    await prisma.accounting_entities.findMany({
+    (await prisma.accounting_entities.findMany({
       where: {
         OR: [...nits]
           .sort()
@@ -183,7 +183,7 @@ async function entityIdsSharingNits(
         tax_id: true,
         dian_configurations: { select: { nit: true } },
       },
-    });
+    })) ?? [];
   return candidates.filter((c) => sharesIssuerNit(c, nits)).map((c) => c.id);
 }
 
@@ -225,6 +225,29 @@ export async function findNumberingRegisteredElsewhere(
       range_to: true,
     },
   });
+}
+
+/**
+ * Prefijos (en mayúsculas) que ya tiene registrados cualquier OTRA entidad
+ * contable de la plataforma con el mismo NIT emisor, de cualquier tipo y también
+ * archivados: su numeración pudo salir ya a nombre de ese NIT (QUI-1431).
+ * Cruza cuentas: devuelve solo prefijos, nunca de quién son.
+ */
+export async function issuerPrefixesElsewhere(
+  prisma: any,
+  accounting_entity_id: number,
+): Promise<Set<string>> {
+  const { nits } = await loadIssuerNits(prisma, accounting_entity_id);
+  const entity_ids = (await entityIdsSharingNits(prisma, nits)).filter(
+    (id) => id !== accounting_entity_id,
+  );
+  if (entity_ids.length === 0) return new Set();
+  const rows: Array<{ prefix: string | null }> =
+    await prisma.invoice_resolutions.findMany({
+      where: { accounting_entity_id: { in: entity_ids } },
+      select: { prefix: true },
+    });
+  return new Set(rows.map((row) => normalizePrefix(row.prefix).toUpperCase()));
 }
 
 export async function assertNoCrossTenantNumberingOverlap(

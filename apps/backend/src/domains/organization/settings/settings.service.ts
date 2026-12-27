@@ -21,6 +21,11 @@ import {
 } from './interfaces/organization-settings.interface';
 import { getDefaultOrganizationInventorySettings } from './defaults/default-organization-settings';
 import { getDefaultStoreSettings } from '../../store/settings/defaults/default-store-settings';
+import {
+  NIT_NOT_SHARED,
+  checkSameNit,
+  type SameNitCheck,
+} from '../../store/invoicing/dian-config/same-organization-nit.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { AuditService, AuditResource } from '@common/audit/audit.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -386,6 +391,25 @@ export class SettingsService {
   // ---------------------------------------------------------------------------
   // Fiscal Data section (legal/tax identity)
   // ---------------------------------------------------------------------------
+
+  /** QUI-1451: mismo aviso que la tienda, al configurar una tienda desde aquí. */
+  async checkFiscalNit(nit: string, store_id?: number): Promise<SameNitCheck> {
+    const context = RequestContextService.getContext();
+    if (!context?.organization_id) {
+      throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
+    }
+    const target = await this.resolveFiscalDataTarget(
+      context.organization_id,
+      store_id,
+    );
+    if (target.scope === 'organization') return NIT_NOT_SHARED;
+    return checkSameNit(this.prisma, {
+      organization_id: context.organization_id,
+      store_id: target.store_id,
+      user_id: context.user_id,
+      nit,
+    });
+  }
 
   async getFiscalData(store_id?: number): Promise<OrganizationFiscalData> {
     const context = RequestContextService.getContext();

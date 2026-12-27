@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { LEGAL_VALUES_2026 } from '../../src/domains/store/payroll/calculation/payroll-legal-values';
 import { getPrismaClient } from './shared/client';
 
 /**
@@ -24,8 +25,8 @@ const COLOMBIAN_PAYROLL_DEFAULTS_2026 = {
   sena_rate: 0.02,
   icbf_rate: 0.03,
   compensation_fund_rate: 0.04,
-  minimum_wage: 1423500,
-  transport_subsidy: 200000,
+  minimum_wage: LEGAL_VALUES_2026.minimum_wage,
+  transport_subsidy: LEGAL_VALUES_2026.transport_subsidy,
   transport_subsidy_threshold: 2,
   retention_exempt_threshold: 4,
   severance_rate: 1 / 12,

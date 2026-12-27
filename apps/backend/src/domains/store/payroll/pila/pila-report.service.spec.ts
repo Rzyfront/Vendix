@@ -222,6 +222,32 @@ describe('PilaReportService', () => {
     expect(high.ibc).toBe(1423500 * 25); // techo 25 SMMLV
   });
 
+  it('$13: una nómina ya calculada conserva el mínimo con que se calculó', async () => {
+    const item = (payroll_run_id: number, worked_days: number) => ({
+      ...itemAda,
+      payroll_run_id,
+      worked_days,
+      base_salary: 500000,
+      earnings: { base_salary: 500000, total: 500000 },
+    });
+    const floorOf = async (items: any[], runs: any[]) => {
+      const { service, payrollRules } = createService(items, [], runs);
+      payrollRules.getRulesForYear.mockResolvedValue({ minimum_wage: 1750905 });
+      return (await service.getContributionsForPeriod(2026, 5)).employees[0].ibc;
+    };
+    const before = { id: 50, applied_rules: { minimum_wage: 1423500 } };
+    const after = { id: 51, applied_rules: { minimum_wage: 1750905 } };
+
+    expect(await floorOf([item(50, 30)], [before])).toBe(1423500);
+    expect(await floorOf([item(51, 30)], [after])).toBe(1750905);
+    // Sin el dato guardado, rige el del año.
+    expect(await floorOf([item(50, 30)], [{ id: 50, applied_rules: null }])).toBe(1750905);
+    // Quincenas calculadas con mínimos distintos: cada una aporta sus días.
+    expect(
+      await floorOf([item(50, 15), item(51, 15)], [before, after]),
+    ).toBe(1587202.5);
+  });
+
   it('maps applied novelties to PILA flags per employee', async () => {
     const { service } = createService(
       [itemAda, itemAlan],
