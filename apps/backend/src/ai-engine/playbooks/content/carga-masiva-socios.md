@@ -1,7 +1,7 @@
 ---
 {
   "name": "carga-masiva-socios",
-  "description": "Mapear, validar y cargar masivamente hasta 500 socios y membresías desde Excel o CSV resolviendo planes y clientes con aprobación humana.",
+  "description": "Respaldo de importar-datos: mapear, validar y cargar masivamente hasta 500 socios y membresías desde Excel o CSV resolviendo planes y clientes con aprobación humana.",
   "metadata": {
     "version": "1.0.0",
     "owner": "vendix-domain-maintainers",
@@ -208,6 +208,7 @@
 # carga-masiva-socios
 
 ## activation
+Si tienes `import_start`, no sigas aquí: carga el proceso `importar-datos`. Este es el respaldo para cuando no está o para terminar una carga ya empezada.
 Usar cuando la persona quiera cargar un padrón de socios o membresías desde Excel o CSV (hasta 500 por operación).
 
 ## inputs
@@ -225,6 +226,7 @@ Ejemplo de fila:
 Requiere permiso `store:memberships:bulk_import`.
 
 ## steps
+Si tienes `import_start`, usa `importar-datos`, no estos pasos.
 - `map` (inicio) → `bulk_map_columns` v1: Mapea columnas del padrón.
 - `validate` (map) → `bulk_memberships` v1: Cruza clientes existentes y resuelve planes existentes o nuevos sin escribir.
 - `apply` (validate) → `write_endpoint` v1: Aplica en `store/bulk-import/memberships/apply` tras aprobación humana.

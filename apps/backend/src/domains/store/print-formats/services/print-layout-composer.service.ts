@@ -7,6 +7,7 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
+import { RollTableColumn, fitRollTableColumns } from '../lib/roll-table-columns';
 import { PRINT_LOGO_DEFAULT_SIZE_MM, resolveExactLogoWidthMm } from '../lib/print-logo-size';
 import {
   PrintImageBlock,
@@ -260,7 +261,7 @@ export class PrintLayoutComposerService {
     // inserta justo después de los totales; sin sección de totales, antes
     // del pie; sin pie, al final. La ruta `custom_template` no la recibe:
     // esa plantilla es diseño total de la tienda.
-    const refundsHtml = this.renderRefundsSection(data);
+    const refundsHtml = this.renderRefundsSection(data, definition);
     if (refundsHtml) {
       const refundsEntry = {
         section: { type: 'refunds_section' },
@@ -292,7 +293,7 @@ export class PrintLayoutComposerService {
     // después de los totales; sin totales, antes del pie; sin pie, al final.
     // La ruta `custom_template` no la recibe: esa plantilla es diseño total
     // de la tienda.
-    const creditHtml = this.renderCreditSection(data);
+    const creditHtml = this.renderCreditSection(data, definition);
     if (creditHtml) {
       const creditEntry = {
         section: { type: 'credit_section' },
@@ -456,7 +457,7 @@ export class PrintLayoutComposerService {
       case 'fiscal_cufe_box':
         return this.renderCufeBoxSection(data, mode);
       case 'fiscal_tax_breakdown':
-        return this.renderTaxBreakdownSection(data, mode);
+        return this.renderTaxBreakdownSection(section, definition, data, mode);
       case 'fiscal_qr_section':
         return this.renderQrSection(data, mode);
       case 'signatures_box':
@@ -1353,60 +1354,84 @@ export class PrintLayoutComposerService {
   }
 
   /**
-   * Tiquete de despacho en rollo: en 58 mm la columna de cantidad (15 %) partía
-   * «1.500 g» en «1.5 / 00 / g». Se ensancha lo justo para que ningún número ni
-   * unidad se parta, y el espacio sale de la descripción (mínimo 30 %). Si todo
-   * cabe, los anchos configurados quedan intactos.
+   * T150 — en rollo, ningún número ni título de la tabla se parte: devuelve el
+   * estilo de cada columna (ver `fitRollTableColumns`). `null` = hoja, o todo
+   * cabe con lo configurado, y la tabla sale como siempre.
    */
-  private fitDispatchQuantityColumns(
-    columns: NonNullable<PrintFormatDefinition['columns']>,
-    section: any,
+  private rollColumnStyles(
+    columns: RollTableColumn[],
+    descriptionIndex: number,
     definition: PrintFormatDefinition,
-    items: StandardPrintDataModel['items'],
-  ): NonNullable<PrintFormatDefinition['columns']> {
+    base: { title_pt: number; body_pt: number },
+  ): Array<{ width: number; th: string; td: string }> | null {
     const geometry = this.resolveDocumentGeometry(definition.paper);
-    const description = columns.find((c) => c.key === 'product_name');
-    if (!geometry.is_roll || !description || !columns.some((c) => c.key === 'dispatched_qty')) {
-      return columns;
+    if (!geometry.is_roll) return null;
+    const fit = fitRollTableColumns(columns, descriptionIndex, {
+      content_width_mm: geometry.content_width_mm,
+      ...base,
+    });
+    if (!fit) return null;
+    // `!important`: el tamaño propio de la sección (`.vx-sec-size *`) también lo es.
+    const size = (pt: number, basePt: number) =>
+      pt === basePt ? '' : ` font-size: ${pt}pt !important;`;
+    return fit.widths.map((width, i) => ({
+      width,
+      th: size(fit.title_pt, base.title_pt),
+      td: i === descriptionIndex ? '' : size(fit.body_pt, base.body_pt),
+    }));
+  }
+
+  /** Estilos de una tabla de tres columnas iguales (reembolsos, cuotas, impuestos) en rollo. */
+  private rollThirdsStyles(
+    titles: string[],
+    rows: string[][],
+    definition?: PrintFormatDefinition,
+    sectionPt?: number,
+  ): Array<{ th: string; td: string }> {
+    if (!definition) return titles.map(() => ({ th: '', td: '' }));
+    const base = definition.styles?.font_size_base_pt || 9;
+    const styles = this.rollColumnStyles(
+      titles.map((title, i) => ({
+        width_percent: 100 / titles.length,
+        title: title.toUpperCase(),
+        values: i === 0 ? [] : rows.map((row) => row[i]),
+      })),
+      0,
+      definition,
+      { title_pt: sectionPt ?? base - 1, body_pt: sectionPt ?? base },
+    );
+    return titles.map((_, i) =>
+      styles
+        ? { th: ` width: ${styles[i].width}%;${styles[i].th}`, td: styles[i].td }
+        : { th: '', td: '' },
+    );
+  }
+
+  /** Texto de una celda de la tabla de ítems (todas menos la descripción). */
+  private itemCellText(item: StandardPrintDataModel['items'][number], key: string, idx: number): any {
+    switch (key) {
+      case 'index':
+        return item.index || idx + 1;
+      case 'variant_sku':
+        return item.variant_sku || '';
+      case 'quantity':
+        return item.quantity_formatted ?? item.quantity;
+      case 'dispatched_qty':
+        return item.dispatched_qty_formatted ?? item.dispatched_qty ?? '';
+      case 'unit_price':
+        return item.unit_price_formatted || `$${Number(item.unit_price).toLocaleString('es-CO')}`;
+      case 'discount_amount':
+        return item.discount_formatted || (item.discount_amount ? `-$${Number(item.discount_amount).toLocaleString('es-CO')}` : '-');
+      case 'tax_rate':
+        return item.tax_rate !== undefined ? `${item.tax_rate}%` : '-';
+      case 'total_price':
+        return item.total_price_formatted || `$${Number(item.total_price).toLocaleString('es-CO')}`;
+      default:
+        // Cantidades logísticas (dispatched_qty) llegan en 0 antes del
+        // despacho: `??` preserva el 0 para que pinte "0" en vez de
+        // celda vacía (`|| ''` lo borraba y parecía "dato faltante").
+        return (item as any)[key] ?? '';
     }
-    const fontPt =
-      Number(this.resolveSectionStyle(section)?.fontSize) ||
-      definition.styles?.font_size_base_pt ||
-      9;
-    // Arial negrita (la del rollo): separador 0,28 em, dígito 0,56 em, letra hasta 0,89 em.
-    const wordMm = (word: string) =>
-      [...word].reduce((em, ch) => em + (/[.,]/.test(ch) ? 0.28 : /\d/.test(ch) ? 0.56 : 0.89), 0) *
-      fontPt *
-      0.3528;
-    const total = columns.reduce((sum, c) => sum + Number(c.width_percent || 0), 0);
-    const missing = (col: (typeof columns)[number]): number => {
-      const texts = items.map((item) =>
-        String(
-          col.key === 'quantity'
-            ? (item.quantity_formatted ?? item.quantity ?? '')
-            : (item.dispatched_qty_formatted ?? item.dispatched_qty ?? ''),
-        ),
-      );
-      const widest = Math.max(0, ...texts.flatMap((t) => t.split(/\s+/)).map(wordMm));
-      // 1,4 mm: relleno lateral de la celda (2 px por lado) más holgura.
-      const needed = Math.ceil(((widest + 1.4) / geometry.content_width_mm) * total);
-      return Math.max(0, needed - Number(col.width_percent || 0));
-    };
-    const extra = new Map(
-      columns
-        .filter((c) => c.key === 'quantity' || c.key === 'dispatched_qty')
-        .map((c) => [c.id, missing(c)] as const),
-    );
-    const wanted = [...extra.values()].reduce((sum, n) => sum + n, 0);
-    const available = Math.max(0, Number(description.width_percent || 0) - total * 0.3);
-    if (wanted === 0 || available === 0) return columns;
-    const share = Math.min(1, available / wanted);
-    const widen = (value: number) => Math.round(value * 100) / 100;
-    return columns.map((c) =>
-      c === description
-        ? { ...c, width_percent: widen(Number(c.width_percent) - wanted * share) }
-        : { ...c, width_percent: widen(Number(c.width_percent) + (extra.get(c.id) ?? 0) * share) },
-    );
   }
 
   private renderItemsTableSection(
@@ -1416,17 +1441,34 @@ export class PrintLayoutComposerService {
     mode: 'dummy' | 'tokenized' = 'dummy',
   ): string {
     const items = data.items || [];
-    const columns = this.fitDispatchQuantityColumns(
-      (definition.columns || []).filter((c) => c.enabled),
-      section,
+    const configured = (definition.columns || []).filter((c) => c.enabled);
+    const sectionPt = this.resolveSectionStyle(section)?.fontSize;
+    const basePt = definition.styles?.font_size_base_pt || 9;
+    // El SKU es un código, no un monto: puede bajar de renglón como la descripción.
+    const wrappable = ['product_name', 'variant_sku'];
+    const fitted = this.rollColumnStyles(
+      configured.map((col) => ({
+        width_percent: col.width_percent,
+        title: String(col.label ?? '').toUpperCase(),
+        values: wrappable.includes(col.key)
+          ? []
+          : items.map((item, idx) => String(this.itemCellText(item, col.key, idx) ?? '')),
+      })),
+      configured.findIndex((c) => c.key === 'product_name'),
       definition,
-      items,
+      { title_pt: sectionPt ?? basePt - 1, body_pt: sectionPt ?? basePt },
     );
+    const columns = configured.map((col, i) => ({
+      ...col,
+      width_percent: fitted?.[i].width ?? col.width_percent,
+      th_style: fitted?.[i].th ?? '',
+      td_style: fitted?.[i].td ?? '',
+    }));
 
     const theadThs = columns
       .map(
         (col) =>
-          `<th data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="width: ${col.width_percent}%; text-align: ${col.align}; cursor: pointer;">${this.compiler.escapeHtml(col.label)}</th>`,
+          `<th data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="width: ${col.width_percent}%; text-align: ${col.align}; cursor: pointer;${col.th_style}">${this.compiler.escapeHtml(col.label)}</th>`,
       )
       .join('');
 
@@ -1530,34 +1572,10 @@ export class PrintLayoutComposerService {
                     val = `${this.compiler.escapeHtml(item.product_name)}${sublines}`;
                     return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${val}</td>`;
                   }
-                  case 'variant_sku':
-                    val = item.variant_sku || '';
-                    break;
-                  case 'quantity':
-                    val = item.quantity_formatted ?? item.quantity;
-                    break;
-                  case 'dispatched_qty':
-                    val = item.dispatched_qty_formatted ?? item.dispatched_qty ?? '';
-                    break;
-                  case 'unit_price':
-                    val = item.unit_price_formatted || `$${Number(item.unit_price).toLocaleString('es-CO')}`;
-                    break;
-                  case 'discount_amount':
-                    val = item.discount_formatted || (item.discount_amount ? `-$${Number(item.discount_amount).toLocaleString('es-CO')}` : '-');
-                    break;
-                  case 'tax_rate':
-                    val = item.tax_rate !== undefined ? `${item.tax_rate}%` : '-';
-                    break;
-                  case 'total_price':
-                    val = item.total_price_formatted || `$${Number(item.total_price).toLocaleString('es-CO')}`;
-                    break;
                   default:
-                    // Cantidades logísticas (dispatched_qty) llegan en 0 antes del
-                    // despacho: `??` preserva el 0 para que pinte "0" en vez de
-                    // celda vacía (`|| ''` lo borraba y parecía "dato faltante").
-                    val = (item as any)[col.key] ?? '';
+                    val = this.itemCellText(item, col.key, idx);
                 }
-                return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${this.compiler.escapeHtml(val)}</td>`;
+                return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};${col.td_style}">${this.compiler.escapeHtml(val)}</td>`;
               })
               .join('');
 
@@ -1800,7 +1818,7 @@ export class PrintLayoutComposerService {
    */
   // m6 fix-forward: sin param `mode` — la sección es idéntica en ambos
   // modos (los data-token ya viajan siempre en el HTML).
-  private renderRefundsSection(data: StandardPrintDataModel): string {
+  private renderRefundsSection(data: StandardPrintDataModel, definition?: PrintFormatDefinition): string {
     const refunds = (data.custom_variables as any)?.refunds as
       | ComposerRefundsSection
       | undefined;
@@ -1817,6 +1835,15 @@ export class PrintLayoutComposerService {
         : `$${Number(raw || 0).toLocaleString('es-CO')}`;
     const esc = (v: unknown): string => this.compiler.escapeHtml(v);
 
+    const cells = this.rollThirdsStyles(
+      ['Producto', 'Cant. devuelta', 'Monto'],
+      lines.map((line) => [
+        '',
+        String(line.refunded_qty ?? ''),
+        money(line.refunded_amount_formatted, line.refunded_amount),
+      ]),
+      definition,
+    );
     const lineRows = lines
       .map((line) => {
         const notes = Array.isArray(line.notes) ? line.notes : [];
@@ -1828,8 +1855,8 @@ export class PrintLayoutComposerService {
           .join('');
         return `<tr data-element-id="rf_line_${line.order_item_id}" data-section-id="sec_refunds" data-token="custom_variables.refunds.lines">
           <td>${esc(line.product_name ?? 'Producto')}${noteSublines}</td>
-          <td style="text-align: center;">${esc(line.refunded_qty)}</td>
-          <td style="text-align: right;">${esc(money(line.refunded_amount_formatted, line.refunded_amount))}</td>
+          <td style="text-align: center;${cells[1].td}">${esc(line.refunded_qty)}</td>
+          <td style="text-align: right;${cells[2].td}">${esc(money(line.refunded_amount_formatted, line.refunded_amount))}</td>
         </tr>`;
       })
       .join('');
@@ -1938,7 +1965,7 @@ export class PrintLayoutComposerService {
       lines.length > 0
         ? `<table class="print-table">
           <thead>
-            <tr><th style="text-align: left;">Producto</th><th style="text-align: center;">Cant. devuelta</th><th style="text-align: right;">Monto</th></tr>
+            <tr><th style="text-align: left;${cells[0].th}">Producto</th><th style="text-align: center;${cells[1].th}">Cant. devuelta</th><th style="text-align: right;${cells[2].th}">Monto</th></tr>
           </thead>
           <tbody>${lineRows}</tbody>
         </table>
@@ -1989,7 +2016,7 @@ export class PrintLayoutComposerService {
    * el del wrapper `.vx-print-root`; nombres largos con `anywhere`, nunca
    * `overflow: hidden` (corta en silencio).
    */
-  private renderCreditSection(data: StandardPrintDataModel): string {
+  private renderCreditSection(data: StandardPrintDataModel, definition?: PrintFormatDefinition): string {
     const credit = (data.custom_variables as any)?.credit as
       | ComposerCreditSection
       | undefined;
@@ -2033,12 +2060,17 @@ export class PrintLayoutComposerService {
         : state === 'overdue'
           ? ' (vencida)'
           : '';
+    const cells = this.rollThirdsStyles(
+      ['Cuota pendiente', 'Vence', 'Saldo'],
+      pending.map((p) => ['', String(p.due_date_formatted ?? ''), money(p.balance_formatted, p.balance)]),
+      definition,
+    );
     const pendingRows = pending
       .map(
         (p) => `<tr data-element-id="cr_inst_${p.number}" data-section-id="sec_credit" data-token="custom_variables.credit.pending_installments">
           <td>Cuota ${esc(p.number)}${esc(stateLabel(p.state))}</td>
-          <td style="text-align: center;">${esc(p.due_date_formatted ?? '')}</td>
-          <td style="text-align: right;">${esc(money(p.balance_formatted, p.balance))}</td>
+          <td style="text-align: center;${cells[1].td}">${esc(p.due_date_formatted ?? '')}</td>
+          <td style="text-align: right;${cells[2].td}">${esc(money(p.balance_formatted, p.balance))}</td>
         </tr>`,
       )
       .join('');
@@ -2046,7 +2078,7 @@ export class PrintLayoutComposerService {
       pendingRows.length > 0
         ? `<table class="print-table">
           <thead>
-            <tr><th style="text-align: left;">Cuota pendiente</th><th style="text-align: center;">Vence</th><th style="text-align: right;">Saldo</th></tr>
+            <tr><th style="text-align: left;${cells[0].th}">Cuota pendiente</th><th style="text-align: center;${cells[1].th}">Vence</th><th style="text-align: right;${cells[2].th}">Saldo</th></tr>
           </thead>
           <tbody>${pendingRows}</tbody>
         </table>`
@@ -2202,9 +2234,26 @@ export class PrintLayoutComposerService {
    * documento que estructuralmente no los declara. Lo que cambia es que el
    * editor deja de afirmar una tarifa y un importe que nadie calculó.
    */
-  private renderTaxBreakdownSection(data: StandardPrintDataModel, mode: 'dummy' | 'tokenized' = 'dummy'): string {
+  private renderTaxBreakdownSection(
+    section: PrintSectionDefinition,
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    mode: 'dummy' | 'tokenized' = 'dummy',
+  ): string {
     const taxes = data.taxes || [];
     if (mode !== 'tokenized' && taxes.length === 0) return '';
+
+    const amounts = taxes.map((t) => [
+      '',
+      t.base_formatted || `$${Number(t.base_amount).toLocaleString('es-CO')}`,
+      t.tax_formatted || `$${Number(t.tax_amount).toLocaleString('es-CO')}`,
+    ]);
+    const cells = this.rollThirdsStyles(
+      ['Tarifa', 'Base', 'Impuesto'],
+      amounts,
+      definition,
+      this.resolveSectionStyle(section)?.fontSize,
+    );
 
     const rows = mode === 'tokenized'
       ? `<tr>
@@ -2214,11 +2263,11 @@ export class PrintLayoutComposerService {
       </tr>`
       : taxes
           .map(
-            (t) => `
+            (t, i) => `
       <tr>
         <td>${this.compiler.escapeHtml(t.name)} (${t.rate}%)</td>
-        <td style="text-align: right;">${this.compiler.escapeHtml(t.base_formatted || `$${Number(t.base_amount).toLocaleString('es-CO')}`)}</td>
-        <td style="text-align: right;">${this.compiler.escapeHtml(t.tax_formatted || `$${Number(t.tax_amount).toLocaleString('es-CO')}`)}</td>
+        <td style="text-align: right;${cells[1].td}">${this.compiler.escapeHtml(amounts[i][1])}</td>
+        <td style="text-align: right;${cells[2].td}">${this.compiler.escapeHtml(amounts[i][2])}</td>
       </tr>`,
           )
           .join('');
@@ -2228,7 +2277,7 @@ export class PrintLayoutComposerService {
         <div class="section-label">DISCRIMINACIÓN DE IMPUESTOS</div>
         <table class="tax-breakdown-table">
           <thead>
-            <tr><th>Tarifa</th><th style="text-align: right;">Base</th><th style="text-align: right;">Impuesto</th></tr>
+            <tr><th${cells[0].th ? ` style="${cells[0].th.trim()}"` : ''}>Tarifa</th><th style="text-align: right;${cells[1].th}">Base</th><th style="text-align: right;${cells[2].th}">Impuesto</th></tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>

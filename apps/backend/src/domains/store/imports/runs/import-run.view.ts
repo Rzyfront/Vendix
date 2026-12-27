@@ -5,15 +5,42 @@ import {
   isImportTargetKey,
   type ImportFormatClass,
   type ImportRunContext,
+  type ImportRunOrigin,
   type ImportRunStatus,
+  type ImportRunView,
+  type ImportSourceView,
   type StageProgress,
 } from '../contracts/imports-contract';
-import type {
-  ImportAiUsageF0 as ImportAiUsage,
-  ImportRunOriginF0 as ImportRunOrigin,
-  ImportRunViewF0 as ImportRunView,
-  ImportSourceViewF0 as ImportSourceView,
-} from '../contracts/imports-f0-legacy.types';
+
+/** `import_runs.origin` as it is stored; the full view tells `importer` or `vex`. */
+export type ImportRunStoredOrigin = Exclude<ImportRunOrigin, 'importer'> | 'ui' | 'api';
+
+/** File of {@link ImportRunCreatedView}. */
+export interface ImportRunCreatedSource extends Pick<ImportSourceView, 'file_name'> {
+  source_id: string;
+  size_bytes: number;
+  format: ImportSourceView['format'] | null;
+  sha256: string | null;
+  deleted: boolean;
+}
+
+/**
+ * What creating or cancelling a run answers: the run before any file is read.
+ * `GET store/imports/:public_id` serves the whole `ImportRunView`.
+ */
+export interface ImportRunCreatedView extends Pick<ImportRunView, 'public_id' | 'status' | 'revision' | 'undo_until'> {
+  origin: ImportRunStoredOrigin;
+  context: ImportRunContext | null;
+  stage_progress: StageProgress[];
+  sources: ImportRunCreatedSource[];
+  tables: unknown[];
+  pending_decisions: number;
+  ai_usage: { classifier_calls: number; llm_tokens: number; units_charged: number };
+  queue_position: number | null;
+  created_at: string;
+  updated_at: string;
+  expires_at: string | null;
+}
 
 /** Row of `import_runs` as this module reads it (numeric ids stay inside). */
 export interface ImportRunRow {
@@ -25,6 +52,13 @@ export interface ImportRunRow {
   origin: string;
   context: unknown;
   status: string;
+  /** Reason of a `needs_input` (§3.5); `null` otherwise. */
+  needs_input_reason?: string | null;
+  /** Not null = the run already wrote (a `partial` continuation, §13.2). */
+  completed_at?: Date | null;
+  /** «Dividir en 2» (§12.1): group and part of the run; `null` when it is whole. */
+  split_group_id?: string | null;
+  split_part?: number | null;
   revision: number;
   stage_progress: unknown;
   ai_usage: unknown;
@@ -43,7 +77,7 @@ export interface ImportSourceRow {
   deleted_at: Date | null;
 }
 
-const ORIGINS: readonly ImportRunOrigin[] = ['ui', 'vex', 'api'];
+const ORIGINS: readonly ImportRunStoredOrigin[] = ['ui', 'vex', 'api'];
 
 export const toImportRunStatus = (value: string): ImportRunStatus => {
   if (!isImportRunStatus(value)) {
@@ -62,7 +96,7 @@ export const toImportRunContext = (value: unknown): ImportRunContext | null => {
     : { module: raw.module };
 };
 
-const toAiUsage = (value: unknown): ImportAiUsage => {
+const toAiUsage = (value: unknown): ImportRunCreatedView['ai_usage'] => {
   const raw = (value && typeof value === 'object' ? value : {}) as Record<
     string,
     unknown
@@ -84,7 +118,7 @@ const toFormat = (value: string | null): ImportFormatClass | null =>
  * `source_id` is the file's sha256: it is already the last segment of the
  * S3 key (`importSourceS3Key`) and, unlike the numeric row id, not enumerable.
  */
-export const toImportSourceView = (row: ImportSourceRow): ImportSourceView => ({
+export const toImportSourceView = (row: ImportSourceRow): ImportRunCreatedSource => ({
   source_id: row.sha256,
   file_name: row.file_name,
   size_bytes: Number(row.size_bytes),
@@ -102,12 +136,12 @@ export const toImportSourceView = (row: ImportSourceRow): ImportSourceView => ({
 export const toImportRunView = (
   run: ImportRunRow,
   sources: ImportSourceRow[] = [],
-): ImportRunView => ({
+): ImportRunCreatedView => ({
   public_id: run.public_id,
   status: toImportRunStatus(run.status),
   revision: run.revision,
   origin: (ORIGINS as readonly string[]).includes(run.origin)
-    ? (run.origin as ImportRunOrigin)
+    ? (run.origin as ImportRunStoredOrigin)
     : 'ui',
   context: toImportRunContext(run.context),
   stage_progress: Array.isArray(run.stage_progress)

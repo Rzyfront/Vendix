@@ -1,4 +1,5 @@
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { importVexEnabled } from './import.tools';
 import { BulkImportService } from '../../../domains/store/bulk-import/services/bulk-import.service';
 import {
   BULK_IMPORT_ENTITIES,
@@ -14,6 +15,15 @@ import type {
   BulkMapColumnsDto,
 } from '../../../domains/store/bulk-import/dto/bulk-import.dto';
 import { toolFailure } from '../tool-error-guide';
+
+/**
+ * u5-14 (D12, §2.5): with the importer open to Vex, new loads go through
+ * `import_*`. These tools stay registered and answering (D4), only as backup.
+ */
+const BACKUP_NOTICE =
+  'Respaldo: para cargar un archivo o un listado usa import_start, no esta herramienta. Queda para terminar una carga ya empezada aquí. ';
+const describe = (description: string): string =>
+  importVexEnabled() ? BACKUP_NOTICE + description : description;
 
 export interface BulkImportToolDeps {
   bulkImport: BulkImportService;
@@ -86,7 +96,7 @@ function buildEntityTool(
     domain: config.domain,
     readOnly: true,
     requiredPermissions: config.requiredPermissions,
-    description: config.description,
+    description: describe(config.description),
     parameters: {
       type: 'object',
       properties: {
@@ -205,8 +215,9 @@ export function createBulkImportTools(
       access: 'public',
       accessReason:
         'Inspects only headers and sample rows of a file the caller attached in this chat; performs no business reads or writes.',
-      description:
+      description: describe(
         'Revisa las columnas de un Excel/CSV y las relaciona con los campos de la tienda. Úsala para «mira qué trae este archivo» o «a qué corresponde cada columna». No la uses para validar fila por fila (bulk_products y las demás bulk_) ni para leer un documento cualquiera (read_attachment). Requiere entity y el archivo adjunto (list_attachments) o filas pegadas. Devuelve columnas mapeadas y faltantes, duplicados, posibles instrucciones ocultas y una muestra; nunca escribe nada.',
+      ),
       parameters: {
         type: 'object',
         properties: {
