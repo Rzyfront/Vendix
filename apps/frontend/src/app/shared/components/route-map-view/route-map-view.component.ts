@@ -178,7 +178,7 @@ export interface RouteMapReorderEntry {
           <div class="fs-overlay-row">
             <span
               class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold uppercase tracking-wide text-white text-[11px]"
-              [style.background]="isNearNextStop() ? nearStopColor : nextStopColor"
+              [style.background]="isNearNextStop() ? 'var(--dark-fill-success, ' + nearStopColor + ')' : nextStopColor"
             >
               <app-icon
                 [name]="isNearNextStop() ? 'navigation' : 'map-pin'"
@@ -551,7 +551,7 @@ export interface RouteMapReorderEntry {
         margin-top: 2px;
         font-size: 12px;
         font-weight: 600;
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
       }
 
       /* ── Panel GPS animado (permiso denegado / prompt) ── */
@@ -589,11 +589,11 @@ export interface RouteMapReorderEntry {
         flex-shrink: 0;
         border-radius: 9999px;
         color: #ffffff;
-        background: linear-gradient(
+        background: var(--dark-hero, linear-gradient(
           135deg,
           rgb(var(--color-primary-rgb, 126, 215, 165)) 0%,
           rgb(var(--color-secondary-rgb, 47, 111, 78)) 100%
-        );
+        ));
         box-shadow: 0 10px 24px -8px rgba(var(--color-secondary-rgb, 47, 111, 78), 0.55);
       }
       .gps-halo::before,

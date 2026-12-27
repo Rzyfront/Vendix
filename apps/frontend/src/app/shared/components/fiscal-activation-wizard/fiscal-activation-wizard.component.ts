@@ -299,7 +299,7 @@ import { PanelHistoryService } from '../../services/panel-history.service';
         background: color-mix(
           in srgb,
           var(--color-success) 14%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
         color: var(--color-success);
         font-size: 0.72rem;
@@ -397,7 +397,7 @@ import { PanelHistoryService } from '../../services/panel-history.service';
         background: color-mix(
           in srgb,
           var(--color-warning) 14%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
         color: var(--color-warning);
       }
@@ -458,7 +458,7 @@ import { PanelHistoryService } from '../../services/panel-history.service';
         border: 1px solid var(--color-error-200, #fecaca);
         border-radius: 0.5rem;
         background: var(--color-error-50, #fef2f2);
-        color: #991b1b;
+        color: var(--dark-ink-error, #991b1b);
         padding: 0.75rem 1rem;
         font-size: 0.87rem;
       }
