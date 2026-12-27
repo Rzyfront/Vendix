@@ -219,6 +219,7 @@
 **/integrations/messaging-prices/services/messaging-prices.service.spec.ts
 **/integrations/meta-whatsapp/meta-whatsapp-config.component.spec.ts
 **/integrations/meta-whatsapp/services/meta-whatsapp-config.service.spec.ts
+**/integrations/payments/*.spec.ts
 **/integrations/vendix-whatsapp/vendix-whatsapp-admin.component.spec.ts
 **/interceptors/auth.interceptor.spec.ts
 **/inventory/inventory-dashboard.component.spec.ts
