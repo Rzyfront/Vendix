@@ -1,4 +1,4 @@
-import type { FirePreviewItem, KitchenTicket, KitchenTicketItem } from '../interfaces';
+import type { KitchenTicket, KitchenTicketItem, TicketVerificationItem } from '../interfaces';
 import { canonicalUomCode, formatAddonQuantity } from './kds-addon.util';
 import { isDeliveryOnlyTicket } from './kds-item-progress.util';
 
@@ -10,10 +10,10 @@ export type KdsStatusConfirmation =
   | { kind: 'ticket' }
   | { kind: 'items'; changes: ReadonlyArray<{ itemId: number; ready: boolean }> };
 
-export type VerifiedItem = FirePreviewItem & { excluded_component_ids: number[] };
+export type VerifiedItem = TicketVerificationItem;
 
 export interface KdsRecipeLine {
-  id: number;
+  id: string;
   name: string;
   quantity: string;
   removed: boolean;
@@ -63,7 +63,8 @@ export function addonLabels(item: KitchenTicketItem): string[] {
 /**
  * Receta de la línea para la cantidad que QUEDA: la verificación viene
  * multiplicada por la cantidad del momento en que se pidió. Un insumo que llega
- * por varias preparaciones se suma en un solo renglón.
+ * por varias preparaciones se suma en un solo renglón, salvo que solo una parte
+ * esté quitada: el tomate de la salsa se tacha y el del plato no.
  */
 export function recipeLines(
   verified: VerifiedItem | undefined,
@@ -72,26 +73,28 @@ export function recipeLines(
   if (!verified) return [];
   const base = Number(verified.quantity);
   const factor = base > 0 ? Number(quantity) / base : 1;
-  const removed = new Set(verified.excluded_component_ids ?? []);
-  const lines = new Map<number, { name: string; total: number; unit: string }>();
+  const lines = new Map<string, { name: string; total: number; unit: string; removed: boolean }>();
   for (const component of verified.components) {
-    const line = lines.get(component.component_product_id);
+    const removed = component.removed === true;
+    const id = `${component.component_product_id}${removed ? '-removed' : ''}`;
+    const line = lines.get(id);
     const total = Number(component.quantity) * factor;
     if (line) line.total += total;
     else {
       const unit = canonicalUomCode(component.stock_unit);
-      lines.set(component.component_product_id, {
+      lines.set(id, {
         name: component.name,
         total,
         unit: unit === 'unit' ? 'und' : unit,
+        removed,
       });
     }
   }
-  return [...lines].map(([id, { name, total, unit }]) => ({
+  return [...lines].map(([id, { name, total, unit, removed }]) => ({
     id,
     name,
     quantity: `${formatQuantity(total)} ${unit}`.trim(),
-    removed: removed.has(id),
+    removed,
   }));
 }
 

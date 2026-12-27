@@ -46,9 +46,10 @@ describe('KdsStatusConfirmModalComponent', () => {
         notes: null,
         has_active_recipe: true,
         excluded_component_ids: [71],
+        excluded_components: [{ component_product_id: 71, name: 'Chicharrón' }],
         components: [
-          { component_product_id: 70, name: 'Fríjoles', sku: null, stock_unit: 'g', quantity: 400, depth: 1, path_recipe_ids: [] },
-          { component_product_id: 71, name: 'Chicharrón', sku: null, stock_unit: 'unidad', quantity: 2, depth: 1, path_recipe_ids: [] },
+          { component_product_id: 70, name: 'Fríjoles', sku: null, stock_unit: 'g', quantity: 400, depth: 1, path_recipe_ids: [], removed: false },
+          { component_product_id: 71, name: 'Chicharrón', sku: null, stock_unit: 'unidad', quantity: 2, depth: 1, path_recipe_ids: [], removed: true },
         ],
       },
     ],
@@ -178,6 +179,68 @@ describe('KdsStatusConfirmModalComponent', () => {
     fixture.componentInstance.loadRecipes();
     await fixture.whenStable();
     expect(text()).toContain('SIN Chicharrón');
+  });
+
+  describe('le quitaron una preparación por lotes', () => {
+    const line = (id: number, name: string, quantity: number, removed: boolean) => ({
+      component_product_id: id, name, sku: null, stock_unit: 'g', quantity, depth: 1, path_recipe_ids: [], removed,
+    });
+    const burger = (excluded: Array<{ component_product_id: number; name: string }>) => ({
+      ...verification,
+      items: [
+        {
+          ...verification.items[0],
+          quantity: 1,
+          excluded_component_ids: [80, 81],
+          excluded_components: excluded,
+          components: [
+            line(90, 'Tomate', 50, false),
+            line(81, 'Cebolla', 20, true),
+            line(90, 'Tomate', 30, true),
+            line(91, 'Ají', 5, true),
+          ],
+        },
+      ],
+    });
+    const current = () =>
+      ticket('pending', [
+        dish(1, {
+          status: 'pending',
+          exclusions: [80, 81].map((component_product_id) => ({ component_product_id, path_recipe_ids: [] })),
+        }),
+      ]);
+
+    it('la nombra y tacha solo lo que sale de ella', async () => {
+      answer = of(burger([{ component_product_id: 80, name: 'Salsa BBQ' }, { component_product_id: 81, name: 'Cebolla' }]));
+      await open('start', current());
+      expect(text()).toContain('SIN Salsa BBQ');
+      expect(text()).toContain('SIN Cebolla');
+      expect(text()).not.toContain('le quitaron');
+      const lines = [...one('kds-confirm-recipe').querySelectorAll('li')].map((li) => [
+        [...li.children].map((part) => part.textContent!.trim()).join(' '),
+        li.classList.contains('is-removed'),
+      ]);
+      expect(lines).toEqual([
+        ['Tomate 50 g', false],
+        ['Cebolla 20 g', true],
+        ['Tomate 30 g', true],
+        ['Ají 5 g', true],
+      ]);
+    });
+
+    it('si falta el nombre de uno solo, también lo avisa', async () => {
+      answer = of(burger([{ component_product_id: 81, name: 'Cebolla' }]));
+      await open('start', current());
+      expect(text()).toContain('SIN Cebolla');
+      expect(text()).toContain('le quitaron algo más');
+    });
+  });
+
+  it('el diálogo se anuncia con el destino del ticket', async () => {
+    await open('start', ticket('pending', [dish(1, { status: 'pending' })]));
+    const dialog = (fixture.nativeElement as HTMLElement).querySelector('[role="dialog"]')!;
+    const title = document.getElementById(dialog.getAttribute('aria-labelledby')!);
+    expect(title!.textContent).toContain('Mesa 12');
   });
 
   it('Escape cierra sin cambiar nada, salvo mientras guarda', async () => {

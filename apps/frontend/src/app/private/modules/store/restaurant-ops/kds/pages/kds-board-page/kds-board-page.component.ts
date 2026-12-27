@@ -1353,6 +1353,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       confirmation.kind === 'items' ? null : action === 'start' ? 'in_preparation' : 'ready',
     );
     this.beginMutation(ticketId);
+    let saved = 0;
 
     // Sin respuesta a tiempo se avisa y se puede reintentar. La petición no se
     // corta: si llega, trae el ticket y la comanda por imprimir.
@@ -1383,6 +1384,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       )
       .subscribe({
         next: (confirmedTicket) => {
+          saved += 1;
           if (confirmedTicket?.id !== ticketId) return;
           this.kdsSse.reconcileConfirmedTicket(confirmedTicket);
           this.printIfClaimed(confirmedTicket);
@@ -1400,7 +1402,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
             return;
           }
           this.confirmSaving.set(false);
-          this.confirmProblem.set(`No se guardó el cambio. ${this.mutationErrorText(err)}`);
+          // Los platos van uno tras otro: los que alcanzaron a guardarse, quedaron.
+          const outcome =
+            saved > 0
+              ? `Se ${saved === 1 ? 'guardó' : 'guardaron'} ${saved} de ${requests.length} cambios; falta el resto.`
+              : 'No se guardó el cambio.';
+          this.confirmProblem.set(`${outcome} ${this.mutationErrorText(err)}`);
         },
         complete: () => {
           if (isCurrent()) this.closeStatusConfirm();

@@ -1135,6 +1135,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
               'Qué anunciar', 'Enviar al KDS productos que no se preparan', 'Estaciones que imprimen',
               'Usar voz en el KDS de esta tienda', 'Esta pantalla',
+              'Pedir confirmación al cambiar el estado de un ticket',
             ],
           },
         ],

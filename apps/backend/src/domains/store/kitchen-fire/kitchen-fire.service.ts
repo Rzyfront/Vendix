@@ -3247,6 +3247,8 @@ export class KitchenFireService {
       addons: KitchenPreviewAddon[];
       has_active_recipe: boolean;
       excluded_component_ids: number[];
+      /** QUI-1457 — lo quitado, con nombre: puede ser una preparación por lotes. */
+      excluded_components: Array<{ component_product_id: number; name: string }>;
       components: Array<{
         component_product_id: number;
         name: string;
@@ -3255,6 +3257,8 @@ export class KitchenFireService {
         quantity: number;
         depth: number;
         path_recipe_ids: number[];
+        /** QUI-1457 — quitado por sí mismo o por venir de una preparación quitada. */
+        removed: boolean;
       }>;
     }>;
     skipped_item_ids: number[];
@@ -3326,6 +3330,30 @@ export class KitchenFireService {
       perItem.push({ item: it, bom });
     }
 
+    // QUI-1457 — al enviar, una preparación por lotes («Salsa BBQ») se quita
+    // entera, con su propio id, pero esta receta llega hasta sus insumos. Con la
+    // receta base de cada quitado que no es insumo se ubica lo que sale de él.
+    const preparationIds = new Set<number>();
+    for (const { item, bom } of perItem) {
+      const leafIds = new Set(bom.map((l) => l.component_product_id));
+      for (const e of item.exclusions ?? []) {
+        componentIds.add(e.component_product_id);
+        if (!leafIds.has(e.component_product_id)) preparationIds.add(e.component_product_id);
+      }
+    }
+    const recipeByPreparation = new Map<number, number>();
+    if (preparationIds.size > 0) {
+      const preparations = await this.prisma.recipes.findMany({
+        where: {
+          product_id: { in: [...preparationIds] },
+          product_variant_id: null,
+          is_active: true,
+        },
+        select: { id: true, product_id: true },
+      });
+      for (const r of preparations) recipeByPreparation.set(r.product_id, r.id);
+    }
+
     const meta =
       componentIds.size > 0
         ? await this.prisma.products.findMany({
@@ -3360,6 +3388,13 @@ export class KitchenFireService {
 
     for (const { item, bom } of perItem) {
       const qty = Number(item.quantity || 0);
+      const excludedIds: number[] = (item.exclusions ?? []).map(
+        (e: any) => e.component_product_id,
+      );
+      const excludedSet = new Set(excludedIds);
+      const excludedRecipeIds = new Set(
+        excludedIds.map((id) => recipeByPreparation.get(id)),
+      );
       items.push({
         order_item_id: item.order_item_id,
         product_id: item.product_id,
@@ -3373,9 +3408,12 @@ export class KitchenFireService {
         has_active_recipe: bom.length > 0,
         // Lo que ya venia excluido: el modal los arranca desmarcados y por lo tanto
         // TACHADOS, para que el cocinero vea "sin papas" sin leer una nota.
-        excluded_component_ids: (item.exclusions ?? []).map(
-          (e: any) => e.component_product_id,
-        ),
+        excluded_component_ids: excludedIds,
+        // Sin nombre no viaja: la ventana avisa que falta uno.
+        excluded_components: excludedIds.flatMap((id) => {
+          const name = byId.get(id)?.name;
+          return name ? [{ component_product_id: id, name }] : [];
+        }),
         components: bom.map((line) => {
           const m = byId.get(line.component_product_id);
           return {
@@ -3388,6 +3426,9 @@ export class KitchenFireService {
             quantity: line.quantity * qty,
             depth: line.depth,
             path_recipe_ids: line.path_recipe_ids,
+            removed:
+              excludedSet.has(line.component_product_id) ||
+              line.path_recipe_ids.some((id) => excludedRecipeIds.has(id)),
           };
         }),
       });

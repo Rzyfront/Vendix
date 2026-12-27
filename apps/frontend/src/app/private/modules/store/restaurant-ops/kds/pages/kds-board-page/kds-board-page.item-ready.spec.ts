@@ -593,6 +593,23 @@ describe('KdsBoardPageComponent · plato por plato', () => {
       expect(markReady).toHaveBeenCalledTimes(3);
     });
 
+    it('si falla a mitad dice cuántos platos alcanzaron a guardarse', () => {
+      const page = board(cooking());
+      page.markTicketReady(cooking());
+      page.confirmStatusChange({
+        kind: 'items',
+        changes: [{ itemId: 1, ready: true }, { itemId: 2, ready: true }],
+      });
+      const [a, b, c] = cooking().items;
+      responses[0].next(ticket('in_preparation', [{ ...a, status: 'ready' }, b, c]));
+      responses[0].complete();
+      responses[1].error('Sin internet');
+      expect(page.statusConfirm()).not.toBeNull();
+      expect(page.confirmProblem()).toContain('Se guardó 1 de 2 cambios');
+      expect(page.confirmProblem()).toContain('Sin internet');
+      expect(page.confirmProblem()).not.toContain('No se guardó');
+    });
+
     it('se cierra si el cambio confirmado llega en vivo aunque la respuesta se pierda', () => {
       const page = board(cooking());
       page.markTicketReady(cooking());

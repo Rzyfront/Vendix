@@ -376,3 +376,40 @@ app-modal { --soft: color-mix(in srgb, var(--color-text-primary) 75%, var(--colo
   .dish__quantity { min-width: 40px; padding: 5px 8px; font-size: 1.45rem; }
   .action { font-size: 1.05rem; }
 }
+
+// Celular acostado: ocupa toda la pantalla y compacta lo fijo, para que se vean los platos.
+@media (max-height: 500px) {
+  :host ::ng-deep [data-vendix-modal-wrapper] { padding: 0; }
+  :host ::ng-deep .kds-confirm > .vx-window {
+    max-height: 100vh;
+    max-height: 100dvh;
+  }
+  :host ::ng-deep .kds-confirm > .vx-window > :last-child { padding-block: 4px; }
+
+  .head {
+    padding: 6px 14px;
+
+    &__main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 12px;
+    }
+    &__place { font-size: 1.4rem; }
+    &__details { margin: 0; font-size: 0.95rem; }
+    &__time {
+      padding: 4px 10px;
+      font-size: 1.2rem;
+
+      small { display: inline; }
+    }
+  }
+  .step { padding: 4px 14px; }
+  .notice { padding: 6px 14px; font-size: 0.95rem; }
+  .body { padding: 8px 14px; }
+  .dish { padding: 8px 12px; }
+  .dish__photo { width: 56px; height: 56px; }
+  .hint { margin-bottom: 4px; font-size: 0.85rem; }
+  .actions { padding: 0; }
+  .action { min-height: 48px; padding: 4px 12px; }
+}

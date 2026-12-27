@@ -4,7 +4,7 @@
   [fullScreenOnMobile]="true"
   [showCloseButton]="false"
   [canClose]="canClose()"
-  describedBy="kds-confirm-title"
+  labelledBy="kds-confirm-title"
   (cancel)="dismissed.emit()"
 >
   <header class="head" [class.head--ready]="isReady()">
@@ -92,7 +92,11 @@
 
           @if (dish.missesRemoved && recipesState() !== 'loading') {
             <p class="dish__warning">
-              A este plato le quitaron ingredientes y no se pudo cargar cuáles.
+              {{
+                dish.removed.length > 0
+                  ? 'A este plato le quitaron algo más y no se pudo cargar qué.'
+                  : 'A este plato le quitaron ingredientes y no se pudo cargar cuáles.'
+              }}
               <button type="button" class="link" (click)="loadRecipes()">Reintentar</button>
             </p>
           }

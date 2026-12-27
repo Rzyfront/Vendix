@@ -138,7 +138,8 @@ export class KdsStatusConfirmModalComponent implements OnInit {
     return this.liveItems().map((item) => {
       const detail = verified?.get(item.order_item_id);
       const lines = recipeLines(detail, item.quantity);
-      const removed = lines.filter((line) => line.removed).map((line) => line.name);
+      const named = detail?.excluded_components ?? [];
+      const known = new Set(named.map((component) => component.component_product_id));
       return {
         id: item.id,
         name: dishName(item),
@@ -152,9 +153,9 @@ export class KdsStatusConfirmModalComponent implements OnInit {
         isTakeaway: !saidByTitle && item.order_item?.is_takeaway === true,
         locked: item.status === 'delivered',
         checked: item.status === 'delivered' || (marks.get(item.id) ?? isDishDone(item)),
-        removed,
-        /** Sabemos que le quitaron algo, pero no qué: hay que decirlo. */
-        missesRemoved: (item.exclusions?.length ?? 0) > 0 && removed.length === 0,
+        removed: named.map((component) => component.name),
+        /** Le quitaron algo que no sabemos nombrar, aunque sea uno: hay que decirlo. */
+        missesRemoved: (item.exclusions ?? []).some((e) => !known.has(e.component_product_id)),
         recipe: lines,
         recipeOpen: recipes.has(item.id),
       };
