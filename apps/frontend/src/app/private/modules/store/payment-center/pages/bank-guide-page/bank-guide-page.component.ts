@@ -35,6 +35,7 @@ import {
   guessMailProvider,
   hasAccountOfBank,
   refusalProblem,
+  usableAccountIds,
 } from '../../interfaces/bank-guide.interface';
 import {
   ASSISTANT_TEST_MAX_MS,
@@ -43,7 +44,12 @@ import {
   AssistantSettings,
   AssistantTestResult,
 } from '../../interfaces/payment-assistant.interface';
-import { BankNotice, PAYMENTS_VALIDATE_PERMISSION, StoreBankAccount } from '../../interfaces/payment-center.interface';
+import {
+  BANK_ACCOUNT_CREATE_PERMISSIONS,
+  BankNotice,
+  PAYMENTS_VALIDATE_PERMISSION,
+  StoreBankAccount,
+} from '../../interfaces/payment-center.interface';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { GUIDE_BANKS, GuideBank, MAIL_GUIDES, boldParts, whatsappShareUrl, whatsappSteps } from './bank-guide-content';
@@ -138,6 +144,10 @@ export class BankGuidePageComponent {
   readonly addingAccount = signal(false);
 
   readonly canEdit = computed(() => this.auth.hasPermission(PAYMENTS_VALIDATE_PERMISSION));
+  /** Validating payments does not include creating accounts: the server asks for another permission. */
+  readonly canCreateAccount = computed(
+    () => this.canEdit() && BANK_ACCOUNT_CREATE_PERMISSIONS.some((p) => this.auth.hasPermission(p)),
+  );
   readonly canAskVex = computed(() => this.storeSettings.vexEnabled() && (this.auth.isOwner() || this.auth.isAdmin()));
   readonly address = computed(() => this.settings()?.mailbox.address ?? null);
   readonly current = computed(() => GUIDE_STEPS[this.step() - 1]);
@@ -176,6 +186,12 @@ export class BankGuidePageComponent {
     return !!s?.enabled && s.notices_email_enabled && !!s.authorized_forwarder_email;
   });
   readonly selectedAccounts = computed(() => this.settings()?.destination_accounts ?? []);
+  /** Chosen before and closed since: the list of accounts does not bring them. */
+  readonly closedAccounts = computed(() => this.selectedAccounts().filter((a) => a.available === false));
+  readonly hasUsableAccount = computed(() => {
+    const s = this.settings();
+    return !!s && usableAccountIds(s).length > 0;
+  });
   /** The code (or Google link) only while it is valid. */
   readonly visibleCode = computed(() => {
     const code = this.gmailCode();
@@ -359,18 +375,18 @@ export class BankGuidePageComponent {
     return !!this.settings()?.destination_bank_account_ids.includes(id);
   }
 
-  /** Adds or removes one account; the others stay as they were. */
+  /** Adds or removes one account; the others stay, except the closed ones: the server no longer admits them. */
   async toggleAccount(id: number): Promise<void> {
-    const ids = this.settings()?.destination_bank_account_ids ?? [];
-    await this.saveSettings({
-      destination_bank_account_ids: ids.includes(id) ? ids.filter((other) => other !== id) : [...ids, id],
-    });
+    const s = this.settings();
+    if (!s) return;
+    const others = usableAccountIds(s).filter((other) => other !== id);
+    await this.saveSettings({ destination_bank_account_ids: this.isChosen(id) ? others : [...others, id] });
   }
 
   async createAccount(): Promise<void> {
     this.accountForm.markAllAsTouched();
     const bank = this.chosenBankName();
-    if (!bank || !this.canEdit() || this.saving() || this.accountForm.invalid) return;
+    if (!bank || !this.canCreateAccount() || this.saving() || this.accountForm.invalid) return;
     const { name, account_number } = this.accountForm.getRawValue();
     this.saving.set(true);
     let id: number;

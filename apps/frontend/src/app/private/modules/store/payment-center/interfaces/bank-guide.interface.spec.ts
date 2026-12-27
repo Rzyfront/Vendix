@@ -121,6 +121,16 @@ describe('Conectar mi banco · estado de la conexión (QUI-1447)', () => {
     expect(hasAccountOfBank(account('Nombre del titular'), 'nequi')).toBeTrue();
   });
 
+  it('a closed account does not count as chosen', () => {
+    const chosen = (available: boolean) =>
+      settings({ destination_accounts: [{ id: 3, name: 'Principal', bank_name: 'Bancolombia', last4: '1234', available }] });
+    expect(connectionOverview(chosen(false), null, null, NOW)).toEqual(
+      jasmine.objectContaining({ label: 'Falta la cuenta', step: GUIDE_STEP.account }),
+    );
+    expect(hasAccountOfBank(chosen(false), 'bancolombia')).toBeFalse();
+    expect(connectionOverview(chosen(true), null, null, NOW).label).toBe('Conectado');
+  });
+
   it('starts from the first step, or where the person left off', () => {
     const off = settings({ enabled: false });
     expect(connectionOverview(off, null, null, NOW)).toEqual(jasmine.objectContaining({ action: 'Conectar mi banco', step: 1 }));

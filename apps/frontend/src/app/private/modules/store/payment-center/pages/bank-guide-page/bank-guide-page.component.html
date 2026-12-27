@@ -220,6 +220,20 @@
                     Elige la cuenta donde te llegan las transferencias. Vendix solo compara avisos de las cuentas elegidas.
                   </p>
                   <div class="mt-3 space-y-2">
+                    @for (account of closedAccounts(); track account.id) {
+                      <div data-testid="closed-account" class="flex min-h-[56px] items-center gap-3 rounded-xl border border-border px-4 text-sm">
+                        <app-icon name="landmark" [size]="18" class="text-text-secondary" />
+                        <span class="min-w-0 flex-1 py-2">
+                          <span class="block truncate font-semibold text-text-secondary">{{ account.name }}</span>
+                          <span class="block text-xs text-text-secondary">
+                            Cerrada o ya no disponible. Se quita al elegir otra cuenta.
+                          </span>
+                        </span>
+                        @if (canEdit()) {
+                          <app-button variant="ghost" size="sm" [disabled]="saving()" (clicked)="toggleAccount(account.id)">Quitar</app-button>
+                        }
+                      </div>
+                    }
                     @for (account of accounts(); track account.id) {
                       <button
                         type="button"
@@ -239,11 +253,15 @@
                         </span>
                       </button>
                     } @empty {
-                      <p class="text-sm text-text-secondary">Aún no tienes cuentas en Vendix. Crea la primera aquí.</p>
+                      <p class="text-sm text-text-secondary">Aún no tienes cuentas activas en Vendix.@if (canCreateAccount()) { Crea la primera aquí.}</p>
                     }
                   </div>
 
-                  @if (canEdit()) {
+                  @if (canEdit() && !canCreateAccount()) {
+                    <p class="mt-3 text-sm text-text-secondary">
+                      ¿Falta una cuenta? Pídele que la cree a quien maneja la configuración o los métodos de pago de la tienda.
+                    </p>
+                  } @else if (canEdit()) {
                     @if ((addingAccount() || !accounts().length) && !chosenBankName()) {
                       <div class="mt-4"><ng-container [ngTemplateOutlet]="needsBank" /></div>
                     } @else if (addingAccount() || !accounts().length) {
@@ -402,10 +420,10 @@
                       <dt class="w-24 shrink-0 text-text-secondary">Cuentas</dt>
                       <dd class="min-w-0 flex-1 font-medium">
                         @for (account of selectedAccounts(); track account.id) {
-                          <span class="block">{{ account.name }}@if (account.last4) { · termina en {{ account.last4 }}}</span>
+                          <span class="block">{{ account.name }}@if (account.last4) { · termina en {{ account.last4 }}}@if (account.available === false) { · cerrada o ya no disponible}</span>
                         } @empty { Falta la cuenta }
                       </dd>
-                      @if (canEdit()) { <app-button variant="ghost" size="sm" (clicked)="goTo(STEP.account)">{{ selectedAccounts().length ? 'Cambiar' : 'Completar' }}</app-button> }
+                      @if (canEdit()) { <app-button variant="ghost" size="sm" (clicked)="goTo(STEP.account)">{{ hasUsableAccount() ? 'Cambiar' : 'Completar' }}</app-button> }
                     </div>
                     <div class="flex min-h-[52px] items-center gap-3 px-4 py-2">
                       <dt class="w-24 shrink-0 text-text-secondary">Correo</dt>
@@ -446,7 +464,7 @@
               @if (canEdit()) {
                 @switch (step()) {
                   @case (STEP.account) {
-                    <app-button variant="primary" [disabled]="!s.destination_bank_account_ids.length || saving()" (clicked)="goTo(STEP.alerts)">Continuar</app-button>
+                    <app-button variant="primary" [disabled]="!hasUsableAccount() || saving()" (clicked)="goTo(STEP.alerts)">Continuar</app-button>
                   }
                   @case (STEP.alerts) {
                     <app-button variant="primary" [disabled]="!bank()" [loading]="saving()" (clicked)="confirmAlerts()">Ya las activé</app-button>

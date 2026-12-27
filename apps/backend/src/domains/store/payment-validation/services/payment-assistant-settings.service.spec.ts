@@ -117,10 +117,27 @@ describe('PaymentAssistantSettingsService', () => {
       );
       const out: any = await run(() => service.get());
       expect(out.mailbox.address).toBe(`pagos-${'a'.repeat(32)}@recepcion-stg.vendix.online`);
-      expect(out.destination_accounts).toEqual([{ id: 2, name: 'Ahorros', bank_name: 'Bancolombia', last4: '1234' }]);
+      expect(out.destination_accounts).toEqual([
+        { id: 2, name: 'Ahorros', bank_name: 'Bancolombia', last4: '1234', available: false },
+      ]);
       const json = JSON.stringify(out);
       expect(json).not.toContain('12345678901234');
       expect(json).not.toContain('cipher');
+    });
+
+    it('dice cuál de las cuentas elegidas sigue disponible y cuál se cerró (QUI-1447)', async () => {
+      const chosen = (id: number) => ({
+        bank_account_id: id,
+        bank_account: { id, name: `Cuenta ${id}`, bank_name: 'Bancolombia', account_number: '1234' },
+      });
+      settingsDb.findFirst.mockResolvedValue(row({ destination_accounts: [chosen(2), chosen(5)] }));
+      db.bank_accounts.findMany.mockResolvedValue([{ id: 5 }]);
+      const out: any = await run(() => service.get());
+      expect(db.bank_accounts.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ id: { in: [2, 5] }, status: 'active' }) }),
+      );
+      expect(out.destination_bank_account_ids).toEqual([2, 5]);
+      expect(out.destination_accounts.map((a: any) => [a.id, a.available])).toEqual([[2, false], [5, true]]);
     });
 
     it('sin recepción en el entorno no entrega la dirección guardada', async () => {
@@ -322,7 +339,7 @@ describe('PaymentAssistantSettingsService', () => {
     });
 
     it('genera otra dirección, limpia el código de Gmail y audita', async () => {
-      const old = row();
+      const old = row({ connection_guide: { bank: 'bancolombia', forwarding_for: 'x|a@gmail.com' } });
       settingsDb.findFirst.mockResolvedValue(old);
       const out = await run(() => service.rotateMailbox());
       expect(out.address).toMatch(/^pagos-[0-9a-f]{32}@recepcion-stg\.vendix\.online$/);
@@ -333,6 +350,8 @@ describe('PaymentAssistantSettingsService', () => {
         gmail_code_encrypted: null,
         gmail_code_received_at: null,
         gmail_code_expires_at: null,
+        // Un rechazo anterior ya no dice cómo está la conexión (QUI-1447).
+        connection_guide: { bank: 'bancolombia', forwarding_for: null, changed_at: out.rotated_at },
         updated_by_user_id: USER_ID,
       });
       expect(update.data.mailbox_local_part).toMatch(/^pagos-[0-9a-f]{32}$/);

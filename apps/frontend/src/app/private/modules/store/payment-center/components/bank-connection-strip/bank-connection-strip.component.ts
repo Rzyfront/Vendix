@@ -68,10 +68,12 @@ export class BankConnectionStripComponent {
     const s = this.settings();
     return s ? connectionOverview(s, this.guide(), this.latest()) : null;
   });
-  /** Stray mails do not worry a store that is already receiving its notices. */
+  /** Stray mails do not worry a store that is already receiving its notices, nor old ones a store that turned them off. */
   readonly problem = computed(() => {
     const latest = this.latest();
-    if (this.overview()?.state === 'connected' && latest?.state === 'discarded') return null;
+    const state = this.overview()?.state;
+    if (state === 'not_started' || state === 'unavailable') return null;
+    if (state === 'connected' && latest?.state === 'discarded') return null;
     return currentProblem(this.guide(), latest);
   });
   readonly params = computed(() => ({

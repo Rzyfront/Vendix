@@ -10,6 +10,8 @@ export interface AssistantDestinationAccount {
   name: string;
   bank_name: string | null;
   last4: string | null;
+  /** `false`: chosen before, but closed or no longer available in this store. */
+  available?: boolean;
 }
 
 export interface AssistantSupportedBank {

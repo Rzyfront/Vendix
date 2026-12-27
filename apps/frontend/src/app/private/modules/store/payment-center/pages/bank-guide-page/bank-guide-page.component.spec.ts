@@ -6,6 +6,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { BankConnectionStripComponent } from '../../components/bank-connection-strip/bank-connection-strip.component';
 import { BankGuideImageComponent } from '../../components/bank-guide-image/bank-guide-image.component';
 import { BankGuideProgress, BankGuideUpdate, GUIDE_STEP } from '../../interfaces/bank-guide.interface';
 import { AssistantSettings, AssistantSettingsUpdate } from '../../interfaces/payment-assistant.interface';
@@ -39,7 +40,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
   let fixture: ComponentFixture<BankGuidePageComponent> | null = null;
   let router: Router;
 
-  async function open(opts: { step?: number; settings?: Partial<AssistantSettings>; guide?: Partial<BankGuideProgress>; canEdit?: boolean } = {}) {
+  async function open(opts: { step?: number; settings?: Partial<AssistantSettings>; guide?: Partial<BankGuideProgress>; canEdit?: boolean; permissions?: string[] } = {}) {
     let current = settings(opts.settings);
     let guide: BankGuideProgress = {
       bank: 'bancolombia', step: null, mail_provider: 'gmail', alerts_ready: true, forwarding_confirmed: false, requested_banks: [],
@@ -64,7 +65,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
         provideRouter([]),
         { provide: PaymentAssistantService, useValue: api },
         { provide: PaymentCenterService, useValue: center },
-        { provide: AuthFacade, useValue: { hasPermission: () => opts.canEdit ?? true, isOwner: () => true, isAdmin: () => false } },
+        { provide: AuthFacade, useValue: { hasPermission: (p: string) => opts.permissions?.includes(p) ?? opts.canEdit ?? true, isOwner: () => true, isAdmin: () => false } },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota', vexEnabled: () => true } },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => `$ ${v}` } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
@@ -166,6 +167,71 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     await page.createAccount();
     expect(center.createBankAccount).toHaveBeenCalledOnceWith({ name: 'Bancolombia', bank_name: 'Bancolombia', account_number: '000-005678' });
     expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] });
+  });
+
+  const closedAccount = {
+    destination_bank_account_ids: [2],
+    destination_accounts: [{ id: 2, name: 'Cuenta vieja', bank_name: 'Bancolombia', last4: '9876', available: false }],
+  };
+  const clickButton = (label: string) =>
+    Array.from((fixture?.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent?.includes(label))?.click();
+
+  it('a closed account does not block choosing another one, and does not count as chosen', async () => {
+    const page = await open({ step: 2, settings: closedAccount });
+    expect(fixture?.nativeElement.querySelector('[data-testid="closed-account"]').textContent).toContain('Cuenta vieja');
+    expect(page.done()[GUIDE_STEP.account]).toBeFalse();
+    expect(page.hasUsableAccount()).toBeFalse();
+    clickButton('Principal');
+    await settle();
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3] });
+    expect(page.hasUsableAccount()).toBeTrue();
+  });
+
+  it('a closed account can be removed, and does not block creating a new one', async () => {
+    const page = await open({ step: 2, settings: closedAccount });
+    center.createBankAccount.and.returnValue(of({ id: 8 }));
+    page.accountForm.setValue({ name: '', account_number: '000-005678' });
+    await page.createAccount();
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [8] });
+    fixture?.destroy();
+    TestBed.resetTestingModule();
+    await open({ step: 2, settings: closedAccount });
+    clickButton('Quitar');
+    await settle();
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [] });
+  });
+
+  it('whoever cannot create accounts is told who can, without the form', async () => {
+    const page = await open({ step: 2, permissions: ['store:payments:validate'] });
+    page.accounts.set([]);
+    await settle();
+    expect(fixture?.nativeElement.querySelector('form')).toBeNull();
+    expect(text()).not.toContain('Crea la primera aquí');
+    expect(text()).toContain('Pídele que la cree');
+    page.accountForm.setValue({ name: '', account_number: '000-005678' });
+    await page.createAccount();
+    expect(center.createBankAccount).not.toHaveBeenCalled();
+  });
+
+  it('with the notices turned off, the Payments line does not show an old problem', async () => {
+    const refused = { reason: 'forwarder_not_authorized', received_at: NOTICE_AT };
+    const line = async (enabled: boolean) => {
+      await open({ settings: { enabled }, guide: { refused } });
+      const strip = TestBed.createComponent(BankConnectionStripComponent);
+      strip.detectChanges();
+      await settle();
+      strip.detectChanges();
+      const shown = (strip.nativeElement as HTMLElement).textContent ?? '';
+      strip.destroy();
+      fixture?.destroy();
+      TestBed.resetTestingModule();
+      return shown;
+    };
+    const off = await line(false);
+    expect(off).toContain('Sin conectar');
+    expect(off).not.toContain('desde otro correo');
+    expect(off).not.toContain('Ver cómo arreglarlo');
+    expect(await line(true)).toContain('desde otro correo');
   });
 
   it('without a chosen bank no account is created: the bank is asked first', async () => {
@@ -378,6 +444,7 @@ describe('BankGuideImageComponent (QUI-1447)', () => {
     fixture.detectChanges();
     const img = fixture.nativeElement.querySelector('img') as HTMLImageElement;
     expect(img.alt).toContain('Gmail');
+    expect(fixture.nativeElement.textContent + img.alt).not.toContain('Ilustración');
     img.dispatchEvent(new Event('error'));
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('svg')?.textContent).toContain('Crear filtro');

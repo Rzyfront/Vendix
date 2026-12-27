@@ -114,11 +114,18 @@ function isOld(guide: BankGuideProgress | null, receivedAt: string): boolean {
 
 const plain = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
+/** Chosen accounts that still work: a closed one stays chosen until someone removes it, but does not count. */
+export function usableAccountIds(s: AssistantSettings): number[] {
+  const closed = (s.destination_accounts ?? []).filter((a) => a.available === false).map((a) => a.id);
+  return s.destination_bank_account_ids.filter((id) => !closed.includes(id));
+}
+
 /** Some chosen account can be of this bank: only the ones that name another bank are left out. */
 export function hasAccountOfBank(s: AssistantSettings, bank: string | null): boolean {
-  if (!s.destination_bank_account_ids.length) return false;
+  if (!usableAccountIds(s).length) return false;
   if (!bank || !s.destination_accounts.length) return true;
   return s.destination_accounts.some((account) => {
+    if (account.available === false) return false;
     const named = s.supported_banks.filter((b) => plain(account.bank_name ?? '').includes(plain(b.name)));
     return !named.length || named.some((b) => b.key === bank);
   });
@@ -149,7 +156,7 @@ export function connectionOverview(
       variant: 'neutral',
     };
   }
-  if (!s.destination_bank_account_ids.length) return missing('Falta la cuenta', GUIDE_STEP.account);
+  if (!usableAccountIds(s).length) return missing('Falta la cuenta', GUIDE_STEP.account);
   if (!s.authorized_forwarder_email) return missing('Falta el correo', GUIDE_STEP.mail);
 
   // Notices arrive but are refused: that is not a working connection.

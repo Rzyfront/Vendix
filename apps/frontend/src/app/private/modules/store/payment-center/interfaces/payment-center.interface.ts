@@ -7,6 +7,8 @@ import type { BadgeVariant } from '../../../../../shared/components/badge/badge.
 
 export const PAYMENTS_VIEW_PERMISSION = 'store:payments:view';
 export const PAYMENTS_VALIDATE_PERMISSION = 'store:payments:validate';
+/** Any of them creates bank accounts (`POST store/payments/bank-accounts`). */
+export const BANK_ACCOUNT_CREATE_PERMISSIONS = ['store:settings:write', 'store:payment_methods:manage'] as const;
 
 export type PaymentListSource = 'order_payment' | 'payment_request' | 'layaway_payment' | 'lodging_payment';
 export type PaymentValidationState = 'not_required' | 'pending' | 'validated' | 'rejected';

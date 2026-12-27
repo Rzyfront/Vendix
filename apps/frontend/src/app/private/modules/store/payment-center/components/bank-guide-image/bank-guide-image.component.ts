@@ -27,7 +27,7 @@ const ROW = 50;
   template: `
     <figure class="mx-auto w-full max-w-md">
       @if (src(); as url) {
-        <img [src]="url" [alt]="scene().alt" class="w-full rounded-xl border border-border" loading="lazy" (error)="src.set(null)" />
+        <img [src]="url" [alt]="uploadedAlt()" class="w-full rounded-xl border border-border" loading="lazy" (error)="src.set(null)" />
       } @else {
         <svg viewBox="0 0 400 220" class="block w-full" role="img" [attr.aria-label]="scene().alt">
           <rect class="paper" [attr.x]="frame().x" y="2" [attr.width]="frame().w" height="216" rx="12" />
@@ -72,7 +72,7 @@ const ROW = 50;
           }
         </svg>
       }
-      <figcaption class="mt-1 text-center text-[11px] text-text-secondary">Imagen de guía con datos de ejemplo.</figcaption>
+      <figcaption class="mt-1 text-center text-[11px] text-text-secondary">{{ src() ? 'Imagen de guía.' : 'Ilustración de guía con datos de ejemplo.' }}</figcaption>
     </figure>
   `,
 })
@@ -81,6 +81,8 @@ export class BankGuideImageComponent {
   readonly images = input<Record<string, string>>({});
 
   readonly scene = computed<GuideScene>(() => GUIDE_SCENES[this.slug()]);
+  /** An uploaded image can be a real screen: it is not announced as an illustration. */
+  readonly uploadedAlt = computed(() => this.scene().alt.replace('Ilustración', 'Imagen'));
   readonly src = linkedSignal<string | null>(() => this.images()[this.slug()] ?? null);
   readonly frame = computed(() => (this.scene().frame === 'phone' ? { x: 75, w: 250 } : { x: 2, w: 396 }));
   readonly rows = computed(() => {
