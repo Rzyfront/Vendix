@@ -381,6 +381,7 @@ const BULK_UOM_FIELDS = [
   'sale_uoms',
   'stock_uom_id',
   'purchase_uom_id',
+  'pricing_type',
   'cost_price',
   'usage_nature',
   'is_sellable',
