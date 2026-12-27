@@ -102,6 +102,7 @@ import {
   DEFAULT_STORE_TIMEZONE,
 } from '@common/utils/store-timezone.util';
 import { AccountsPayableService } from '../../accounts-payable/accounts-payable.service';
+import { findOrderPayable } from '../../accounts-payable/utils/ap-order-payable.util';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import {
   differsByAtLeastCents,
@@ -8356,15 +8357,44 @@ export class PurchaseOrdersService {
     }
   }
 
-  /** La cuenta por pagar de la compra, si ya nació (con la primera recepción). */
-  private findOrderPayableInTx(
+  /**
+   * Lo castigado no se paga: si la compra ya tiene una cuenta castigada, sus
+   * pagos no pueden pasar del total menos ese castigo. Corre con la orden
+   * bloqueada y el pago ya guardado; si se pasa, se deshace todo.
+   */
+  private async assertWithinUnforgivenTotalInTx(
     tx: any,
     purchaseOrderId: number,
-  ): Promise<{ id: number } | null> {
-    return tx.accounts_payable.findFirst({
-      where: { source_type: 'purchase_order', source_id: purchaseOrderId },
-      select: { id: true },
+    paymentAmount: number,
+  ): Promise<void> {
+    const writtenOff = await tx.accounts_payable.aggregate({
+      where: {
+        source_type: 'purchase_order',
+        source_id: purchaseOrderId,
+        status: 'written_off',
+      },
+      _sum: { balance: true },
     });
+    const forgiven = Number(writtenOff._sum.balance ?? 0);
+    if (forgiven <= 0) return;
+    const { total_amount } = await tx.purchase_orders.findUniqueOrThrow({
+      where: { id: purchaseOrderId },
+      select: { total_amount: true },
+    });
+    const paid = await tx.purchase_order_payments.aggregate({
+      where: { purchase_order_id: purchaseOrderId },
+      _sum: { amount: true },
+    });
+    const excess = Number(paid._sum.amount ?? 0) - (Number(total_amount) - forgiven);
+    if (excess > 0.005) {
+      const payable = Math.max(
+        Math.round((paymentAmount - excess) * 100) / 100,
+        0,
+      );
+      throw new BadRequestException(
+        `Una parte de esta compra ya fue castigada: lo máximo que puedes pagar es $${payable}.`,
+      );
+    }
   }
 
   /**
@@ -8377,6 +8407,7 @@ export class PurchaseOrdersService {
    */
   private async mirrorPaymentToPayableInTx(
     tx: any,
+    purchaseOrderId: number,
     payableId: number,
     payment: {
       payment_id: number;
@@ -8394,6 +8425,11 @@ export class PurchaseOrdersService {
         'La cuenta por pagar de esta compra ya fue castigada: no se le pueden registrar pagos.',
       );
     }
+    await this.assertWithinUnforgivenTotalInTx(
+      tx,
+      purchaseOrderId,
+      payment.amount,
+    );
     const { payment_id, ...copy } = payment;
     await this.accountsPayableService.mirrorPoPaymentToAp(
       {
@@ -8530,13 +8566,13 @@ export class PurchaseOrdersService {
         // Esta llamada requiere el AccountsPayableService — se hace vía tx
         // compartido para no romper la atomicidad. La búsqueda de la CxP y
         // el espejo se ejecutan dentro del mismo $transaction.
-        const ap = await this.findOrderPayableInTx(tx, purchaseOrderId);
+        const ap = await findOrderPayable(tx, purchaseOrderId);
         if (ap && touchedSchedules.length > 0) {
           // QUI-714 (D3) — la cuota de CxP dice lo mismo que la de la OC.
           await syncApSchedulesFromPoInTx(tx, ap.id, touchedSchedules);
         }
         if (ap) {
-          await this.mirrorPaymentToPayableInTx(tx, ap.id, {
+          await this.mirrorPaymentToPayableInTx(tx, purchaseOrderId, ap.id, {
             payment_id: created.id,
             amount: Number(dto.amount),
             payment_date: created.payment_date,
@@ -9666,7 +9702,10 @@ export class PurchaseOrdersService {
           'El total de la orden cambió. Actualiza la orden y vuelve a configurar el plan.',
         );
       }
-      const payable = await this.findOrderPayableInTx(tx, orderId);
+      const payable = await findOrderPayable(
+        tx as unknown as Prisma.TransactionClient,
+        orderId,
+      );
       let advance: { paymentId: number; amount: number } | null = null;
 
       if (payable) {
@@ -9715,7 +9754,7 @@ export class PurchaseOrdersService {
         );
         advance = { paymentId: registered.id, amount: down };
         if (payable) {
-          await this.mirrorPaymentToPayableInTx(tx, payable.id, {
+          await this.mirrorPaymentToPayableInTx(tx, orderId, payable.id, {
             payment_id: registered.id,
             amount: down,
             payment_date: registered.paymentDate,

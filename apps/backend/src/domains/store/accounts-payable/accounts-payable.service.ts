@@ -10,6 +10,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
 import { apDueWindow } from './utils/ap-due-window.util';
+import { findOrderPayable } from './utils/ap-order-payable.util';
 import { pendingInstallments, sumInstallments } from './utils/ap-pending-installments.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
@@ -699,21 +700,19 @@ export class AccountsPayableService {
       }
 
       // 2. Find or create the single CxP for this (OC, supplier).
-      const found = await tx.accounts_payable.findFirst({
-        where: {
-          source_type: 'purchase_order',
-          source_id: data.source_id,
-        },
-        select: { id: true },
-      });
+      const found = await findOrderPayable(tx, data.source_id);
       // Un castigo bloquea la cuenta y no la orden: sin este bloqueo, la
       // recepción volvía a abrir una cuenta recién castigada.
-      const ap = found && {
+      const current = found && {
         id: found.id,
         ...(await this.lockPayable(tx, found.id)),
       };
 
-      const contribution = await this.receptionContribution(tx, data, ap?.id);
+      const contribution = await this.receptionContribution(tx, data, current?.id);
+      // Una cuenta castigada no recibe pagos: lo que llega después del castigo
+      // es deuda nueva y nace en su propia cuenta.
+      const ap =
+        current?.status === 'written_off' && contribution > 0 ? null : current;
 
       let result_ap: { id: number; original_amount: any; balance: any };
       if (!ap) {

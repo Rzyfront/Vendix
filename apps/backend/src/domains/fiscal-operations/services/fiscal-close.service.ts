@@ -1391,7 +1391,8 @@ export class FiscalCloseService {
         where: {
           organization_id: session.organization_id,
           ...(session.store_id ? { store_id: session.store_id } : {}),
-          status: 'open',
+          // Un abono deja la cuenta «parcial»: se sigue debiendo.
+          status: { in: ['open', 'partial'] },
           due_date: { lt: session.period_end },
         },
       }),

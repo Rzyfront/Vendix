@@ -28,6 +28,7 @@ import {
 // un tercer desacuerdo — que es exactamente el bug de QUI-625.
 import { PURCHASE_COMMITTED_STATES } from '../../analytics/analytics-metrics.contract';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { AP_OWED_STATUSES } from '../../accounts-payable/utils/ap-due-window.util';
 
 @Injectable()
 export class SuppliersService {
@@ -379,7 +380,9 @@ export class SuppliersService {
             organization_id: organizationId,
             supplier_id: supplierId,
             ...(storeId !== null ? { store_id: storeId } : {}),
-            status: 'open',
+            // Una compra con abono queda «parcial» y una sin pagar a tiempo,
+            // «vencida»: las dos se siguen debiendo.
+            status: { in: AP_OWED_STATUSES },
           },
           select: { balance: true, days_overdue: true, due_date: true },
         }),

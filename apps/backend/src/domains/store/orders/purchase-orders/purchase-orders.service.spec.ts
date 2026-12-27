@@ -6434,6 +6434,7 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
       accounts_payable: {
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { balance: null } }),
         update: jest.fn().mockResolvedValue({}),
       },
       ap_payment_schedules: {
@@ -6973,6 +6974,7 @@ describe('R9 · DT-76: el pago de una compra con retención tardía la descuenta
       accounts_payable: {
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { balance: null } }),
         update: jest.fn().mockResolvedValue({}),
       },
       purchase_orders: {

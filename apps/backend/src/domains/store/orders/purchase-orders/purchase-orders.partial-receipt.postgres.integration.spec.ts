@@ -1070,10 +1070,87 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         await receive(po, [1]);
         const notice = received().pop();
         await duringWriteOff(id, () => deliver(notice));
-        expect(await account(po)).toMatchObject({
-          status: 'written_off',
-          debt: 120_000,
+        const accounts = await db.accounts_payable.findMany({
+          where: { source_type: 'purchase_order', source_id: po.id },
+          orderBy: { id: 'asc' },
         });
+        expect(
+          accounts.map((a) => [a.status, Number(a.original_amount), Number(a.balance)]),
+        ).toEqual([
+          ['written_off', 60_000, 60_000],
+          ['open', 60_000, 60_000],
+        ]);
+      });
+
+      /** Primera parte castigada y la segunda recibida: [castigada, nueva]. */
+      async function secondPartAfterWriteOff(paidBefore = 0) {
+        const po = await order({ lines: SILLAS });
+        await receiveNow(po, 1);
+        if (paidBefore) await pay(po, paidBefore);
+        await castigar((await account(po)).id);
+        await receiveNow(po, 1);
+        const accounts = () =>
+          db.accounts_payable.findMany({
+            where: { source_type: 'purchase_order', source_id: po.id },
+            orderBy: { id: 'asc' },
+          });
+        const state = async () =>
+          (await accounts()).map((a) => [
+            a.status,
+            Number(a.original_amount),
+            Number(a.paid_amount),
+            Number(a.balance),
+          ]);
+        return { po, accounts, state };
+      }
+
+      it.each(['la compra', 'Cuentas por Pagar'])(
+        'lo que llega después del castigo se debe aparte y se paga desde %s',
+        async (from) => {
+          const { po, accounts, state } = await secondPartAfterWriteOff();
+          expect(await state()).toEqual([
+            ['written_off', 60_000, 0, 60_000],
+            ['open', 60_000, 0, 60_000],
+          ]);
+          if (from === 'la compra') await pay(po, 60_000);
+          else {
+            const [, fresh] = await accounts();
+            await asStaff(() =>
+              payables.registerPayment(
+                fresh.id,
+                { amount: 60_000, payment_method: 'transfer' } as any,
+                userId,
+              ),
+            );
+          }
+          expect(await state()).toEqual([
+            ['written_off', 60_000, 0, 60_000],
+            ['paid', 60_000, 60_000, 0],
+          ]);
+          expect(await payments(po)).toBe(1);
+        },
+      );
+
+      it('desde la compra no se puede pagar lo castigado', async () => {
+        const { po, state } = await secondPartAfterWriteOff(20_000);
+        await expect(pay(po, 60_001)).rejects.toThrow(
+          'lo máximo que puedes pagar es $60000',
+        );
+        expect(await payments(po)).toBe(1);
+        await pay(po, 60_000);
+        expect(await state()).toEqual([
+          ['written_off', 60_000, 20_000, 40_000],
+          ['paid', 60_000, 60_000, 0],
+        ]);
+      });
+
+      it('el aviso repetido de lo que llegó después del castigo no suma otra vez', async () => {
+        const { state } = await secondPartAfterWriteOff();
+        for (const notice of received()) await deliver(notice);
+        expect(await state()).toEqual([
+          ['written_off', 60_000, 0, 60_000],
+          ['open', 60_000, 0, 60_000],
+        ]);
       });
 
       it('abono y castigo a la vez: se castiga justo lo que quedó debiendo', async () => {

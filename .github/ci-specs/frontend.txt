@@ -223,6 +223,7 @@
 **/inventory/pop/components/pop-checkout-shell/steps/pop-payment-step.component.spec.ts
 **/inventory/pop/components/pop-document.component.spec.ts
 **/inventory/suppliers/components/supplier-form-modal.component.spec.ts
+**/inventory/suppliers/supplier-details.component.spec.ts
 **/invoice-create/invoice-draft-scan-modal.component.spec.ts
 **/invoice-sections/invoice-section-aiu.component.spec.ts
 **/invoice-sections/invoice-section-aiu.logic.spec.ts
