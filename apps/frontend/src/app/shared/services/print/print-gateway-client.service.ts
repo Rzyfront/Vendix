@@ -7,6 +7,7 @@ import {
   templateSaveParams,
   type TemplateSaveRequestOptions,
 } from '../../constants/templates-module.constant';
+import type { TicketLogoSizeChoice } from '../../../core/lib/print-logo-size';
 import {
   PrintFormatType,
   StorePrintFormatSummary,
@@ -20,6 +21,13 @@ import {
   ResolvedPrintDocument,
   ResolveDocumentType,
 } from '../../../core/models/print-formats.model';
+
+export interface ApplyTicketLogoSizeResult {
+  updated: { format_type: PrintFormatType; name: string }[];
+  /** Free-text templates draw their own logo: they do not change. */
+  skipped: { format_type: PrintFormatType; name: string }[];
+  failed: { format_type: PrintFormatType; name: string; message: string }[];
+}
 
 @Injectable({
   providedIn: 'root',
@@ -58,6 +66,13 @@ export class PrintGatewayClientService {
         dto,
         { params: templateSaveParams(options) },
       )
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1442: one logo size for every ticket (roll format) of the store. */
+  applyTicketLogoSize(choice: TicketLogoSizeChoice): Observable<ApplyTicketLogoSizeResult> {
+    return this.http
+      .post<{ success: boolean; data: ApplyTicketLogoSizeResult }>(`${this.baseUrl}/tickets/logo-size`, choice)
       .pipe(map((res) => res.data));
   }
 

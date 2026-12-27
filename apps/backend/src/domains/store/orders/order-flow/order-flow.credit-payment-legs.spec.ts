@@ -367,6 +367,13 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     expect(h.finish).not.toHaveBeenCalled();
   });
 
+  it('la orden que devuelve no trae las llaves de la pasarela, ni cifradas (QUI-1405)', async () => {
+    const h = build();
+    await h.pay(combined([leg(CASH, 20000)]));
+    const [response] = h.prisma.orders.findFirst.mock.calls.at(-1);
+    expect(response.include.payments.include.store_payment_method.omit).toEqual({ custom_config: true });
+  });
+
   it('si un método falla no queda registrado ninguno', async () => {
     const h = build();
     const error = await h.pay(combined([leg(CASH, 20000), leg(WALLET, 30001)])).catch((e) => e);

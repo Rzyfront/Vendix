@@ -14282,7 +14282,11 @@ export class OrderFlowService {
         order_items: { include: { products: true, product_variants: true } },
         payments: {
           include: {
-            store_payment_method: { include: { system_payment_method: true } },
+            // Never the keys of the gateway, not even encrypted (QUI-1405).
+            store_payment_method: {
+              omit: { custom_config: true },
+              include: { system_payment_method: true },
+            },
           },
           orderBy: { created_at: 'asc' },
         },
@@ -15944,7 +15948,11 @@ export class OrderFlowService {
       addresses_orders_shipping_address_idToaddresses: true,
       payments: {
         include: {
-          store_payment_method: { include: { system_payment_method: true } },
+          // Never the keys of the gateway, not even encrypted (QUI-1405).
+          store_payment_method: {
+            omit: { custom_config: true },
+            include: { system_payment_method: true },
+          },
         },
         orderBy: { created_at: 'asc' as const },
       },

@@ -19,6 +19,8 @@ export interface ToolArgsValidation {
   error?: string;
   /** Cómo recuperarse, con los campos esperados. Solo cuando `ok` es false. */
   next_step?: string;
+  /** Campos de primer nivel rechazados. Solo cuando `ok` es false. */
+  fields?: string[];
 }
 
 const TYPE_LABELS: Record<string, string> = {
@@ -199,8 +201,24 @@ export function validateToolArgs(
   checkProperties(input, properties, parameters.required, '', errors);
 
   if (!errors.length) return { ok: true };
+  const required = Array.isArray(parameters.required)
+    ? parameters.required
+    : [];
   return {
     ok: false,
+    fields: [...new Set([...required, ...Object.keys(properties)])].filter(
+      (field) => {
+        const own: string[] = [];
+        checkProperties(
+          input,
+          field in properties ? { [field]: properties[field] } : {},
+          required.includes(field) ? [field] : [],
+          '',
+          own,
+        );
+        return own.length > 0;
+      },
+    ),
     error: errors.join(' '),
     next_step: expectedFieldsLine(toolName, properties, parameters.required),
   };

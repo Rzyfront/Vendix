@@ -50,7 +50,11 @@
             Cargando seriales disponibles...
           </div>
         } @else {
-          @if (state.options().length > 0) {
+          @if (state.line.incoming) {
+            <p class="text-[12px] text-[var(--color-text-secondary)]">
+              Escribe el número de serie de cada unidad que recibes.
+            </p>
+          } @else if (state.options().length > 0) {
             <app-multi-selector
               label="Seriales en stock"
               placeholder="Busca y selecciona seriales del inventario"
@@ -76,7 +80,7 @@
             <label class="block text-sm font-medium text-[var(--color-text-primary)] mb-1">
               <span class="inline-flex items-center gap-1">
                 <app-icon name="plus" [size]="14" />
-                Seriales manuales (opcional)
+                {{ state.line.incoming ? 'Números de serie recibidos' : 'Seriales manuales (opcional)' }}
               </span>
             </label>
             <textarea
@@ -90,7 +94,7 @@
             ></textarea>
             @if (state.repeated().length > 0) {
               <p class="mt-1 text-[12px] text-[var(--color-destructive)]" role="alert">
-                Ya está elegido: {{ state.repeated().join(', ') }}. Cada número va
+                {{ state.line.incoming ? 'Repetido' : 'Ya está elegido' }}: {{ state.repeated().join(', ') }}. Cada número va
                 una sola vez.
               </p>
             }
