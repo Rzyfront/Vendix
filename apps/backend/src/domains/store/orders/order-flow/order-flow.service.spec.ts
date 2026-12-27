@@ -1507,6 +1507,7 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     }];
     Object.assign(prismaMock, {
       payments: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
       coupon_uses: { findMany: jest.fn().mockResolvedValue([{ coupon_id: 5 }]), updateMany: jest.fn() },
       coupons: { updateMany: jest.fn() },
     });

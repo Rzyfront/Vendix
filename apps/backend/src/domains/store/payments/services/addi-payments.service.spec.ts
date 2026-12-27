@@ -99,6 +99,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       store_id: STORE,
       customer_id: 9,
       state: 'pending_payment',
+      order_events: [],
       currency: 'COP',
       grand_total: 200_000,
       tip_amount: 0,
@@ -369,6 +370,59 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       order.state = 'pending_payment';
       await expect(service.orderStatus(40)).resolves.toBeNull();
     });
+  });
+
+  describe('la tienda reactiva un pedido que se cerró sin pagarse con Addi', () => {
+    const reopen = (state: string) => Object.assign(order, { state, order_events: [{ id: 1 }] });
+
+    it.each([
+      ['REJECTED', 'pending_payment'],
+      ['ABANDONED', 'processing'],
+    ])('%s y ahora %s: no dice que no se pagó', async (status, state) => {
+      await start();
+      await notice(status);
+      reopen(state);
+      await expect(service.orderStatus(40)).resolves.toBeNull();
+    });
+
+    it('si Addi ya canceló la aprobación tardía, no dice que está cancelado', async () => {
+      await start();
+      await service.abandonOrder(40);
+      order.state = 'cancelled';
+      await notice('APPROVED');
+      await service.returnLateApprovals();
+      reopen('processing');
+      await expect(service.orderStatus(40)).resolves.toBeNull();
+    });
+
+    it('si Addi aún tiene una compra por revisar, lo sigue diciendo sin darlo por cancelado', async () => {
+      await start();
+      await service.abandonOrder(40);
+      reopen('processing');
+      await notice('APPROVED');
+      await expect(service.orderStatus(40)).resolves.toMatchObject({
+        status: 'closed', reopened: true, message: expect.stringContaining('revisando tu dinero'),
+      });
+    });
+
+    it('si Addi aprobó otro valor, lo sigue diciendo sin darlo por cancelado', async () => {
+      await start();
+      await service.abandonOrder(40);
+      reopen('processing');
+      await notice('APPROVED', { approvedAmount: '1000.0' });
+      await expect(service.orderStatus(40)).resolves.toMatchObject({
+        status: 'closed', reopened: true, message: expect.stringContaining('valor distinto'),
+      });
+    });
+  });
+
+  it('otro valor sobre un pago ya confirmado no cambia nada ni alarma a la tienda', async () => {
+    await start();
+    await notice('APPROVED');
+    const saved = JSON.stringify(payment);
+    await expect(notice('APPROVED', { approvedAmount: '1000.0' })).resolves.toBe('applied');
+    expect(JSON.stringify(payment)).toBe(saved);
+    expect(told()).toEqual([]);
   });
 
   it('al cliente se le habla de tú, no de «el cliente»', async () => {

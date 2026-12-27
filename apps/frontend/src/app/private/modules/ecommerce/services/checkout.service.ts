@@ -309,6 +309,8 @@ export interface AddiOrderStatus {
   checkout_url: string | null;
   /** Addi did approve it, but the order is closed: approved late, or cancelled by the store. */
   late?: boolean;
+  /** The store opened that order again: only the money Addi still has is told. */
+  reopened?: boolean;
 }
 
 /** A guest's order is found by its public token. */

@@ -69,14 +69,18 @@ const MAX_POLLS = 120;
         @case ('closed') {
           <section class="rounded-2xl border border-error/25 bg-error/10 p-4" role="alert">
             <h2 class="text-base font-bold text-error">
-              {{ current.late ? 'Este pedido está cancelado' : 'Este pedido no se pagó con Addi' }}
+              {{ current.reopened
+                ? 'Tu compra con Addi está en revisión'
+                : current.late ? 'Este pedido está cancelado' : 'Este pedido no se pagó con Addi' }}
             </h2>
             <p class="mt-1 text-sm text-text-secondary">
               {{ current.message }}{{ current.late ? '' : ' No se te cobró nada por este pedido.' }}
             </p>
-            <div class="mt-3">
-              <app-button size="sm" (clicked)="goToCart()">Volver al carrito</app-button>
-            </div>
+            @if (!current.reopened) {
+              <div class="mt-3">
+                <app-button size="sm" (clicked)="goToCart()">Volver al carrito</app-button>
+              </div>
+            }
           </section>
         }
       }

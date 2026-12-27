@@ -285,17 +285,29 @@ export class AddiPaymentsService {
     checkout_url: string | null;
     /** Addi did approve it, but the order is closed: nobody can say that nothing was charged. */
     late?: boolean;
+    /** The store opened that order again: only the money Addi still has is told. */
+    reopened?: boolean;
   } | null> {
     const payment = await this.orderPayment(orderId);
     if (!payment) return null;
     if (payment.state !== 'pending') {
+      const { open, reopened } = await this.orderOpening(orderId);
       const saved = jsonOf(payment.gateway_response);
       if (
         saved.reconciliation_reason === LATE_APPROVAL_REASON &&
         (saved.reconciliation_required === true || readAddiLateReturn(saved)?.status === 'returned')
       ) {
         const status = readAddiLateReturn(saved)?.status ?? 'asking';
-        return { status: 'closed', message: LATE_CUSTOMER_MESSAGE[status], checkout_url: null, late: true };
+        // Addi gave it back and the order goes on: the order itself says what is left to pay.
+        if (open && status === 'returned') return null;
+        return {
+          status: 'closed',
+          // An open order is never asked back to Addi: the store decides.
+          message: LATE_CUSTOMER_MESSAGE[open && status === 'asking' ? 'kept' : status],
+          checkout_url: null,
+          late: true,
+          ...(open ? { reopened: true } : {}),
+        };
       }
       const received = RECEIVED_STATES.includes(payment.state);
       // Closed after Addi approved another amount: nobody can say that nothing was charged.
@@ -305,8 +317,10 @@ export class AddiPaymentsService {
           message: 'Addi aprobó un valor distinto al de la compra. La tienda está revisando tu dinero.',
           checkout_url: null,
           late: true,
+          ...(reopened ? { reopened: true } : {}),
         };
       }
+      if (!received && reopened) return null;
       if (!received && payment.paid_at) return this.cancelledAfterPaying(orderId, payment.id);
       return received
         ? { status: 'approved', message: null, checkout_url: null }
@@ -322,6 +336,27 @@ export class AddiPaymentsService {
       message: attempt?.review ? (attempt.message ?? null) : null,
       checkout_url: attempt && isAddiAttemptAlive(attempt) ? (attempt.checkout_url ?? null) : null,
     };
+  }
+
+  /**
+   * `open`: the order is not cancelled nor refunded. `reopened`: besides, it was cancelled
+   * before or already went on. One whose payment just closed waits a moment to be cancelled:
+   * that one is open, and its customer still has to read why.
+   */
+  private async orderOpening(orderId: number): Promise<{ open: boolean; reopened: boolean }> {
+    const order = await this.prisma.withoutScope().orders.findUnique({
+      where: { id: orderId },
+      select: {
+        state: true,
+        order_events: {
+          where: { event_type: 'state_changed', to_state: 'cancelled' },
+          select: { id: true },
+          take: 1,
+        },
+      },
+    });
+    const open = !!order && !CLOSED_ORDER_STATES.includes(order.state);
+    return { open, reopened: open && (order.state !== 'pending_payment' || order.order_events.length > 0) };
   }
 
   /** Addi was paid and the store cancelled the order: what happened with that money. */
@@ -601,7 +636,7 @@ export class AddiPaymentsService {
     if (link) await this.applyToLink(link, known, matches ? outcome : null);
     else if (matches) await this.applyToPayment(payment!, known, outcome);
     else {
-      await db.payments.updateMany({
+      const { count } = await db.payments.updateMany({
         // Also when it was already closed: Addi did approve something for this customer.
         where: { id: payment!.id, state: { in: ['pending', 'failed', 'cancelled'] } },
         data: {
@@ -612,6 +647,8 @@ export class AddiPaymentsService {
           updated_at: new Date(),
         },
       });
+      // It was already received: nothing changed, and the store is not told that it was not paid.
+      if (count === 0) return 'applied';
     }
     if (known.review && !attempt.review) {
       this.tellStore({

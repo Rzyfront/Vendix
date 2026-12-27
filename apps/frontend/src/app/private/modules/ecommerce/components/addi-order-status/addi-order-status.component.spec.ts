@@ -76,6 +76,15 @@ describe('AddiOrderStatusComponent', () => {
     expect(shown).not.toContain('No se te cobró nada');
   });
 
+  it('reactivado con dinero por revisar: no dice que está cancelado ni manda a comprar otra vez', async () => {
+    const shown = await render(
+      status({ status: 'closed', late: true, reopened: true, message: 'La tienda está revisando tu dinero.' }),
+    );
+    expect(shown).toContain('Tu compra con Addi está en revisión');
+    expect(shown).not.toContain('está cancelado');
+    expect(shown).not.toContain('Volver al carrito');
+  });
+
   it('aprobado: vacía el carrito de ese pedido', async () => {
     await render(status({ status: 'approved' }));
     expect(clearCart).toHaveBeenCalledOnceWith('40');
