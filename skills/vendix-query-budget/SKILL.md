@@ -30,6 +30,18 @@ El número que se vigila es **cuántas veces va a la base cada acción**, contan
 
 El mensaje trae las consultas más repetidas: casi siempre la nueva está ahí, una vez por producto. Junta o quita. Sube el tope solo si la consulta es necesaria y dilo en el PR. Si bajaste consultas, **baja el tope**.
 
+## Si falla «ninguna búsqueda recorre entera una tabla grande»
+
+La misma prueba pide a Postgres el plan de cada búsqueda de esas acciones (QUI-1439) y falla si en una tabla de `BIG_TABLES` ningún índice ayuda. Filtra por una columna con índice o crea uno. Ojo con lo que parece indexado y no lo está:
+
+- Un índice parcial (`WHERE type = 'refund'`) no sirve si Prisma manda ese valor como parámetro de un enum.
+- `OR` entre columnas o dentro de un JSON abre todas las filas de la tienda: pártelo en `UNION ALL` de ramas que no se crucen.
+- La prueba ve si **hay** índice, no si es el mejor: uno que solo filtra por tienda pasa y aun así puede leer 70.000 filas. Con datos grandes, mira `EXPLAIN (ANALYZE, BUFFERS)`.
+
+Índice nuevo: `@@index` en `schema.prisma` si Prisma lo sabe expresar, y su migración con **una sola** instrucción `CREATE INDEX CONCURRENTLY IF NOT EXISTS`. Los parciales o por expresión van solo en la migración; la prueba los toma de ahí. Una excepción se anota en `WITHOUT_INDEX` con su porqué.
+
+Tareas programadas: nunca leas los ajustes de todas las tiendas en cada vuelta; busca primero qué tiendas tienen algo pendiente.
+
 Correrlo necesita Redis y una base recién creada llamada `vendix_test`, con esquema y sin datos (mismos pasos que «Backend Workflows Postgres» en `ci.yml`):
 
 ```bash
@@ -55,6 +67,7 @@ select c.relname from pg_index i join pg_class c on c.oid = i.indexrelid where n
 | Mirar | Bien | Si no |
 |---|---|---|
 | Rutas más lentas: cobrar, pagar, abrir orden, plano, cocina | dentro de la meta | abre la ruta en «Últimas respuestas lentas» |
+| Alertas «Respuesta lenta» de vender, cobrar, cancelar, cocina, mesas o caja (más de 3 s) | ninguna | trae la «Consulta más lenta»: búscala en el código por su tabla y filtro |
 | Últimas respuestas lentas: en qué se fue el tiempo | pocas, y no siempre la misma ruta | mucha espera por conexión = fila; muchas consultas = una por línea; mucha base = falta un índice |
 | Respuestas abandonadas (la persona se fue antes) | no suben | busca la ruta que las concentra |
 | Conexiones a la base | lejos de 80 (alarma) | no subas `DATABASE_POOL_MAX` sin sumar API + proceso de fondo |

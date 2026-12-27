@@ -7,10 +7,13 @@
  * Si falla, el mensaje dice cuántas consultas sobran y cuáles se repiten. Sube
  * un tope solo si la consulta nueva es necesaria, y explícalo en el PR. Guía:
  * `skills/vendix-query-budget/SKILL.md`.
+ *
+ * De paso pide a Postgres el plan de cada búsqueda de esas acciones y falla si
+ * alguna no tiene índice que la ayude en una tabla grande (QUI-1439).
  */
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -83,12 +86,55 @@ const BUDGET = {
   'Cerrar una mesa': 32,
   'Carrito tienda en línea': 33,
   'Resumen con IA del cierre de caja': 19,
+  'Avisos de la campana': 99,
+  'Avisos sin leer': 99,
 } satisfies Record<string, number>;
+
+/**
+ * Tablas que en producción pasan de 20.000 filas o crecen con cada venta. Aquí
+ * una búsqueda sin índice no se nota en desarrollo y frena a todas las tiendas.
+ */
+const BIG_TABLES = new Set([
+  'accounting_entries',
+  'accounting_entry_lines',
+  'audit_logs',
+  'bookings',
+  'cash_register_movements',
+  'chart_of_accounts',
+  'dispatch_note_items',
+  'dispatch_notes',
+  'fiscal_status_audit_log',
+  'inventory_cost_layers',
+  'inventory_movements',
+  'inventory_transactions',
+  'inventory_valuation_snapshots',
+  'invoice_items',
+  'invoices',
+  'kitchen_ticket_items',
+  'kitchen_tickets',
+  'notifications',
+  'order_events',
+  'order_item_taxes',
+  'order_items',
+  'orders',
+  'payments',
+  'stock_reservations',
+  'table_sessions',
+]);
+
+/** Búsquedas sin índice aceptadas: `acción · tabla` → por qué. */
+const WITHOUT_INDEX: Record<string, string> = {};
 
 type Action = keyof typeof BUDGET;
 type Json = Record<string, any>;
+interface SqlCall {
+  text: string;
+  values?: unknown[];
+}
 interface Trace {
   sql: string[];
+  /** Lo que recibió `pg` en cada una: texto y valores, para pedir su plan. */
+  calls: SqlCall[];
   running: number;
   last: number;
   /** La acción ya se midió: lo que llegue después no es suyo. */
@@ -98,6 +144,7 @@ interface Reply {
   status: number;
   body: Json;
   sql: string[];
+  calls: SqlCall[];
 }
 interface Who {
   user: number;
@@ -169,11 +216,39 @@ function mostRepeated(sql: string[]): string {
     .join('\n');
 }
 
+/** Tablas grandes que un plan recorre enteras. */
+function fullScans(node: Json): string[] {
+  const own =
+    node['Node Type'] === 'Seq Scan' && BIG_TABLES.has(node['Relation Name'])
+      ? [node['Relation Name'] as string]
+      : [];
+  return [...own, ...((node.Plans ?? []) as Json[]).flatMap(fullScans)];
+}
+
+/**
+ * El esquema de la prueba sale de `schema.prisma`, que no sabe expresar los
+ * índices parciales ni por expresión: esos viven solo en su migración. Se crean
+ * aquí desde el mismo archivo que corre en producción.
+ */
+function indexMigrations(): string[] {
+  const root = join(__dirname, '../../../prisma/migrations');
+  return readdirSync(root)
+    .sort()
+    .map((name) => join(root, name, 'migration.sql'))
+    .filter((file) => existsSync(file))
+    .map((file) => readFileSync(file, 'utf8').replace(/--.*$/gm, '').trim())
+    .filter((sql) =>
+      /^(CREATE (UNIQUE )?|DROP )INDEX CONCURRENTLY IF (NOT )?EXISTS [^;]+;?$/i.test(sql),
+    );
+}
+
 describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
   const traces = new Map<string, Trace>();
   const current = new AsyncLocalStorage<Trace>();
   const best = new Map<string, string[]>();
   const errors = new Map<string, string>();
+  /** Cada búsqueda distinta, con la primera acción que la hizo. */
+  const searches = new Map<string, { action: string; call: SqlCall }>();
   const originalQuery = Client.prototype.query;
   const originalConnect = Pool.prototype.connect;
   const originalFetch = global.fetch;
@@ -240,6 +315,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
               status: res.statusCode ?? 0,
               body: json,
               sql: trace?.sql ?? [],
+              calls: trace?.calls ?? [],
             });
           });
         },
@@ -282,6 +358,9 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
       const detail = `${method} ${path} → ${reply.status} ${JSON.stringify(reply.body).slice(0, 400)}`;
       errors.set(name, detail);
       return reply.body;
+    }
+    for (const call of reply.calls) {
+      if (!searches.has(call.text)) searches.set(call.text, { action: name, call });
     }
     if (round === 0) return reply.body;
     const before = best.get(name);
@@ -401,6 +480,10 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
       // Prisma a veces pregunta por una relación vacía (`IN (NULL)`) y a veces no.
       if (!trace || trace.closed || text.includes('IN (NULL)')) return result;
       trace.sql.push(text);
+      trace.calls.push({
+        text,
+        values: args[0]?.values ?? (Array.isArray(args[1]) ? args[1] : undefined),
+      });
       trace.running++;
       const finish = () => {
         trace.running--;
@@ -432,7 +515,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
     app.use((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => {
       const key = req.headers['x-topes'];
       if (typeof key !== 'string') return next();
-      const trace: Trace = { sql: [], running: 0, last: Date.now(), closed: false };
+      const trace: Trace = { sql: [], calls: [], running: 0, last: Date.now(), closed: false };
       traces.set(key, trace);
       current.run(trace, next);
     });
@@ -467,6 +550,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
     await seedDefaultPuc(2, prisma);
     await disconnectPrisma();
     log.mockRestore();
+    for (const sql of indexMigrations()) await db.query(sql);
     await db.query('analyze');
   }
 
@@ -551,6 +635,8 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
       ['Plano de mesas', 'store/tables/floor-map', RESTAURANT],
       ['Tope de UVT', 'store/invoicing/uvt-threshold'],
       ['Promociones activas', 'store/promotions/active'],
+      ['Avisos de la campana', 'store/notifications?limit=20'],
+      ['Avisos sin leer', 'store/notifications/unread-count'],
       ['Movimientos de la caja', `store/cash-registers/sessions/${session}/movements`],
       [
         'Resumen con IA del cierre de caja',
@@ -785,6 +871,38 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
           'Junta las lecturas o quita la que sobra. Si la consulta nueva es necesaria, sube el ' +
           'tope en query-budget.postgres.integration.spec.ts y explícalo en el PR. ' +
           'Guía: skills/vendix-query-budget/SKILL.md',
+      );
+    }
+  });
+
+  /**
+   * Con pocas filas Postgres recorre la tabla aunque tenga índice. Al quitarle
+   * esa opción y la de leer un índice entero en orden, solo queda recorrerla
+   * cuando NINGÚN índice sirve para lo que se busca.
+   */
+  it('ninguna búsqueda recorre entera una tabla grande (QUI-1439)', async () => {
+    const found: string[] = [];
+    let checked = 0;
+    await db.query('set enable_seqscan = off');
+    await db.query('set enable_indexscan = off');
+    await db.query('set enable_indexonlyscan = off');
+    for (const { action, call } of searches.values()) {
+      if (!/^\s*(select|with|update|delete)\b/i.test(call.text)) continue;
+      checked++;
+      const [plan] = await rows(`explain (format json) ${call.text}`, call.values ?? []);
+      for (const table of new Set(fullScans(plan['QUERY PLAN'][0].Plan))) {
+        if (WITHOUT_INDEX[`${action} · ${table}`]) continue;
+        const text = call.text.replace(/\s+/g, ' ');
+        const from = Math.max(0, text.search(/\bfrom\b/i));
+        found.push(`«${action}» recorre toda la tabla ${table}:\n  … ${text.slice(from, from + 400)}`);
+      }
+    }
+    expect(checked).toBeGreaterThan(200);
+    if (found.length) {
+      throw new Error(
+        `${found.length} búsqueda(s) sin índice en tablas grandes:\n${found.join('\n')}\n` +
+          'Filtra por una columna con índice o crea uno (una migración con un solo ' +
+          'CREATE INDEX CONCURRENTLY). Guía: skills/vendix-query-budget/SKILL.md',
       );
     }
   });
