@@ -588,7 +588,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     expect(prisma.payroll_novelties.findMany).not.toHaveBeenCalled();
   });
 
-  it('QUI-1419: con el mes del retiro cerrado, aprobar avisa y dice que no se registre dos veces', async () => {
+  it('QUI-1419: con el mes del asiento cerrado, aprobar avisa y dice que no se registre dos veces', async () => {
     const { service, events } = build({
       settlement: {
         ...old_settlement,
@@ -602,9 +602,10 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       },
     });
     const approved: any = await service.approve(80);
+    // La fecha del retiro no viaja: el asiento queda el día de la aprobación.
     expect(events.emitAsync).toHaveBeenCalledWith(
       'settlement.approved',
-      expect.objectContaining({ termination_date: day('2026-11-30') }),
+      expect.not.objectContaining({ termination_date: expect.anything() }),
     );
     expect(approved.accounting_warnings).toEqual([
       expect.stringMatching(/quedó aprobada, pero noviembre de 2026 está cerrado.*quedaría dos veces/),

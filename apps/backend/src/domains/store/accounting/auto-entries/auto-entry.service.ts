@@ -15058,8 +15058,6 @@ export class AutoEntryService {
     pending_salary: number;
     pending_transport_subsidy?: number;
     indemnification: number;
-    /** QUI-1419: fecha de retiro (solo día); sin ella, el asiento queda con la de hoy. */
-    termination_date?: Date | null;
     user_id?: number;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
@@ -15206,7 +15204,6 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: data.store_id,
       accounting_entity_id: data.accounting_entity_id,
-      entry_date: dateOnlyEntryDate(data.termination_date),
       description: `Liquidación causada ${data.settlement_number} - ${data.employee_name}`,
       lines,
       user_id: data.user_id,

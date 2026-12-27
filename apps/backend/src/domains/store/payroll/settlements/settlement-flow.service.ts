@@ -436,7 +436,7 @@ export class SettlementFlowService {
     }
   }
 
-  /** QUI-1419: el mes del retiro está cerrado y el asiento quedó en la bandeja. */
+  /** QUI-1419: el mes del asiento está cerrado y quedó en la bandeja. */
   private async withPendingEntryWarning<
     T extends { id: number; organization_id: number },
   >(settlement: T, source_type: string, state: 'aprobada' | 'pagada') {
@@ -516,8 +516,6 @@ export class SettlementFlowService {
       ),
       indemnification: Number(settlement.indemnification),
       net_settlement: Number(settlement.net_settlement),
-      // El costo del retiro es del día en que la persona se retiró.
-      termination_date: settlement.termination_date,
       approved_by: context.user_id,
     });
 

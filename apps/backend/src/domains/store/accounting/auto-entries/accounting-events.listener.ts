@@ -2241,7 +2241,6 @@ export class AccountingEventsListener {
     pending_transport_subsidy?: number;
     indemnification?: number;
     net_settlement?: number;
-    termination_date?: Date;
     approved_by?: number;
   }) {
     try {
@@ -2267,7 +2266,6 @@ export class AccountingEventsListener {
         pending_salary: Number(event.pending_salary || 0),
         pending_transport_subsidy: Number(event.pending_transport_subsidy || 0),
         indemnification: Number(event.indemnification || 0),
-        termination_date: event.termination_date,
         user_id: event.approved_by,
       });
       this.logger.log(

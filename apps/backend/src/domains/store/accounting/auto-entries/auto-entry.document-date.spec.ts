@@ -177,7 +177,7 @@ describe('fecha de los asientos de gastos y nómina', () => {
       ]);
     });
 
-    it('la liquidación de un retiro queda el día del retiro, no el de su aprobación', async () => {
+    it('la liquidación de un retiro sigue quedando el día en que se aprueba', async () => {
       const { service, dated } = build();
       service.getProvisionAvailableBalance = jest.fn().mockResolvedValue(0);
       const listener = Object.create(AccountingEventsListener.prototype);
@@ -191,7 +191,9 @@ describe('fecha de los asientos de gastos y nómina', () => {
         termination_date: day('2026-11-30'),
       });
       expect(listener.logger.error).not.toHaveBeenCalled();
-      expect(dated()).toEqual(day('2026-11-30'));
+      // Sin fecha propia, el asiento toma la de hoy en la zona de la tienda.
+      expect(service.createAutoEntry).toHaveBeenCalledTimes(1);
+      expect(dated()).toBeUndefined();
     });
   });
 });
