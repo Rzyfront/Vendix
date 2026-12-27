@@ -133,7 +133,10 @@ mod tests {
         // Quien ya había puesto «Directo» lo conserva; lo demás pasa a automático.
         let old = r#"{"choices":{"win:A":{"direct":true},"win:B":{"roll":"58","charset":"pc850","direct":false}}}"#;
         let old: Settings = serde_json::from_str(old).unwrap();
-        assert_eq!((old.choice("win:A").way(), old.choice("win:B").way()), (Way::Direct, Way::Auto));
+        assert_eq!(
+            (old.choice("win:A").way(), old.choice("win:B").way()),
+            (Way::Direct, Way::Auto)
+        );
 
         s.remove_network(&t.id());
         assert!(s.network.is_empty() && s.choice(&t.id()) == Choice::default());

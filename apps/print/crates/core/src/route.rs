@@ -64,7 +64,18 @@ pub fn choose(way: Way, escpos: bool, height: Height, paper_mm: u32, accepted: O
 /// Familias de impresoras de tickets que entienden ESC/POS con imágenes. Solo las
 /// conocidas: a una láser o a una de etiquetas los puntos le saldrían como letras.
 const ESCPOS: [&str; 13] = [
-    "TM-T", "TM-M", "SRP-3", "CT-S", "RPT", "POS-80", "POS80", "POS-58", "POS58", "XP-80", "XP-58", "80MM SERIES",
+    "TM-T",
+    "TM-M",
+    "SRP-3",
+    "CT-S",
+    "RPT",
+    "POS-80",
+    "POS80",
+    "POS-58",
+    "POS58",
+    "XP-80",
+    "XP-58",
+    "80MM SERIES",
     "58MM SERIES",
 ];
 
@@ -131,28 +142,46 @@ mod tests {
         assert_eq!(choose(Way::Auto, true, tall(150.0), 80, kept), Route::Direct);
         // Y con un tiquete más largo que su hoja, que saldría partido.
         assert_eq!(choose(Way::Auto, true, tall(400.0), 80, kept), Route::Direct);
-        assert_eq!(choose(Way::Auto, true, tall(150.0), 58, page(58.0, 297.0)), Route::Direct);
+        assert_eq!(
+            choose(Way::Auto, true, tall(150.0), 58, page(58.0, 297.0)),
+            Route::Direct
+        );
     }
 
     #[test]
     fn a_driver_that_takes_the_size_stays() {
         for escpos in [true, false] {
-            assert_eq!(choose(Way::Auto, escpos, tall(150.0), 80, page(80.0, 150.2)), Route::Fitted);
+            assert_eq!(
+                choose(Way::Auto, escpos, tall(150.0), 80, page(80.0, 150.2)),
+                Route::Fitted
+            );
         }
     }
 
     #[test]
     fn a_very_short_sheet_does_not_leave_paper_at_the_end() {
         assert_eq!(choose(Way::Auto, true, tall(40.0), 80, page(80.0, 81.0)), Route::Direct);
-        assert_eq!(choose(Way::Auto, false, tall(40.0), 80, page(80.0, 81.0)), Route::Fitted);
+        assert_eq!(
+            choose(Way::Auto, false, tall(40.0), 80, page(80.0, 81.0)),
+            Route::Fitted
+        );
     }
 
     #[test]
     fn what_the_person_chose_wins() {
         let kept = page(80.0, 297.0);
-        assert_eq!(choose(Way::Driver, true, tall(150.0), 80, kept), Route::DriverSheet(297.0));
-        assert_eq!(choose(Way::Driver, true, tall(40.0), 80, page(80.0, 81.0)), Route::Fitted);
-        assert_eq!(choose(Way::Direct, false, tall(150.0), 80, page(80.0, 150.0)), Route::Direct);
+        assert_eq!(
+            choose(Way::Driver, true, tall(150.0), 80, kept),
+            Route::DriverSheet(297.0)
+        );
+        assert_eq!(
+            choose(Way::Driver, true, tall(40.0), 80, page(80.0, 81.0)),
+            Route::Fitted
+        );
+        assert_eq!(
+            choose(Way::Direct, false, tall(150.0), 80, page(80.0, 150.0)),
+            Route::Direct
+        );
     }
 
     #[test]

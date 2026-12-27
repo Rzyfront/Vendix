@@ -813,7 +813,10 @@ impl App {
                 });
                 let last = self.routes.get(&Target::Windows(p.name.clone()).id());
                 let last = last.map_or("sin hojas desde que abrió".into(), |n| format!("última hoja: {n}"));
-                format!("{} | {} | {} | {} | {page} | {last}", p.name, p.driver, p.port, p.status)
+                format!(
+                    "{} | {} | {} | {} | {page} | {last}",
+                    p.name, p.driver, p.port, p.status
+                )
             })
             .collect();
         for id in &self.settings.network {

@@ -132,16 +132,16 @@ impl Worker {
                     reply(Reply::Route(o.target.id(), note));
                 }
                 match &o.target {
-                Target::Windows(name) if !jobs.is_empty() => {
-                    reply(Reply::Sent(claim.clone()));
-                    let (name, reply) = (name.clone(), reply.clone());
-                    std::thread::spawn(move || {
-                        let outcome =
-                            spooler::settle(&name, &jobs, sent).map_or_else(Outcome::from, |()| Outcome::Impreso);
-                        reply(Reply::Done(claim, outcome));
-                    });
-                }
-                _ => reply(Reply::Done(claim, Outcome::Impreso)),
+                    Target::Windows(name) if !jobs.is_empty() => {
+                        reply(Reply::Sent(claim.clone()));
+                        let (name, reply) = (name.clone(), reply.clone());
+                        std::thread::spawn(move || {
+                            let outcome =
+                                spooler::settle(&name, &jobs, sent).map_or_else(Outcome::from, |()| Outcome::Impreso);
+                            reply(Reply::Done(claim, outcome));
+                        });
+                    }
+                    _ => reply(Reply::Done(claim, Outcome::Impreso)),
                 }
             }
         }
