@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {
   Component,
   input,
@@ -1962,8 +1963,8 @@ export class PosSessionCloseModalComponent {
     this.printing.set(true);
     try {
       await this.reportPrint.print(report);
-    } catch {
-      this.toastService.error('No se pudo imprimir el resumen del cierre');
+    } catch (error) {
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el resumen del cierre'));
     } finally {
       this.printing.set(false);
     }

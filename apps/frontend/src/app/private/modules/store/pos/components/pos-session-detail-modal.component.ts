@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef, afterNextRender} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
@@ -972,8 +973,8 @@ export class PosSessionDetailModalComponent {
     this.printing.set(true);
     try {
       await this.reportPrint.print(report);
-    } catch {
-      this.toastService.error('No se pudo imprimir el resumen de la sesión');
+    } catch (error) {
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el resumen de la sesión'));
     } finally {
       this.printing.set(false);
     }

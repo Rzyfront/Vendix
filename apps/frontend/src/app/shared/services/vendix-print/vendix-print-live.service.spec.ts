@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { NEVER, of, throwError } from 'rxjs';
 
 import { StreamTicketService } from '../../../core/services/stream-ticket.service';
-import { ToastService } from '../../components/toast/toast.service';
+import { ToastOptions, ToastService } from '../../components/toast/toast.service';
 import { VendixPrintApiService } from './vendix-print-api.service';
 import { VendixPrintLiveService } from './vendix-print-live.service';
 import { PrintJob, PrintSummary } from './vendix-print.models';
@@ -150,7 +150,10 @@ describe('VendixPrintLiveService', () => {
     expect(toast.success).toHaveBeenCalledTimes(1);
     // Un solo aviso, y nunca «no salió»: la hoja solo espera.
     expect(toast.warning).toHaveBeenCalledTimes(1);
-    expect(toast.warning.calls.mostRecent().args[1]).toBe('Equipo desconectado');
+    const options = toast.warning.calls.mostRecent().args[1] as ToastOptions;
+    expect(options.title).toBe('Equipo desconectado');
+    options.action?.onClick();
+    expect(live.issuesOpen()).toBeTrue();
     expect(toast.show).not.toHaveBeenCalled();
     expect(live.issueCount()).toBe(1);
     expect(toast.warning.calls.mostRecent().args[0]).toContain('PC caja');
@@ -180,6 +183,13 @@ describe('VendixPrintLiveService', () => {
     expect(toast.warning.calls.mostRecent().args[0]).toContain('«PC caja» y «PC barra» están');
   });
 
+  it('una caja sin impresora se explica una vez, no en cada pre-cuenta', () => {
+    live.announceMissingRegister();
+    live.announceMissingRegister();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(toast.warning.calls.mostRecent().args[0]).toContain('«Todas las cajas»');
+  });
+
   describe('qué sale directo', () => {
     const direct = summary({ printers: [PRINTER], direct_formats: ['kitchen_ticket'] });
 
@@ -205,6 +215,14 @@ describe('VendixPrintLiveService', () => {
       jasmine.clock().tick(3_000);
       await settle();
       expect(answer).toBeFalse();
+    });
+
+    it('si la primera consulta falló, la repite antes de mandar al navegador', async () => {
+      api.summary.and.returnValue(throwError(() => new Error('sin internet')));
+      live.start();
+      await settle();
+      api.summary.and.returnValue(of(direct));
+      expect(await live.printsDirect('kitchen_ticket')).toBeTrue();
     });
 
     it('una pantalla abierta desde antes de vincular se entera sin recargar', async () => {

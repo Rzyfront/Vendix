@@ -64,8 +64,22 @@ export class ScheduledOrderRemindersJob {
   /** Devuelve cuántos recordatorios (por canal) se emitieron. */
   async run(now: Date): Promise<number> {
     const db = this.prisma.withoutScope();
+    // QUI-1439: primero qué tiendas tienen un agendamiento que aún pueda entrar
+    // en alguna ventana (toda regla avisa antes de la hora). Leer los ajustes
+    // completos de todas las tiendas cada 5 min era de lo más caro de la base.
+    const pending = await db.order_fulfillment_schedules.groupBy({
+      by: ['store_id'],
+      where: {
+        status: { in: [...REMINDABLE_STATUSES] },
+        scheduled_start: { gt: new Date(now.getTime() - REMINDER_WINDOW_MS) },
+      },
+    });
+    if (pending.length === 0) return 0;
     const rows = await db.store_settings.findMany({
-      where: { stores: { is_active: true } },
+      where: {
+        store_id: { in: pending.map((row) => row.store_id) },
+        stores: { is_active: true },
+      },
       select: { store_id: true, settings: true, stores: { select: { name: true, timezone: true, industries: true } } },
     });
 

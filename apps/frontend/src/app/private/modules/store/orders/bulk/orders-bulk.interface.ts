@@ -246,6 +246,8 @@ export interface BulkPrintOutcome {
    * navegador no avisa si el operador canceló el diálogo.
    */
   rendered: number;
+  /** De `rendered`, cuántas salieron directo por Vendix Print, sin diálogo. */
+  direct?: number;
   /** Hojas resultantes (`rendered × copias`), para confirmar el gasto de papel. */
   pages: number;
   /** Órdenes descartadas por el backend, completas. */
@@ -259,6 +261,8 @@ export interface BulkPrintOutcome {
    * `failedIds`. Se suman al conteo de fallidas que ve el operador.
    */
   failedWithoutIdCount?: number;
+  /** Nombra las órdenes que pudieron salir sin confirmarlo y pide mirar la impresora. */
+  unansweredMessage?: string;
   /**
    * Documentos (diálogos) en que salió la impresión. Mayor que 1 cuando la
    * selección mezcla formatos que no caben en un solo documento (factura

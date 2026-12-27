@@ -5,6 +5,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
+import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 import { ROUTE_DRIVER_PREVAILS_HINT } from '../../utils/dispatch-shipping.util';
 import {
   canCloseWithoutCollection,
@@ -165,6 +166,7 @@ export class DispatchNoteDetailPageComponent {
   private dispatchNotesService = inject(DispatchNotesService);
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
+  private notePrint = inject(DispatchNotePrintService);
   private destroyRef = inject(DestroyRef);
 
   dispatch_note = signal<DispatchNote | null>(null);
@@ -457,7 +459,9 @@ export class DispatchNoteDetailPageComponent {
       });
   }
 
-  handlePrint(dn: DispatchNote): void {
+  /** Sale directo si puede; si no salió (sin impresora, plantilla en A4), el PDF de siempre. */
+  async handlePrint(dn: DispatchNote): Promise<void> {
+    if (await this.notePrint.printDirect(dn)) return;
     this.pdfNoteId.set(dn.id);
     this.showPdfViewer.set(true);
   }

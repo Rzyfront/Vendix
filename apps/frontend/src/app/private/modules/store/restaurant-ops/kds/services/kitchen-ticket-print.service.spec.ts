@@ -4,7 +4,10 @@ import { defer, of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
+import { PrintUnansweredError } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import {
+  KITCHEN_CORRECTION_UNANSWERED,
+  KITCHEN_PRINT_UNANSWERED,
   KitchenTicketPrintService,
   kitchenManualPrintMarkFailed,
 } from './kitchen-ticket-print.service';
@@ -206,6 +209,21 @@ describe('KitchenTicketPrintService', () => {
       jasmine.objectContaining({ documentId: 40, trigger: 'automatic' }),
     );
     expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('#40'));
+  });
+
+  it('si nadie contestó, pide mirar la impresora en vez de decir que no salió', async () => {
+    restaurant({ kitchen_mode: 'physical' });
+    printViaGateway.and.rejectWith(new PrintUnansweredError());
+    spyOn(console, 'error');
+    await service().printTickets([10]);
+    expect(toast.error).toHaveBeenCalledOnceWith(KITCHEN_PRINT_UNANSWERED);
+    service().printOnPreparation(40);
+    service().printCorrection(['10:correction:101:1']);
+    await flush();
+    expect(toast.warning.calls.allArgs()).toEqual([
+      [KITCHEN_PRINT_UNANSWERED],
+      [KITCHEN_CORRECTION_UNANSWERED],
+    ]);
   });
 
   it('manual en híbrido: una comanda por estación, sin reclamo', async () => {
