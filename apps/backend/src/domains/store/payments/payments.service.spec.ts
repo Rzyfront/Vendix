@@ -1357,6 +1357,55 @@ describe('PaymentsService', () => {
     });
   });
 
+  describe('QUI-1435: cobrar una orden guardada con código de promoción', () => {
+    const line = { product_id: 10, quantity: 1, unit_price: 100, final_unit_price: 100 };
+    const saved = [
+      { promotion_id: 7, promotions: { code: 'MARTES10', is_auto_apply: false } },
+      { promotion_id: 8, promotions: { code: null, is_auto_apply: false } },
+    ];
+    let findCategories: jest.Mock;
+    beforeEach(() => {
+      findCategories = jest.fn().mockResolvedValue([{ product_id: 10, category_id: 9 }]);
+      Object.assign((service as any).prisma, {
+        order_promotions: { findMany: jest.fn().mockResolvedValue(saved) },
+        product_categories: { findMany: findCategories },
+      });
+      (promotionEngine.quoteDiscounts as jest.Mock).mockResolvedValue({ total_discount: 0 });
+    });
+    /** Lo que recibe el motor al cobrar la orden 41. */
+    const quoted = async (request: Record<string, unknown>) => {
+      await (service as any).calculatePosPromotionQuote({ items: [line], ...request }, 41);
+      return (promotionEngine.quoteDiscounts as jest.Mock).mock.calls.at(-1)[0];
+    };
+
+    it.each([
+      ['código quitado', { order_id: 41, coupon_code: null }, [8]],
+      ['código cambiado por un cupón', { order_id: 41, coupon_code: 'DIEZ' }, [8]],
+      ['código sin mencionar', { order_id: 41 }, [7, 8]],
+      ['cuenta de mesa', { coupon_code: null }, [7, 8]],
+    ])('%s: conserva las promociones que corresponden', async (_name, request, expected) => {
+      expect((await quoted(request)).manual_promotion_ids).toEqual(expected);
+    });
+
+    it('completa las categorías que la caja no envía, y respeta las que sí', async () => {
+      const asSent = await quoted({ order_id: 41, items: [{ ...line, category_ids: [5] }] });
+      expect(asSent.items[0].category_ids).toEqual([5]);
+      expect(findCategories).not.toHaveBeenCalled();
+      expect((await quoted({ order_id: 41 })).items[0].category_ids).toEqual([9]);
+    });
+
+    it('un código de categoría llega al motor con la categoría de cada producto', async () => {
+      (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 7 });
+      (promotionEngine.quoteWithPromotionCode as jest.Mock).mockResolvedValue({ quote: { total_discount: 10 } });
+      await (service as any).calculatePosPromotionQuote(
+        { items: [line], order_id: 41, coupon_code: 'MARTES10' }, 41,
+      );
+      const [input, promotionId] = (promotionEngine.quoteWithPromotionCode as jest.Mock).mock.calls.at(-1);
+      expect(promotionId).toBe(7);
+      expect(input.items[0].category_ids).toEqual([9]);
+    });
+  });
+
   /**
    * Server-side recalculation of the coupon discount.
    *
@@ -2389,6 +2438,12 @@ describe('PaymentsService', () => {
         }),
       }));
       expect(client.orders.update.mock.calls[0][0].data.order_items).toBeUndefined();
+      // Sin mencionar el código, la orden conserva el suyo.
+      expect(client.orders.update.mock.calls[0][0].data.coupon_code).toBeUndefined();
+
+      // QUI-1435 — cobrada sin código, tampoco lo deja escrito.
+      await (service as any).createOrUpdateOrderFromPos(client, dto({ coupon_code: null }), user);
+      expect(client.orders.update.mock.calls.at(-1)[0].data).toMatchObject({ coupon_id: null, coupon_code: null });
     });
 
     it('QUI-650 regla 1: el cobro de la orden POS adoptada cotiza el cupón como cupón YA aplicado a esa orden', async () => {

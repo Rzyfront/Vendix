@@ -546,11 +546,14 @@ export class CreatePosPaymentDto {
    * frontend-sent `discount_amount` is ignored. If the code is missing,
    * invalid, or fails business rules, the sale proceeds with zero coupon
    * discount.
+   *
+   * With `order_id`, `null` states the order no longer has a code, so a
+   * promotion it got from one is dropped. Omitted, the order keeps it.
    */
   @IsOptional()
   @IsString()
   @MaxLength(50)
-  coupon_code?: string;
+  coupon_code?: string | null;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

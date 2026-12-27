@@ -367,6 +367,7 @@ src/domains/store/products/tax-review/product-tax-review.service.spec.ts
 src/domains/store/products/tax-review/product-taxes.controller.spec.ts
 src/domains/store/promotions/open-order-promotion.service.spec.ts
 src/domains/store/promotions/promotion-engine/promotion-engine.service.spec.ts
+src/domains/store/promotions/promotion-usage.util.spec.ts
 src/domains/store/promotions/promotions.service.spec.ts
 src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts

@@ -239,7 +239,11 @@ import {
   matchLineBookingsToOrderItems,
   pairLinesToOrderItems,
 } from '../reservations/order-line-bookings.service';
-import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
+import {
+  ORDER_PROMOTION_CODE_SELECT,
+  keptOrderPromotionIds,
+  syncOrderPromotionUsage,
+} from '../promotions/promotion-usage.util';
 import {
   type DepositRow,
   type DepositSummary,
@@ -6343,16 +6347,16 @@ export class OrdersService {
             weight: item.weight ?? null,
           })),
       };
-      // Las promociones que la orden ya tenía (p. ej. una aplicada por código
-      // antes) se conservan como manuales al re-cotizar.
+      // Las promociones que la orden ya tenía se conservan como manuales al
+      // re-cotizar, menos la de un código que el cajero quitó o cambió.
       const ownPromotionRows = await this.prisma.order_promotions.findMany({
         where: { order_id: orderId, discount_amount: { gt: 0 } },
-        select: { promotion_id: true },
+        select: ORDER_PROMOTION_CODE_SELECT,
       });
       promotionInput.manual_promotion_ids = Array.from(
         new Set([
           ...promotionInput.manual_promotion_ids,
-          ...ownPromotionRows.map((r) => Number(r.promotion_id)),
+          ...keptOrderPromotionIds(ownPromotionRows, dto),
         ]),
       );
       const promotionQuote =

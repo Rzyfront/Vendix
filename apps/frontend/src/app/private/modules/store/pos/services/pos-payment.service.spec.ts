@@ -114,6 +114,24 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(await send(9)).toEqual([9, 9, 9, 9]);
   });
 
+  it('QUI-1435: al cobrar una orden guardada sin código se lo dice al servidor; en una venta nueva no viaja', async () => {
+    const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
+    const codes = async (orderId: number | null) => {
+      const sent: unknown[] = [];
+      for (const request of [
+        service.processShippingSale(cart(orderId), shipping, null, 'current_user'),
+        service.processCreditSale(cart(orderId), 'current_user'),
+        service.processCreditSaleWithTerms(cart(orderId), credit, 'current_user'),
+      ]) {
+        await firstValueFrom(request as any);
+        sent.push(post.calls.mostRecent().args[1].coupon_code);
+      }
+      return sent;
+    };
+    expect(await codes(41)).toEqual([null, null, null]);
+    expect(await codes(null)).toEqual([undefined, undefined, undefined]);
+  });
+
   it('omits order_id for a fresh cart', async () => {
     await firstValueFrom(service.processShippingSale(cart(null), shipping, null, 'current_user'));
     expect(Object.prototype.hasOwnProperty.call(post.calls.mostRecent().args[1], 'order_id')).toBeFalse();

@@ -779,9 +779,7 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      // Un código de promoción no tiene cupón: viaja solo el código.
-      coupon_id: cartState.appliedCoupon?.id || undefined,
-      coupon_code: cartState.appliedCoupon?.code,
+      ...this.codePayload(cartState, usePosOrderTransaction ? cartState.linkedOrderId : null),
       booking_ids: this.savedBookingIds(cartState),
       // Bug 1 / Obj 4 (Fase K): when the cashier opened/selected a
       // table from the inline picker in `pos-payment-interface`, the
@@ -851,6 +849,21 @@ export class PosPaymentService {
       tap(() => this.scheduledOrders?.reset()),
       catchError((error) => this.rethrowChargeError(error)),
     );
+  }
+
+  /**
+   * El código puesto en la casilla. Un código de promoción no tiene cupón: viaja
+   * solo el código. Al cobrar una orden guardada, `null` le dice al servidor que
+   * ya no tiene ninguno; si se omite, conserva la promoción que tenía.
+   */
+  private codePayload(
+    cartState: CartState,
+    orderId: number | null | undefined,
+  ): { coupon_id?: number; coupon_code?: string | null } {
+    return {
+      coupon_id: cartState.appliedCoupon?.id || undefined,
+      coupon_code: cartState.appliedCoupon?.code ?? (orderId != null ? null : undefined),
+    };
   }
 
   /**
@@ -979,9 +992,7 @@ export class PosPaymentService {
       // B7 — canal que SÍ sobrevive al ticket de despacho (`order.notes`).
       notes: buildShippingNotes(cartState.notes, shippingData.deliveryNotes) || undefined,
       update_inventory: true,
-      // Un código de promoción no tiene cupón: viaja solo el código.
-      coupon_id: cartState.appliedCoupon?.id || undefined,
-      coupon_code: cartState.appliedCoupon?.code,
+      ...this.codePayload(cartState, editingOrderId ?? cartState.linkedOrderId),
       booking_ids: this.savedBookingIds(cartState),
     };
 
@@ -1143,9 +1154,7 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      // Un código de promoción no tiene cupón: viaja solo el código.
-      coupon_id: cartState.appliedCoupon?.id || undefined,
-      coupon_code: cartState.appliedCoupon?.code,
+      ...this.codePayload(cartState, cartState.linkedOrderId),
       booking_ids: this.savedBookingIds(cartState),
     };
 
@@ -1240,9 +1249,7 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      // Un código de promoción no tiene cupón: viaja solo el código.
-      coupon_id: cartState.appliedCoupon?.id || undefined,
-      coupon_code: cartState.appliedCoupon?.code,
+      ...this.codePayload(cartState, cartState.linkedOrderId),
       booking_ids: this.savedBookingIds(cartState),
       installment_terms: {
         num_installments: creditConfig.num_installments,

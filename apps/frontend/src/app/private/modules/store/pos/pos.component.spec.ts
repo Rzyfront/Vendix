@@ -443,6 +443,7 @@ describe('POS con tarjetas — el precio de la caja recién leída', () => {
     cartService.couponBlocksCharge = () => true;
     component.isEditMode.set(true);
     component.onCheckout();
+    component.onCharge();
     expect(component.showCheckoutModal()).toBeFalse();
   });
 

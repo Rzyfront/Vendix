@@ -3326,6 +3326,7 @@ export class PosComponent {
     // cliente + payment before POST flow/pay. The shell still falls back to
     // the legacy OrderPaymentModalComponent for non-edit flows.
     if (this.isEditMode()) {
+      if (this.cartService.couponBlocksCharge()) return;
       this.mode.set('edit');
       this.initialEntrega.set(this.entregaChoiceForEditingOrder());
       this.showCheckoutModal.set(true);

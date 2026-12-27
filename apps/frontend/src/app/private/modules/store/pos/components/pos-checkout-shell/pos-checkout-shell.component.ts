@@ -3136,7 +3136,8 @@ export class PosCheckoutShellComponent {
         promotion_ids: (state.appliedDiscounts ?? [])
           .map((d: any) => d.promotion_id)
           .filter((id: any) => typeof id === 'number'),
-        coupon_code: state.appliedCoupon?.code ?? undefined,
+        // `null` = sin código: si se omite, el servidor conserva el que la orden tenía.
+        coupon_code: state.appliedCoupon?.code ?? null,
         idempotency_key: idempotencyKey,
         ...shippingPayload,
       } as any)

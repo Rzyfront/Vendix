@@ -194,6 +194,11 @@ import {
   retaxOpenOrderLines,
 } from '../promotions/open-order-promotion.util';
 import {
+  ORDER_PROMOTION_CODE_SELECT,
+  keptOrderPromotionIds,
+  releaseRemovedCodePromotions,
+} from '../promotions/promotion-usage.util';
+import {
   applyGrossDiscountRetax,
   distributeAmount,
   resolveGrossDiscountByLine,
@@ -2605,6 +2610,9 @@ export class PaymentsService {
         // applied promotion (manual + auto). Inserting from the snapshot
         // guarantees `order_promotions.discount_amount` matches the
         // `orders.discount_amount` totals computed earlier.
+        if (createPosPaymentDto.order_id != null) {
+          await releaseRemovedCodePromotions(tx, order.id, createPosPaymentDto);
+        }
         for (const promo of promotionsSnapshot) {
           try {
             await this.promotionEngine.applyPromotion(
@@ -4831,6 +4839,16 @@ export class PaymentsService {
      */
     chargedRows: ReadonlyArray<any> = [],
   ): Promise<PromotionQuoteResult> {
+    // Las líneas de una orden guardada llegan sin categorías: sin completarlas,
+    // una promoción de categoría no encontraba sus productos al cobrar.
+    const hasCategories = (item: { category_id?: number; category_ids?: number[] }) =>
+      (item.category_ids?.length ?? 0) > 0 || item.category_id != null;
+    const loadedCategoryIds = await loadCategoryIdsByProduct(
+      this.prisma,
+      (dto.items || [])
+        .filter((item) => item.product_id && !hasCategories(item))
+        .map((item) => Number(item.product_id)),
+    ).catch(() => new Map<number, number[]>());
     const dtoItems: PromotionQuoteItemInput[] = (dto.items || [])
       .map((item, index) => ({ item, index }))
       .filter(({ item }) => item.product_id)
@@ -4844,7 +4862,9 @@ export class PaymentsService {
         product_id: item.product_id as number,
         variant_id: item.product_variant_id ?? null,
         category_id: item.category_id ?? null,
-        category_ids: item.category_ids ?? null,
+        category_ids: hasCategories(item)
+          ? (item.category_ids ?? null)
+          : (loadedCategoryIds.get(Number(item.product_id)) ?? null),
         unit_price: Number(
           this.posLineUnitGross(chargedRows[index]) ??
             item.final_unit_price ??
@@ -4876,17 +4896,21 @@ export class PaymentsService {
 
     // Promociones por código YA aplicadas a esta orden (borrador adoptado o
     // mesa): se conservan como manuales al cobrarla, aunque el POS no reenvíe
-    // el código.
+    // el código. Al cobrar por `order_id`, la caja sí declara el suyo: la de un
+    // código que se quitó o cambió no vuelve.
     if (existingOrderId != null) {
       try {
         const own = await this.prisma.order_promotions.findMany({
           where: { order_id: existingOrderId, discount_amount: { gt: 0 } },
-          select: { promotion_id: true },
+          select: ORDER_PROMOTION_CODE_SELECT,
         });
         input.manual_promotion_ids = Array.from(
           new Set([
             ...(input.manual_promotion_ids ?? []),
-            ...own.map((r: { promotion_id: number }) => Number(r.promotion_id)),
+            ...keptOrderPromotionIds(own, {
+              coupon_code: dto.order_id != null ? dto.coupon_code : undefined,
+              promotion_ids: dto.promotion_ids,
+            }),
           ]),
         );
       } catch {
@@ -8871,6 +8895,12 @@ export class PaymentsService {
         delete adoptedOrderData.created_by_user_id;
         delete adoptedOrderData.store_id;
         delete adoptedOrderData.channel;
+        // QUI-1435 — la caja declaró que la orden ya no lleva código: tampoco lo
+        // conserva escrito, o el detalle mostraría uno que no descontó nada.
+        if (dto.coupon_code === null && couponInfo.coupon_id == null) {
+          adoptedOrderData.coupon_id = null;
+          adoptedOrderData.coupon_code = null;
+        }
         if (existingOrder?.service_session_id) {
           adoptedOrderData.service_version = { increment: 1 };
         }

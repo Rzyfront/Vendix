@@ -4794,6 +4794,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     const items = update.calls.mostRecent().args[1].items;
     expect(items.map((item: any) => item.applied_price_tier_id ?? null)).toEqual([5, null]);
     expect(items.map((item: any) => item.scanned_barcode ?? null)).toEqual(['7700000000066', null]);
+    // QUI-1435 — sin código puesto lo dice: omitirlo le devolvía a la orden el que se quitó.
+    expect(update.calls.mostRecent().args[1].coupon_code).toBeNull();
   });
 
   it('QUI-1357: el editor recibe el motivo solo en la línea con precio cambiado', () => {
