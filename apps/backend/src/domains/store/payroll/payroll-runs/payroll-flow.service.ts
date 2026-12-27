@@ -1554,7 +1554,7 @@ export class PayrollFlowService {
     if (!run.accounting_entry_id && !rules?.[WITHHOLDINGS_BOOKED_KEY]) return;
     throw new VendixHttpException(
       ErrorCodes.PAYROLL_STATUS_001,
-      'Esta nómina ya está registrada en contabilidad (gasto y retenciones), por eso no se puede cancelar. Márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
+      'Esta nómina ya tiene registros en contabilidad (su gasto, sus retenciones o ambos), por eso no se puede cancelar. Usa «Revertir aprobación», márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
     );
   }
 

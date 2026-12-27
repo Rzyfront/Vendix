@@ -10,14 +10,53 @@ describe('asiento de una devolución sin devolver dinero', () => {
     occurred_at: new Date('2026-12-01T02:00:00.000Z'),
   };
 
-  function build() {
+  type Entry = [source_type: string, source_id: number, amount: number];
+
+  /** Pedido 8, línea 801, con las decisiones 4 y 5. */
+  function build(opts: { sale_cost?: boolean; entries?: Entry[] } = {}) {
+    const db = {
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
+      production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
+      order_return_decisions: {
+        findFirst: jest.fn().mockResolvedValue({ order_id: 8 }),
+        findMany: jest.fn().mockResolvedValue([{ id: 4, order_item_id: 801 }, { id: 5, order_item_id: 801 }]),
+      },
+      accounting_entries: {
+        findFirst: jest.fn().mockResolvedValue(opts.sale_cost === false ? null : { id: 1 }),
+        findMany: jest.fn().mockResolvedValue(
+          (opts.entries ?? []).map(([source_type, source_id, amount]) => ({
+            source_type, source_id, total_debit: String(amount),
+          })),
+        ),
+      },
+      accounting_entry_failures: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
     const service = Object.create(AutoEntryService.prototype);
     service.resolveAccountLine = jest.fn(
-      async (_org: number, key: string, _text: string, debit: number, credit: number) => ({ key, debit, credit }),
+      async (_org: number, key: string, _text: string, debit_amount: number, credit_amount: number) => ({ key, debit_amount, credit_amount }),
     );
+    Object.assign(service, {
+      prisma: {
+        withoutScope: () => db,
+        $transaction: (work: (tx: object) => unknown) => work({ $executeRaw: jest.fn() }),
+      },
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      order_return_slots: 4,
+      order_return_queue: [],
+      entry_failure_service: { recordSkip: jest.fn() },
+      autoAccountingAllowed: jest.fn().mockResolvedValue(true),
+      postAutoEntry: jest.fn(async (entry: object) => entry),
+    });
     service.store_tz_cache = new Map([[2, 'America/Bogota']]);
     service.createAutoEntry = jest.fn(async (entry: object) => entry);
-    return service as AutoEntryService & { createAutoEntry: jest.Mock };
+    return service as AutoEntryService & {
+      createAutoEntry: jest.Mock;
+      postAutoEntry: jest.Mock;
+    };
   }
 
   it('reponer: costo contra inventario', async () => {
@@ -27,8 +66,8 @@ describe('asiento de una devolución sin devolver dinero', () => {
       store_id: 2,
       entry_date: new Date('2026-11-30T00:00:00.000Z'),
       lines: [
-        { key: 'dispatch_note.delivered.cogs', debit: 40, credit: 0 },
-        { key: 'dispatch_note.delivered.inventory', debit: 0, credit: 40 },
+        { key: 'dispatch_note.delivered.cogs', debit_amount: 40, credit_amount: 0 },
+        { key: 'dispatch_note.delivered.inventory', debit_amount: 0, credit_amount: 40 },
       ],
     });
   });
@@ -37,9 +76,44 @@ describe('asiento de una devolución sin devolver dinero', () => {
     expect(await build().onReturnDecisionCost({ ...EVENT, movement: 'returned' })).toMatchObject({
       source_type: 'return_decision.returned',
       lines: [
-        { key: 'dispatch_note.return.inventory', debit: 40, credit: 0 },
-        { key: 'dispatch_note.return.cogs', debit: 0, credit: 40 },
+        { key: 'dispatch_note.return.inventory', debit_amount: 40, credit_amount: 0 },
+        { key: 'dispatch_note.return.cogs', debit_amount: 0, credit_amount: 40 },
       ],
+    });
+  });
+
+  /**
+   * Como contador, quiero que lo que vuelve sin devolver el dinero solo reste un costo que se
+   * cargó, para que el costo de ventas no quede negativo.
+   */
+  describe('lo que volvió, de una venta sin asiento de costo', () => {
+    const returned = { ...EVENT, movement: 'returned' as const };
+
+    it('no resta nada, deja constancia y el reintento tampoco lo mete', async () => {
+      const service = build({ sale_cost: false });
+      expect(await service.onReturnDecisionCost(returned)).toBeNull();
+      expect(service.createAutoEntry).not.toHaveBeenCalled();
+      const [[skip]] = (service as any).entry_failure_service.recordSkip.mock.calls;
+      expect(skip).toMatchObject({
+        cause: 'SKIPPED_SALE_COST_NOT_BOOKED', source_type: 'return_decision.returned', source_id: 5,
+      });
+      expect(await service.retryHoldReason(skip.event_payload)).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
+      expect(await service.postRetriedEntry(skip.event_payload)).toBeNull();
+      expect(service.postAutoEntry).not.toHaveBeenCalled();
+    });
+
+    it('reponerlo sí carga su costo, como siempre', async () => {
+      const service = build({ sale_cost: false });
+      expect(await service.onReturnDecisionCost(EVENT)).toMatchObject({ source_type: 'return_decision.delivered' });
+    });
+
+    it('regresa el costo de una reposición anterior, no el de la que sale en la misma decisión', async () => {
+      const before = build({ sale_cost: false, entries: [['return_decision.delivered', 4, 30]] });
+      expect(await before.onReturnDecisionCost(returned)).toMatchObject({
+        lines: [{ debit_amount: 30, credit_amount: 0 }, { debit_amount: 0, credit_amount: 30 }],
+      });
+      const same = build({ sale_cost: false, entries: [['return_decision.delivered', 5, 40]] });
+      expect(await same.onReturnDecisionCost(returned)).toBeNull();
     });
   });
 

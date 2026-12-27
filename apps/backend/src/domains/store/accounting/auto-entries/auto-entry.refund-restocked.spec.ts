@@ -15,11 +15,27 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
   };
 
   function build(
-    books: { entry?: object | null; pending?: object | null; plan?: boolean; replacements?: object[] } = {},
+    books: {
+      entry?: object | null; pending?: object | null; plan?: boolean; replacements?: object[];
+      note?: object; return_notes?: object[];
+    } = {},
   ) {
     const service = Object.create(AutoEntryService.prototype);
+    const lock = jest.fn().mockResolvedValue(1);
     const db = {
-      dispatch_notes: { findMany: jest.fn().mockResolvedValue([{ id: 70 }]) },
+      dispatch_notes: {
+        findFirst: jest.fn().mockResolvedValue(books.note ?? null),
+        // Las de la venta, o las devoluciones de cliente del pedido.
+        findMany: jest.fn(async ({ where }: any) =>
+          where.subtype === 'customer_return' ? (books.return_notes ?? []) : [{ id: 70 }],
+        ),
+      },
+      order_items: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 801, product_id: 1, product_variant_id: null },
+          { id: 802, product_id: 2, product_variant_id: null },
+        ]),
+      },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       refund_items: { findMany: jest.fn().mockResolvedValue([{ refund_id: 31, order_item_id: 801 }]) },
       order_return_decisions: { findMany: jest.fn().mockResolvedValue(books.replacements ?? []) },
@@ -33,16 +49,65 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       },
     };
     Object.assign(service, {
-      prisma: { withoutScope: () => db },
+      prisma: {
+        withoutScope: () => db,
+        $transaction: (work: (tx: object) => unknown) => work({ $executeRaw: lock }),
+      },
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      order_return_slots: 4,
+      order_return_queue: [],
       entry_failure_service: { recordSkip: jest.fn() },
       store_tz_cache: new Map([[2, 'America/Bogota']]),
       autoAccountingAllowed: jest.fn().mockResolvedValue(books.plan ?? true),
       resolveAccountLine: jest.fn(
-        async (_org: number, key: string, _text: string, debit: number, credit: number) => ({ key, debit, credit }),
+        async (_org: number, key: string, _text: string, debit_amount: number, credit_amount: number) => ({ key, debit_amount, credit_amount }),
       ),
       createAutoEntry: jest.fn(async (entry: object) => entry),
     });
-    return { service, db };
+    return { service, db, lock };
+  }
+
+  type Entry = [source_type: string, source_id: number, amount: number];
+  type Table = 'accounting_entries' | 'accounting_entry_failures';
+
+  /** La reposición 55 es de la línea 801; la 56, de la 802. */
+  function onlyReplacement(
+    entries: Entry[],
+    opts: {
+      table?: Table;
+      refund_items?: Array<[refund_id: number, order_item_id: number]>;
+      note?: object;
+      return_notes?: object[];
+    } = {},
+  ) {
+    const built = build({
+      entry: null,
+      note: opts.note,
+      return_notes: opts.return_notes,
+      replacements: [{ id: 55, order_item_id: 801 }, { id: 56, order_item_id: 802 }],
+    });
+    const { db } = built;
+    db.refund_items.findMany.mockResolvedValue(
+      (opts.refund_items ?? [[31, 801]]).map(([refund_id, order_item_id]) => ({ refund_id, order_item_id })),
+    );
+    db[opts.table ?? 'accounting_entries'].findMany.mockImplementation(async ({ where }: any) =>
+      entries
+        .filter(([type, id]) =>
+          where.OR.some(
+            (s: any) =>
+              (s.source_type.in ?? [s.source_type]).includes(type) && s.source_id.in.includes(id),
+          ),
+        )
+        .map(([source_type, source_id, amount]) => ({
+          source_type,
+          source_id,
+          total_debit: String(amount),
+          event_payload: {
+            lines: [{ debit_amount: amount, credit_amount: 0 }, { debit_amount: 0, credit_amount: amount }],
+          },
+        })),
+    );
+    return built;
   }
 
   it('débito al inventario y crédito al costo, uno por reembolso', async () => {
@@ -52,8 +117,8 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       source_id: 31,
       store_id: 2,
       lines: [
-        { key: 'dispatch_note.return.inventory', debit: 3000, credit: 0 },
-        { key: 'dispatch_note.return.cogs', debit: 0, credit: 3000 },
+        { key: 'dispatch_note.return.inventory', debit_amount: 3000, credit_amount: 0 },
+        { key: 'dispatch_note.return.cogs', debit_amount: 0, credit_amount: 3000 },
       ],
     });
     // El costo de la venta pudo entrar por la orden o por su remisión.
@@ -85,8 +150,8 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       source_id: 801,
       entry_date: new Date('2026-11-30T00:00:00.000Z'),
       lines: [
-        { key: 'dispatch_note.return.inventory', debit: 3000, credit: 0 },
-        { key: 'dispatch_note.return.cogs', debit: 0, credit: 3000 },
+        { key: 'dispatch_note.return.inventory', debit_amount: 3000, credit_amount: 0 },
+        { key: 'dispatch_note.return.cogs', debit_amount: 0, credit_amount: 3000 },
       ],
     });
     expect(ORDER_ITEM_RESTOCK_COST_EVENT).toBe('order_item.accounting.restocked');
@@ -116,43 +181,8 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
   });
 
   describe('la venta no tiene asiento de costo, pero su reposición sí', () => {
-    type Entry = [source_type: string, source_id: number, amount: number];
-    type Table = 'accounting_entries' | 'accounting_entry_failures';
-
-    /** La reposición 55 es de la línea 801; la 56, de la 802. */
-    function onlyReplacement(
-      entries: Entry[],
-      opts: { table?: Table; refund_items?: Array<[refund_id: number, order_item_id: number]> } = {},
-    ) {
-      const built = build({
-        entry: null,
-        replacements: [{ id: 55, order_item_id: 801 }, { id: 56, order_item_id: 802 }],
-      });
-      const { db } = built;
-      db.refund_items.findMany.mockResolvedValue(
-        (opts.refund_items ?? [[31, 801]]).map(([refund_id, order_item_id]) => ({ refund_id, order_item_id })),
-      );
-      db[opts.table ?? 'accounting_entries'].findMany.mockImplementation(async ({ where }: any) =>
-        entries
-          .filter(([type, id]) =>
-            where.OR.some(
-              (s: any) =>
-                (s.source_type.in ?? [s.source_type]).includes(type) && s.source_id.in.includes(id),
-            ),
-          )
-          .map(([source_type, source_id, amount]) => ({
-            source_type,
-            source_id,
-            total_debit: String(amount),
-            event_payload: {
-              lines: [{ debit_amount: amount, credit_amount: 0 }, { debit_amount: 0, credit_amount: amount }],
-            },
-          })),
-      );
-      return built;
-    }
     const amount = (value: number) => ({
-      lines: [{ debit: value, credit: 0 }, { debit: 0, credit: value }],
+      lines: [{ debit_amount: value, credit_amount: 0 }, { debit_amount: 0, credit_amount: value }],
     });
 
     it.each(['accounting_entries', 'accounting_entry_failures'] as const)(
@@ -243,7 +273,7 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       });
 
       it('al reintentar lo que esperaba completo, entra solo hasta el tope', async () => {
-        const { service, db } = onlyReplacement(
+        const { service, db, lock } = onlyReplacement(
           [['return_decision.delivered', 55, 5000], ['refund.restocked', 30, 3000]],
           { refund_items: two },
         );
@@ -253,9 +283,11 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
           lines: [{ debit_amount: 6000, credit_amount: 0 }, { debit_amount: 0, credit_amount: 6000 }],
         };
         expect(await service.retryHoldReason(waiting)).toBeNull();
-        expect((await service.withReturnableCost(waiting)).lines).toEqual([
-          { debit_amount: 2000, credit_amount: 0 }, { debit_amount: 0, credit_amount: 2000 },
-        ]);
+        service.postAutoEntry = jest.fn(async (entry: object) => entry);
+        expect(await service.postRetriedEntry(waiting)).toMatchObject({
+          lines: [{ debit_amount: 2000, credit_amount: 0 }, { debit_amount: 0, credit_amount: 2000 }],
+        });
+        expect(lock).toHaveBeenCalledTimes(1);
       });
     });
 
@@ -272,6 +304,90 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       const { service } = onlyReplacement([]);
       expect(await service.onRefundRestocked(EVENT)).toBeNull();
       expect(service.entry_failure_service.recordSkip).toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * Como contador, quiero que recibir o anular una devolución por remisión solo mueva el costo
+   * que de verdad se cargó, para que el costo de ventas no quede negativo.
+   */
+  describe('devolución de cliente por remisión', () => {
+    const RETURN = {
+      dispatch_note_id: 90, dispatch_number: 'REM-90', organization_id: 1, store_id: 2,
+      direction: 'inbound', subtype: 'customer_return', total_cost: 3000, occurred_at: EVENT.restocked_at,
+    };
+    const ofOrder = { order_id: null, related_dispatch_id: 70, related_dispatch: { order_id: 8 } };
+    const standalone = { order_id: null, related_dispatch_id: 70, related_dispatch: { order_id: null } };
+    const items = [{ product_id: 1, product_variant_id: null, sales_order_item_id: null, return_disposition: 'restock' }];
+    const booked = (amount: number) => [{ source_type: 'dispatch_note.received', source_id: 90, total_debit: String(amount) }];
+    const lines = (value: number) => ({
+      lines: [{ debit_amount: value, credit_amount: 0 }, { debit_amount: 0, credit_amount: value }],
+    });
+
+    it.each([['con pedido', ofOrder], ['sin pedido', standalone]])(
+      '%s y costo cargado: el asiento de siempre',
+      async (_case, note) => {
+        const { service } = build({ note });
+        expect(await service.onDispatchNoteReceived(RETURN)).toMatchObject({
+          source_type: 'dispatch_note.received', source_id: 90, ...lines(3000),
+        });
+        expect(service.entry_failure_service.recordSkip).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([['con pedido', ofOrder], ['sin pedido', standalone]])(
+      '%s y sin costo cargado: no lo resta, deja constancia y el reintento tampoco lo mete',
+      async (_case, note) => {
+        const { service } = build({ entry: null, note });
+        expect(await service.onDispatchNoteReceived(RETURN)).toBeNull();
+        expect(service.createAutoEntry).not.toHaveBeenCalled();
+        const [[skip]] = service.entry_failure_service.recordSkip.mock.calls;
+        expect(skip).toMatchObject({ cause: 'SKIPPED_SALE_COST_NOT_BOOKED', source_id: 90 });
+        expect(await service.retryHoldReason(skip.event_payload)).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
+        service.postAutoEntry = jest.fn();
+        expect(await service.postRetriedEntry(skip.event_payload)).toBeNull();
+        expect(service.postAutoEntry).not.toHaveBeenCalled();
+      },
+    );
+
+    it('con pedido entra bajo el candado del pedido, una sola vez', async () => {
+      const { service, lock } = build({ note: ofOrder });
+      await service.onDispatchNoteReceived(RETURN);
+      expect(lock.mock.calls.map(([, ...key]: unknown[]) => key)).toEqual([[471211, 8]]);
+    });
+
+    it('comparte el tope de la reposición con los reembolsos', async () => {
+      const return_notes = [{ id: 90, dispatch_note_items: items }];
+      const received = onlyReplacement(
+        [['return_decision.delivered', 55, 5000], ['refund.restocked', 31, 3000]],
+        { note: ofOrder, return_notes },
+      );
+      expect(await received.service.onDispatchNoteReceived(RETURN)).toMatchObject(lines(2000));
+
+      const consumed: Entry[] = [['return_decision.delivered', 55, 3000], ['dispatch_note.received', 90, 3000]];
+      expect(await onlyReplacement(consumed, { return_notes }).service.onRefundRestocked(EVENT)).toBeNull();
+      // Anular la devolución libera ese costo.
+      consumed.push(['dispatch_note.void', 90, 3000]);
+      expect(await onlyReplacement(consumed, { return_notes }).service.onRefundRestocked(EVENT)).toMatchObject(lines(3000));
+    });
+
+    it('anularla reversa solo lo que ella regresó', async () => {
+      const never = build({ entry: null, note: ofOrder });
+      expect(await never.service.onDispatchNoteVoided(RETURN)).toBeNull();
+      expect(never.service.createAutoEntry).not.toHaveBeenCalled();
+
+      const part = build({ entry: null, note: ofOrder });
+      part.db.accounting_entries.findMany.mockResolvedValue(booked(2000));
+      expect(await part.service.onDispatchNoteVoided(RETURN)).toMatchObject({
+        source_type: 'dispatch_note.void', ...lines(2000),
+      });
+      expect(await build({ note: ofOrder }).service.onDispatchNoteVoided(RETURN)).toMatchObject(lines(3000));
+    });
+
+    it('una recepción de compra no pasa por esta comprobación', async () => {
+      const { service, db } = build({ entry: null });
+      expect(await service.onDispatchNoteReceived({ ...RETURN, subtype: 'purchase_receipt' })).toMatchObject(lines(3000));
+      expect(db.dispatch_notes.findFirst).not.toHaveBeenCalled();
     });
   });
 

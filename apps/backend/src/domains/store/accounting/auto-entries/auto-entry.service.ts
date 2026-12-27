@@ -665,6 +665,25 @@ const ENTRY_WAITS_FOR: Record<string, readonly string[]> = {
   'settlement.paid': ['settlement.approved'],
 };
 
+/**
+ * QUI-1419 — asientos que regresan el costo de una venta: entran bajo el candado de
+ * devoluciones del pedido y hasta el costo que de verdad se cargó. `dispatch_note.void`
+ * es anular una devolución de cliente: deshace lo que ella regresó, no más.
+ */
+const RETURNED_COST_SOURCES: readonly string[] = [
+  'refund.restocked',
+  'order_item.restocked',
+  'return_decision.returned',
+  'dispatch_note.received',
+  'dispatch_note.void',
+];
+
+/** De qué venta es un costo devuelto: su pedido o, si no tiene, la remisión que la entregó. */
+interface ReturnedCostSale {
+  order_id: number | null;
+  sale_note_id: number | null;
+}
+
 const AWAITED_ENTRY_NAME: Record<string, string> = {
   'expense.approved': 'la aprobación del gasto',
   'expense.paid': 'el pago del gasto',
@@ -2265,39 +2284,68 @@ export class AutoEntryService {
    * Devuelve el motivo por el que todavía no puede entrar, o `null`.
    */
   async retryHoldReason(event: AutoEntryEventData): Promise<string | null> {
-    const limit = await this.returnedCostLimit(event);
-    if (limit === null) return this.awaitedEntryReason(event);
-    return limit > 0
+    const sale = await this.returnedCostSale(event);
+    if (!sale) return this.awaitedEntryReason(event);
+    return (await this.returnableCost(event, sale)) > 0
       ? null
-      : 'SKIPPED_SALE_COST_NOT_BOOKED: La venta no tiene asiento de costo: no hay costo que devolver.';
+      : `SKIPPED_SALE_COST_NOT_BOOKED: ${AutoEntryService.noCostToReturn(event)}`;
   }
 
-  /** El tope de un asiento de costo devuelto; `null` si el asiento es de otra cosa. */
-  private async returnedCostLimit(event: AutoEntryEventData): Promise<number | null> {
-    const { source_type, source_id } = event;
-    if (
-      !source_id ||
-      (source_type !== 'refund.restocked' && source_type !== 'order_item.restocked')
-    ) {
-      return null;
-    }
+  private static noCostToReturn(event: AutoEntryEventData): string {
+    return event.source_type === 'dispatch_note.void'
+      ? 'La devolución de esta remisión no tiene asiento de costo: no hay costo que reversar.'
+      : 'La venta no tiene asiento de costo: no hay costo que devolver.';
+  }
+
+  /** La venta cuyo costo regresa este asiento; `null` si no regresa el costo de una venta. */
+  private async returnedCostSale(event: AutoEntryEventData): Promise<ReturnedCostSale | null> {
+    const { source_type, source_id, organization_id } = event;
+    if (!source_id || !RETURNED_COST_SOURCES.includes(source_type ?? '')) return null;
     const db = this.prisma.withoutScope();
+    if (source_type === 'dispatch_note.received' || source_type === 'dispatch_note.void') {
+      const note = await db.dispatch_notes.findFirst({
+        where: { id: source_id, store: { organization_id }, subtype: 'customer_return' },
+        select: {
+          order_id: true,
+          related_dispatch_id: true,
+          related_dispatch: { select: { order_id: true } },
+        },
+      });
+      const order_id = note?.order_id ?? note?.related_dispatch?.order_id ?? null;
+      const sale_note_id = note?.related_dispatch_id ?? null;
+      // Sin pedido ni remisión de origen no se sabe de qué venta es: sigue como antes.
+      return order_id || sale_note_id ? { order_id, sale_note_id } : null;
+    }
     const query = { where: { id: source_id }, select: { order_id: true } } as const;
     const returned =
       source_type === 'refund.restocked'
         ? await db.refunds.findFirst(query)
-        : await db.order_items.findFirst(query);
-    if (!returned) return 0;
-    return this.returnableCost(event.organization_id, returned.order_id, { source_type, source_id });
+        : source_type === 'order_item.restocked'
+          ? await db.order_items.findFirst(query)
+          : await db.order_return_decisions.findFirst(query);
+    return { order_id: returned?.order_id ?? null, sale_note_id: null };
   }
 
   /**
-   * QUI-1419 — lo que esperó sin costo que devolver guardó su valor completo: al reintentarlo
-   * entra hasta el tope de ese momento. La fila de la bandeja no se cambia.
+   * QUI-1419 — calcula cuánto costo puede regresar este asiento y lo contabiliza, una
+   * devolución del pedido a la vez: dos juntas no cuentan con el mismo costo. `post` no
+   * puede tomar otra vez el candado del pedido.
    */
-  async withReturnableCost(event: AutoEntryEventData): Promise<AutoEntryEventData> {
-    const limit = await this.returnedCostLimit(event);
-    if (limit === null || limit === Infinity) return event;
+  private async withReturnableCost<T>(
+    event: AutoEntryEventData,
+    sale: ReturnedCostSale,
+    post: (event: AutoEntryEventData) => Promise<T>,
+    nothing_to_return: () => Promise<T | null>,
+  ): Promise<T | null> {
+    const run = async () => {
+      const limit = await this.returnableCost(event, sale);
+      if (limit <= 0) return nothing_to_return();
+      return post(limit === Infinity ? event : AutoEntryService.cappedCost(event, limit));
+    };
+    return sale.order_id ? this.withOrderReturnLock(sale.order_id, undefined, run) : run();
+  }
+
+  private static cappedCost(event: AutoEntryEventData, limit: number): AutoEntryEventData {
     return {
       ...event,
       lines: event.lines.map(
@@ -2309,6 +2357,48 @@ export class AutoEntryService {
           },
       ),
     };
+  }
+
+  /** Contabiliza un costo devuelto. Sin costo que devolver, deja constancia en la bandeja. */
+  private async createReturnedCostEntry(event: AutoEntryEventData, order_id?: number) {
+    const sale = order_id
+      ? { order_id, sale_note_id: null }
+      : await this.returnedCostSale(event);
+    if (!sale) return this.createAutoEntry(event);
+    return this.withReturnableCost(
+      event,
+      sale,
+      (capped) => this.createAutoEntry(capped),
+      async () => {
+        if (await this.autoAccountingAllowed(event)) {
+          await this.entry_failure_service.recordSkip({
+            organization_id: event.organization_id,
+            store_id: event.store_id,
+            source_type: event.source_type,
+            source_id: event.source_id,
+            cause: 'SKIPPED_SALE_COST_NOT_BOOKED',
+            detail: AutoEntryService.noCostToReturn(event),
+            event_payload: event,
+          });
+        }
+        return null;
+      },
+    );
+  }
+
+  /**
+   * QUI-1419 — reintento de un asiento de la bandeja. Un costo devuelto entra hasta el tope
+   * de ese momento; `null` si ya no queda: la fila sigue abierta y no se cambia.
+   */
+  async postRetriedEntry(event: AutoEntryEventData) {
+    const sale = await this.returnedCostSale(event);
+    if (!sale) return this.postAutoEntry(event);
+    return this.withReturnableCost(
+      event,
+      sale,
+      (capped) => this.postAutoEntry(capped),
+      async () => null,
+    );
   }
 
   /**
@@ -11071,7 +11161,7 @@ export class AutoEntryService {
             line('dispatch_note.return.cogs', 0, total),
           ],
     );
-    return this.createAutoEntry({
+    const event_data: AutoEntryEventData = {
       source_type: `return_decision.${data.movement}`,
       source_id: data.decision_id,
       organization_id: data.organization_id,
@@ -11080,7 +11170,8 @@ export class AutoEntryService {
       description: text,
       lines,
       user_id: data.user_id,
-    });
+    };
+    return out ? this.createAutoEntry(event_data) : this.createReturnedCostEntry(event_data);
   }
 
   /**
@@ -11102,13 +11193,8 @@ export class AutoEntryService {
     source_type: 'refund.restocked' | 'order_item.restocked',
     source_id: number,
   ) {
-    const returned = Number(data.total_cost || 0);
-    if (returned <= 0) return null;
-    const limit = await this.returnableCost(data.organization_id, data.order_id, {
-      source_type,
-      source_id,
-    });
-    const total = limit > 0 ? Math.min(returned, limit) : returned;
+    const total = Number(data.total_cost || 0);
+    if (total <= 0) return null;
     const text = `Producto devuelto — pedido ${data.order_number}`;
     const event_data: AutoEntryEventData = {
       source_type,
@@ -11127,33 +11213,34 @@ export class AutoEntryService {
       entry_date: await this.instantEntryDate(data.restocked_at, data.store_id),
       user_id: data.user_id,
     };
-    if (limit <= 0 && (await this.autoAccountingAllowed(event_data))) {
-      await this.entry_failure_service.recordSkip({
-        organization_id: data.organization_id,
-        store_id: data.store_id,
-        source_type: event_data.source_type,
-        source_id: event_data.source_id,
-        cause: 'SKIPPED_SALE_COST_NOT_BOOKED',
-        detail: `La venta ${data.order_number} no tiene asiento de costo: no hay costo que devolver.`,
-        event_payload: event_data,
-      });
-      return null;
-    }
-    return this.createAutoEntry(event_data);
+    return this.createReturnedCostEntry(event_data, data.order_id);
   }
 
   /**
    * Hasta cuánto costo puede devolver lo que volvió a la bodega. Con el costo de la venta
    * en los libros no hay tope. Sin él, solo el de las reposiciones de esas mismas líneas:
    * llevan su propio asiento (`return_decision.delivered`) aunque la venta no lo tenga.
-   * A ese costo se le resta lo que otras devoluciones de esas líneas ya regresaron.
+   * A ese costo se le resta lo que otras devoluciones de esas líneas ya regresaron: hay que
+   * llamarla con el candado del pedido para que ese dato no cambie antes de contabilizar.
    */
-  private async returnableCost(
-    organization_id: number,
-    order_id: number,
-    source: { source_type: string; source_id: number },
-  ): Promise<number> {
-    if (await this.saleCostIsBooked(organization_id, order_id)) return Infinity;
+  private async returnableCost(event: AutoEntryEventData, sale: ReturnedCostSale): Promise<number> {
+    const { organization_id, source_type } = event;
+    const source_id = event.source_id!;
+    const { order_id, sale_note_id } = sale;
+    const is_booked = order_id
+      ? await this.saleCostIsBooked(organization_id, order_id)
+      : sale_note_id !== null &&
+        (await this.costEntryExists(organization_id, [
+          { source_type: 'dispatch_note.delivered', source_id: sale_note_id },
+        ]));
+    if (is_booked) return Infinity;
+    if (source_type === 'dispatch_note.void') {
+      const received = await this.costEntryAmounts(organization_id, [
+        { source_type: 'dispatch_note.received', source_id: { in: [source_id] } },
+      ]);
+      return received.get(`dispatch_note.received#${source_id}`) ?? 0;
+    }
+    if (!order_id) return 0;
     const db = this.prisma.withoutScope();
     const decisions = await db.order_return_decisions.findMany({
       where: { order_id, stores: { organization_id } },
@@ -11167,6 +11254,7 @@ export class AutoEntryService {
     })) {
       refund_lines.set(refund_id, (refund_lines.get(refund_id) ?? new Set()).add(order_item_id));
     }
+    const note_lines = await this.returnNoteLines(organization_id, order_id);
     const decided_lines = [...new Set(decisions.map((row) => row.order_item_id))];
     const amounts = await this.costEntryAmounts(organization_id, [
       {
@@ -11175,24 +11263,41 @@ export class AutoEntryService {
       },
       { source_type: 'order_item.restocked', source_id: { in: decided_lines } },
       { source_type: 'refund.restocked', source_id: { in: [...refund_lines.keys()] } },
+      {
+        source_type: { in: ['dispatch_note.received', 'dispatch_note.void'] },
+        source_id: { in: [...note_lines.keys()] },
+      },
     ]);
     // El propio asiento, si ya espera en la bandeja, no gasta su tope.
-    amounts.delete(`${source.source_type}#${source.source_id}`);
+    amounts.delete(`${source_type}#${source_id}`);
     const amountOf = (type: string, id: number) => amounts.get(`${type}#${id}`) ?? 0;
 
     const left = new Map<number, number>();
     const add = (line: number, cost: number) => left.set(line, (left.get(line) ?? 0) + cost);
     const available = (line: number) => Math.max(0, left.get(line) ?? 0);
     for (const { id, order_item_id } of decisions) {
+      // Lo que vuelve en una decisión salió antes que la reposición de esa misma decisión.
+      const left_later = source_type === 'return_decision.returned' && id >= source_id;
       add(
         order_item_id,
-        amountOf('return_decision.delivered', id) - amountOf('return_decision.returned', id),
+        (left_later ? 0 : amountOf('return_decision.delivered', id)) -
+          amountOf('return_decision.returned', id),
       );
     }
     for (const line of decided_lines) add(line, -amountOf('order_item.restocked', line));
-    // Un reembolso lleva un solo asiento: si trae varias líneas, se reparte entre ellas.
-    for (const [refund_id, lines] of [...refund_lines].sort(([a], [b]) => a - b)) {
-      const returned = amountOf('refund.restocked', refund_id);
+    const byId = ([a]: [number, unknown], [b]: [number, unknown]) => a - b;
+    // Un reembolso o una remisión lleva un solo asiento: si trae varias líneas, se reparte.
+    const shared = [
+      ...[...refund_lines].sort(byId).map(([id, lines]) => ({
+        lines,
+        returned: amountOf('refund.restocked', id),
+      })),
+      ...[...note_lines].sort(byId).map(([id, lines]) => ({
+        lines,
+        returned: amountOf('dispatch_note.received', id) - amountOf('dispatch_note.void', id),
+      })),
+    ];
+    for (const { lines, returned } of shared) {
       const parts = [...lines].map((line) => ({ line, cost: available(line) }));
       const total = parts.reduce((sum, part) => sum + part.cost, 0);
       if (returned <= 0 || total <= 0) continue;
@@ -11200,12 +11305,67 @@ export class AutoEntryService {
     }
 
     const own_lines =
-      source.source_type === 'refund.restocked'
-        ? [...(refund_lines.get(source.source_id) ?? [])]
-        : [source.source_id];
+      source_type === 'refund.restocked'
+        ? [...(refund_lines.get(source_id) ?? [])]
+        : source_type === 'dispatch_note.received'
+          ? [...(note_lines.get(source_id) ?? [])]
+          : source_type === 'return_decision.returned'
+            ? decisions.filter((row) => row.id === source_id).map((row) => row.order_item_id)
+            : [source_id];
     const cost = own_lines.reduce((sum, line) => sum + available(line), 0);
     // Hacia abajo: varios repartos nunca suman más de lo cargado.
     return Math.floor(cost * 100 + 1e-4) / 100;
+  }
+
+  /**
+   * Líneas del pedido que volvieron a la bodega en cada devolución de cliente por remisión.
+   * Se reconocen como al mover su inventario: por la línea y, si no la dice, por el producto.
+   */
+  private async returnNoteLines(
+    organization_id: number,
+    order_id: number,
+  ): Promise<Map<number, Set<number>>> {
+    const db = this.prisma.withoutScope();
+    const notes = await db.dispatch_notes.findMany({
+      where: {
+        subtype: 'customer_return',
+        store: { organization_id },
+        OR: [{ order_id }, { related_dispatch: { order_id } }],
+      },
+      select: {
+        id: true,
+        dispatch_note_items: {
+          select: {
+            product_id: true,
+            product_variant_id: true,
+            sales_order_item_id: true,
+            return_disposition: true,
+          },
+        },
+      },
+    });
+    if (notes.length === 0) return new Map();
+    const order_lines = await db.order_items.findMany({
+      where: { order_id },
+      select: { id: true, product_id: true, product_variant_id: true },
+    });
+    return new Map(
+      notes.map(({ id, dispatch_note_items }) => {
+        const lines = new Set<number>();
+        for (const item of dispatch_note_items) {
+          if (item.return_disposition === 'discard') continue;
+          const line =
+            order_lines.find((row) => row.id === item.sales_order_item_id) ??
+            order_lines.find(
+              (row) =>
+                row.product_id === item.product_id &&
+                (row.product_variant_id ?? null) === (item.product_variant_id ?? null),
+            );
+          if (line) lines.add(line.id);
+        }
+        return [id, lines] as const;
+      }),
+    );
   }
 
   /** Valor de estos asientos, por origen: los de los libros y los que esperan en la bandeja. */
@@ -11352,7 +11512,7 @@ export class AutoEntryService {
       ]);
     }
 
-    return this.createAutoEntry({
+    const event_data: AutoEntryEventData = {
       source_type: 'dispatch_note.received',
       source_id: data.dispatch_note_id,
       organization_id: data.organization_id,
@@ -11361,7 +11521,10 @@ export class AutoEntryService {
       description: `Remisión recibida ${data.dispatch_number} — ${data.subtype}`,
       lines,
       user_id: data.user_id,
-    });
+    };
+    return data.subtype === 'customer_return'
+      ? this.createReturnedCostEntry(event_data)
+      : this.createAutoEntry(event_data);
   }
 
   /**
@@ -11459,7 +11622,7 @@ export class AutoEntryService {
       ]);
     }
 
-    return this.createAutoEntry({
+    const event_data: AutoEntryEventData = {
       source_type: 'dispatch_note.void',
       source_id: data.dispatch_note_id,
       organization_id: data.organization_id,
@@ -11468,7 +11631,10 @@ export class AutoEntryService {
       description: `Remisión anulada ${data.dispatch_number} — reversa (${data.direction}/${data.subtype})`,
       lines,
       user_id: data.user_id,
-    });
+    };
+    return data.subtype === 'customer_return'
+      ? this.createReturnedCostEntry(event_data)
+      : this.createAutoEntry(event_data);
   }
 
   /**

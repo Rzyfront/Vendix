@@ -15,7 +15,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
   const FAILURE_ID = 777;
 
   const createProcessor = () => {
-    const auto_entry_service = {
+    const auto_entry_service: Record<string, jest.Mock> = {
       postAutoEntry: jest.fn(),
       reconcilePurchaseVatContributionEntry: jest.fn(),
       voidRetriedCreditSale: jest.fn(),
@@ -23,7 +23,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       retryIntercompanyTransfer: jest.fn(),
       retryCreditSaleLifecycle: jest.fn(),
       retryHoldReason: jest.fn().mockResolvedValue(null),
-      withReturnableCost: jest.fn(async (payload: object) => payload),
+      postRetriedEntry: jest.fn((payload: object): unknown => auto_entry_service.postAutoEntry(payload)),
       withDocumentDate: jest.fn(async (payload: object) => payload),
       refreshExpenseRefund: jest.fn(async (payload: object) => payload),
       cancelRetriedExpense: jest.fn(),

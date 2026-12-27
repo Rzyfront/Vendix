@@ -191,7 +191,6 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       }
 
       payload = await this.auto_entry_service.withDocumentDate(payload);
-      payload = await this.auto_entry_service.withReturnableCost(payload);
       const entry = await RequestContextService.run(
         context,
         async () => {
@@ -205,7 +204,7 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           const posted =
             payload.source_type === 'payroll.approved' && payload.source_id
               ? await this.auto_entry_service.postRetriedPayrollAccrual(payload)
-              : await this.auto_entry_service.postAutoEntry(payload);
+              : await this.auto_entry_service.postRetriedEntry(payload);
           // Before closing the failure, so an error here is retried too.
           if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {
             await this.auto_entry_service.voidRetriedCreditSale({

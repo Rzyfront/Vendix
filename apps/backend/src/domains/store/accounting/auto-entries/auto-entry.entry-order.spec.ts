@@ -68,8 +68,10 @@ describe('orden de los asientos de un mismo documento', () => {
       refunds: table([{ id: 31, order_id: 8 }]),
       order_items: table([{ id: 31, order_id: 8 }]),
       refund_items: table([{ id: 1, refund_id: 31, order_item_id: 31, inventory_action: 'restock' }]),
-      order_return_decisions: table([]),
-      dispatch_notes: table([]),
+      order_return_decisions: table([{ id: 5, order_id: 8, order_item_id: 31 }]),
+      dispatch_notes: table([
+        { id: 5, order_id: 8, subtype: 'customer_return', related_dispatch_id: null, dispatch_note_items: [] },
+      ]),
       production_orders: table([]),
     };
     const prisma = {
@@ -85,6 +87,8 @@ describe('orden de los asientos de un mismo documento', () => {
       logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
       entry_failure_service: failures,
       errors_in_tray: new WeakSet(),
+      order_return_slots: 4,
+      order_return_queue: [],
       store_tz_cache: new Map([[3, 'America/Bogota']]),
       getProvisionAvailableBalance: jest.fn().mockResolvedValue(0),
       expenseCategoryAccountCode: jest.fn().mockResolvedValue(null),
@@ -332,6 +336,8 @@ describe('orden de los asientos de un mismo documento', () => {
       jest.useFakeTimers().setSystemTime(occurred_at);
       const k = build();
       k.state.closed_for = [type];
+      // La venta sí cargó su costo.
+      k.entries.push({ id: 90, source_type: 'order.completed', source_id: 8, organization_id: ORG, status: 'posted', lines: [] });
       const listener = Object.create(AccountingEventsListener.prototype);
       Object.assign(listener, {
         logger: { log: jest.fn(), error: jest.fn() },
@@ -340,14 +346,14 @@ describe('orden de los asientos de un mismo documento', () => {
       });
       // `createAutoEntry` real: el que falla queda en la bandeja.
       await listener[handler](event);
-      expect(k.posted()).toEqual([]);
+      expect(k.posted()).toEqual(['order.completed']);
       expect(k.waiting()).toEqual([type]);
 
       jest.setSystemTime(new Date('2027-01-05T15:00:00.000Z'));
       k.state.closed = false;
       await k.retry(type);
       expect(k.waiting()).toEqual([]);
-      expect(k.entries.map((e: any) => [e.source_type, e.entry_date])).toEqual([
+      expect(k.entries.slice(1).map((e: any) => [e.source_type, e.entry_date])).toEqual([
         [type, new Date('2026-11-30T00:00:00.000Z')],
       ]);
     });
