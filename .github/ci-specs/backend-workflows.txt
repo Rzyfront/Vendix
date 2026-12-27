@@ -408,9 +408,16 @@ src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
 src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
 src/domains/store/product-options/option-pricing.service.spec.ts
 src/domains/store/product-options/product-options.service.spec.ts
+src/domains/store/products/dto/bulk-edit-coverage.spec.ts
 src/domains/store/products/products-bulk-edit.controller.spec.ts
+src/domains/store/products/products-bulk-edit.price-tiers.spec.ts
+src/domains/store/products/products-bulk-edit.relations-adjustments.spec.ts
+src/domains/store/products/products-bulk-edit.service.spec.ts
+src/domains/store/products/products-bulk-edit.units.spec.ts
 src/domains/store/products/products-bulk.service.spec.ts
 src/domains/store/products/products.service.spec.ts
+src/domains/store/products/services/product-catalog-filters.util.spec.ts
+src/domains/store/products/services/product-search-trigram.util.spec.ts
 src/domains/store/products/services/product-variant.service.spec.ts
 src/domains/store/products/services/scanned-presentation.util.spec.ts
 src/domains/store/products/tax-review/product-tax-excel.service.spec.ts

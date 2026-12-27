@@ -22,22 +22,13 @@
         </app-button>
       </div>
 
-      <div class="grid grid-cols-2 gap-2">
-        <app-selector
-          size="sm"
-          formControlName="state"
-          [options]="stateOptions"
-          placeholder="Estado"
-          (valueChange)="onStateChange($event)"
-        />
-        <app-selector
-          size="sm"
-          formControlName="product_type"
-          [options]="typeOptions"
-          placeholder="Tipo"
-          (valueChange)="onTypeChange($event)"
-        />
-      </div>
+      <app-selector
+        size="sm"
+        formControlName="state"
+        [options]="stateOptions"
+        placeholder="Estado"
+        (valueChange)="onStateChange($event)"
+      />
 
       <!--
         QUI-1364 — categorías a un toque (fila desplazable) y, si son muchas,
@@ -85,6 +76,15 @@
           (valueChange)="onCategoriesChange($event)"
         />
       }
+
+      <!-- QUI-1410 — el resto de filtros y las etiquetas de lo activo. -->
+      <app-bulk-catalog-filters
+        [filters]="filters()"
+        [catalogs]="allFilterCatalogs()"
+        [hidden]="quickFilters"
+        [showClear]="false"
+        (filtersChange)="onCatalogFiltersChange($event)"
+      />
     </div>
   </div>
 
