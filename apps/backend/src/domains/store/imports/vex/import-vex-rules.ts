@@ -1,5 +1,5 @@
 import { IMPORT_TARGET_LABELS, IMPORT_UNSUPPORTED_LABELS } from '../classify/cascade/target-labels';
-import { VEX_CHAT_CONFIRM_MAX_ROWS } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, VEX_CHAT_CONFIRM_MAX_ROWS } from '../contracts/import-decisions';
 import {
   IMPORT_TARGET_MOVEMENTS,
   IMPORT_VEX_HANDOFF_MOVEMENTS,
@@ -7,6 +7,7 @@ import {
   isImportTargetKey,
   type ImportDecisionKind,
   type ImportDecisionView,
+  type ImportTargetKey,
   type MovementKind,
 } from '../contracts/imports-contract';
 import type { ImportRunViewService, StagingTableView } from '../staging/import-run-view.service';
@@ -16,6 +17,13 @@ import type { ImportRunViewService, StagingTableView } from '../staging/import-r
  * assistant may confirm in the chat and why the rest goes to the Importer.
  * The server (`ImportVexEligibility`) and the Vex tools read the same ones.
  */
+
+/**
+ * Vex opens with O5, together with the classifier and the free text (§16.1,
+ * §18.4: B1 has no Vex). Until that line of the scope changes nobody is offered
+ * the importer, and the old loads stay as the way Vex has today (D4).
+ */
+export const importVexEnabled = (): boolean => IMPORT_ENABLED_SCOPE.classifier && IMPORT_ENABLED_SCOPE.free_text;
 
 /** Loose stock adjustments dictated in the chat; from here on it is a load (D13). */
 export const VEX_CHAT_MAX_STOCK_STEPS = 5;
@@ -188,8 +196,10 @@ const FIXED_MESSAGES: Partial<Record<ImportVexHandoffReason, string>> = {
 };
 
 /** Text of a handoff that has no run to look at. */
-export const importHandoffMessage = (reason: ImportVexHandoffReason): string =>
-  FIXED_MESSAGES[reason] ?? 'Esto se hace en el Importador, donde ves el costo y lo confirmas tú';
+export const importHandoffMessage = (reason: ImportVexHandoffReason, context?: ImportTargetKey): string =>
+  reason === 'unsupported' && context
+    ? `${IMPORT_TARGET_LABELS[context]}: aún no se importa aquí`
+    : FIXED_MESSAGES[reason] ?? 'Esto se hace en el Importador, donde ves el costo y lo confirmas tú';
 
 /** Text of §14.9 for a handoff of this run. */
 export function handoffMessageOf(reason: ImportVexHandoffReason, { view, gaps, blank, used = 0 }: ImportVexRuleInput): string {

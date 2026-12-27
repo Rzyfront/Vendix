@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { lastValueFrom, of, throwError } from 'rxjs';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { VendixHttpException } from '@common/errors';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { AgentImportCounterService } from './agent-import-counter.service';
 import { AgentImportGuard } from './agent-import.guard';
 import { AgentImportRowsInterceptor, type AgentImportRowsBody } from './agent-import-rows.interceptor';
@@ -32,6 +33,8 @@ const AGENT = { 'x-vendix-agent': 'vex', 'x-vendix-conversation': '77' };
 const wrote = (successful: number, more = {}) => jest.fn(() => of({ success: true, data: { successful, ...more } }));
 
 describe('AgentImportRowsInterceptor', () => {
+  useImportScope();
+
   it('reserva, y deja las filas que la ruta dice haber escrito', async () => {
     const { counter, call } = setup(300);
     expect(await call(wrote(280))).toMatchObject({ data: { successful: 280 } });
@@ -64,14 +67,28 @@ describe('AgentImportRowsInterceptor', () => {
     const { counter, call } = setup();
     const stock = (await call(wrote(1), { initial_load_ack: true }).catch((e: unknown) => e)) as VendixHttpException;
     expect(stock.getResponse()).toMatchObject({ details: { reason: 'stock' } });
+    // The validation pipe, which runs later, would read this text as a yes.
+    await expect(call(wrote(1), { initial_load_ack: 'true' as never })).rejects.toMatchObject({ errorCode: 'IMPORT_VEX_HANDOFF_REQUIRED' });
     await call(wrote(50), { limit: 100 });
     expect(await counter.used(1, 77)).toBe(50);
     await expect(call(wrote(1))).rejects.toMatchObject({ errorCode: 'IMPORT_VEX_HANDOFF_REQUIRED' });
+    // A page over the cap is refused, never counted as 500 and let write the rest.
+    const big = wrote(2000);
+    await expect(call(big, { limit: 2000 }, { ...AGENT, 'x-vendix-conversation': '78' })).rejects.toMatchObject({ errorCode: 'IMPORT_VEX_HANDOFF_REQUIRED' });
+    expect(big).not.toHaveBeenCalled();
   });
 
   it('la pantalla (sin encabezado) pasa igual, aun con stock inicial', async () => {
     const { counter, call } = setup(900);
     expect(await call(wrote(900), { initial_load_ack: true }, {})).toMatchObject({ data: { successful: 900 } });
+    expect(await counter.used(1, 77)).toBe(0);
+  });
+});
+
+describe('AgentImportRowsInterceptor antes de O5', () => {
+  it('la carga vieja sigue igual para el asistente: es la única vía que tiene', async () => {
+    const { counter, call } = setup(900);
+    expect(await call(wrote(900), { initial_load_ack: true })).toMatchObject({ data: { successful: 900 } });
     expect(await counter.used(1, 77)).toBe(0);
   });
 });

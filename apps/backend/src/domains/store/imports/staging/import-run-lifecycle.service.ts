@@ -32,6 +32,7 @@ import {
 import { sha256Hex } from '../../bulk-uploads/bulk-file-fingerprint.util';
 import { ImportDuplicateFileCheck } from '../ingest/duplicate-file.check';
 import { ImportIngestService, type ImportIngestTarget, type ImportStoredObject } from '../ingest/import-ingest.service';
+import { AgentImportCounterService } from '../vex/agent-import-counter.service';
 import { parseImportVexRowReservation, type ImportVexRowReservation } from '../runs/import-run-events';
 import { ImportApplyLauncher } from './import-apply-launcher';
 import { ImportRunAccessService } from './import-run-access.service';
@@ -90,6 +91,8 @@ export class ImportRunLifecycleService {
     private readonly archive: ImportSourceArchiveService,
     /** u5-10: same file in another import, and its fingerprint (absent in unit specs). */
     @Optional() private readonly duplicates?: ImportDuplicateFileCheck,
+    /** u5-12b: rows of a conversation, given back when the person confirms instead (absent in unit specs). */
+    @Optional() private readonly rows?: AgentImportCounterService,
   ) {}
 
   /**
@@ -162,9 +165,10 @@ export class ImportRunLifecycleService {
     const notices = await this.archive.secure(run);
     const ctx = this.access.context();
     const context = record(run.context);
-    // Rows of an attempt that went back to `ready` without writing: given back before asking again.
-    const stale = hold ? parseImportVexRowReservation(run.vex_row_reservation) : null;
-    if (stale && (await this.clearReservation(run))) await hold?.release(stale);
+    // Rows of an attempt that went back to `ready` without writing: given back before asking
+    // again, also when it is the person who confirms: what they load is not the assistant's.
+    const stale = hold || this.rows ? parseImportVexRowReservation(run.vex_row_reservation) : null;
+    if (stale && (await this.clearReservation(run))) await (hold ? hold.release(stale) : this.rows?.settle(stale, 0));
     const held = (await hold?.take()) ?? null;
     const giveBack = async () => {
       if (held) await hold?.release(held);

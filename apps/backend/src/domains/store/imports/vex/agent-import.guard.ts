@@ -4,16 +4,28 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import type { ImportAgentGuardMark, ImportTargetKey } from '../contracts/imports-contract';
 import { agentCallerOf, type ImportAgentCaller } from './agent-caller';
 import { buildImportHandoffUrl, importHandoffFrom } from './import-handoff-url';
-import { importHandoffMessage, type ImportVexHandoffReason } from './import-vex-rules';
+import { importHandoffMessage, importVexEnabled, type ImportVexHandoffReason } from './import-vex-rules';
 
 export const AGENT_IMPORT_GUARD_KEY = 'vendix:agent-import-guard';
 
-export interface AgentImportGuardMeta {
+/** Why an assistant goes through a route that looks like a load. */
+export type AgentImportPassReason =
+  /** Reads, validates or proposes: the store does not change. */
+  | 'reads_only'
+  /** Writes, but it does not load records from a file or a list. */
+  | 'not_bulk_load';
+
+export type AgentImportGuardMeta = {
   mark: ImportAgentGuardMark;
   reason?: ImportVexHandoffReason;
   /** Module of a route outside `store/imports`: the link opens a new import of it. */
   context?: ImportTargetKey;
-}
+} | {
+  /** Looked at and let through; the reason is mandatory. */
+  mark: 'pass';
+  reason: AgentImportPassReason;
+  context?: undefined;
+};
 
 /** Reason of the marks that never let an agent through; `chat` and `rows` go on to their own rule. */
 const CLOSED_MARKS: Partial<Record<ImportAgentGuardMark, ImportVexHandoffReason>> = {
@@ -23,6 +35,19 @@ const CLOSED_MARKS: Partial<Record<ImportAgentGuardMark, ImportVexHandoffReason>
   stock: 'stock',
   accounting: 'accounting',
 };
+
+/**
+ * Why an assistant cannot use the route now, or `null`. What belongs to the
+ * importer (`importer_only`) is closed in every phase. The old loads close with
+ * O5: until then they are the only way the assistants have to load (D4), and
+ * there would be no Importer to send the person to.
+ */
+export function agentClosedReason(meta: AgentImportGuardMeta | undefined): ImportVexHandoffReason | null {
+  if (!meta || meta.mark === 'pass') return null;
+  const closed = CLOSED_MARKS[meta.mark];
+  if (!closed || (meta.mark !== 'importer_only' && !importVexEnabled())) return null;
+  return meta.reason ?? closed;
+}
 
 /** 409 `IMPORT_VEX_HANDOFF_REQUIRED`: the reason and the link, built here (§10.3). */
 export function importHandoffRequired(input: {
@@ -35,7 +60,7 @@ export function importHandoffRequired(input: {
 }): VendixHttpException {
   const { reason, caller, public_id, context, attachment_id } = input;
   const from = { from: importHandoffFrom(caller.agent_key), conversation_id: caller.conversation_id };
-  return new VendixHttpException(ErrorCodes.IMPORT_VEX_HANDOFF_REQUIRED, input.message ?? importHandoffMessage(reason), {
+  return new VendixHttpException(ErrorCodes.IMPORT_VEX_HANDOFF_REQUIRED, input.message ?? importHandoffMessage(reason, context), {
     reason,
     handoff: {
       ...(public_id ? { public_id } : context ? { context } : {}),
@@ -48,7 +73,7 @@ export function importHandoffRequired(input: {
 /**
  * Runs before the interceptors, so it never counts the rows of a file: it
  * decides by the mark of the route. Without `X-Vendix-Agent` (the screen) the
- * route answers as always (D4). It holds in every phase: closed by default.
+ * route answers as always (D4).
  */
 @Injectable()
 export class AgentImportRouteGuard implements CanActivate {
@@ -63,11 +88,11 @@ export class AgentImportRouteGuard implements CanActivate {
     const caller = agentCallerOf(request);
     if (!caller) return true;
     const meta = this.reflector.get<AgentImportGuardMeta | undefined>(AGENT_IMPORT_GUARD_KEY, context.getHandler());
-    const closed = meta && CLOSED_MARKS[meta.mark];
-    if (!meta || !closed) return true;
+    const reason = agentClosedReason(meta);
+    if (!meta || !reason) return true;
     const attachment = request.body?.attachment_id;
     throw importHandoffRequired({
-      reason: meta.reason ?? closed,
+      reason,
       caller,
       public_id: request.params?.public_id,
       context: meta.context,
@@ -77,7 +102,11 @@ export class AgentImportRouteGuard implements CanActivate {
 }
 
 /** Says what an assistant may do with a route that loads data (§10.3, «Marcas de ruta»). */
-export const AgentImportGuard = (
+export function AgentImportGuard(mark: 'pass', options: { reason: AgentImportPassReason }): MethodDecorator;
+export function AgentImportGuard(
   mark: ImportAgentGuardMark,
-  options: Omit<AgentImportGuardMeta, 'mark'> = {},
-): MethodDecorator => applyDecorators(SetMetadata(AGENT_IMPORT_GUARD_KEY, { mark, ...options }), UseGuards(AgentImportRouteGuard));
+  options?: { reason?: ImportVexHandoffReason; context?: ImportTargetKey },
+): MethodDecorator;
+export function AgentImportGuard(mark: AgentImportGuardMeta['mark'], options: object = {}): MethodDecorator {
+  return applyDecorators(SetMetadata(AGENT_IMPORT_GUARD_KEY, { mark, ...options }), UseGuards(AgentImportRouteGuard));
+}

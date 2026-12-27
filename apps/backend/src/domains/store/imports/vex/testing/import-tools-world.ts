@@ -148,8 +148,10 @@ export function world(opts: { cap?: number } = {}) {
   const launcher = { launch: jest.fn(async () => undefined) };
   const archive = { secure: jest.fn(async () => []), discardIfEnded: jest.fn(async () => undefined) };
   const ingest = new ImportIngestService(s3 as any, attachments as any);
+  const redis = new MemoryAgentImportRedis();
+  const counter = new AgentImportCounterService(redis as any);
   const lifecycle = new ImportRunLifecycleService(
-    prisma as any, queue as any, access, view, decisions, ingest, launcher as any, archive as any,
+    prisma as any, queue as any, access, view, decisions, ingest, launcher as any, archive as any, undefined, counter,
   );
 
   let number = 0;
@@ -174,8 +176,6 @@ export function world(opts: { cap?: number } = {}) {
     }),
   };
 
-  const redis = new MemoryAgentImportRedis();
-  const counter = new AgentImportCounterService(redis as any);
   const eligibility = new ImportVexEligibility(access, view, lifecycle, counter);
   const tools = createImportTools({ runs, lifecycle, staging, eligibility, access, plan, attachments, prisma: prisma as any });
   let token = 0;

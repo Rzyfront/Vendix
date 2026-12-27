@@ -19,11 +19,19 @@ if total > tonumber(ARGV[2]) then
   if used <= 0 then redis.call('DEL', KEYS[1]) end
   return {0, used}
 end
-return {1, total}`;
+return {1, total, redis.call('PTTL', KEYS[1])}`;
 
-/** An expired window is not opened again, and a window never goes below zero. */
+/** Clock difference tolerated between instances; two windows of a conversation end at least 24 h apart. */
+const WINDOW_SLACK_MS = 60 * 60 * 1000;
+
+/**
+ * An expired window is not opened again, a window never goes below zero, and
+ * one opened after the reservation (ARGV[2]: the most it may still last) is not
+ * touched: its rows are others.
+ */
 const ADJUST = `
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+if ARGV[2] ~= '' and redis.call('PTTL', KEYS[1]) > tonumber(ARGV[2]) then return tonumber(redis.call('GET', KEYS[1])) end
 local total = redis.call('INCRBY', KEYS[1], ARGV[1])
 if total <= 0 then
   redis.call('DEL', KEYS[1])
@@ -69,10 +77,12 @@ export class AgentImportCounterService {
     if (!conversationId) return rows > VEX_CHAT_CONFIRM_MAX_ROWS ? { ok: false, used: 0 } : { ok: true, reservation: null };
     const key = agentImportRowsKey(storeId, conversationId);
     try {
-      const [ok, total] = (await this.redis.eval(
+      const [ok, total, left] = (await this.redis.eval(
         RESERVE, 1, key, String(rows), String(VEX_CHAT_CONFIRM_MAX_ROWS), String(AGENT_IMPORT_ROWS_TTL_SECONDS),
-      )) as [number, number];
-      return Number(ok) === 1 ? { ok: true, reservation: { key, reserved: rows } } : { ok: false, used: Math.max(0, Number(total)) };
+      )) as [number, number, number?];
+      return Number(ok) === 1
+        ? { ok: true, reservation: { key, reserved: rows, until: Date.now() + Number(left) } }
+        : { ok: false, used: Math.max(0, Number(total)) };
     } catch (error) {
       this.logger.error(`Rows of conversation ${conversationId} could not be reserved: ${(error as Error)?.message ?? error}`);
       throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE);
@@ -86,7 +96,9 @@ export class AgentImportCounterService {
     const delta = written - reservation.reserved;
     if (delta === 0) return;
     try {
-      await this.redis.eval(ADJUST, 1, reservation.key, String(delta));
+      // Without `until` (kept by a run from before it existed) the window is taken as its own.
+      const lasts = reservation.until === undefined ? '' : String(Math.max(0, reservation.until - Date.now()) + WINDOW_SLACK_MS);
+      await this.redis.eval(ADJUST, 1, reservation.key, String(delta), lasts);
     } catch (error) {
       // The window keeps the rows as loaded until it expires: never the other way.
       this.logger.error(`${reservation.key} could not be adjusted by ${delta}: ${(error as Error)?.message ?? error}`);

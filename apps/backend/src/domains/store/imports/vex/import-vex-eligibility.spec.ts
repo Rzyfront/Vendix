@@ -108,7 +108,25 @@ describe('ImportVexEligibility', () => {
 
     expect(await confirm(w, row)).toMatchObject({ status: 'queued' });
     expect(w.redis.values.get(KEY)).toBe(300);
-    expect(parseImportVexRowReservation(w.db.rows('import_runs', { id: run.id })[0].vex_row_reservation)).toEqual({ key: KEY, reserved: 300 });
+    expect(parseImportVexRowReservation(w.db.rows('import_runs', { id: run.id })[0].vex_row_reservation)).toMatchObject({ key: KEY, reserved: 300 });
+  });
+
+  it('Vex confirma 300, vuelve a «Lista» y la persona carga desde la pantalla: la conversación recupera las 300', async () => {
+    const w = world();
+    const { run } = await w.ready(customers(300));
+    await confirm(w, run);
+    const row = w.db.rows('import_runs', { id: run.id })[0];
+    Object.assign(row, { status: 'ready' });
+    expect(w.redis.values.get(KEY)).toBe(300);
+
+    // What the screen calls: no assistant, so no rule and no counter.
+    expect(await asUser(ANA, () => w.lifecycle.confirm(row.public_id as string, { revision: row.revision as number }))).toMatchObject({ status: 'queued' });
+    expect(await w.counter.used(1, 77)).toBe(0);
+    expect(parseImportVexRowReservation(w.db.rows('import_runs', { id: run.id })[0].vex_row_reservation)).toBeNull();
+    // And the end of that load does not take anything else away.
+    const { run: next } = await w.ready(products(300), { ...STOCK, column_map: fields('name', 'sku') });
+    expect(await confirm(w, next)).toMatchObject({ status: 'queued' });
+    expect(w.redis.values.get(KEY)).toBe(300);
   });
 
   it('una tabla de PDF sin encabezado va por enlace; ordenada en el Importador, se confirma en el chat', async () => {
@@ -126,7 +144,7 @@ describe('ImportVexEligibility', () => {
     const w = world();
     const { run, tableId } = await w.ready(customers(3), { column_map: fields('document_number') });
     await asUser(ANA, () =>
-      w.decisions.ensure(run, { kind: 'column', table_id: tableId, impact: 'low', options: [{ value: 'first_name', label: 'Nombre' }] } as any),
+      w.decisions.ensure(run as any, { kind: 'column', table_id: tableId, impact: 'low', options: [{ value: 'first_name', label: 'Nombre' }] } as any),
     );
     expect((await evaluate(w, run)).handoff).toBeNull();
   });
@@ -159,7 +177,7 @@ describe('ImportVexEligibility', () => {
     const { run } = await w.ready(customers(300));
     await confirm(w, run);
     const reservation = parseImportVexRowReservation(w.db.rows('import_runs', { id: run.id })[0].vex_row_reservation);
-    expect(reservation).toEqual({ key: KEY, reserved: 300 });
+    expect(reservation).toMatchObject({ key: KEY, reserved: 300 });
     const end = (status: any, applied_rows: number) =>
       w.counter.onRunFinished({ run_id: run.id as number, store_id: 1, status, applied_rows, vex_row_reservation: reservation });
     await end('completed', 280);
@@ -240,7 +258,7 @@ describe('ImportVexEligibility', () => {
       const w = world();
       const { run, tableId } = await w.ready(customers(3));
       const card = (kind: string, impact: string, value: string) =>
-        asUser(ANA, () => w.decisions.ensure(run, { kind, table_id: tableId, impact, options: [{ value, label: value }] } as any));
+        asUser(ANA, () => w.decisions.ensure(run as any, { kind, table_id: tableId, impact, options: [{ value, label: value }] } as any));
       const stock = await card('column_movement', 'high', 'initial_stock');
       const target = await card('target', 'low', 'customers');
       const c = controller(w);
