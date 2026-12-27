@@ -279,7 +279,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('todo cargó y 1 fila dejó un aviso: se lee y se puede descargar, sin contarla como error', async () => {
       await open(done({ tally: tallyOf(tableTally(10, { updated: 10 }, { loaded_with_notice: 1 })) }));
-      expect(part('loaded-with-notice')).toContain('1 fila se cargó con un aviso');
+      expect(part('loaded-with-notice')).toContain('1 fila quedó con un aviso');
       expect(part('loaded-with-notice')).toContain('«Descargar errores»');
       expect(stats().at(-1)).toContain('Por corregir0');
       expect(button('Reintentar filas con error')).toBeUndefined();
@@ -295,7 +295,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(button('Descargar errores')).toBeUndefined();
       fixture.destroy();
       await open(done({ detail_level: 'summary', tally: tallyOf(tableTally(10, { updated: 10 }, { loaded_with_notice: 2 })) }));
-      expect(part('loaded-with-notice')).toContain('2 filas se cargaron con un aviso');
+      expect(part('loaded-with-notice')).toContain('2 filas quedaron con un aviso');
       expect(part('loaded-with-notice')).not.toContain('Descargar errores');
       expect(button('Descargar errores')).toBeUndefined();
     });
@@ -306,6 +306,14 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       fixture.destroy();
       await open(done({ tally: tallyOf(tableTally(41, { existing: 40, excluded: 1 })) }));
       expect(part('subtitle')).toBe('');
+    });
+
+    it('solo cambiaba el impuesto y no se aprobó: lo dice, ofrece la descarga y no que todo ya estaba (u2-14)', async () => {
+      await open(done({ tally: tallyOf(tableTally(2, { unchanged: 2 }, { loaded_with_notice: 2 })) }));
+      expect(part('subtitle')).toBe('');
+      expect(part('loaded-with-notice')).toContain('2 filas quedaron con un aviso');
+      expect(part('loaded-with-notice')).toContain('Su impuesto no cambió porque lo aprueba el dueño o el contador');
+      expect(button('Descargar errores')).toBeDefined();
     });
 
     it('con posibles repetidos o clientes de otra tienda no dice que todo ya estaba', async () => {
@@ -320,7 +328,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     });
 
     it('la fila interrumpida dice su texto tal cual, no un error genérico', async () => {
-      const reason = 'Revisa este registro: la carga se interrumpió mientras se creaba';
+      const reason = 'Revisa este registro: la carga se interrumpió mientras se guardaba';
       rows = [{ locator: 'Hoja1', row_number: 7, outcome: 'error', failure_code: 'IMPORT_ROW_INTERRUPTED', reason }];
       await open(done());
       expect(part('reason')).toBe(reason);

@@ -44,6 +44,7 @@ import { IMPORT_MATCHED_OTHER_STORE } from '../match/import-existing.types';
 import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file-repeats';
 import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
+import { saysTaxNotApproved } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import {
@@ -698,7 +699,7 @@ export class ImportStagingValidationService {
       const next: ImportShownChanges = { ...rest, count, ...(stock ? { stock } : {}), ...(note ? { stock_note: { code: note.code, message: note.message } } : {}) };
       const own = new Set<string>([IMPORT_CHOICE_CODES.nothing, ...(stock_note ? [stock_note.code] : [])]);
       const prior = (Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : []).filter((i) => !own.has(i.code));
-      const same = shown.changes.length === 0 && !stock && !shown.creates?.length;
+      const same = shown.changes.length === 0 && !stock && !shown.creates?.length && !saysTaxNotApproved(prior);
       const errors = [...prior, ...(same ? [NOTHING_TO_CHANGE_ISSUE] : []), ...(note ? [note] : [])];
       const raw = { ...readRaw(row.raw), shown: next };
       Object.assign(row, { raw });
@@ -1586,7 +1587,14 @@ export class ImportStagingValidationService {
       const failed = found.some((i) => i.severity === 'error');
       const { issues: _issues, ...shown } = plan ?? { changes: [], issues: [] };
       // A quantity may still change its stock: `syncCounts` says whether it does.
-      const same = !!plan && shown.changes.length === 0 && !shown.count && !shown.creates?.length && row.matched_by !== IMPORT_MATCHED_OTHER_STORE;
+      // A tax the person may not change is not «lo mismo que ya tienes».
+      const same =
+        !!plan &&
+        shown.changes.length === 0 &&
+        !shown.count &&
+        !shown.creates?.length &&
+        row.matched_by !== IMPORT_MATCHED_OTHER_STORE &&
+        !saysTaxNotApproved(found);
       const { stock_note } = shown;
       if (stock_note) found.push({ field: 'stock_quantity', ...stock_note, severity: 'warning' });
       return {

@@ -531,10 +531,13 @@ export const IMPORT_APPLY_TABLE_ROLLED_BACK: ImportApplyRowError = {
   message: 'No se cargó: esta tabla se carga completa o nada, y otra fila tuvo error.',
 };
 
-/** Rows of an interrupted page whose record is not whole, changed or cannot be told apart (§13.4). */
+/**
+ * Rows of an interrupted page whose record is not whole, changed or cannot be
+ * told apart (§13.4): it may be a new one or one the store already had.
+ */
 export const IMPORT_APPLY_INTERRUPTED: ImportApplyRowError = {
   code: 'IMPORT_ROW_INTERRUPTED',
-  message: 'Revisa este registro: la carga se interrumpió mientras se creaba',
+  message: 'Revisa este registro: la carga se interrumpió mientras se guardaba',
 };
 
 /** Rows of an all-or-nothing table whose writer rejected the whole table. */

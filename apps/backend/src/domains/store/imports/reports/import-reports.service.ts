@@ -4,12 +4,12 @@ import { buildReportFilename } from '@common/reports/report-response.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
-import type { FieldSpec, ImportTargetKey } from '../contracts/imports-contract';
+import type { FieldSpec, ImportRowOutcome, ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
-import { LOADED_NOTICES, LOADED_OUTCOMES, isLoadedNotice } from '../outcomes/import-loaded-notices';
+import { LOADED_NOTICES, LOADED_OUTCOMES, NOTICED_OUTCOMES, handwrittenReached, isLoadedNotice } from '../outcomes/import-loaded-notices';
 import { IMPORT_EXCLUSION_CODES, type ImportExclusionCode } from '../outcomes/import-row-outcomes.types';
 import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
@@ -43,6 +43,8 @@ interface ReportTable {
   table_key: string;
   locator: string | null;
   target_key: string | null;
+  status: string;
+  apply_cursor: unknown;
 }
 
 interface ReportScope {
@@ -259,10 +261,10 @@ export class ImportReportsService {
             ],
             ...(lastId !== null ? { id: { gt: lastId } } : {}),
           },
-          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true, action: true, status: true },
+          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true, action: true, status: true, matched_by: true, existing_choice: true },
           orderBy: { id: 'asc' },
           take: IMPORT_REPORT_PAGE_SIZE,
-        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean; action: string | null; status: string }[];
+        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean; action: string | null; status: string; matched_by: string | null; existing_choice: string | null }[];
         const noticed = run.undo_until
           ? page.filter((row) => Array.isArray(row.errors) && row.errors.some((issue) => isRecord(issue) && isLoadedNotice(issue)))
           : [];
@@ -275,7 +277,7 @@ export class ImportReportsService {
           for (const issue of staged.errors) {
             if (!isRecord(issue)) continue;
             const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
-            const notice = loaded.has(staged.id) && isLoadedNotice(issue);
+            const notice = isLoadedNotice(issue) ? loaded.get(staged.id) : undefined;
             const leftOut = staged.action === 'skip' && LEFT_OUT_CODES.includes(issue.code as ImportExclusionCode);
             if (issue.severity === 'warning' && !withoutStock && !notice && !leftOut) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
@@ -297,7 +299,7 @@ export class ImportReportsService {
               textCell(
                 withoutStock
                   ? staged.action === 'update' ? 'Ya existía: sin su inventario' : 'Creado sin inventario'
-                  : notice ? 'Cargada con aviso' : staged.excluded || leftOut ? 'Excluida' : 'Con error',
+                  : notice ? (notice === 'changed' ? 'Cargada con aviso' : 'Sin cambios, con aviso') : staged.excluded || leftOut ? 'Excluida' : 'Con error',
               ),
             ]);
           }
@@ -320,38 +322,44 @@ export class ImportReportsService {
   }
 
   /**
-   * Of `rows`, the ones this load wrote. What it did not reach, or left as it
-   * was, still carries the notice of «Revisar» and is not one of them. A row
-   * written by hand has no result of its own (it is not of the file): its item says it.
+   * Of `rows`, the ones this load wrote (`changed`) or reached and left as they
+   * were (`same`): the ones the result counts (`loadedNotices`). What it did
+   * not reach still carries the notice of «Revisar» and is not one of them. A
+   * row written by hand has no result of its own (it is not of the file): its
+   * item says it, or that the load went past it.
    */
   private async loadedRows(
     run: StagingRunRecord,
-    rows: readonly { id: bigint; table_id: bigint; row_ref: string; row_number: number }[],
+    rows: readonly (Parameters<typeof handwrittenReached>[0] & { table_id: bigint; row_ref: string; row_number: number })[],
     tables: ReadonlyMap<string, ReportTable>,
-  ): Promise<Set<bigint>> {
-    if (rows.length === 0) return new Set();
+  ): Promise<Map<bigint, 'changed' | 'same'>> {
+    if (rows.length === 0) return new Map();
     const [outcomes, items] = (await Promise.all([
       this.prisma.import_row_outcomes.findMany({
         where: {
           run_id: run.id,
           store_id: run.store_id,
-          outcome: { in: [...LOADED_OUTCOMES] },
           row_number: { in: [...new Set(rows.map((row) => row.row_number))] },
         },
-        select: { source_id: true, table_key: true, row_number: true },
+        select: { source_id: true, table_key: true, row_number: true, outcome: true },
       }),
       this.prisma.import_run_items.findMany({
         where: { run_id: run.id, store_id: run.store_id, row_ref: { in: rows.map((row) => row.row_ref) } },
         select: { table_id: true, row_ref: true },
       }),
-    ])) as [{ source_id: number; table_key: string; row_number: number }[], { table_id: bigint; row_ref: string | null }[]];
-    const byResult = new Set(outcomes.map((o) => `${o.source_id}:${o.table_key}:${o.row_number}`));
+    ])) as [{ source_id: number; table_key: string; row_number: number; outcome: ImportRowOutcome }[], { table_id: bigint; row_ref: string | null }[]];
+    const byResult = new Map(outcomes.map((o) => [`${o.source_id}:${o.table_key}:${o.row_number}`, o.outcome]));
     const byItem = new Set(items.map((item) => `${item.table_id}:${item.row_ref}`));
-    const wrote = (row: (typeof rows)[number]): boolean => {
-      const table = tables.get(String(row.table_id));
-      return (!!table && byResult.has(`${table.source_id}:${table.table_key}:${row.row_number}`)) || byItem.has(`${row.table_id}:${row.row_ref}`);
-    };
-    return new Set(rows.filter(wrote).map((row) => row.id));
+    return new Map(
+      rows.flatMap((row): [bigint, 'changed' | 'same'][] => {
+        const table = tables.get(String(row.table_id));
+        const outcome = table && byResult.get(`${table.source_id}:${table.table_key}:${row.row_number}`);
+        if (byItem.has(`${row.table_id}:${row.row_ref}`) || (outcome && LOADED_OUTCOMES.includes(outcome))) return [[row.id, 'changed']];
+        // One written by hand may take the number of a row of the file that was discarded.
+        const reached = outcome && outcome !== 'discarded' ? NOTICED_OUTCOMES.includes(outcome) : !!table && handwrittenReached(row, table);
+        return reached ? [[row.id, 'same']] : [];
+      }),
+    );
   }
 
   /**
@@ -404,7 +412,7 @@ export class ImportReportsService {
     const granted = ctx.permissions ?? [];
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, store_id: run.store_id },
-      select: { id: true, source_id: true, table_key: true, locator: true, target_key: true },
+      select: { id: true, source_id: true, table_key: true, locator: true, target_key: true, status: true, apply_cursor: true },
       orderBy: [{ apply_order: 'asc' }, { id: 'asc' }],
     })) as ReportTable[];
     const allowed: ReportTable[] = [];

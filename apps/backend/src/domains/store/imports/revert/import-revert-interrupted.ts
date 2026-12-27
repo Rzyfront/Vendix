@@ -281,6 +281,12 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
           message: 'la carga se interrumpió antes de registrarlo',
         })),
       );
+      await this.repo.addRowNotices(
+        tx,
+        run.store_id,
+        run.id,
+        results.flatMap((result) => (result.notices ?? []).map((issue) => ({ row_id: Number(result.row_id), issue }))),
+      );
       await saveLoadedRows(tx, run, table.id, loaded);
     }
     await this.repo.markRowErrors(

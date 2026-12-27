@@ -166,8 +166,8 @@ export const IMPORT_APPLY_COPY = {
       ? '1 cantidad es de un producto que ya existe: su inventario no cambia. Para que quede la de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar'
       : `${importThousands(n)} cantidades son de productos que ya existen: su inventario no cambia. Para que queden las de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar`,
 
-  // Loaded, with something left to check
-  loadedWithNotice: (n: number): string => plural(n, 'fila se cargó con un aviso', 'filas se cargaron con un aviso'),
+  // Loaded, or left as it was, with something left to check
+  loadedWithNotice: (n: number): string => plural(n, 'fila quedó con un aviso', 'filas quedaron con un aviso'),
   loadedWithNoticeText: 'Su impuesto no cambió porque lo aprueba el dueño o el contador, o su NIT ya lo tiene otro proveedor',
   loadedWithNoticeFile: 'Mira cuáles son en «Descargar errores»',
 

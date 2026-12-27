@@ -298,7 +298,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     (await db().import_tables.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } })).map((t: any) => t.page_mark);
   const errorsOf = async (job: ImportApplyJobData): Promise<Record<number, string>> =>
     Object.fromEntries((await rowsOf(job)).filter((r) => r.status === 'error').map((r) => [r.row_number, r.errors.at(-1).message]));
-  const REVIEW = 'Revisa este registro: la carga se interrumpió mientras se creaba';
+  const REVIEW = 'Revisa este registro: la carga se interrumpió mientras se guardaba';
 
   const productsOf = (store: SpecStore, rows: Data[]): Promise<any[]> =>
     db().products.findMany({
@@ -1412,6 +1412,9 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         const { page_mark } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
         const marked = new Set<number>(page_mark.updates);
         expect(marked.size).toBeGreaterThanOrEqual(2);
+        // The suppliers were in the store: the notice does not say they were being created.
+        expect(Object.values(await errorsOf(job)).filter((message) => message === REVIEW)).toHaveLength(marked.size);
+        expect(REVIEW).toContain('mientras se guardaba');
         for (const row of await rowsOf(job)) {
           const { code } = row.errors.at(-1);
           expect([row.row_number, code]).toEqual([row.row_number, marked.has(Number(row.id)) ? 'IMPORT_ROW_INTERRUPTED' : 'SYS_FORBIDDEN_001']);
@@ -1447,6 +1450,89 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         const [item] = await itemsOf(job, 'products');
         expect(item).toMatchObject({ action: 'updated', entity_id: product.id, before: { name: `Vieja ${tag}` }, after: { name: `Nueva ${tag}` } });
         expect((await itemsOf(job, 'product_variants')).map((i) => i.action)).toEqual(['created']);
+      });
+
+      describe('the tax of the products of a cut page (u2-14)', () => {
+        const TAX = 'tax_not_approved';
+        /** All the load asks for (the sheet has a stock column), without approving taxes. */
+        const LOADS = ['store:imports:use', 'store:products:create', 'store:products:update', 'store:inventory:adjustments:create'];
+        async function taxed(store: SpecStore) {
+          const settings = { fiscal_data: { tax_regime: 'COMUN', tax_responsibilities: ['O-48'] } };
+          await db().store_settings.upsert({ where: { store_id: store.store_id }, create: { store_id: store.store_id, settings }, update: { settings } });
+          const tag = uid();
+          const make = (name: string, tax_type: string, rate: number) =>
+            db().tax_categories.create({
+              data: { store_id: store.store_id, organization_id: store.organization_id, name: `${name} ${tag}`, tax_type, tax_rates: { create: { store_id: store.store_id, name, rate } } },
+            });
+          return { inc: await make('INC', 'inc', 0.08), iva: await make('IVA', 'iva', 0.19) };
+        }
+        /** Products with INC, excluded of IVA, and a sheet that gives each a new price and the IVA; cut after the writer. */
+        async function cutTaxes(store: SpecStore, n: number, permissions: typeof granted) {
+          const { inc, iva } = await taxed(store);
+          const tag = uid();
+          const old: any[] = [];
+          for (let i = 1; i <= n; i += 1) {
+            old.push(
+              await db().products.create({
+                data: {
+                  store_id: store.store_id, name: `Con impuesto ${tag} ${i}`, slug: `imp-${tag}-${i}`.toLowerCase(), sku: `I-${tag}-${i}`, base_price: 1_000, state: 'active',
+                  iva_excluded: true, product_tax_assignments: { create: { tax_category_id: inc.id, is_inclusive: true } },
+                },
+              }),
+            );
+          }
+          const job = await createRun(store, [{ target: 'products', rows: old.map((p) => ({ name: p.name, sku: p.sku, base_price: 2_000, tax_category_names: iva.name })) }]);
+          await db().import_tables.updateMany({ where: { run_id: job.run_id }, data: { movement: 'upsert', row_ledger: { received: n, first_row: 1, last_row: n, discarded: [] } } });
+          for (const [i, row] of (await rowsOf(job)).entries()) await db().import_staging_rows.update({ where: { id: row.id }, data: { action: 'update', existing_id: old[i].id } });
+          granted = permissions;
+          await kill(store, job, 'products', 'writer');
+          expect(await reconcile(store, job)).toBe('partial');
+          return { job, old, inc, iva };
+        }
+        const close = (store: SpecStore, job: ImportApplyJobData) =>
+          inStore(store, () => control().closePartial({ id: job.run_id, store_id: store.store_id }, 'auto_closed', at(8)));
+        const taxOf = async (id: number) => {
+          const found = await db().products.findUniqueOrThrow({ where: { id }, include: { product_tax_assignments: true } });
+          return [Number(found.base_price), found.iva_excluded, found.product_tax_assignments.map((t: any) => t.tax_category_id)];
+        };
+        const noticed = async (job: ImportApplyJobData) => (await runOf(job)).tally.total.loaded_with_notice ?? 0;
+        /** The notices the close writes, before the staging goes. */
+        const watchNotices = () => {
+          const spy = jest.spyOn(ImportApplyRepository.prototype, 'addRowNotices');
+          return () => spy.mock.calls.flatMap(([, storeId, , notices]) => notices.filter(({ issue }) => issue.code === TAX).map(({ row_id, issue }) => [storeId, row_id, issue.message]));
+        };
+
+        it('without the permission: adopted as updated, with the same notice the page nobody cut leaves', async () => {
+          const { job, old, inc } = await cutTaxes(a, 2, LOADS);
+          const other = await cutTaxes(b, 1, LOADS);
+          const [first, second] = await rowsOf(job);
+          // «Revisar» had already told the second one: it is not said twice.
+          await db().import_staging_rows.update({ where: { id: second.id }, data: { errors: [{ code: TAX, severity: 'warning', message: 'ya' }] } });
+          const said = watchNotices();
+          expect(await close(a, job)).toBe(true);
+          expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated', 'updated']);
+          expect(await Promise.all(old.map((p) => taxOf(p.id)))).toEqual(old.map(() => [2_000, true, [inc.id]]));
+          expect(said()).toEqual([[a.store_id, Number(first.id), 'El impuesto no cambió: lo aprueba el dueño o el contador']]);
+          expect(await noticed(job)).toBe(2);
+          expect([(await runOf(other.job)).status, (await rowsOf(other.job)).flatMap((r) => r.errors ?? [])]).toEqual(['partial', []]);
+        });
+
+        it('with the permission the tax did change, and nothing says otherwise', async () => {
+          const { job, old, iva } = await cutTaxes(a, 1, 'all');
+          const said = watchNotices();
+          expect(await close(a, job)).toBe(true);
+          expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated']);
+          expect(await taxOf(old[0].id)).toEqual([2_000, false, [iva.id]]);
+          expect([said(), await noticed(job)]).toEqual([[], 0]);
+        });
+
+        it('somebody changed «Excluido de IVA» after the cut: that product is left to check, never adopted', async () => {
+          const { job, old } = await cutTaxes(a, 2, LOADS);
+          await db().products.update({ where: { id: old[1].id }, data: { iva_excluded: false } });
+          expect(await close(a, job)).toBe(true);
+          expect((await outcomesOf(job)).map(([, ...rest]) => rest)).toEqual([['updated', null], ['error', 'IMPORT_ROW_INTERRUPTED']]);
+          expect((await itemsOf(job, 'products')).map((i) => i.entity_id)).toEqual([old[0].id]);
+        });
       });
     });
   });

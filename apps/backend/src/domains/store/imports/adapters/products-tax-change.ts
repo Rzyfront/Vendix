@@ -7,7 +7,7 @@ import {
   type ProductTaxChangeVia,
   type ProductTaxState,
 } from '../../products/services/product-tax-change.util';
-import { TAX_APPROVE_PERMISSION } from '../../products/tax-review/product-tax-approval';
+import { TAX_APPROVE_PERMISSION, canApproveTaxesInContext } from '../../products/tax-review/product-tax-approval';
 import type { ImportApplyPageCtx } from '../apply/import-apply.types';
 import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import type { ImportRowIssue } from '../contracts/imports-contract';
@@ -26,13 +26,24 @@ export const TAX_NOT_APPROVED: ImportRowIssue = {
   field: TAX_FIELD,
   code: 'tax_not_approved',
   message: 'El impuesto no cambió: lo aprueba el dueño o el contador',
-  // Only the download shows it: a permission given later asks for a new review.
+  // Only the download shows it; «Revisar» says it to who may approve it (`taxIssueForReader`).
   suggestion: 'Si ya puedes aprobar impuestos, vuelve a subir la fila y revísala de nuevo',
   severity: 'warning',
 };
 
 /** «Excluido de IVA» as one more tax of the before and after. */
 export const IVA_EXCLUDED_LABEL = 'Excluido de IVA';
+
+/**
+ * The notice for somebody who may approve taxes and opens a row reviewed
+ * without that permission: the load never changes that tax on its own.
+ */
+export const TAX_REVIEWED_WITHOUT_APPROVER =
+  'El impuesto no cambió: esta fila se revisó sin permiso para aprobarlo. Tú sí puedes: sube solo estas filas en una importación nueva y el impuesto cambiará';
+
+/** An issue of the row as the person who opens «Revisar» reads it. */
+export const taxIssueForReader = <T extends { code: string; message: string }>(issue: T): T =>
+  issue.code === TAX_NOT_APPROVED.code && canApproveTaxesInContext() ? { ...issue, message: TAX_REVIEWED_WITHOUT_APPROVER } : issue;
 
 export const saysTaxNotApproved = (issues: readonly { code?: unknown }[] | null | undefined): boolean =>
   !!issues?.some((issue) => issue.code === TAX_NOT_APPROVED.code);

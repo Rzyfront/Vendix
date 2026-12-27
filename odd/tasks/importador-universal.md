@@ -3092,7 +3092,7 @@ El contador de la barra y «Necesitamos N decisiones» cuentan solo las `open`. 
 | Nada por cargar (Revisar) | «No hay registros nuevos por cargar: <40 ya existen · 100 fuera de alcance>. Guarda el archivo para conservarlo completo» · primaria «Guardar archivo» |
 | Guardar sin cargar | Modal: «¿Guardar el archivo?» · «No se crea ni se cambia ningún registro» · resultado: «Archivo guardado. No se cargó ningún registro», con el recuento y «Descargar archivo original» |
 | Reintento | «Reintento de la importación #N» · original ya eliminado: «El archivo original ya se eliminó. Puedes cargar estas filas, pero no quedará copia» |
-| Carga interrumpida, registro dudoso | «Revisa este registro: la carga se interrumpió mientras se creaba» |
+| Carga interrumpida, registro dudoso | «Revisa este registro: la carga se interrumpió mientras se guardaba» |
 | Tabla fuera de alcance | «Se podrá cargar en la próxima versión. Tu archivo queda guardado.» |
 | Hoja oculta | «Hoja oculta: no se carga. Si la necesitas, muéstrala en Excel y vuelve a subir el archivo» |
 | SKU o código tomado de otro dato | «Usamos el código de barras como SKU» · «Usamos el NIT como código del proveedor» |
