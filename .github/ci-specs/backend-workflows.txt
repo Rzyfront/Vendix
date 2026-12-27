@@ -380,6 +380,7 @@ src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
 src/domains/store/reservations/booking-order-paid.util.spec.ts
 src/domains/store/reservations/order-line-bookings.service.spec.ts
+src/domains/store/reservations/providers/providers.service.spec.ts
 src/domains/store/reservations/rental-prepay/rental-prepay.service.spec.ts
 src/domains/store/reservations/reservation-deposits.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
