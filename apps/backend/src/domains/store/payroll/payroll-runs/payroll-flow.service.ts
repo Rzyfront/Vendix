@@ -215,6 +215,9 @@ const withholdingsPendingWarning = (problem: string) =>
 /** QUI-1417: same, when it was the DIAN acceptance that should record it. */
 const withholdingsPendingOnDianWarning = (problem: string) =>
   `La DIAN aceptó la nómina, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} ${WITHHOLDINGS_RETRY_ES}`;
+/** QUI-1417: same, for a run sent before the cutoff: paying does not retry it. */
+const withholdingsFailedOnDianWarning = (problem: string) =>
+  `La DIAN aceptó la nómina, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} La retención de esta nómina debe sumarla tu contador al presentar la declaración.`;
 /**
  * QUI-1417: accepted by DIAN before the tracking cutoff (or the cutoff cannot
  * be read): it may be recorded without the marker, so it is not repeated.
@@ -1085,8 +1088,8 @@ export class PayrollFlowService {
 
   /**
    * QUI-1417: books the withholding when DIAN accepts the run and returns the
-   * notices for the person, if it could not. An already paid run has no later
-   * retry.
+   * notices for the person, if it could not. An already paid run, or one sent
+   * before the tracking cutoff, has no later retry.
    */
   private async bookWithholdingsOnDianAcceptance(
     run: any,
@@ -1097,10 +1100,11 @@ export class PayrollFlowService {
       previous_dian_status,
     );
     if (!problem) return [];
+    if (run.status === 'paid') return [withholdingsFailedOnPayWarning(problem)];
     return [
-      run.status === 'paid'
-        ? withholdingsFailedOnPayWarning(problem)
-        : withholdingsPendingOnDianWarning(problem),
+      (await this.wasSentAfterWithholdingsCutoff(run))
+        ? withholdingsPendingOnDianWarning(problem)
+        : withholdingsFailedOnDianWarning(problem),
     ];
   }
 
@@ -1680,6 +1684,22 @@ export class PayrollFlowService {
   }
 
   /**
+   * An approved run of a store that does not transmit already booked its
+   * expense and withholdings; cancelling it would leave them orphaned.
+   */
+  private assertNotBooked(run: {
+    accounting_entry_id: number | null;
+    applied_rules: unknown;
+  }): void {
+    const rules = run.applied_rules as Record<string, unknown> | null;
+    if (!run.accounting_entry_id && !rules?.[WITHHOLDINGS_BOOKED_KEY]) return;
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_STATUS_001,
+      'Esta nómina ya está registrada en contabilidad (gasto y retenciones), por eso no se puede cancelar. Márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
+    );
+  }
+
+  /**
    * Cancel a payroll run.
    * Transitions: draft/calculated/approved -> cancelled
    */
@@ -1689,17 +1709,7 @@ export class PayrollFlowService {
     this.validateTransition(run.status, 'cancelled');
     this.assertNotSending(run);
 
-    // An approved run of a store that does not transmit already booked its
-    // expense and withholdings; cancelling it would leave them orphaned.
-    if (
-      run.accounting_entry_id ||
-      (run.applied_rules as any)?.[WITHHOLDINGS_BOOKED_KEY]
-    ) {
-      throw new VendixHttpException(
-        ErrorCodes.PAYROLL_STATUS_001,
-        'Esta nómina ya está registrada en contabilidad (gasto y retenciones), por eso no se puede cancelar. Márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
-      );
-    }
+    this.assertNotBooked(run);
 
     // A cancelled run takes no adjustment notes, and the payroll made instead
     // would declare the same month twice.
@@ -1710,8 +1720,20 @@ export class PayrollFlowService {
       );
     }
 
-    const updated = await this.updateUnchangedRun(this.prisma, run, {
-      status: 'cancelled',
+    const updated = await this.prisma.$transaction(async (tx: any) => {
+      // QUI-1417: same locks, in the same order, as `revertApproval`. An
+      // accrual or a withholding being booked right now (a payment at the same
+      // time) finishes first and is seen here; one that arrives later finds
+      // the run cancelled and books no withholding.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${run.id}::integer)`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY}::integer, ${run.id}::integer)`;
+      const current = await tx.payroll_runs.findFirst({
+        where: { id: run.id },
+        select: { accounting_entry_id: true, applied_rules: true },
+      });
+      if (current) this.assertNotBooked(current);
+
+      return this.updateUnchangedRun(tx, run, { status: 'cancelled' });
     });
 
     // Release any novelties attached to this run back to pending so they

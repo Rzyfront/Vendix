@@ -1,6 +1,6 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import type { Observable } from 'rxjs';
+import { firstValueFrom, type Observable } from 'rxjs';
 
 import {
   AlertBannerComponent,
@@ -24,6 +24,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
 import { OrganizationStoresService } from '../../stores/services/organization-stores.service';
+import { PENDING_WITHHOLDINGS_CONFIRM } from '../../../store/payroll/constants/pending-withholdings';
 import { OrgFiscalPlanNoticeComponent } from '../../shared/components/org-fiscal-plan-notice.component';
 import { OrgPayrollNavComponent } from '../components/org-payroll-nav.component';
 import { OrgPayrollRunCreateModalComponent } from '../components/org-payroll-run-create-modal.component';
@@ -238,6 +239,24 @@ type RunAction = 'calculate' | 'approve' | 'mark-paid' | 'cancel' | 'send';
             </app-alert-banner>
           }
 
+          @if (run.withholdings_pending) {
+            <app-alert-banner
+              variant="warning"
+              heading="La retención de esta nómina no llegó a la declaración de retenciones"
+              class="block mt-3"
+              data-testid="org-withholdings-not-recorded"
+            >
+              @if (run.status === 'paid') {
+                La nómina ya está pagada y no se vuelve a intentar: tu contador debe sumarla al presentar la declaración.
+              } @else {
+                Antes de marcarla como pagada, revisa que haya un solo concepto activo «Salarios y pagos laborales», tipo
+                «Retefuente» y aplica a «Otros», en Contabilidad → Retenciones y declaraciones → Tipos de retención. El
+                código es libre y la tasa no cambia lo ya retenido. Se vuelve a intentar al marcarla como pagada y quedará
+                en la declaración del mes en que se registre.
+              }
+            </app-alert-banner>
+          }
+
           @if (run.store_breakdown; as breakdown) {
             @if (breakdown.pending.length) {
               <app-alert-banner variant="warning" heading="Pendientes" class="block mt-3">
@@ -422,7 +441,12 @@ export class OrgPayrollRunsComponent {
     return [
       act('Calcular', 'calculator', 'calculate', ['draft']),
       act('Aprobar', 'check', 'approve', ['calculated']),
-      act('Transmitir a la DIAN', 'send', 'send', ['approved', 'paid']),
+      {
+        ...act('Transmitir a la DIAN', 'send', 'send', []),
+        // QUI-1417: only with electronic payroll enabled, like the store.
+        show: (row: OrgPayrollRun) =>
+          row.can_transmit === true && ['approved', 'paid'].includes(row.status),
+      },
       act('Marcar pagada', 'banknote', 'mark-paid', ['approved', 'sent', 'accepted']),
       {
         label: 'Regularizar retención',
@@ -610,17 +634,22 @@ export class OrgPayrollRunsComponent {
       });
       if (!ok) return;
     }
+    if (kind === 'mark-paid' && !(await this.confirmPendingWithholdings(run.id))) return;
     this.saving.set(true);
-    const request$: Observable<{ data: unknown }> =
+    const request$: Observable<{ data: OrgPayrollRun | OrgDianSendResult }> =
       kind === 'send' ? this.api.sendRun(run.id) : this.api.runAction(run.id, kind);
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
         this.saving.set(false);
+        const warnings = res.data?.accounting_warnings ?? [];
         if (kind === 'send') {
           this.lastSend.set(res.data as OrgDianSendResult);
           this.toast.success('Nómina enviada a la DIAN.');
-        } else {
+        } else if (!warnings.length) {
           this.toast.success('Listo.');
+        }
+        for (const warning of warnings) {
+          this.toast.warning(warning, 'Revisa la contabilidad', 12000);
         }
         this.load();
         this.refreshSelected(run.id, kind === 'send' ? (res.data as OrgDianSendResult) : null);
@@ -630,6 +659,22 @@ export class OrgPayrollRunsComponent {
         this.toast.error(this.errors.humanize(err, 'No se pudo completar la acción.'));
       },
     });
+  }
+
+  /**
+   * QUI-1417: like the store, paying with the withholding still pending needs
+   * a confirmation. The list does not carry it: the run is read again, and it
+   * is not paid if that fails.
+   */
+  private async confirmPendingWithholdings(id: number): Promise<boolean> {
+    try {
+      const { data } = await firstValueFrom(this.api.getRun(id));
+      if (!data.withholdings_pending) return true;
+    } catch (err) {
+      this.toast.error(this.errors.humanize(err, 'No se pudo revisar la nómina antes de pagarla.'));
+      return false;
+    }
+    return this.dialog.confirm(PENDING_WITHHOLDINGS_CONFIRM);
   }
 
   private refreshSelected(id: number, send: OrgDianSendResult | null): void {

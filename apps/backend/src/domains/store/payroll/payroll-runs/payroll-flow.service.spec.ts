@@ -738,6 +738,42 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['the withholding', { applied_rules: { withholdings_booked: true } }],
+      ['the expense', { accounting_entry_id: 321 }],
+    ])('QUI-1417: a payment that booked %s while cancelling stops the cancellation', async (_what, booked) => {
+      const read = withRetention({ status: 'approved', accounting_entry_id: null, applied_rules: {} });
+      const { service, prisma } = createService(read);
+      prisma.payroll_runs.findFirst
+        .mockResolvedValueOnce(read)
+        .mockResolvedValueOnce({ ...read, ...booked });
+
+      await expect(
+        RequestContextService.run(ctx, () => service.cancel(read.id)),
+      ).rejects.toThrow(/no se puede cancelar/);
+
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      // Waits for both bookings before reading the run again.
+      expect(prisma.$executeRaw.mock.calls.map(([, ...v]: any[]) => v)).toEqual([
+        [471207, 50],
+        [471209, 50],
+      ]);
+      expect(prisma.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
+        prisma.payroll_runs.findFirst.mock.invocationCallOrder[1],
+      );
+    });
+
+    it('QUI-1417: an approved run with nothing booked is still cancelled', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: null, applied_rules: {} });
+      const { service } = createService(run);
+      (service as any).calculation_service = { revertAdvanceDeductions: jest.fn() };
+
+      const cancelled = await RequestContextService.run(ctx, () => service.cancel(run.id));
+
+      expect(cancelled.status).toBe('cancelled');
+      expect((service as any).calculation_service.revertAdvanceDeductions).toHaveBeenCalledWith(50);
+    });
+
     it('a transmitting store without prior accrual still emits dian_accepted once with its withholding', async () => {
       const run = withRetention({ status: 'approved' });
       const { service, eventEmitter, prisma } = createService(run);
@@ -1209,6 +1245,20 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         expect(view.accounting_warnings).toEqual([
           expect.stringContaining('Falta el concepto'),
         ]);
+      });
+
+      it.each([
+        ['después del corte promete otro intento', '2026-05-03', 'Se vuelve a intentar'],
+        ['antes del corte pide sumarla al contador', '2025-12-01', 'debe sumarla tu contador'],
+      ])('aceptada tarde, enviada %s', async (_case, sent_at, text) => {
+        const run = accepted({ sent_at: new Date(sent_at) });
+        const { service, prisma } = createService(run, null, fullPlan(), { id: 1 });
+        prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+        await expect(
+          RequestContextService.run(ctx, () =>
+            (service as any).bookWithholdingsOnDianAcceptance(run, 'pending'),
+          ),
+        ).resolves.toEqual([expect.stringContaining(text)]);
       });
     });
   });

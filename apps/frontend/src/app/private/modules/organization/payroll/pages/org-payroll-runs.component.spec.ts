@@ -1,6 +1,6 @@
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { OrgPayrollRunsComponent } from './org-payroll-runs.component';
 import {
@@ -42,6 +42,8 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
       'getRun',
       'listWithholdingsPending',
       'regularizeWithholdings',
+      'runAction',
+      'sendRun',
     ]);
     api.listRuns.and.returnValue(of({ success: true, data: [], meta: { total: 0, total_pages: 0 } }));
     api.listWithholdingsPending.and.returnValue(
@@ -61,7 +63,7 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
     api.getRun.and.returnValue(of({ success: true, data: {} as OrgPayrollRun }));
     const dialog = jasmine.createSpyObj<DialogService>('DialogService', ['prompt', 'confirm']);
     dialog.prompt.and.resolveTo(promptAnswer.note);
-    const toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+    const toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -139,5 +141,88 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
     const { component, api } = setup(['organization:payroll:runs:manage'], { note: undefined });
     await component.regularize({ id: 1, payroll_number: 'NOM-1' });
     expect(api.regularizeWithholdings).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1417: the withholding that could not be recorded', () => {
+    const row = (extra: Partial<OrgPayrollRun> = {}) =>
+      ({ id: 7, payroll_number: 'NOM-7', status: 'approved', ...extra }) as OrgPayrollRun;
+    const manage = () => setup(['organization:payroll:runs:manage']);
+    const click = async (
+      { component, fixture }: ReturnType<typeof setup>,
+      label: string,
+      run: OrgPayrollRun,
+    ) => {
+      component.actions().find((a) => a.label === label)!.action!(run);
+      await fixture.whenStable();
+    };
+
+    it('approving shows what is missing instead of «Listo.»', async () => {
+      const page = manage();
+      page.api.runAction.and.returnValue(
+        of({ success: true, data: row({ accounting_warnings: ['Falta el concepto'] }) }),
+      );
+      await click(page, 'Aprobar', row({ status: 'calculated' }));
+      expect(page.toast.warning).toHaveBeenCalledWith(
+        'Falta el concepto',
+        'Revisa la contabilidad',
+        12000,
+      );
+      expect(page.toast.success).not.toHaveBeenCalled();
+    });
+
+    it('asks before paying while it is pending, and going back does not pay', async () => {
+      const page = manage();
+      page.api.getRun.and.returnValue(
+        of({ success: true, data: row({ withholdings_pending: true }) }),
+      );
+      page.api.runAction.and.returnValue(of({ success: true, data: row({ status: 'paid' }) }));
+
+      page.dialog.confirm.and.resolveTo(false);
+      await click(page, 'Marcar pagada', row());
+      expect(page.dialog.confirm).toHaveBeenCalledTimes(1);
+      expect(page.api.runAction).not.toHaveBeenCalled();
+
+      page.dialog.confirm.and.resolveTo(true);
+      await click(page, 'Marcar pagada', row());
+      expect(page.api.runAction).toHaveBeenCalledOnceWith(7, 'mark-paid');
+    });
+
+    it('pays without asking when nothing is pending, and never unchecked', async () => {
+      const page = manage();
+      page.api.getRun.and.returnValue(of({ success: true, data: row() }));
+      page.api.runAction.and.returnValue(of({ success: true, data: row({ status: 'paid' }) }));
+      await click(page, 'Marcar pagada', row());
+      expect(page.dialog.confirm).not.toHaveBeenCalled();
+      expect(page.api.runAction).toHaveBeenCalledTimes(1);
+      expect(page.toast.success).toHaveBeenCalledWith('Listo.');
+
+      page.api.getRun.and.returnValue(throwError(() => new Error('offline')));
+      await click(page, 'Marcar pagada', row());
+      expect(page.api.runAction).toHaveBeenCalledTimes(1);
+      expect(page.toast.error).toHaveBeenCalled();
+    });
+
+    it('the open run keeps saying it', async () => {
+      const page = manage();
+      page.component.selected.set(row({ withholdings_pending: true }));
+      await page.fixture.whenStable();
+      const notice = () =>
+        (page.fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="org-withholdings-not-recorded"]',
+        );
+      expect(notice()?.textContent).toContain('Se vuelve a intentar');
+      page.component.selected.set(row({ status: 'paid', withholdings_pending: true }));
+      await page.fixture.whenStable();
+      expect(notice()?.textContent).toContain('tu contador debe sumarla');
+    });
+
+    it('offers «Transmitir a la DIAN» only with electronic payroll enabled', () => {
+      const send = manage().component.actions().find((a) => a.label === 'Transmitir a la DIAN')!;
+      const show = send.show as (run: OrgPayrollRun) => boolean;
+      expect(show(row({ can_transmit: true }))).toBeTrue();
+      expect(show(row({ can_transmit: true, status: 'draft' }))).toBeFalse();
+      expect(show(row({ can_transmit: false }))).toBeFalse();
+      expect(show(row())).toBeFalse();
+    });
   });
 });

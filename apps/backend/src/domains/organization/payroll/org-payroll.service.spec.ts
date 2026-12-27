@@ -157,6 +157,13 @@ describe('OrgPayrollService (F7b)', () => {
       revertApproval: jest.fn(async () => ({ id: 50 })),
       getDianStatus: jest.fn(async () => ({})),
       withTransmission: jest.fn(async (r: unknown) => r),
+      canTransmitPayroll: jest.fn(async (r: { store_id: number | null }) => {
+        seen.transmitStores = [
+          ...((seen.transmitStores as unknown[]) ?? []),
+          RequestContextService.getStoreId() ?? null,
+        ];
+        return r.store_id === 10;
+      }),
       sendToDian: jest.fn(async () => ({ dian_summary: { sent: 1 } })),
       regularizeWithholdings: jest.fn(async () => {
         seen.regularizeStore = RequestContextService.getStoreId();
@@ -674,6 +681,25 @@ describe('OrgPayrollService (F7b)', () => {
       const breakdown = await inOrg(() => service.storeBreakdown(50));
       expect(breakdown.stores).toEqual([expect.objectContaining({ store_name: 'Norte' })]);
     });
+  });
+
+  it('QUI-1417: the list says which runs can be transmitted, asked once per store in its context', async () => {
+    const { service, orgPrisma, seen } = build({});
+    const run = (id: number, store_id: number | null) => ({
+      id,
+      organization_id: ORG,
+      store_id,
+      accounting_entity_id: 7,
+    });
+    orgPrisma.payroll_runs.findMany.mockResolvedValueOnce([
+      run(1, 10),
+      run(2, 10),
+      run(3, 20),
+      run(4, null),
+    ] as never);
+    const { data } = await inOrg(() => service.listRuns({} as never));
+    expect(data.map((r) => r.can_transmit)).toEqual([true, true, false, false]);
+    expect(seen.transmitStores).toEqual([10, 20, null]);
   });
 
   describe('plan gate only on DIAN transmission (F7-R15, R10)', () => {

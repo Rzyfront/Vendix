@@ -55,6 +55,7 @@ import {
   PayrollNovelty,
   DianStatusView,
 } from '../../../interfaces/payroll.interface';
+import { PENDING_WITHHOLDINGS_CONFIRM } from '../../../constants/pending-withholdings';
 import { PayrollService } from '../../../services/payroll.service';
 import {
   getNoveltyTypeLabel,
@@ -1093,13 +1094,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
    */
   private async confirmPendingWithholdings(): Promise<boolean> {
     if (!this.withholdingsPending()) return true;
-    return this.dialogService.confirm({
-      title: 'La retención sigue pendiente',
-      message:
-        'Al marcarla como pagada se intenta registrar la retención por última vez y quedará en la declaración de este mes. Si ya corregiste el concepto «Salarios y pagos laborales», continúa. Si no, vuelve y corrígelo primero: después tendría que sumarla tu contador a la declaración.',
-      confirmText: 'Marcar pagada',
-      cancelText: 'Volver',
-    });
+    return this.dialogService.confirm(PENDING_WITHHOLDINGS_CONFIRM);
   }
 
   onRevertApproval(): void {

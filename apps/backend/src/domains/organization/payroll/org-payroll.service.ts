@@ -434,7 +434,36 @@ export class OrgPayrollService {
       }),
       this.orgPrisma.payroll_runs.count({ where }),
     ]);
-    return { data, meta: { total, page, limit, total_pages: Math.ceil(total / limit) } };
+    return {
+      data: await this.withCanTransmit(data),
+      meta: { total, page, limit, total_pages: Math.ceil(total / limit) },
+    };
+  }
+
+  /**
+   * QUI-1417: `can_transmit` of each listed run, by the same rule as its
+   * detail, so «Transmitir a la DIAN» is only offered when it can work. Read
+   * once per store and fiscal entity.
+   */
+  private async withCanTransmit<
+    T extends {
+      organization_id: number | null;
+      store_id: number | null;
+      accounting_entity_id: number | null;
+    },
+  >(runs: T[]): Promise<Array<T & { can_transmit: boolean }>> {
+    const verdicts = new Map<string, Promise<boolean>>();
+    return Promise.all(
+      runs.map(async (run) => {
+        const key = `${run.store_id}:${run.accounting_entity_id}`;
+        let verdict = verdicts.get(key);
+        if (!verdict) {
+          verdict = this.inContextOf(run.store_id, () => this.flow.canTransmitPayroll(run));
+          verdicts.set(key, verdict);
+        }
+        return { ...run, can_transmit: await verdict };
+      }),
+    );
   }
 
   async getRun(id: number) {
