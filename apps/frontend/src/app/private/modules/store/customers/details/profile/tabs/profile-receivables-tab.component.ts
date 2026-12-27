@@ -34,7 +34,7 @@ const RECEIVABLE_STATUS_LABELS: Record<string, string> = {
   overdue: 'Vencida',
   paid: 'Pagada',
   written_off: 'Castigada',
-  cancelled: 'Anulada',
+  cancelled: 'Cancelada',
 };
 
 const PENDING_STATUSES = ['open', 'partial', 'overdue'];
