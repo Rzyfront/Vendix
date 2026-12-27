@@ -278,6 +278,7 @@ export class PaymentAssistantSettingsService {
   private changes(
     dto: UpdateAssistantSettingsDto,
     before: ResolvedAssistantSettings,
+    current: any | null,
   ): { data: Record<string, unknown>; mailboxGenerated: boolean } {
     const data: Record<string, unknown> = this.modeChange(dto, before);
     for (const key of [
@@ -335,7 +336,7 @@ export class PaymentAssistantSettingsService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`payment_assistant_settings:${storeId}`}))`;
       const current = await this.loadRow(storeId, tx);
       const before = this.resolve(current);
-      const { data, mailboxGenerated } = this.changes(dto, before);
+      const { data, mailboxGenerated } = this.changes(dto, before, current);
       const row = await tx.payment_assistant_settings.upsert({
         where: { store_id: storeId },
         create: { store_id: storeId, ...data },
