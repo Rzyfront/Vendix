@@ -320,10 +320,10 @@ describe.each(CORTES)('«Crear y actualizar» y cortes del servidor · $nombre',
     expect(otras.filter((d) => d.city !== 'Cali')).toEqual([]);
   });
 
-  // Hallazgo H1 del informe: al unir u6-35 estos casos avisan y se les quita `.failing`.
+  // Hallazgo H1 del informe, corregido en u6-35.
   // Solo comparan lo que dejó D3: si algo falla al prepararlo, el rojo sale en D3 y no se esconde aquí.
   if (c.direcciones) {
-    it.failing.each(VARIANTES.filter((v) => !(c.pideContinuar && v === 'cortada sin continuar')))('H1 · carga %s y deshecha: igual a su foto, con sus direcciones', (variante) => {
+    it.each(VARIANTES.filter((v) => !(c.pideContinuar && v === 'cortada sin continuar')))('H1 · carga %s y deshecha: igual a su foto, con sus direcciones', (variante) => {
       const { antes, final, previstos, deshechos } = hechos[variante];
       expect(final).toEqual(antes);
       expect(deshechos).toBe(previstos); // lo que prometió la vista previa

@@ -1242,10 +1242,12 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       );
       const [one, two] = await (loads as Promise<any[]>);
       expect(warned.mock.calls.map(([message]) => String(message)).filter((m) => /deadlock/i.test(m))).toEqual([]);
-      // Whoever comes second finds another number than the one it showed.
-      expect(one.counters).toMatchObject({ updated: 5, errors: 0 });
-      expect(two.counters.updated).toBe(0);
-      for (const r of old) expect(await stockOf(r.id)).toBe(12);
+      // Either may win: the lock of the page lets everything go before waiting. Exactly one does, whole,
+      // and whoever comes second finds another number than the one it showed.
+      const [won, lost, counted] = one.counters.updated > 0 ? [one, two, 12] : [two, one, 20];
+      expect(won.counters).toMatchObject({ updated: 5, errors: 0 });
+      expect(lost.counters).toMatchObject({ updated: 0, errors: 0 });
+      for (const r of old) expect(await stockOf(r.id)).toBe(counted);
     } finally {
       runner = own;
     }
