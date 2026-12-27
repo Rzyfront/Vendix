@@ -206,6 +206,7 @@ import { TenantDianConsoleStore } from './tenant-dian-console.store';
           <!-- Panel COMPARTIDO: envío, veredicto y diagnóstico -->
           <app-dian-test-set-panel
             [configId]="axis.config_id"
+            [configurationType]="axis.configuration_type"
             [enablementStatus]="axis.enablement_status"
             [resolutions]="axis.resolutions"
             [lastResult]="lastResult()"

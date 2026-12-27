@@ -234,6 +234,19 @@ export interface DianNumberingRange {
    * Esta bandera es la única señal que existe para distinguirlas.
    */
   is_habilitation_numbering: boolean;
+  /**
+   * Tipo de documento con el que queda guardada al sincronizar. Lo decide el
+   * backend. `null` cuando no se puede sincronizar desde esta configuración; el
+   * motivo viene en `blocked_reason`.
+   */
+  document_type?: string | null;
+  blocked_reason?: string | null;
+  /** El prefijo ya está registrado con el mismo NIT en otra cuenta. */
+  registered_elsewhere?: {
+    ranges: Array<{ document_type: string; from: number; to: number }>;
+    /** Los números se cruzan: el backend rechazará registrarla aquí. */
+    blocks_sync: boolean;
+  } | null;
 }
 
 /** Resolución guardada que la DIAN no reporta. Nunca se borra: se señala. */

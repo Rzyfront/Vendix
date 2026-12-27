@@ -37,6 +37,13 @@ export type {
   FiscalResolutionDraft,
 } from './fiscal-document-requirements';
 
+// Qué tipos tienen set de pruebas y qué numeración sirve para cada uno
+export {
+  testSetBlockedReason,
+  testSetNumberings,
+  testSetNumberingMissingMessage,
+} from './dian-test-set-rules';
+
 // Agregado de estado fiscal (espejo del backend)
 export {
   isBlockingCheck,
