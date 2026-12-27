@@ -48,7 +48,10 @@ export class NestedReportComponent {
     const result: GroupedSection[] = [];
     for (const [name, sectionRows] of grouped) {
       const amountKey = this.getAmountColumnKey();
-      const total = sectionRows.reduce((sum, r) => sum + (Number(r[amountKey]) || 0), 0);
+      // Un reporte puede traer el total del grupo ya definido (`section_total`).
+      const total =
+        sectionRows[0].section_total ??
+        sectionRows.reduce((sum, r) => sum + (Number(r[amountKey]) || 0), 0);
       result.push({ name, rows: sectionRows, total });
     }
 

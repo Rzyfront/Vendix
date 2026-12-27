@@ -667,9 +667,11 @@ describe('FinancialAnalyticsService', () => {
       expect(pl.comparison.operating_revenue).toBe(revenue);
       expect(pl.bottom_line.net_profit).toBe(revenue);
       expect(tax.net_tax).toBe(netTax);
-      // Lo devuelto se sigue informando completo.
+      // En el Estado de Resultados lo devuelto se sigue informando completo.
       expect(pl.refunds.tax_refunds).toBe(refund.tax);
-      expect(tax.total_tax_refunded).toBe(refund.tax);
+      // QUI-1418: «Cobrados» menos «Devueltos» es el neto que se muestra.
+      expect(tax.total_tax_refunded).toBe(refund.tax - cancelled.tax);
+      expect(tax.total_tax_collected - tax.total_tax_refunded).toBe(tax.net_tax);
     });
 
     it('la consulta de líneas canceladas filtra tienda, estado y período', async () => {
@@ -1028,36 +1030,36 @@ describe('FinancialAnalyticsService', () => {
       expect(result.effective_tax_rate).toBe(19);
     });
 
-    it('QUI-630 defect 5: refunded orders are EXCLUDED from tax collected (defect: their tax was already collected when delivered)', async () => {
-      // Period with one delivered order (tax 190) and one refunded order (tax 50).
-      // The SQL behind $queryRaw was already filtered by COMPLETED_SALE_STATES
-      // (no `refunded`), so only the 190 reaches the aggregate. The refund
-      // subtracts separately via `refunds.tax_refund`.
-      prisma.$queryRaw.mockResolvedValueOnce([
-        {
-          tax_type: 'iva',
-          tax_name: 'IVA 19%',
-          tax_rate: 0.19,
-          is_compound: false,
-          total_tax: '190.000',
-          taxable_amount: '1000.0000000000',
-        },
-      ]);
-      prisma.$queryRaw.mockResolvedValueOnce([
-        { taxable_revenue: '1000.000', exempt_revenue: '0.000' },
-      ]);
-      prisma.refunds.aggregate.mockResolvedValue({
-        _sum: { tax_refund: 50 },
+    it('QUI-1418: a fully returned sale keeps the tax it collected, so its refund leaves the net at zero', async () => {
+      const sqlOf = (args: unknown[]): string => {
+        const [first, ...values] = args;
+        if (!Array.isArray(first)) return (first as { sql: string }).sql;
+        return Prisma.sql(first as unknown as TemplateStringsArray, ...(values as never[])).sql;
+      };
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) => {
+        const sql = sqlOf(args);
+        if (/AS total_tax/.test(sql)) {
+          return Promise.resolve([
+            { tax_type: 'iva', tax_name: 'IVA', tax_rate: 0.19, is_compound: false, total_tax: 190, taxable_amount: 1000 },
+          ]);
+        }
+        if (/AS iva_refunded/.test(sql)) {
+          return Promise.resolve([{ iva_refunded: 190, shipping_tax_refunded: 0 }]);
+        }
+        return Promise.resolve([]);
       });
+      prisma.refunds.aggregate.mockResolvedValue({ _sum: { tax_refund: 190 } });
 
       const result = await service.getTaxSummary(QUERY as any);
 
-      // The refunded order's 50 is NOT in collected (it's not in the GROUP BY
-      // because `orders.state IN ('delivered','finished')` excludes 'refunded').
+      const taxRows = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .find((sql: string) => /AS total_tax/.test(sql));
+      expect(taxRows).toContain("'delivered', 'finished', 'refunded'");
       expect(result.total_tax_collected).toBe(190);
-      // It IS subtracted as a refund.
-      expect(result.total_tax_refunded).toBe(50);
-      expect(result.net_tax).toBe(140);
+      expect(result.total_tax_refunded).toBe(190);
+      expect(result.net_tax).toBe(0);
+      expect(result.net_vat_position).toBe(0);
     });
 
     it('QUI-630 defect 7: tax_type NULL is surfaced as `unclassified` (never silently classified as `iva`)', async () => {

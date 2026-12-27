@@ -769,7 +769,7 @@ export function productMarkupPct(
 /**
  * IVA POSITION — operational estimate for the IVA-only balance.
  *
- *   POSITION = iva_generado − iva_descontable − reteiva_sufrida
+ *   POSITION = (iva_generado − iva_devuelto) − iva_descontable − reteiva_sufrida
  *
  * Convention:
  *   - POSITIVE: the store OWES the DIAN (saldo a cargo).
@@ -782,6 +782,8 @@ export function productMarkupPct(
  */
 export interface VatPositionParts {
   iva_generado: number;
+  /** IVA given back to customers on sales still inside `iva_generado`. */
+  iva_devuelto?: number;
   iva_descontable: number;
   reteiva_sufrida: number;
 }
@@ -789,6 +791,7 @@ export interface VatPositionParts {
 export function computeNetVatPosition(parts: VatPositionParts): number {
   return (
     Number(parts.iva_generado ?? 0) -
+    Number(parts.iva_devuelto ?? 0) -
     Number(parts.iva_descontable ?? 0) -
     Number(parts.reteiva_sufrida ?? 0)
   );
@@ -838,7 +841,9 @@ export function computeEffectiveTaxRate(
  * Excluidos y por qué:
  *  - `pending`   — cobro iniciado, plata no confirmada.
  *  - `failed`    — nunca entró.
- *  - `cancelled` — anulado antes de entrar.
+ *  - `cancelled` — anulado antes de entrar. Cancelar una venta también deja así
+ *                  el pago que sí entró y se devolvió: ese lo suma aparte
+ *                  `aggregateCancelledPaymentIncome` (QUI-1418).
  *  - `authorized`— autorizado pero NO capturado; el cupo está reservado en la
  *                  tarjeta del cliente, la plata no está en la tienda.
  */

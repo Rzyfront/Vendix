@@ -558,6 +558,8 @@ export interface TaxSummary {
    * ventas gravadas.
    */
   iva_generado: number;
+  /** IVA devuelto a clientes, ya descontado en `net_vat_position`. */
+  iva_devuelto?: number;
   /**
    * INC generado en ventas. `0` cuando el período no tiene INC.
    */
@@ -589,9 +591,8 @@ export interface TaxSummary {
   /**
    * NET VAT POSITION — la cifra que la declaración DIAN cierra.
    * Positivo: saldo a cargo. Negativo: saldo a favor.
-   * Fórmula: `(iva_generado + inc_generado + ica_generado) − iva_descontable
-   *          − rete_sufridas − rete_practicadas`. Ambas retenciones son
-   * créditos y se RESTAN. Definida en `analytics-metrics.contract.ts`
+   * Fórmula: `iva_generado − iva_devuelto − iva_descontable − reteiva_sufrida`.
+   * Definida en `analytics-metrics.contract.ts`
    * (`computeNetVatPosition`).
    */
   net_vat_position: number;

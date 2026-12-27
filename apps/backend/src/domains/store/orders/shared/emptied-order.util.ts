@@ -193,7 +193,7 @@ export function continuesInNewOrder(
   return hasReceivedMoney(payments) || hasOnlineCharge(payments);
 }
 
-const CASH_CANCELLATION_NOTES = 'Cancelación; pagos en efectivo: ';
+export const CASH_CANCELLATION_NOTES = 'Cancelación; pagos en efectivo: ';
 
 /**
  * Nota del reembolso en efectivo de una cancelación. Con varios pagos queda sin

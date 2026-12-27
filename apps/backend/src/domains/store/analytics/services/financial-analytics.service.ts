@@ -41,6 +41,8 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { UNBOOKED_REFUND_KEY } from '../../accounting/auto-entries/manual-refund-accounting.util';
 import { REFUND_LEDGER_STATES } from '../../orders/order-flow/services/refund-calculation.service';
 import { replacedFromStore } from '../../orders/order-flow/utils/return-decision.util';
+import { CASH_CANCELLATION_NOTES } from '../../orders/shared/emptied-order.util';
+import { SURPLUS_ABONO_REFERENCE } from '../../payments/utils/credit-payment-legs.util';
 import {
   isServiceDepositSale,
   SERVICE_DEPOSIT_MOVEMENT_SOURCE,
@@ -195,6 +197,19 @@ export interface ExpenseSummaryRow {
   last_expense_date: Date | null;
 }
 
+/**
+ * Tax inside a refund (`r`) of an order (`o`): the one of its products plus the
+ * one of the returned freight, which `tax_refund` does not carry. The income side
+ * takes both out, so the exit must too (QUI-1418).
+ */
+const REFUND_PASSTHROUGH_TAX_SQL = Prisma.sql`(
+  COALESCE(r.tax_refund, 0)
+  + CASE WHEN o.shipping_tax_type::text IN (${sqlStateList([...PASSTHROUGH_TAX_TYPES])})
+      THEN COALESCE(COALESCE(r.shipping_refund, 0) * COALESCE(o.shipping_tax_amount, 0)
+        / NULLIF(o.shipping_cost, 0), 0)
+      ELSE 0 END
+)`;
+
 @Injectable()
 export class FinancialAnalyticsService {
   private readonly logger = new Logger(FinancialAnalyticsService.name);
@@ -294,7 +309,7 @@ export class FinancialAnalyticsService {
 
     // SAFE_STATE_REGEX-equivalent guard for the inlined IN list. SQLSTATE list
     // is also charset-validated by sqlStateList; this cast documents intent.
-    const revenueStates = sqlStateList(COMPLETED_SALE_STATES);
+    const revenueStates = sqlStateList(REVENUE_STATES);
     const purchaseStates = sqlStateList(PURCHASE_COMMITTED_STATES);
 
     // QUI-630: GROUP BY on the per-tax rows in SQL — no more findMany of every
@@ -302,10 +317,10 @@ export class FinancialAnalyticsService {
     // (defects 1+2), so a line with IVA + INC compounds correctly contributes its
     // IVA base and its INC base as two separate rows of the right size, not
     // `item_total` repeated. Tax type NULL is surfaced as 'unclassified' rather
-    // than silently classified as 'iva' (defect 7). Orders state is restricted
-    // to COMPLETED_SALE_STATES — 'refunded' is excluded because the IVA on a
-    // refunded order was already collected when the order was delivered; the
-    // refund is recognized separately via `refunds.tax_refund` (defect 5).
+    // than silently classified as 'iva' (defect 7). Orders state is
+    // REVENUE_STATES: a fully returned sale keeps the tax it collected and its
+    // refund takes it out through `refunds.tax_refund`. Leaving `refunded` out
+    // subtracted that tax twice (QUI-1418).
     const taxRowsRead = rawClient.$queryRaw<Array<{
       tax_type: string;
       tax_name: string;
@@ -493,6 +508,12 @@ export class FinancialAnalyticsService {
       endDate,
     );
 
+    const refundedTaxPartsRead = this.aggregateRefundedTaxParts(
+      storeId,
+      startDate,
+      endDate,
+    );
+
     // Withholding role/type is sourced from its canonical ledger, not inferred
     // from tax_type rows on sales or purchase items. This operational report
     // uses captured created_at; the fiscal declaration owns the final legal
@@ -517,6 +538,7 @@ export class FinancialAnalyticsService {
       purchaseTaxRows,
       taxRefunds,
       cancelledLineRefunds,
+      refundedTaxParts,
       withholdingGroups,
     ] = await Promise.all([
       taxRowsRead,
@@ -525,6 +547,7 @@ export class FinancialAnalyticsService {
       purchaseTaxRowsRead,
       taxRefundsRead,
       cancelledLineRefundsRead,
+      refundedTaxPartsRead,
       withholdingGroupsRead,
     ]);
 
@@ -542,7 +565,15 @@ export class FinancialAnalyticsService {
     const taxableRevenue = Number(revenueRows[0]?.taxable_revenue ?? 0);
     const exemptRevenue = Number(revenueRows[0]?.exempt_revenue ?? 0);
 
-    const totalTaxRefunded = this.round2(Number(taxRefunds._sum.tax_refund ?? 0));
+    // QUI-1418: only the tax of sales that ARE in the collected figure, so that
+    // collected − refunded is the net on screen. The tax of a taxed freight is
+    // collected too, and `tax_refund` does not carry it.
+    const totalTaxRefunded = this.round2(
+      Number(taxRefunds._sum.tax_refund ?? 0) -
+        cancelledLineRefunds.tax +
+        refundedTaxParts.shipping,
+    );
+    const ivaDevuelto = this.round2(refundedTaxParts.iva);
 
     // DATA-CELL-2: round each breakdown row FIRST, then derive the collected
     // total from the SUM of those rounded rows. Previously the total accumulated
@@ -605,6 +636,7 @@ export class FinancialAnalyticsService {
     const netVatPosition = this.round2(
       computeNetVatPosition({
         iva_generado: ivaGenerado,
+        iva_devuelto: ivaDevuelto,
         iva_descontable: ivaDescontable,
         reteiva_sufrida: reteivaSufrida,
       }),
@@ -626,6 +658,8 @@ export class FinancialAnalyticsService {
       exempt_revenue: exemptRevenueRounded,
       // Per-tax-type breakdown for the DIAN declaración (QUI-630 defect 4).
       iva_generado: ivaGenerado,
+      /** IVA returned to customers, already taken out of `net_vat_position`. */
+      iva_devuelto: ivaDevuelto,
       inc_generado: incGenerado,
       ica_generado: icaGenerado,
       iva_descontable: ivaDescontable,
@@ -646,9 +680,7 @@ export class FinancialAnalyticsService {
        * period's refunds. The label carries the legacy name to avoid
        * breaking the export consumers.
        */
-      net_tax: this.round2(
-        totalTaxCollected - (totalTaxRefunded - cancelledLineRefunds.tax),
-      ),
+      net_tax: this.round2(totalTaxCollected - totalTaxRefunded),
       /**
        * Effective rate as a percentage of taxable revenue. `null` (NOT `0`)
        * when the period has no taxable revenue — matches the contract's
@@ -907,7 +939,9 @@ export class FinancialAnalyticsService {
     // `restocked_cogs`; bumped so cached v5 figures stop serving the old COGS.
     // `v7`: refunds of lines cancelled before delivery are no longer
     // subtracted twice — same shape, different figures.
-    const cacheKey = `analytics:financial:profit-loss:v7:${storeId}:${query.date_preset ?? '_'}:${query.date_from ?? '_'}:${query.date_to ?? '_'}`;
+    // `v8` (QUI-1418): the money returned by a cancelled sale also counts as
+    // money that came in — same shape, different figures.
+    const cacheKey = `analytics:financial:profit-loss:v8:${storeId}:${query.date_preset ?? '_'}:${query.date_from ?? '_'}:${query.date_to ?? '_'}`;
     const cached =
       await this.cache.get<
         Awaited<ReturnType<FinancialAnalyticsService['computeProfitLossSummary']>>
@@ -920,7 +954,7 @@ export class FinancialAnalyticsService {
   }
 
   /**
-   * Bug 5/11 — Invalida todas las entradas del cache `profit-loss:v7:*` para
+   * Bug 5/11 — Invalida todas las entradas del cache `profit-loss:v8:*` para
    * un store. Usado por `FinancialAnalyticsCacheInvalidationListener` cuando
    * llega `expense.state_changed`, `payment.received`, `refund.completed` o
    * `credit.surplus_resolved`.
@@ -932,7 +966,7 @@ export class FinancialAnalyticsService {
    * `reset()` (cache-manager v5). El catch final evita bloquear el flujo.
    */
   async invalidateCache(storeId: number, prefix = 'profit-loss'): Promise<void> {
-    const keyPrefix = `analytics:financial:${prefix}:v7:${storeId}:`;
+    const keyPrefix = `analytics:financial:${prefix}:v8:${storeId}:`;
     const pattern = `${keyPrefix}*`;
     try {
       const store: any = (this.cache as any).store;
@@ -1329,6 +1363,10 @@ export class FinancialAnalyticsService {
    * no `refunds` row ({@link SURPLUS_RETURNED_ROWS_SQL}). It was never part of a
    * sale, so it adds to `amount` only: no tax, no freight.
    *
+   * QUI-1418 — an instalment registered in Cartera has no `payments` row, so it
+   * is never in the income: the refund of a cancelled sale that gives it back
+   * does not count as an exit either.
+   *
    * QUI-1396 — the three windows of the panel (current, previous and accumulated
    * up to `endDate`) come out of ONE read: the accumulated one contains the
    * other two, so reading them apart walked the same payments three times.
@@ -1357,13 +1395,29 @@ export class FinancialAnalyticsService {
         COALESCE(SUM(cash_out.tax_refund) ${inPrevious}, 0) AS previous_tax_refund,
         COALESCE(SUM(cash_out.amount), 0) AS accumulated_amount
       FROM (
-        SELECT r.amount, r.tax_refund,
+        SELECT r.amount, ${REFUND_PASSTHROUGH_TAX_SQL} AS tax_refund,
           COALESCE(r.processed_at, r.requested_at, r.created_at) AS at
         FROM refunds r
         INNER JOIN orders o ON o.id = r.order_id
         WHERE o.store_id = ${storeId}
           AND r.state IN (${states})
           AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${current.endDate}
+          AND NOT EXISTS (
+            SELECT 1 FROM ar_payments abono
+            WHERE abono.id = r.ar_payment_id
+              AND abono.payment_id IS NULL
+              AND (
+                abono.reference IS NULL
+                OR NOT starts_with(abono.reference, ${SURPLUS_ABONO_REFERENCE}::text)
+                -- Surplus of an online payment of this same sale, now cancelled.
+                OR EXISTS (
+                  SELECT 1 FROM payments own
+                  WHERE own.order_id = r.order_id
+                    AND own.state = 'cancelled'
+                    AND abono.reference = ${SURPLUS_ABONO_REFERENCE}::text || own.id::text
+                )
+              )
+          )
         UNION ALL
         SELECT surplus.amount, 0, surplus.returned_at
         FROM payments p
@@ -1411,6 +1465,85 @@ export class FinancialAnalyticsService {
         AND COALESCE(p.paid_at, p.created_at) <= ${endDate}
     `;
     return Number(rows[0]?.accumulated_income ?? 0);
+  }
+
+  /**
+   * QUI-1418 — money that DID come in and a cancelled sale gave back. Cancelling
+   * leaves the payment as `cancelled`, outside {@link CASH_INCOME_PAYMENT_STATES},
+   * while its refund is still an exit: the panel subtracted money it never added.
+   *
+   * The rule of the cash basis stays: the money counts on the day it came in and
+   * its return on the day it left. The amount and the tax come from the refund
+   * itself, so both days always add up to zero; there is no cost, the sale did
+   * not happen. A payment voided without a refund is still not income.
+   *
+   * A cash refund of several payments has no `payment_id`: its note lists them
+   * (`cashCancellationNotes`) and the refund is split by what each one paid.
+   */
+  private async aggregateCancelledPaymentIncome(
+    storeId: number,
+    current: { startDate: Date; endDate: Date },
+    previous: { startDate: Date; endDate: Date },
+  ): Promise<{
+    current: { amount: number; tax: number };
+    previous: { amount: number; tax: number };
+    accumulated: { amount: number };
+  }> {
+    const states = sqlStateList([...REFUND_CASH_OUT_STATES]);
+    const inCurrent = Prisma.sql`FILTER (WHERE entry.at >= ${current.startDate} AND entry.at <= ${current.endDate})`;
+    const inPrevious = Prisma.sql`FILTER (WHERE entry.at >= ${previous.startDate} AND entry.at <= ${previous.endDate})`;
+
+    const rows = await (this.prisma.withoutScope() as any).$queryRaw<
+      Array<Record<string, unknown>>
+    >`
+      SELECT
+        COALESCE(SUM(entry.amount) ${inCurrent}, 0) AS returned_income,
+        COALESCE(SUM(entry.tax) ${inCurrent}, 0) AS returned_income_tax,
+        COALESCE(SUM(entry.amount) ${inPrevious}, 0) AS previous_returned_income,
+        COALESCE(SUM(entry.tax) ${inPrevious}, 0) AS previous_returned_income_tax,
+        COALESCE(SUM(entry.amount), 0) AS accumulated_returned_income
+      FROM (
+        SELECT
+          r.amount * paid.share AS amount,
+          ${REFUND_PASSTHROUGH_TAX_SQL} * paid.share AS tax,
+          paid.state,
+          paid.at
+        FROM refunds r
+        INNER JOIN orders o ON o.id = r.order_id
+        CROSS JOIN LATERAL (
+          SELECT p.state,
+            COALESCE(p.paid_at, p.created_at) AS at,
+            (p.amount + p.withheld_amount)
+              / NULLIF(SUM(p.amount + p.withheld_amount) OVER (), 0) AS share
+          FROM payments p
+          WHERE p.order_id = r.order_id
+            AND (
+              p.id = r.payment_id
+              OR (
+                r.payment_id IS NULL
+                AND starts_with(r.notes, ${CASH_CANCELLATION_NOTES}::text)
+                AND p.id::text = ANY(string_to_array(
+                  substr(r.notes, length(${CASH_CANCELLATION_NOTES}::text) + 1), ', '
+                ))
+              )
+            )
+        ) paid
+        WHERE o.store_id = ${storeId}
+          AND r.state IN (${states})
+      ) entry
+      WHERE entry.state = 'cancelled'
+        AND entry.at <= ${current.endDate}
+    `;
+
+    const value = (key: string) => Number(rows?.[0]?.[key] ?? 0);
+    return {
+      current: { amount: value('returned_income'), tax: value('returned_income_tax') },
+      previous: {
+        amount: value('previous_returned_income'),
+        tax: value('previous_returned_income_tax'),
+      },
+      accumulated: { amount: value('accumulated_returned_income') },
+    };
   }
 
   /**
@@ -1682,6 +1815,74 @@ export class FinancialAnalyticsService {
   }
 
   /**
+   * QUI-1418 — how much of the period's returned tax is IVA, and the tax of the
+   * returned freight. Same refunds as `total_tax_refunded`: cancelled lines and
+   * cancelled orders are left out because the collected tax does not carry them.
+   *
+   * `tax_refund` has no type. Each returned line is split like the taxes the line
+   * charged; a refund without lines, like the ones of its order.
+   */
+  private async aggregateRefundedTaxParts(
+    storeId: number,
+    startDate: Date,
+    endDate: Date,
+  ): Promise<{ iva: number; shipping: number }> {
+    const states = sqlStateList([...REFUND_RECOGNIZED_STATES]);
+    const rows = await (this.prisma.withoutScope() as any).$queryRaw<
+      Array<{ iva_refunded: unknown; shipping_tax_refunded: unknown }>
+    >`
+      SELECT
+        COALESCE(SUM(
+          (COALESCE(r.tax_refund, 0) - COALESCE(line.cancelled_tax, 0))
+            * COALESCE(line.iva / NULLIF(line.tax, 0), sale.iva / NULLIF(sale.tax, 0), 0)
+          + CASE WHEN o.shipping_tax_type::text = 'iva' THEN freight.tax ELSE 0 END
+        ), 0) AS iva_refunded,
+        COALESCE(SUM(freight.tax), 0) AS shipping_tax_refunded
+      FROM refunds r
+      INNER JOIN orders o ON o.id = r.order_id
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(
+          COALESCE(r.shipping_refund, 0) * COALESCE(o.shipping_tax_amount, 0)
+            / NULLIF(o.shipping_cost, 0), 0) AS tax
+      ) freight
+      CROSS JOIN LATERAL (
+        -- One row per refunded item or per item tax, never an order column: no fan-out.
+        SELECT
+          SUM(ri.tax_amount) FILTER (WHERE oi.cancelled_at IS NOT NULL) AS cancelled_tax, -- tz-audit:ignore
+          SUM(ri.tax_amount) FILTER (WHERE oi.cancelled_at IS NULL) AS tax, -- tz-audit:ignore
+          SUM(ri.tax_amount * COALESCE(charged.iva / NULLIF(charged.tax, 0), 0)) -- tz-audit:ignore
+            FILTER (WHERE oi.cancelled_at IS NULL) AS iva
+        FROM refund_items ri
+        INNER JOIN order_items oi ON oi.id = ri.order_item_id
+        CROSS JOIN LATERAL (
+          SELECT SUM(oit.tax_amount) AS tax, -- tz-audit:ignore
+            SUM(oit.tax_amount) FILTER (WHERE oit.tax_type = 'iva') AS iva -- tz-audit:ignore
+          FROM order_item_taxes oit
+          WHERE oit.order_item_id = oi.id
+        ) charged
+        WHERE ri.refund_id = r.id
+      ) line
+      CROSS JOIN LATERAL (
+        SELECT SUM(oit.tax_amount) AS tax, -- tz-audit:ignore
+          SUM(oit.tax_amount) FILTER (WHERE oit.tax_type = 'iva') AS iva -- tz-audit:ignore
+        FROM order_item_taxes oit
+        INNER JOIN order_items oi ON oi.id = oit.order_item_id
+        WHERE oi.order_id = r.order_id
+          AND oi.cancelled_at IS NULL
+      ) sale
+      WHERE o.store_id = ${storeId}
+        AND o.state <> 'cancelled'
+        AND r.state IN (${states})
+        AND r.created_at >= ${startDate}
+        AND r.created_at <= ${endDate}
+    `;
+    return {
+      iva: Number(rows?.[0]?.iva_refunded ?? 0),
+      shipping: Number(rows?.[0]?.shipping_tax_refunded ?? 0),
+    };
+  }
+
+  /**
    * QUI-1311 — pre-tax value of the window's sales that were delivered, fully
    * refunded and then cancelled. Cancelling empties the order's totals, so the
    * value comes from its refunds (the whole sale). Return-rate base only: its
@@ -1926,6 +2127,7 @@ export class FinancialAnalyticsService {
       previousRestockedCogsCash,
       decisionCosts,
       previousDecisionCosts,
+      cancelledPayments,
     ] = await Promise.all([
       this.aggregatePendingRefunds(storeId, startDate, endDate),
       this.aggregateExpenseCashOut(startDate, endDate),
@@ -1940,6 +2142,11 @@ export class FinancialAnalyticsService {
       ),
       this.aggregateReturnDecisionCogs(storeId, startDate, endDate),
       this.aggregateReturnDecisionCogs(storeId, previousStartDate, previousEndDate),
+      this.aggregateCancelledPaymentIncome(
+        storeId,
+        { startDate, endDate },
+        { startDate: previousStartDate, endDate: previousEndDate },
+      ),
     ]);
 
     const {
@@ -1951,9 +2158,9 @@ export class FinancialAnalyticsService {
     // INGRESOS — every peso that came in during the day, GROSS. Includes
     // instalments collected today against older credit sales, and excludes
     // today's sales still uncollected: that is what "entró a caja" means.
-    const cashIncome = cashCurrent.income;
+    const cashIncome = cashCurrent.income + cancelledPayments.current.amount;
     // The passthrough tax (IVA + INC) inside that money is never the merchant's.
-    const cashTax = cashCurrent.passthroughTax;
+    const cashTax = cashCurrent.passthroughTax + cancelledPayments.current.tax;
     const cashIncomeWithoutTax = cashIncome - cashTax;
     // QUI-1056: merchandise a refund put back on the shelf is not a cost.
     const cashCogs =
@@ -1977,25 +2184,27 @@ export class FinancialAnalyticsService {
     const cashBalance =
       cashIncome - refundCashCurrent.amount - expenseCashCurrent;
     const cashBalanceAccumulated =
-      cashIncomeAccumulated -
+      cashIncomeAccumulated +
+      cancelledPayments.accumulated.amount -
       refundCashAccumulated.amount -
       expenseCashAccumulated;
 
     // Previous equivalent period, on identical definitions, so each growth badge
     // compares the same metric it sits under.
-    const previousCashIncome = cashPrevious.income;
+    const previousCashIncome = cashPrevious.income + cancelledPayments.previous.amount;
     const previousRefundNetOfTax =
       refundCashPrevious.amount - refundCashPrevious.tax;
     const previousCashProfit =
-      cashPrevious.income -
+      previousCashIncome -
       cashPrevious.passthroughTax -
+      cancelledPayments.previous.tax -
       (cashPrevious.cogs -
         previousRestockedCogsCash +
         previousDecisionCosts.delivered -
         cashPrevious.returnedCogs) -
       previousRefundNetOfTax;
     const previousCashBalance =
-      cashPrevious.income - refundCashPrevious.amount - expenseCashPrevious;
+      previousCashIncome - refundCashPrevious.amount - expenseCashPrevious;
 
     const revenue = Number(orderAggregates._sum.subtotal_amount || 0);
     const discounts = Number(orderAggregates._sum.discount_amount || 0);
