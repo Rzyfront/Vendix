@@ -85,6 +85,8 @@ export interface SavePrintRoute {
 export interface PrintScope {
   id: number;
   name: string;
+  /** `false` = área apagada que todavía recibe platos. */
+  is_active?: boolean;
 }
 
 export interface PrintRouteScopes {

@@ -67,6 +67,22 @@ export class DispatchNotePrintService {
   }
 
   /**
+   * Solo por Vendix Print, sin abrir el cuadro del navegador. `false` = no se envió
+   * nada (sin impresora, plantilla en hoja carta o rechazada): quien llama la muestra
+   * a su manera. Si nadie contestó devuelve `true` y avisa: la hoja pudo salir.
+   */
+  async printDirect(dispatch_note: DispatchNote): Promise<boolean> {
+    try {
+      return await this.documentPrint.printDirectOnly('dispatch_note', dispatch_note.id);
+    } catch (error) {
+      this.toast.error(
+        printFailureMessage(error, 'No se pudo imprimir la remisión. Mira la impresora antes de repetir.'),
+      );
+      return true;
+    }
+  }
+
+  /**
    * Imprime varias remisiones en UN diálogo, cada una con el formato
    * `dispatch_note` configurado en Print Formats (S1/S3/S4). Omite los estados
    * no imprimibles y avisa por número de remisión lo omitido y lo fallido.

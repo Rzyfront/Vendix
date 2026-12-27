@@ -347,15 +347,43 @@ describe('VendixPrintPage', () => {
     ]);
   });
 
-  it('con todas las comandas en una impresora, el área sin asignar dice que usa esa', async () => {
+  it('un área sin asignar dice «Sin impresora», aunque otra sí tenga', async () => {
+    const stations = [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }];
+    const none = (label: string) => row(label).selectors[0].options()[0].label;
+    const barra = route({ id: 9, format_type: 'kitchen_ticket', kds_id: 2, kds_name: 'Barra' });
+    await openRules({ stations, cash_registers: [] }, [barra]);
+    for (const label of ['Todas las áreas', 'Parrilla', 'Barra']) {
+      expect(none(label)).toBe('Sin impresora (cuadro del navegador)');
+    }
+  });
+
+  it('con «Todas las áreas» asignada, el área sin la suya dice que usa esa', async () => {
     await openRules(
       { stations: [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }], cash_registers: [] },
-      [route({ id: 9, format_type: 'kitchen_ticket', kds_id: 2, kds_name: 'Barra' })],
+      [route({ id: 9, format_type: 'kitchen_ticket' })],
     );
-    const none = (label: string) => row(label).selectors[0].options()[0].label;
-    expect(none('Parrilla')).toBe('La misma de las demás áreas');
-    expect(none('Barra')).toContain('Sin impresora');
-    expect(none('Todas las áreas')).toBe('La de las áreas ya asignadas');
+    expect(row('Parrilla').selectors[0].options()[0].label).toBe('La misma de todas las áreas');
+  });
+
+  it('un área apagada que aún recibe platos se puede asignar; sin impresora, usa la principal', async () => {
+    await openRules(
+      {
+        stations: [
+          { id: 1, name: 'Parrilla', is_active: true },
+          { id: 2, name: 'Barra', is_active: false },
+        ],
+        cash_registers: [],
+      },
+    );
+    const [printer] = row('Barra (inactiva)').selectors;
+    expect(printer.options()[0].label).toBe('La del área principal, si tiene');
+    printer.valueChange.emit(7);
+    await settle();
+    expect(api.saveRoute).toHaveBeenCalledOnceWith({
+      format_type: 'kitchen_ticket',
+      printer_id: 7,
+      kds_id: 2,
+    });
   });
 
   it('quitar la impresora borra las dos reglas y vuelve a como hoy', async () => {

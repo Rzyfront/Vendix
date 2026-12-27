@@ -4,7 +4,6 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
-import { VendixPrintLiveService } from '../../../../../../shared/services/vendix-print/vendix-print-live.service';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 import { ROUTE_DRIVER_PREVAILS_HINT } from '../../utils/dispatch-shipping.util';
@@ -167,7 +166,6 @@ export class DispatchNoteDetailPageComponent {
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
   private notePrint = inject(DispatchNotePrintService);
-  private vendixPrint = inject(VendixPrintLiveService);
   private destroyRef = inject(DestroyRef);
 
   dispatch_note = signal<DispatchNote | null>(null);
@@ -453,13 +451,9 @@ export class DispatchNoteDetailPageComponent {
       });
   }
 
-  /** Con impresora asignada sale directo, como en la lista; sin ella, el PDF de siempre. */
+  /** Sale directo si puede; si no salió (sin impresora, plantilla en A4), el PDF de siempre. */
   async handlePrint(dn: DispatchNote): Promise<void> {
-    if (await this.vendixPrint.printsDirect('dispatch_note')) {
-      // Si falla, `printDispatchNote` ya mostró el aviso.
-      await this.notePrint.printDispatchNote(dn).catch(() => undefined);
-      return;
-    }
+    if (await this.notePrint.printDirect(dn)) return;
     this.pdfNoteId.set(dn.id);
     this.showPdfViewer.set(true);
   }

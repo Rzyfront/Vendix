@@ -12,12 +12,7 @@ import {
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { DirectPrintFormat, KITCHEN_FORMAT, LOCAL_DOCUMENT_FORMAT, POS_FORMATS } from '../vendix-print.constants';
 import { pickPrintRoute } from '../utils/print-routing.util';
-import {
-  ActivePrintRoute,
-  ActivePrintRoutes,
-  PrintRoutesService,
-  USABLE_PRINTER,
-} from './print-routes.service';
+import { ActivePrintRoute, PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
 
 export interface PrintTarget {
   printer_id: number;
@@ -81,11 +76,11 @@ export class PrintDestinationsService {
 
   /** `[]` = la tienda no tiene ninguna regla activa para ese documento. */
   async resolve(request: PrintRequest): Promise<PrintDestination[]> {
-    const active = await this.routes.activeRoutes(request.format_type);
-    if (active.routes.length === 0) return [];
+    const routes = await this.routes.activeRoutes(request.format_type);
+    if (routes.length === 0) return [];
     return request.format_type === KITCHEN_FORMAT
-      ? this.kitchen(request, active)
-      : [await this.document(request, active)];
+      ? this.kitchen(request, routes)
+      : [await this.document(request, routes)];
   }
 
   /**
@@ -95,17 +90,17 @@ export class PrintDestinationsService {
   async resolveLocal(
     orderId: number | null,
   ): Promise<{ cash_register_id: number | null; target: PrintTarget | null }> {
-    const active = await this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT);
-    if (active.routes.length === 0) return { cash_register_id: null, target: null };
+    const routes = await this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT);
+    if (routes.length === 0) return { cash_register_id: null, target: null };
     const cash_register_id = await this.cashRegisterOf(undefined, orderId);
-    return { cash_register_id, target: this.registerTarget(active, cash_register_id) };
+    return { cash_register_id, target: targetOf(pickPrintRoute(routes, { cash_register_id })) };
   }
 
   // ------------------------------------------------------------------ comandas
 
   private async kitchen(
     { document_id, trigger }: PrintRequest,
-    { routes, shared }: ActivePrintRoutes,
+    routes: ActivePrintRoute[],
   ): Promise<PrintDestination[]> {
     const correction = parseKitchenCorrectionDocumentId(document_id);
     const station = parseKitchenStationDocumentId(document_id);
@@ -162,15 +157,16 @@ export class PrintDestinationsService {
     });
     const stations = new Map(known.map((k): [number, PrintStation] => [k.id, k]));
     const defaultStation = known.find((k) => k.is_default);
-    // La de su área o la general. Un área apagada sigue recibiendo platos pero no
-    // sale en «Qué imprime cada una»: usa la del área principal. Si todas las
-    // comandas de la tienda van a una sola impresora, también esta.
-    const routeOf = (kdsId: number) =>
-      pickPrintRoute(routes, { kds_id: kdsId }) ??
-      (stations.get(kdsId)?.is_active === false && defaultStation
-        ? pickPrintRoute(routes, { kds_id: defaultStation.id })
-        : null) ??
-      shared;
+    // La de su área o la general; sin ninguna, el navegador. Un área apagada que
+    // sigue recibiendo platos usa la del área principal, salvo que ya tuviera la
+    // suya: si esa se apagó o se desvinculó, sus comandas no pasan a otra.
+    const routeOf = async (kdsId: number) => {
+      const route = pickPrintRoute(routes, { kds_id: kdsId });
+      if (route || !defaultStation || stations.get(kdsId)?.is_active !== false) return route;
+      return (await this.routes.hasOwnKitchenRoute(kdsId))
+        ? null
+        : pickPrintRoute(routes, { kds_id: defaultStation.id });
+    };
     const number = `#${ticket.daily_number ?? ticket.id}`;
 
     return Promise.all(
@@ -186,7 +182,7 @@ export class PrintDestinationsService {
           .join(' · '),
         target:
           (correction && (await this.originalTarget(ticket.id, sheet.kds_id))) ||
-          targetOf(routeOf(sheet.kds_id)),
+          targetOf(await routeOf(sheet.kds_id)),
       })),
     );
   }
@@ -224,7 +220,7 @@ export class PrintDestinationsService {
 
   private async document(
     request: PrintRequest,
-    active: ActivePrintRoutes,
+    routes: ActivePrintRoute[],
   ): Promise<PrintDestination> {
     const id = Number(request.document_id);
     if (!isDbId(id)) throw notFound();
@@ -278,19 +274,8 @@ export class PrintDestinationsService {
       kds_id: null,
       cash_register_id: registerId,
       title: title.slice(0, 160),
-      target: this.registerTarget(active, registerId),
+      target: targetOf(pickPrintRoute(routes, { cash_register_id: registerId })),
     };
-  }
-
-  /** La de la caja o la general; sin saber la caja, la única que tenga la tienda. */
-  private registerTarget(
-    { routes, shared }: ActivePrintRoutes,
-    cash_register_id: number | null,
-  ): PrintTarget | null {
-    return targetOf(
-      pickPrintRoute(routes, { cash_register_id }) ??
-        (cash_register_id === null ? shared : null),
-    );
   }
 
   /** La que dice la pantalla; si no, la que cobró; si no, la que tiene abierta quien imprime. */

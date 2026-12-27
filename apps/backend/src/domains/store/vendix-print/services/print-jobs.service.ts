@@ -140,9 +140,11 @@ export class PrintJobsService {
   async enqueueLocal(dto: CreateLocalPrintJobDto): Promise<{ job: PrintJobView | null }> {
     const storeId = this.requireStoreId();
     assertCanPrint(LOCAL_DOCUMENT_FORMAT);
-    if (!isSafeLocalSheet(dto.html)) return { job: null };
     const { target, cash_register_id } = await this.destinations.resolveLocal(dto.order_id ?? null);
     if (!target) return { job: null };
+    if (!isSafeLocalSheet(dto.html)) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_SHEET_INVALID_001);
+    }
     const { paper_width_mm: _, copies, ...printer } = target;
     const dedupe_key = `manual|${dto.document}|${dto.document_id}|${dto.request_id}`;
     await this.insert([

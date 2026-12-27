@@ -1496,6 +1496,8 @@ export class PosTicketService {
         const sent = await this.documentPrint.sendOneOfBatch(
           resolved.format_type,
           resolved.document_id,
+          // Mismo rótulo que al imprimirla sola (`resolveAndPrint`).
+          resolved.reason === 'fe_pending_emission' ? ['fe_pending'] : [],
         );
         unansweredInARow = 0;
         if (sent) {
@@ -1571,14 +1573,17 @@ export class PosTicketService {
 
     if (directJobs.length) await this.documentPrint.announceDirect(directJobs);
     const unansweredMessage = unanswered.length ? unansweredOrdersMessage(unanswered) : undefined;
-    if (signal?.aborted) {
+    // La persona ya salió de la pantalla: se le dice qué alcanzó a enviarse.
+    const throwIfLeft = (): void => {
+      if (!signal?.aborted) return;
       const notice = [
         direct > 0 &&
           `Saliste de la pantalla: ${direct} de ${total} órdenes ya se enviaron a la impresora.`,
         unansweredMessage,
       ].filter(Boolean);
       throw new TicketBatchPrintCancelledError(notice.join(' ') || undefined);
-    }
+    };
+    throwIfLeft();
 
     // Type guard explícito para conservar un HTML completo y metadatos válidos.
     type ResultWithHtml = (typeof results)[number] & {
@@ -1665,7 +1670,7 @@ export class PosTicketService {
     // Secuencial a propósito: cada tanda abre su propio diálogo, y dos
     // diálogos simultáneos se pisan en el navegador.
     for (const group of groups.values()) {
-      throwIfCancelled();
+      throwIfLeft();
       let bodies = '';
       for (const result of group) {
         for (let copy = 0; copy < result.copies; copy++) {
@@ -1698,6 +1703,8 @@ export class PosTicketService {
       pages += group.reduce((sum, result) => sum + result.copies, 0);
       if (group[0].formatType) groupFormats.push(group[0].formatType);
     }
+    // Se fue con el último cuadro abierto: nadie recibe el resultado, solo el aviso.
+    if (direct > 0) throwIfLeft();
 
     if (failureDetails.length > 0) {
       console.warn(

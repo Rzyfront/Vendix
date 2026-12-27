@@ -159,6 +159,7 @@ describe('PosTicketService — gateway batch copies', () => {
     width_mm?: number;
     is_roll?: boolean;
     format_type?: string;
+    reason?: string;
     fail?: boolean;
   }>) => {
     const documentPrint = {
@@ -177,6 +178,7 @@ describe('PosTicketService — gateway batch copies', () => {
       resolveDocument: jasmine.createSpy('resolveDocument').and.callFake(
         (_type: string, id: number) => of({
           format_type: configs[id]?.format_type ?? 'pos_sale_ticket', document_id: id, engine: 'html',
+          reason: configs[id]?.reason,
         }),
       ),
       renderDocument: jasmine.createSpy('renderDocument').and.callFake(
@@ -248,6 +250,18 @@ describe('PosTicketService — gateway batch copies', () => {
     expect(documentPrint.announceDirect).toHaveBeenCalledTimes(1);
   });
 
+  it('el tiquete directo lleva «factura en proceso» igual que al imprimirlo solo', async () => {
+    const { service, documentPrint } = createBatchService({ 11: { reason: 'fe_pending_emission' }, 22: {} });
+    documentPrint.sendOneOfBatch.and.callFake((_format: string, id: number) =>
+      Promise.resolve({ jobs: [{ id, copies: 1 }], browserDocuments: [], announced: false }),
+    );
+    await service.printTicketsBatch([11, 22].map((id) => ({ id: `${id}`, orderId: id }) as TicketData));
+    expect(documentPrint.sendOneOfBatch.calls.allArgs()).toEqual([
+      ['pos_sale_ticket', 11, ['fe_pending']],
+      ['pos_sale_ticket', 22, []],
+    ]);
+  });
+
   describe('Vendix Print sin respuesta', () => {
     const tickets = (...ids: number[]) =>
       ids.map((id) => ({ id: `POS-${id}`, orderId: id }) as TicketData);
@@ -308,6 +322,27 @@ describe('PosTicketService — gateway batch copies', () => {
       expect(documentPrint.sendOneOfBatch).toHaveBeenCalledTimes(1);
     });
   });
+
+  for (const [caso, otra] of [['una tanda', undefined], ['dos tandas', '<style>.otro{}</style>']] as const) {
+    it(`si sale de la pantalla con el cuadro del resto abierto (${caso}), dice cuántas ya se enviaron`, async () => {
+      const { service, documentPrint } = createBatchService({
+        22: {}, 33: otra ? { html: html(otra, '<p>otra</p>') } : {},
+      });
+      const controller = new AbortController();
+      documentPrint.sendOneOfBatch.and.callFake((_format: string, id: number) =>
+        Promise.resolve(id === 11 ? { jobs: [{ id, copies: 1 }], browserDocuments: [], announced: false } : null),
+      );
+      documentPrint.printGatewayHtml.and.callFake(async () => controller.abort());
+      const error = await service
+        .printTicketsBatch([11, 22, 33].map((id) => ({ id: `${id}`, orderId: id }) as TicketData), {
+          signal: controller.signal,
+        })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(TicketBatchPrintCancelledError);
+      expect((error as TicketBatchPrintCancelledError).notice).toContain('1 de 3 órdenes ya se enviaron');
+      expect(documentPrint.printGatewayHtml).toHaveBeenCalledTimes(1);
+    });
+  }
 
   it('normalizes missing/zero copy metadata to one copy', async () => {
     const { service, documentPrint } = createBatchService({

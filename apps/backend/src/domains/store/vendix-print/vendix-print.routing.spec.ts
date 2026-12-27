@@ -55,13 +55,17 @@ describe('Vendix Print — reglas de destino', () => {
     ]);
   const TODAY = (id: string) => ({ jobs: [], browser_documents: [id] });
 
-  it('la pantalla ofrece solo las áreas y cajas activas de su tienda', async () => {
+  it('la pantalla ofrece las áreas y cajas activas, y el área apagada que aún tiene productos', async () => {
     t.db.rows('kds').forEach((k) => (k.is_active = k.id !== BARRA));
     t.db.rows('cash_registers').forEach((c) => (c.is_active = true));
+    t.db.rows('kds').forEach((k) => (k.products = k.id === SALON ? [{ id: 1 }] : []));
     t.db.rows('kds').find((k) => k.id === SALON)!.is_active = false;
-    t.db.add('kds', { id: 14, store_id: 2, name: 'Ajena', is_active: true });
+    t.db.add('kds', { id: 14, store_id: 2, name: 'Ajena', is_active: true, products: [{ id: 2 }] });
     expect(await inStore(STORE, () => t.routes.scopes())).toMatchObject({
-      stations: [{ id: COCINA, name: 'Cocina' }],
+      stations: [
+        { id: COCINA, name: 'Cocina', is_active: true },
+        { id: SALON, name: 'Salón', is_active: false },
+      ],
       cash_registers: [{ id: 31, name: 'Principal' }, { id: 32, name: 'Terraza' }],
     });
   });
@@ -78,9 +82,8 @@ describe('Vendix Print — reglas de destino', () => {
       expect(await send()).toEqual(TODAY('70'));
     });
 
-    it('con varias impresoras y esta área sin ninguna, la hoja vuelve entera al navegador', async () => {
+    it('con regla de otra área solamente, la hoja vuelve entera al navegador', async () => {
       t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
-      t.route(STORE, 'kitchen_ticket', caja, { kds_id: SALON });
       ticket(71, [item(5, null)]);
       expect(await send({ document_id: '71' })).toEqual(TODAY('71'));
     });
@@ -141,24 +144,50 @@ describe('Vendix Print — reglas de destino', () => {
       });
     });
 
-    it('con varias impresoras, el área sin ninguna vuelve al navegador, solo con su parte', async () => {
+    it('el área sin impresora vuelve al navegador, solo con su parte', async () => {
       t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
-      t.route(STORE, 'kitchen_ticket', caja, { kds_id: SALON });
       const { browser_documents } = await send();
       expect(sent()).toEqual([['70:station:12', 'Barra']]);
       expect(browser_documents).toEqual(['70:station:11']);
     });
 
-    it('la falla del resumen de la venta: dos áreas, una sola con impresora, y las dos comandas salen directo', async () => {
-      setMode('hybrid');
-      ticket(71, [item(5, BARRA)], BARRA);
-      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA, copies: 2 });
+    describe('resumen de una venta con platos de dos áreas', () => {
       const request_id = '7b1f3c1e-6a53-4c0e-9a51-0f4d1a3f6f10';
-      for (const document_id of ['70', '71']) {
-        const { browser_documents } = await send({ document_id, trigger: 'manual', request_id });
-        expect(browser_documents).toEqual([]);
-      }
-      expect(sent()).toEqual([['70', 'Cocina'], ['71', 'Cocina']]);
+      const print = (document_id: string) => send({ document_id, trigger: 'manual', request_id });
+      beforeEach(() => {
+        setMode('hybrid');
+        ticket(71, [item(5, BARRA)], BARRA);
+      });
+
+      it('solo un área con impresora: esa sale directo y la otra, por el navegador', async () => {
+        t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+        expect((await print('70')).browser_documents).toEqual([]);
+        expect(await print('71')).toEqual(TODAY('71'));
+        expect(sent()).toEqual([['70', 'Cocina']]);
+      });
+
+      it('con «Todas las áreas», las dos salen directo', async () => {
+        t.route(STORE, 'kitchen_ticket', cocina);
+        await print('70');
+        await print('71');
+        expect(sent()).toEqual([['70', 'Cocina'], ['71', 'Cocina']]);
+      });
+    });
+
+    it('desvincular el equipo de un área devuelve sus comandas al navegador, nunca a otra', async () => {
+      setMode('hybrid');
+      const linked = t.linkAgent(STORE, 'Barra 2');
+      ticket(71, [item(5, BARRA)], BARRA);
+      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+      t.route(STORE, 'kitchen_ticket', linked.printers[0], { kds_id: BARRA });
+      await inStore(STORE, () => t.agents.revokeAgent(linked.agent.id));
+      expect(await send({ document_id: '71' })).toEqual(TODAY('71'));
+      // Tampoco si además se apaga el área.
+      Object.assign(t.db.rows('kds').find((k) => k.id === COCINA)!, { is_default: true });
+      Object.assign(t.db.rows('kds').find((k) => k.id === BARRA)!, { is_active: false });
+      expect(await send({ document_id: '71' })).toEqual(TODAY('71'));
+      await send();
+      expect(sent()).toEqual([['70', 'Cocina']]);
     });
 
     it('apagar la impresora de un área no manda sus comandas a la de otra', async () => {
@@ -264,13 +293,7 @@ describe('Vendix Print — reglas de destino', () => {
       expect(await pos({}, 9)).toEqual(TODAY('50'));
     });
 
-    it('sin caja conocida pero con una sola impresora de tickets: esa', async () => {
-      t.db.tables.print_routes = t.db.rows('print_routes').filter((r) => r.printer_id === caja.id);
-      await pos({}, 9);
-      expect(sent()).toEqual([['50', 'Caja']]);
-    });
-
-    it('sin caja conocida y con la otra impresora apagada: navegador, no se adivina', async () => {
+    it('sin caja conocida y con una sola impresora activa: navegador, no se adivina', async () => {
       terraza.is_active = false;
       expect(await pos({}, 9)).toEqual(TODAY('50'));
     });
@@ -371,7 +394,11 @@ describe('Vendix Print — reglas de destino', () => {
 
     it('no guarda una hoja con código', async () => {
       t.route(STORE, 'pos_sale_ticket', caja);
-      expect(await local({ html: '<body><script>1</script></body>' })).toEqual({ job: null });
+      // Se rechaza: la pantalla dice que no se pudo recibir, no que falta impresora.
+      await expect(local({ html: '<body><script>1</script></body>' })).rejects.toMatchObject({
+        errorCode: 'VENDIX_PRINT_SHEET_INVALID_001',
+      });
+      expect(t.db.rows('print_jobs')).toEqual([]);
       expect((await local({ html: '<body>Profile: Ana</body>' })).job).not.toBeNull();
     });
 

@@ -616,6 +616,17 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(printer()).not.toHaveBeenCalled();
     });
 
+    it('solo directo: dice si salió y nunca abre el navegador', async () => {
+      sendDirect.and.resolveTo({ jobs: [job(1)], browserDocuments: [], announced: true });
+      expect(await service.printDirectOnly('dispatch_note', 7)).toBeTrue();
+      expect(sendDirect).toHaveBeenCalledOnceWith({ formatType: 'dispatch_note', documentId: 7, automatic: false });
+      // Plantilla en hoja carta, sin impresora o sin permiso.
+      sendDirect.and.resolveTo(null);
+      expect(await service.printDirectOnly('dispatch_note', 7)).toBeFalse();
+      expect(gateway.renderDocument).not.toHaveBeenCalled();
+      expect(printer()).not.toHaveBeenCalled();
+    });
+
     it('la impresión automática apagada tampoco sale por Vendix Print', async () => {
       gateway.getFormatDetail.and.returnValue(of(formatDetail('kitchen_ticket', { autoPrint: false })));
       expect((await kitchen({ trigger: 'automatic' }))?.documents).toBe(0);

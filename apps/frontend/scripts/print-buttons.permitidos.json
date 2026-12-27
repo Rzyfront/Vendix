@@ -5,7 +5,7 @@
   },
   "private/modules/store/dispatch-notes/pages/dispatch-note-detail-page/dispatch-note-detail-page.component.ts": {
     "veces": 1,
-    "motivo": "Visor de PDF de la remisión: solo se abre si la remisión no tiene impresora."
+    "motivo": "Visor de PDF de la remisión: solo se abre si la remisión no salió directo (sin impresora o plantilla en hoja carta)."
   },
   "private/modules/store/invoicing/components/invoice-detail/invoice-detail.component.ts": {
     "veces": 1,

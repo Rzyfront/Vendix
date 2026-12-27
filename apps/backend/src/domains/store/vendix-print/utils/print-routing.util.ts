@@ -25,17 +25,3 @@ export function pickPrintRoute<T extends PrintRouteScope>(
     null
   );
 }
-
-/**
- * Si todas las reglas del documento van a la misma impresora, esa regla: la
- * tienda ya dijo dónde sale, aunque a este destino no le haya puesto una. Con
- * varias impresoras no se adivina: `null`. Las copias son las de la plantilla
- * salvo que todas las reglas digan lo mismo.
- */
-export function onlyPrinterRoute<
-  T extends { copies: number | null; printer: { id: number } },
->(routes: readonly T[]): T | null {
-  const [first] = routes;
-  if (!first || routes.some((r) => r.printer.id !== first.printer.id)) return null;
-  return routes.every((r) => r.copies === first.copies) ? first : { ...first, copies: null };
-}

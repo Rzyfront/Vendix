@@ -10,10 +10,8 @@ import { DispatchNote, ReturnReplacementView } from '../../interfaces/dispatch-n
 import { DispatchNoteDetailComponent } from '../../components/dispatch-note-detail/dispatch-note-detail.component';
 import { DispatchNoteDetailPageComponent } from './dispatch-note-detail-page.component';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
-import { VendixPrintLiveService } from '../../../../../../shared/services/vendix-print/vendix-print-live.service';
 
-const notePrint = { printDispatchNote: jasmine.createSpy('printDispatchNote') };
-const vendixPrint = { printsDirect: jasmine.createSpy('printsDirect') };
+const notePrint = { printDirect: jasmine.createSpy('printDirect') };
 
 /** QUI-1023 — registrar y corregir el domiciliario desde el detalle de la remisión. */
 describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
@@ -39,7 +37,6 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         { provide: DialogService, useValue: {} },
         { provide: DispatchNotePrintService, useValue: notePrint },
-        { provide: VendixPrintLiveService, useValue: vendixPrint },
       ],
     });
     TestBed.overrideComponent(DispatchNoteDetailPageComponent, {
@@ -69,19 +66,16 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
     expect(service.getDispatchNote).toHaveBeenCalledWith(5);
   });
 
-  it('«Imprimir» sale directo si la remisión tiene impresora; si no, abre el PDF', async () => {
-    notePrint.printDispatchNote.calls.reset();
-    notePrint.printDispatchNote.and.rejectWith(new Error('el aviso ya salió'));
-    vendixPrint.printsDirect.and.resolveTo(true);
+  it('«Imprimir» sale directo; si la hoja no salió (sin impresora o en A4), abre el PDF', async () => {
+    notePrint.printDirect.calls.reset();
+    notePrint.printDirect.and.resolveTo(true);
     const page = create();
     await page.handlePrint(note);
-    expect(vendixPrint.printsDirect).toHaveBeenCalledWith('dispatch_note');
-    expect(notePrint.printDispatchNote).toHaveBeenCalledOnceWith(note);
+    expect(notePrint.printDirect).toHaveBeenCalledOnceWith(note);
     expect(page.showPdfViewer()).toBeFalse();
 
-    vendixPrint.printsDirect.and.resolveTo(false);
+    notePrint.printDirect.and.resolveTo(false);
     await page.handlePrint(note);
-    expect(notePrint.printDispatchNote).toHaveBeenCalledTimes(1);
     expect(page.pdfNoteId()).toBe(note.id);
     expect(page.showPdfViewer()).toBeTrue();
   });
@@ -364,7 +358,6 @@ describe('Reposición desde la devolución (QUI-1127 fase 2, destino elegido)', 
           { provide: ToastService, useValue: toast },
           { provide: DialogService, useValue: {} },
           { provide: DispatchNotePrintService, useValue: notePrint },
-          { provide: VendixPrintLiveService, useValue: vendixPrint },
         ],
       });
       TestBed.overrideComponent(DispatchNoteDetailPageComponent, {

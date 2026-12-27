@@ -129,7 +129,7 @@ export class PrintRulesComponent {
           {
             title: 'Comandas',
             icon: 'chef-hat',
-            hint: 'Cada área recibe solo sus platos. Con una sola impresora asignada, todas salen por esa.',
+            hint: 'Al darle impresora a un área, esa área recibe solo sus platos. Para que todas salgan por la misma, usa «Todas las áreas».',
             field: 'kds_id',
             formats: ['kitchen_ticket'],
           },
@@ -178,6 +178,7 @@ export class PrintRulesComponent {
 
   private group(base: Omit<RuleGroup, 'rows'>, allLabel: string, scopes: PrintScope[]): RuleGroup {
     const routes = this.routes().filter((r) => base.formats.includes(r.format_type));
+    const general = this.row(base, routes, null, allLabel, false);
     // Con una sola área o caja, la regla general ya lo dice todo.
     const own = scopes.filter((s) => scopes.length > 1 || routes.some((r) => r[base.field] === s.id));
     // Un área o caja apagada con regla sigue aplicando: se muestra para poder quitarla.
@@ -187,25 +188,17 @@ export class PrintRulesComponent {
         .filter((r) => r[base.field] !== null && !known.has(r[base.field]!))
         .map((r) => [r[base.field]!, `${r.kds_name ?? r.cash_register_name} (inactiva)`]),
     );
-    // Con todas las comandas en una sola impresora, el área sin asignar también sale ahí.
-    const sharedPrinter =
-      base.field === 'kds_id' && new Set(routes.map((r) => r.printer_id)).size === 1;
-    const general = this.row(
-      base,
-      routes,
-      null,
-      allLabel,
-      sharedPrinter && routes.every((r) => r[base.field] !== null),
-    );
-    const inherits = (scopeId: number) =>
-      general.printerId !== NONE ||
-      (sharedPrinter && routes.some((r) => r[base.field] !== scopeId));
+    const hasGeneral = general.printerId !== NONE;
     return {
       ...base,
       rows: [
         general,
-        ...own.map((s) => this.row(base, routes, s.id, s.name, inherits(s.id))),
-        ...[...inactive].map(([id, name]) => this.row(base, routes, id, name, inherits(id))),
+        ...own.map((s) =>
+          s.is_active === false
+            ? this.row(base, routes, s.id, `${s.name} (inactiva)`, hasGeneral, true)
+            : this.row(base, routes, s.id, s.name, hasGeneral),
+        ),
+        ...[...inactive].map(([id, name]) => this.row(base, routes, id, name, hasGeneral)),
       ],
     };
   }
@@ -215,7 +208,8 @@ export class PrintRulesComponent {
     all: PrintRoute[],
     scopeId: number | null,
     label: string,
-    inherits: boolean,
+    hasGeneral: boolean,
+    usesMainArea = false,
   ): RuleRow {
     const routes = all.filter((r) => r[field] === scopeId);
     const agreed = (value: (route: PrintRoute) => number) => {
@@ -228,13 +222,13 @@ export class PrintRulesComponent {
     const options: RuleRow['options'] = [
       {
         value: NONE,
-        label: inherits
+        label: hasGeneral
           ? field === 'kds_id'
-            ? scopeId === null
-              ? 'La de las áreas ya asignadas'
-              : 'La misma de las demás áreas'
+            ? 'La misma de todas las áreas'
             : 'La misma de todas las cajas'
-          : 'Sin impresora (cuadro del navegador)',
+          : usesMainArea
+            ? 'La del área principal, si tiene'
+            : 'Sin impresora (cuadro del navegador)',
       },
       ...this.agents().flatMap((agent) =>
         agent.printers

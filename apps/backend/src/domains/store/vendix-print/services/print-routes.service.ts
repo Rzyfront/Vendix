@@ -4,7 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { CASH_REGISTER_FORMATS, DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
 import { SavePrintRouteDto } from '../dto/vendix-print.dto';
-import { PrintRouteScope, onlyPrinterRoute } from '../utils/print-routing.util';
+import { PrintRouteScope } from '../utils/print-routing.util';
 
 /** Impresora a la que se le puede mandar algo. */
 export const USABLE_PRINTER = { is_active: true, agent: { revoked_at: null } } as const;
@@ -25,41 +25,34 @@ const ROUTE_VIEW = {
   printer: { select: { name: true, is_active: true, is_available: true } },
 } as const;
 
-type ConfiguredRoute = ActivePrintRoute & { printer: { is_active: boolean } };
-
-/** Reglas de un documento que hoy aplican. */
-export interface ActivePrintRoutes {
-  routes: ActivePrintRoute[];
-  /** La de la única impresora de la tienda para ese documento (`onlyPrinterRoute`). */
-  shared: ActivePrintRoute | null;
-}
-
 /** Reglas: qué documento va a qué impresora. */
 @Injectable()
 export class PrintRoutesService {
   constructor(private readonly prisma: StorePrismaService) {}
 
-  /**
-   * Reglas que hoy aplican: impresora activa y equipo vinculado. Una impresora
-   * apagada no recibe nada, pero sí cuenta para saber si la tienda usa una sola:
-   * apagar la de un área no manda sus hojas a otra.
-   */
-  async activeRoutes(format: DirectPrintFormat): Promise<ActivePrintRoutes> {
-    const found: ConfiguredRoute[] = await this.prisma.print_routes.findMany({
-      where: { format_type: format, printer: { agent: USABLE_PRINTER.agent } },
+  /** Reglas que hoy aplican: impresora activa y equipo vinculado. */
+  async activeRoutes(format: DirectPrintFormat): Promise<ActivePrintRoute[]> {
+    const routes: ActivePrintRoute[] = await this.prisma.print_routes.findMany({
+      where: { format_type: format, printer: USABLE_PRINTER },
       orderBy: { id: 'asc' },
       select: {
         id: true,
         kds_id: true,
         cash_register_id: true,
         copies: true,
-        printer: { select: { id: true, agent_id: true, paper_width_mm: true, is_active: true } },
+        printer: { select: { id: true, agent_id: true, paper_width_mm: true } },
       },
     });
-    if (!found.some((r) => r.printer.is_active)) return { routes: [], shared: null };
-    const linked = await this.withScopeNames(found);
-    const routes = linked.filter((r) => r.printer.is_active);
-    return { routes, shared: routes.length ? onlyPrinterRoute(linked) : null };
+    return routes.length ? this.withScopeNames(routes) : [];
+  }
+
+  /** ¿El área tiene su propia regla, aunque su impresora esté apagada o desvinculada? */
+  async hasOwnKitchenRoute(kdsId: number): Promise<boolean> {
+    return (
+      (await this.prisma.print_routes.count({
+        where: { format_type: KITCHEN_FORMAT, kds_id: kdsId },
+      })) > 0
+    );
   }
 
   async list() {
@@ -72,16 +65,22 @@ export class PrintRoutesService {
     );
   }
 
-  /** Áreas de cocina y cajas activas a las que se les puede poner impresora. */
+  /**
+   * Áreas y cajas activas a las que se les puede poner impresora. También un área
+   * apagada que todavía tiene productos: sigue recibiendo platos.
+   */
   async scopes() {
-    const query = {
-      where: { is_active: true },
-      orderBy: { id: 'asc' },
-      select: { id: true, name: true },
-    } as const;
     const [stations, cash_registers] = await Promise.all([
-      this.prisma.kds.findMany(query),
-      this.prisma.cash_registers.findMany(query),
+      this.prisma.kds.findMany({
+        where: { OR: [{ is_active: true }, { products: { some: {} } }] },
+        orderBy: { id: 'asc' },
+        select: { id: true, name: true, is_active: true },
+      }),
+      this.prisma.cash_registers.findMany({
+        where: { is_active: true },
+        orderBy: { id: 'asc' },
+        select: { id: true, name: true },
+      }),
     ]);
     return { stations, cash_registers };
   }

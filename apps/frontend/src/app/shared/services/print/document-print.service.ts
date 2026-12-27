@@ -991,6 +991,17 @@ export class DocumentPrintService {
     };
   }
 
+  /**
+   * Only through Vendix Print. `false` = nothing was sent: the caller shows the
+   * document its own way. Rejects with `PrintUnansweredError` if nobody answered.
+   */
+  async printDirectOnly(
+    formatType: PrintFormatType,
+    documentId: number | string,
+  ): Promise<boolean> {
+    return !!(await this.sendDirect({ formatType, documentId, automatic: false }));
+  }
+
   /** Vendix Print, for a sheet composed by the screen. `null` = browser. */
   private async sendSheet(request: LocalPrintRequest): Promise<Omit<PrintResult, 'format'> | null> {
     const copies = this.normalizeGatewayCopies(request.copies);
@@ -1007,12 +1018,14 @@ export class DocumentPrintService {
   async sendOneOfBatch(
     formatType: PrintFormatType,
     documentId: number | string,
+    notices: PrintNotice[] = [],
   ): Promise<DirectPrintResult | null> {
     const sent = await this.directPrint.send({
       formatType,
       documentId,
       automatic: false,
       silent: true,
+      notices,
     });
     return sent?.jobs.length ? sent : null;
   }
