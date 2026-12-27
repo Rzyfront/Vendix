@@ -136,6 +136,8 @@ describe('OrdersService', () => {
       findUnique: jest.fn(),
     },
     product_variants: { findMany: jest.fn(), findUnique: jest.fn() },
+    // Catálogo de unidades: se lee al convertir las líneas de peso.
+    units_of_measure: { findMany: jest.fn().mockResolvedValue([]) },
     // C.8 — el editor ahora resuelve la tarifa de catálogo server-side
     // (ADR-05) en vez de confiar en `tax_amount_item` del DTO. Mock
     // explícito con default `[]` en el beforeEach para que las specs de
@@ -4424,19 +4426,22 @@ describe('OrdersService', () => {
           { id: 1, price_unit_quantity: null },
           { id: 2, price_unit_quantity: 1000 },
         ] as any);
+        mockPrismaService.products.findUnique.mockImplementation(({ where }: any) =>
+          Promise.resolve({ id: where.id, name: 'Test product', product_type: 'simple', product_variants: [] }),
+        );
         // Se detiene al reservar la orden: aquí solo importa lo que se cotizó.
         mockPrismaService.orders.updateMany.mockResolvedValue({ count: 0 } as any);
         mockPromotionEngine.quoteDiscounts.mockClear();
         const line = { ...minimalDto.items[0], final_unit_price: 119 };
-        await service
-          .updateOrderFromEditor(500, {
+        await expect(
+          service.updateOrderFromEditor(500, {
             ...minimalDto,
             items: [
               { ...line, weight: 2.5, total_price: 250 },
               { ...line, product_id: 2, quantity: 3000, total_price: 300 },
             ],
-          } as any)
-          .catch(() => undefined);
+          } as any),
+        ).rejects.toMatchObject({ errorCode: ErrorCodes.ORD_EDIT_STATE_CHANGED_001.code });
         const [input] = mockPromotionEngine.quoteDiscounts.mock.calls[0] as any[];
         expect(input.items.map((i: any) => [i.unit_price, i.price_units])).toEqual([[119, 2.5], [119, 3]]);
       } finally {

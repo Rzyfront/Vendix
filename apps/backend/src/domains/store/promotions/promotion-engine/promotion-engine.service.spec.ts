@@ -2469,6 +2469,32 @@ describe('PromotionEngineService - auditoría y días de la semana', () => {
       expect(lineDiscounts).toBe(150);
       expect(r.items[1].final_line_total).toBe(50);
     });
+
+    it('QUI-1404: una escala de toda la orden con valor general 0 no deja entrar a otra; la caja muestra lo mismo', async () => {
+      prisma.store_settings = {
+        findFirst: jest.fn().mockResolvedValue({
+          settings: { promotions: { evaluation_strategy: 'stacking_groups' } },
+        }),
+      };
+      prisma.promotions.findMany.mockResolvedValue([
+        buildPromotion({
+          id: 722,
+          scope: 'order',
+          rule_type: 'quantity_tiered',
+          value: 0,
+          promotion_quantity_tiers: [
+            buildTier({ id: 1, promotion_id: 722, min_quantity: 2, value: 10 }),
+          ],
+        }),
+        buildPromotion({ id: 723, scope: 'order', type: 'fixed_amount', value: 1000 }),
+      ]);
+      const r = await service.quoteDiscounts({
+        items: [{ line_id: 'a', product_id: 1, unit_price: 30000, quantity: 2 }],
+        now: TUESDAY_10AM_BOGOTA,
+      });
+      expect(r.total_discount).toBe(0);
+      expect(r.promotional_subtotal).toBe(60000);
+    });
   });
 
   describe('F5: el total de la promoción es la suma de sus líneas', () => {

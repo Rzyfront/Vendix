@@ -3782,6 +3782,41 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         expect(summary().total).toBe(33417);
       });
 
+      describe('con «Se acumulan» y una escala de toda la orden', () => {
+        const flat = { ...cookiePromo, scope: 'order', promotion_products: [] };
+        const scaled = {
+          ...flat, id: 3, name: 'Escala', rule_type: 'quantity_tiered', type: 'percentage', value: 0,
+          quantity_grouping: 'cart_total',
+          promotion_quantity_tiers: [{ id: 1, min_quantity: 2, max_quantity: null, type: 'percentage', value: 10 }],
+        };
+        beforeEach(() => {
+          spyOn(service as any, 'buildTierBadgeLabel').and.returnValue('');
+          rules({ evaluation_strategy: 'stacking_groups' });
+        });
+
+        it('con valor general 0 no muestra la otra, que el servidor no cobra', async () => {
+          await firstValueFrom(service.applyPromotions([flat, scaled]));
+          expect(applied()).toEqual([]);
+          expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 0, total: 40700 }));
+        });
+
+        it('si no alcanza el tramo, entra la otra', async () => {
+          const far = [{ ...scaled.promotion_quantity_tiers[0], min_quantity: 50 }];
+          await firstValueFrom(service.applyPromotions([flat, { ...scaled, promotion_quantity_tiers: far }]));
+          expect(applied()).toEqual([[5, 1000]]);
+          expect(summary().total).toBe(39700);
+        });
+
+        it('«Por producto»: su valor general va sobre toda la compra', async () => {
+          const perProduct = [{ ...scaled.promotion_quantity_tiers[0], min_quantity: 3 }];
+          await firstValueFrom(service.applyPromotions([
+            { ...scaled, value: 10, quantity_grouping: 'per_product', promotion_quantity_tiers: perProduct },
+          ]));
+          expect(applied()).toEqual([[3, 4070]]);
+          expect(summary().total).toBe(36630);
+        });
+      });
+
       it('si dos comparten el producto, solo descuenta una', async () => {
         rules({ evaluation_strategy: 'stacking_groups' });
         await firstValueFrom(service.applyPromotions([
@@ -3819,7 +3854,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         promotion_quantity_tiers: [{ id: 1, min_quantity: 3, max_quantity: null, type: 'fixed_amount', value: 4000 }],
       };
       await firstValueFrom(service.applyPromotions([scaled]));
-      expect(summary()).toEqual(jasmine.objectContaining({ taxAmount: 5061.35, total: 36700 }));
+      expect(summary()).toEqual(jasmine.objectContaining({ taxAmount: 5061.34, total: 36700 }));
 
       // 2 + 1 unidades suman 3, pero ningún producto llega: no descuenta.
       const two = { ...soap, quantity: 2, totalPrice: 23800, taxAmount: 3800 };

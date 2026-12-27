@@ -2915,6 +2915,7 @@ export class PosCartService {
 
           // Un candidato que no descuenta nada NO compite: con más prioridad
           // le quitaría el lugar al descuento que sí aplica (igual que el motor).
+          // Excepción, también del motor: la escala de toda la orden al acumular.
           const quoted = this.quotePromotion(promo, currentState.items);
           if (!quoted) continue;
 
@@ -3040,7 +3041,7 @@ export class PosCartService {
 
   /**
    * Monto y alcance de UNA promoción sobre el carrito, como la evalúa el motor
-   * del servidor; `null` si no descuenta. En una escala el tramo se decide con
+   * del servidor; `null` si no compite. En una escala el tramo se decide con
    * la cantidad de todo el alcance o, si es «Por producto», con la de cada
    * producto: los que no llegan a un tramo no participan.
    */
@@ -3062,9 +3063,11 @@ export class PosCartService {
     let line_scope = scope;
     let tier: any;
 
-    // Al acumular, el motor cotiza la de toda la orden con su valor general, sin
-    // tramos, aunque tenga escala.
-    const flatOrderScale = !scope && this.promotionRules().stacking === true;
+    // Al acumular, el motor cotiza la de toda la orden con su valor general y
+    // sobre toda la compra, aunque tenga escala: el tramo solo decide si compite.
+    // Compite incluso si ese valor es 0, y entonces no entra otra de toda la orden.
+    const flatOrderScale =
+      promo.rule_type === 'quantity_tiered' && !scope && this.promotionRules().stacking === true;
     if (promo.rule_type === 'quantity_tiered') {
       const groups = this.matchedTiers(promo, lines);
       if (groups.length === 0) return null;
@@ -3086,7 +3089,8 @@ export class PosCartService {
         }
         if (!tier || value > Number(tier.value)) tier = group.tier;
       }
-      lines = groups.flatMap((group) => group.items);
+      if (raw <= 0) return null;
+      if (!flatOrderScale) lines = groups.flatMap((group) => group.items);
       if (scope && promo.quantity_grouping === 'per_product') {
         const idsOf = (list: CartItem[]) => [...new Set(list.map((item) => Number(item.product.id)))];
         line_scope = {
@@ -3102,7 +3106,7 @@ export class PosCartService {
         line_scope = { ...scope, tier_percentage: Number(tier.value) };
       }
     }
-    if (promo.rule_type !== 'quantity_tiered' || (raw > 0 && flatOrderScale)) {
+    if (promo.rule_type !== 'quantity_tiered' || flatOrderScale) {
       raw =
         promo.type === 'percentage'
           ? totalOf(lines) * (Number(promo.value) / 100)
@@ -3113,7 +3117,7 @@ export class PosCartService {
     const amount = this.roundMoney(
       Math.min(raw, totalOf(lines), max !== null && max > 0 ? max : Infinity),
     );
-    return amount > 0 ? { amount, items: lines, line_scope, tier } : null;
+    return amount > 0 || flatOrderScale ? { amount, items: lines, line_scope, tier } : null;
   }
 
   /** Tramos de una escala que alcanza el carrito, cada uno con sus líneas. */

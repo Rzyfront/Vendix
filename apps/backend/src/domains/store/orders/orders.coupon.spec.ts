@@ -190,6 +190,7 @@ describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      promotions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       product_categories: {
         findMany: jest
           .fn()
