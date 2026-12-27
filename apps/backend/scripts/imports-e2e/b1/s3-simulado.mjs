@@ -3,6 +3,7 @@
  * objetos en disco, así su memoria no se mezcla con la del backend medido.
  *
  *   node s3-simulado.mjs <carpeta-vacía>     → imprime {"port": N} al estar listo
+ *   node s3-simulado.mjs <carpeta> --conservar  → sigue con los objetos que dejó otra corrida
  *
  * Habla el protocolo REST que usa el SDK de AWS con el `S3Service` real:
  * PUT, PUT copia, GET (con Range y versionId), HEAD, DELETE, DeleteObjects,
@@ -16,7 +17,7 @@
  * `GET /__control` devuelve cuántas operaciones recibió de cada tipo.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { copyFile, stat, unlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -28,6 +29,15 @@ if (!root) throw new Error('Falta la carpeta de trabajo');
 
 /** clave → versiones, la última al final. */
 const store = new Map();
+const indice = process.argv[3] === '--conservar' ? join(root, 'indice.json') : null;
+if (indice && existsSync(indice)) {
+  for (const [key, versions] of JSON.parse(readFileSync(indice, 'utf8'))) store.set(key, versions.map((v) => ({ ...v, at: new Date(v.at) })));
+}
+const guardar = () => {
+  if (!indice) return;
+  writeFileSync(`${indice}.nuevo`, JSON.stringify([...store]));
+  renameSync(`${indice}.nuevo`, indice);
+};
 const control = { head_missing: 404, fail_copy: false, latency_ms: 0 };
 const calls = {};
 const count = (name) => (calls[name] = (calls[name] ?? 0) + 1);
@@ -125,6 +135,7 @@ async function put(req, res, key, query) {
 
 function push(key, version) {
   store.set(key, [...versionsOf(key), version]);
+  guardar();
 }
 
 async function remove(key, versionId) {
@@ -136,6 +147,7 @@ async function remove(key, versionId) {
   const left = versionsOf(key).filter((v) => v.id !== versionId);
   if (left.length) store.set(key, left);
   else store.delete(key);
+  guardar();
   if (gone?.file) await unlink(gone.file).catch(() => undefined);
 }
 
