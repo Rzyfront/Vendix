@@ -34,7 +34,7 @@ import type { DianTechnicalResponseData } from '../../../../../../shared/compone
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
   DIAN_CONFIGURATION_TYPE_LABELS,
-  DIAN_ENABLEMENT_STATUS_LABELS,
+  dianAxisStatusLabel,
   DIAN_ENVIRONMENT_LABELS,
   INHERITANCE_CONFIGURATION_TYPES,
   DianCertificatePanelComponent,
@@ -627,10 +627,7 @@ export class DianAxisDetailComponent {
     return resolutionDocumentTypesFor(type).length > 0;
   });
 
-  readonly statusLabel = computed(() => {
-    const status = this.axis()?.enablement_status ?? 'not_started';
-    return DIAN_ENABLEMENT_STATUS_LABELS[status] ?? status;
-  });
+  readonly statusLabel = computed(() => dianAxisStatusLabel(this.axis()));
 
   readonly statusVariant = computed<BadgeVariant>(
     () => STATUS_BADGE[this.axis()?.enablement_status ?? 'not_started'] ?? 'neutral',
