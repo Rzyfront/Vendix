@@ -141,7 +141,7 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
   it('la edición suelta de existencias sigue igual: su lote y sus pasos llegan completos', () => {
     const steps = world().load('ajustar-inventario-conteo', 'steps');
     expect(complete(steps)).toEqual({ steps: 0, lines: 0 });
-    expect(steps.section.steps.map((s) => s.tool)).toEqual(['find_product', 'get_stock_levels', 'propose_write_batch']);
+    expect(steps.section.steps.map((s) => s.tool)).toEqual(['find_products', 'get_stock_levels', 'propose_write_batch']);
     expect(steps.section.body.split('\n')[0]).toMatch(/`import_start` si lo tienes, no este lote/);
   });
 
