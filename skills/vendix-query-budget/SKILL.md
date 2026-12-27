@@ -52,7 +52,7 @@ npx jest --runInBand --forceExit --config jest.isolated.config.js \
   --runTestsByPath src/testing/query-budget/query-budget.postgres.integration.spec.ts
 ```
 
-`QUERY_BUDGET_PRINT=1` imprime la cifra de cada acción. Acción nueva: agrégala a `BUDGET` y a `measure()`; si depende de cuántos productos haya, mídela con 20.
+`QUERY_BUDGET_PRINT=1` imprime la cifra de cada acción; en GitHub sale siempre en el registro. Acción nueva: agrégala a `BUDGET` y a `measure()`; si depende de cuántos productos haya, mídela con 20.
 
 ## Al publicar: qué mirar
 

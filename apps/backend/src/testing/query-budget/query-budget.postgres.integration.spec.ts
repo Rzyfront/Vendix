@@ -849,7 +849,7 @@ describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {
   beforeAll(async () => {
     await boot();
     await measure();
-    if (process.env.QUERY_BUDGET_PRINT) {
+    if (process.env.QUERY_BUDGET_PRINT || process.env.CI) {
       const found = [...best].map(([name, sql]) => `  '${name}': ${sql.length},`);
       process.stdout.write(
         `${found.join('\n')}\n${[...errors].map((e) => e.join(': ')).join('\n')}\n`,
