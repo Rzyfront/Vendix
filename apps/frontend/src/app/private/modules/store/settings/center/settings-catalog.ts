@@ -105,6 +105,8 @@ const AI_AGENTS = '/admin/settings/ai-agents';
 const TEMPLATES = '/admin/settings/templates';
 const TAX_SETUP = '/admin/invoicing/resolutions';
 
+/** Same id and name as the group «Datos de la tienda», which leads the tab. */
+const STORE_DATA_TAB: SettingsTabDef = { id: 'datos', label: 'Datos de la tienda' };
 const TAXES_TAB: SettingsTabDef = { id: 'impuestos-numeracion', label: 'Impuestos y numeración' };
 const RESTAURANT_TAB: SettingsTabDef = { id: 'restaurante', label: 'Restaurante' };
 const HOSPITALITY_TAB: SettingsTabDef = { id: 'hoteleria', label: 'Hotelería' };
@@ -155,6 +157,20 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Departamento / Provincia', 'Código Postal',
             ],
           },
+        ],
+      },
+      {
+        // QUI-1441: the RNT is of the store even when its fiscal identity is of the
+        // organization, and then «Datos fiscales» is not in its menu.
+        id: 'rnt',
+        label: 'RNT',
+        tab: STORE_DATA_TAB,
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/negocio/datos`,
+        permissionAnyOf: ['store:settings:fiscal_data:read'],
+        settings: [
+          { id: 'rnt', name: 'RNT (Registro Nacional de Turismo)', hint: 'Sale debajo del NIT en tickets y facturas', keywords: 'turístico agencia' },
         ],
       },
       {

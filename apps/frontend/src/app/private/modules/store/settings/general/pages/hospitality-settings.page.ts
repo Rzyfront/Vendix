@@ -45,7 +45,7 @@ const AUTOSAVE_DELAY_MS = 600;
         <app-alert-banner variant="info" icon="info" data-testid="rnt-missing-notice">
           Aún no registras el Registro Nacional de Turismo (RNT). El hotel opera
           igual; mientras falte, no se aplica la exención de IVA a extranjeros y el
-          número no sale en la confirmación de la reserva ni en la factura.
+          número no sale en la confirmación de la reserva, los tickets ni las facturas.
         </app-alert-banner>
       }
 

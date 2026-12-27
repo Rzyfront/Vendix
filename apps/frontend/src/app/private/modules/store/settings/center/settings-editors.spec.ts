@@ -22,6 +22,7 @@ import { WeeklyHoursEditorComponent } from '../../../../../shared/components/wee
 import { PosCashRegisterService } from '../../pos/services/pos-cash-register.service';
 import { PosTicketService } from '../../pos/services/pos-ticket.service';
 import { InvoicingService } from '../../invoicing/services/invoicing.service';
+import { FiscalOperationsService } from '../../../fiscal-operations/services/fiscal-operations.service';
 import { StoreSettingsService } from '../general/services/store-settings.service';
 import { SettingFieldComponent, parseSettingNumber } from './components/setting-field.component';
 import { BrandEditor } from './editors/brand.editor';
@@ -34,7 +35,8 @@ import { HoursEditor } from './editors/hours.editor';
 import { ModulesEditor } from './editors/modules.editor';
 import { ReceiptsEditor } from './editors/receipts.editor';
 import { StoreDataEditor } from './editors/store-data.editor';
-import { SETTINGS_SECTIONS } from './settings-catalog';
+import { SETTINGS_SECTIONS, type SettingsSectionDef } from './settings-catalog';
+import { SettingsCenterService } from './settings-center.service';
 import { SettingsDraftService } from './settings-draft.service';
 import { SettingsEditorStore, writePath } from './settings-editor.store';
 import { SETTINGS_FIELDS, type SettingsFieldsGroup } from './settings-fields';
@@ -44,6 +46,7 @@ const RECOMMENDED_KEYS = RECOMMENDED_PANEL_ORDER.map((node) => node.key);
 /** QUI-1228 (T5) · Editing here saves what the person changed and nothing else. */
 describe('Configuración · editores de General', () => {
   const userContext = signal<{ organization: { account_type: string } } | null>(null);
+  const sections = signal<readonly SettingsSectionDef[]>([]);
   const upgradeAccountType = jasmine.createSpy('upgradeAccountType');
   const performEnvironmentSwitch = jasmine.createSpy('performEnvironmentSwitch');
   let server: Record<string, unknown>;
@@ -106,6 +109,7 @@ describe('Configuración · editores de General', () => {
     );
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     userContext.set(null);
+    sections.set([]);
     upgradeAccountType.calls.reset();
     performEnvironmentSwitch.calls.reset();
     TestBed.configureTestingModule({
@@ -116,6 +120,11 @@ describe('Configuración · editores de General', () => {
         provideHttpClientTesting(),
         { provide: ActivatedRoute, useFactory: () => ({ snapshot: { data: { fields } }, queryParamMap: of(new Map()) }) },
         { provide: StoreSettingsService, useValue: api },
+        { provide: SettingsCenterService, useValue: { sections } },
+        {
+          provide: FiscalOperationsService,
+          useValue: { getStoreRnt: () => of({ success: true, data: { rnt_number: '12345', is_tourism: false } }) },
+        },
         { provide: DialogService, useValue: dialog },
         {
           provide: CurrencyFormatService,
@@ -303,6 +312,17 @@ describe('Configuración · editores de General', () => {
     store.set('general.name', 'Otra');
     await store.save();
     expect(sent[0]['general']).toEqual(jasmine.objectContaining({ name: 'Otra', timezone: 'Asia/Tokyo', currency: 'USD' }));
+  });
+
+  it('QUI-1441 · Datos de la tienda muestra el RNT solo a quien puede verlo', async () => {
+    const closed = await open(StoreDataEditor);
+    expect(closed.el.querySelector('app-store-rnt-card')).toBeNull();
+    closed.fixture.destroy();
+
+    sections.set(SETTINGS_SECTIONS);
+    const { el } = await open(StoreDataEditor);
+    expect(row(el, 'RNT (Registro').querySelector('input')!.value).toBe('12345');
+    expect(drafts().dirty()).toBeFalse();
   });
 
   it('servicio a domicilio sin guardar se lee como «sí», igual que en las reservas', async () => {

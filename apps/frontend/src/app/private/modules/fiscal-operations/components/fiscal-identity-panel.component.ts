@@ -257,10 +257,10 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             aria-live="polite"
             data-testid="fiscal-identity-save-state"
           >
-            @if (saving()) {
+            @if (saving() || rntSaving()) {
               <app-icon name="loader-2" [size]="14" class="animate-spin text-text-secondary"></app-icon>
               <span class="text-text-secondary">Guardando…</span>
-            } @else if (hasEdits()) {
+            } @else if (hasEdits() || rntPending()) {
               <span class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
               <span class="text-text-primary">Tienes cambios sin guardar</span>
             } @else if (ciiuUnificationPending()) {
@@ -276,8 +276,8 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
               class="flex-1 sm:flex-none"
               variant="outline"
               size="sm"
-              [disabled]="!hasEdits() || saving()"
-              (clicked)="discard()"
+              [disabled]="!(hasEdits() || rntPending()) || saving() || rntSaving()"
+              (clicked)="discardAll()"
             >
               Descartar
             </app-button>
@@ -285,9 +285,9 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
               class="flex-1 sm:flex-none"
               variant="primary"
               size="sm"
-              [disabled]="!dirty() || saving()"
-              [loading]="saving()"
-              (clicked)="save()"
+              [disabled]="!(dirty() || rntPending()) || saving() || rntSaving()"
+              [loading]="saving() || rntSaving()"
+              (clicked)="saveAll()"
             >
               Guardar cambios
             </app-button>
@@ -375,6 +375,11 @@ export class FiscalIdentityPanelComponent {
 
   /** The form only exists once loaded (it is not rendered while loading). */
   private readonly legalForm = viewChild<LegalDataFormComponent>('legalForm');
+
+  /** QUI-1441: el RNT se guarda aparte, pero la barra también responde por él. */
+  private readonly rntCard = viewChild(StoreRntCardComponent);
+  readonly rntPending = computed(() => !!this.rntCard()?.dirty());
+  readonly rntSaving = computed(() => !!this.rntCard()?.saving());
 
   // ── Dirty tracking ────────────────────────────────────────
   /**
@@ -555,6 +560,18 @@ export class FiscalIdentityPanelComponent {
   }
 
   // ── Guardado ──────────────────────────────────────────────
+  /** «Guardar cambios»: el RNT pendiente y, si cambiaron, los datos legales. */
+  async saveAll(): Promise<void> {
+    if (this.rntPending() && !(await this.rntCard()?.save())) return;
+    if (this.dirty()) this.save();
+  }
+
+  /** «Descartar»: también el RNT escrito sin guardar. */
+  discardAll(): void {
+    this.rntCard()?.discard();
+    if (this.hasEdits()) this.discard();
+  }
+
   save(): void {
     const form = this.legalForm();
     if (!form) return;
