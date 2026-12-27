@@ -71,6 +71,7 @@ import {
   shownCountRow,
   type ImportChoiceHooks,
   type ImportChosenRow,
+  type ImportShownStock,
   type ImportChosenScope,
   type ImportExistingPlan,
 } from '../match/import-existing-choice';
@@ -1804,6 +1805,13 @@ export class ProductsImportTargetAdapter
     const changed = chosen.flatMap((row) => (written.has(row.id) && row.existing_id ? [row.existing_id] : []));
     if (changed.length > 0) this.changedProducts.set(ctx.run_public_id, new Set([...(this.changedProducts.get(ctx.run_public_id) ?? []), ...changed]));
     return results;
+  }
+
+  /** The products of those counts, their variants and their stock, locked as the page did (`claim`); only the stock is going to change. */
+  async claimCounts(counts: readonly { row: ImportChosenRow; stock: ImportShownStock }[], ctx: ApplyCtx): Promise<Set<number>> {
+    this.assertTenant(ctx);
+    const units = counts.map(({ row, stock }): ProductExistingUnit => ({ rows: [{ ...row, raw: { shown: { changes: [], stock } } }], head: null, variants: [] }));
+    return new Set([...(await this.existing.claim(units, ctx))].flatMap((unit) => unit.rows.map((row) => row.id)));
   }
 
   /** The search index reads again the products the page changed. */

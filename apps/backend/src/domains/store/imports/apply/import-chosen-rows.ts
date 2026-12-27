@@ -4,12 +4,13 @@ import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import {
   IMPORT_CHOICE_CODES,
+  isChangingChoice,
   sameChanges,
   shownChanges,
   type ImportChosenRow,
   type ImportShownStock,
 } from '../match/import-existing-choice';
-import type { ImportExistingChange, ImportMatchedBy } from '../match/import-existing.types';
+import type { ImportExistingChange, ImportMatchedBy, ImportMatchRow } from '../match/import-existing.types';
 import type { ImportApplyPageCtx, ImportApplyRowResult } from './import-apply.types';
 
 /**
@@ -225,4 +226,40 @@ export async function movedStock(ctx: ApplyCtx, counts: readonly { row_id: numbe
       .filter(({ stock }) => (onHand.get(key(stock.product_id, stock.variant_id, stock.location_id)) ?? 0) !== stock.before)
       .map(({ row_id }) => row_id),
   );
+}
+
+/** Locks what the counts of rows already committed need, without ever waiting with a row in its hand; answers the rows another operation keeps. */
+export interface LateCountsClaimer {
+  claimCounts(counts: readonly { row: ImportChosenRow; stock: ImportShownStock }[], ctx: ChosenCtx): Promise<Set<number>>;
+}
+
+const claimsCounts = (handler: object): handler is LateCountsClaimer => 'claimCounts' in handler && typeof handler.claimCounts === 'function';
+
+/** Counts tried after their page, by what can be done with each one now. */
+export interface LateCounts {
+  /** Locked, and with the stock the person approved starting from. */
+  ready: Set<number>;
+  /** Another operation holds them: another round may count them. */
+  busy: Set<number>;
+  /** Their stock is another one: they are not counted. */
+  moved: Set<number>;
+}
+
+/**
+ * The commit of a page lets go of its stock, so a count left for later is
+ * compared again before it is written (u5-40): a sale in between would be
+ * erased and its entry would say another quantity. A count that does not say
+ * from which stock it starts is in none of the three: nobody can tell whether
+ * it still holds, so it is not written.
+ */
+export async function recheckLateCounts(handler: object, rows: readonly ImportMatchRow[], ctx: ChosenCtx): Promise<LateCounts> {
+  const counts = rows.flatMap((row) => {
+    const stock = shownChanges(row.raw)?.stock;
+    return stock && Number.isFinite(stock.before) && isChangingChoice(row.existing_choice) ? [{ row: { ...row, choice: row.existing_choice }, stock }] : [];
+  });
+  if (counts.length === 0 || !claimsCounts(handler)) return { ready: new Set(), busy: new Set(), moved: new Set() };
+  const busy = await handler.claimCounts(counts, ctx);
+  const own = counts.filter(({ row }) => !busy.has(row.id)).map(({ row, stock }) => ({ row_id: row.id, stock }));
+  const moved = await movedStock(ctx, own);
+  return { ready: new Set(own.flatMap(({ row_id }) => (moved.has(row_id) ? [] : [row_id]))), busy, moved };
 }
