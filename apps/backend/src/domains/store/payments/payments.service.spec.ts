@@ -2760,6 +2760,64 @@ describe('PaymentsService', () => {
         );
       });
 
+      describe('una orden guardada tampoco se cobra por un total distinto al de la pantalla', () => {
+        const noPromotion = () =>
+          (promotionEngine.quoteDiscounts as jest.Mock).mockResolvedValue({
+            total_discount: 0, applied_promotions: [], items: [], order_promotions_snapshot: [],
+          });
+        /** Orden de $10.000 + IVA; con la promoción del 10 % la pantalla muestra $10.710. */
+        const saved = () => {
+          const client: any = tx({ ...order, subtotal_amount: 10000, tax_amount: 1900 });
+          client.order_items.findMany.mockResolvedValue([
+            { ...row(), id: 7, order_item_taxes: [{ ...tax, id: 70 }] },
+          ]);
+          jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+          jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue(row());
+          jest.spyOn(service as any, 'assertPosTipPolicy').mockResolvedValue(undefined);
+          return client;
+        };
+        const charge = (client: any, sale: Record<string, unknown>) =>
+          (service as any).createOrUpdateOrderFromPos(client, dto({ items: [sold], ...sale }), user);
+        const credit = { requires_payment: false, payment_form: '2' };
+        const delivery = { delivery_type: 'home_delivery', shipping_cost: 5000 };
+
+        it.each([
+          ['a crédito', credit],
+          ['con domicilio', delivery],
+          ['de contado', {}],
+        ])('la promoción venció o se pausó, %s: no guarda nada y pide «Actualizar»', async (_name, sale) => {
+          noPromotion();
+          const client = saved();
+          const error: any = await charge(client, { ...sale, expected_total: 10710 }).catch((e) => e);
+          expect(error).toMatchObject({ errorCode: 'POS_SALE_TOTAL_CHANGED_001' });
+          expect(error.getStatus()).toBe(409);
+          expect(error.message).toContain('Actualizar');
+          expect(error.getResponse().details.sale).toMatchObject({
+            total: 11900, subtotal: 10000, tax_amount: 1900, discount_amount: 0, applied_promotion_ids: [],
+          });
+          expect(client.orders.update).not.toHaveBeenCalled();
+          expect(client.orders.create).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          ['a crédito', credit, 10710],
+          ['con domicilio y propina', { ...delivery, tip_amount: 1000 }, 16710],
+          ['de contado', {}, 10710],
+        ])('sin cambios, %s: se cobra', async (_name, sale, grand_total) => {
+          tenPercentOff();
+          const client = saved();
+          await charge(client, { ...sale, expected_total: 10710 });
+          expect(client.orders.update.mock.calls[0][0].data).toMatchObject({ discount_amount: 1000, grand_total });
+        });
+
+        it('sin decir qué mostraba (app móvil) se registra como siempre', async () => {
+          noPromotion();
+          const client = saved();
+          await charge(client, credit);
+          expect(client.orders.update.mock.calls[0][0].data.grand_total).toBe(11900);
+        });
+      });
+
       it('un código de promoción guarda la orden sin cupón, aunque la caja mande el id 0', async () => {
         (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 800 });
         (promotionEngine.quoteWithPromotionCode as jest.Mock).mockResolvedValue({

@@ -32,6 +32,7 @@ describe('assertSaleTotalShown (QUI-1435)', () => {
     const { sale } = error.getResponse().details;
     expect(sale.total).toBe(15300);
     expect(sale.promotions.map((p: any) => [p.promotion_id, p.product_ids])).toEqual([[1, [7]], [2, []]]);
+    expect(sale.applied_promotion_ids).toEqual([1, 2, 3]);
   });
 
   it('también rechaza si la pantalla mostraba menos', () => {

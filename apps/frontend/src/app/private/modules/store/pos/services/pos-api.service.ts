@@ -42,13 +42,17 @@ export interface ServerPromotion {
   product_ids: number[];
 }
 
-/** Montos de una venta nueva según el servidor, sin envío ni propina. */
+/** Montos de una venta según el servidor, sin envío ni propina. */
 export interface ServerSaleTotals {
   total: number;
   subtotal: number;
   tax_amount: number;
   discount_amount: number;
   promotions: ServerPromotion[];
+  /** Todas las que descontó, también las puestas a mano o con código. */
+  applied_promotion_ids?: number[];
+  /** Orden guardada que se cobraba; sin ella, la venta era nueva. */
+  order_id?: number;
 }
 
 @Injectable({

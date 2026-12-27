@@ -5411,10 +5411,15 @@ export class PosComponent {
           );
         }
       });
-    // Venta nueva: el aviso con los dos totales lo da el error del cobro.
+    // El aviso con los dos totales lo da el error del cobro. En una orden guardada
+    // la lista de promociones de la caja puede estar vieja: sin leerla otra vez,
+    // volvería a poner la vencida después de «Actualizar».
     this.paymentService.saleTotalChanged$
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((sale) => this.cartService.showServerTotals(sale));
+      .subscribe((sale) => {
+        this.cartService.showServerTotals(sale);
+        if (sale.order_id != null) this.desktopCart()?.reloadPromotions();
+      });
   }
 
   /**

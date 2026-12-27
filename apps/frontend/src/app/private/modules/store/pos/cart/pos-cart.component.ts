@@ -15,7 +15,7 @@ import {
 } from '../utils/plan-pax.util';
 import { Component, input, output, inject, DestroyRef, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Observable, Subscription, of, timer } from 'rxjs';
+import { Observable, Subject, Subscription, merge, of, timer } from 'rxjs';
 import { map, distinctUntilChanged, skip, switchMap, catchError, finalize } from 'rxjs/operators';
 import { toSignal, toObservable, takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {
@@ -867,6 +867,13 @@ protected cartService = inject(PosCartService);
    * the existing loosely-typed promotions payload.
    */
   readonly activePromotions = signal<any[]>([]);
+  private readonly promotionsReload = new Subject<void>();
+
+  /** Vuelve a leer las promociones vigentes sin esperar los 15 minutos. */
+  reloadPromotions(): void {
+    this.promotionsReload.next();
+  }
+
   readonly couponCode = signal('');
   readonly couponLoading = signal(false);
   readonly couponChecking = this.cartService.couponChecking;
@@ -1038,7 +1045,10 @@ protected cartService = inject(PosCartService);
     // only returns what applies TODAY (store timezone, weekday, usage left), so
     // a POS left open across midnight or past an end date must not keep
     // previewing promotions the backend will no longer charge.
-    timer(0, PosCartComponent.PROMOTIONS_REFRESH_MS)
+    merge(
+      timer(0, PosCartComponent.PROMOTIONS_REFRESH_MS),
+      this.promotionsReload.pipe(map(() => 1)),
+    )
       .pipe(
         switchMap((tick) =>
           this.posApiService.getActivePromotions().pipe(

@@ -573,10 +573,10 @@ export class CreatePosPaymentDto {
   expected_amount_due?: number;
 
   /**
-   * QUI-1435 — venta nueva: lo que valen los productos en la pantalla, con
-   * descuentos e impuestos, sin envío ni propina. Si el servidor calcula otro
-   * total, se rechaza con 409 y responde el suyo. Sin el campo (app móvil) se
-   * registra como siempre.
+   * QUI-1435 — lo que valen los productos en la pantalla, con descuentos e
+   * impuestos, sin envío ni propina; en una venta nueva y al cobrar una orden
+   * guardada. Si el servidor va a registrar otro total, se rechaza con 409. Sin
+   * el campo (app móvil) se registra como siempre.
    */
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })

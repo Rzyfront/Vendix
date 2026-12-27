@@ -222,8 +222,8 @@ export class PosPaymentService {
   readonly savedTotalDiffers$ = this._savedTotalDiffers.asObservable();
 
   /**
-   * QUI-1435 — el servidor no registró una venta nueva porque para él vale otra
-   * cosa. La caja muestra estos montos y el cajero vuelve a cobrar.
+   * QUI-1435 — el servidor no registró la venta porque para él vale otra cosa.
+   * La caja muestra estos montos; una orden guardada se actualiza antes de cobrarla.
    */
   private readonly _saleTotalChanged = new Subject<ServerSaleTotals>();
   readonly saleTotalChanged$ = this._saleTotalChanged.asObservable();
@@ -338,20 +338,21 @@ export class PosPaymentService {
     }
     // Con `order_id` cobra o fía una orden que ya existe.
     const { order_id } = body as { order_id?: number | null };
-    // Una venta nueva dice cuánto valen los productos en la pantalla: si para el
-    // servidor es otro total, no la registra.
+    // Siempre dice cuánto valen los productos en la pantalla: si el servidor va a
+    // registrar otro total, no registra nada. `whenOrderSaved` no lo reemplaza:
+    // mira lo guardado, y este cobro se vuelve a calcular con las promociones de hoy.
     const shown = Number(Number(cartState.summary.total).toFixed(2));
     return this.whenOrderSaved(cartState, order_id, () => this.http
       .post<any>(this.apiUrl, {
         ...body,
-        ...(order_id == null ? { expected_total: shown } : {}),
+        expected_total: shown,
         ...this.saleReplacement?.payload(cartState),
       })
       .pipe(
         catchError((error) => {
           const { errorCode, details } = parseApiError(error);
           if (errorCode === SALE_TOTAL_CHANGED_CODE && details?.sale) {
-            this._saleTotalChanged.next(details.sale);
+            this._saleTotalChanged.next({ ...details.sale, ...(order_id != null ? { order_id } : {}) });
           }
           return throwError(() => error);
         }),

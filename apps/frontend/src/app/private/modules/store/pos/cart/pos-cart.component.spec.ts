@@ -878,7 +878,7 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
   };
   const summary = () => service.getCurrentState().summary;
 
-  function setup(activePromo: unknown): void {
+  function setup(activePromo: unknown): PosCartComponent {
     localStorage.removeItem('vendix_pos_cart_1');
     TestBed.configureTestingModule({
       imports: [PosCartComponent],
@@ -916,11 +916,12 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
     TestBed.overrideComponent(PosCartComponent, { set: { template: '' } });
     service = TestBed.inject(PosCartService);
     jasmine.clock().install();
-    TestBed.createComponent(PosCartComponent);
+    const { componentInstance } = TestBed.createComponent(PosCartComponent);
     jasmine.clock().tick(1); // carga de promociones (`timer(0)`)
     TestBed.tick();
     service.cartState.set({ ...service.getCurrentState(), items: [soap, cookie], appliedDiscounts: [] });
     TestBed.tick();
+    return componentInstance;
   }
 
   afterEach(() => {
@@ -940,6 +941,15 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
     service.applyTierToCartItem('b', null).subscribe();
     TestBed.tick();
     expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
+  });
+
+  it('QUI-1435: al releer las promociones, la vencida deja de descontar', () => {
+    const component = setup(promo);
+    expect(summary().discountAmount).toBe(1000);
+    Object.assign(TestBed.inject(PosApiService), { getActivePromotions: () => of([]) });
+    component.reloadPromotions();
+    TestBed.tick();
+    expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 0, total: 40700 }));
   });
 
   it('editar el precio recalcula la promoción en porcentaje', () => {

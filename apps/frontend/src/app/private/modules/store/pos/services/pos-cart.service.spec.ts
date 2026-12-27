@@ -4243,6 +4243,47 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
         settle();
         expect(summary()).toEqual(jasmine.objectContaining({ total: 9200, discountAmount: 800 }));
       });
+
+      describe('orden guardada', () => {
+        const savedPromo = (id: number, amount: number) => ({
+          id: `ORDER_PROMO_${id}`, type: 'fixed', value: amount, amount, description: `Promo ${id}`, promotion_id: id,
+        }) as any;
+        const open = () => {
+          load([promo(1, 10)]);
+          setItems([line(1, 10000)], { linkedOrderId: 41, hasUnsavedChanges: false, appliedDiscounts: [savedPromo(1, 1000)] });
+        };
+        const expired = { total: 10000, subtotal: 10000, tax_amount: 0, discount_amount: 0, promotions: [], applied_promotion_ids: [], order_id: 41 };
+
+        it('la promoción venció: la quita, muestra el total nuevo y pide «Actualizar»', () => {
+          open();
+          service.showServerTotals(expired);
+          TestBed.tick();
+          expect(amounts()).toEqual([]);
+          expect(summary().total).toBe(10000);
+          expect(service.getCurrentState().hasUnsavedChanges).toBeTrue();
+          // La lista de promociones al día, ya sin la vencida, no la vuelve a poner.
+          load([]);
+          expect(amounts()).toEqual([]);
+          expect(summary().total).toBe(10000);
+        });
+
+        it('conserva la que sigue vigente aunque se haya puesto a mano, y suma la nueva', () => {
+          open();
+          service.showServerTotals({
+            ...expired, total: 8500, discount_amount: 1500, promotions: [served(3, 5, 500)], applied_promotion_ids: [1, 3],
+          });
+          TestBed.tick();
+          expect(amounts()).toEqual([1000, 500]);
+          expect(summary().total).toBe(8500);
+        });
+
+        it('si en la caja ya hay otra orden, no la toca', () => {
+          open();
+          service.showServerTotals({ ...expired, order_id: 42 });
+          expect(amounts()).toEqual([1000]);
+          expect(service.getCurrentState().hasUnsavedChanges).toBeFalsy();
+        });
+      });
     });
   });
 

@@ -321,6 +321,20 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
       expect(pos.showServerTotals).toHaveBeenCalledOnceWith(sale);
     });
 
+    it('orden guardada: si el servidor calcula otro total, queda en «Actualizar» con las promociones al día', () => {
+      const pos = returning(saved, false);
+      const reloadPromotions = jasmine.createSpy('reloadPromotions');
+      pos.component.desktopCart = () => ({ reloadPromotions });
+      pos.showServerTotals.and.callFake(() =>
+        pos.cart.update((state) => ({ ...state, hasUnsavedChanges: true })));
+      pos.component.onCheckout();
+      pos.saleTotalChanged$.next({ total: 11900, order_id: 22 });
+      TestBed.tick();
+      expect(reloadPromotions).toHaveBeenCalledTimes(1);
+      expect(pos.component.mode()).toBe('edit');
+      expect(pos.component.showCheckoutModal()).toBeTrue();
+    });
+
     it('si otra persona cambió la orden, la recarga y no abre el cobro', () => {
       const pos = returning({ ...saved, subtotal_amount: '25000' });
       pos.component.onCheckout();

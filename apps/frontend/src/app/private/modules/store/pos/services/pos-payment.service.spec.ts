@@ -132,7 +132,7 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(await codes(null)).toEqual([undefined, undefined, undefined]);
   });
 
-  describe('QUI-1435: la venta nueva dice cuánto valen los productos en la pantalla', () => {
+  describe('QUI-1435: la venta dice cuánto valen los productos en la pantalla', () => {
     const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
     const cash = { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 2000, isAnonymousSale: true } as any;
     const sales = (id: number | null): Array<Observable<unknown>> => [
@@ -150,14 +150,14 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
       },
     }));
 
-    it('de contado, a crédito y con envío (sin sumarlo); una orden guardada no lo lleva', async () => {
+    it('de contado, a crédito y con envío (sin sumarlo), nueva o guardada', async () => {
       for (const request of [service.processSaleWithPayment(cart(null), cash, 'current_user'), ...sales(null)]) {
         await firstValueFrom(request);
       }
       expect(post.calls.allArgs().map(([, body]) => body.expected_total)).toEqual([1000, 1000, 1000, 1000]);
       for (const request of sales(41)) {
         await firstValueFrom(request);
-        expect('expected_total' in post.calls.mostRecent().args[1]).toBeFalse();
+        expect(post.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ order_id: 41, expected_total: 1000 }));
       }
     });
 
@@ -168,6 +168,14 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
       await expectAsync(firstValueFrom(service.processSaleWithPayment(cart(null), cash, 'current_user')))
         .toBeRejectedWithError(/los productos valen \$900/);
       expect(received).toEqual([sale]);
+    });
+
+    it('en una orden guardada dice además cuál es, para ponerla en «Actualizar»', async () => {
+      const received: unknown[] = [];
+      service.saleTotalChanged$.subscribe((totals) => received.push(totals));
+      post.and.callFake(rejected);
+      await expectAsync(firstValueFrom(service.processCreditSale(cart(41), 'current_user'))).toBeRejected();
+      expect(received).toEqual([{ ...sale, order_id: 41 }]);
     });
   });
 

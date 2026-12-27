@@ -715,11 +715,24 @@ export class PosCartService {
   }
 
   /**
-   * QUI-1435 — el servidor rechazó el cobro de una venta nueva porque para él
-   * vale otra cosa: la pantalla queda con sus montos y el cajero vuelve a cobrar.
+   * QUI-1435 — el servidor rechazó el cobro porque para él la venta vale otra
+   * cosa: la pantalla queda con sus montos. Una venta nueva se vuelve a cobrar;
+   * una orden guardada queda «sin guardar» para que el cobro pida «Actualizar».
    * El bruto no cambia: es la base del cupón y moverlo lo volvería a calcular.
    */
   showServerTotals(sale: ServerSaleTotals): void {
+    if (sale.order_id != null) {
+      const current = this.cartState();
+      if (Number(current.linkedOrderId) !== Number(sale.order_id)) return;
+      this.cartState.set(
+        this.withUnsavedChanges({
+          ...current,
+          appliedDiscounts: this.savedOrderDiscounts(current, sale),
+          summary: this.serverSummary(current.summary, sale),
+        }),
+      );
+      return;
+    }
     const key = this.promotionSale();
     if (key === null) return;
     // Con un código de promoción, el servidor responde la que ganó, no las automáticas de base.
@@ -728,16 +741,39 @@ export class PosCartService {
       this.applyPromotions(this.activePromotions()).subscribe();
     }
     const state = this.cartState();
-    this.cartState.set({
-      ...state,
-      summary: {
-        ...state.summary,
-        subtotal: Number(sale.subtotal),
-        taxAmount: Number(sale.tax_amount),
-        discountAmount: Number(sale.discount_amount),
-        total: Number(sale.total),
-      },
-    });
+    this.cartState.set({ ...state, summary: this.serverSummary(state.summary, sale) });
+  }
+
+  private serverSummary(summary: CartSummary, sale: ServerSaleTotals): CartSummary {
+    return {
+      ...summary,
+      subtotal: Number(sale.subtotal),
+      taxAmount: Number(sale.tax_amount),
+      discountAmount: Number(sale.discount_amount),
+      total: Number(sale.total),
+    };
+  }
+
+  /** Descuentos de una orden guardada sin las promociones que el servidor ya no aplica. */
+  private savedOrderDiscounts(state: CartState, sale: ServerSaleTotals): CartDiscount[] {
+    const automatic = sale.promotions ?? [];
+    const applied = new Set(
+      sale.applied_promotion_ids ?? automatic.map((promotion) => promotion.promotion_id),
+    );
+    const kept = state.appliedDiscounts
+      .filter((d) => d.promotion_id == null || applied.has(Number(d.promotion_id)))
+      .map((d) => {
+        const served = automatic.find((p) => p.promotion_id === Number(d.promotion_id));
+        return served ? { ...d, amount: Number(served.discount_amount) } : d;
+      });
+    const shown = new Set(kept.map((d) => Number(d.promotion_id)));
+    return [
+      ...kept,
+      ...this.serverDiscounts(
+        automatic.filter((promotion) => !shown.has(promotion.promotion_id)),
+        state.items,
+      ),
+    ];
   }
 
   /** Vuelve a calcular el código puesto cada vez que cambia la venta. */

@@ -6981,6 +6981,15 @@ export class PaymentsService {
         FOR UPDATE
       `;
     }
+    // QUI-1435 — la caja cobra la orden guardada de esta misma mesa: sus
+    // productos ya están en la cuenta, sumarlos otra vez la duplicaría.
+    if (
+      dto.expected_total != null &&
+      dto.order_id != null &&
+      dto.order_id === sessionRef?.order_id
+    ) {
+      dto = { ...dto, items: [] };
+    }
 
     const session = await tx.table_sessions.findUnique({
       where: { id: tableSessionId },
@@ -7293,16 +7302,15 @@ export class PaymentsService {
     );
     const newTax = retaxResult.tax_amount;
     const totalDiscount = retaxResult.discount_amount_base;
-    // Mesa elegida en la caja: la cuenta es solo esta venta. Si ya tenía
-    // productos, la pantalla de la caja no los suma y no hay qué comparar.
-    if (existingItems.length === 0 && newItems.length > 0) {
-      assertSaleTotalShown(
-        dto,
-        newItems,
-        { subtotal: newSubtotal, tax: newTax, discount: totalDiscount },
-        promotionQuote,
-      );
-    }
+    // Se registra la cuenta completa. Si ya tenía productos, la caja no los
+    // sumó en su total: cobrarla así le cargaría al cliente lo que no vio.
+    assertSaleTotalShown(
+      dto,
+      mergedItems,
+      { subtotal: newSubtotal, tax: newTax, discount: totalDiscount },
+      promotionQuote,
+      existingItems.length === 0 ? 'new' : newItems.length > 0 ? 'table' : 'saved',
+    );
     const grandTotal = this.roundMoney(
       Math.max(0, newSubtotal + newTax - totalDiscount + shippingCost + tip),
     );
@@ -8750,19 +8758,19 @@ export class PaymentsService {
         const totalDiscount = retaxResult
           ? retaxResult.discount_amount_base
           : totalGrossDiscount;
-        // Una orden adoptada ya se comparó en la caja contra lo guardado.
-        if (!existingOrder) {
-          assertSaleTotalShown(
-            dto,
-            orderItems,
-            {
-              subtotal: calculatedSubtotal,
-              tax: calculatedTaxAmount,
-              discount: totalDiscount,
-            },
-            promotionQuote,
-          );
-        }
+        // También una orden guardada: aquí se vuelve a calcular con las
+        // promociones de hoy, y eso es lo que se registra.
+        assertSaleTotalShown(
+          dto,
+          existingOrder ? adoptedItems : orderItems,
+          {
+            subtotal: calculatedSubtotal,
+            tax: calculatedTaxAmount,
+            discount: totalDiscount,
+          },
+          promotionQuote,
+          existingOrder ? 'saved' : 'new',
+        );
         const requestedShippingCost = this.roundMoney(dto.shipping_cost || 0);
         // Impuesto por tarifa de envío: la tarifa validada gobierna también
         // el precio manual explícito (inclusive=bruto, additive=base). El
