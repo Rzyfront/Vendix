@@ -24,6 +24,7 @@ import {
   ONLINE_MONEY_ATTENTION_EVENT,
   type OnlineMoneyAttentionEvent,
   isAddiAttemptAlive,
+  isAddiLink,
   isLateReturnDue,
   readAddiAttempt,
   readAddiLateReturn,
@@ -277,6 +278,15 @@ export class AddiPaymentsService {
         return { status: 'closed', message: LATE_CUSTOMER_MESSAGE[status], checkout_url: null, late: true };
       }
       const received = ['succeeded', 'captured', 'partially_refunded', 'refunded'].includes(payment.state);
+      // Closed after Addi approved another amount: nobody can say that nothing was charged.
+      if (!received && readAddiAttempt(saved)?.review) {
+        return {
+          status: 'closed',
+          message: 'Addi aprobó un valor distinto al de la compra. La tienda está revisando tu dinero.',
+          checkout_url: null,
+          late: true,
+        };
+      }
       return received
         ? { status: 'approved', message: null, checkout_url: null }
         : {
@@ -545,9 +555,13 @@ export class AddiPaymentsService {
     else if (matches) await this.applyToPayment(payment!, known, outcome);
     else {
       await db.payments.updateMany({
-        where: { id: payment!.id, state: 'pending' },
+        // Also when it was already closed: Addi did approve something for this customer.
+        where: { id: payment!.id, state: { in: ['pending', 'failed', 'cancelled'] } },
         data: {
-          gateway_response: { addi: known } as unknown as Prisma.InputJsonObject,
+          gateway_response: {
+            ...jsonOf(payment!.gateway_response),
+            addi: known,
+          } as unknown as Prisma.InputJsonObject,
           updated_at: new Date(),
         },
       });
@@ -558,7 +572,9 @@ export class AddiPaymentsService {
         title: 'Addi aprobó otro valor',
         body: `Addi aprobó ${money(Number(notice.approvedAmount) || 0)} para ${
           payment ? `el pedido #${payment.order_id}` : `«${link!.name}»`
-        }, que era de ${money(expected)}. No se dio por pagado: revísalo con Addi (soporte_aliados@addi.com).`,
+        }, que era de ${money(expected)}. No se dio por pagado: revísalo con Addi (soporte_aliados@addi.com).${
+          link ? ' Ese enlace no recibe otro pago: si hay que cobrar de nuevo, cancélalo y crea otro.' : ''
+        }`,
         amount: expected,
         reason: 'addi_amount_mismatch',
         order_id: payment?.order_id ?? null,
@@ -643,10 +659,8 @@ export class AddiPaymentsService {
     const requestId = Number(
       (link.wompi_response as { payment_request_id?: unknown } | null)?.payment_request_id,
     );
-    const wompi_response = {
-      ...jsonOf(link.wompi_response),
-      addi: attempt,
-    } as unknown as Prisma.InputJsonObject;
+    const saved = { ...jsonOf(link.wompi_response), addi: attempt };
+    const wompi_response = saved as unknown as Prisma.InputJsonObject;
     if (outcome !== 'succeeded') {
       await db.payment_links.updateMany({
         where: { id: link.id, status: { not: 'paid' } },
@@ -659,6 +673,30 @@ export class AddiPaymentsService {
       return;
     }
     const settles = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM payment_requests WHERE id = ${requestId} FOR UPDATE`;
+      const request = await tx.payment_requests.findFirst({
+        where: { id: requestId, store_id: link.store_id },
+        select: { payment_link_id: true },
+      });
+      const otherId =
+        request?.payment_link_id && request.payment_link_id !== link.id ? request.payment_link_id : null;
+      // Locked: that page may be getting its own payment right now.
+      if (otherId) await tx.$queryRaw`SELECT id FROM payment_links WHERE id = ${otherId} FOR UPDATE`;
+      const other = otherId
+        ? await tx.payment_links.findFirst({
+            where: { id: otherId },
+            select: { id: true, status: true, wompi_link_id: true },
+          })
+        : null;
+      // Paid through its other page, although the request does not say so yet.
+      const paidElsewhere = other?.status === 'paid';
+      // Wompi's page opened after this request: it stays open in Wompi, so if it is paid
+      // anyway `PaymentRequestsService` still has to know what it was for.
+      const displaced = other && !paidElsewhere && !isAddiLink(other) ? other.id : null;
+      const wompi_response = {
+        ...saved,
+        ...(displaced ? { displaced_link_id: displaced } : {}),
+      } as unknown as Prisma.InputJsonObject;
       await tx.payment_links.updateMany({
         where: { id: link.id, status: { not: 'paid' } },
         data: {
@@ -669,19 +707,29 @@ export class AddiPaymentsService {
           updated_at: new Date(),
         },
       });
-      const { count } = await tx.payment_requests.updateMany({
-        where: {
-          id: requestId,
-          store_id: link.store_id,
-          OR: [
-            // With a transfer receipt in review the customer already paid another way.
-            { status: { in: ['pending', 'expired'] } },
-            { payment_link_id: link.id },
-          ],
-        },
-        data: { payment_link_id: link.id, updated_at: new Date() },
-      });
-      if (count === 1) return true;
+      const { count } = paidElsewhere
+        ? { count: 0 }
+        : await tx.payment_requests.updateMany({
+            where: {
+              id: requestId,
+              store_id: link.store_id,
+              OR: [
+                // With a transfer receipt in review the customer already paid another way.
+                { status: { in: ['pending', 'expired'] } },
+                { payment_link_id: link.id },
+              ],
+            },
+            data: { payment_link_id: link.id, updated_at: new Date() },
+          });
+      if (count === 1) {
+        if (displaced) {
+          await tx.payment_links.updateMany({
+            where: { id: displaced, status: 'active' },
+            data: { status: 'cancelled', updated_at: new Date() },
+          });
+        }
+        return true;
+      }
       await tx.payment_links.updateMany({
         where: { id: link.id },
         data: {

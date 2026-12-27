@@ -7457,7 +7457,7 @@ export class OrderDetailsPageComponent {
   addiPaymentNote(payment: Payment): string | null {
     const saved = payment.gateway_response;
     if (saved?.late_return?.message) return saved.late_return.message;
-    return payment.state === 'pending' && saved?.addi?.review
+    return ['pending', 'cancelled', 'failed'].includes(payment.state) && saved?.addi?.review
       ? `${saved.addi.message ?? 'Addi aprobó otro valor.'} No se dio por pagado: revísalo con Addi.`
       : null;
   }

@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { AddiPaymentsService } from '../../store/payments/services/addi-payments.service';
+import { SettingsService } from '../../store/settings/settings.service';
 import { CheckoutService } from './checkout.service';
 import type { AddiOrderDto, StartAddiOrderDto } from './dto/addi-checkout.dto';
 
@@ -13,10 +14,11 @@ export class AddiCheckoutService {
     private readonly checkout: CheckoutService,
     private readonly addi: AddiPaymentsService,
     private readonly prisma: StorePrismaService,
+    private readonly settings: SettingsService,
   ) {}
 
   async availability(amount: number) {
-    return this.addi.availability(this.storeId(), amount);
+    return this.addi.availability(this.storeId(), amount, await this.settings.getStoreCurrency());
   }
 
   async start(dto: StartAddiOrderDto) {

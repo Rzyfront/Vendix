@@ -329,6 +329,16 @@ describe('WebhookHandlerService', () => {
       expect(db.payments.updateMany).not.toHaveBeenCalled();
     });
 
+    it.each(['cancelled', 'succeeded'])(
+      'un aviso repetido no revive el pago de un pedido que la tienda canceló (pago %s)',
+      async (state) => {
+        const db = given(state, 'cancelled');
+        (await db.payments.findFirst()).paid_at = new Date();
+        await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
+        expect(db.payments.updateMany).not.toHaveBeenCalled();
+      },
+    );
+
     it('sin aprobar, cancela el pedido y con eso libera su inventario', async () => {
       given('pending', 'pending_payment');
       await service.applyAddiPayment(70, 'cancelled', { addi });
@@ -900,6 +910,24 @@ describe('WebhookHandlerService', () => {
         expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, {
           store_id: 7, order_id: 1, payment_id: 8, order_reopened: true,
         });
+      });
+
+      it('Addi (QUI-1406): nunca reabre el pedido con reservas; queda para devolverse y no avisa dos veces', async () => {
+        arrange({ bookings: 1, cancelledBookings: 1 });
+        (prisma.payments.findUnique as jest.Mock).mockResolvedValue({ id: 8, order_id: 1, state: 'cancelled', gateway_response: {} });
+
+        await service.applyAddiPayment(8, 'succeeded', { addi: { reference: 'addi_7_1_ab' } }, 'app-1');
+
+        expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+        expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+        expect((prisma.payments.updateMany as jest.Mock).mock.calls[0][0].data).toMatchObject({
+          state: 'succeeded',
+          gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+        });
+        const emitted = (service as any).eventEmitter.emit.mock.calls.map(([name]: [string]) => name);
+        expect(emitted).not.toContain('payment.received');
+        // «Pago recibido… devuelve el dinero» would make the store pay back what Addi cancels.
+        expect(emitted).not.toContain(LATE_EVENT);
       });
 
       it('si no se puede reabrir (p. ej. stock) el pago queda en conciliación, sin error, y se avisa con el pedido cancelado', async () => {

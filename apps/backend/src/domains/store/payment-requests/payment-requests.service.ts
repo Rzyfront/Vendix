@@ -249,9 +249,10 @@ export class PaymentRequestsService {
   }
 
   /**
-   * QUI-1406: Wompi's page of a request that went on with Addi stays open in Wompi. If
-   * it is paid anyway it settles the request or, when that was already paid, the store
-   * is told that the customer paid twice.
+   * QUI-1406: Wompi's page of a request that went on with Addi, opened before
+   * (`replaces_link_id`) or after it (`displaced_link_id`), stays open in Wompi. If it is
+   * paid anyway it settles the request or, when that was already paid, the store is told
+   * that the customer paid twice.
    */
   private async onReplacedLinkPaid(event: { payment_link_id: number; store_id: number }): Promise<void> {
     const db = this.prisma.withoutScope();
@@ -259,7 +260,10 @@ export class PaymentRequestsService {
       where: {
         store_id: event.store_id,
         wompi_link_id: { startsWith: ADDI_LINK_PREFIX },
-        wompi_response: { path: ['replaces_link_id'], equals: event.payment_link_id },
+        OR: [
+          { wompi_response: { path: ['replaces_link_id'], equals: event.payment_link_id } },
+          { wompi_response: { path: ['displaced_link_id'], equals: event.payment_link_id } },
+        ],
       },
       orderBy: { id: 'desc' },
       select: { id: true, wompi_response: true },
@@ -273,6 +277,8 @@ export class PaymentRequestsService {
         id: requestId,
         store_id: event.store_id,
         status: { in: [...OPEN_STATUSES, 'expired'] },
+        // Addi's approval may be saved and its request still about to be settled.
+        OR: [{ payment_link_id: null }, { payment_link: { status: { not: 'paid' } } }],
       },
       data: { payment_link_id: event.payment_link_id, updated_at: new Date() },
     });
@@ -282,8 +288,9 @@ export class PaymentRequestsService {
       );
       return;
     }
-    // Wompi repeats its notices: the store is told once.
-    if (saved.second_payment_told === true) return;
+    // Wompi repeats its notices: the store is told once of each page.
+    const told = Array.isArray(saved.second_payment_told) ? saved.second_payment_told : [];
+    if (told.includes(event.payment_link_id)) return;
     const request = await db.payment_requests.findFirst({
       where: { id: requestId, store_id: event.store_id },
       select: { amount: true, description: true },
@@ -291,7 +298,10 @@ export class PaymentRequestsService {
     if (!request) return;
     await db.payment_links.updateMany({
       where: { id: addi.id },
-      data: { wompi_response: { ...saved, second_payment_told: true }, updated_at: new Date() },
+      data: {
+        wompi_response: { ...saved, second_payment_told: [...told, event.payment_link_id] },
+        updated_at: new Date(),
+      },
     });
     const notice: OnlineMoneyAttentionEvent = {
       store_id: event.store_id,

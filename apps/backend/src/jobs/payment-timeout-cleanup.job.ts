@@ -113,6 +113,21 @@ export class PaymentTimeoutCleanupJob {
                 },
               },
             },
+            // QUI-1406 — Addi: su aviso puede llegar después de las 2 h, y si aprobó
+            // otro valor la tienda lo está revisando. Vence en
+            // `AddiPaymentsService.expireUnfinished`, que cierra el pago y la orden.
+            {
+              NOT: {
+                payments: {
+                  some: {
+                    state: 'pending',
+                    store_payment_method: {
+                      system_payment_method: { type: 'addi' },
+                    },
+                  },
+                },
+              },
+            },
             // QUI-1311: una orden que quedó sin ítems activos no se cierra
             // sola; la tienda decide entre cancelarla y modificarla. Espejo de
             // `isEmptiedOrder`, en positivo: `refunded_qty` nulo haría que un

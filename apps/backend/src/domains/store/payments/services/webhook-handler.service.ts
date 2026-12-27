@@ -329,6 +329,8 @@ export class WebhookHandlerService {
       extraUpdate?: Record<string, any>;
       /** What the gateway says it really charged. */
       chargedAmount?: number;
+      /** QUI-1406 — Addi: a late approval is given back (`returnLateApprovals`), never sold. */
+      addi?: boolean;
     },
   ): Promise<WebhookPaymentTransition> {
     const client = this.prisma.withoutScope();
@@ -380,6 +382,9 @@ export class WebhookHandlerService {
         const lateApproval = approved && (payment.state === 'cancelled' ||
           ['cancelled', 'refunded'].includes(locked.state) ||
           (posReservedPayment && payment.state === 'failed'));
+        // QUI-1406 — Addi repeats its notices for a day: money that already came in once
+        // (and was given back with the cancelled order) does not come in again.
+        if (options?.addi && lateApproval && payment.paid_at) return base;
         const priorMarker = prior && typeof prior === 'object' && !Array.isArray(prior)
           ? prior as Record<string, unknown> : {};
         // A second approval of a payment whose late reopen was already claimed
@@ -412,7 +417,9 @@ export class WebhookHandlerService {
           if (debit) return base;
         }
         // Claimed under the order lock: only one approval may reopen the order.
+        // With Addi never: the customer keeps the cart and may have paid another order.
         const reopenClaimed = lateApproval && locked.state === 'cancelled' && !posReservedPayment &&
+          !options?.addi &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state) &&
           await this.isReopenableBookingOrder(tx, order.store_id, order.id, payment.id);
         const response = lateApproval ? {
@@ -583,7 +590,9 @@ export class WebhookHandlerService {
     // Released bookings of a paid order come back (or the admin is alerted).
     // Only the approval that won the payment CAS gets here: a repeated
     // webhook never duplicates bookings, seats or alerts.
-    if (result.transitioned && approved && result.orderId && result.paymentId) {
+    // A late approval of Addi has its own notice, which says what Addi did with the money.
+    const toldByAddi = options?.addi === true && result.reconciliationRequired;
+    if (result.transitioned && approved && result.orderId && result.paymentId && !toldByAddi) {
       await this.announceLatePaymentBookings(result.orderId, result.paymentId, moneyEntersSale);
     } else if (result.staleReopenClaim && result.orderId && result.paymentId) {
       this.logger.warn(`Late payment ${result.paymentId}: reopen of order ${result.orderId} was claimed but never completed`);
@@ -1791,6 +1800,7 @@ export class WebhookHandlerService {
     if (!payment) return;
     await this.updatePaymentStatus(`addi-${paymentId}`, status, gatewayResponse, {
       matchedPayment: payment,
+      addi: true,
       ...(transactionId ? { extraUpdate: { transaction_id: transactionId } } : {}),
     });
   }

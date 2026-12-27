@@ -179,6 +179,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         }),
       },
       payment_requests: {
+        findFirst: jest.fn(async () => request),
         updateMany: jest.fn(async ({ where, data }: any) => {
           const open = where.OR[0].status.in.includes(request.status);
           if (!open && request.payment_link_id !== where.OR[1].payment_link_id) return { count: 0 };
@@ -335,6 +336,21 @@ describe('AddiPaymentsService (QUI-1406)', () => {
     expect(told()).toEqual([expect.objectContaining({ reason: 'addi_amount_mismatch', order_id: 40 })]);
   });
 
+  it.each(['antes', 'después'])(
+    'si aprobó otro valor y el pedido se cierra (%s del aviso), no dice que no se cobró nada',
+    async (when) => {
+      await start();
+      if (when === 'después') payment.state = 'cancelled';
+      await notice('APPROVED', { approvedAmount: '1000.0' });
+      payment.state = 'cancelled';
+      await expect(service.orderStatus(40)).resolves.toMatchObject({
+        status: 'closed', late: true, message: expect.stringContaining('valor distinto'),
+      });
+      await notice('APPROVED', { approvedAmount: '1000.0' });
+      expect(told()).toHaveLength(1);
+    },
+  );
+
   it('vence a las dos horas y media largas, no antes', async () => {
     await start();
     await expect(service.expireUnfinished(Date.now() + ADDI_REQUEST_LIFE_MS)).resolves.toBe(0);
@@ -460,6 +476,33 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         ]);
       },
     );
+
+    const wompi = (status: string) => {
+      links.push({ id: 90, store_id: STORE, wompi_link_id: 'wompi-b', status, wompi_response: {} });
+      request.payment_link_id = 90;
+    };
+
+    it('si paga la solicitud, recuerda y desactiva el enlace de Wompi abierto después', async () => {
+      await open();
+      await service.abandonPaymentRequest(STORE, 5);
+      wompi('active');
+      await approve();
+      await approve();
+      expect(request.payment_link_id).toBe(links[0].id);
+      expect(links[0]).toMatchObject({ status: 'paid', wompi_response: { displaced_link_id: 90 } });
+      expect(links[1].status).toBe('cancelled');
+    });
+
+    it('si Wompi ya cobró pero la solicitud aún no lo dice, Addi la cancela', async () => {
+      await open();
+      await service.abandonPaymentRequest(STORE, 5);
+      wompi('paid');
+      await approve();
+      expect(request.payment_link_id).toBe(90);
+      expect(events.emit).not.toHaveBeenCalledWith('payment_link.paid', expect.anything());
+      await service.returnLateApprovals();
+      expect(addi.cancellations).toHaveLength(1);
+    });
 
     it('rechazada: deja de esperar y permite otra solicitud', async () => {
       await open();

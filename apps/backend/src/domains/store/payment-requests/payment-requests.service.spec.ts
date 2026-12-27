@@ -193,7 +193,9 @@ describe('PaymentRequestsService', () => {
     describe('Wompi page replaced by Addi (QUI-1406)', () => {
       let addiLink: any;
       let requests: any;
+      let findAddi: jest.Mock;
       beforeEach(() => {
+        findAddi = jest.fn(async () => addiLink);
         addiLink = { id: 50, wompi_response: { payment_request_id: 5, replaces_link_id: 4 } };
         requests = {
           findFirst: jest.fn(async ({ where }: any) =>
@@ -203,7 +205,7 @@ describe('PaymentRequestsService', () => {
         prisma.withoutScope = () => ({
           payment_requests: requests,
           payment_links: {
-            findFirst: jest.fn(async () => addiLink),
+            findFirst: findAddi,
             updateMany: jest.fn(async ({ data }: any) => Object.assign(addiLink, data)),
           },
         });
@@ -215,6 +217,28 @@ describe('PaymentRequestsService', () => {
         tx.payment_requests.findFirst.mockResolvedValue({ id: 5, store_id: 7, purpose: 'p', amount: 10, paid_at: new Date() });
         await service.onPaymentLinkPaid({ payment_link_id: 4, store_id: 7 });
         expect(events.emit).toHaveBeenCalledWith('payment_request.paid', expect.objectContaining({ method: 'wompi' }));
+      });
+
+      it('looks for the page opened before Addi and for the one opened after it', async () => {
+        requests.updateMany.mockResolvedValue({ count: 0 });
+        await service.onPaymentLinkPaid({ payment_link_id: 4, store_id: 7 });
+        expect(findAddi.mock.calls[0][0].where.OR).toEqual([
+          { wompi_response: { path: ['replaces_link_id'], equals: 4 } },
+          { wompi_response: { path: ['displaced_link_id'], equals: 4 } },
+        ]);
+        // A request whose own link is already paid is not taken over: it is a second payment.
+        expect(requests.updateMany.mock.calls[0][0].where.OR).toEqual([
+          { payment_link_id: null },
+          { payment_link: { status: { not: 'paid' } } },
+        ]);
+      });
+
+      it('tells the store of each page once', async () => {
+        requests.updateMany.mockResolvedValue({ count: 0 });
+        for (const payment_link_id of [4, 6, 4, 6]) {
+          await service.onPaymentLinkPaid({ payment_link_id, store_id: 7 });
+        }
+        expect(events.emit).toHaveBeenCalledTimes(2);
       });
 
       it('tells the store once when the request was already paid', async () => {
