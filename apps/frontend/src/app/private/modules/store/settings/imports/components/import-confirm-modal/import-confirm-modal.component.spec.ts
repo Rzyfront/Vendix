@@ -7,12 +7,14 @@ import { ICON_REGISTRY } from '../../../../../../../shared/components/icon/icons
 import type { ImportStockEntryView } from '../../../../../../../shared/constants/imports-contract';
 import {
   importCountsFixture,
+  importDecisionFixture,
   importReviewFixture,
   importReviewProviders,
   importTableFixture,
   useImportChoices,
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewView } from '../../services/review.api';
+import { importSourceFixture } from '../../state/import-run.testing';
 import { IMPORT_ENABLED_SCOPE } from '../../../../../../../shared/constants/import-decisions';
 import { ImportConfirmModalComponent } from './import-confirm-modal.component';
 
@@ -213,6 +215,173 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     for (const { icon } of fixture.componentInstance.lines()) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
     button('Volver a revisar').click();
     expect(events).toEqual(['closed']);
+  });
+
+  /**
+   * Como dueño de una tienda, quiero leer antes de cargar qué cambia en mi
+   * inventario, mi contabilidad y mi equipo, y qué queda aunque deshaga (u5-04).
+   */
+  describe('por módulo y movimiento (u5-04, §14.4)', () => {
+    const table = (patch: Parameters<typeof importTableFixture>[0]) =>
+      importTableFixture({ counts: importCountsFixture({ total: 12, create: 12 }), ...patch });
+
+    it('el stock de una columna de Productos tiene su línea, con cuántos, qué columna y qué bodega', () => {
+      const products = table({
+        columns: [
+          { column: '0', field: 'name' },
+          { column: '4', field: 'stock_quantity', movement: 'initial_stock', header: 'Cantidad' },
+        ],
+      });
+      const location = importDecisionFixture({
+        kind: 'location', table_id: '10', status: 'resolved', chosen: '7', options: [{ value: '7', label: 'Bodega Principal' }],
+      });
+      render(importReviewFixture({ tables: [products], decisions: [location], stock_entry: stockEntry({ entries_count: 407, without_cost: 2 }) }));
+      expect(line('products')).toBe('Productos: 12 se crean');
+      expect(line('stock:0')).toBe('Stock inicial de 409 productos desde la columna «Cantidad», en Bodega Principal: cambia tu inventario');
+      expect(line('stock:1')).toContain('Se registrarán 407 asientos');
+      fixture.destroy();
+      // Sin contabilidad del inventario nadie contó los productos: no se inventa la cifra.
+      render(importReviewFixture({ tables: [products], stock_entry: stockEntry({ applies: false, entries_count: 0 }) }));
+      expect(line('stock:0')).toBe('Stock inicial desde la columna «Cantidad»: cambia tu inventario');
+      expect(line('stock:1')).toBe('');
+    });
+
+    it('la factura de compra es una orden en borrador, no sus líneas', () => {
+      render(importReviewFixture({ tables: [table({ target: 'purchase_orders', movement: 'purchase' })] }));
+      expect(line('purchase_orders')).toBe(
+        '1 orden de compra en borrador: no mueve tu inventario ni tu contabilidad hasta recibirla',
+      );
+      fixture.destroy();
+      render(
+        importReviewFixture({
+          tables: [table({ target: 'purchase_orders' }), table({ table_id: '11', source_id: 2, target: 'purchase_orders' })],
+        }),
+      );
+      expect(line('purchase_orders')).toBe(
+        '2 órdenes de compra en borrador: no mueven tu inventario ni tu contabilidad hasta recibirlas',
+      );
+    });
+
+    it('empleados: cuántos accesos y que cada persona crea su contraseña por correo; sin accesos no se dice', () => {
+      render(importReviewFixture({ tables: [table({ target: 'employees', new_accesses: 12 })] }));
+      expect(line('accesses')).toBe('Se crearán 12 accesos a Vendix: cada persona recibirá un correo para crear su contraseña');
+      fixture.destroy();
+      render(importReviewFixture({ tables: [table({ target: 'employees' })] }));
+      expect(line('accesses')).toBe('');
+    });
+
+    it('saldos iniciales con su fecha, el periodo que se crea y el PUC que se siembra; nada de Mapeo de cuentas', () => {
+      const day = (description: string) => [{ value: '2026-12-31', label: 'Al 31/12/2026', description }];
+      const period = importDecisionFixture({
+        kind: 'period', table_id: '10', status: 'resolved', chosen: '2026-12-31', options: day('Se creará el periodo Diciembre 2026.'),
+      });
+      const puc = importDecisionFixture({ id: '2', kind: 'puc_seed', table_id: null, status: 'resolved', chosen: 'seed', options: [] });
+      const tables = [table({ target: 'opening_balances', movement: 'opening_balance', counts: importCountsFixture({ total: 38, create: 38 }) })];
+      render(importReviewFixture({ tables, decisions: [period, puc] }));
+      expect(line('opening_balances')).toBe('Saldos iniciales al 31/12/2026: 38 cuentas, cuadra');
+      expect(line('periods')).toBe('Se creará el periodo Diciembre 2026 (queda aunque deshagas)');
+      expect(line('puc_seed')).toBe('Se sembrará el PUC colombiano (queda aunque deshagas)');
+      expect(text().toLowerCase()).not.toContain('mapeo');
+      for (const { icon } of fixture.componentInstance.lines()) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
+      fixture.destroy();
+      const plug = importDecisionFixture({ id: '3', kind: 'opening_plug', table_id: '10', status: 'resolved', chosen: 'x', options: [] });
+      render(importReviewFixture({ tables, decisions: [{ ...period, options: day('El periodo ya está abierto.') }, plug] }));
+      expect(line('opening_balances')).toBe('Saldos iniciales al 31/12/2026: 38 cuentas');
+      expect(line('periods')).toBe('');
+    });
+
+    it('los asientos dicen los periodos que crean, solo si se aceptó crearlos', () => {
+      const card = (chosen: string) =>
+        importDecisionFixture({ kind: 'period', table_id: '10', status: 'resolved', chosen, options: [], details: { periods: ['Enero 2026', 'Febrero 2026'] } });
+      const tables = [table({ target: 'journal_entries' })];
+      render(importReviewFixture({ tables, decisions: [card('create')] }));
+      expect(line('periods')).toBe('Se crearán los periodos Enero 2026 y Febrero 2026 (quedan aunque deshagas)');
+      fixture.destroy();
+      render(importReviewFixture({ tables, decisions: [card('exclude')] }));
+      expect(line('periods')).toBe('');
+    });
+
+    it('dice que cargar no usa IA; al abrir, el foco va al título y Esc vuelve a Revisar', async () => {
+      render(file412());
+      document.body.appendChild(el());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(text()).toContain('Cargar no usa IA.');
+      expect(document.activeElement).toBe(el().querySelector('h3'));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(events).toEqual(['closed']);
+      el().remove();
+    });
+  });
+
+  /** Como dueño de una tienda, quiero que me pidan revisar lo que leyó la IA, sin un botón que no responda (u5-04, D7). */
+  describe('con tablas leídas por IA (u5-04)', () => {
+    const ai = (): ImportReviewView => importReviewFixture({ tables: [importTableFixture({ extracted_by: 'ai' })] });
+    const ack = (): HTMLInputElement | null => el().querySelector('app-ai-review-ack input');
+
+    it('«Cargar» está habilitado; sin la casilla la enfoca y no llama al servidor; con ella, la envía', () => {
+      render(ai());
+      document.body.appendChild(el());
+      expect(el().querySelector('app-ai-review-ack')!.textContent).toContain('Revisé las tablas leídas por IA');
+      expect(button('Cargar').disabled).toBeFalse();
+      button('Cargar').click();
+      fixture.detectChanges();
+      http.expectNone(CONFIRM);
+      expect(document.activeElement).toBe(ack());
+      ack()!.click();
+      fixture.detectChanges();
+      button('Cargar').click();
+      const request = http.expectOne(CONFIRM);
+      expect(request.request.body).toEqual({ revision: 5, skip_invalid: false, ai_review_ack: true });
+      request.flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued' } });
+      expect(events).toEqual(['confirmed']);
+      el().remove();
+    });
+
+    it('sin tablas leídas por IA, o si quedaron por fuera, no la pide', () => {
+      render(file412());
+      expect(ack()).toBeNull();
+      fixture.destroy();
+      render(importReviewFixture({ tables: [importTableFixture(), importTableFixture({ table_id: '11', extracted_by: 'ai', left_out: true })] }));
+      expect(ack()).toBeNull();
+    });
+
+    it('si el servidor la pide (422), aparece enfocada y se puede cargar', async () => {
+      render(file412());
+      document.body.appendChild(el());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      button('Cargar').click();
+      http
+        .expectOne(CONFIRM)
+        .flush({ error_code: 'IMPORT_RUN_AI_REVIEW_REQUIRED', message: 'x' }, { status: 422, statusText: 'x' });
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(ack());
+      expect(el().textContent).not.toContain('No pudimos empezar la carga');
+      ack()!.click();
+      fixture.detectChanges();
+      button('Cargar').click();
+      expect(http.expectOne(CONFIRM).request.body.ai_review_ack).toBeTrue();
+      el().remove();
+    });
+  });
+
+  it('un reintento sin copia del original lo avisa ANTES de cargar; un archivo nuevo, no (u5-04)', () => {
+    const notice = (): string => el().querySelector('[data-testid="retry-original"]')?.textContent?.trim() ?? '';
+    const retry_of = { public_id: 'imp_0', number: 120, rows: 3, text: '3 reintentadas de la importación #120' };
+    render(file412({ retry_of, sources: [importSourceFixture({ original: 'deleted' })] }));
+    expect(notice()).toBe('El archivo original ya se eliminó. Puedes cargar estas filas, pero no quedará copia');
+    expect(button('Cargar').disabled).toBeFalse();
+    for (const [patch, expected] of [
+      [{ retry_of, sources: [importSourceFixture({ original: 'none' })] }, 'La importación de origen no guardó su archivo original'],
+      [{ retry_of, sources: [importSourceFixture({ original: 'kept' })] }, ''],
+      [{ sources: [importSourceFixture({ original: 'none' })] }, ''],
+    ] as [Partial<ImportReviewView>, string][]) {
+      fixture.destroy();
+      render(file412(patch));
+      if (expected) expect(notice()).toContain(expected);
+      else expect(notice()).toBe('');
+    }
   });
 
   describe('con los repetidos elegidos (u6-18, §18.4.3)', () => {

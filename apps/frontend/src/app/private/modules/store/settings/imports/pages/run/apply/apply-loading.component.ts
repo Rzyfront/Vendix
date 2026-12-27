@@ -23,7 +23,7 @@ import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
 import { IMPORT_SCREEN_PRIMARY, IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
 import { IMPORT_REVERT_COPY } from '../../../constants/copy/revert';
 import { ImportRunApi } from '../../../services/import-run.api';
-import { isForeignImport } from '../../../state/import-run-screen';
+import { importLoadWrote, isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importTableStaysOut } from '../review/review-model';
 import {
@@ -77,11 +77,21 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
           @case ('approval') {
             <p class="flex items-start gap-2 text-sm text-text-primary" role="status">
               <app-icon name="shield-alert" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
-              {{ copy.approvalText }}
+              <span class="flex min-w-0 flex-col gap-1">
+                <span data-testid="approval">{{ copy.approvalText(view()?.approval?.required ?? 0) }}</span>
+                @if (view()?.approval; as approval) {
+                  <span class="font-medium" data-testid="approved">{{
+                    copy.approved(approval.approved, approval.required)
+                  }}</span>
+                }
+                <span class="text-xs text-text-secondary">{{ copy.approvalNext }}</span>
+              </span>
             </p>
             @if (!foreign()) {
               <div>
-                <app-button variant="primary" (clicked)="store.refresh()">{{ approvalAction }}</app-button>
+                <app-button variant="primary" data-testid="check-approvals" [loading]="checking()" (clicked)="checkApprovals()">{{
+                  approvalAction
+                }}</app-button>
               </div>
             }
           }
@@ -121,11 +131,14 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
                       [spin]="table.state === 'current'"
                       aria-hidden="true"
                     />
-                    <span
+                    <span class="min-w-0 flex-1"
                       >{{ table.label }}@if (table.state !== 'waiting') {
                         <span class="sr-only">, {{ copy.tableState[table.state] }}</span>
                       }</span
                     >
+                    @if (table.rows) {
+                      <span class="shrink-0 text-xs text-text-secondary" data-testid="table-rows">{{ table.rows }}</span>
+                    }
                   </li>
                 }
               </ul>
@@ -190,6 +203,7 @@ export class ApplyLoadingComponent {
   readonly time = IMPORT_ANALYZE_COPY;
   readonly approvalAction = IMPORT_SCREEN_PRIMARY.approval;
   readonly stopOpen = signal(false);
+  readonly checking = signal(false);
 
   private readonly view = this.store.view;
   private readonly loadKey = computed(() => {
@@ -253,20 +267,31 @@ export class ApplyLoadingComponent {
   readonly tables = computed(() => {
     // An undo may be only of some modules, and its figures are not the ones of the load.
     if (this.reverting()) return [];
-    const { current, done } = this.progress();
-    const targets = new Set<ImportTargetKey>();
+    const { current, done, figures } = this.progress();
+    const totals = new Map<ImportTargetKey, number>();
     for (const table of this.view()?.tables ?? []) {
-      if (table.target && !importTableStaysOut(table)) targets.add(table.target);
+      if (!table.target || importTableStaysOut(table)) continue;
+      totals.set(table.target, (totals.get(table.target) ?? 0) + table.counts.create + table.counts.update);
     }
-    return [...targets].map((target) => {
+    return [...totals].map(([target, total]) => {
       const state: TableState = target === current ? 'current' : done.includes(target) ? 'done' : 'waiting';
-      return { target, state, label: IMPORT_TARGET_LABELS[target], icon: STATE_ICONS[state] };
+      const seen = figures[target];
+      const rows =
+        state === 'waiting'
+          ? this.copy.tableWaiting
+          : seen && total > 0
+            ? this.copy.tableRows(Math.min(seen.written, total), total, seen.errors)
+            : '';
+      return { target, state, rows, label: IMPORT_TARGET_LABELS[target], icon: STATE_ICONS[state] };
     });
   });
   /** Changes only with the module: never read out per percentage (P7). */
   readonly announcement = computed(() => {
-    const current = this.progress().current;
-    return current ? this.copy.tableAnnouncement(IMPORT_TARGET_LABELS[current]) : '';
+    const { current, done } = this.progress();
+    const finished = done.at(-1);
+    return current
+      ? this.copy.tableAnnouncement(finished ? IMPORT_TARGET_LABELS[finished] : '', IMPORT_TARGET_LABELS[current])
+      : '';
   });
 
   readonly counters = computed(() => {
@@ -286,7 +311,8 @@ export class ApplyLoadingComponent {
     if (!view || this.foreign()) return false;
     return (
       (view.status === 'applying' && view.confirm_mode !== 'save_only') ||
-      ((view.status === 'queued' || view.status === 'needs_input') && view.completed_at !== null)
+      (view.status === 'queued' && view.completed_at !== null) ||
+      (view.status === 'needs_input' && importLoadWrote(view))
     );
   });
 
@@ -312,6 +338,14 @@ export class ApplyLoadingComponent {
       const timer = setInterval(() => void this.store.refresh(), IMPORT_APPLY_RECHECK_MS);
       onCleanup(() => clearInterval(timer));
     });
+  }
+
+  /** «Revisar aprobaciones»: reads how they are now; with none left the load goes on by itself (§5.3.2). */
+  async checkApprovals(): Promise<void> {
+    if (this.checking()) return;
+    this.checking.set(true);
+    await this.store.refresh();
+    this.checking.set(false);
   }
 
   stop(): void {

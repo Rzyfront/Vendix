@@ -22,8 +22,10 @@ import { ToastService } from '../../../../../../../../shared/components/toast/to
 import {
   IMPORT_ROW_OUTCOMES,
   type ImportRowOutcome,
+  type ImportRunStatus,
   type ImportTableTallyView,
 } from '../../../../../../../../shared/constants/imports-contract';
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/import-decisions';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../../../../../shared/utils/date.util';
 import { downloadBlob } from '../../../../../../../../shared/utils/download-blob.util';
@@ -41,6 +43,7 @@ import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { ApplyRevertComponent, type ImportRevertFigures } from './apply-revert.component';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
+import { ApplyStockRowsComponent } from './apply-stock-rows.component';
 
 type ResultKind = 'done' | 'saved' | 'partial' | 'closed' | 'reverted' | 'partially_reverted';
 
@@ -58,6 +61,9 @@ export const IMPORT_ENTRIES_RECHECK_MS = 5_000;
 /** Five minutes; later the count is the one of the next visit. */
 const ENTRIES_RECHECKS = 60;
 
+/** A part that did not start to load. */
+const NOT_LOADED_STATUSES: readonly ImportRunStatus[] = ['uploaded', 'analyzing', 'needs_input', 'ready'];
+
 const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): number =>
   IMPORT_ROW_OUTCOMES.reduce((sum, outcome) => sum + (outcomes[outcome] ?? 0), 0);
 
@@ -73,6 +79,7 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
     AlertBannerComponent,
     ApplyOutcomeRowsComponent,
     ApplyRevertComponent,
+    ApplyStockRowsComponent,
     ButtonComponent,
     IconComponent,
     ImportOriginalFileComponent,
@@ -93,9 +100,22 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
             <app-icon [name]="icon().name" [size]="24" />
           </span>
           <div class="flex min-w-0 flex-col gap-1">
-            <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">{{ title() }}</h1>
+            <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">{{ title() }}
+              @if (part(); as split) {
+                <span class="text-sm font-normal text-text-secondary" data-testid="part"> · {{ split.label }}</span>
+              }
+            </h1>
             @for (line of subtitles(); track line) {
               <p class="text-sm text-text-secondary" data-testid="subtitle">{{ line }}</p>
+            }
+            @if (part()?.sibling; as sibling) {
+              <a
+                class="text-sm font-medium text-text-primary underline"
+                [routerLink]="[baseRoute, sibling.public_id]"
+                [queryParams]="returnParams()"
+                data-testid="sibling"
+                >{{ reviewCopy.siblingPart(sibling.part, sibling.number) }}</a
+              >
             }
             @if (run.retry_of; as parent) {
               <a
@@ -187,6 +207,7 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
                   }
                 </ul>
               }
+              <app-import-stock-rows [publicId]="run.public_id" />
             </div>
           </section>
         }
@@ -274,6 +295,13 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           <app-import-apply-revert />
         }
 
+        @if (continueUndoText(); as text) {
+          <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="continue-undo">
+            <app-icon name="rotate-ccw" [size]="14" class="mt-px shrink-0" aria-hidden="true" />
+            <span class="min-w-0">{{ text }}</span>
+          </p>
+        }
+
         <div class="flex flex-wrap items-center justify-end gap-2">
           @if (canDownloadErrors()) {
             <app-button variant="outline" [loading]="busy() === 'errors'" (clicked)="downloadErrors()">
@@ -305,6 +333,11 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
               (clicked)="continue()"
               >{{ copy.continue }}</app-button
             >
+          } @else if (nextPart(); as next) {
+            <app-button variant="outline" (clicked)="leave()">{{ backLabel() }}</app-button>
+            <app-button variant="primary" data-testid="next-part" (clicked)="openPart(next.public_id)">{{
+              copy.nextPart(next.part)
+            }}</app-button>
           } @else {
             <app-button variant="primary" data-testid="leave" (clicked)="leave()">{{ backLabel() }}</app-button>
           }
@@ -323,6 +356,7 @@ export class ApplyResultComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly copy = IMPORT_APPLY_COPY;
+  readonly reviewCopy = IMPORT_REVIEW_COPY;
   readonly originalTitle = IMPORT_ORIGINAL_COPY.title;
   readonly baseRoute = IMPORTS_BASE_ROUTE;
   readonly view = this.store.view;
@@ -335,6 +369,25 @@ export class ApplyResultComponent {
     return !!view && isForeignImport(view);
   });
   readonly notices = computed(() => importOriginalNotices(this.view()));
+
+  // ─── Parts of «Dividir en 2» ──────────────────────────────────────────────
+
+  readonly part = computed(() => {
+    const split = this.view()?.split;
+    if (!split) return null;
+    return {
+      label: this.reviewCopy.part(split.part, split.total),
+      sibling: split.siblings.find((sibling) => sibling.part !== split.part) ?? null,
+    };
+  });
+  /** Part 1 ended and part 2 still has everything to load: it is what comes next (§14.3). */
+  readonly nextPart = computed(() => {
+    const view = this.view();
+    const sibling = this.part()?.sibling;
+    if (view?.status !== 'completed' || view.split?.part !== 1 || !sibling || this.foreign()) return null;
+    return NOT_LOADED_STATUSES.includes(sibling.status) ? sibling : null;
+  });
+  readonly returnParams = computed(() => ({ return: this.store.returnTo() ?? undefined }));
 
   // ─── Heading ──────────────────────────────────────────────────────────────
 
@@ -402,6 +455,13 @@ export class ApplyResultComponent {
     return importShortDate(formatStoreDate(until, tz), formatStoreDate(new Date(), tz));
   });
   readonly canContinue = computed(() => this.continueUntil() !== null && !this.foreign());
+  /** The 7 days are the ones of the first load: going on does not start them again (D2). */
+  readonly continueUndoText = computed(() => {
+    const until = this.view()?.undo_until;
+    if (!IMPORT_ENABLED_SCOPE.undo || !this.canContinue() || !until) return '';
+    const tz = this.settings.timezone();
+    return this.copy.continueUndo(importShortDate(formatStoreDate(until, tz), formatStoreDate(new Date(), tz)));
+  });
 
   // ─── Count ────────────────────────────────────────────────────────────────
 
@@ -685,6 +745,10 @@ export class ApplyResultComponent {
       [target?.route ?? IMPORTS_HISTORY_ROUTE],
       target ? { queryParams: target.queryParams } : undefined,
     );
+  }
+
+  openPart(publicId: string): void {
+    void this.router.navigate([IMPORTS_BASE_ROUTE, publicId], { queryParams: this.returnParams() });
   }
 
   newImport(): void {

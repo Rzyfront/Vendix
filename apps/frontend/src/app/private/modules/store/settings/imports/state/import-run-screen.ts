@@ -86,13 +86,17 @@ const DISCARDABLE_REASONS: readonly NeedsInputReason[] = [
   'subscription_state',
 ];
 
+/** Something of the load is already in the store: from then on it is stopped, never discarded. */
+export const importLoadWrote = (view: Pick<ImportRunView, 'completed_at'> & Partial<Pick<ImportRunView, 'counters'>>): boolean =>
+  view.completed_at !== null || (view.counters?.created ?? 0) + (view.counters?.updated ?? 0) > 0;
+
 /**
  * «Descartar importación» (§14.3): only the author, in every state before the
  * load. A continuation (it already has `completed_at`) is never discarded, and
  * the approval card only offers it while no page was applied.
  */
 export function canDiscardImport(
-  view: Pick<ImportRunView, 'status' | 'needs_input_reason' | 'completed_at' | 'actor'>,
+  view: Pick<ImportRunView, 'status' | 'needs_input_reason' | 'completed_at' | 'actor'> & Partial<Pick<ImportRunView, 'counters'>>,
 ): boolean {
   if (isForeignImport(view)) return false;
   switch (view.status) {
@@ -103,7 +107,7 @@ export function canDiscardImport(
     case 'queued':
       return view.completed_at === null;
     case 'needs_input':
-      if (view.needs_input_reason === 'approval') return view.completed_at === null;
+      if (view.needs_input_reason === 'approval') return !importLoadWrote(view);
       return view.needs_input_reason !== null && DISCARDABLE_REASONS.includes(view.needs_input_reason);
     default:
       return false;

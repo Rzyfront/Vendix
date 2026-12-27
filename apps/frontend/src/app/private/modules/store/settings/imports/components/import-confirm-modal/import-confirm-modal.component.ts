@@ -3,6 +3,8 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   inject,
   input,
@@ -14,12 +16,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { AiReviewAckComponent } from '../../../../../../../shared/components/ai-review-ack/ai-review-ack.component';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { importUndoUntil } from '../../../../../../../shared/constants/import-decisions';
-import type { ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
+import type { ImportDecisionView, ImportStockEntryView, ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../../../../shared/utils/date.util';
 import { IMPORT_CONFIRM_COPY } from '../../constants/copy/apply';
@@ -29,7 +32,8 @@ import { IMPORT_REVIEW_COPY, importChoicesOn } from '../../constants/copy/review
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
 import { importBlockedTables, importReplacedRows, importReviewSummary, importTableStaysOut } from '../../pages/run/review/review-model';
 import { ImportApplyApi } from '../../services/apply.api';
-import type { ImportReviewView } from '../../services/review.api';
+import type { ImportReviewTable, ImportReviewView } from '../../services/review.api';
+import { importOriginalNotices } from '../import-original-file/import-original-notices';
 
 interface ConfirmLine {
   key: string;
@@ -38,8 +42,21 @@ interface ConfirmLine {
   text: string;
 }
 
+const STOCK_MOVEMENTS = ['initial_stock', 'stock_count', 'stock_adjustment'] as const;
+type StockMovement = (typeof STOCK_MOVEMENTS)[number];
+
+const isoDay = (value: unknown): string | null =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+/** «31/12/2026» */
+const dayText = (iso: string): string => iso.split('-').reverse().join('/');
+/** «Diciembre 2026», the name the server gives to the period of that day. */
+const periodName = (iso: string): string => {
+  const month = new Date(`${iso}T00:00:00Z`).toLocaleDateString('es', { month: 'long', timeZone: 'UTC' });
+  return `${month.charAt(0).toUpperCase()}${month.slice(1)} ${iso.slice(0, 4)}`;
+};
+
 /**
- * «Confirmar» (ODD §14.4, §14.9 «Entrega básica», §18.4): the last look
+ * «Confirmar» (ODD §14.4, §14.9, §18.4): the last look
  * before writing anything. It opens over «Revisar» with the same view, so its
  * figures are the ones on screen; the server only loads that revision.
  * Replacing records asks for its own box (§18.4.3): an empty cell clears data.
@@ -47,7 +64,7 @@ interface ConfirmLine {
 @Component({
   selector: 'app-import-confirm-modal',
   standalone: true,
-  imports: [AlertBannerComponent, ButtonComponent, IconComponent, ModalComponent],
+  imports: [AiReviewAckComponent, AlertBannerComponent, ButtonComponent, IconComponent, ModalComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal
@@ -56,6 +73,7 @@ interface ConfirmLine {
       size="md"
       [fullScreenOnMobile]="!saveOnly()"
       [canClose]="canClose"
+      (opened)="focusTitle()"
       (isOpenChange)="onOpenChange($event)"
     >
       <div class="flex flex-col gap-3 text-sm text-text-primary">
@@ -98,7 +116,20 @@ interface ConfirmLine {
               }
             </div>
           }
-          <p class="text-xs text-text-secondary" data-testid="not-undone">{{ copy.notUndone(undoUntil()) }}</p>
+          @for (notice of retryNotices(); track notice) {
+            <p class="flex items-start gap-2" data-testid="retry-original">
+              <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+              <span class="min-w-0">{{ notice }}</span>
+            </p>
+          }
+          <p class="text-xs text-text-secondary" data-testid="no-ai">{{ copy.noAi }}</p>
+          <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="not-undone">
+            <app-icon name="rotate-ccw" [size]="14" class="mt-px shrink-0" aria-hidden="true" />
+            <span class="min-w-0">{{ copy.notUndone(undoUntil()) }}</span>
+          </p>
+        }
+        @if (needsAiReview()) {
+          <app-ai-review-ack [(acknowledged)]="aiReviewed" [message]="copy.aiReviewed" [disabled]="sending()" />
         }
         @if (error()) {
           <div role="alert">
@@ -120,6 +151,8 @@ export class ImportConfirmModalComponent {
   private readonly currency = inject(CurrencyFormatService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   /** The import exactly as «Revisar» shows it. */
   readonly view = input.required<ImportReviewView>();
@@ -154,6 +187,23 @@ export class ImportConfirmModalComponent {
   readonly acceptsReplace = signal(false);
   readonly replaceMissing = signal(false);
 
+  /** The server asked for the review of a table this view does not show as read by the AI. */
+  private readonly aiReviewAsked = signal(false);
+  readonly aiReviewed = signal(false);
+  readonly needsAiReview = computed(
+    () => this.aiReviewAsked() || this.view().tables.some((table) => table.extracted_by === 'ai' && !importTableStaysOut(table)),
+  );
+  private readonly aiReview = viewChild(AiReviewAckComponent);
+
+  /** The rows of a retry load without a copy of their file: said before, not after. */
+  readonly retryNotices = computed(() =>
+    this.view().retry_of
+      ? importOriginalNotices(this.view()).flatMap(({ code }) =>
+          code === 'upload_incomplete' ? [] : [this.copy.retryOriginal[code]],
+        )
+      : [],
+  );
+
   /** The 7 days count from the end of the load: at least until this day. */
   readonly undoUntil = computed(() => {
     const tz = this.settings.timezone();
@@ -168,6 +218,7 @@ export class ImportConfirmModalComponent {
     const lines: (ConfirmLine | false)[] = [
       ...this.modules(),
       ...this.stock(),
+      ...this.collaterals(),
       sum.existing > 0 && { key: 'existing', icon: 'copy', css: muted, text: this.copy.existing(sum.existing) },
       sum.possible > 0 && { key: 'possible', icon: 'copy', css: muted, text: this.copy.possible(sum.possible) },
       sum.other_store > 0 && { key: 'other_store', icon: 'copy', css: muted, text: this.copy.otherStore(sum.other_store) },
@@ -184,11 +235,20 @@ export class ImportConfirmModalComponent {
       this.replaceBox()?.nativeElement.focus();
       return;
     }
+    // «Cargar» is never disabled for this: it takes the person to the box (§14.4).
+    if (this.needsAiReview() && !this.aiReviewed()) {
+      this.aiReview()?.requestAttention();
+      return;
+    }
     const { public_id, revision } = this.view();
     this.sending.set(true);
     this.error.set('');
     this.api
-      .confirm(public_id, { revision, skip_invalid: this.summary().errors > 0 })
+      .confirm(public_id, {
+        revision,
+        skip_invalid: this.summary().errors > 0,
+        ...(this.needsAiReview() ? { ai_review_ack: true as const } : {}),
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => this.confirmed.emit(),
@@ -201,17 +261,36 @@ export class ImportConfirmModalComponent {
     this.replaceMissing.set(false);
   }
 
+  /** `app-modal` focuses its container when it opens; here the title is what has to be read first (§14.4). */
+  focusTitle(): void {
+    afterNextRender(
+      () =>
+        queueMicrotask(() => {
+          const title = this.host.nativeElement.querySelector<HTMLElement>('h3');
+          if (!title) return;
+          title.tabIndex = -1;
+          title.focus({ preventScroll: true });
+        }),
+      { injector: this.injector },
+    );
+  }
+
   onOpenChange(open: boolean): void {
     if (!open) this.closed.emit();
   }
 
-  /** One line per module that writes something. */
-  private modules(): ConfirmLine[] {
+  /** Tables whose rows are written. */
+  private readonly loading = computed<ImportReviewTable[]>(() => {
     const { tables, missing_permissions } = this.view();
     const blocked = importBlockedTables(missing_permissions ?? []);
+    return tables.filter((table) => !!table.target && !importTableStaysOut(table) && !blocked.has(table.table_id));
+  });
+
+  /** One line per module that writes something. */
+  private modules(): ConfirmLine[] {
     const byTarget = new Map<ImportTargetKey, { create: number; update: number; replace: number }>();
-    for (const table of tables) {
-      if (!table.target || importTableStaysOut(table) || blocked.has(table.table_id)) continue;
+    for (const table of this.loading()) {
+      if (!table.target) continue;
       const sum = byTarget.get(table.target) ?? { create: 0, update: 0, replace: 0 };
       const replaced = importReplacedRows(table);
       sum.create += table.counts.create;
@@ -224,17 +303,116 @@ export class ImportConfirmModalComponent {
       .map(([target, sum]) => ({
         key: target,
         icon: IMPORT_TARGET_ICONS[target],
-        css: 'text-text-secondary',
-        text: this.copy.line(IMPORT_TARGET_LABELS[target], sum.create, sum.update, sum.replace),
+        css: target === 'opening_balances' ? 'text-warning' : 'text-text-secondary',
+        text: this.moduleText(target, sum),
       }));
+  }
+
+  private moduleText(target: ImportTargetKey, sum: { create: number; update: number; replace: number }): string {
+    if (target === 'purchase_orders') {
+      // The rows are its lines: each invoice makes one order (D18).
+      const invoices = this.loading().filter((table) => table.target === target && table.counts.create > 0);
+      return this.copy.purchaseOrders(new Set(invoices.map((table) => table.source_id)).size);
+    }
+    if (target === 'opening_balances') {
+      const header = this.loading()
+        .filter((table) => table.target === target)
+        .flatMap((table) => table.document_header?.fields ?? [])
+        .find((field) => field.key === 'cutoff_date');
+      const day = isoDay(this.openingPeriod()?.chosen) ?? isoDay(header?.value);
+      return this.copy.openingBalances(sum.create, day ? dayText(day) : '', this.answers('opening_plug').length === 0);
+    }
+    return this.copy.line(IMPORT_TARGET_LABELS[target], sum.create, sum.update, sum.replace);
+  }
+
+  /** What was answered in the cards of a kind, of the tables that load. */
+  private answers(kind: ImportDecisionView['kind']): ImportDecisionView[] {
+    const tables = new Set(this.loading().map((table) => table.table_id));
+    return (this.view().decisions ?? []).filter(
+      (decision) =>
+        decision.kind === kind && decision.status === 'resolved' && (!decision.table_id || tables.has(decision.table_id)),
+    );
+  }
+
+  private openingPeriod(): ImportDecisionView | undefined {
+    return this.answers('period').find((decision) => isoDay(decision.chosen));
+  }
+
+  /** Accesses that send an email, and what stays even if the load is undone (§5.5). */
+  private collaterals(): ConfirmLine[] {
+    const lines: ConfirmLine[] = [];
+    const muted = 'text-text-secondary';
+    if (this.answers('puc_seed').some((decision) => decision.chosen === 'seed')) {
+      lines.push({ key: 'puc_seed', icon: 'book-open', css: muted, text: this.copy.pucSeed });
+    }
+    const periods = this.newPeriods();
+    if (periods.length > 0) lines.push({ key: 'periods', icon: 'calendar', css: muted, text: this.copy.periods(...periods) });
+    const accesses = this.loading().reduce((sum, table) => sum + (table.new_accesses ?? 0), 0);
+    if (accesses > 0) lines.push({ key: 'accesses', icon: 'mail', css: muted, text: this.copy.accesses(accesses) });
+    return lines;
+  }
+
+  /** Entries list the periods they create; the balances only have the day, and say it when its period is already open. */
+  private newPeriods(): string[] {
+    const names = new Set<string>();
+    for (const decision of this.answers('period')) {
+      const listed = decision.details?.['periods'];
+      if (Array.isArray(listed)) {
+        if (decision.chosen === 'create') listed.forEach((name) => names.add(String(name)));
+        continue;
+      }
+      const day = isoDay(decision.chosen);
+      const option = decision.options.find(({ value }) => value === decision.chosen);
+      if (day && option && !option.description?.includes('ya está abierto')) names.add(periodName(day));
+    }
+    return [...names];
+  }
+
+  /** Stock that comes inside Productos: its own line, whatever the table does with the products. */
+  private stockColumns(): string[] {
+    const entry = this.view().stock_entry;
+    const columns = this.loading().flatMap((table) =>
+      (table.columns ?? []).flatMap(({ movement, header }) =>
+        table.target !== 'inventory_adjustments' && STOCK_MOVEMENTS.includes(movement as StockMovement)
+          ? [{ table_id: table.table_id, movement: movement as StockMovement, header: header ?? '' }]
+          : [],
+      ),
+    );
+    // The figure of the server is of the whole import: with more than one origin it belongs to none.
+    const single = columns.length === 1 && !this.stockSheet();
+    return columns.map(({ table_id, movement, header }) => {
+      const where = this.answers('location').find((decision) => decision.table_id === table_id);
+      return this.copy.stockColumn(movement, {
+        products: single && entry?.applies && movement === 'initial_stock' ? entry.entries_count + entry.without_cost : 0,
+        column: header,
+        location: where?.options.find(({ value }) => value === where.chosen)?.label ?? '',
+      });
+    });
+  }
+
+  private stockSheet(): boolean {
+    return this.loading().some((table) => table.target === 'inventory_adjustments' || table.target === 'org_inventory_adjustments');
   }
 
   /** Changes to the inventory and to the accounting, told apart with their own icon. */
   private stock(): ConfirmLine[] {
     const entry = this.view().stock_entry;
-    if (!entry) return [];
+    const columns = this.stockColumns();
+    if (!entry && columns.length === 0) return [];
+    const texts: string[] = [...columns];
+    if (entry && (columns.length === 0 || this.stockSheet())) texts.push(this.copy.stock);
+    if (entry) texts.push(...this.stockEntries(entry));
+    return texts.map((text, index) => ({
+      key: `stock:${index}`,
+      icon: 'alert-triangle',
+      css: 'text-warning',
+      text,
+    }));
+  }
+
+  private stockEntries(entry: ImportStockEntryView): string[] {
     const account = (value: { code: string; name: string } | null): string => (value ? `${value.code} ${value.name}` : '');
-    const texts: string[] = [this.copy.stock];
+    const texts: string[] = [];
     if (entry.applies && entry.entries_count > 0) {
       const entries = IMPORT_REVIEW_COPY.stockEntries(
         entry.entries_count,
@@ -262,12 +440,7 @@ export class ImportConfirmModalComponent {
     const costless = entry.without_cost + (entry.counts?.without_cost ?? 0);
     if (entry.applies && costless > 0) texts.push(IMPORT_REVIEW_COPY.stockWithoutCost(costless));
     if (entry.without_location > 0) texts.push(this.copy.stockWithoutLocation(entry.without_location));
-    return texts.map((text, index) => ({
-      key: `stock:${index}`,
-      icon: 'alert-triangle',
-      css: 'text-warning',
-      text,
-    }));
+    return texts;
   }
 
   private onError(error: unknown): void {
@@ -281,6 +454,12 @@ export class ImportConfirmModalComponent {
       // «Carga primero la parte 1» is a strip of «Revisar», with its link.
       this.closed.emit();
       this.refused.emit();
+      return;
+    }
+    if (errorCode === 'IMPORT_RUN_AI_REVIEW_REQUIRED') {
+      this.aiReviewAsked.set(true);
+      this.aiReviewed.set(false);
+      afterNextRender(() => this.aiReview()?.requestAttention(), { injector: this.injector });
       return;
     }
     // What the importer refuses comes with its reason and what to do.

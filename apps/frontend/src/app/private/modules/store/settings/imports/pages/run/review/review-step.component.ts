@@ -312,6 +312,11 @@ interface RereadAsk {
       }
 
       <!-- 2 · One strip per reason -->
+      @if (review.view()?.load_interrupted) {
+        <div role="status" data-testid="load-interrupted">
+          <app-alert-banner tone="token" variant="warning" icon="alert-triangle">{{ copy.loadInterrupted }}</app-alert-banner>
+        </div>
+      }
       @if (review.conflict()) {
         <div tabindex="-1" class="focus:outline-none" data-pending="conflict">
           <app-alert-banner tone="token" variant="warning" icon="alert-triangle">

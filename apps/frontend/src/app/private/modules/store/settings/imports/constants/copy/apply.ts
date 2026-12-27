@@ -41,6 +41,38 @@ export const IMPORT_CONFIRM_COPY = {
   leftOut: (n: number): string =>
     plural(n, 'fila queda por fuera: solo se guarda en tu archivo', 'filas quedan por fuera: solo se guardan en tu archivo'),
   stock: 'Se cargan existencias: cambia tu inventario',
+  /** «Stock inicial de 409 productos desde la columna «Cantidad», en Bodega Principal: cambia tu inventario» */
+  stockColumn: (
+    movement: 'initial_stock' | 'stock_count' | 'stock_adjustment',
+    from: { products: number; column: string; location: string },
+  ): string => {
+    const kind = { initial_stock: 'Stock inicial', stock_count: 'Conteo', stock_adjustment: 'Ajuste de inventario' }[movement];
+    const products = from.products > 0 ? ` de ${plural(from.products, 'producto', 'productos')}` : '';
+    const column = from.column ? ` desde la columna «${from.column}»` : ' desde una columna de Productos';
+    return `${kind}${products}${column}${from.location ? `, en ${from.location}` : ''}: cambia tu inventario`;
+  },
+  purchaseOrders: (n: number): string =>
+    `${plural(n, 'orden de compra', 'órdenes de compra')} en borrador: no ${n === 1 ? 'mueve' : 'mueven'} tu inventario ni tu contabilidad hasta ${n === 1 ? 'recibirla' : 'recibirlas'}`,
+  accesses: (n: number): string =>
+    n === 1
+      ? 'Se creará 1 acceso a Vendix: la persona recibirá un correo para crear su contraseña'
+      : `Se crearán ${importThousands(n)} accesos a Vendix: cada persona recibirá un correo para crear su contraseña`,
+  /** `date`: «31/12/2026», empty when the import does not say it. */
+  openingBalances: (n: number, date: string, squares: boolean): string =>
+    `Saldos iniciales${date ? ` al ${date}` : ''}: ${plural(n, 'cuenta', 'cuentas')}${squares ? ', cuadra' : ''}`,
+  periods: (...names: readonly string[]): string =>
+    names.length === 1
+      ? `Se creará el periodo ${names[0]} (queda aunque deshagas)`
+      : `Se crearán los periodos ${names.slice(0, -1).join(', ')} y ${names[names.length - 1]} (quedan aunque deshagas)`,
+  pucSeed: 'Se sembrará el PUC colombiano (queda aunque deshagas)',
+  noAi: 'Cargar no usa IA.',
+  aiReviewed: 'Revisé las tablas leídas por IA',
+  /** A retry whose original has no copy: said before loading (§14.9 «Reintento»). */
+  retryOriginal: {
+    original_deleted: 'El archivo original ya se eliminó. Puedes cargar estas filas, pero no quedará copia',
+    original_unavailable:
+      'La importación de origen no guardó su archivo original. Puedes cargar estas filas, pero no quedará copia',
+  },
   stockCounts: 'En los productos que ya tienes, la cantidad queda como en tu archivo',
   replaceConfirm: (n: number): string =>
     `Entiendo que ${plural(n, 'registro se reemplaza', 'registros se reemplazan')} y que una celda vacía de mi archivo borra ese dato`,
@@ -73,7 +105,13 @@ export const IMPORT_APPLY_COPY = {
   queued: 'Esperando a que termine otra importación de esta tienda',
   tablesLabel: 'Lo que se está cargando',
   tableState: { done: 'cargado', current: 'cargando' },
-  tableAnnouncement: (module: string): string => `Cargando ${module}`,
+  tableWaiting: 'en espera',
+  /** «220 de 409 · 2 con error» */
+  tableRows: (done: number, total: number, errors: number): string =>
+    `${importThousands(done)} de ${importThousands(total)}${errors > 0 ? ` · ${importThousands(errors)} con error` : ''}`,
+  /** Read out when a module ends, never per percentage. */
+  tableAnnouncement: (finished: string, module: string): string =>
+    finished ? `${finished}: cargado. Cargando ${module}` : `Cargando ${module}`,
   created: (n: number): string => plural(n, 'creado', 'creados'),
   updated: (n: number): string => plural(n, 'actualizado', 'actualizados'),
   skipped: (n: number): string => plural(n, 'sin cambios', 'sin cambios'),
@@ -90,7 +128,12 @@ export const IMPORT_APPLY_COPY = {
   stopping: 'Deteniendo la carga: termina lo que ya empezó a guardar',
   stopError: 'No pudimos detener la carga; intenta de nuevo',
   approvalTitle: 'Esperando aprobación',
-  approvalText: 'Esta tienda exige aprobar los ajustes de inventario. La carga sigue sola cuando se aprueben',
+  approvalText: (n: number): string =>
+    `Esta tienda exige aprobar los ajustes de inventario${
+      n > 0 ? `: ${plural(n, 'fila espera', 'filas esperan')} aprobación` : ''
+    }`,
+  approved: (done: number, total: number): string => `Aprobadas ${importThousands(done)} de ${importThousands(total)}`,
+  approvalNext: 'La carga sigue sola cuando se aprueben',
 
   // Listo
   done: 'Importación completada',
@@ -108,6 +151,9 @@ export const IMPORT_APPLY_COPY = {
   reverted: 'Deshiciste esta importación',
   replacedBy: (n: number): string => `Saldos iniciales reemplazados por la importación #${n}`,
   continue: 'Continuar',
+  /** `until`: «15 dic.» */
+  continueUndo: (until: string): string => `Lo que cargues ahora también se podrá deshacer hasta el ${until}`,
+  nextPart: (part: number): string => `Seguir con la parte ${part}`,
   continueError: 'No pudimos continuar la carga; intenta de nuevo',
   back: 'Volver',
   newImport: 'Nueva importación',
@@ -160,6 +206,7 @@ export const IMPORT_APPLY_COPY = {
     n === 1
       ? 'Su cantidad del archivo no se cargó. Cárgala en Inventario → Ajustes'
       : 'Sus cantidades del archivo no se cargaron. Cárgalas en Inventario → Ajustes',
+  withoutStockRows: 'Cuáles quedaron sin inventario',
   withoutStockReason: (n: number, text: string): string => `${importThousands(n)}: ${text}`,
   stockOfExisting: (n: number): string =>
     n === 1
