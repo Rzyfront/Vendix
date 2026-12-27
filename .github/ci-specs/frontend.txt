@@ -185,7 +185,9 @@
 **/ecommerce/utils/service-booking-cta.util.spec.ts
 **/ecommerce/utils/slider-profile-logo.util.spec.ts
 **/employees/bulk-upload-modal/employee-bulk-upload-modal.component.spec.ts
+**/expenses/components/expense-payment-source/expense-payment-source.component.spec.ts
 **/expenses/components/expense-receipt/expense-receipt.spec.ts
+**/expenses/expense-register.spec.ts
 **/fiscal-activation-wizard/components/rut-scanner-modal.component.spec.ts
 **/fiscal-activation-wizard/steps/fiscal-default-taxes-step.component.spec.ts
 **/fiscal-activation-wizard/steps/fiscal-legal-data-step.component.spec.ts
