@@ -455,6 +455,8 @@ export interface EmployeeAdvance {
   employee?: any;
   advance_payments?: AdvancePayment[];
   advance_installments?: AdvanceInstallment[];
+  /** Solo en el detalle de uno ya entregado: el dinero salió de una caja. */
+  delivered_from_cash?: boolean;
   approved_by_user?: any;
   approved_at: string | null;
   completed_at: string | null;

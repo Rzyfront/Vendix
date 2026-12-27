@@ -9,6 +9,7 @@ import { storeVisibilityWhere } from '../../../../common/helpers/store-visibilit
 import {
   CreateAdvanceDto,
   ApproveAdvanceDto,
+  CancelAdvanceDto,
   QueryAdvanceDto,
   RegisterAdvancePaymentDto,
 } from './dto';
@@ -220,6 +221,25 @@ export class AdvancesService {
       session_id,
       reference: movement.advance_number,
       notes: `${movement.label} ${movement.advance_number}`,
+    });
+  }
+
+  /**
+   * La salida de caja de la entrega; `null` si no salió de una caja. Se busca en
+   * todas las tiendas: el empleado puede trabajar en varias.
+   */
+  private deliveryCashOut(advance_id: number) {
+    return this.prisma.withoutScope().cash_register_movements.findFirst({
+      where: {
+        source_type: ADVANCE_CASH_SOURCE,
+        source_id: advance_id,
+        type: 'cash_out',
+      },
+      select: {
+        session_id: true,
+        store_id: true,
+        store: { select: { name: true } },
+      },
     });
   }
 
@@ -460,7 +480,12 @@ export class AdvancesService {
       throw new VendixHttpException(ErrorCodes.ADV_FIND_001);
     }
 
-    return advance;
+    // Solo lo que se puede cancelar: el aviso dice a dónde vuelve el dinero.
+    if (!['approved', 'repaying'].includes(advance.status)) return advance;
+    return {
+      ...advance,
+      delivered_from_cash: (await this.deliveryCashOut(id)) !== null,
+    };
   }
 
   // ─── STATE TRANSITIONS ───────────────────────────────
@@ -537,15 +562,21 @@ export class AdvancesService {
     return this.findOne(id);
   }
 
-  async cancel(id: number) {
+  async cancel(id: number, dto?: CancelAdvanceDto) {
     const advance = await this.findOne(id);
 
     if (!validateAdvanceTransition(advance.status, 'cancelled')) {
       throw new VendixHttpException(ErrorCodes.ADV_STATUS_001);
     }
     // Ya se canceló y una nómina anulada le devolvió su descuento: esa parte se
-    // recibe como pago, porque la cancelación solo se registra una vez.
+    // recibe como pago, porque la cancelación solo se registra una vez. Sin
+    // cancelar, lo pagado más lo pendiente siempre suma lo aprobado; las cuotas
+    // solas no bastan: pudo no quedar ninguna por cancelar.
+    const accounted = this.round(
+      Number(advance.amount_paid) + Number(advance.amount_pending),
+    );
     if (
+      accounted < Number(advance.amount_approved) ||
       advance.advance_installments?.some(({ status }) => status === 'cancelled')
     ) {
       throw new VendixHttpException(ErrorCodes.ADV_ALREADY_CANCELLED_001);
@@ -555,23 +586,7 @@ export class AdvancesService {
     const outstanding = Number(advance.amount_pending);
     // El dinero vuelve a la caja de la que salió si sigue abierta, o a la que la
     // persona tenga abierta. Sin salida de caja no hay nada que devolverle.
-    // Se busca en todas las tiendas: el empleado puede trabajar en varias.
-    const cash_out = delivered
-      ? await this.prisma
-          .withoutScope()
-          .cash_register_movements.findFirst({
-            where: {
-              source_type: ADVANCE_CASH_SOURCE,
-              source_id: id,
-              type: 'cash_out',
-            },
-            select: {
-              session_id: true,
-              store_id: true,
-              store: { select: { name: true } },
-            },
-          })
-      : null;
+    const cash_out = delivered ? await this.deliveryCashOut(id) : null;
     if (cash_out && cash_out.store_id !== this.getContext().store_id) {
       throw new VendixHttpException(
         ErrorCodes.ADV_CANCEL_OTHER_STORE_001,
@@ -580,7 +595,7 @@ export class AdvancesService {
     }
     const cash_session_id = cash_out
       ? await this.expense_flow.resolveCashSession(
-          undefined,
+          dto?.cash_session_id,
           cash_out.session_id,
         )
       : null;

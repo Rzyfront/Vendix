@@ -213,6 +213,8 @@ export type EmployeeAdvanceStep = 'delivered' | 'payment' | 'cancelled';
 
 /** Dónde quedó (o quedará, si está en la bandeja) la entrega de un anticipo. */
 interface AdvanceDelivery {
+  /** Se omitió (contabilidad apagada, cuenta sin configurar): espera a mano. */
+  skipped?: boolean;
   /** Medio de la entrega, si falló antes de tener cuentas. */
   origin?: ExpensePaymentOrigin;
   store_id?: number;
@@ -9979,20 +9981,52 @@ export class AutoEntryService {
   ): Promise<void> {
     const cause = error instanceof Error ? error : new Error(String(error));
     if (this.errors_in_tray.has(cause)) return;
-    const labels = { delivered: 'Entrega', payment: 'Pago', cancelled: 'Cancelación' };
     await this.entry_failure_service.recordFailure(
-      {
-        source_type: `employee_advance.${step}`,
-        source_id: (step === 'payment' && event.payment_id) || event.advance_id,
-        organization_id: event.organization_id,
-        store_id: event.store_id,
-        user_id: event.user_id,
-        description: `${labels[step]} de anticipo ${event.advance_number}`,
-        lines: [],
-        employee_advance: { step, event },
-      },
+      this.employeeAdvanceReplay(step, event),
       cause,
     );
+  }
+
+  /** Fila de la bandeja que al reintentarse repite el paso entero. */
+  private employeeAdvanceReplay(
+    step: EmployeeAdvanceStep,
+    event: EmployeeAdvanceMoneyEvent,
+  ) {
+    const labels = { delivered: 'Entrega', payment: 'Pago', cancelled: 'Cancelación' };
+    return {
+      source_type: `employee_advance.${step}`,
+      source_id: (step === 'payment' && event.payment_id) || event.advance_id,
+      organization_id: event.organization_id,
+      store_id: event.store_id,
+      user_id: event.user_id,
+      description: `${labels[step]} de anticipo ${event.advance_number}`,
+      lines: [],
+      employee_advance: { step, event },
+    };
+  }
+
+  /**
+   * La entrega se omitió y no se reintenta sola: asentar este paso dejaría la
+   * cuenta del empleado en negativo. Queda en la bandeja y, al reintentarlo,
+   * vuelve a comprobar la entrega.
+   */
+  private async skipEmployeeAdvance(
+    step: EmployeeAdvanceStep,
+    event: EmployeeAdvanceMoneyEvent,
+  ): Promise<null> {
+    const replay = this.employeeAdvanceReplay(step, event);
+    await this.entry_failure_service.recordSkip({
+      organization_id: replay.organization_id,
+      store_id: replay.store_id,
+      source_type: replay.source_type,
+      source_id: replay.source_id,
+      cause: 'SKIPPED_ORIGIN_UNPOSTED',
+      detail:
+        `La entrega del anticipo ${event.advance_number} no está en la contabilidad. ` +
+        'Reintenta primero la entrega y después este movimiento.',
+      event_payload: replay,
+    });
+    return null;
   }
 
   /** Reintento de esa fila. `true` = no queda nada pendiente. */
@@ -10082,6 +10116,7 @@ export class AutoEntryService {
   async onEmployeeAdvancePayment(data: EmployeeAdvanceMoneyEvent) {
     const delivery = await this.advanceDelivery(data);
     if (!delivery || !data.payment_id) return null;
+    if (delivery.skipped) return this.skipEmployeeAdvance('payment', data);
     const booked = { ...data, store_id: delivery.store_id };
     const lines = await Promise.all([
       this.advanceMoneyLine(booked, 'debit', data.payment_id),
@@ -10113,6 +10148,7 @@ export class AutoEntryService {
   async onEmployeeAdvanceCancelled(data: EmployeeAdvanceMoneyEvent) {
     const delivery = await this.advanceDelivery(data);
     if (!delivery) return null;
+    if (delivery.skipped) return this.skipEmployeeAdvance('cancelled', data);
     const booked = { ...data, ...delivery.origin, store_id: delivery.store_id };
     const label = `Cancelación de anticipo ${data.advance_number}`;
     const lines = await Promise.all([
@@ -10190,8 +10226,9 @@ export class AutoEntryService {
    * Libros y cuentas donde quedó la entrega: su asiento o, si falló, el que
    * espera en la bandeja (al reintentarse los dos, cuadran). `null` = la entrega
    * nunca pasó por la contabilidad (anticipos anteriores a QUI-1399, o con la
-   * contabilidad apagada): su pago o cancelación tampoco se registra, porque
-   * acreditaría una deuda que no está en los libros.
+   * nómina contable apagada): su pago o cancelación tampoco se registra, porque
+   * acreditaría una deuda que no está en los libros. `skipped` = se omitió y su
+   * fila no se reintenta sola: el movimiento espera con ella en la bandeja.
    */
   private async advanceDelivery(
     data: Pick<EmployeeAdvanceMoneyEvent, 'advance_id' | 'organization_id'>,
@@ -10232,7 +10269,9 @@ export class AutoEntryService {
       select: { store_id: true, event_payload: true },
     });
     const payload =
-      pending?.event_payload as unknown as Partial<AutoEntryEventData> | null;
+      pending?.event_payload as unknown as
+        | (Partial<AutoEntryEventData> & { skip_cause?: string })
+        | null;
     const lines = payload?.lines;
     if (!pending || !Array.isArray(lines)) {
       this.logger.log(
@@ -10251,6 +10290,7 @@ export class AutoEntryService {
       };
     };
     return {
+      skipped: !!payload?.skip_cause,
       store_id: pending.store_id ?? undefined,
       receivable: waiting(true),
       money: waiting(false),

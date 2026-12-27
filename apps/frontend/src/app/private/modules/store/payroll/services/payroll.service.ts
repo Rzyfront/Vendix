@@ -373,8 +373,12 @@ export class PayrollService {
     return this.http.patch<ApiResponse<EmployeeAdvance>>(this.getApiUrl(`advances/${id}/reject`), {});
   }
 
-  cancelAdvance(id: number): Observable<ApiResponse<EmployeeAdvance>> {
-    return this.http.patch<ApiResponse<EmployeeAdvance>>(this.getApiUrl(`advances/${id}/cancel`), {});
+  /** `cash_session_id`: la caja a la que vuelve el dinero, si hubo que elegirla. */
+  cancelAdvance(id: number, cash_session_id?: number): Observable<ApiResponse<EmployeeAdvance>> {
+    return this.http.patch<ApiResponse<EmployeeAdvance>>(
+      this.getApiUrl(`advances/${id}/cancel`),
+      cash_session_id ? { cash_session_id } : {},
+    );
   }
 
   registerAdvancePayment(id: number, dto: AdvanceManualPaymentDto): Observable<ApiResponse<EmployeeAdvance>> {

@@ -1880,6 +1880,8 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           args.action === 'cancel' && advance.status !== 'pending'
             ? toNumberOrNull(advance.amount_pending)
             : null;
+        const returnsToCash =
+          'delivered_from_cash' in advance && advance.delivered_from_cash === true;
         const actionLabel =
           args.action === 'approve'
             ? 'Aprobar'
@@ -1939,14 +1941,20 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
                     field: 'vuelve_a',
                     label: 'Ese dinero vuelve a',
                     from: null,
-                    to: 'La caja o el banco de donde salió',
+                    to: returnsToCash
+                      ? 'La caja de donde salió o, si ya cerró, la que tengas abierta'
+                      : 'Ninguna caja: no salió de una',
                   },
                 ]
               : []),
           ],
           message:
             returned !== null
-              ? 'El anticipo admite esta decisión. Anular da por devuelto todo lo pendiente: el dinero vuelve a la caja o al banco de donde salió y no se puede deshacer. Confirma solo si el empleado ya lo devolvió.'
+              ? `El anticipo admite esta decisión. Anular da por devuelto todo lo pendiente y no se puede deshacer. ${
+                  returnsToCash
+                    ? 'El dinero vuelve a la caja.'
+                    : 'No entra dinero a ninguna caja; si lo recibiste en la caja, regístralo como pago.'
+                } Confirma solo si el empleado ya lo devolvió.`
               : 'El anticipo admite esta decisión. Aprobar arma las cuotas que se descuentan por nómina.',
           domain: 'payroll',
         };

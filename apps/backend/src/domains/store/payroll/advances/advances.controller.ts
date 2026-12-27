@@ -17,6 +17,7 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import {
   CreateAdvanceDto,
   ApproveAdvanceDto,
+  CancelAdvanceDto,
   QueryAdvanceDto,
   RegisterAdvancePaymentDto,
 } from './dto';
@@ -105,8 +106,8 @@ export class AdvancesController {
 
   @Patch(':id/cancel')
   @Permissions('store:payroll:advances:manage')
-  async cancel(@Param('id') id: string) {
-    const result = await this.advances_service.cancel(+id);
+  async cancel(@Param('id') id: string, @Body() dto?: CancelAdvanceDto) {
+    const result = await this.advances_service.cancel(+id, dto);
     return this.response_service.success(result, 'Advance cancelled');
   }
 

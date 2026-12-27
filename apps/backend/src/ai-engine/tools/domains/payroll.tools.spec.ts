@@ -1520,6 +1520,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         ...pendingAdvance,
         status: 'repaying',
         amount_pending: '200000.00',
+        delivered_from_cash: true,
       });
       const input = { advance_id: 9, action: 'cancel' };
 
@@ -1530,7 +1531,16 @@ describe('payroll.tools · contrato canónico T4', () => {
         from: 200000,
         to: 0,
       });
-      expect(card.message).toMatch(/vuelve a la caja o al banco/);
+      expect(card.message).toMatch(/vuelve a la caja/);
+
+      deps.advancesService.findOne.mockResolvedValue({
+        ...pendingAdvance,
+        status: 'repaying',
+        amount_pending: '200000.00',
+        delivered_from_cash: false,
+      });
+      const fromBank = await preview(tools, 'approve_advance', input);
+      expect(fromBank.message).toMatch(/No entra dinero a ninguna caja/);
 
       deps.advancesService.findOne.mockResolvedValue(pendingAdvance);
       const pending = await preview(tools, 'approve_advance', input);

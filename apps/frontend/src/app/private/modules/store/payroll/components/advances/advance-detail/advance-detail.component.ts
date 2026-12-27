@@ -16,6 +16,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
   FormControl,
   FormGroup,
+  FormsModule,
   Validators,
   ReactiveFormsModule,
 } from '@angular/forms';
@@ -36,6 +37,10 @@ import { ModalComponent } from '../../../../../../../shared/components/modal/mod
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../../../shared/components/input/input.component';
+import {
+  SelectorComponent,
+  SelectorOption,
+} from '../../../../../../../shared/components/selector/selector.component';
 import {
   BadgeComponent,
   BadgeVariant,
@@ -90,11 +95,13 @@ interface PaymentFormControls {
   selector: 'app-advance-detail',
   standalone: true,
   imports: [
+    FormsModule,
     ReactiveFormsModule,
     ModalComponent,
     ButtonComponent,
     IconComponent,
     InputComponent,
+    SelectorComponent,
     BadgeComponent,
     ResponsiveDataViewComponent,
     ExpensePaymentSourceComponent,
@@ -426,13 +433,24 @@ interface PaymentFormControls {
                 }
                 @if (a.status === 'approved' || a.status === 'repaying') {
                   <p class="text-xs text-text-secondary">
-                    Cancela solo si el empleado devolvió lo pendiente: el dinero
-                    vuelve a la caja o al banco de donde salió.
+                    Cancela solo si el empleado devolvió lo pendiente.
+                    {{ cancelDestination() }}
                   </p>
+                  @if (cancelSessions().length > 0) {
+                    <app-selector
+                      label="Caja a la que vuelve el dinero"
+                      placeholder="Elige la caja"
+                      [required]="true"
+                      [options]="cancelSessions()"
+                      [ngModel]="cancelSessionId()"
+                      (ngModelChange)="cancelSessionId.set($event ? +$event : null)"
+                    ></app-selector>
+                  }
                   <app-button
                     variant="outline-danger"
                     [fullWidth]="true"
                     (clicked)="onCancel()"
+                    [disabled]="needsCancelSession()"
                     [loading]="actionLoading()"
                   >
                     <app-icon name="x-circle" [size]="16" slot="icon"></app-icon>
@@ -480,6 +498,26 @@ export class AdvanceDetailComponent {
   /** Cambia para volver a preguntar desde cero. */
   readonly moneyKey = signal(0);
   readonly payingInstallment = signal<AdvanceInstallment | null>(null);
+  /** Cajas para elegir a cuál vuelve el dinero, solo si el servidor lo pide. */
+  readonly cancelSessions = signal<SelectorOption[]>([]);
+  readonly cancelSessionId = signal<number | null>(null);
+  readonly needsCancelSession = computed(
+    () => this.cancelSessions().length > 0 && !this.cancelSessionId(),
+  );
+  /** A dónde vuelve el dinero al cancelar, según de dónde salió. */
+  readonly cancelDestination = computed(() => {
+    const fromCash = this.advance()?.delivered_from_cash;
+    if (fromCash === false) {
+      return 'Este adelanto no salió de una caja, así que no entra dinero a ninguna. Si lo recibiste en la caja, regístralo como pago.';
+    }
+    const chosen = this.cancelSessions().find(
+      ({ value }) => value === this.cancelSessionId(),
+    );
+    if (chosen) return `Ese dinero entra a ${chosen.label}.`;
+    return fromCash
+      ? 'Ese dinero vuelve a la caja de donde salió o, si ya cerró, a la que tengas abierta.'
+      : 'Si salió de una caja, ese dinero vuelve a la caja.';
+  });
   readonly loadMoneySources = () =>
     this.payrollService.getAdvancePaymentSources();
   private readonly paymentSection =
@@ -642,7 +680,31 @@ export class AdvanceDetailComponent {
     this.approvalOrigin.set(null);
     this.paymentOrigin.set(null);
     this.payingInstallment.set(null);
+    this.resetCancelSession();
     this.moneyKey.update((key) => key + 1);
+  }
+
+  private resetCancelSession(): void {
+    this.cancelSessions.set([]);
+    this.cancelSessionId.set(null);
+  }
+
+  private askCancelSession(advanceId: number): void {
+    this.loadMoneySources()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) => {
+          if (this.advance()?.id !== advanceId) return;
+          this.cancelSessions.set(
+            data.cash.sessions.map((session) => ({
+              value: session.id,
+              label: `${session.name} (abierta por ${session.opened_by_name || 'otra persona'})`,
+            })),
+          );
+        },
+        // El aviso del servidor ya dijo qué hacer; volver a cancelar repite la pregunta.
+        error: () => this.resetCancelSession(),
+      });
   }
 
   private resetPaymentForm(): void {
@@ -720,14 +782,13 @@ export class AdvanceDetailComponent {
   /** Mueve dinero y no se deshace: se confirma con el valor y a dónde vuelve. */
   async onCancel(): Promise<void> {
     const adv = this.advance();
-    if (!adv || this.actionLoading()) return;
+    if (!adv || this.actionLoading() || this.needsCancelSession()) return;
     this.actionLoading.set(true);
     const confirmed = await this.dialogService.confirm({
       title: 'Cancelar adelanto',
       message:
         `¿El empleado ya devolvió ${this.formatNumber(adv.amount_pending)}? ` +
-        'Ese dinero vuelve a la caja o al banco de donde salió (si esa caja ya cerró, a la que tengas abierta) ' +
-        'y el adelanto queda sin deuda. No se puede deshacer.',
+        `${this.cancelDestination()} El adelanto queda sin deuda. No se puede deshacer.`,
       confirmText: 'Sí, cancelar adelanto',
       cancelText: 'Volver',
       confirmVariant: 'danger',
@@ -737,12 +798,13 @@ export class AdvanceDetailComponent {
       return;
     }
     this.payrollService
-      .cancelAdvance(adv.id)
+      .cancelAdvance(adv.id, this.cancelSessionId() ?? undefined)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.advance.set(res.data);
           this.actionLoading.set(false);
+          this.resetCancelSession();
           this.toastService.show({
             variant: 'success',
             description: 'Adelanto cancelado',
@@ -751,10 +813,12 @@ export class AdvanceDetailComponent {
         },
         error: (error: unknown) => {
           this.actionLoading.set(false);
-          this.toastService.show({
-            variant: 'error',
-            description: parseApiError(error).userMessage,
-          });
+          const { errorCode, userMessage } = parseApiError(error);
+          this.resetCancelSession();
+          if (errorCode === 'EXPENSE_CASH_SESSION_CHOICE_REQUIRED') {
+            this.askCancelSession(adv.id);
+          }
+          this.toastService.show({ variant: 'error', description: userMessage });
         },
       });
   }

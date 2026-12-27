@@ -101,6 +101,8 @@ export interface AccountingEntryRetryJob {
  *                              no se puede comprobar). El abono quedó
  *                              registrado; asentarlo acreditaría una cartera
  *                              nunca debitada. Sin reintento automático.
+ *                              QUI-1399: también el pago o la cancelación de
+ *                              un anticipo cuya entrega se omitió.
  */
 export type AutoEntrySkipCause =
   | 'SKIPPED_ZERO_AMOUNT'

@@ -20,10 +20,11 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
 
   /** Libro en memoria: lo asentado se puede volver a leer, como en la base. */
   const build = (
-    opts: { fail_delivery?: boolean; bank_code?: string; closed?: boolean } = {},
+    opts: { fail_delivery?: boolean; bank_code?: string; closed?: boolean; accounting_off?: boolean } = {},
   ) => {
     const posted: any[] = [];
     let failure: any = null;
+    const skips: any[] = [];
     const prisma: any = {
       withoutScope: () => ({
         accounting_entries: {
@@ -63,7 +64,9 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
         recordFailure: jest.fn(async (e: any) => {
           failure = { store_id: e.store_id, event_payload: JSON.parse(JSON.stringify(e)) };
         }),
-        recordSkip: jest.fn(),
+        recordSkip: jest.fn(async (skip: any) => {
+          skips.push(skip);
+        }),
       } as any,
     );
     jest
@@ -74,6 +77,14 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
         failure = { store_id: e.store_id, event_payload: JSON.parse(JSON.stringify(e)) };
         throw new Error('sin periodo');
       }
+      if (opts.accounting_off) {
+        // Lo que deja `recordSkip`: el asiento armado y la causa de la omisión.
+        failure = {
+          store_id: e.store_id,
+          event_payload: { ...JSON.parse(JSON.stringify(e)), skip_cause: 'SKIPPED_AREA_INACTIVE' },
+        };
+        return null;
+      }
       posted.push(e);
       return { id: posted.length } as any;
     });
@@ -81,7 +92,7 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
       [...posted.flatMap((e) => e.lines), ...extra]
         .filter((l) => l?.account_code === code)
         .reduce((sum, l) => sum + l.debit_amount - l.credit_amount, 0);
-    return { service, posted, balance, failed: () => failure };
+    return { service, posted, balance, skips, opts, failed: () => failure };
   };
 
   it('$300.000 descontados en dos nóminas dejan la cuenta del empleado en $0', async () => {
@@ -213,6 +224,40 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
     const open = build();
     await open.service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
     await expect(open.service.isEmployeeAdvancePaymentDateClosed(payment)).resolves.toBe(false);
+  });
+
+  it('entrega omitida por la contabilidad apagada: el pago y la cancelación la esperan', async () => {
+    const { service, posted, balance, skips, opts, failed } = build({ accounting_off: true });
+    await service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    opts.accounting_off = false;
+
+    await service.onEmployeeAdvancePayment({
+      ...event,
+      amount: 100_000,
+      payment_id: 71,
+      payment_source: 'cash',
+    });
+    await service.onEmployeeAdvanceCancelled({ ...event, amount: 200_000 });
+    expect(posted).toHaveLength(0);
+    expect(skips.map((s) => [s.cause, s.source_type, s.source_id])).toEqual([
+      ['SKIPPED_ORIGIN_UNPOSTED', 'employee_advance.payment', 71],
+      ['SKIPPED_ORIGIN_UNPOSTED', 'employee_advance.cancelled', 3],
+    ]);
+
+    // Reintentarlos antes que la entrega no asienta nada y siguen abiertos.
+    const retries = skips.map((s) => s.event_payload.employee_advance);
+    for (const { step, event: saved } of retries) {
+      await expect(service.retryEmployeeAdvance(step, saved)).resolves.toBe(false);
+    }
+    expect(posted).toHaveLength(0);
+
+    // Con la entrega ya asentada, todo cuadra en cero.
+    await service.createAutoEntry(failed().event_payload);
+    for (const { step, event: saved } of retries) {
+      await expect(service.retryEmployeeAdvance(step, saved)).resolves.toBe(true);
+    }
+    expect(balance(ADVANCES)).toBe(0);
+    expect(balance(CASH)).toBe(0);
   });
 
   it('si la entrega espera en la bandeja, cancelar la reversa igual', async () => {

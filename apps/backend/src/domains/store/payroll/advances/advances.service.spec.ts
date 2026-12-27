@@ -373,6 +373,52 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
     );
   });
 
+  it.each([
+    // $300.000: pagó $50.000, se canceló sin cuotas pendientes y la nómina
+    // anulada revivió $150.000. Ninguna cuota quedó cancelada.
+    ['sin cuotas canceladas', 50_000, 150_000, [{ id: 8, status: 'paid' }, { id: 9, status: 'pending' }]],
+    ['con una cuota cancelada', 150_000, 150_000, [{ id: 8, status: 'cancelled' }]],
+  ])(
+    'una segunda cancelación (%s) no borra la deuda: se recibe como pago',
+    async (_name, paid, owed, advance_installments) => {
+      const { service, emitter, movements, updateMany } = build(
+        {
+          status: 'repaying',
+          amount_paid: new Prisma.Decimal(paid),
+          amount_pending: new Prisma.Decimal(owed),
+          advance_installments,
+        },
+        { cash_out: { session_id: 6, store_id: 2 } },
+      );
+      await expect(run(() => service.cancel(3))).rejects.toMatchObject({
+        errorCode: 'ADV_ALREADY_CANCELLED_001',
+      });
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(movements.recordModuleCashMovement).not.toHaveBeenCalled();
+      expect(emitter.emitAsync).not.toHaveBeenCalled();
+    },
+  );
+
+  it('si la caja ya cerró, cancelar devuelve el dinero a la caja elegida', async () => {
+    const { service, movements } = build({}, { cash_out: { session_id: 6, store_id: 2 } });
+    await run(() => service.cancel(3, { cash_session_id: 12 }));
+    expect(movements.recordModuleCashMovement.mock.calls[0][1]).toMatchObject({
+      direction: 'in',
+      amount: 300_000,
+      session_id: 12,
+    });
+  });
+
+  it('el detalle dice si el dinero salió de una caja', async () => {
+    const cash = build({}, { cash_out: { session_id: 6, store_id: 2 } });
+    await expect(run(() => cash.service.findOne(3))).resolves.toMatchObject({
+      delivered_from_cash: true,
+    });
+    await expect(run(() => build().service.findOne(3))).resolves.toMatchObject({
+      delivered_from_cash: false,
+    });
+  });
+
   it('si el dinero salió de la caja de otra tienda, no se cancela desde aquí', async () => {
     const { service, emitter, updateMany } = build(
       {},
