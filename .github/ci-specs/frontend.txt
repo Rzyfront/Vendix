@@ -607,6 +607,7 @@
 **/shared/components/button/button.component.icon-slot.spec.ts
 **/shared/components/button/button.component.spec.ts
 **/shared/components/confirmation-modal/confirmation-modal.component.spec.ts
+**/shared/components/customer-select/customer-select.component.spec.ts
 **/shared/components/date-range-filter/date-range-calendar.component.spec.ts
 **/shared/components/date-range-filter/date-range-filter.component.spec.ts
 **/shared/components/date-range-picker/date-range-picker.component.spec.ts
@@ -684,6 +685,7 @@
 **/shared/utils/booking-price-edit.util.spec.ts
 **/shared/utils/compact-money.util.spec.ts
 **/shared/utils/compress-image.spec.ts
+**/shared/utils/customer-display-name.util.spec.ts
 **/shared/utils/customer-establishment-rows.util.spec.ts
 **/shared/utils/free-service.util.spec.ts
 **/shared/utils/home-delivery-location.util.spec.ts

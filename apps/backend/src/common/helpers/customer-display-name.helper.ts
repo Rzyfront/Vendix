@@ -44,3 +44,21 @@ export function resolveCustomerSnapshotName(
 ): string {
   return snapshot?.trim() || customerDisplayName(customer);
 }
+
+/**
+ * Name shown to people (QUI-1445): the display name or, without one, the
+ * phone or the e-mail. The internal id is never shown.
+ */
+export function customerVisibleName(
+  customer:
+    | (CustomerNameSource & { phone?: string | null; email?: string | null })
+    | null
+    | undefined,
+): string {
+  return (
+    customerDisplayName(customer) ||
+    customer?.phone?.trim() ||
+    customer?.email?.trim() ||
+    'Cliente sin nombre'
+  );
+}
