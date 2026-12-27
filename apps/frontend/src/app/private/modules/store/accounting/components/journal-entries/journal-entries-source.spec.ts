@@ -3,9 +3,10 @@ import { DatePipe, DecimalPipe } from '@angular/common';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
+import { Actions } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 import { provideMockStore } from '@ngrx/store/testing';
-import { of, throwError } from 'rxjs';
+import { EMPTY, of, throwError } from 'rxjs';
 
 import { JournalEntryDetailComponent } from './journal-entry-detail/journal-entry-detail.component';
 import { EntrySourceLinkComponent } from './entry-source-link/entry-source-link.component';
@@ -187,6 +188,7 @@ describe('Asiento manual · origen de la lista (FT1 RT1.5)', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideMockStore({ selectors: [{ selector: selectOpenFiscalPeriods, value: [] }] }),
+        { provide: Actions, useValue: new Actions(EMPTY) },
         {
           provide: AccountingService,
           useValue: {
