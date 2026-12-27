@@ -31,6 +31,8 @@ const OUTSIDE_ORDERS = [...Object.keys(OWNED_TABLES), 'service_deposits', 'lodgi
 
 /** Aplica el filtro de valor de la consulta, como lo haría la base. */
 const fits = (filter: any, amount = 150_000) => amount >= filter.gte && amount <= filter.lte;
+/** El filtro propio de la consulta: `storeScopedTx` lo envuelve en `AND` con la tienda. */
+const ownFilter = (where: any) => (where.AND?.[1]?.store_id === STORE ? where.AND[0] : where);
 
 /** Tienda en memoria: cruce y acciones REALES; solo el confirmador de órdenes es falso. */
 function build() {
@@ -83,7 +85,10 @@ function build() {
           : state.twins.filter((row) => fits(where.amount, row.amount) && where.state.in.includes(row.state) && !(row.state === where.NOT.state && row.order_id === where.NOT.order_id)),
     },
     payment_requests: {
-      findMany: async ({ where }: any) => state.requests.filter((row) => (!where.transfer_submitted_at || fits(where.amount, row.amount)) && (JSON.stringify(where).includes('awaiting_confirmation') ? row.status === 'awaiting_confirmation' : !where.status || row.status === where.status)),
+      findMany: async (args: any) => {
+        const where = ownFilter(args.where);
+        return state.requests.filter((row) => (!where.transfer_submitted_at || fits(where.amount, row.amount)) && (JSON.stringify(where).includes('awaiting_confirmation') ? row.status === 'awaiting_confirmation' : !where.status || row.status === where.status));
+      },
     },
     coupons: { findFirst: async () => state.coupon },
     coupon_uses: { findFirst: async () => state.couponUse },
@@ -129,7 +134,8 @@ function build() {
     payment_ai_analyses: { findMany: async () => state.analyses },
     ...Object.fromEntries(
       OUTSIDE_ORDERS.map((name) => [name, {
-        findFirst: async ({ where }: any) => {
+        findFirst: async (args: any) => {
+          const where = ownFilter(args.where);
           const filter = name === 'dispatch_route_stops' ? where.OR[0].collected_amount : where.amount;
           return state.outside === name && fits(filter, state.outsideAmount) ? { id: 77 } : null;
         },
