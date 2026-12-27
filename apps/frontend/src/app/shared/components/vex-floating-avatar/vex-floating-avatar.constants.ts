@@ -1,3 +1,5 @@
+import type { VexMood } from '../../../core/services/vex-turn-activity.service';
+
 /**
  * Timing, frames and copy for the animated floating Vex button.
  *
@@ -21,6 +23,66 @@ export const VEX_FAB_FRAMES: readonly string[] = [
 
 /** Index of the greeting pose inside `VEX_FAB_FRAMES`. */
 export const VEX_FAB_GREETING_FRAME = VEX_FAB_FRAMES.length - 1;
+
+// ── What Vex is doing (QUI-1446) ───────────────────────────────────────────
+// ONE place to replace the drawings: the files below, with these same names, in
+// `src/assets/vex/fab/`. `node scripts/vex-dibujos.cjs <folder with the PNGs>`
+// writes them from the originals; no code changes.
+
+/** Shown after `VEX_FAB_FRAMES`, and downloaded only once Vex has worked. */
+export const VEX_FAB_MOOD_FRAMES: readonly string[] = [
+  'assets/vex/fab/trabajando-1.webp',
+  'assets/vex/fab/trabajando-2.webp',
+  'assets/vex/fab/trabajando-3.webp',
+  'assets/vex/fab/trabajando-4.webp',
+  'assets/vex/fab/trabajando-5.webp',
+  'assets/vex/fab/listo-1.webp',
+  'assets/vex/fab/listo-2.webp',
+  'assets/vex/fab/listo-3.webp',
+  'assets/vex/fab/listo-4.webp',
+  'assets/vex/fab/listo-5.webp',
+  'assets/vex/fab/te-necesito.webp',
+  'assets/vex/fab/no-pude-terminar.webp',
+];
+
+/** Drawings of a mood: `intro` once, then `loop` over and over. */
+export interface VexFabScene {
+  intro: readonly number[];
+  loop: readonly number[];
+  /** The only one shown to who asked for less motion. */
+  still: number;
+}
+
+const WORKING = VEX_FAB_FRAMES.length;
+const READY = WORKING + 5;
+const NEEDS = READY + 5;
+const FAILED = NEEDS + 1;
+
+/** Takes out the laptop and types; turns it around when it ends. */
+export const VEX_FAB_SCENES: Readonly<Record<VexMood, VexFabScene>> = {
+  working: {
+    intro: [WORKING, WORKING + 1],
+    loop: [WORKING + 2, WORKING + 3, WORKING + 2, WORKING + 3, WORKING + 4],
+    still: WORKING + 2,
+  },
+  ready: {
+    intro: [READY, READY + 1, READY + 2, READY + 3],
+    loop: [READY + 4],
+    still: READY + 4,
+  },
+  needs: { intro: [], loop: [NEEDS], still: NEEDS },
+  failed: { intro: [], loop: [FAILED], still: FAILED },
+};
+
+/** A calm beat: how long each drawing of a mood stays. */
+export const VEX_FAB_MOOD_FRAME_MS = 900;
+
+export const VEX_FAB_MOOD_TITLES: Readonly<Record<VexMood, string>> = {
+  working: 'Trabajando…',
+  ready: '¡Listo!',
+  needs: 'Te necesito',
+  failed: 'No pude terminar',
+};
 
 /** How long each frame stays before crossfading into the next one. */
 export const VEX_FAB_FRAME_MS = 700;
@@ -83,9 +145,10 @@ function vexFabScaleFor(viewportWidth: number): number {
 /**
  * Side of the button's box for a viewport width, in CSS pixels: 56 on phones
  * and tablets, 62 on desktop. Every bound of the position is computed from it.
+ * `factor` is the size each person chose (1 is «Mediano»).
  */
-export function vexFabSizeFor(viewportWidth: number): number {
-  return Math.round(VEX_FAB_SIZE_PX * vexFabScaleFor(viewportWidth));
+export function vexFabSizeFor(viewportWidth: number, factor = 1): number {
+  return Math.round(VEX_FAB_SIZE_PX * vexFabScaleFor(viewportWidth) * factor);
 }
 
 /**
@@ -93,8 +156,11 @@ export function vexFabSizeFor(viewportWidth: number): number {
  * 40×57 on desktop. Same factor and same rounding as `vexFabSizeFor()`, so the
  * figure grows exactly as much as its box.
  */
-export function vexFabFigureFor(viewportWidth: number): VexFabFigureSize {
-  const scale = vexFabScaleFor(viewportWidth);
+export function vexFabFigureFor(
+  viewportWidth: number,
+  factor = 1,
+): VexFabFigureSize {
+  const scale = vexFabScaleFor(viewportWidth) * factor;
   return {
     width: Math.round(VEX_FAB_FIGURE_WIDTH_PX * scale),
     height: Math.round(VEX_FAB_FIGURE_HEIGHT_PX * scale),

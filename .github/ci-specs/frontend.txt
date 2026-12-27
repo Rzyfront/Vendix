@@ -55,7 +55,9 @@
 **/core/services/theme.service.readable-tones.spec.ts
 **/core/services/ui-scale.mobile.spec.ts
 **/core/services/ui-scale.service.spec.ts
+**/core/services/vex-preferences.service.spec.ts
 **/core/services/vex-turn-activity.service.spec.ts
+**/core/services/vex-voice-announcer.service.spec.ts
 **/core/services/vexi-stream-transport.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
@@ -640,6 +642,7 @@
 **/shared/components/table/table.component.spec.ts
 **/shared/components/update-notice/update-notice.component.spec.ts
 **/shared/components/user-dropdown/user-dropdown.component.spec.ts
+**/shared/components/vex-floating-avatar/vex-floating-avatar.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours.util.spec.ts
 **/shared/constants/module-industries.spec.ts
@@ -759,6 +762,7 @@
 **/store/scheduling/services/scheduling-api.service.spec.ts
 **/store/scheduling/utils/scheduling-calendar.util.spec.ts
 **/store/settings/ai-agents/memory/store-memory.component.spec.ts
+**/store/settings/ai-agents/vex-avatar-preferences.component.spec.ts
 **/store/settings/ai-agents/vex-settings.component.spec.ts
 **/store/settings/ai-agents/vex-whatsapp.component.spec.ts
 **/store/settings/domains/components/domain-form-modal.component.spec.ts

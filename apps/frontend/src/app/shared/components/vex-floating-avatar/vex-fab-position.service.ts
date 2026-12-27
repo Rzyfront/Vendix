@@ -1,7 +1,19 @@
-import { Injectable, PLATFORM_ID, inject, signal } from '@angular/core';
+import {
+  Injectable,
+  PLATFORM_ID,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import {
+  VEX_AVATAR_SCALES,
+  VexPreferencesService,
+} from '../../../core/services/vex-preferences.service';
+import {
   VEX_FAB_DEFAULT_OFFSET_PX,
+  VEX_FAB_DESKTOP_MIN_WIDTH_PX,
   VEX_FAB_EDGE_MARGIN_PX,
   VEX_FAB_FIGURE_HEIGHT_PX,
   VEX_FAB_FIGURE_WIDTH_PX,
@@ -59,6 +71,7 @@ interface StoredVexFabPosition extends VexFabPosition {
 @Injectable({ providedIn: 'root' })
 export class VexFabPositionService {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
+  private readonly preferences = inject(VexPreferencesService).preferences;
 
   readonly position = signal<VexFabPosition>({ x: 0, y: 0 });
 
@@ -75,6 +88,23 @@ export class VexFabPositionService {
     width: VEX_FAB_FIGURE_WIDTH_PX,
     height: VEX_FAB_FIGURE_HEIGHT_PX,
   });
+
+  /** How much the person made Vex grow in this kind of device. */
+  readonly factor = signal(1);
+
+  /** Nothing is placed before the browser has laid out the page. */
+  private placed = false;
+
+  constructor() {
+    // Another size (or the account's, once it arrives) is seen at once and
+    // never leaves the button outside the screen.
+    effect(() => {
+      this.preferences();
+      untracked(() => {
+        if (this.placed) this.reclamp();
+      });
+    });
+  }
 
   /**
    * Side the button was parked on by the last drag, or `null` while it was
@@ -93,6 +123,7 @@ export class VexFabPositionService {
    */
   restore(): void {
     if (!this.isBrowser) return;
+    this.placed = true;
 
     // Before the clamp, never after: every bound below is computed from the
     // size, so a stale one would clamp against the previous breakpoint's box.
@@ -186,8 +217,14 @@ export class VexFabPositionService {
 
   private syncSize(): void {
     const width = window.innerWidth;
-    this.size.set(vexFabSizeFor(width));
-    this.figure.set(vexFabFigureFor(width));
+    const { size_desktop, size_mobile } = this.preferences();
+    const factor =
+      VEX_AVATAR_SCALES[
+        width >= VEX_FAB_DESKTOP_MIN_WIDTH_PX ? size_desktop : size_mobile
+      ];
+    this.factor.set(factor);
+    this.size.set(vexFabSizeFor(width, factor));
+    this.figure.set(vexFabFigureFor(width, factor));
   }
 
   private defaultPosition(): VexFabPosition {

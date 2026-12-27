@@ -16,6 +16,9 @@ import {
   VEX_FAB_FRAMES,
   VEX_FAB_GREETINGS,
   VEX_FAB_GREETING_FRAME,
+  VEX_FAB_MOOD_FRAMES,
+  VEX_FAB_MOOD_FRAME_MS,
+  VEX_FAB_SCENES,
   VEX_FAB_POSITION_STORAGE_KEY,
   VEX_FAB_SETTLE_MS,
   VEX_FAB_SIZE_PX,
@@ -24,7 +27,21 @@ import {
   nextVexFabCycleDelay,
   pickVexFabGreeting,
 } from './vex-floating-avatar.constants';
-import { VexTurnActivityService } from '../../../core/services/vex-turn-activity.service';
+import {
+  DEFAULT_VEX_PREFERENCES,
+  VexPreferences,
+  VexPreferencesService,
+} from '../../../core/services/vex-preferences.service';
+import {
+  VexMood,
+  VexTurnActivity,
+  VexTurnActivityService,
+} from '../../../core/services/vex-turn-activity.service';
+import { VexVoiceAnnouncerService } from '../../../core/services/vex-voice-announcer.service';
+import {
+  DEFAULT_READING_PREFERENCES,
+  panelReading,
+} from '../../utils/panel-reading.util';
 import { VexPanelPresenceService } from './vex-panel-presence.service';
 
 @Component({ standalone: true, template: '' })
@@ -41,6 +58,23 @@ describe('VexFloatingAvatarComponent', () => {
   let random: jasmine.Spy;
   let hidden: boolean;
   const target = signal('/admin/vex');
+  const mood = signal<VexMood | null>(null);
+  const lead = signal<VexTurnActivity | null>(null);
+  const tally = signal({ working: 0, ready: 0, needs: 0, failed: 0 });
+  const speaking = signal(false);
+  const blocked = signal(false);
+  const preferences = signal<VexPreferences>(DEFAULT_VEX_PREFERENCES);
+  const voice = {
+    speaking,
+    blocked,
+    attached: 0,
+    attach: () => {
+      voice.attached++;
+      return () => void voice.attached--;
+    },
+    mute: () => speaking.set(false),
+    listen: () => blocked.set(false),
+  };
 
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -196,7 +230,12 @@ describe('VexFloatingAvatarComponent', () => {
           { path: 'admin/vex/:id', component: BlankPage },
           { path: '**', component: BlankPage },
         ]),
-        { provide: VexTurnActivityService, useValue: { target } },
+        {
+          provide: VexTurnActivityService,
+          useValue: { target, mood, lead, tally },
+        },
+        { provide: VexVoiceAnnouncerService, useValue: voice },
+        { provide: VexPreferencesService, useValue: { preferences } },
       ],
     });
     router = TestBed.inject(Router);
@@ -210,6 +249,12 @@ describe('VexFloatingAvatarComponent', () => {
   beforeEach(() => {
     localStorage.removeItem(VEX_FAB_POSITION_STORAGE_KEY);
     hidden = false;
+    mood.set(null);
+    lead.set(null);
+    tally.set({ working: 0, ready: 0, needs: 0, failed: 0 });
+    speaking.set(false);
+    blocked.set(false);
+    preferences.set(DEFAULT_VEX_PREFERENCES);
     spyOnProperty(document, 'hidden', 'get').and.callFake(() => hidden);
     // 0 → shortest wait (5 min) and the first greeting line.
     random = spyOn(Math, 'random').and.returnValue(0);
@@ -1519,6 +1564,152 @@ describe('VexFloatingAvatarComponent', () => {
       jasmine.clock().tick(VEX_FAB_BUBBLE_MS * 2);
       // A live auto-close would have cleared the greeting.
       expect(component().greeting()).not.toBeNull();
+    });
+  });
+
+  describe('what Vex is doing (QUI-1446)', () => {
+    const show = (next: VexMood, extra: Partial<VexTurnActivity> = {}): void => {
+      lead.set({
+        conversation_id: 7,
+        title: 'Ventas',
+        stream_id: 's',
+        status: 'running',
+        ...extra,
+      });
+      tally.update((value) => ({ ...value, [next]: 1 }));
+      mood.set(next);
+      render();
+    };
+    const loadMoodFrames = (): void => {
+      host
+        .querySelectorAll('.vex-floating-avatar__frame')
+        .forEach((img) => img.dispatchEvent(new Event('load')));
+      render();
+    };
+    const statusText = (): string | undefined =>
+      host.querySelector('[data-testid="vex-fab-status"]')?.textContent ??
+      undefined;
+    const byId = (id: string): HTMLElement =>
+      host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+
+    it('works in a loop, says the step, and never greets meanwhile', async () => {
+      await create();
+      show('working', { progress: { step: 2, total: 5 } });
+      expect(
+        host.querySelectorAll('.vex-floating-avatar__frame').length,
+      ).toBe(VEX_FAB_FRAMES.length + VEX_FAB_MOOD_FRAMES.length);
+      // Until the drawing is downloaded Vex stays as it was, never blank.
+      expect(activeFrame()).toBe(0);
+      loadMoodFrames();
+
+      const { intro, loop } = VEX_FAB_SCENES.working;
+      const seen = [activeFrame()];
+      for (let i = 1; i < intro.length + loop.length + 1; i++) {
+        tick(VEX_FAB_MOOD_FRAME_MS);
+        seen.push(activeFrame());
+      }
+      expect(seen).toEqual([...intro, ...loop, loop[0]]);
+      expect(statusText()).toContain('Trabajando…');
+      expect(statusText()).toContain('Paso 2 de 5');
+
+      tick(VEX_FAB_CYCLE_MAX_MS);
+      expect(bubble()).toBeNull();
+    });
+
+    it('stays on «¡Listo!» until it is touched, then goes back to normal', async () => {
+      await create();
+      show('ready', { status: 'done' });
+      loadMoodFrames();
+      tick(VEX_FAB_MOOD_FRAME_MS * 20);
+      expect(activeFrame()).toBe(VEX_FAB_SCENES.ready.still);
+      expect(statusText()).toContain('¡Listo!');
+      expect(fabLink().getAttribute('aria-label')).toBe('Abrir Vex: ¡Listo!');
+
+      target.set('/admin/vex/c/7');
+      byId('vex-fab-status-open').click();
+      await flush();
+      expect(router.url).toBe('/admin/vex/c/7');
+      mood.set(null);
+      lead.set(null);
+      target.set('/admin/vex');
+      await navigate('/admin/dashboard');
+      expect(activeFrame()).toBe(0);
+      expect(statusText()).toBeUndefined();
+    });
+
+    it('a closed bubble comes back only with something new', async () => {
+      await create();
+      show('working', { progress: { step: 1, total: 3 } });
+      byId('vex-fab-status-close').click();
+      render();
+      expect(statusText()).toBeUndefined();
+      show('working', { progress: { step: 2, total: 3 } });
+      expect(statusText()).toBeUndefined();
+      tally.set({ working: 0, ready: 0, needs: 0, failed: 0 });
+      show('failed', { status: 'failed' });
+      expect(statusText()).toContain('No pude terminar');
+    });
+
+    it('with several tasks it counts them', async () => {
+      await create();
+      tally.set({ working: 2, ready: 1, needs: 0, failed: 0 });
+      show('needs', { status: 'needs_approval', needs: 'answer' });
+      expect(statusText()).toContain('Te necesito');
+      expect(statusText()).toContain('1 te espera · 1 lista · 2 en curso');
+    });
+
+    it('asks for less motion: one fixed drawing', async () => {
+      panelReading.set({ ...DEFAULT_READING_PREFERENCES, reduced_motion: true });
+      try {
+        await create();
+        show('working');
+        loadMoodFrames();
+        for (let i = 0; i < 6; i++) {
+          expect(activeFrame()).toBe(VEX_FAB_SCENES.working.still);
+          tick(VEX_FAB_MOOD_FRAME_MS);
+        }
+        expect(
+          getComputedStyle(host.querySelector('.vex-fab__float')!)
+            .animationName,
+        ).toBe('none');
+      } finally {
+        panelReading.set(DEFAULT_READING_PREFERENCES);
+      }
+    });
+
+    it('offers to quiet the voice, or to hear it when the browser blocks it', async () => {
+      await create();
+      expect(voice.attached).toBe(1);
+      show('ready', { status: 'done' });
+      blocked.set(true);
+      render();
+      byId('vex-fab-listen').click();
+      speaking.set(true);
+      render();
+      byId('vex-fab-mute').click();
+      render();
+      expect(byId('vex-fab-listen')).toBeNull();
+      expect(byId('vex-fab-mute')).toBeNull();
+      // With Vex open nothing is said from outside.
+      await navigate('/admin/vex');
+      expect(voice.attached).toBe(0);
+    });
+
+    it('grows at once with the chosen size, touch area included, inside the screen', async () => {
+      await create();
+      const before = byId('vex-floating-avatar').offsetWidth;
+      preferences.set({
+        ...DEFAULT_VEX_PREFERENCES,
+        size_desktop: 'xlarge',
+        size_mobile: 'xlarge',
+      });
+      render();
+      const { offsetWidth } = byId('vex-floating-avatar');
+      expect(offsetWidth).toBeGreaterThan(before * 1.7);
+      expect(position().x + offsetWidth).toBeLessThanOrEqual(window.innerWidth);
+      expect(position().y + offsetWidth).toBeLessThanOrEqual(
+        window.innerHeight,
+      );
     });
   });
 });

@@ -19,7 +19,8 @@ class FakeRedis {
     this.values.delete(key);
     return value;
   }
-  async set(key: string, value: string) {
+  async set(key: string, value: string, ...options: Array<string | number>) {
+    if (options.includes('NX') && this.values.has(key)) return null;
     this.values.set(key, value);
     return 'OK';
   }
@@ -270,6 +271,20 @@ describe('ChatTurnJournalService', () => {
     expect(await journal.listForUser(scope)).toEqual([]);
   });
 
+  it('lets only one tab or device say the outcome aloud, and never once seen', async () => {
+    const redis = new FakeRedis();
+    const journal = redisOf(redis);
+    const turn = journal.open(scope, 's');
+    await turn.begin();
+    expect(await journal.claimVoice((await journal.read(7, scope))!)).toBe(false);
+    turn.append(frame(1, 'done'));
+    await turn.finish();
+    const ended = (await journal.read(7, scope))!;
+    expect(await journal.claimVoice({ ...ended, seen: true })).toBe(false);
+    expect(await journal.claimVoice(ended)).toBe(true);
+    expect(await redisOf(redis).claimVoice(ended)).toBe(false);
+  });
+
   it('without Redis the turn still runs', async () => {
     const broken = new Proxy(
       {},
@@ -359,7 +374,21 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
           ),
           findMany: jest.fn(async () => [...batches]),
         },
+        ai_agent_objectives: {
+          findMany: jest.fn(async () => [
+            {
+              conversation_id: 7,
+              plan: {
+                status: 'active',
+                steps: ['done', 'in_progress', 'pending'].map((status) => ({
+                  status,
+                })),
+              },
+            },
+          ]),
+        },
         ai_messages: {
+          findFirst: jest.fn(async () => messages.at(-1) ?? null),
           create: jest.fn(async ({ data }: { data: object }) => {
             const row = {
               id: messages.length + 1,
@@ -510,6 +539,30 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       ]);
       await green.markTurnSeen(7, id);
       expect(await blue.listTurns()).toEqual([]);
+    });
+  });
+
+  it('says the steps it knows while it works and one short summary when it ends', async () => {
+    const world = processes();
+    const blue = world.start();
+    const green = world.start();
+    await inContext(async () => {
+      const id = await ask(blue);
+      await openAndLeave(blue, id);
+      expect(await green.listTurns()).toMatchObject([
+        { status: 'running', progress: { step: 2, total: 3 } },
+      ]);
+      expect(await green.claimTurnVoice(7, id, false)).toEqual({ text: null });
+      world.release();
+      await until(async () => (await green.listTurns())[0]?.status === 'done');
+      expect((await green.listTurns())[0].progress).toBeUndefined();
+      expect(await green.claimTurnVoice(7, 'otro', false)).toEqual({
+        text: null,
+      });
+      expect(await green.claimTurnVoice(7, id, false)).toEqual({
+        text: 'Listo. Revisé las ventas. Vendiste 3.',
+      });
+      expect(await blue.claimTurnVoice(7, id, false)).toEqual({ text: null });
     });
   });
 
