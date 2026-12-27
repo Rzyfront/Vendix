@@ -26,6 +26,9 @@
         </button>
       }
     </div>
+    @if (!offer().enabled && bookedWith().length) {
+      <p class="station-section__hint">Hoy se reserva con: {{ bookedWith().join(', ') }}. Elige «Se reserva» si quieres que la estación tenga su propio servicio. Si no cambias esta respuesta, todo sigue igual.</p>
+    }
     @if (offer().enabled && equalOptions().length > 1) {
       <app-selector
         label="¿Tienes otra estación igual?"
@@ -44,7 +47,7 @@
     </section>
   }
 
-  @if (offer().enabled !== null && !joining()) {
+  @if ((offer().enabled !== null || bookedByHand()) && !joining()) {
     <section class="station-section" aria-labelledby="quick-charge-title">
       <h4 id="quick-charge-title" class="station-section__title">2. ¿Cómo se cobra el uso de la estación?</h4>
       <div class="quick-choices">
@@ -73,7 +76,7 @@
     </section>
   }
 
-  @if (offer().enabled && !joining()) {
+  @if ((offer().enabled || bookedByHand()) && !joining()) {
     <section class="station-section" aria-labelledby="quick-money-title">
       <h4 id="quick-money-title" class="station-section__title">3. ¿Pides dinero para reservar?</h4>
       @if (rules().inherits_type_rules) {
@@ -170,6 +173,9 @@
           </div>
         }
       </dl>
+      @if (variesByWindow() && preview().total > 0) {
+        <p class="station-section__hint">Puede cambiar según tus tarifas por franja.</p>
+      }
       @if (taxIsAdded() && preview().total > 0) {
         <p class="station-section__hint">A estos valores se les suma el impuesto{{ joining() ? '' : ' que elegiste' }}.</p>
       }

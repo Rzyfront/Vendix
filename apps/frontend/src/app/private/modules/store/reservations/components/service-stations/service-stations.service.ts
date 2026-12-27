@@ -373,9 +373,11 @@ export interface ServiceStation {
   booking_product_id?: number | null;
   /** QUI-1413: null while the station never had its own service. */
   booking_service?: StationBookingService | null;
+  /** Some hours are charged at another price. */
+  has_rate_windows?: boolean;
   public_id: string | null;
   qr_status: 'ready' | 'unavailable';
-  services: Array<{ product_id: number; product: { id: number; name: string; base_price?: number | string; service_duration_minutes: number | null; booking_mode?: 'provider_required' | 'free_booking' | null } | null }>;
+  services: Array<{ product_id: number; product: { id: number; name: string; base_price?: number | string; service_duration_minutes: number | null; booking_mode?: 'provider_required' | 'free_booking' | null; requires_booking?: boolean } | null }>;
   providers: Array<{ provider_id: number; provider: { id: number; display_name: string; is_active: boolean } | null }>;
 }
 

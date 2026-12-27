@@ -6,6 +6,7 @@ import {
   cancelNote,
   EMPTY_OFFER,
   joiningStation,
+  manualBookingServices,
   minutesLabel,
   moneyOf,
   offerError,
@@ -29,6 +30,20 @@ describe('station quick setup (QUI-1413)', () => {
     const offer = offerFrom({ id: 1, name: 'Billar 1' } as ServiceStation);
     expect(offer.enabled).toBeFalse();
     expect(offerPayload(offer, offer)).toBeUndefined();
+  });
+
+  it('a station booked today with a service linked by hand is not shown as walk-in only', () => {
+    const service = (requires_booking: boolean) => ({ product_id: 5, product: { id: 5, name: 'Cancha 1 hora', service_duration_minutes: 60, requires_booking } });
+    const booked = { id: 1, name: 'Cancha 1', services: [service(true)] } as unknown as ServiceStation;
+    const offer = offerFrom(booked);
+    expect(manualBookingServices(booked)).toEqual(['Cancha 1 hora']);
+    expect(offer.enabled).toBeNull();
+    // Saving without answering changes nothing about how it is booked.
+    expect(offerError(offer, blank.rental, blank.rules, true)).toBeNull();
+    expect(offerPayload(offer, offer)).toBeUndefined();
+    expect(offerPayload({ ...offer, enabled: false }, offer)).toBeUndefined();
+
+    expect(offerFrom({ ...booked, services: [service(false)] } as unknown as ServiceStation).enabled).toBeFalse();
   });
 
   it('asks how customers arrive before saving a new station', () => {

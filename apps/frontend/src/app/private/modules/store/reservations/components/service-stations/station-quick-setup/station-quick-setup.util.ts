@@ -3,7 +3,7 @@ import { formatBlock } from '../station-rental-form/station-rental-form.componen
 
 /** QUI-1413: what the store answers about how a station is booked. */
 export interface StationOfferForm {
-  /** null = not answered yet (a new station). */
+  /** null = not answered yet (a new station, or one that is booked today with a service linked by hand). */
   enabled: boolean | null;
   /** Empty = the station name (a group keeps the name it has). */
   name: string;
@@ -30,12 +30,22 @@ export const EMPTY_OFFER: StationOfferForm = {
   joinStationId: null,
 };
 
+/** Services linked by hand that are booked today: the station is reserved with them, not with its own. */
+export function manualBookingServices(station: ServiceStation | null): string[] {
+  if (!station || station.booking_service?.enabled) return [];
+  return (station.services ?? [])
+    .filter((item) => item.product?.requires_booking && item.product_id !== station.booking_product_id)
+    .map((item) => item.product!.name);
+}
+
 export function offerFrom(station: ServiceStation): StationOfferForm {
   const service = station.booking_service;
-  if (!service) return { ...EMPTY_OFFER, enabled: false };
+  // Saying «Llegan sin reserva» of a station that is booked by hand would not be true: it stays unanswered.
+  const unused = manualBookingServices(station).length ? null : false;
+  if (!service) return { ...EMPTY_OFFER, enabled: unused };
   const grouped = service.group_stations.length > 0;
   return {
-    enabled: service.enabled,
+    enabled: service.enabled || unused,
     // The name field stays empty while the service simply follows its station.
     name: !grouped && service.name === station.name ? '' : service.name,
     description: service.description ?? '',
@@ -205,9 +215,9 @@ export function minutesLabel(minutes: number): string {
   return formatBlock(minutes, 'hour');
 }
 
-/** First thing missing before the station can be saved; null when it is ready. */
-export function offerError(offer: StationOfferForm, rental: StationRentalRules, rules: StationRules): string | null {
-  if (offer.enabled === null) return 'Dinos si la estación se reserva o si los clientes llegan sin reserva.';
+/** First thing missing before the station can be saved; null when it is ready. `bookedByHand`: it may stay unanswered. */
+export function offerError(offer: StationOfferForm, rental: StationRentalRules, rules: StationRules, bookedByHand = false): string | null {
+  if (offer.enabled === null && !bookedByHand) return 'Dinos si la estación se reserva o si los clientes llegan sin reserva.';
   if (!offer.enabled || offer.joinStationId !== null) return null;
   if (chargeOf(rental) !== 'none' && !(Number(rental.rental_block_price) > 0)) {
     return 'Escribe cuánto cuesta. Si no se cobra por usar la estación, elige «No se cobra».';

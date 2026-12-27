@@ -69,6 +69,10 @@ export class StationQuickSetupComponent {
   readonly showTemplates = input(false);
   /** The rental tax is added on top of the price. */
   readonly taxIsAdded = input(false);
+  /** Services linked by hand with which the station is booked today. */
+  readonly bookedWith = input<string[]>([]);
+  /** Some hours have another price. */
+  readonly variesByWindow = input(false);
   readonly templatePicked = output<StationBusinessTemplate>();
 
   private readonly currency = inject(CurrencyFormatService);
@@ -110,6 +114,8 @@ export class StationQuickSetupComponent {
     { value: 'amount', label: 'Un valor en pesos' },
   ];
 
+  /** Unanswered, but booked today with other services: its charge and its deposit are in use and stay visible. */
+  readonly bookedByHand = computed(() => this.offer().enabled === null && this.bookedWith().length > 0);
   readonly charge = computed(() => chargeOf(this.rental()));
   readonly money = computed(() => moneyOf(this.rental(), this.rules()));
   /** A deposit set in the advanced options also acts as the minimum: here it is only shown, never rewritten alone. */

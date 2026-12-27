@@ -106,6 +106,7 @@ import {
   offerPayload,
   offerPreview,
   joiningStation,
+  manualBookingServices,
   StationBusinessTemplate,
   StationOfferForm,
 } from './station-quick-setup/station-quick-setup.util';
@@ -400,6 +401,15 @@ export class ServiceStationsPageComponent implements OnInit {
   readonly editJoining = computed(() => joiningStation(this.editOffer(), this.selectedStation()?.id ?? null, this.stations()));
   readonly newTax = computed(() => this.taxOf(this.newJoining(), this.newTaxCategoryId(), this.newTaxIsInclusive()));
   readonly editTax = computed(() => this.taxOf(this.editJoining(), this.editTaxCategoryId(), this.editTaxIsInclusive()));
+  /** Services linked by hand with which the open station is booked today. */
+  readonly editBookedWith = computed(() => manualBookingServices(this.selectedStation()));
+  /** Windows of the open station as last read by their editor: newer than the listed station. */
+  readonly savedWindows = signal<{ stationId: number; any: boolean } | null>(null);
+  readonly editVariesByWindow = computed(() => {
+    const station = this.editJoining() ?? this.selectedStation();
+    const saved = this.savedWindows();
+    return saved && saved.stationId === station?.id ? saved.any : !!station?.has_rate_windows;
+  });
   /** An existing station that is about to be offered for booking: the owner sees what changes first. */
   readonly startsBooking = computed(() => this.editOffer().enabled === true && !this.selectedStation()?.booking_service?.enabled);
   readonly startBookingChanges = computed<string[]>(() => {
@@ -2208,6 +2218,7 @@ export class ServiceStationsPageComponent implements OnInit {
   // Modal 4: Configure Station (Compatibility, Providers, QR)
   selectStationForConfig(station: ServiceStation): void {
     this.selectedStation.set(station);
+    this.savedWindows.set(null);
     this.editName.set(station.name);
     this.editStationType.set(this.getStationType(station));
     this.editCapacity.set(1);
@@ -2244,7 +2255,7 @@ export class ServiceStationsPageComponent implements OnInit {
       return;
     }
     const rulesError =
-      offerError(this.editOffer(), this.editRental(), this.editRules()) ?? stationRulesError(this.editRules()) ?? stationRentalError(this.editRental());
+      offerError(this.editOffer(), this.editRental(), this.editRules(), this.editBookedWith().length > 0) ?? stationRulesError(this.editRules()) ?? stationRentalError(this.editRental());
     if (rulesError) {
       this.toastService.error(rulesError);
       return;

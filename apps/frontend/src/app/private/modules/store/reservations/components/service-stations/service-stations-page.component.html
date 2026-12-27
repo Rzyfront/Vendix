@@ -473,6 +473,7 @@
         [stations]="stations()"
         [showTemplates]="true"
         [taxIsAdded]="newTax().id !== null && !newTax().inclusive"
+        [variesByWindow]="!!newJoining()?.has_rate_windows"
         (templatePicked)="onBusinessTemplate($event)"
       />
 
@@ -1114,6 +1115,8 @@
               [stationId]="station.id"
               [stations]="stations()"
               [taxIsAdded]="editTax().id !== null && !editTax().inclusive"
+              [bookedWith]="editBookedWith()"
+              [variesByWindow]="editVariesByWindow()"
             />
 
             @if (startsBooking()) {
@@ -1240,6 +1243,7 @@
               <app-station-rate-windows
                 [stationId]="station.id"
                 [blockPrice]="+station.rental_block_price"
+                (hasWindows)="savedWindows.set({ stationId: station.id, any: $event })"
               />
             }
 
