@@ -15,6 +15,7 @@ import { PlanEmissionGateService } from '../../subscriptions/services/plan-emiss
 import {
   PAYROLL_PROVIDER,
   PayrollProviderAdapter,
+  PayrollProviderItem,
 } from '../providers/payroll-provider.interface';
 import { DianPayrollProvider } from '../providers/dian-payroll/dian-payroll.provider';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
@@ -179,11 +180,37 @@ const PAYROLL_RUN_DETAIL_INCLUDE = {
           position: true,
           department: true,
           cost_center: true,
+          // The electronic payroll document states all four.
+          hire_date: true,
+          termination_date: true,
+          contract_type: true,
+          salary_type: true,
         },
       },
     },
   },
 };
+
+/** One payroll item as the electronic payroll provider receives it. */
+const toProviderItem = (item: any): PayrollProviderItem => ({
+  payroll_item_id: item.id,
+  employee_id: item.employee.id,
+  employee_code: item.employee.employee_code,
+  document_type: item.employee.document_type,
+  document_number: item.employee.document_number,
+  first_name: item.employee.first_name,
+  last_name: item.employee.last_name,
+  hire_date: item.employee.hire_date,
+  termination_date: item.employee.termination_date,
+  contract_type: item.employee.contract_type,
+  salary_type: item.employee.salary_type,
+  base_salary: Number(item.base_salary),
+  worked_days: item.worked_days,
+  earnings: item.earnings,
+  deductions: item.deductions,
+  employer_costs: item.employer_costs,
+  net_pay: Number(item.net_pay),
+});
 
 @Injectable()
 export class PayrollFlowService {
@@ -943,20 +970,7 @@ export class PayrollFlowService {
     this.validateTransition(run.status, 'sent');
 
     // Prepare data for provider
-    const items = run.payroll_items.map((item: any) => ({
-      employee_id: item.employee.id,
-      employee_code: item.employee.employee_code,
-      document_type: item.employee.document_type,
-      document_number: item.employee.document_number,
-      first_name: item.employee.first_name,
-      last_name: item.employee.last_name,
-      base_salary: Number(item.base_salary),
-      worked_days: item.worked_days,
-      earnings: item.earnings,
-      deductions: item.deductions,
-      employer_costs: item.employer_costs,
-      net_pay: Number(item.net_pay),
-    }));
+    const items = run.payroll_items.map(toProviderItem);
 
     const provider_response = await this.payroll_provider.sendPayroll({
       payroll_run_id: id,
@@ -1536,20 +1550,7 @@ export class PayrollFlowService {
     }
 
     // Map payroll items to provider format
-    const items = payroll_items.map((item: any) => ({
-      employee_id: item.employee.id,
-      employee_code: item.employee.employee_code,
-      document_type: item.employee.document_type,
-      document_number: item.employee.document_number,
-      first_name: item.employee.first_name,
-      last_name: item.employee.last_name,
-      base_salary: Number(item.base_salary),
-      worked_days: item.worked_days,
-      earnings: item.earnings,
-      deductions: item.deductions,
-      employer_costs: item.employer_costs,
-      net_pay: Number(item.net_pay),
-    }));
+    const items = payroll_items.map(toProviderItem);
 
     // Send to DIAN via the real provider (handles per-item errors internally)
     const provider_response = await this.dian_payroll_provider.sendPayroll({
@@ -1658,20 +1659,26 @@ export class PayrollFlowService {
       );
     }
 
-    const mapped_item = {
-      employee_id: item.employee.id,
-      employee_code: item.employee.employee_code,
-      document_type: item.employee.document_type,
-      document_number: item.employee.document_number,
-      first_name: item.employee.first_name,
-      last_name: item.employee.last_name,
-      base_salary: Number(item.base_salary),
-      worked_days: item.worked_days,
-      earnings: item.earnings,
-      deductions: item.deductions,
-      employer_costs: item.employer_costs,
-      net_pay: Number(item.net_pay),
-    };
+    const mapped_item = toProviderItem(item);
+
+    // The number and date of the original are the ones it was sent with, not
+    // what the screen typed: a different value is a sure rejection.
+    const sent = item.provider_response as {
+      cune?: string;
+      document_number?: string;
+      generation_date?: string;
+    } | null;
+    if (
+      sent?.cune === predecessor.cune &&
+      sent.document_number &&
+      sent.generation_date
+    ) {
+      predecessor = {
+        ...predecessor,
+        document_number: sent.document_number,
+        generation_date: sent.generation_date,
+      };
+    }
 
     const result = await this.dian_payroll_provider.sendAdjustment(
       mapped_item,

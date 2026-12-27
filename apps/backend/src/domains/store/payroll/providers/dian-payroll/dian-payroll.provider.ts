@@ -1,7 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { dian_configurations } from '@prisma/client';
 import * as zlib from 'zlib';
 import {
   PayrollProviderAdapter,
+  PayrollProviderItem,
   PayrollProviderResponse,
   PayrollStatusResponse,
 } from '../payroll-provider.interface';
@@ -10,18 +12,22 @@ import { EncryptionService } from '../../../../../common/services/encryption.ser
 import { S3Service } from '../../../../../common/services/s3.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../../common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalProductionReadinessService } from '../../../../store/invoicing/providers/fiscal-production-readiness.service';
 import {
   DianSoapClient,
+  DianSoapResult,
   WsSecurityCredentials,
 } from '../../../../store/invoicing/providers/dian-direct/dian-soap.client';
 import { DianXmlSignerService } from '../../../../store/invoicing/providers/dian-direct/dian-xml-signer.service';
 import { DianConfigDecrypted } from '../../../../store/invoicing/providers/dian-direct/interfaces/dian-config.interface';
 import {
   DEFAULT_STORE_TIMEZONE,
+  dateOnlyString,
   localDateString,
 } from '../../../../../common/utils/store-timezone.util';
+import type { NominaSoftwareConfig } from './xml/nomina-document-body';
 import { NominaIndividualBuilder } from './xml/nomina-individual.builder';
 import { NominaAdjustmentBuilder } from './xml/nomina-adjustment.builder';
 import {
@@ -32,6 +38,7 @@ import {
   NominaDeduccionesData,
   NominaPagoData,
 } from './interfaces/nomina-data.interface';
+import { buildNominaFileName } from './nomina-file-naming';
 import { sumNominaDeductions, sumNominaEarnings } from './nomina-totals';
 import { resolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
 import {
@@ -39,10 +46,62 @@ import {
   DOCUMENT_TYPE_MAP,
   WORKER_TYPE_MAP,
   PAYMENT_METHOD_MAP,
-  DIAN_NOMINA_SOAP_ACTION,
   DEFAULT_COUNTRY_CODE,
   DEFAULT_LANGUAGE,
+  REAL_ADJUSTMENT_PREFIX,
+  REAL_PAYROLL_PREFIX,
 } from './constants/nomina-codes';
+
+/** Result of sending one payroll document, or its adjustment note. */
+export interface PayrollDocumentResult {
+  success: boolean;
+  tracking_id: string;
+  cune?: string;
+  xml?: string;
+  message?: string;
+  /** Number and date the DIAN knows this document by. */
+  document_number?: string;
+  generation_date?: string;
+}
+
+/** The payroll document an adjustment note replaces or deletes. */
+export interface PayrollPredecessor {
+  cune: string;
+  document_number: string;
+  generation_date: string;
+  /** "1" = replace, "2" = delete */
+  adjustment_type: '1' | '2';
+}
+
+/** A payroll document of the DIAN test set, always fictional. */
+export interface PayrollTestDocument {
+  prefix: string;
+  consecutive: string;
+  data: Pick<
+    NominaDocumentData,
+    'worker' | 'payment' | 'earnings' | 'deductions' | 'payroll_period' | 'notes'
+  > & { settlement_start: string; settlement_end: string };
+  predecessor?: PayrollPredecessor;
+}
+
+/** Signs and sends test-set documents with one payroll configuration. */
+export interface PayrollTestSession {
+  /** Where the employer is: the fictional employee works there. */
+  location: { department: string; city: string; address: string };
+  prepare(document: PayrollTestDocument): Promise<PreparedPayrollDocument>;
+  send(prepared: PreparedPayrollDocument): Promise<DianSoapResult>;
+  getStatus(zip_key: string): Promise<DianSoapResult>;
+}
+
+/** A document already built, signed and compressed, ready to transmit. */
+export interface PreparedPayrollDocument {
+  document_number: string;
+  generation_date: string;
+  cune: string;
+  signed_xml: string;
+  zip_name: string;
+  zip_base64: string;
+}
 
 /**
  * DIAN DSPNE (Documento Soporte de Pago de Nomina Electronica) provider.
@@ -79,20 +138,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     payroll_number: string;
     period_start: Date;
     period_end: Date;
-    items: Array<{
-      employee_id: number;
-      employee_code: string;
-      document_type: string;
-      document_number: string;
-      first_name: string;
-      last_name: string;
-      base_salary: number;
-      worked_days: number;
-      earnings: Record<string, any>;
-      deductions: Record<string, any>;
-      employer_costs: Record<string, any>;
-      net_pay: number;
-    }>;
+    items: PayrollProviderItem[];
   }): Promise<PayrollProviderResponse> {
     const start_time = Date.now();
     const config = await this.loadPayrollConfig();
@@ -102,15 +148,15 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       const employer = await this.loadEmployerData(config);
 
       // Download certificate once for all items
-      const cert_buffer = config.certificate_s3_key
-        ? await this.s3_service.downloadImage(config.certificate_s3_key)
-        : null;
+      const cert_buffer = await this.downloadCertificate(config);
 
       const results: Array<{
         employee_document: string;
         success: boolean;
         cune?: string;
         message?: string;
+        document_number?: string;
+        generation_date?: string;
       }> = [];
 
       let first_tracking_id = '';
@@ -120,14 +166,11 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       // Each employee generates a separate DSPNE document
       for (let i = 0; i < payroll_data.items.length; i++) {
         const item = payroll_data.items[i];
-        const consecutive = String(i + 1).padStart(4, '0');
-        const item_number = `${payroll_data.payroll_number}${consecutive}`;
 
         try {
           const result = await this.processEmployeePayroll(
             item,
             payroll_data,
-            item_number,
             config,
             employer,
             cert_buffer,
@@ -138,6 +181,9 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
             success: result.success,
             cune: result.cune,
             message: result.message,
+            // An adjustment note must name both to reference this document.
+            document_number: result.document_number,
+            generation_date: result.generation_date,
           });
 
           if (!first_tracking_id) {
@@ -211,163 +257,24 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
    * @param adjustment_type "1" = replace, "2" = delete
    */
   async sendAdjustment(
-    item: {
-      employee_id: number;
-      employee_code: string;
-      document_type: string;
-      document_number: string;
-      first_name: string;
-      last_name: string;
-      base_salary: number;
-      worked_days: number;
-      earnings: Record<string, any>;
-      deductions: Record<string, any>;
-      employer_costs: Record<string, any>;
-      net_pay: number;
-    },
+    item: PayrollProviderItem,
     payroll_data: {
       payroll_run_id: number;
       payroll_number: string;
       period_start: Date;
       period_end: Date;
     },
-    predecessor: {
-      cune: string;
-      document_number: string;
-      generation_date: string;
-      adjustment_type: '1' | '2';
-    },
-  ): Promise<{
-    success: boolean;
-    tracking_id: string;
-    cune?: string;
-    xml?: string;
-    message?: string;
-  }> {
+    predecessor: PayrollPredecessor,
+  ): Promise<PayrollDocumentResult> {
     const config = await this.loadPayrollConfig();
     const employer = await this.loadEmployerData(config);
-    const cert_buffer = config.certificate_s3_key
-      ? await this.s3_service.downloadImage(config.certificate_s3_key)
-      : null;
+    const cert_buffer = await this.downloadCertificate(config);
 
-    const item_number = `${payroll_data.payroll_number}A0001`;
-
-    // Map employee data to DSPNE structures
-    const worker = this.mapWorkerData(item);
-    const earnings_data = this.mapEarnings(item);
-    const deductions_data = this.mapDeductions(item);
-    const payment = this.mapPayment(item);
-
-    const total_earnings = this.sumEarnings(earnings_data);
-    const total_deductions = this.sumDeductions(deductions_data);
-    const net_amount = total_earnings - total_deductions;
-
-    const period_start = this.formatDate(payroll_data.period_start);
-    const period_end = this.formatDate(payroll_data.period_end);
-
-    const nomina_data: NominaDocumentData = {
-      prefix: 'NA',
-      consecutive: item_number,
-      period: {
-        hire_date: worker.hire_date,
-        settlement_start: period_start,
-        settlement_end: period_end,
-        worked_time: this.calculateWorkedTime(
-          payroll_data.period_start,
-          payroll_data.period_end,
-        ),
-        generation_date: this.formatDate(new Date()),
-      },
-      location: {
-        country: DEFAULT_COUNTRY_CODE,
-        department: employer.department,
-        city: employer.city,
-        language: DEFAULT_LANGUAGE,
-      },
-      employer,
-      worker,
-      payment,
-      earnings: earnings_data,
-      deductions: deductions_data,
-      total_earnings,
-      total_deductions,
-      net_amount,
-      payroll_period: '5',
-    };
-
-    const environment_code = config.environment === 'production' ? '1' : '2';
-
-    // Build adjustment XML (tipo 103)
-    const { xml, cune } = NominaAdjustmentBuilder.build(
-      nomina_data,
-      {
-        software_id: config.software_id,
-        software_pin: config.software_pin,
-        nit: config.nit,
-        nit_dv: config.nit_dv || '0',
-        environment: environment_code,
-      },
-      predecessor,
-    );
-
-    // Sign XML
-    let signed_xml = xml;
-    if (cert_buffer && config.certificate_password) {
-      signed_xml = await this.xml_signer.sign(
-        xml,
-        cert_buffer,
-        config.certificate_password,
-      );
-    } else if (config.environment === 'production') {
-      throw new Error(
-        'A valid certificate is required to sign DIAN production payroll adjustment documents.',
-      );
-    } else {
-      this.logger.warn(
-        'No certificate configured — sending unsigned adjustment XML',
-      );
-    }
-
-    // ZIP + base64
-    const filename = `NA${item_number}.xml`;
-    const zip_base64 = this.compressToZipBase64(signed_xml, filename);
-
-    // Load WS-Security credentials
-    const ws_credentials = await this.loadWsCredentials(config);
-
-    // Send to DIAN via SendNominaSync
-    const dian_response = await this.soap_client.sendBillSync(
-      zip_base64,
-      `NA${item_number}.zip`,
-      config.environment,
-      ws_credentials,
-    );
-
-    const is_valid =
-      dian_response.success || dian_response.status_code === '00';
-
-    // Create audit log
-    await this.createAuditLog(config.id, {
-      action: 'send_payroll_adjustment',
-      document_type: 'nomina_individual_ajuste',
-      document_number: `NA${item_number}`,
-      request_xml: signed_xml,
-      response_xml: dian_response.raw_response,
-      status: is_valid ? 'success' : 'error',
-      error_message: is_valid ? null : dian_response.status_message,
-      cufe: cune,
-      duration_ms: 0,
+    const nomina_data = this.buildItemDocument(item, payroll_data, employer, {
+      prefix: REAL_ADJUSTMENT_PREFIX,
+      consecutive: await this.nextAdjustmentConsecutive(item.payroll_item_id),
     });
-
-    return {
-      success: is_valid,
-      tracking_id: cune,
-      cune,
-      xml: signed_xml,
-      message: is_valid
-        ? 'Nota de ajuste de nomina aceptada por la DIAN'
-        : `Nota de ajuste rechazada: ${dian_response.status_message}`,
-    };
+    return this.signAndSend(nomina_data, config, cert_buffer, predecessor);
   }
 
   /**
@@ -391,51 +298,24 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     payment: NominaPagoData;
     earnings: NominaDevengadosData;
     deductions: NominaDeduccionesData;
-  }): Promise<{
-    success: boolean;
-    tracking_id: string;
-    cune?: string;
-    xml?: string;
-    message?: string;
-  }> {
+  }): Promise<PayrollDocumentResult> {
     const config = await this.loadPayrollConfig();
     const employer = await this.loadEmployerData(config);
-    const cert_buffer = config.certificate_s3_key
-      ? await this.s3_service.downloadImage(config.certificate_s3_key)
-      : null;
+    const cert_buffer = await this.downloadCertificate(config);
 
-    const total_earnings = this.sumEarnings(input.earnings);
-    const total_deductions = this.sumDeductions(input.deductions);
-
-    const nomina_data: NominaDocumentData = {
-      prefix: input.prefix,
-      consecutive: input.consecutive,
-      period: {
-        hire_date: input.worker.hire_date,
-        settlement_start: this.formatDate(input.period_start),
-        settlement_end: this.formatDate(input.period_end),
-        worked_time: this.calculateWorkedTime(
-          input.period_start,
-          input.period_end,
-        ),
-        generation_date: this.formatDate(new Date()),
-      },
-      location: {
-        country: DEFAULT_COUNTRY_CODE,
-        department: employer.department,
-        city: employer.city,
-        language: DEFAULT_LANGUAGE,
+    const nomina_data = this.composeDocument(
+      {
+        worker: input.worker,
+        payment: input.payment,
+        earnings: input.earnings,
+        deductions: input.deductions,
+        payroll_period: input.payroll_period,
+        settlement_start: this.civilDate(input.period_start),
+        settlement_end: this.civilDate(input.period_end),
       },
       employer,
-      worker: input.worker,
-      payment: input.payment,
-      earnings: input.earnings,
-      deductions: input.deductions,
-      total_earnings,
-      total_deductions,
-      net_amount: total_earnings - total_deductions,
-      payroll_period: input.payroll_period,
-    };
+      { prefix: input.prefix, consecutive: input.consecutive },
+    );
     return this.signAndSend(nomina_data, config, cert_buffer);
   }
 
@@ -446,61 +326,70 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
    * Builds XML, signs it, compresses, and sends to DIAN.
    */
   private async processEmployeePayroll(
-    item: {
-      employee_id: number;
-      employee_code: string;
-      document_type: string;
-      document_number: string;
-      first_name: string;
-      last_name: string;
-      base_salary: number;
-      worked_days: number;
-      earnings: Record<string, any>;
-      deductions: Record<string, any>;
-      employer_costs: Record<string, any>;
-      net_pay: number;
-    },
+    item: PayrollProviderItem,
     payroll_data: {
       payroll_run_id: number;
       payroll_number: string;
       period_start: Date;
       period_end: Date;
     },
-    item_number: string,
     config: DianConfigDecrypted,
     employer: NominaEmpleadorData,
     cert_buffer: Buffer | null,
-  ): Promise<{
-    success: boolean;
-    tracking_id: string;
-    cune?: string;
-    xml?: string;
-    message?: string;
-  }> {
-    // Map employee data to DSPNE structures
-    const worker = this.mapWorkerData(item);
-    const earnings_data = this.mapEarnings(item);
-    const deductions_data = this.mapDeductions(item);
-    const payment = this.mapPayment(item);
+  ): Promise<PayrollDocumentResult> {
+    // The number comes from the payroll item itself: it is unique, it never
+    // moves, and resending a rejected document keeps it.
+    const nomina_data = this.buildItemDocument(item, payroll_data, employer, {
+      prefix: REAL_PAYROLL_PREFIX,
+      consecutive: String(item.payroll_item_id),
+    });
+    return this.signAndSend(nomina_data, config, cert_buffer);
+  }
 
-    // Calculate totals
-    const total_earnings = this.sumEarnings(earnings_data);
-    const total_deductions = this.sumDeductions(deductions_data);
-    const net_amount = total_earnings - total_deductions;
+  /** Maps one payroll item to the document the DIAN receives. */
+  private buildItemDocument(
+    item: PayrollProviderItem,
+    payroll_data: { period_start: Date; period_end: Date },
+    employer: NominaEmpleadorData,
+    numbering: { prefix: string; consecutive: string },
+  ): NominaDocumentData {
+    const worker = this.mapWorkerData(item, employer);
+    const settlement_end = this.civilDate(payroll_data.period_end);
+    return this.composeDocument(
+      {
+        worker,
+        payment: this.mapPayment(item),
+        earnings: this.mapEarnings(item),
+        deductions: this.mapDeductions(item),
+        payroll_period: '5', // Default: Mensual
+        settlement_start: this.civilDate(payroll_data.period_start),
+        settlement_end,
+      },
+      employer,
+      numbering,
+    );
+  }
 
-    const period_start = this.formatDate(payroll_data.period_start);
-    const period_end = this.formatDate(payroll_data.period_end);
-
-    const nomina_data: NominaDocumentData = {
-      prefix: 'NE',
-      consecutive: item_number,
+  /** Totals, worked time and place of generation: same for every document. */
+  private composeDocument(
+    data: PayrollTestDocument['data'],
+    employer: NominaEmpleadorData,
+    numbering: { prefix: string; consecutive: string },
+  ): NominaDocumentData {
+    const { settlement_start, settlement_end, ...payment_data } = data;
+    const total_earnings = this.sumEarnings(data.earnings);
+    const total_deductions = this.sumDeductions(data.deductions);
+    return {
+      ...numbering,
+      ...payment_data,
       period: {
-        hire_date: worker.hire_date,
-        settlement_start: period_start,
-        settlement_end: period_end,
+        hire_date: data.worker.hire_date,
+        settlement_start,
+        settlement_end,
         worked_time: this.calculateWorkedTime(
-          payroll_data.period_start,
-          payroll_data.period_end,
+          data.worker.hire_date,
+          settlement_end,
+          data.worker.termination_date,
         ),
         generation_date: this.formatDate(new Date()),
       },
@@ -511,88 +400,138 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
         language: DEFAULT_LANGUAGE,
       },
       employer,
-      worker,
-      payment,
-      earnings: earnings_data,
-      deductions: deductions_data,
       total_earnings,
       total_deductions,
-      net_amount,
-      payroll_period: '5', // Default: Mensual
+      net_amount: total_earnings - total_deductions,
     };
-
-    return this.signAndSend(nomina_data, config, cert_buffer);
   }
 
   /**
-   * Builds, signs and sends one NominaIndividual (tipo 102), and writes its
-   * audit log. Shared by the ERP run (`processEmployeePayroll`) and the
-   * public API (`sendLiquidatedDocument`): the same engine for both.
+   * Own consecutive of the adjustment notes: the payroll item plus a two-digit
+   * sequence, because one payment can be adjusted more than once and the DIAN
+   * accepts each number a single time.
    */
-  private async signAndSend(
-    nomina_data: NominaDocumentData,
+  private async nextAdjustmentConsecutive(
+    payroll_item_id: number,
+  ): Promise<string> {
+    const base = `${REAL_ADJUSTMENT_PREFIX}${payroll_item_id}`;
+    const sent = await this.prisma.dian_audit_logs.findMany({
+      where: {
+        action: 'send_payroll_adjustment',
+        document_number: { startsWith: base },
+      },
+      select: { document_number: true },
+    });
+    const last = sent.reduce((max, { document_number }) => {
+      const sequence = document_number?.slice(base.length) ?? '';
+      return /^\d{2}$/.test(sequence) ? Math.max(max, Number(sequence)) : max;
+    }, 0);
+    if (last >= 99) {
+      throw new Error(
+        'Este pago ya tiene 99 notas de ajuste; no se pueden enviar más.',
+      );
+    }
+    return `${payroll_item_id}${String(last + 1).padStart(2, '0')}`;
+  }
+
+  private async downloadCertificate(
+    config: DianConfigDecrypted,
+  ): Promise<Buffer | null> {
+    return config.certificate_s3_key
+      ? this.s3_service.downloadImage(config.certificate_s3_key)
+      : null;
+  }
+
+  /**
+   * Builds, signs and compresses one document: `NominaIndividual` (102), or
+   * its adjustment note (103) when there is a predecessor. Sends nothing.
+   */
+  private async prepareDocument(
+    data: NominaDocumentData,
     config: DianConfigDecrypted,
     cert_buffer: Buffer | null,
-  ): Promise<{
-    success: boolean;
-    tracking_id: string;
-    cune?: string;
-    xml?: string;
-    message?: string;
-  }> {
-    const document_number = `${nomina_data.prefix}${nomina_data.consecutive}`;
-    const environment_code = config.environment === 'production' ? '1' : '2';
-
-    // Build XML
-    const { xml, cune } = NominaIndividualBuilder.build(nomina_data, {
+    predecessor?: PayrollPredecessor,
+  ): Promise<PreparedPayrollDocument> {
+    const software: NominaSoftwareConfig = {
       software_id: config.software_id,
       software_pin: config.software_pin,
       nit: config.nit,
       nit_dv: config.nit_dv || '0',
-      environment: environment_code,
-    });
+      environment: config.environment === 'production' ? '1' : '2',
+    };
+    const { xml, cune } = predecessor
+      ? NominaAdjustmentBuilder.build(data, software, predecessor)
+      : NominaIndividualBuilder.build(data, software);
 
-    // Sign XML
     let signed_xml = xml;
-    if (cert_buffer && config.certificate_password) {
+    if (
+      cert_buffer &&
+      (config.certificate_password || config.certificate_kms_key_id)
+    ) {
       signed_xml = await this.xml_signer.sign(
         xml,
         cert_buffer,
-        config.certificate_password,
+        config.certificate_password ?? '',
+        config.certificate_kms_key_id,
       );
     } else if (config.environment === 'production') {
       throw new Error(
         'A valid certificate is required to sign DIAN production payroll documents.',
       );
     } else {
-      this.logger.warn(
-        'No certificate configured — sending unsigned DSPNE XML',
-      );
+      this.logger.warn('No certificate configured — unsigned DSPNE XML');
     }
 
-    // ZIP + base64
-    const filename = `${document_number}.xml`;
-    const zip_base64 = this.compressToZipBase64(signed_xml, filename);
+    const name_parts = {
+      nit: config.nit,
+      issue_date: data.period.generation_date,
+      consecutive: data.consecutive,
+    };
+    return {
+      document_number: `${data.prefix}${data.consecutive}`,
+      generation_date: data.period.generation_date,
+      cune,
+      signed_xml,
+      zip_name: buildNominaFileName('z', name_parts),
+      zip_base64: this.compressToZipBase64(
+        signed_xml,
+        buildNominaFileName(predecessor ? 'niae' : 'nie', name_parts),
+      ),
+    };
+  }
 
-    // Load WS-Security credentials
-    const ws_credentials = await this.loadWsCredentials(config);
+  /**
+   * Prepares one real document, sends it through SendNominaSync and writes its
+   * audit log. Shared by the ERP run, its adjustment notes and the public API.
+   */
+  private async signAndSend(
+    nomina_data: NominaDocumentData,
+    config: DianConfigDecrypted,
+    cert_buffer: Buffer | null,
+    predecessor?: PayrollPredecessor,
+  ): Promise<PayrollDocumentResult> {
+    const prepared = await this.prepareDocument(
+      nomina_data,
+      config,
+      cert_buffer,
+      predecessor,
+    );
+    const { document_number, generation_date, cune, signed_xml } = prepared;
 
-    // Send to DIAN via SendNominaSync
-    // SendNominaSync uses the same SOAP structure as SendBillSync
-    const dian_response = await this.soap_client.sendBillSync(
-      zip_base64,
-      `${document_number}.zip`,
+    const dian_response = await this.soap_client.sendNominaSync(
+      prepared.zip_base64,
       config.environment,
-      ws_credentials,
+      await this.loadWsCredentials(config),
     );
 
     const is_valid =
       dian_response.success || dian_response.status_code === '00';
 
-    // Create audit log
     await this.createAuditLog(config.id, {
-      action: 'send_payroll',
-      document_type: 'nomina_individual',
+      action: predecessor ? 'send_payroll_adjustment' : 'send_payroll',
+      document_type: predecessor
+        ? 'nomina_individual_ajuste'
+        : 'nomina_individual',
       document_number,
       request_xml: signed_xml,
       response_xml: dian_response.raw_response,
@@ -602,17 +541,91 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       duration_ms: 0,
     });
 
+    const accepted = predecessor
+      ? 'Nota de ajuste de nomina aceptada por la DIAN'
+      : 'Documento de nomina aceptado por la DIAN';
+    const rejected = predecessor
+      ? 'Nota de ajuste rechazada'
+      : 'Documento rechazado';
     return {
       success: is_valid,
       tracking_id: cune,
       cune,
       xml: signed_xml,
+      document_number,
+      generation_date,
       message: is_valid
-        ? 'Documento de nomina aceptado por la DIAN'
-        : `Documento rechazado: ${dian_response.status_message}`,
+        ? accepted
+        : `${rejected}: ${dian_response.status_message}`,
     };
   }
 
+  /**
+   * Session for the DIAN test set of ONE payroll configuration, already
+   * authorized and read by the caller. Same employer, certificate and XML as a
+   * real payroll, but always in the test environment and through
+   * SendTestSetAsync: it touches no payroll run, payment or real consecutive.
+   */
+  async openTestSession(row: dian_configurations): Promise<PayrollTestSession> {
+    const config: DianConfigDecrypted = {
+      ...(await this.decryptConfig(row)),
+      environment: 'test',
+    };
+    const test_set_id = config.test_set_id;
+    const employer = await this.loadEmployerData(config);
+    if (employer.nit.replace(/\D/g, '') !== config.nit.replace(/\D/g, '')) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_TEST_SET_009,
+        'El NIT de tus datos fiscales no es el mismo de esta configuración. Corrígelo antes de enviar el set de pruebas.',
+        { dian_configuration_id: config.id },
+      );
+    }
+    const cert_buffer = await this.downloadCertificate(config);
+    const credentials = await this.loadWsCredentials(config);
+    if (!test_set_id || !cert_buffer || !credentials) {
+      throw new Error(
+        'La configuración de nómina no tiene set de pruebas o certificado.',
+      );
+    }
+
+    return {
+      location: {
+        department: employer.department,
+        city: employer.city,
+        address: employer.address,
+      },
+      prepare: ({ prefix, consecutive, data, predecessor }) =>
+        this.prepareDocument(
+          this.composeDocument(data, employer, { prefix, consecutive }),
+          config,
+          cert_buffer,
+          predecessor,
+        ),
+      send: async (prepared) => {
+        const response = await this.soap_client.sendTestSetAsync(
+          prepared.zip_base64,
+          prepared.zip_name,
+          test_set_id,
+          'test',
+          credentials,
+        );
+        await this.createAuditLog(config.id, {
+          action: 'send_payroll_test_set',
+          document_type: 'nomina_test_set',
+          document_number: prepared.document_number,
+          request_xml: prepared.signed_xml,
+          response_xml: response.raw_response,
+          status: response.zip_key ? 'success' : 'error',
+          error_message: response.zip_key ? null : response.status_message,
+          cufe: prepared.cune,
+          duration_ms: response.duration_ms,
+        });
+        return response;
+      },
+      getStatus: (zip_key) =>
+        this.soap_client.getStatusZip(zip_key, 'test', credentials),
+    };
+  }
 
   /**
    * Loads and decrypts the DIAN configuration for payroll.
@@ -655,6 +668,12 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       );
     }
 
+    return this.decryptConfig(config);
+  }
+
+  private async decryptConfig(
+    config: dian_configurations,
+  ): Promise<DianConfigDecrypted> {
     const software_pin = this.encryption.decrypt(config.software_pin_encrypted);
     const certificate_password = config.certificate_password_encrypted
       ? this.encryption.decrypt(config.certificate_password_encrypted)
@@ -804,7 +823,10 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
   private async loadWsCredentials(
     config: DianConfigDecrypted,
   ): Promise<WsSecurityCredentials | undefined> {
-    if (!config.certificate_s3_key || !config.certificate_password) {
+    if (
+      !config.certificate_s3_key ||
+      (!config.certificate_password && !config.certificate_kms_key_id)
+    ) {
       return undefined;
     }
     const p12_buffer = await this.s3_service.downloadImage(
@@ -820,15 +842,10 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
   /**
    * Maps a payroll item's employee data to NominaTrabajadorData.
    */
-  private mapWorkerData(item: {
-    employee_code: string;
-    document_type: string;
-    document_number: string;
-    first_name: string;
-    last_name: string;
-    base_salary: number;
-    earnings: Record<string, any>;
-  }): NominaTrabajadorData {
+  private mapWorkerData(
+    item: PayrollProviderItem,
+    employer: NominaEmpleadorData,
+  ): NominaTrabajadorData {
     const earnings = item.earnings || {};
 
     // Split last_name into first and second parts
@@ -859,16 +876,23 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       second_last_name,
       other_names,
       work_country: earnings.work_country || DEFAULT_COUNTRY_CODE,
-      work_department: earnings.work_department || '11',
-      work_city: earnings.work_city || '11001',
-      work_address: earnings.work_address || 'N/A',
-      integral_salary: earnings.integral_salary || false,
+      work_department: earnings.work_department || employer.department,
+      work_city: earnings.work_city || employer.city,
+      work_address: earnings.work_address || employer.address,
+      integral_salary: earnings.integral_salary ?? item.salary_type === 'integral',
       contract_type:
-        CONTRACT_TYPE_MAP[earnings.contract_type || 'indefinite'] || '2',
+        CONTRACT_TYPE_MAP[
+          earnings.contract_type || item.contract_type || 'indefinite'
+        ] || '2',
       salary: item.base_salary,
       employee_code: item.employee_code,
-      hire_date: earnings.hire_date || this.formatDate(new Date()),
-      termination_date: earnings.termination_date || undefined,
+      hire_date: this.civilDate(
+        earnings.hire_date || item.hire_date || new Date(),
+      ),
+      termination_date:
+        earnings.termination_date || item.termination_date
+          ? this.civilDate(earnings.termination_date || item.termination_date)
+          : undefined,
     };
   }
 
@@ -1131,13 +1155,41 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
   }
 
   /**
-   * Calculates worked time as ISO 8601 duration between two dates.
-   * Example: 30 days = "P30D"
+   * `YYYY-MM-DD` of a stored value. Hire dates and periods are saved as
+   * midnight UTC, which is a calendar day: read in Bogotá it would be the day
+   * before.
    */
-  private calculateWorkedTime(start: Date, end: Date): string {
-    const diff_ms = end.getTime() - start.getTime();
-    const diff_days = Math.ceil(diff_ms / (1000 * 60 * 60 * 24));
-    return `P${diff_days}D`;
+  private civilDate(value: Date | string): string {
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return value;
+    }
+    const date = new Date(value);
+    return date.getTime() % 86_400_000 === 0
+      ? dateOnlyString(date)
+      : this.formatDate(date);
+  }
+
+  /**
+   * `TiempoLaborado` (NIE008): days worked since the hire date up to the end of
+   * the settled period, both included, on the 360/30 basis of the annex.
+   */
+  private calculateWorkedTime(
+    hire_date: string,
+    settlement_end: string,
+    termination_date?: string,
+  ): string {
+    const end =
+      termination_date && termination_date < settlement_end
+        ? termination_date
+        : settlement_end;
+    const commercial = (date: string) => {
+      const [year, month, day] = date.split('-').map(Number);
+      const last_of_month = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      return year * 360 + month * 30 + (day === last_of_month ? 30 : day);
+    };
+    // Someone hired on the last day of the month has worked one day.
+    const start = commercial(hire_date);
+    return String(Math.max(1, commercial(end) - start + 1));
   }
 
   /**

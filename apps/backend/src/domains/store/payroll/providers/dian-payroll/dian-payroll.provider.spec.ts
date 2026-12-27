@@ -55,23 +55,25 @@ describe('DianPayrollProvider', () => {
   };
 
   let provider: DianPayrollProvider;
-  let soap: { sendBillSync: jest.Mock };
+  let soap: { sendNominaSync: jest.Mock };
   let auditCreate: jest.Mock;
+  let auditFind: jest.Mock;
 
   beforeEach(() => {
     jest
       .spyOn(RequestContextService, 'getContext')
       .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
     auditCreate = jest.fn(async () => ({}));
+    auditFind = jest.fn(async () => []);
     const prisma: any = {
       dian_configurations: { findFirst: jest.fn(async () => config) },
-      dian_audit_logs: { create: auditCreate },
+      dian_audit_logs: { create: auditCreate, findMany: auditFind },
       withoutScope: () => ({
         accounting_entities: { findFirst: jest.fn(async () => entity) },
       }),
     };
     soap = {
-      sendBillSync: jest.fn(async () => ({
+      sendNominaSync: jest.fn(async () => ({
         success: true,
         status_code: '00',
         status_message: 'Procesado Correctamente.',
@@ -91,7 +93,7 @@ describe('DianPayrollProvider', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it('ERP run: keeps its NE numbering in the ZIP name and in the audit log', async () => {
+  it('ERP run: numbers with NE + its payroll item and tells it back for a later adjustment', async () => {
     const r = await provider.sendPayroll({
       payroll_run_id: 5,
       payroll_number: 'NOM-2026-0001',
@@ -99,6 +101,7 @@ describe('DianPayrollProvider', () => {
       period_end: new Date('2026-11-30T12:00:00Z'),
       items: [
         {
+          payroll_item_id: 301,
           employee_id: 1,
           employee_code: 'E1',
           document_type: 'CC',
@@ -115,21 +118,67 @@ describe('DianPayrollProvider', () => {
       ],
     });
     expect(r.success).toBe(true);
-    expect(soap.sendBillSync).toHaveBeenCalledWith(
+    expect(soap.sendNominaSync).toHaveBeenCalledWith(
       expect.any(String),
-      'NENOM-2026-00010001.zip',
       'test',
       undefined,
     );
+    expect(r.raw_response?.results[0]).toMatchObject({
+      document_number: 'NE301',
+      generation_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    });
     expect(auditCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
         dian_configuration_id: 9,
         action: 'send_payroll',
         document_type: 'nomina_individual',
-        document_number: 'NENOM-2026-00010001',
+        document_number: 'NE301',
         status: 'success',
       }),
     });
+  });
+
+  it('adjustment: own consecutive that moves on with each note of the same payment', async () => {
+    auditFind.mockResolvedValue([
+      { document_number: 'NA30101' },
+      // Another payment (3010) whose number starts the same.
+      { document_number: 'NA301007' },
+    ]);
+    const r = await provider.sendAdjustment(
+      {
+        payroll_item_id: 301,
+        employee_id: 1,
+        employee_code: 'E1',
+        document_type: 'CC',
+        document_number: '123456',
+        first_name: 'Ana',
+        last_name: 'Ruiz',
+        hire_date: new Date('2025-01-01T00:00:00Z'),
+        base_salary: 1423500,
+        worked_days: 30,
+        earnings: { worked_salary: 1423500 },
+        deductions: { health: 56940, pension: 56940 },
+        employer_costs: {},
+        net_pay: 1309620,
+      },
+      {
+        payroll_run_id: 5,
+        payroll_number: 'NOM-2026-0001',
+        period_start: new Date('2026-11-01T00:00:00Z'),
+        period_end: new Date('2026-11-30T00:00:00Z'),
+      },
+      {
+        cune: 'c'.repeat(96),
+        document_number: 'NE301',
+        generation_date: '2026-12-01',
+        adjustment_type: '1',
+      },
+    );
+    expect(r).toMatchObject({ success: true, document_number: 'NA30102' });
+    expect(r.xml).toContain('NumeroPred="NE301"');
+    // Dates saved as midnight UTC do not move to the day before.
+    expect(r.xml).toContain('FechaIngreso="2025-01-01"');
+    expect(r.xml).toContain('FechaLiquidacionFin="2026-11-30"');
   });
 
   it('liquidated document: the partner amounts go into the XML as they are, with its number and period', async () => {
@@ -170,14 +219,16 @@ describe('DianPayrollProvider', () => {
 
     expect(r.success).toBe(true);
     expect(r.cune).toMatch(/^[0-9a-f]{96}$/);
-    expect(soap.sendBillSync).toHaveBeenCalledWith(expect.any(String), 'NEA42.zip', 'test', undefined);
+    expect(soap.sendNominaSync).toHaveBeenCalledWith(expect.any(String), 'test', undefined);
     const xml = r.xml as string;
     expect(xml).toContain('Prefijo="NEA"');
     expect(xml).toContain('Consecutivo="42"');
     expect(xml).toContain('PeriodoNomina="4"');
     expect(xml).toContain('FechaLiquidacionInicio="2026-11-01"');
     expect(xml).toContain('FechaLiquidacionFin="2026-11-30"');
-    expect(xml).toContain('FechaPago="2026-11-30"');
+    expect(xml).toContain('<FechaPago>2026-11-30</FechaPago>');
+    // 360/30 days since the hire date (2025-02-01), both ends included.
+    expect(xml).toContain('TiempoLaborado="660"');
     expect(xml).toContain('SueldoTrabajado="1423500.00"');
     expect(xml).toContain('<DevengadosTotal>1623500.00</DevengadosTotal>');
     expect(xml).toContain('<DeduccionesTotal>113880.00</DeduccionesTotal>');
@@ -192,7 +243,7 @@ describe('DianPayrollProvider', () => {
   });
 
   it('liquidated document: a DIAN rejection resolves with success false and its message', async () => {
-    soap.sendBillSync.mockResolvedValueOnce({
+    soap.sendNominaSync.mockResolvedValueOnce({
       success: false,
       status_code: '99',
       status_message: 'Regla NIE024 rechazo',
