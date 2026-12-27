@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { dian_configurations } from '@prisma/client';
 import * as zlib from 'zlib';
 import {
+  PayrollDianStatus,
   PayrollItemResult,
   PayrollProviderAdapter,
   PayrollProviderItem,
@@ -21,6 +22,7 @@ import {
   DianSoapResult,
   WsSecurityCredentials,
 } from '../../../../store/invoicing/providers/dian-direct/dian-soap.client';
+import { DianResponseParserService } from '../../../../store/invoicing/providers/dian-direct/dian-response-parser.service';
 import { DianXmlSignerService } from '../../../../store/invoicing/providers/dian-direct/dian-xml-signer.service';
 import { DianConfigDecrypted } from '../../../../store/invoicing/providers/dian-direct/interfaces/dian-config.interface';
 import {
@@ -39,6 +41,7 @@ import {
   NominaDeduccionesData,
   NominaPagoData,
 } from './interfaces/nomina-data.interface';
+import { readDocumentVerdict } from '../../dian-test-set/payroll-test-set-plan';
 import { buildNominaFileName } from './nomina-file-naming';
 import { sumNominaDeductions, sumNominaEarnings } from './nomina-totals';
 import { resolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
@@ -47,6 +50,7 @@ import {
   DOCUMENT_TYPE_MAP,
   WORKER_TYPE_MAP,
   PAYMENT_METHOD_MAP,
+  PAYROLL_PERIOD_MAP,
   DEFAULT_COUNTRY_CODE,
   DEFAULT_LANGUAGE,
   REAL_ADJUSTMENT_PREFIX,
@@ -56,6 +60,7 @@ import {
 /** Result of sending one payroll document, or its adjustment note. */
 export interface PayrollDocumentResult {
   success: boolean;
+  dian_status: PayrollDianStatus;
   tracking_id: string;
   cune?: string;
   xml?: string;
@@ -63,7 +68,48 @@ export interface PayrollDocumentResult {
   /** Number and date the DIAN knows this document by. */
   document_number?: string;
   generation_date?: string;
+  /** Type of the accepted note, which may be one sent before. */
+  adjustment_type?: '1' | '2';
 }
+
+/** Audit status of a document that went out and has no verdict yet. */
+const AUDIT_UNCONFIRMED = 'pending';
+
+/** The DIAN does not know the document that was asked for. */
+const NOT_FOUND_CODE = '66';
+
+/** An earlier transmission, read back from its audit log. */
+interface EarlierAttempt {
+  audit_id: number;
+  cune: string;
+  document_number: string;
+  generation_date: string;
+  adjustment_type?: '1' | '2';
+  xml?: string;
+}
+
+const toEarlierAttempt = (row: {
+  id: number;
+  cufe: string | null;
+  document_number: string | null;
+  request_xml: string | null;
+}): EarlierAttempt | null => {
+  // `FechaGen="…"`, never the `FechaGenPred` of the document a note cites.
+  const generation_date = row.request_xml?.match(/\bFechaGen="([^"]+)"/)?.[1];
+  if (!row.cufe || !row.document_number || !generation_date) return null;
+  const note_type = row.request_xml?.match(/<TipoNota>([12])<\/TipoNota>/)?.[1];
+  return {
+    audit_id: row.id,
+    cune: row.cufe,
+    document_number: row.document_number,
+    generation_date,
+    adjustment_type: note_type as '1' | '2' | undefined,
+    xml: row.request_xml ?? undefined,
+  };
+};
+
+const isAttempt = (attempt: EarlierAttempt | null): attempt is EarlierAttempt =>
+  attempt !== null;
 
 /** Above this, in pesos, the difference is not rounding. */
 const NET_PAY_TOLERANCE = 1;
@@ -125,6 +171,8 @@ export interface PreparedPayrollDocument {
 @Injectable()
 export class DianPayrollProvider implements PayrollProviderAdapter {
   private readonly logger = new Logger(DianPayrollProvider.name);
+  /** Pure parser, without dependencies: same reading of rule 90 as invoices. */
+  private readonly response_parser = new DianResponseParserService();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -142,6 +190,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     payroll_number: string;
     period_start: Date;
     period_end: Date;
+    frequency?: string;
     items: PayrollProviderItem[];
     on_result?: (result: PayrollItemResult) => Promise<void>;
   }): Promise<PayrollProviderResponse> {
@@ -177,6 +226,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
           results.push({
             employee_document: item.document_number,
             success: result.success,
+            dian_status: result.dian_status,
             cune: result.cune,
             message: result.message,
             // An adjustment note must name both to reference this document.
@@ -196,6 +246,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
           results.push({
             employee_document: item.document_number,
             success: false,
+            dian_status: 'error',
             message: error.message,
           });
         }
@@ -204,6 +255,9 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
 
       const all_success = results.every((r) => r.success);
       const success_count = results.filter((r) => r.success).length;
+      const pending_count = results.filter(
+        (r) => r.dian_status === 'pending',
+      ).length;
 
       return {
         success: all_success,
@@ -212,7 +266,8 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
         xml_document: first_xml,
         message: all_success
           ? `Nomina enviada exitosamente: ${success_count}/${results.length} documentos aceptados`
-          : `Nomina con errores: ${success_count}/${results.length} documentos aceptados`,
+          : `Nomina con errores: ${success_count}/${results.length} documentos aceptados` +
+            (pending_count ? `, ${pending_count} sin confirmar` : ''),
         raw_response: {
           results,
           duration_ms: Date.now() - start_time,
@@ -235,13 +290,16 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       ws_credentials,
     );
 
-    const is_valid =
-      dian_response.success || dian_response.status_code === '00';
+    // No answer, a service fault or «in process» is not a rejection.
+    const verdict = readDocumentVerdict(dian_response);
 
     return {
       tracking_id,
-      status: is_valid ? 'accepted' : 'rejected',
-      message: dian_response.status_message,
+      status: verdict?.status ?? 'pending',
+      message:
+        verdict?.status === 'rejected'
+          ? verdict.messages.join('; ')
+          : dian_response.status_message,
       raw_response: {
         status_code: dian_response.status_code,
         raw: dian_response.raw_response,
@@ -262,12 +320,36 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       payroll_number: string;
       period_start: Date;
       period_end: Date;
+      frequency?: string;
     },
     predecessor: PayrollPredecessor,
   ): Promise<PayrollDocumentResult> {
     const config = await this.loadPayrollConfig();
     const employer = await this.loadEmployerData(config);
     const cert_buffer = await this.downloadCertificate(config);
+
+    // Every note has a new number, so the DIAN would take a repeated one as
+    // another note: the ones without an answer are settled first.
+    const earlier = await this.settleEarlier(
+      await this.findEarlierNotes(config.id, item.payroll_item_id, predecessor),
+      config,
+      await this.loadWsCredentials(config),
+    );
+    if (earlier.accepted) {
+      return this.acceptedResult(
+        earlier.accepted,
+        `La nota ${earlier.accepted.document_number}, enviada antes, sí quedó aceptada por la DIAN. No se envió otra.`,
+      );
+    }
+    if (earlier.unanswered) {
+      return {
+        success: false,
+        dian_status: 'pending',
+        tracking_id: '',
+        message:
+          'La DIAN todavía no confirma la nota que enviaste antes. No se envió otra para no repetirla; vuelve a intentarlo en unos minutos.',
+      };
+    }
 
     const nomina_data = this.buildItemDocument(item, payroll_data, employer, {
       prefix: REAL_ADJUSTMENT_PREFIX,
@@ -287,8 +369,9 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
    * ERP run: payroll DIAN configuration of the fiscal entity, employer from
    * that entity, `signAndSend` (build, sign, SendNominaSync, audit log).
    *
-   * A DIAN rejection resolves with `success: false`; a missing
-   * configuration, certificate or connection error throws.
+   * A DIAN rejection resolves with `success: false`, and so does a document
+   * without a verdict (`dian_status` tells them apart); a missing
+   * configuration or certificate throws.
    */
   async sendLiquidatedDocument(input: {
     prefix: string;
@@ -335,6 +418,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       payroll_number: string;
       period_start: Date;
       period_end: Date;
+      frequency?: string;
     },
     config: DianConfigDecrypted,
     employer: NominaEmpleadorData,
@@ -367,7 +451,11 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
   /** Maps one payroll item to the document the DIAN receives. */
   private buildItemDocument(
     item: PayrollProviderItem,
-    payroll_data: { period_start: Date; period_end: Date },
+    payroll_data: {
+      period_start: Date;
+      period_end: Date;
+      frequency?: string;
+    },
     employer: NominaEmpleadorData,
     numbering: { prefix: string; consecutive: string },
   ): NominaDocumentData {
@@ -379,7 +467,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
         payment: this.mapPayment(item),
         earnings: this.mapEarnings(item),
         deductions: this.mapDeductions(item),
-        payroll_period: '5', // Default: Mensual
+        payroll_period: PAYROLL_PERIOD_MAP[payroll_data.frequency ?? 'monthly'] ?? '5',
         settlement_start: this.civilDate(payroll_data.period_start),
         settlement_end,
       },
@@ -521,6 +609,11 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
   /**
    * Prepares one real document, sends it through SendNominaSync and writes its
    * audit log. Shared by the ERP run, its adjustment notes and the public API.
+   *
+   * Without a verdict there is no rejection: the document stays `pending`. A
+   * payroll keeps its number, so before sending it again the DIAN is asked for
+   * the attempts that got no answer, and rule 90 («procesado anteriormente»)
+   * leads to the one it already has.
    */
   private async signAndSend(
     nomina_data: NominaDocumentData,
@@ -528,6 +621,30 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     cert_buffer: Buffer | null,
     predecessor?: PayrollPredecessor,
   ): Promise<PayrollDocumentResult> {
+    const credentials = await this.loadWsCredentials(config);
+    const attempts = predecessor
+      ? []
+      : await this.findEarlierAttempts(
+          config.id,
+          `${nomina_data.prefix}${nomina_data.consecutive}`,
+        );
+    const earlier = await this.settleEarlier(attempts, config, credentials);
+    if (earlier.accepted) return this.acceptedResult(earlier.accepted);
+    if (earlier.unreachable) {
+      const [last] = attempts;
+      return {
+        success: false,
+        dian_status: 'pending',
+        tracking_id: last.cune,
+        cune: last.cune,
+        xml: last.xml,
+        document_number: last.document_number,
+        generation_date: last.generation_date,
+        message:
+          'La DIAN no responde y falta confirmar el envío anterior. No se envió de nuevo; vuelve a intentarlo en unos minutos.',
+      };
+    }
+
     const prepared = await this.prepareDocument(
       nomina_data,
       config,
@@ -535,47 +652,201 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       predecessor,
     );
     const { document_number, generation_date, cune, signed_xml } = prepared;
+    const kind = predecessor ? 'Nota de ajuste' : 'Documento';
 
-    const dian_response = await this.soap_client.sendNominaSync(
-      prepared.zip_base64,
-      config.environment,
-      await this.loadWsCredentials(config),
-    );
-
-    const is_valid =
-      dian_response.success || dian_response.status_code === '00';
-
-    await this.createAuditLog(config.id, {
-      action: predecessor ? 'send_payroll_adjustment' : 'send_payroll',
-      document_type: predecessor
-        ? 'nomina_individual_ajuste'
-        : 'nomina_individual',
-      document_number,
-      request_xml: signed_xml,
-      response_xml: dian_response.raw_response,
-      status: is_valid ? 'success' : 'error',
-      error_message: is_valid ? null : dian_response.status_message,
-      cufe: cune,
-      duration_ms: 0,
+    // Written before sending: if the answer, or this process, is lost, the
+    // CUNE to ask the DIAN for is already saved.
+    const { id: audit_id } = await this.prisma.dian_audit_logs.create({
+      data: {
+        dian_configuration_id: config.id,
+        action: predecessor ? 'send_payroll_adjustment' : 'send_payroll',
+        document_type: predecessor
+          ? 'nomina_individual_ajuste'
+          : 'nomina_individual',
+        document_number,
+        request_xml: signed_xml,
+        status: AUDIT_UNCONFIRMED,
+        cufe: cune,
+      },
     });
-
-    const accepted = predecessor
-      ? 'Nota de ajuste de nomina aceptada por la DIAN'
-      : 'Documento de nomina aceptado por la DIAN';
-    const rejected = predecessor
-      ? 'Nota de ajuste rechazada'
-      : 'Documento rechazado';
-    return {
-      success: is_valid,
-      tracking_id: cune,
+    const current: EarlierAttempt = {
+      audit_id,
       cune,
-      xml: signed_xml,
       document_number,
       generation_date,
-      message: is_valid
-        ? accepted
-        : `${rejected}: ${dian_response.status_message}`,
+      adjustment_type: predecessor?.adjustment_type,
+      xml: signed_xml,
     };
+
+    const response = await this.soap_client.sendNominaSync(
+      prepared.zip_base64,
+      config.environment,
+      credentials,
+    );
+    const verdict = readDocumentVerdict(response);
+    const already_processed =
+      verdict?.status === 'rejected' &&
+      this.response_parser.parseApplicationResponse(response.raw_response)
+        .already_processed;
+    const reason = verdict?.messages.join('; ') || response.status_message;
+
+    await this.updateAuditLog(audit_id, {
+      status:
+        verdict?.status === 'accepted'
+          ? 'success'
+          : verdict?.status === 'rejected' && !already_processed
+            ? 'error'
+            : AUDIT_UNCONFIRMED,
+      response_xml: response.raw_response,
+      error_message: verdict?.status === 'accepted' ? null : reason,
+      duration_ms: response.duration_ms,
+    });
+
+    if (verdict?.status === 'accepted') return this.acceptedResult(current);
+
+    const result = { success: false, xml: signed_xml, document_number, generation_date };
+    // While an earlier send may have been accepted, this one rejects nothing.
+    if (verdict && !already_processed && !earlier.unanswered) {
+      return {
+        ...result,
+        dian_status: 'rejected',
+        tracking_id: cune,
+        cune,
+        message: `${kind} rechazad${predecessor ? 'a' : 'o'}: ${reason}`,
+      };
+    }
+    // The service refused the call (certificate, credentials): it did not get in.
+    if (response.is_soap_fault) {
+      return {
+        ...result,
+        dian_status: 'error',
+        tracking_id: '',
+        message: `La DIAN no recibió el documento: ${reason}`,
+      };
+    }
+
+    const settled = await this.settleEarlier(
+      [current, ...attempts],
+      config,
+      credentials,
+    );
+    if (settled.accepted) return this.acceptedResult(settled.accepted);
+    // The number is taken and none of our documents has it: it is another's.
+    if (already_processed && !settled.unanswered) {
+      await this.updateAuditLog(audit_id, { status: 'error' });
+      return {
+        ...result,
+        dian_status: 'rejected',
+        tracking_id: cune,
+        cune,
+        message: `${kind} rechazad${predecessor ? 'a' : 'o'}: la DIAN ya tiene otro documento con el número ${document_number}.`,
+      };
+    }
+    return {
+      ...result,
+      dian_status: 'pending',
+      tracking_id: cune,
+      cune,
+      message:
+        'La DIAN no confirmó si recibió el documento. Vuelve a enviarlo en unos minutos: primero se consulta y, si ya lo aceptó, no se repite.',
+    };
+  }
+
+  private acceptedResult(
+    document: EarlierAttempt,
+    message = document.adjustment_type
+      ? 'Nota de ajuste de nomina aceptada por la DIAN'
+      : 'Documento de nomina aceptado por la DIAN',
+  ): PayrollDocumentResult {
+    return {
+      success: true,
+      dian_status: 'accepted',
+      tracking_id: document.cune,
+      cune: document.cune,
+      xml: document.xml,
+      document_number: document.document_number,
+      generation_date: document.generation_date,
+      adjustment_type: document.adjustment_type,
+      message,
+    };
+  }
+
+  /**
+   * Asks the DIAN for each attempt until it finds the accepted one.
+   * `unanswered`: at least one has no verdict and the DIAN did not say it does
+   * not know it. `unreachable`: the DIAN could not be asked at all.
+   */
+  private async settleEarlier(
+    attempts: EarlierAttempt[],
+    config: DianConfigDecrypted,
+    credentials: WsSecurityCredentials | undefined,
+  ): Promise<{
+    accepted?: EarlierAttempt;
+    unanswered: boolean;
+    unreachable: boolean;
+  }> {
+    let unanswered = false;
+    for (const attempt of attempts) {
+      const response = await this.soap_client.getStatus(
+        attempt.cune,
+        config.environment,
+        credentials,
+      );
+      // It will not answer for the others either.
+      if (response.failure_class) return { unanswered: true, unreachable: true };
+      const verdict = readDocumentVerdict(response);
+      if (verdict?.status === 'accepted') {
+        await this.updateAuditLog(attempt.audit_id, {
+          status: 'success',
+          error_message: null,
+        });
+        return { accepted: attempt, unanswered: false, unreachable: false };
+      }
+      if (!verdict && response.status_code !== NOT_FOUND_CODE) unanswered = true;
+    }
+    return { unanswered, unreachable: false };
+  }
+
+  /** Attempts of one payroll number that may be in force, newest first. */
+  private async findEarlierAttempts(
+    dian_configuration_id: number,
+    document_number: string,
+  ): Promise<EarlierAttempt[]> {
+    const rows = await this.prisma.dian_audit_logs.findMany({
+      where: {
+        dian_configuration_id,
+        action: 'send_payroll',
+        document_number,
+        status: { in: [AUDIT_UNCONFIRMED, 'success'] },
+      },
+      orderBy: { id: 'desc' },
+    });
+    return rows.map(toEarlierAttempt).filter(isAttempt);
+  }
+
+  /** Notes of one payment sent after the document in force, newest first. */
+  private async findEarlierNotes(
+    dian_configuration_id: number,
+    payroll_item_id: number,
+    predecessor: PayrollPredecessor,
+  ): Promise<EarlierAttempt[]> {
+    const base = `${REAL_ADJUSTMENT_PREFIX}${payroll_item_id}`;
+    const rows = await this.prisma.dian_audit_logs.findMany({
+      where: {
+        dian_configuration_id,
+        action: 'send_payroll_adjustment',
+        document_number: { startsWith: base },
+        status: { in: [AUDIT_UNCONFIRMED, 'success'] },
+      },
+      orderBy: { id: 'desc' },
+    });
+    const own = rows.filter((row) =>
+      /^\d{2}$/.test(row.document_number?.slice(base.length) ?? ''),
+    );
+    const in_force = own.findIndex((row) => row.cufe === predecessor.cune);
+    return (in_force < 0 ? own : own.slice(0, in_force))
+      .map(toEarlierAttempt)
+      .filter(isAttempt);
   }
 
   /**
@@ -1211,6 +1482,25 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     // Someone hired on the last day of the month has worked one day.
     const start = commercial(hire_date);
     return String(Math.max(1, commercial(end) - start + 1));
+  }
+
+  /** Never throws: the answer of the DIAN matters more than its log. */
+  private async updateAuditLog(
+    id: number,
+    data: {
+      status: string;
+      response_xml?: string;
+      error_message?: string | null;
+      duration_ms?: number;
+    },
+  ): Promise<void> {
+    try {
+      await this.prisma.dian_audit_logs.update({ where: { id }, data });
+    } catch (error) {
+      this.logger.error(
+        `Failed to update DIAN payroll audit log #${id}: ${error.message}`,
+      );
+    }
   }
 
   /**

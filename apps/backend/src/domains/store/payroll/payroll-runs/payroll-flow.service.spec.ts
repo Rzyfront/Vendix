@@ -238,6 +238,101 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       expect(payroll_run).toMatchObject({ status: 'approved', send_status: 'sent_error' });
     });
 
+    it('M1: an unconfirmed document keeps its CUNE and is not a rejection', async () => {
+      const run = runFixture();
+      const { service, dianProvider, prisma } = createService(run);
+      const lost = {
+        employee_document: '123',
+        success: false,
+        dian_status: 'pending',
+        cune: 'cune-lost',
+        document_number: 'NE500',
+        generation_date: '2026-12-01',
+      };
+      dianProvider.sendPayroll.mockResolvedValue({
+        success: false,
+        tracking_id: 'cune-lost',
+        cune: 'cune-lost',
+        raw_response: { results: [lost] },
+      });
+      const { payroll_run } = await inStore(() => service.sendToDian(run.id));
+      expect(payroll_run).toMatchObject({
+        status: 'approved',
+        dian_status: 'pending',
+        cune: 'cune-lost',
+      });
+      expect(prisma.payroll_items.update.mock.calls[0][0].data).toMatchObject({
+        dian_status: 'pending',
+        cune: 'cune-lost',
+        rejected_at: null,
+      });
+
+      // Then it cannot even go out: what was sent before stays.
+      run.payroll_items = [
+        { ...run.payroll_items[0], dian_status: 'pending', cune: 'cune-lost', provider_response: lost },
+      ];
+      prisma.payroll_items.update.mockClear();
+      dianProvider.sendPayroll.mockResolvedValue({
+        success: false,
+        tracking_id: '',
+        raw_response: {
+          results: [{ employee_document: '123', success: false, dian_status: 'error', message: 'sin certificado' }],
+        },
+      });
+      const again = await inStore(() => service.sendToDian(run.id));
+      expect(again.payroll_run.cune).toBe('cune-lost');
+      expect(prisma.payroll_items.update.mock.calls[0][0].data).toEqual({
+        provider_response: { ...lost, message: 'sin certificado' },
+      });
+    });
+
+    it('M2: a failed query leaves a sent run as it was, and a paid one stays paid', async () => {
+      const run = runFixture({ status: 'sent', dian_status: 'accepted', cune: 'cune-1' });
+      const { service, dianProvider, prisma, eventEmitter } = createService(run);
+      for (const status of ['pending', 'rejected']) {
+        dianProvider.checkStatus.mockResolvedValue({ tracking_id: 'cune-1', status });
+        await inStore(() => service.getDianStatus(50));
+      }
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.payroll_runs.updateMany).not.toHaveBeenCalled();
+
+      // Paid while the DIAN was answering.
+      dianProvider.checkStatus.mockResolvedValue({ tracking_id: 'cune-1', status: 'accepted' });
+      prisma.payroll_runs.updateMany.mockResolvedValue({ count: 0 });
+      await inStore(() => service.getDianStatus(50));
+      expect(prisma.payroll_runs.updateMany.mock.calls[0][0].where).toEqual({ id: 50, status: 'sent' });
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it.each(['accepted', 'pending'])(
+      'm1: a run with a document %s by the DIAN is neither cancelled nor reverted',
+      async (dian_status) => {
+        const run = runFixture({
+          payroll_items: [employee(1, '111', { dian_status }), employee(2, '222', { dian_status: 'rejected' })],
+        });
+        const { service, prisma } = createService(run);
+        await expect(inStore(() => service.cancel(50))).rejects.toThrow(/no se puede cancelar/);
+        await expect(inStore(() => service.revertApproval(50))).rejects.toMatchObject({
+          errorCode: 'PAYROLL_REVERT_001',
+        });
+        expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('m2: a payment that meets a send in progress does not go through', async () => {
+      const { service, prisma, eventEmitter } = createService(runFixture());
+      prisma.payroll_runs.update.mockRejectedValue(Object.assign(new Error('x'), { code: 'P2025' }));
+      await expect(inStore(() => service.pay(50))).rejects.toMatchObject({
+        errorCode: 'PAYROLL_STATUS_001',
+      });
+      expect(prisma.payroll_runs.update.mock.calls[0][0].where).toMatchObject({
+        id: 50,
+        status: 'approved',
+        NOT: { send_status: 'sending' },
+      });
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
     it('M3: a second send at the same time, or of an accepted run, sends nothing', async () => {
       const busy = createService(runFixture());
       busy.prisma.payroll_runs.updateMany.mockResolvedValueOnce({ count: 0 });

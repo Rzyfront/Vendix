@@ -578,6 +578,8 @@ export class PayrollItemDetailComponent {
       this.runId() != null &&
       ['sent', 'accepted', 'paid'].includes(this.runStatus() ?? '') &&
       this.dianItemResult()?.last_adjustment?.adjustment_type !== '2' &&
+      // Sin confirmar no hay documento que citar: primero se reenvía.
+      this.dianItemResult()?.dian_status !== 'pending' &&
       (this.itemRejected() || !!this.dianItemResult()?.cune),
   );
 
@@ -589,12 +591,21 @@ export class PayrollItemDetailComponent {
     () => {
       const adj = this.adjustmentResult();
       if (adj) {
+        if (adj.adjustment_result?.dian_status === 'pending') {
+          return { label: 'Ajuste sin confirmar', variant: 'warning' };
+        }
         return adj.adjustment_result?.success
           ? { label: 'Ajuste enviado', variant: 'success' }
           : { label: 'Ajuste fallido', variant: 'error' };
       }
       const r = this.dianItemResult();
       if (!r) return null;
+      if (r.dian_status === 'pending') {
+        return { label: 'Sin confirmar', variant: 'warning' };
+      }
+      if (r.dian_status === 'error') {
+        return { label: 'No enviado', variant: 'error' };
+      }
       return r.success
         ? { label: 'Enviado a DIAN', variant: 'success' }
         : { label: 'Rechazado', variant: 'error' };

@@ -31,6 +31,14 @@ export const WORKER_TYPE_MAP: Record<string, string> = {
   apprentice: '12',
 };
 
+/** Maps `payroll_runs.frequency` to the DIAN PeriodoNomina code */
+export const PAYROLL_PERIOD_MAP: Record<string, string> = {
+  weekly: '1',
+  // «Quincenal» on screen: twice a month, not every fourteen days ('3').
+  biweekly: '4',
+  monthly: '5',
+};
+
 /** Maps internal payment method to DIAN Metodo code */
 export const PAYMENT_METHOD_MAP: Record<string, string> = {
   cash: '10',

@@ -233,6 +233,12 @@ export const PAYROLL_PLAN_NOTICE =
                   }
                 }
 
+                @if (canTransmit() && dianVerdict() === 'pending') {
+                  <p class="text-[11px] text-[var(--color-text-secondary)] mt-1" data-testid="payroll-dian-unconfirmed">
+                    La DIAN no ha confirmado todos los documentos. Al reenviar se consulta primero y no se repite lo que ya aceptó.
+                  </p>
+                }
+
                 @if (canTransmit() && !dianAccepted()) {
                   <div class="mt-2">
                     <app-button variant="primary" size="sm" (clicked)="onSendDian()" [loading]="dianLoading()">
@@ -657,7 +663,10 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
    */
   protected readonly dianVerdict = computed(() => {
     const saved = this.payrollRun()?.dian_status;
-    return saved === 'accepted' || saved === 'rejected'
+    return saved === 'accepted' ||
+      saved === 'rejected' ||
+      saved === 'pending' ||
+      saved === 'error'
       ? saved
       : this.dianStatusView()?.dian_status?.status;
   });
@@ -679,7 +688,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       case 'error':
         return { label: 'Error', variant: 'error' };
       case 'pending':
-        return { label: 'Enviado', variant: 'info' };
+        return { label: 'Sin confirmar', variant: 'warning' };
       default:
         return { label: 'No enviado', variant: 'neutral' };
     }

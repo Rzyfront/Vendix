@@ -411,6 +411,14 @@ export class ApiV1PayrollService {
           data: { ...base, status: 'accepted', dian_status: 'accepted', sent_at: new Date(), emission_error_code: null },
         };
       }
+      // No verdict (no answer, service fault): a retry with the same key asks
+      // the DIAN first and only sends it again if it does not have it.
+      if (r.dian_status === 'pending' || r.dian_status === 'error') {
+        return {
+          emission: { attempted: true, success: false, phase: 'send', error_code: null, message: r.message ?? 'La DIAN no respondió.' },
+          data: { ...base, status: 'error', dian_status: null, emission_error_code: null },
+        };
+      }
       return {
         emission: { attempted: true, success: false, phase: 'send', error_code: null, message: r.message ?? 'La DIAN rechazó el documento.' },
         data: { ...base, status: 'rejected', dian_status: 'rejected', sent_at: new Date(), emission_error_code: null },

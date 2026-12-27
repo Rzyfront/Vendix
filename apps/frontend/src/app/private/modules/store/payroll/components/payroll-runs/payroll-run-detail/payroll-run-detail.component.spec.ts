@@ -144,6 +144,20 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
     expect(text()).toContain('Cancelar esta nómina');
   });
 
+  it('QUI-1427: sin confirmar no es rechazo, y se puede reenviar', async () => {
+    await setup('approved', true, true);
+    fixture.componentRef.setInput('payrollRun', {
+      ...run('approved'),
+      can_transmit: true,
+      dian_status: 'pending',
+    });
+    fixture.detectChanges();
+    expect(text()).toContain('Sin confirmar');
+    expect(text()).not.toContain('Rechazado');
+    expect(text()).toContain('no se repite lo que ya aceptó');
+    expect(text()).toContain('Reenviar a la DIAN');
+  });
+
   describe('FQ3 r1 · P1-2: «no transmite» = plan bloqueado || habilitación inactiva (criterio del backend)', () => {
     it('plan completo SIN habilitación (can_transmit=false): «Marcar Pagada», paga y explica la habilitación', async () => {
       await setup('approved', true, false);

@@ -560,6 +560,8 @@ export interface DianStatusView {
 export interface DianItemResult {
   employee_document: string;
   success: boolean;
+  /** 'pending': salió y la DIAN no ha confirmado. 'error': no entró a la DIAN. */
+  dian_status?: DianStatusValue;
   cune?: string;
   message?: string;
   /** Número y fecha con los que salió: los que cita su nota de ajuste. */
@@ -600,6 +602,7 @@ export interface DianAdjustmentPayload {
 /** Provider adjustment result (mirrors the DIAN provider sendAdjustment). */
 export interface DianAdjustmentProviderResult {
   success: boolean;
+  dian_status?: DianStatusValue;
   tracking_id: string;
   cune?: string;
   xml?: string;
