@@ -15,17 +15,15 @@ import {
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from '../accounting/initial-stock-period';
-import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import { importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
 import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportApplyLockService } from './import-apply-lock.service';
 import { ImportApplyTransactions } from './import-apply.ports';
 import { ImportApplyRepository, LOAD_END_TX } from './import-apply.repository';
-import {
-  isImportApprovalRequiredError,
-  type ImportApplyHandler,
-} from './import-apply.types';
+import { askImportApprovals, importApprovalRequest } from './import-apply-approvals';
+import type { ImportApplyHandler } from './import-apply.types';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
 const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 'waiting-children']);
@@ -63,6 +61,17 @@ const HOUR_MS = 3_600_000;
  */
 export const IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS = 15 * 60;
 
+/**
+ * How often an import that waits asks again for every approval: some queries
+ * per row, for up to 10.000 rows, while the other stores wait for this pass.
+ * Between asks a single read says whether the person got an answer
+ * (`approvalAnswers`): with none, only once per `IDLE`; a table of more than
+ * one page whose requests are still being answered, once per `BUSY`.
+ */
+export const IMPORT_APPROVAL_IDLE_MS = 10 * 60_000;
+export const IMPORT_APPROVAL_BUSY_MS = 5 * 60_000;
+const APPROVAL_OPERATION = 'inventory_adjustment.create';
+
 const reemitGuardKey = (publicId: string): string => `import:reemit:${publicId}`;
 
 /** Statuses whose `emit_pending` effects belong to a job still at work. */
@@ -76,6 +85,21 @@ export abstract class ImportApplyJobProbe {
   async deadlineAt(_jobId: string): Promise<number | null> {
     return null;
   }
+}
+
+interface ApprovalAnswers {
+  pending: number;
+  last: number;
+}
+
+/** Whether an import that waits asks again now for every approval. */
+function approvalsDue(approval: Record<string, unknown>, now: ApprovalAnswers, at: Date): boolean {
+  const asked = record(approval.asked);
+  if (typeof asked?.at !== 'number') return true;
+  const since = at.getTime() - asked.at;
+  if (since >= IMPORT_APPROVAL_IDLE_MS) return true;
+  if (asked.pending === now.pending && asked.last === now.last) return false;
+  return now.pending === 0 || Number(approval.required) <= IMPORT_LIMITS.validatePageSize || since >= IMPORT_APPROVAL_BUSY_MS;
 }
 
 @Injectable()
@@ -254,7 +278,7 @@ export class ImportApplyReconciler {
     for await (const run of this.candidates({ status: 'needs_input', needs_input_reason: 'approval' })) {
       await this.isolated(run, async () => {
         if (await this.closeApproval(run, now)) summary.approval_closed += 1;
-        else if (await this.resumeApproval(run)) summary.approval_resumed += 1;
+        else if (await this.resumeApproval(run, now)) summary.approval_resumed += 1;
       });
     }
     // Same life as the retention sweep (u2-11): an explicit `expires_at`, or
@@ -455,32 +479,43 @@ export class ImportApplyReconciler {
   }
 
   /**
-   * «Revisar aprobaciones» done by the reconciler (§5.3.2, §13.2): asks the
-   * handler again for the rows still ahead of the table that waited (same
-   * input, so no request is duplicated). Nothing pending → `queued` and the
-   * load continues from `apply_cursor`.
+   * «Revisar aprobaciones» done by the reconciler (§5.3.2, §13.2): asks again
+   * for the rows still ahead of the table that waited, with what the job asked
+   * for (same input, so no request is duplicated). Nothing pending → `queued`
+   * and the load continues from `apply_cursor`.
    */
-  private async resumeApproval(run: CandidateRun): Promise<boolean> {
+  private async resumeApproval(run: CandidateRun, now: Date): Promise<boolean> {
     const approval = record(record(run.error_detail)?.approval);
     const tableId = approval?.table_id;
-    if (typeof tableId !== 'string' && typeof tableId !== 'number') return false;
+    if (!approval || (typeof tableId !== 'string' && typeof tableId !== 'number')) return false;
     const db = this.tx.base();
+    const answers = await this.approvalAnswers(db, run);
+    if (!approvalsDue(approval, answers, now)) return false;
     const table = (await this.repo.loadTables(db, run.store_id, run.id)).find((t) => String(t.id) === String(tableId));
-    const handler = table?.target_key ? (this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined) : undefined;
-    if (!table || !handler?.requestApprovals) return false;
+    if (!table?.target_key) return false;
+    const handler = this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined;
     const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
-    let after = table.cursor.last_row_id;
-    for (;;) {
-      const rows = await this.repo.pageRows(db, run.store_id, run.id, table.id, after, IMPORT_LIMITS.validatePageSize);
-      if (rows.length === 0) break;
-      try {
-        await handler.requestApprovals(rows, { movement: table.movement ?? undefined, decisions });
-      } catch (error) {
-        if (!isImportApprovalRequiredError(error)) throw error;
-        if (error.status === 'pending') return false;
-      }
-      after = rows.reduce((max, r) => (BigInt(r.id) > BigInt(max) ? String(r.id) : max), String(rows[0].id));
-      if (rows.length < IMPORT_LIMITS.validatePageSize) break;
+    const request = importApprovalRequest(this.registry, handler, table, decisions);
+    if (!request) return false;
+    const { waiting, required, approved } = await askImportApprovals(this.repo, db, run, table, request);
+    if (waiting) {
+      // «Aprobadas n de m» (§14.4) says how it is now, not how it was when the load stopped.
+      await db.import_runs.updateMany({
+        where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'needs_input', needs_input_reason: 'approval' }),
+        data: {
+          error_detail: {
+            ...record(run.error_detail),
+            approval: {
+              ...approval,
+              required,
+              approved,
+              pending: Math.max(0, required - approved),
+              asked: { at: now.getTime(), pending: answers.pending, last: answers.last },
+            },
+          } as Prisma.InputJsonValue,
+        },
+      });
+      return false;
     }
     const from = { status: 'needs_input' as const, needs_input_reason: 'approval' as NeedsInputReason, job_id: null };
     if (!(await this.repo.moveRun(db, run, from, { status: 'queued' }, new Date()))) return false;
@@ -489,6 +524,21 @@ export class ImportApplyReconciler {
       'continue',
     );
     return true;
+  }
+
+  /** The adjustment requests of the person who loads, in one read: it changes when one is answered or opened. */
+  private async approvalAnswers(db: ReturnType<ImportApplyTransactions['base']>, run: CandidateRun): Promise<ApprovalAnswers> {
+    const organization = { organization_id: run.organization_id };
+    const [found] = await importScopedQueryRaw<ApprovalAnswers[]>(
+      db,
+      importScopedSql`
+        SELECT (count(*) FILTER (WHERE g."status" = 'pending'))::int AS pending, COALESCE(max(g."id"), 0)::int AS last
+        FROM "workflow_approval_gates" g
+        WHERE ${tenantSql(organization, 'g')}
+          AND g."store_id" IN (SELECT s."id" FROM "stores" s WHERE ${tenantSql(organization, 's')})
+          AND g."operation" = ${APPROVAL_OPERATION} AND g."requested_by_user_id" = ${run.user_id}`,
+    );
+    return { pending: Number(found?.pending ?? 0), last: Number(found?.last ?? 0) };
   }
 
   /** Emits again the `emit_pending` accounting events of a run no job owns. */

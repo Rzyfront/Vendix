@@ -501,6 +501,13 @@ export interface ImportApplyCursor {
   pages_done: number;
   /** Every page committed (progress and resume). */
   pages_seen: number;
+  /**
+   * Records created or updated and rows with an error, committed with their
+   * page: what «Cargando» says of the table. Absent in one that was started
+   * before they were counted.
+   */
+  written?: number;
+  errors?: number;
 }
 
 /** Outcome of one execution of a load job. */

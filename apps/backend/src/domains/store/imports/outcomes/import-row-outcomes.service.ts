@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_DEFERRED_LABELS,
@@ -25,6 +26,8 @@ export interface ImportRowOutcomeView {
   matched_by: string | null;
   entity: string | null;
   entity_id: number | null;
+  /** Only with `without_stock`: the product as the file calls it; absent once the rows are purged. */
+  name?: string;
 }
 
 /**
@@ -120,6 +123,7 @@ export class ImportRowOutcomesService {
       run_id: run.id,
       ...(only ? { source_id: only.source_id, table_key: only.table_key } : {}),
       ...(query.outcome ? { outcome: query.outcome } : {}),
+      ...(query.without_stock ? { failure_code: IMPORT_STOCK_NOT_LOADED } : {}),
     };
     const [rows, total] = await Promise.all([
       this.prisma.import_row_outcomes.findMany({
@@ -130,10 +134,14 @@ export class ImportRowOutcomesService {
       }),
       this.prisma.import_row_outcomes.count({ where }),
     ]);
+    const staged = query.without_stock
+      ? await this.withoutStockOf(run.id, rows.map((row) => ({ table_id: byKey.get(keyOf(row))?.id, row_number: row.row_number })))
+      : null;
     return {
       data: rows.map((row) => {
         const table = byKey.get(keyOf(row));
         const outcome = row.outcome as ImportRowOutcome;
+        const own = staged?.get(`${table?.id}:${row.row_number}`);
         return {
           table_id: table?.id.toString() ?? null,
           source_id: row.source_id,
@@ -142,16 +150,46 @@ export class ImportRowOutcomesService {
           row_number: row.row_number,
           outcome,
           failure_code: row.failure_code,
-          reason: importOutcomeReasonText(outcome, row.failure_code),
+          reason: own?.reason ?? importOutcomeReasonText(outcome, row.failure_code),
           matched_by: row.matched_by,
           entity: row.entity,
           entity_id: row.entity_id,
+          ...(own?.name ? { name: own.name } : {}),
         };
       }),
       total,
       page,
       limit,
     };
+  }
+
+  /**
+   * Product of each of those rows and why it has no stock, by `table:row`: its
+   * cells and the last notice the load left in the staging, which whoever opens
+   * the import already reads there. Empty once the staging is purged (D15).
+   */
+  private async withoutStockOf(
+    runId: number,
+    rows: readonly { table_id: bigint | undefined; row_number: number }[],
+  ): Promise<Map<string, { name: string | null; reason: string | null }>> {
+    const out = new Map<string, { name: string | null; reason: string | null }>();
+    const tables = [...new Set(rows.flatMap((row) => (row.table_id === undefined ? [] : [row.table_id])))];
+    if (tables.length === 0) return out;
+    const staged = await this.prisma.import_staging_rows.findMany({
+      where: { run_id: runId, table_id: { in: tables }, row_number: { in: rows.map((row) => row.row_number) } },
+      select: { table_id: true, row_number: true, errors: true, data: true },
+    });
+    for (const row of staged) {
+      const notices = (Array.isArray(row.errors) ? row.errors : []) as { code?: unknown; reason?: unknown }[];
+      const reason = notices.filter(({ code, reason }) => code === IMPORT_STOCK_NOT_LOADED && typeof reason === 'string').at(-1)?.reason;
+      const { name, sku } = (row.data ?? {}) as { name?: unknown; sku?: unknown };
+      const called = [name, sku].find((value): value is string => typeof value === 'string' && value.trim() !== '');
+      out.set(`${row.table_id}:${row.row_number}`, {
+        name: called?.trim() ?? null,
+        reason: typeof reason === 'string' ? importStockReasonText(reason) : null,
+      });
+    }
+    return out;
   }
 
   private stored(value: unknown): ImportRunTally | null {

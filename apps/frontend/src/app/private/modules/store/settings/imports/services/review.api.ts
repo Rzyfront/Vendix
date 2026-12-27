@@ -44,6 +44,8 @@ export interface ImportReviewTableColumn {
   column: string;
   field: string | null;
   movement?: MovementKind;
+  /** Name of the column in the file, only of one with its own `movement`. */
+  header?: string;
 }
 
 /** An electronic document (XML): it is registered in «Documentos recibidos», not loaded (u3-18). */
@@ -66,6 +68,8 @@ export interface ImportReviewTable extends ImportTableView {
   /** Rows the file brings in a table that is not loaded. */
   received_rows?: number;
   received_document?: ImportReceivedDocument;
+  /** Employees only: accesses to Vendix the load creates, each with its email. */
+  new_accesses?: number;
 }
 
 /** A module (or the stock of a column) this person cannot load. */

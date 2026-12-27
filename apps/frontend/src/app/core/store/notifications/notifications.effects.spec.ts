@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideMockActions } from '@ngrx/effects/testing';
 import { provideMockStore } from '@ngrx/store/testing';
 import { Action } from '@ngrx/store';
+import { Router } from '@angular/router';
 import { Subject } from 'rxjs';
 
 import { NotificationsEffects } from './notifications.effects';
@@ -43,12 +44,16 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
   const originalEventSource = (window as any).EventSource;
 
   let ticketCounter = 0;
+  let toast: jasmine.SpyObj<ToastService>;
+  const router = { url: '/admin/products' };
   let getSseUrlMock: jasmine.Spy;
 
   beforeEach(() => {
     actions$ = new Subject<Action>();
     appType = 'STORE_ADMIN';
     ticketCounter = 0;
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success']);
+    router.url = '/admin/products';
     FakeEventSource.instances = [];
     (window as any).EventSource = FakeEventSource;
     getSseUrlMock = jasmine
@@ -88,7 +93,8 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
         { provide: NotificationSoundsCatalogService, useValue: {} },
         { provide: StoreSettingsFacade, useValue: {} },
         { provide: StaffScanApprovalService, useValue: {} },
-        { provide: ToastService, useValue: {} },
+        { provide: ToastService, useValue: toast },
+        { provide: Router, useValue: router },
       ],
     });
     effects = TestBed.inject(NotificationsEffects);
@@ -227,6 +233,37 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
     expect(emitted.some((a) => a.type === NotificationsActions.receivedNotification.type)).toBe(
       true,
     );
+    sub.unsubscribe();
+  });
+
+  it('la carga de una importación terminó: lo dice en otra pantalla del panel, no en la de esa importación', () => {
+    const sub = effects.showImportCompletedToast$.subscribe();
+    const ring = (patch: Partial<NotificationsActions.AppNotification>): void =>
+      actions$.next(
+        NotificationsActions.receivedNotification({
+          notification: {
+            id: 9,
+            type: 'import_completed',
+            title: 'Importación #12 terminada',
+            body: 'Se cargaron 639 registros.',
+            data: { public_id: 'abc', status: 'completed' },
+            is_read: false,
+            created_at: '2026-12-27T12:00:00.000Z',
+            ...patch,
+          },
+        }),
+      );
+    ring({});
+    expect(toast.success).toHaveBeenCalledOnceWith('Se cargaron 639 registros.', 'Importación #12 terminada', 5_000);
+    toast.success.calls.reset();
+    ring({ data: { public_id: 'abc', status: 'partial' } });
+    ring({ type: 'new_order' });
+    router.url = '/admin/settings/imports/abc?return=%2Fadmin%2Fproducts';
+    ring({});
+    expect(toast.success).not.toHaveBeenCalled();
+    router.url = '/admin/settings/imports/otra';
+    ring({});
+    expect(toast.success).toHaveBeenCalledTimes(1);
     sub.unsubscribe();
   });
 

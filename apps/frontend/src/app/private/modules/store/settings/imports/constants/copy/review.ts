@@ -41,6 +41,7 @@ export const IMPORT_REVIEW_COPY = {
   // Notices
   conflict: 'Los datos cambiaron mientras revisabas',
   seeChanges: 'Ver cambios',
+  loadInterrupted: 'La carga se interrumpió antes de empezar: no se escribió nada. Puedes cargar de nuevo',
   removeAfterChanges: 'Los datos cambiaron mientras revisabas. Ya ves lo último: si quieres, quita el archivo otra vez',
   saveError: 'No pudimos guardar el cambio; intenta de nuevo',
   loadError: 'No pudimos cargar las filas; intenta de nuevo',

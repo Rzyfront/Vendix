@@ -1972,6 +1972,13 @@ export interface ImportStockEntryView {
    * active warehouse (`path` null and no keys: `message` says what to do).
    */
   block: { message: string; mapping_keys: string[]; path: string | null } | null;
+  /**
+   * Before loading: products or variants whose initial stock is written, by
+   * `table_id`, whatever their entries. A table that is not here writes none.
+   */
+  initial_lines?: Record<string, number>;
+  /** Before loading: name of the warehouse, when all the initial stock goes to one. */
+  location?: string;
   created?: number;
   /** Still to be answered by the accounting engine. */
   in_process?: number;
@@ -2086,6 +2093,8 @@ export interface ImportSplitView {
     number: number;
     part: 1 | 2;
     status: ImportRunStatus;
+    /** It is being loaded and waits for approvals: it is not a part left to start. */
+    waits_approval?: true;
   }[];
   /** «Carga primero la parte 1». */
   blocked_by_part?: 1;
@@ -2141,6 +2150,23 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
   relations: ImportRelationView[];
   /** `null` when the run loads no initial stock. */
   stock_entry?: ImportStockEntryView | null;
+  /** Only in `needs_input(approval)`: adjustments that need an approval, and the ones that have it. */
+  approval?: {
+    required: number;
+    approved: number;
+    /** Some page was already applied (the server's own rule): from then on it is stopped, never discarded. */
+    applied?: true;
+  };
+  /** Modules it loads, in load order, until the load ends; while loading, how far each one is. */
+  load_modules?: ImportLoadModule[];
+  /** The last load stopped before writing anything and the import is `ready` again, with nothing changed since (§13.4). */
+  load_interrupted?: true;
+  /**
+   * Categories and brands that come out of the columns of Productos: before
+   * loading, the ones it will create; from «Cargar» on, the ones it created.
+   * They are not rows of the file. Absent when there are none.
+   */
+  new_references?: { categories: number; brands: number };
 }
 
 export interface ImportSourceView {
@@ -2208,6 +2234,16 @@ export interface ImportRowCounts {
   skipped: number;
 }
 
+/** How far the load of one module is, all its tables together (§14.4 «Cargando»). */
+export interface ImportLoadModule {
+  target: ImportTargetKey;
+  /** `waiting`: not finished, and it is not the one being written. */
+  state: 'waiting' | 'loading' | 'done';
+  /** Records created or updated, and rows with an error. Absent when a table was started without counting them. */
+  written?: number;
+  errors?: number;
+}
+
 export interface StageProgress {
   stage: ImportStageKey;
   phase: ImportProgressPhase;
@@ -2227,6 +2263,8 @@ export interface StageProgress {
   pages_done?: number;
   pages_total?: number;
   target?: ImportTargetKey;
+  /** Load only: every module, in load order. */
+  modules?: ImportLoadModule[];
   counts?: ImportRowCounts;
   eta_seconds?: number | null;
   slow?: boolean;
@@ -2265,6 +2303,8 @@ export interface ImportProgressEvent {
    */
   pages_done?: number;
   pages_total?: number;
+  /** Same as `ImportRunView.load_modules`, only while loading. */
+  load_modules?: ImportLoadModule[];
 }
 
 /** New `notification_type_enum` values (u1-01), only to the run's author. */

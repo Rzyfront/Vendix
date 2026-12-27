@@ -657,6 +657,17 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(el().querySelector('app-empty-state')).not.toBeNull();
   });
 
+  it('una carga interrumpida antes de escribir vuelve a Revisar, lo dice y se puede cargar de nuevo (u5-04)', async () => {
+    await open({ load_interrupted: true });
+    expect(text('[data-testid="load-interrupted"]')).toBe(
+      'La carga se interrumpió antes de empezar: no se escribió nada. Puedes cargar de nuevo',
+    );
+    expect(primary().disabled).toBeFalse();
+    fixture.destroy();
+    await open();
+    expect(text('[data-testid="load-interrupted"]')).toBe('');
+  });
+
   it('revisión vieja: no envía nada más hasta «Ver cambios»', async () => {
     await open();
     el().querySelector<HTMLButtonElement>('button[aria-label="Excluir Producto 2"]')!.click();

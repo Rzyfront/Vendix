@@ -105,6 +105,15 @@ const NOT_APPLIES: ImportStockEntryView = {
   block: null,
 };
 
+const NO_COUNT_ENTRIES: ImportStockCountEntries = { entries_count: 0, total: '0.00', debit_account: null, credit_account: null };
+
+/** The load sets quantities of products the store has, and its accounting makes no entry of them. */
+const COUNTS_WITHOUT_ENTRIES: NonNullable<ImportStockEntryView['counts']> = {
+  surplus: NO_COUNT_ENTRIES,
+  shrinkage: NO_COUNT_ENTRIES,
+  without_cost: 0,
+};
+
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
@@ -185,8 +194,17 @@ export class ImportStockEntryCheck {
     const [lines, changes] = [await this.plan(run), await this.countPlan(run)];
     if (lines.length === 0 && changes.length === 0) return null;
     const without_location = lines.filter((line) => line.location_id === null).length;
+    const initial_lines: Record<string, number> = {};
+    for (const { table_id, location_id } of lines) {
+      if (location_id !== null) initial_lines[table_id] = (initial_lines[table_id] ?? 0) + 1;
+    }
     const place = without_location > 0 && !(await this.hasWarehouse(run)) ? NO_WAREHOUSE : null;
-    if (!(await this.applies(run))) return { ...NOT_APPLIES, without_location, block: place };
+    const location = await this.onlyWarehouse(run, lines);
+    const before = { initial_lines, ...(location ? { location } : {}) };
+    if (!(await this.applies(run))) {
+      // Without entries, the quantities of the products the store has change all the same.
+      return { ...NOT_APPLIES, without_location, block: place, ...before, ...(changes.length > 0 ? { counts: COUNTS_WITHOUT_ENTRIES } : {}) };
+    }
     const amounts = lines.filter((line) => line.emits && line.location_id !== null).map(amountOf);
     const posted = amounts.filter((amount) => amount.gt(0));
     const counted = changes.map((line) => ({ side: sideOf(line.change), amount: countAmountOf(line) }));
@@ -212,10 +230,19 @@ export class ImportStockEntryCheck {
       without_cost: amounts.length - posted.length,
       without_location,
       block: accounts?.block ?? place,
+      ...before,
       ...(counted.length > 0
         ? { counts: { surplus: entriesOf('surplus'), shrinkage: entriesOf('shrinkage'), without_cost: counted.length - valued.length } }
         : {}),
     };
+  }
+
+  /** Name of the warehouse when all the initial stock goes to the same one. */
+  private async onlyWarehouse(run: StagingRunRecord, lines: readonly InitialStockLine[]): Promise<string | null> {
+    const [id, ...more] = new Set(lines.map((line) => line.location_id));
+    if (typeof id !== 'number' || more.length > 0) return null;
+    const found = await this.prisma.inventory_locations.findFirst({ where: { id, store_id: run.store_id }, select: { name: true } });
+    return found?.name ?? null;
   }
 
   private async hasWarehouse(run: StagingRunRecord): Promise<boolean> {

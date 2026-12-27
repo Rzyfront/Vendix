@@ -668,6 +668,24 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       );
     }));
 
+  it('only the row of the product announces (and creates) a new category: the one of a variant row is never created', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `CAT-${uid()}`;
+      const rows = [
+        { name: 'Camiseta', sku, base_price: '45000', variant_size: 'S', category_names: `Ropa ${sku}` },
+        { name: 'Camiseta', sku: `${sku}-M`, base_price: '45000', variant_size: 'M', category_names: `Otra ${sku}` },
+      ];
+      const staging = await w.stage(rows);
+      const validations = await w.as(() => w.target.validateRows(staging, { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' }));
+      expect(validations.map((v) => v.issues.filter((i) => i.code === 'will_create_reference').map((i) => i.message))).toEqual([
+        [`Se creará la categoría «Ropa ${sku}».`],
+        [],
+      ]);
+      const loaded = await w.load('create', rows);
+      expect(loaded.items.filter((i) => (i.entity as string) === 'categories')).toHaveLength(1);
+    }));
+
   it('B: «S; M; L» in one cell → 1 product with 3 variants (the writer splits on ; and |, a comma is a decimal: «37,5»)', () =>
     withTwoStores(async (h) => {
       const w = await world(h);
