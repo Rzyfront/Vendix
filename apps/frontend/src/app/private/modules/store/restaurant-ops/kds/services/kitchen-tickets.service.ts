@@ -14,6 +14,7 @@ import {
   KitchenTicketStatus,
   KdsSnapshotResponse,
   FirePreview,
+  TicketVerificationItem,
 } from '../interfaces';
 
 /** Result of `POST /store/kitchen-fire` (fire-to-kitchen). */
@@ -243,9 +244,9 @@ export class KitchenTicketsService {
    * Devuelve el MISMO contrato que el preview mas `excluded_component_ids`, para
    * que el modal se reutilice sin bifurcar.
    */
-  getTicketVerification(ticketId: number): Observable<FirePreview & {
-    items: Array<FirePreview['items'][number] & { excluded_component_ids: number[] }>;
-  }> {
+  getTicketVerification(
+    ticketId: number,
+  ): Observable<FirePreview & { items: TicketVerificationItem[] }> {
     return this.http
       .get<ApiResponse<any>>(
         `${this.apiUrl}${this.basePath}/tickets/${ticketId}/verification`,

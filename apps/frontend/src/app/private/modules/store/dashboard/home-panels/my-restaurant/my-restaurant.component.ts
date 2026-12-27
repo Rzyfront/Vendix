@@ -14,6 +14,7 @@ import {
   ORDERS_LIST_EMBEDDED,
   OrdersListComponent,
 } from '../../../orders/components/orders-list/orders-list.component';
+import { injectOrderDispatchMethods } from '../../../orders/utils/order-dispatch.util';
 import { TablesFloorPageComponent } from '../../../restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component';
 import { HomePanelService } from '../home-panel.service';
 import { rememberInHomePanel } from '../home-panel-memory.service';
@@ -110,6 +111,7 @@ type RestaurantHalf = 'tables' | 'orders';
             class="block min-h-0 flex-1"
             [canBulkOperations]="canBulkOperations()"
             [canCreateKitchenFire]="canCreateKitchenFire()"
+            [dispatchMethods]="dispatchMethods()"
             (viewOrder)="openOrder($event)"
             (create)="createOrder()"
           />
@@ -164,6 +166,7 @@ export class MyRestaurantComponent {
   readonly canCreateKitchenFire = computed(() =>
     this.auth.hasPermission('store:kitchen_fire:create'),
   );
+  readonly dispatchMethods = injectOrderDispatchMethods();
 
   constructor() {
     rememberInHomePanel('view', { half: this.half });

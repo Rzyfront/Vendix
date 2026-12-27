@@ -55,6 +55,10 @@ describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
     }
   });
 
+  it('QUI-1457: drops the live kitchen setting, which only the boards read', () => {
+    expect(isStaffBellEvent({ type: 'settings.updated', confirm_status_change: false, ts: 1 })).toBe(false);
+  });
+
   it('lets the governed table notices and other real notices through', () => {
     expect(isStaffBellEvent({ id: 3, type: 'table_payment_pending' })).toBe(true);
     expect(isStaffBellEvent({ id: 4, type: 'table_payment_confirmed' })).toBe(true);

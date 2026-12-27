@@ -216,6 +216,7 @@
 **/fiscal-operations/components/fiscal-calendar-change-dialog.component.spec.ts
 **/fiscal-operations/components/fiscal-dashboard.component.spec.ts
 **/fiscal-operations/components/fiscal-identity-panel.component.spec.ts
+**/fiscal-operations/components/store-rnt-card.component.spec.ts
 **/fiscal-operations/fiscal-core-shell.component.spec.ts
 **/fiscal-operations/fiscal-operations-org-amounts.component.spec.ts
 **/fiscal-operations/fiscal-operations.component.spec.ts
@@ -284,6 +285,7 @@
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
+**/orders/components/order-dispatch-flow/order-dispatch-flow.component.spec.ts
 **/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts
 **/orders/components/order-money-refund-modal/order-money-refund-modal.component.spec.ts
 **/orders/components/order-payment-modal/order-payment-modal.component.spec.ts
@@ -329,6 +331,7 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
+**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-discount-rows.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
@@ -365,6 +368,7 @@
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
+**/payroll/components/advances/advance-detail/advance-detail.component.spec.ts
 **/payroll/components/payroll-runs/payroll-item-detail/payroll-item-detail.component.spec.ts
 **/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
@@ -540,6 +544,7 @@
 **/reservations/utils/scheduler-booking.util.spec.ts
 **/restaurant-ops/kds/components/kds-elapsed/kds-elapsed.component.spec.ts
 **/restaurant-ops/kds/components/kds-item-ready.spec.ts
+**/restaurant-ops/kds/components/kds-status-confirm-modal/kds-status-confirm-modal.component.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.cancelled-units.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-detail-modal/kds-ticket-detail-modal.addons.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts
@@ -629,6 +634,7 @@
 **/settings/general/components/notice-recipients/notice-recipients.component.spec.ts
 **/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
+**/settings/general/pages/hospitality-settings.page.spec.ts
 **/settings/imports/**/*.spec.ts
 **/settings/payments/payments-settings.component.spec.ts
 **/settings/print-formats/components/print-sections-editor/print-sections-editor.component.spec.ts

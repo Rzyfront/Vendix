@@ -159,6 +159,18 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
     });
   }
 
+  // QUI-1441 — el RNT también se edita en Datos fiscales: el leído al abrir puede ser viejo.
+  it('guardar no envía el RNT y sí el resto de Hotelería', async () => {
+    store.settings.update((s) => ({
+      ...s,
+      hospitality: { check_in_time: '15:00', rnt_number: '12345' } as StoreSettings['hospitality'],
+    }));
+
+    await store.saveAllSettings();
+
+    expect(saveSettingsNow.calls.mostRecent().args[0].hospitality).toEqual({ check_in_time: '15:00' });
+  });
+
   // QUI-1149 — cambiar el slug pide confirmación con el impacto.
   describe('confirmación del cambio de slug (QUI-1149)', () => {
     function changeSlug(slug: string): void {

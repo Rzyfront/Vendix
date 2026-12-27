@@ -57,6 +57,14 @@ export interface FirePreviewItem {
   components: FirePreviewComponent[];
 }
 
+/** Lo que devuelve la verificación del ticket: el preview más lo quitado. */
+export interface TicketVerificationItem extends FirePreviewItem {
+  excluded_component_ids: number[];
+  /** Lo quitado, con nombre. Puede ser una preparación que no sale en la receta. */
+  excluded_components: Array<{ component_product_id: number; name: string }>;
+  components: Array<FirePreviewComponent & { removed: boolean }>;
+}
+
 /** QUI-1000 — una adición de la línea, tal como la muestra el modal. */
 export interface FirePreviewAddon {
   group_name: string;

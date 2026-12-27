@@ -15,6 +15,7 @@ import { describeSaveComplianceRules } from '../services/print-fiscal-validator.
 import { regionKindToSectionType } from '../lib/format-adapter';
 import type { PrintGeometryPaperInput } from '../lib/print-geometry';
 import { PRINT_LOGO_DEFAULT_SIZE_MM, hasChosenLogoSize, isTicketLogo } from '../lib/print-logo-size';
+import { RNT_FIELD_ID, RNT_PRINT_FORMATS } from '../lib/print-rnt';
 import { catalogFieldsForSectionType } from '../lib/section-field-catalog';
 import {
   PRINT_IMAGE_DEFAULT_WIDTH_MM,
@@ -530,7 +531,9 @@ export class PrintTemplateDesignService {
     const columnIds = idsOf(definition.columns);
     const sectionTypes = [...new Set([...draftTypes, ...regionTypes])];
     const sectionLines = sectionTypes.map((type) => {
-      const fields = catalogFieldsForSectionType(type).map((f) => `${f.id} = ${f.key} («${f.label}»)`);
+      const fields = catalogFieldsForSectionType(type)
+        .filter((f) => f.id !== RNT_FIELD_ID || RNT_PRINT_FORMATS.has(formatType))
+        .map((f) => `${f.id} = ${f.key} («${f.label}»)`);
       return `- ${type}: ${fields.length ? fields.join('; ') : 'bloque completo (se enciende o apaga entero, sin fields)'}`;
     });
 

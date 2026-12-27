@@ -19,6 +19,8 @@ const HEADER: CatalogField[] = [
   { id: 'f_name', key: 'store.name', label: 'Nombre Comercial', format: 'text', position: 'center' },
   { id: 'f_legal', key: 'store.legal_name', label: 'Razón Social', format: 'text', position: 'center' },
   { id: 'f_nit', key: 'store.tax_id', label: 'NIT / RUT', format: 'text', position: 'center' },
+  // QUI-1441 — encendido por defecto; solo sale si la tienda tiene RNT.
+  { id: 'f_rnt', key: 'store.rnt', label: 'RNT', format: 'text', position: 'center' },
   // Espeja el catálogo BE: `f_regime` conserva su id (las plantillas guardadas
   // mantienen su toggle) pero ya no apunta al régimen derogado del art. 506 E.T.
   // El renglón son las calidades del num. 12 art. 11 Res. DIAN 000165/2023.
@@ -103,7 +105,8 @@ export const SECTION_FIELD_CATALOG: Readonly<Record<string, readonly CatalogFiel
   doc_info: DOC_INFO,
   customer_info: CUSTOMER,
   fiscal_buyer_info: CUSTOMER,
-  parties_info: [...HEADER, ...CUSTOMER, ...DOC_INFO.filter((f) => ['f_num', 'f_date', 'f_state'].includes(f.id))],
+  // El RNT va solo en el encabezado.
+  parties_info: [...HEADER.filter((f) => f.id !== 'f_rnt'), ...CUSTOMER, ...DOC_INFO.filter((f) => ['f_num', 'f_date', 'f_state'].includes(f.id))],
   totals_summary: TOTALS,
   totals: TOTALS,
   footer: FOOTER,
@@ -152,6 +155,21 @@ export function usesKitchenSheet(definition: Pick<PrintFormatDefinition, 'sectio
   return (definition?.sections ?? []).some((section) => section.layout === 'sheet');
 }
 
+/** QUI-1441 — formatos que imprimen el RNT (espejo de `RNT_PRINT_FORMATS` del backend). */
+const RNT_PRINT_FORMATS: ReadonlySet<string> = new Set([
+  'pos_sale_ticket',
+  'sales_order_invoice',
+  'pos_electronic_invoice',
+  'fiscal_electronic_invoice',
+  'credit_note',
+  'fiscal_credit_note',
+]);
+
+/** Quita el RNT de lo que ofrece el editor en un formato que no lo imprime. */
+export function withoutUnprintedRnt<T extends { id: string }>(fields: T[], formatType: string | null): T[] {
+  return formatType && RNT_PRINT_FORMATS.has(formatType) ? fields : fields.filter((field) => field.id !== 'f_rnt');
+}
+
 export function catalogFieldsForSectionType(sectionType: string): CatalogField[] {
   return [...(SECTION_FIELD_CATALOG[sectionType] ?? [])];
 }
@@ -162,8 +180,8 @@ export function catalogFieldsForSectionType(sectionType: string): CatalogField[]
  * al apagarlos se persisten con `enabled:false` en vez de duplicarse.
  */
 const DEFAULT_IDS_BY_TYPE: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  header: ['f_logo', 'f_name', 'f_legal', 'f_nit', 'f_regime', 'f_addr', 'f_phone'],
-  fiscal_header: ['f_logo', 'f_name', 'f_legal', 'f_nit', 'f_regime', 'f_addr', 'f_phone'],
+  header: ['f_logo', 'f_name', 'f_legal', 'f_nit', 'f_rnt', 'f_regime', 'f_addr', 'f_phone'],
+  fiscal_header: ['f_logo', 'f_name', 'f_legal', 'f_nit', 'f_rnt', 'f_regime', 'f_addr', 'f_phone'],
   document_info: ['f_num', 'f_date', 'f_cashier', 'f_terminal', 'f_customer_alias'],
   doc_info: ['f_num', 'f_date', 'f_cashier', 'f_terminal', 'f_customer_alias'],
   customer_info: ['f_cname', 'f_cnit', 'f_caddr', 'f_cphone', 'f_cemail'],

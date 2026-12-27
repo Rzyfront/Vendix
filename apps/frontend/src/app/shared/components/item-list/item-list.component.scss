@@ -822,6 +822,21 @@
   }
 }
 
+// Acción con su texto a la vista (`showLabel`): icono y etiqueta.
+.footer-action-btn.action-labeled {
+  width: auto;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+
+.item-card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 // Nota: El bloque [data-theme="dark"] para .status-badge fue eliminado.
 // La inversión de escalas neutral/success/warning/error/info ya la realiza
 // el bloque global [data-theme="dark"] en styles.scss, por lo que era redundante.

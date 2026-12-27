@@ -245,6 +245,32 @@ export class KdsManagePageComponent implements OnInit {
       });
   }
 
+  // ------------------------------- confirmar «Iniciar» y «Listo» (QUI-1457)
+  private readonly pendingConfirm = signal<boolean | null>(null);
+  readonly savingConfirm = computed(() => this.pendingConfirm() !== null);
+  /** Ausente = encendido. */
+  readonly confirmSwitch = computed(
+    () =>
+      this.pendingConfirm() ??
+      this.storeSettings.settings()?.restaurant?.kds_confirm_status_change !== false,
+  );
+
+  setConfirmStatusChange(enabled: boolean): void {
+    if (this.savingConfirm()) return;
+    this.pendingConfirm.set(enabled);
+    const restaurant: Partial<RestaurantSettings> = { kds_confirm_status_change: enabled };
+    this.storeSettingsService
+      .saveSettingsNow({ restaurant: restaurant as RestaurantSettings })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.pendingConfirm.set(null),
+        error: (e) => {
+          this.pendingConfirm.set(null);
+          this.fail(e, 'No se pudo guardar la confirmación de la cocina');
+        },
+      });
+  }
+
   // ------------------------------------------- entrega por KDS (QUI-1278)
   readonly deliveryModes: ReadonlyArray<{ id: KdsDeliveryMode; label: string }> = [
     { id: 'off', label: 'No' },

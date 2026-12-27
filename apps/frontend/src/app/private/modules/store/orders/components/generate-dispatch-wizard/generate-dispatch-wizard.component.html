@@ -114,7 +114,7 @@
             </div>
           } @empty {
             <div class="px-3 py-4 text-sm text-gray-500 text-center">
-              Esta orden no tiene items despachables.
+              {{ loadingItems() ? 'Cargando lo pendiente…' : 'Esta orden no tiene items por despachar.' }}
             </div>
           }
         </div>

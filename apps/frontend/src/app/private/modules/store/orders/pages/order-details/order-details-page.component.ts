@@ -171,6 +171,12 @@ import {
 } from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
+  deliverWholeOrder,
+  enabledDispatchMethods,
+  shipAfterDispatchNote,
+  showDispatchError,
+} from '../../utils/order-dispatch.util';
+import {
   Order,
   OrderItem,
   Payment,
@@ -2344,24 +2350,9 @@ export class OrderDetailsPageComponent {
    * QUI-844 — dispatch methods the store offers, read with `?? true` so
    * stores persisted before these flags behave as before (all enabled).
    */
-  readonly enabledDispatchMethods = computed<DispatchMethod[]>(() => {
-    const dispatch = this.settingsFacade.dispatch();
-    const methods: Array<{ method: DispatchMethod; flag: boolean }> = [
-      {
-        method: 'with-note',
-        flag: dispatch?.enable_dispatch_with_remision ?? true,
-      },
-      {
-        method: 'direct',
-        flag: dispatch?.enable_dispatch_direct_delivery ?? true,
-      },
-      {
-        method: 'to-dispatch',
-        flag: dispatch?.enable_dispatch_to_pool ?? true,
-      },
-    ];
-    return methods.filter((m) => m.flag).map((m) => m.method);
-  });
+  readonly enabledDispatchMethods = computed<DispatchMethod[]>(() =>
+    enabledDispatchMethods(this.settingsFacade.dispatch()),
+  );
   /** Courier-name modal: asked on "Entrega completa" before directFullDelivery. */
   showCourierNameModal = signal(false);
   /**
@@ -5517,17 +5508,10 @@ export class OrderDetailsPageComponent {
     if (!orderId) return;
     this.isProcessingAction.set(true);
     try {
-      const note = await firstValueFrom(
-        this.dispatchNotesService.createFromOrder(Number(orderId), {
-          target_status: 'confirmed',
-          route_assignment: { mode: 'none' },
-          items: [],
-        }),
-      );
-      await firstValueFrom(
-        this.dispatchNotesService.deliver(note.id, {
-          courier_name: courierName,
-        }),
+      await deliverWholeOrder(
+        this.dispatchNotesService,
+        Number(orderId),
+        courierName,
       );
       this.toastService.success('Orden entregada');
       this.loadData();
@@ -5583,15 +5567,15 @@ export class OrderDetailsPageComponent {
       return;
     }
 
-    if (order.state !== 'processing' && order.state !== 'pending_payment') {
+    const ship$ = shipAfterDispatchNote(
+      this.ordersService,
+      this.orderId,
+      order.state,
+    );
+    if (!ship$) {
       this.promptViewDispatchNote(dispatchNoteId);
       return;
     }
-
-    const ship$ =
-      order.state === 'processing'
-        ? this.ordersService.flowShipOrder(this.orderId, {})
-        : this.ordersService.updateOrderStatus(this.orderId, 'shipped');
 
     this.isProcessingAction.set(true);
     ship$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -8988,51 +8972,14 @@ export class OrderDetailsPageComponent {
 
   /** Keep every short line visible and offer the first product's inventory settings. */
   private showDeliveryStockError(error: unknown, fallback: string): void {
-    const raw = (error as { cause?: unknown } | null)?.cause ?? error;
-    const parsed = parseApiError(raw);
-    const firstProduct = parsed.stockShortages?.find(
-      (item) => item.product_id > 0,
-    );
-    if (parsed.stockShortages?.length) {
-      this.toastService.show({
-        description: parsed.userMessage,
-        variant: 'error',
-        duration: 8000,
-        ...(firstProduct
-          ? {
-              action: {
-                label: 'Ver producto',
-                onClick: () =>
-                  void this.router.navigate([
-                    '/admin/products/edit',
-                    firstProduct.product_id,
-                  ]),
-              },
-            }
-          : {}),
-      });
-      return;
-    }
-    if (parsed.errorCode === 'DISPATCH_NOTE_NO_SHIPPING_ADDRESS') {
-      // Actionable: say what is missing and open the address capture flow.
-      this.toastService.show({
-        description: parsed.userMessage,
-        variant: 'error',
-        duration: 10000,
-        action: {
-          label: 'Agregar dirección',
-          onClick: () => this.promptAddShippingAddress(),
-        },
-      });
-      return;
-    }
-    // An HTTP error's own `message` is "Http failure response for …": the
-    // backend's explanation (parsed.userMessage) goes first.
-    this.toastService.error(
-      (parsed.errorCode ? parsed.userMessage : null) ||
-        (error as Error | null)?.message ||
-        parsed.userMessage ||
-        fallback,
+    showDispatchError(
+      {
+        toast: this.toastService,
+        router: this.router,
+        addAddress: () => this.promptAddShippingAddress(),
+      },
+      error,
+      fallback,
     );
   }
 

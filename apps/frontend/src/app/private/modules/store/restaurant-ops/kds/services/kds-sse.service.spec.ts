@@ -71,6 +71,15 @@ describe('KdsSseService confirmed ticket reconciliation', () => {
     expect(service.tickets().map((row) => row.status)).toEqual(['cancelled']);
   });
 
+  it('QUI-1457: el ajuste de confirmar llega con la foto y con el aviso en vivo', () => {
+    service.applySnapshot([]);
+    expect(service.confirmStatusChange()).toBeNull();
+    service.applySnapshot([], { confirm_status_change: false });
+    expect(service.confirmStatusChange()).toBeFalse();
+    service['applyEvent']({ type: 'settings.updated', confirm_status_change: true, ts: 1 });
+    expect(service.confirmStatusChange()).toBeTrue();
+  });
+
   // ─── QUI-1329 — memoria acotada ────────────────────────────────────────
 
   it('guarda solo los cerrados recientes, con el índice completo del día', () => {
