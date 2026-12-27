@@ -1135,7 +1135,10 @@ export class ExpenseScannerModalComponent {
                       .payExpense(expenseId, payment)
                       .pipe(takeUntilDestroyed(this.destroyRef))
                       .subscribe({
-                        next: () => this.finishSubmit(expense, 'paid'),
+                        next: paid => {
+                          warnPendingEntry(this.toastService, paid.data);
+                          this.finishSubmit(expense, 'paid');
+                        },
                         error: err =>
                           this.finishSubmit(
                             expense,

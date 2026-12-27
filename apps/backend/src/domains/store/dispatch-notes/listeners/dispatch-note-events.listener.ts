@@ -1106,6 +1106,7 @@ export class DispatchNoteEventsListener {
       subtype: string;
     },
     total_cost: number,
+    occurred_at: Date,
   ): Promise<void> {
     if (!(total_cost > 0)) return;
     const organization_id = await this.resolveOrgId(dispatch_note.store_id);
@@ -1117,6 +1118,7 @@ export class DispatchNoteEventsListener {
       store_id: dispatch_note.store_id,
       subtype: dispatch_note.subtype,
       total_cost,
+      occurred_at,
       user_id: RequestContextService.getUserId() ?? undefined,
     });
   }
@@ -1305,7 +1307,7 @@ export class DispatchNoteEventsListener {
               { notes: { contains: legacyMovementMarker } },
             ],
           },
-          select: { id: true, notes: true },
+          select: { id: true, notes: true, created_at: true },
         });
       const existingMovement = candidateMovements.find((m) =>
         this.matchesDispatchMarker(
@@ -1324,6 +1326,8 @@ export class DispatchNoteEventsListener {
           await this.bookReceivedCost(
             dispatch_note,
             await this.bookedCostOfReturn(dispatch_note),
+            // El día en que entró la mercancía, no el de este segundo intento.
+            existingMovement.created_at ?? new Date(),
           );
         }
         return;
@@ -1490,6 +1494,7 @@ export class DispatchNoteEventsListener {
             store_id: dispatch_note.store_id,
             subtype,
             total_cost: receivedCost,
+            occurred_at: new Date(),
             user_id: userId ?? undefined,
             supplier,
           });
@@ -1976,6 +1981,7 @@ export class DispatchNoteEventsListener {
           direction,
           subtype,
           total_cost: reversedCost,
+          occurred_at: dispatch_note.voided_at ?? new Date(),
           user_id: userId ?? undefined,
           supplier,
         });

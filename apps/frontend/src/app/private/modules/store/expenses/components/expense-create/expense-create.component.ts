@@ -482,7 +482,10 @@ export class ExpenseCreateComponent {
                 this.finishSubmit('approved', EXPENSE_NOT_PAID_PENDING_ENTRY);
               } else if (targetState === 'paid' && payment) {
                 this.expensesService.payExpense(expenseId, payment).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-                  next: () => this.finishSubmit('paid'),
+                  next: (paid) => {
+                    warnPendingEntry(this.toastService, paid.data);
+                    this.finishSubmit('paid');
+                  },
                   error: (err) =>
                     this.finishSubmit(
                       'approved',

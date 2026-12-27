@@ -352,7 +352,9 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       });
       expect(Number(row.replacement_cost)).toBe(600);
       expect(row.created_at).toBeInstanceOf(Date);
-      expect(costs).toMatchObject([{ movement: 'delivered', total_cost: 600, decision_id: row.id }]);
+      expect(costs).toMatchObject([
+        { movement: 'delivered', total_cost: 600, decision_id: row.id, occurred_at: expect.any(Date) },
+      ]);
       const history_rows = await db.order_events.findMany({ where: { order_id: sale.id } });
       expect(history_rows.map((event) => String(event.event_type))).toContain('return_decided');
     });

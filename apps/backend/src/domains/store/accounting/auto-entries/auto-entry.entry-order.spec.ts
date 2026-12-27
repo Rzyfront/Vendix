@@ -49,8 +49,8 @@ describe('orden de los asientos de un mismo documento', () => {
     const tray: any[] = [];
     const jobs: number[] = [];
     const expense: any = { id: 7, organization_id: ORG, store_id: 3, state: 'approved', amount: 100000, expense_date: NOV, payment_source: null, bank_account_id: null };
-    const payroll: any = { id: 50, organization_id: ORG, status: 'approved' };
-    const state = { closed: true, cause: "Fiscal period '2026-11' is closed; auto-entry rejected." };
+    const payroll: any = { id: 50, organization_id: ORG, status: 'approved', period_end: NOV, payment_date: DEC };
+    const state = { closed: true, closed_for: [] as string[], cause: "Fiscal period '2026-11' is closed; auto-entry rejected." };
     const db = {
       accounting_entries: table(entries),
       accounting_entry_failures: table(tray),
@@ -97,7 +97,7 @@ describe('orden de los asientos de un mismo documento', () => {
         debit_amount, credit_amount, mapping: {},
       })),
       postAutoEntry: jest.fn(async (event: any) => {
-        if (state.closed && event.source_type.endsWith('.approved')) throw new VendixHttpException(ErrorCodes.FISCAL_PERIOD_CLOSED, state.cause);
+        if (state.closed && (event.source_type.endsWith('.approved') || state.closed_for.includes(event.source_type))) throw new VendixHttpException(ErrorCodes.FISCAL_PERIOD_CLOSED, state.cause);
         const found = entries.find((e) => e.source_type === event.source_type && e.source_id === event.source_id);
         if (found) return found;
         // Como el servicio real: sin fecha propia, toma la del día en que entra.
@@ -306,6 +306,93 @@ describe('orden de los asientos de un mismo documento', () => {
       await k.drain();
       expect(k.waiting()).toEqual([]);
       expect(days(k)).toEqual({ 'settlement.approved': approved_day, 'settlement.paid': paid_day });
+    });
+  });
+
+  /**
+   * Como contador, quiero que el costo de lo que se movió quede en el mes en que se movió,
+   * aunque su asiento haya esperado, para que inventario y costo de cada mes cuadren.
+   */
+  describe('costo de mercancía que esperó: conserva el día en que se movió', () => {
+    // 30 de noviembre, 9 p. m. en Colombia.
+    const occurred_at = new Date('2026-12-01T02:00:00.000Z');
+    const DECISION = { decision_id: 5, order_number: 'V-1', organization_id: ORG, store_id: 3, total_cost: 40, occurred_at };
+    const NOTE = {
+      dispatch_note_id: 5, dispatch_number: 'REM-5', organization_id: ORG, store_id: 3,
+      direction: 'inbound', subtype: 'customer_return', total_cost: 40, occurred_at,
+    };
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+      ['return_decision.delivered', 'handleReturnDecisionCost', { ...DECISION, movement: 'delivered' }],
+      ['return_decision.returned', 'handleReturnDecisionCost', { ...DECISION, movement: 'returned' }],
+      ['dispatch_note.received', 'handleDispatchNoteReceived', NOTE],
+      ['dispatch_note.void', 'handleDispatchNoteVoid', NOTE],
+    ])('%s: se reintenta otro mes y entra con su fecha', async (type, handler, event) => {
+      jest.useFakeTimers().setSystemTime(occurred_at);
+      const k = build();
+      k.state.closed_for = [type];
+      const listener = Object.create(AccountingEventsListener.prototype);
+      Object.assign(listener, {
+        logger: { log: jest.fn(), error: jest.fn() },
+        auto_entry_service: k.service,
+        isFlowEnabled: jest.fn().mockResolvedValue(true),
+      });
+      // `createAutoEntry` real: el que falla queda en la bandeja.
+      await listener[handler](event);
+      expect(k.posted()).toEqual([]);
+      expect(k.waiting()).toEqual([type]);
+
+      jest.setSystemTime(new Date('2027-01-05T15:00:00.000Z'));
+      k.state.closed = false;
+      await k.retry(type);
+      expect(k.waiting()).toEqual([]);
+      expect(k.entries.map((e: any) => [e.source_type, e.entry_date])).toEqual([
+        [type, new Date('2026-11-30T00:00:00.000Z')],
+      ]);
+    });
+  });
+
+  describe('lo que esperaba desde antes de guardar su fecha la toma de su documento', () => {
+    const waitingRow = (source_type: string, source_id: number, extra: object = {}) => ({
+      id: 1, source_type, source_id, organization_id: ORG, resolved_at: null, error_message: 'falla vieja',
+      event_payload: { source_type, source_id, organization_id: ORG, store_id: 3, description: '', lines: [], ...extra },
+    });
+
+    it.each([
+      ['expense.approved', 7, '2026-11-28'],
+      ['expense.paid', 7, '2026-12-24'],
+      ['payroll.approved', 50, '2026-11-28'],
+      ['payroll.paid', 50, '2026-12-24'],
+    ])('%s', async (type, id, day) => {
+      const k = build();
+      k.state.closed = false;
+      // 9 p. m. del 24 en Colombia ya es 25 en UTC.
+      k.expense.paid_at = k.payroll.payment_date = new Date('2026-12-25T02:00:00.000Z');
+      k.tray.push(waitingRow(type, id));
+      const stored = JSON.stringify(k.tray[0].event_payload);
+      await k.retry(type);
+      expect(k.entries[0].entry_date).toEqual(new Date(`${day}T00:00:00.000Z`));
+      expect(k.waiting()).toEqual([]);
+      expect(JSON.stringify(k.tray[0].event_payload)).toBe(stored);
+    });
+
+    it('la fecha ya guardada manda', async () => {
+      const k = build();
+      const dated = { ...waitingRow('expense.paid', 7).event_payload, entry_date: NOV };
+      expect(await k.service.withDocumentDate(dated)).toBe(dated);
+    });
+
+    it('un documento de la plataforma o de otra tienda no toma la fecha de un gasto ajeno', async () => {
+      const k = build();
+      for (const extra of [
+        { expense_kind: 'vendor_support_document' },
+        { store_id: undefined },
+        { store_id: 99 },
+      ]) {
+        const event = waitingRow('expense.approved', 7, extra).event_payload;
+        expect((await k.service.withDocumentDate(event)).entry_date).toBeUndefined();
+      }
     });
   });
 });

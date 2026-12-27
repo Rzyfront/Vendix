@@ -1040,6 +1040,7 @@ export class ReturnDecisionService {
     if (total_cost <= 0) return;
     after.costs.push({
       decision_id, movement, total_cost, user_id,
+      occurred_at: new Date(),
       order_number: order.order_number,
       organization_id: order.stores.organization_id,
       store_id: order.store_id,

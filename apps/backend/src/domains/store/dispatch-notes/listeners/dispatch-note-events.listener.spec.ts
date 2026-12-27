@@ -1547,6 +1547,69 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
     );
     expect(reversed).toEqual([[72, -2, 'stock_out']]);
   });
+
+  /** QUI-1419 — el asiento lleva el día del hecho aunque se contabilice después. */
+  describe('fecha del costo que se avisa a Contabilidad', () => {
+    let events: { emit: jest.Mock };
+    beforeEach(() => {
+      events = { emit: jest.fn() };
+      prismaMock.stores.findUnique = jest.fn().mockResolvedValue({ organization_id: 1 });
+      stockLevelManagerMock.updateStock.mockResolvedValue({ cost_snapshot: { total_cost: 40 } });
+      listener = new DispatchNoteEventsListener(
+        prismaMock as unknown as StorePrismaService,
+        stockLevelManagerMock as unknown as StockLevelManager,
+        {} as unknown as OrderStockCommitService,
+        undefined,
+        events as any,
+      );
+    });
+    const announced = (name: string) => events.emit.mock.calls.find(([event]) => event === name)?.[1];
+
+    it('recibir: el momento en que entró', async () => {
+      const note = buildReturnNote([item({ return_disposition: 'restock' })]);
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+      const before = Date.now();
+      await listener.handleReceived(event(note));
+      const { occurred_at } = announced('dispatch_note.accounting.received');
+      expect(occurred_at.getTime()).toBeGreaterThanOrEqual(before);
+      expect(occurred_at.getTime()).toBeLessThanOrEqual(Date.now());
+    });
+
+    it('recibir a medias y completar después: el día en que entró la mercancía', async () => {
+      const note = buildReturnNote([item({ return_disposition: 'restock' })]);
+      const created_at = new Date('2026-11-30T15:00:00Z');
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+      prismaMock.inventory_movements.findMany.mockResolvedValue([
+        { id: 5, notes: `Customer return remisión #${note.id}`, created_at },
+      ]);
+      prismaMock.inventory_transactions.findMany.mockResolvedValue([
+        { product_id: 71, product_variant_id: null, total_cost: 40 },
+      ]);
+      await listener.handleReceived(event(note));
+      expect(announced('dispatch_note.accounting.received')).toMatchObject({ occurred_at: created_at });
+    });
+
+    it('anular: el momento en que se anuló', async () => {
+      const voided_at = new Date('2026-11-30T15:00:00Z');
+      const note = buildReturnNote([item({ return_disposition: 'restock' })], {
+        delivered_at: new Date('2026-11-20T15:00:00Z'),
+        voided_at,
+      });
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+      prismaMock.inventory_movements.findFirst = jest.fn().mockResolvedValue(null);
+      prismaMock.inventory_movements.findMany.mockResolvedValue([
+        {
+          id: 5, notes: `Customer return remisión #${note.id}`,
+          product_id: 71, product_variant_id: null, to_location_id: 3, quantity: 1,
+        },
+      ]);
+      await listener.handleVoided({
+        dispatch_note_id: note.id, dispatch_number: note.dispatch_number, store_id: note.store_id,
+        order_id: null, sales_order_id: null, void_reason: 'prueba',
+      });
+      expect(announced('dispatch_note.accounting.void')).toMatchObject({ occurred_at: voided_at });
+    });
+  });
 });
 
 /**

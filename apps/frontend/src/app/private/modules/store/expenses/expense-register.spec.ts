@@ -161,6 +161,18 @@ describe('Registrar un gasto (QUI-1270)', () => {
       );
     });
 
+    it('QUI-1419: pagado con el mes del pago cerrado, muestra el aviso', () => {
+      scan();
+      const warning = 'El gasto quedó pagado, pero diciembre de 2026 está cerrado en Contabilidad.';
+      service.payExpense.and.returnValue(
+        of({ success: true, data: { id: 7, accounting_warnings: [warning] } } as any),
+      );
+      modal.paymentSource.set({ payment_source: 'other' });
+      modal.onSubmit('paid');
+      expect(toast.warning).toHaveBeenCalledOnceWith(warning, 'Revisa la contabilidad', 12000);
+      expect(toast.success).toHaveBeenCalledTimes(1);
+    });
+
     it('si no sube el comprobante, avisa y registra el gasto sin él', () => {
       scan();
       service.uploadReceipt.and.returnValue(throwError(() => new Error('x')));
@@ -395,6 +407,17 @@ describe('Registrar un gasto (QUI-1270)', () => {
       expect(service.approveExpense).toHaveBeenCalledOnceWith(7, { ownGateNotice: true });
       expect(toast.warning).toHaveBeenCalledOnceWith(APPROVAL_PENDING_MESSAGE);
       expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1419: pagado con el mes del pago cerrado, muestra el aviso', () => {
+      const warning = 'El gasto quedó pagado, pero diciembre de 2026 está cerrado en Contabilidad.';
+      service.payExpense.and.returnValue(
+        of({ success: true, data: { id: 7, accounting_warnings: [warning] } } as any),
+      );
+      form.paymentSource.set({ payment_source: 'other' });
+      form.onSubmit('paid');
+      expect(toast.warning).toHaveBeenCalledOnceWith(warning, 'Revisa la contabilidad', 12000);
+      expect(toast.success).toHaveBeenCalledTimes(1);
     });
 
     it('no deja seguir con una descripción o un monto que el servidor rechaza', () => {

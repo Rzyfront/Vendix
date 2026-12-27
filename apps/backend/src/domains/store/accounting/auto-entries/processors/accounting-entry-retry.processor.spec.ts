@@ -23,6 +23,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       retryIntercompanyTransfer: jest.fn(),
       retryCreditSaleLifecycle: jest.fn(),
       retryHoldReason: jest.fn().mockResolvedValue(null),
+      withDocumentDate: jest.fn(async (payload: object) => payload),
       refreshExpenseRefund: jest.fn(async (payload: object) => payload),
       cancelRetriedExpense: jest.fn(),
       retryEntriesWaitingFor: jest.fn(),

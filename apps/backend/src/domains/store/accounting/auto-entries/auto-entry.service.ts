@@ -2287,6 +2287,39 @@ export class AutoEntryService {
   }
 
   /**
+   * QUI-1419 — un gasto o una nómina que esperaba desde antes de guardar su fecha: al
+   * reintentarlo la toma de su documento, con la misma regla que los nuevos. La fila de
+   * la bandeja no se cambia. Un documento de la plataforma no es un gasto: sigue igual.
+   */
+  async withDocumentDate(event: AutoEntryEventData): Promise<AutoEntryEventData> {
+    const { source_type, source_id, organization_id, store_id } = event;
+    if (event.entry_date || !source_id) return event;
+    const db = this.prisma.withoutScope();
+    let entry_date: Date | undefined;
+    if (source_type === 'expense.approved' || source_type === 'expense.paid') {
+      if (event.expense_kind === 'vendor_support_document' || !store_id) return event;
+      const expense = await db.expenses.findFirst({
+        where: { id: source_id, organization_id, store_id },
+        select: { expense_date: true, paid_at: true },
+      });
+      entry_date =
+        source_type === 'expense.approved'
+          ? dateOnlyEntryDate(expense?.expense_date)
+          : await this.instantEntryDate(expense?.paid_at, store_id);
+    } else if (source_type === 'payroll.approved' || source_type === 'payroll.paid') {
+      const run = await db.payroll_runs.findFirst({
+        where: { id: source_id, organization_id },
+        select: { period_end: true, payment_date: true },
+      });
+      entry_date =
+        source_type === 'payroll.approved'
+          ? dateOnlyEntryDate(run?.period_end)
+          : await this.instantEntryDate(run?.payment_date, store_id);
+    }
+    return entry_date ? { ...event, entry_date } : event;
+  }
+
+  /**
    * QUI-1419 — un asiento de la bandeja acaba de entrar: sigue lo que lo esperaba.
    * Nunca lanza: lo contabilizado ya quedó y lo demás sigue en la bandeja.
    */
@@ -11018,6 +11051,7 @@ export class AutoEntryService {
       source_id: data.decision_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
       description: text,
       lines,
       user_id: data.user_id,
@@ -11181,6 +11215,8 @@ export class AutoEntryService {
     store_id?: number;
     subtype: string;
     total_cost: number;
+    /** QUI-1419: cuándo se movió la mercancía. */
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
   }) {
@@ -11244,6 +11280,7 @@ export class AutoEntryService {
       source_id: data.dispatch_note_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
       description: `Remisión recibida ${data.dispatch_number} — ${data.subtype}`,
       lines,
       user_id: data.user_id,
@@ -11264,6 +11301,8 @@ export class AutoEntryService {
     direction: string;
     subtype: string;
     total_cost: number;
+    /** QUI-1419: cuándo se movió la mercancía. */
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
   }) {
@@ -11348,6 +11387,7 @@ export class AutoEntryService {
       source_id: data.dispatch_note_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
       description: `Remisión anulada ${data.dispatch_number} — reversa (${data.direction}/${data.subtype})`,
       lines,
       user_id: data.user_id,

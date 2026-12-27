@@ -2674,6 +2674,7 @@ export class AccountingEventsListener {
     store_id?: number;
     subtype: string;
     total_cost: number;
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
   }) {
@@ -2693,6 +2694,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         subtype: event.subtype,
         total_cost: Number(event.total_cost),
+        occurred_at: event.occurred_at,
         user_id: event.user_id,
         supplier: event.supplier,
       });
@@ -2722,6 +2724,7 @@ export class AccountingEventsListener {
     direction: string;
     subtype: string;
     total_cost: number;
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
   }) {
@@ -2742,6 +2745,7 @@ export class AccountingEventsListener {
         direction: event.direction,
         subtype: event.subtype,
         total_cost: Number(event.total_cost),
+        occurred_at: event.occurred_at,
         user_id: event.user_id,
         supplier: event.supplier,
       });

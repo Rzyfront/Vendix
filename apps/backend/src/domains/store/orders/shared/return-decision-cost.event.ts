@@ -9,5 +9,7 @@ export interface ReturnDecisionCostEvent {
   /** `delivered`: salió la reposición. `returned`: lo devuelto volvió a la venta. */
   movement: 'delivered' | 'returned';
   total_cost: number;
+  /** QUI-1419 — cuándo se movió la mercancía: el asiento va ese día aunque entre después. */
+  occurred_at: Date;
   user_id?: number;
 }

@@ -6,6 +6,8 @@ describe('asiento de una devolución sin devolver dinero', () => {
   const EVENT = {
     decision_id: 5, movement: 'delivered' as const, total_cost: 40, user_id: 9,
     order_number: 'V-1', organization_id: 1, store_id: 2,
+    // 30 de noviembre, 9 p. m. en Colombia.
+    occurred_at: new Date('2026-12-01T02:00:00.000Z'),
   };
 
   function build() {
@@ -13,6 +15,7 @@ describe('asiento de una devolución sin devolver dinero', () => {
     service.resolveAccountLine = jest.fn(
       async (_org: number, key: string, _text: string, debit: number, credit: number) => ({ key, debit, credit }),
     );
+    service.store_tz_cache = new Map([[2, 'America/Bogota']]);
     service.createAutoEntry = jest.fn(async (entry: object) => entry);
     return service as AutoEntryService & { createAutoEntry: jest.Mock };
   }
@@ -22,6 +25,7 @@ describe('asiento de una devolución sin devolver dinero', () => {
       source_type: 'return_decision.delivered',
       source_id: 5,
       store_id: 2,
+      entry_date: new Date('2026-11-30T00:00:00.000Z'),
       lines: [
         { key: 'dispatch_note.delivered.cogs', debit: 40, credit: 0 },
         { key: 'dispatch_note.delivered.inventory', debit: 0, credit: 40 },

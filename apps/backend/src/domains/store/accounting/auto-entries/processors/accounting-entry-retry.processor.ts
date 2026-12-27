@@ -190,6 +190,7 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         return;
       }
 
+      payload = await this.auto_entry_service.withDocumentDate(payload);
       const entry = await RequestContextService.run(
         context,
         async () => {

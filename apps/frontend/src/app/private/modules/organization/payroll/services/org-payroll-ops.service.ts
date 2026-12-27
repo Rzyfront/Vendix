@@ -67,6 +67,8 @@ export interface OrgPayrollRun {
   withholdings_regularization_required?: boolean;
   /** QUI-1125: the withholding cutoff cannot be read; payment is refused. */
   withholdings_cutoff_unverifiable?: boolean;
+  /** QUI-1419: algo contable quedó pendiente al aprobar o pagar (p. ej. mes cerrado). */
+  accounting_warnings?: string[];
 }
 
 /** QUI-1144: a run of any store whose withholding must be regularized. */
