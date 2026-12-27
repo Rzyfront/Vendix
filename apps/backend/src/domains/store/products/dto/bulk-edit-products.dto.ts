@@ -774,6 +774,7 @@ export class BulkEditableChangesDto {
   // ===== Unidades de venta y conversión =====
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(100)
   @ValidateNested({ each: true })
   @Type(() => SaleUomDto)
   sale_uoms?: SaleUomDto[];
