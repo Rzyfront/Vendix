@@ -40,6 +40,7 @@ import {
   EmployeeIncomeCertificateData,
   PurchaseWithholdingNotice,
 } from './interfaces/withholding.interface';
+import { LateWithholdingService } from './late-withholding.service';
 import {
   WithholdingLine,
   WithholdingRoleValue,
@@ -101,6 +102,9 @@ export class WithholdingTaxService {
     private readonly fiscalGate: FiscalGateService,
     private readonly withholdingFlow: WithholdingFlowService,
     private readonly accountMappings: AccountMappingService,
+    // Opcional solo para las specs que construyen con `new`; en la app siempre
+    // se inyecta (mismo módulo).
+    private readonly lateWithholding?: LateWithholdingService,
   ) {}
 
   // ===== Withholding Concepts CRUD =====
@@ -829,11 +833,13 @@ export class WithholdingTaxService {
       amount = new Prisma.Decimal(0),
       paid_on_document = new Prisma.Decimal(0),
       has_adjustments = false,
+      only_withholding_left = false,
     ): PurchaseWithholdingNotice => ({
       status,
       amount: amount.toDecimalPlaces(2).toNumber(),
       paid_on_document: paid_on_document.toDecimalPlaces(2).toNumber(),
       has_adjustments,
+      only_withholding_left,
     });
     const sum = (values: Array<Prisma.Decimal | null>) =>
       values.reduce<Prisma.Decimal>(
@@ -847,6 +853,8 @@ export class WithholdingTaxService {
         supplier_id: true,
         subtotal_amount: true,
         tax_amount: true,
+        total_amount: true,
+        payments: { select: { amount: true } },
         purchase_order_items: {
           select: {
             product_id: true,
@@ -868,7 +876,7 @@ export class WithholdingTaxService {
     const [late, documents] = await Promise.all([
       this.prisma.late_withholdings.findFirst({
         where: { purchase_order_id },
-        select: { id: true },
+        select: { status: true },
       }),
       this.prisma.invoices.findMany({
         where: {
@@ -879,6 +887,16 @@ export class WithholdingTaxService {
         select: { id: true, withholding_amount: true },
       }),
     ]);
+    if (late?.status === 'pending') {
+      // El mismo cálculo que hará el pago, y el que muestra la tarjeta de la orden.
+      const pending = (
+        (await this.lateWithholding?.list({ purchase_order_id })) ?? []
+      ).find((row) => row.status === 'pending');
+      if (!pending) return notice('unknown');
+      return pending.estimated_amount === 0
+        ? notice('none')
+        : notice('late', new Prisma.Decimal(pending.estimated_amount ?? 0));
+    }
     if (late) return notice('none');
 
     if (documents.length > 0) {
@@ -927,8 +945,55 @@ export class WithholdingTaxService {
         ivaAmount: Number(item.tax_amount ?? 0),
       })),
     });
-    return total_withholding > 0
-      ? notice('estimated', new Prisma.Decimal(total_withholding))
+    if (total_withholding <= 0) return notice('none');
+    // Con el saldo de la ORDEN: el de la cuenta por pagar puede ser de una
+    // recepción parcial y no dice si el neto de la compra ya se pagó.
+    const purchase_balance = new Prisma.Decimal(order.total_amount ?? 0).minus(
+      sum(order.payments.map((payment) => payment.amount)),
+    );
+    return notice(
+      'estimated',
+      new Prisma.Decimal(total_withholding),
+      undefined,
+      false,
+      purchase_balance.lessThanOrEqualTo(total_withholding),
+    );
+  }
+
+  /**
+   * QUI-1422 — la cuenta por pagar de un documento soporte ya viene neta, pero
+   * no descuenta lo pagado en la orden de la misma compra. No guarda nada.
+   */
+  async getSupportDocumentNotice(
+    invoice_id: number,
+  ): Promise<PurchaseWithholdingNotice> {
+    const notice = (
+      status: PurchaseWithholdingNotice['status'],
+      amount = 0,
+    ): PurchaseWithholdingNotice => ({
+      status,
+      amount,
+      paid_on_document: 0,
+      has_adjustments: false,
+      only_withholding_left: false,
+    });
+    const document = await this.prisma.invoices.findFirst({
+      where: { id: invoice_id, invoice_type: 'support_document' },
+      select: { purchase_order_id: true },
+    });
+    if (!document) return notice('unknown');
+    if (!document.purchase_order_id) return notice('none');
+    const order = await this.prisma.purchase_orders.findFirst({
+      where: { id: document.purchase_order_id },
+      select: { payments: { select: { amount: true } } },
+    });
+    if (!order) return notice('unknown');
+    const paid = order.payments.reduce(
+      (total, payment) => total.plus(payment.amount),
+      new Prisma.Decimal(0),
+    );
+    return paid.greaterThan(0)
+      ? notice('paid_on_order', paid.toDecimalPlaces(2).toNumber())
       : notice('none');
   }
 

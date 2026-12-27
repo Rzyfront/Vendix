@@ -10,6 +10,8 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
   const lateFind = jest.fn();
   const invoicesFind = jest.fn();
   const payablesFind = jest.fn();
+  const documentFind = jest.fn();
+  const lateList = jest.fn();
   let documents: object[];
   let notes: object[];
 
@@ -17,7 +19,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
     {
       purchase_orders: { findFirst: orderFind },
       late_withholdings: { findFirst: lateFind },
-      invoices: { findMany: invoicesFind },
+      invoices: { findMany: invoicesFind, findFirst: documentFind },
       accounts_payable: { findMany: payablesFind },
       products: { findMany: jest.fn().mockResolvedValue([]) },
     } as any,
@@ -27,6 +29,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
     { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
     { resolvePracticed } as any,
     {} as any,
+    { list: lateList } as any,
   );
 
   beforeEach(() => {
@@ -39,6 +42,8 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       supplier_id: 5,
       subtotal_amount: dec(2_000_000),
       tax_amount: dec(380_000),
+      total_amount: dec(2_380_000),
+      payments: [],
       purchase_order_items: [
         { product_id: 7, unit_cost: dec(1_000_000), quantity_ordered: 2, tax_amount: dec(380_000) },
       ],
@@ -64,6 +69,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       amount: 107_000,
       paid_on_document: 0,
       has_adjustments: false,
+      only_withholding_left: false,
     });
     expect(resolvePracticed).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -89,6 +95,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       amount: 106_500,
       paid_on_document: 300_000,
       has_adjustments: false,
+      only_withholding_left: false,
     });
     expect(resolvePracticed).not.toHaveBeenCalled();
   });
@@ -111,10 +118,90 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
     await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({ status: 'unknown' });
   });
 
-  it('la retención tardía no se avisa: el pago la descuenta o ya se resolvió', async () => {
-    documents = [{ id: 9, withholding_amount: dec(107_000) }];
-    lateFind.mockResolvedValue({ id: 1 });
+  it('con dos documentos soporte suma lo guardado y lo pagado en cada uno', async () => {
+    documents = [
+      { id: 9, withholding_amount: dec(57_000) },
+      { id: 10, withholding_amount: dec(50_000) },
+    ];
+    payablesFind.mockResolvedValue([
+      { source_id: 9, paid_amount: dec(100_000) },
+      { source_id: 10, paid_amount: dec(200_000) },
+    ]);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'practiced',
+      amount: 107_000,
+      paid_on_document: 300_000,
+    });
+    // Falta la cuenta de uno: el total todavía no es definitivo.
+    payablesFind.mockResolvedValue([{ source_id: 9, paid_amount: dec(0) }]);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({ status: 'unknown' });
+  });
+
+  it('estimada: dice si lo que queda de la compra es solo la retención', async () => {
+    const order = await orderFind();
+    const paid = (...amounts: number[]) =>
+      orderFind.mockResolvedValue({
+        ...order,
+        payments: amounts.map((amount) => ({ amount: dec(amount) })),
+      });
+    paid(1_000_000, 1_273_000);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'estimated',
+      only_withholding_left: true,
+    });
+    paid(1_000_000, 1_272_999);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'estimated',
+      only_withholding_left: false,
+    });
+  });
+
+  it('tardía pendiente: avisa lo que descontará el pago', async () => {
+    documents = [{ id: 9, withholding_amount: dec(0) }];
+    lateFind.mockResolvedValue({ status: 'pending' });
+    const pending = (estimated_amount: number | null) =>
+      lateList.mockResolvedValue([{ status: 'pending', estimated_amount }]);
+    pending(107_000);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'late',
+      amount: 107_000,
+    });
+    expect(lateList).toHaveBeenCalledWith({ purchase_order_id: 3 });
+    // Falta la UVT: hay retención, pero todavía sin valor.
+    pending(null);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({ status: 'late', amount: 0 });
+    // Ya con la UVT, la compra no genera retención.
+    pending(0);
     await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({ status: 'none' });
+    lateList.mockResolvedValue([]);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({ status: 'unknown' });
+  });
+
+  it.each(['applied', 'deferred', 'absorbed', 'not_applicable'])(
+    'tardía «%s»: ya se resolvió, no avisa',
+    async (status) => {
+      lateList.mockClear();
+      documents = [{ id: 9, withholding_amount: dec(107_000) }];
+      lateFind.mockResolvedValue({ status });
+      await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({ status: 'none' });
+      expect(lateList).not.toHaveBeenCalled();
+    },
+  );
+
+  it('cuenta del documento soporte: avisa lo ya pagado en la orden', async () => {
+    documentFind.mockResolvedValue({ purchase_order_id: 3 });
+    orderFind.mockResolvedValue({ payments: [] });
+    await expect(service.getSupportDocumentNotice(9)).resolves.toMatchObject({ status: 'none' });
+    orderFind.mockResolvedValue({ payments: [{ amount: dec(2_000_000) }, { amount: dec(273_000) }] });
+    await expect(service.getSupportDocumentNotice(9)).resolves.toMatchObject({
+      status: 'paid_on_order',
+      amount: 2_273_000,
+    });
+    // Documento sin compra: nada que comparar. Documento ajeno: no se afirma nada.
+    documentFind.mockResolvedValue({ purchase_order_id: null });
+    await expect(service.getSupportDocumentNotice(9)).resolves.toMatchObject({ status: 'none' });
+    documentFind.mockResolvedValue(null);
+    await expect(service.getSupportDocumentNotice(9)).resolves.toMatchObject({ status: 'unknown' });
   });
 
   it('si la tienda no retiene no avisa; una compra ajena es 404', async () => {

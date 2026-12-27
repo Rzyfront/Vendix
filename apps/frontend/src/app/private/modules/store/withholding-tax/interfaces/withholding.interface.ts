@@ -153,13 +153,19 @@ export interface WithholdingPreviewResult {
   missing_purchase_concept?: boolean;
 }
 
+/** Cuentas por pagar que llevan aviso: la de la compra y la de su documento soporte. */
+export type PurchaseNoticeSource = 'purchase_order' | 'support_document';
+
 /** QUI-1422 — aviso de retención al pagar una compra (`GET purchase-notice/:id`). */
 export interface PurchaseWithholdingNotice {
   /** `unknown`: no se pudo saber; no es lo mismo que «no hay retención». */
-  status: 'none' | 'estimated' | 'practiced' | 'unknown';
+  status: 'none' | 'estimated' | 'practiced' | 'late' | 'paid_on_order' | 'unknown';
+  /** En `late`, 0 = aún no se puede calcular. En `paid_on_order`, lo pagado. */
   amount: number;
   paid_on_document: number;
   has_adjustments: boolean;
+  /** `estimated`: lo que queda de la compra es solo la retención. */
+  only_withholding_left: boolean;
 }
 
 // ── Calculations audit (`GET /store/withholding-tax/calculations`) ──

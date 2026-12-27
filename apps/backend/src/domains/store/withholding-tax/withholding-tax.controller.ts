@@ -258,6 +258,21 @@ export class WithholdingTaxController {
     return this.response_service.success(result);
   }
 
+  @Get('support-document-notice/:invoiceId')
+  // Mismos permisos: lo ve quien paga la cuenta del documento soporte.
+  @Permissions(
+    'withholding:read',
+    'store:orders:purchase_orders:pay',
+    'store:accounts_payable:payment',
+  )
+  async getSupportDocumentNotice(
+    @Param('invoiceId', ParseIntPipe) invoice_id: number,
+  ) {
+    const result =
+      await this.withholding_tax_service.getSupportDocumentNotice(invoice_id);
+    return this.response_service.success(result);
+  }
+
   // ===== Apply to Invoice =====
 
   @Post('apply/:invoiceId')

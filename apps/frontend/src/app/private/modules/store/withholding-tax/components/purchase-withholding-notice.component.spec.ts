@@ -16,6 +16,7 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     amount: 107000,
     paid_on_document: 0,
     has_adjustments: false,
+    only_withholding_left: false,
     ...over,
   });
 
@@ -47,7 +48,7 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
 
   const render = async (balance: number | string = 2380000) => {
     const fixture = TestBed.createComponent(PurchaseWithholdingNoticeComponent);
-    fixture.componentRef.setInput('purchaseOrderId', 3);
+    fixture.componentRef.setInput('sourceId', 3);
     fixture.componentRef.setInput('balance', balance);
     await fixture.whenStable();
     return fixture;
@@ -80,6 +81,24 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     expect(message).toContain('«Documento soporte»');
   });
 
+  it('estimada y ya pagado el neto: lo que queda es la retención', async () => {
+    get.and.returnValue(of(notice({ status: 'estimated', only_withholding_left: true })));
+    const message = text(await render(107000));
+    expect(message).toContain('lo que queda corresponde a esa retención, no al proveedor');
+    expect(message).not.toContain('El valor propuesto');
+  });
+
+  it('tardía: dice si este pago la descuenta', async () => {
+    get.and.returnValue(of(notice({ status: 'late' })));
+    const fixture = await render();
+    expect(text(fixture)).toContain('se descuenta sola la retención pendiente de esta compra: $107000');
+    fixture.componentRef.setInput('balance', 50000);
+    await fixture.whenStable();
+    expect(text(fixture)).toContain('mayor que el saldo. Este pago no la descuenta');
+    get.and.returnValue(of(notice({ status: 'late', amount: 0 })));
+    expect(text(await render())).toContain('falta la UVT del año');
+  });
+
   it('distingue «falló» de «no hay retención»', async () => {
     get.and.returnValue(throwError(() => ({ status: 500 })));
     expect(text(await render())).toContain('No pudimos confirmar la retención');
@@ -89,10 +108,10 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
 
   it('una respuesta vieja no reemplaza a la de otra compra', async () => {
     const old = new Subject<PurchaseWithholdingNotice>();
-    get.and.callFake((id: number) => (id === 3 ? old : of(notice({ amount: 5 }))));
+    get.and.callFake((_source: string, id: number) => (id === 3 ? old : of(notice({ amount: 5 }))));
     const fixture = await render();
     expect(text(fixture)).toBe('');
-    fixture.componentRef.setInput('purchaseOrderId', 4);
+    fixture.componentRef.setInput('sourceId', 4);
     await fixture.whenStable();
     old.next(notice({}));
     await fixture.whenStable();
@@ -108,13 +127,19 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
       return fixture;
     };
     const purchase = await open('purchase_order');
-    expect(get).toHaveBeenCalledOnceWith(3);
+    expect(get).toHaveBeenCalledOnceWith('purchase_order', 3);
     expect(text(purchase)).toContain('págale $2273000 al proveedor');
     expect(purchase.componentInstance.form.value.amount).toBe(2380000);
 
-    // La del documento soporte ya viene neta.
+    // La del documento soporte ya viene neta, pero no descuenta lo pagado en la orden.
     get.calls.reset();
-    expect(text(await open('support_document'))).toBe('');
+    get.and.returnValue(of(notice({ status: 'paid_on_order', amount: 2273000 })));
+    expect(text(await open('support_document'))).toContain('ya se pagaron $2273000 en la orden');
+    expect(get).toHaveBeenCalledOnceWith('support_document', 3);
+
+    // Las que no son de una compra no consultan nada.
+    get.calls.reset();
+    expect(text(await open('expense'))).toBe('');
     expect(get).not.toHaveBeenCalled();
   });
 });

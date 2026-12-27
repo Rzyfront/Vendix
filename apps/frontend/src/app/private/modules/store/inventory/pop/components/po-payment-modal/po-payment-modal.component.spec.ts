@@ -87,7 +87,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     aiScanJobsStub.resume.and.returnValue(null);
     getPurchaseNotice = jasmine
       .createSpy('getPurchaseNotice')
-      .and.returnValue(of({ status: 'none', amount: 0, paid_on_document: 0, has_adjustments: false }));
+      .and.returnValue(of({ status: 'none', amount: 0, paid_on_document: 0, has_adjustments: false, only_withholding_left: false }));
     TestBed.configureTestingModule({
       imports: [PoPaymentModalComponent],
       providers: [
@@ -167,7 +167,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     expect(notice()).toBe('');
     expect(getPurchaseNotice).not.toHaveBeenCalled();
     getPurchaseNotice.and.returnValue(
-      of({ status: 'practiced', amount: 107, paid_on_document: 0, has_adjustments: false }),
+      of({ status: 'practiced', amount: 107, paid_on_document: 0, has_adjustments: false, only_withholding_left: false }),
     );
     setMode('partial');
     fixture.detectChanges();
@@ -176,7 +176,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     component.setView('pay');
     fixture.detectChanges();
     fixture.detectChanges();
-    expect(getPurchaseNotice).toHaveBeenCalledWith(1);
+    expect(getPurchaseNotice).toHaveBeenCalledWith('purchase_order', 1);
     expect(notice()).toContain('págale $893.00');
     expect(component.amountValue()).toBe(1000);
     expect(component.isPayValid()).toBeTrue();
@@ -777,7 +777,7 @@ describe('PoPaymentModalComponent — pago por cuota (QUI-714)', () => {
           provide: WithholdingTaxService,
           useValue: {
             getPurchaseNotice: () =>
-              of({ status: 'none', amount: 0, paid_on_document: 0, has_adjustments: false }),
+              of({ status: 'none', amount: 0, paid_on_document: 0, has_adjustments: false, only_withholding_left: false }),
           },
         },
         { provide: AiScanJobService, useValue: aiScanJobsStub },

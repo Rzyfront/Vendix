@@ -60,10 +60,11 @@ import {
             </div>
           </div>
 
-          <!-- QUI-1422: solo avisa; la cuenta del documento soporte ya viene neta -->
-          @if (isOpen() && payableData.source_type === 'purchase_order') {
+          <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
+          @if (isOpen()) {
             <app-purchase-withholding-notice
-              [purchaseOrderId]="payableData.source_id"
+              [source]="payableData.source_type"
+              [sourceId]="payableData.source_id"
               [balance]="payableData.balance"
             />
           }

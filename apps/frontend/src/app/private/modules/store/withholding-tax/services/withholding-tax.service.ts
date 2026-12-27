@@ -6,6 +6,7 @@ import { environment } from '../../../../../../environments/environment';
 import {
   PreviewWithholdingRequest,
   WithholdingPreviewResult,
+  PurchaseNoticeSource,
   PurchaseWithholdingNotice,
   CreateConceptDto,
   UpdateConceptDto,
@@ -58,10 +59,14 @@ export class WithholdingTaxService {
   }
 
   /** QUI-1422 — retención de una compra, para avisarla al pagar. */
-  getPurchaseNotice(purchaseOrderId: number): Observable<PurchaseWithholdingNotice> {
+  getPurchaseNotice(
+    source: PurchaseNoticeSource,
+    sourceId: number,
+  ): Observable<PurchaseWithholdingNotice> {
+    const path = source === 'support_document' ? 'support-document-notice' : 'purchase-notice';
     return this.http
       .get<{ data: PurchaseWithholdingNotice }>(
-        `${this.apiUrl}/store/withholding-tax/purchase-notice/${purchaseOrderId}`,
+        `${this.apiUrl}/store/withholding-tax/${path}/${sourceId}`,
       )
       .pipe(map((res) => res.data));
   }

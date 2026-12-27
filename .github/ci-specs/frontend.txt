@@ -324,6 +324,7 @@
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
+**/organization/accounting/pages/payables/payables.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
 **/organization/inventory/pages/adjustments/**/*.spec.ts
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts

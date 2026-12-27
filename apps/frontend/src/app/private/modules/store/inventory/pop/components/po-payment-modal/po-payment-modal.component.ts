@@ -171,7 +171,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
       <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
       @if (showWithholdingNotice()) {
         <app-purchase-withholding-notice
-          [purchaseOrderId]="order()?.id ?? null"
+          [sourceId]="order()?.id ?? null"
           [balance]="remaining()"
         />
       }

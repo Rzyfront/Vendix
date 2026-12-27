@@ -19,6 +19,10 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { OrgCarteraService } from '../../services/org-cartera.service';
+import {
+  PurchaseNoticeLoader,
+  PurchaseWithholdingNoticeComponent,
+} from '../../../../store/withholding-tax/components/purchase-withholding-notice.component';
 import { carteraOriginLabel } from '../../../../store/accounting/components/shared/cartera-origin.label';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
@@ -75,6 +79,7 @@ import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accoun
     SelectorComponent,
     TextareaComponent,
     IconComponent,
+    PurchaseWithholdingNoticeComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -353,6 +358,16 @@ import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accoun
               </div>
             </div>
 
+            <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
+            @if (is_payment_modal_open()) {
+              <app-purchase-withholding-notice
+                [source]="payableData.source_type"
+                [sourceId]="payableData.source_id"
+                [balance]="payableData.balance"
+                [load]="loadPurchaseNotice"
+              />
+            }
+
             <form [formGroup]="payment_form" class="space-y-4">
               <app-input
                 label="Monto del Pago"
@@ -427,6 +442,10 @@ export class OrgPayablesComponent {
   private readonly storeId = toSignal(this.route.queryParamMap, {
     initialValue: this.route.snapshot.queryParamMap,
   });
+
+  /** El aviso se pide para la misma tienda en la que se registra el pago. */
+  readonly loadPurchaseNotice: PurchaseNoticeLoader = (source, sourceId) =>
+    this.service.getPurchaseNotice(source, sourceId, this.currentStoreId());
 
   private currentStoreId(): string | null {
     return this.storeId().get('store_id');
