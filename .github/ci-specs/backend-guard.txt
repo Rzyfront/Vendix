@@ -42,6 +42,7 @@ src/domains/auth/auth.service.spec.ts
 src/domains/auth/auth.service.start-menu.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
 src/domains/auth/cashier-kitchen-print-mark.spec.ts
+src/domains/auth/environment-switch.enterable-stores.spec.ts
 src/domains/auth/fin-accesos-permissions.spec.ts
 src/domains/auth/imports-permissions.spec.ts
 src/domains/auth/mcp-connections-permission.spec.ts
