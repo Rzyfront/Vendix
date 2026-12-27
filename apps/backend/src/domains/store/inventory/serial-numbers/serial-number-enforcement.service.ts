@@ -157,6 +157,32 @@ export class SerialNumberEnforcementService {
     }
   }
 
+  /**
+   * Seriales escritos al recibir una compra: exactamente uno por unidad. Devuelve
+   * los que se registran, limpios. `SERIAL_REQUIRED_001` si faltan o sobran.
+   */
+  async requireTypedSerials(
+    product_id: number,
+    requested_qty: number,
+    serial_numbers: string[] | undefined,
+    tx?: Prisma.TransactionClient,
+  ): Promise<string[]> {
+    const typed = this.serials.cleanTypedSerials(serial_numbers);
+    if (typed.length !== requested_qty) {
+      throw new VendixHttpException(
+        ErrorCodes.SERIAL_REQUIRED_001,
+        await this.serialCountMessage(
+          product_id,
+          requested_qty,
+          typed.length,
+          tx,
+        ),
+        { product_id, requested_qty, provided_count: typed.length },
+      );
+    }
+    return typed;
+  }
+
   /** Qué producto y cuántos números de serie faltan (o sobran), en español. */
   private async serialCountMessage(
     product_id: number,

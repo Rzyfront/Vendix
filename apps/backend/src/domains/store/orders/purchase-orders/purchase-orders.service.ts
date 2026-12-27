@@ -26,7 +26,10 @@ import {
 import { matchBulkPurchaseLines } from './purchase-order-bulk-lines.util';
 import { loadBulkPurchaseContext } from './purchase-order-bulk-context';
 import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
-import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
+import {
+  ReceiptNoteItem,
+  ReceivePurchaseOrderDto,
+} from './dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
 import {
   lockPurchaseOrderReceipt,
@@ -7131,7 +7134,8 @@ export class PurchaseOrdersService {
             // For serialized products, every received unit must exist as a real
             // `in_stock` pool row at this location. We populate exactly
             // `stockQtyReceived` rows (the minimum-stock-unit count that
-            // updateStock added to quantity_on_hand) using the provided serials,
+            // updateStock added to quantity_on_hand) using the serials typed on
+            // the remisión (`receipt_serial_ids`) or provided here,
             // auto-generating unique placeholders for any shortfall so the pool
             // stays in strict parity with stock-on-hand. No-op for products that
             // do not require serial numbers.
@@ -7160,6 +7164,7 @@ export class PurchaseOrdersService {
                 receiptUnitCost,
                 stockQtyReceived,
                 tx,
+                (item as ReceiptNoteItem).receipt_serial_ids,
               );
 
               // Validate parity at item close (count in_stock serials vs on-hand).
