@@ -16133,10 +16133,10 @@ export class AutoEntryService {
       });
     }
 
-    const bearer =
-      data.loss_bearer === 'sender'
-        ? (from_store_id ?? to_store_id)
-        : (to_store_id ?? from_store_id);
+    // Una bodega central no es de ninguna tienda: lo que asume es gasto de la
+    // organización, nunca de la tienda del otro lado. Con contabilidad por
+    // tienda no hay libros donde ponerlo (tampoco su traslado) y no se registra.
+    const bearer = data.loss_bearer === 'sender' ? from_store_id : to_store_id;
     if (
       !(await this.fiscal_gate.isSubflowEnabled(
         organization_id,
@@ -16149,6 +16149,17 @@ export class AutoEntryService {
       );
       return null;
     }
+
+    // Las líneas heredan la tienda de la cabecera: en los libros de la
+    // organización, si la mercancía estaba en una bodega central, el asiento va
+    // sin tienda y solo el gasto lleva la de quien lo asume.
+    const holder = lost ? from_store_id : to_store_id;
+    const header_store_id =
+      holder == null &&
+      (await this.fiscal_scope_service.getFiscalScope(organization_id)) ===
+        'ORGANIZATION'
+        ? undefined
+        : bearer;
 
     const post = async () => {
       const [expense, inventory] = await Promise.all([
@@ -16179,13 +16190,13 @@ export class AutoEntryService {
       const expense_line = expense && { ...expense, store_id: bearer };
       const inventory_line = inventory && {
         ...inventory,
-        store_id: (lost ? from_store_id : to_store_id) ?? bearer,
+        store_id: holder ?? header_store_id,
       };
       return this.createAutoEntry({
         source_type: lost ? 'stock_transfer.lost' : 'stock_transfer.recovered',
         source_id: data.event_id,
         organization_id,
-        store_id: bearer,
+        store_id: header_store_id,
         description: lost
           ? `Pérdida en el traslado ${data.transfer_number}`
           : `Llegó lo que se había perdido en el traslado ${data.transfer_number}`,
@@ -16196,7 +16207,6 @@ export class AutoEntryService {
         user_id: data.user_id,
       });
     };
-    if (bearer == null) return post();
     // Quien decide puede estar en la otra tienda o en la organización: las
     // cuentas y el período se leen en la tienda que asume la pérdida.
     return RequestContextService.runIsolated(

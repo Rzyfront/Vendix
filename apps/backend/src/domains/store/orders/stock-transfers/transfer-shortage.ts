@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import type { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import {
+  transferArrivalCosts,
   transferExitCosts,
   transferExitReason,
   transferReturnReason,
@@ -55,6 +56,8 @@ export interface ShortageDecision {
   serial_numbers?: string[];
   /** Pendiente que veía la persona: si cambió, alguien más ya registró algo. */
   expected_pending?: number;
+  /** Reenviado que veía: un envío de ajuste no siempre cambia el pendiente. */
+  expected_resent?: number;
 }
 
 export interface ResendItem {
@@ -64,6 +67,8 @@ export interface ResendItem {
   missing_were: ResendOrigin;
   reason?: string;
   serial_numbers?: string[];
+  /** Lo que le pedían cuando abrió la pantalla. */
+  expected_requested?: number;
 }
 
 export interface RecoverItem {
@@ -71,6 +76,8 @@ export interface RecoverItem {
   event_id: number;
   quantity: number;
   serial_numbers?: string[];
+  /** Lo que quedaba por llegar de esa pérdida cuando abrió la pantalla. */
+  expected_outstanding?: number;
 }
 
 /** Pérdida, o pérdida que apareció, que falta llevar a la contabilidad. */
@@ -105,14 +112,21 @@ const assertUnits = (quantity: number): void => {
 };
 
 /** Dos personas a la vez: la segunda decide sobre un saldo que ya cambió. */
-export function assertExpectedPending(
-  line: Parameters<typeof pendingQuantity>[0],
-  expected?: number | null,
-): void {
-  if (expected == null || expected === pendingQuantity(line)) return;
+function assertSeen(current: number, expected?: number | null): void {
+  if (expected == null || expected === current) return;
   throw new ConflictException(
     'Otra persona acaba de registrar algo en este traslado: actualiza y revisa lo que falta antes de continuar',
   );
+}
+
+export function assertExpectedLine(
+  line: Parameters<typeof pendingQuantity>[0] & {
+    quantity_resent?: number | null;
+  },
+  seen: { expected_pending?: number | null; expected_resent?: number | null },
+): void {
+  assertSeen(pendingQuantity(line), seen.expected_pending);
+  assertSeen(num(line.quantity_resent), seen.expected_resent);
 }
 
 /**
@@ -411,7 +425,7 @@ export async function applyShortageDecisions(
   for (const decision of decisions) {
     assertUnits(decision.quantity);
     const line = lineById(transfer, decision.id);
-    assertExpectedPending(line, decision.expected_pending);
+    assertExpectedLine(line, decision);
     const total = (decided.get(line.id) ?? 0) + decision.quantity;
     if (total > pendingQuantity(line)) {
       throw new BadRequestException(
@@ -576,6 +590,7 @@ export async function applyResend(
         `Ya no te piden ${item.quantity} unidad(es) de la línea #${line.id}: actualiza el traslado`,
       );
     }
+    assertSeen(num(line.quantity_resend_requested), item.expected_requested);
   }
 
   const replaced = items.filter((item) => item.missing_were === 'lost');
@@ -660,7 +675,7 @@ export async function applyResend(
       quantity,
       item.serial_numbers?.length
         ? item.serial_numbers
-        : await requestedSerials(tx, line, quantity),
+        : await requestedSerials(tx, transfer, line, quantity),
     );
     const loss = await recordTransferEvent(tx, {
       ...base,
@@ -718,15 +733,27 @@ export async function applyResend(
   };
 }
 
-/** Los que señaló el destino al pedirlos de nuevo. */
-async function requestedSerials(tx: any, line: any, quantity: number) {
+/** Los que señaló el destino al pedirlos de nuevo y siguen sin darse por perdidos. */
+async function requestedSerials(
+  tx: any,
+  transfer: any,
+  line: any,
+  quantity: number,
+) {
   const request = await tx.stock_transfer_events.findFirst({
     where: { stock_transfer_item_id: line.id, event_type: 'resend_requested' },
     orderBy: { id: 'desc' },
     select: { serial_numbers: true },
   });
-  const serials: string[] = request?.serial_numbers ?? [];
-  return serials.length === quantity ? serials : [];
+  const asked: string[] = request?.serial_numbers ?? [];
+  if (asked.length < quantity) return [];
+  const left = await tx.inventory_serial_numbers.findMany({
+    where: { ...serialWhere(transfer, line), serial_number: { in: asked } },
+    select: { serial_number: true },
+  });
+  return left.length === quantity
+    ? left.map((serial: any) => serial.serial_number)
+    : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -762,6 +789,7 @@ export async function applyRecovery(
         `De esa pérdida solo quedan ${outstanding} unidad(es) por llegar: actualiza el traslado`,
       );
     }
+    assertSeen(outstanding, item.expected_outstanding);
     const line = lineById(transfer, loss.stock_transfer_item_id);
     const lost: string[] = loss.serial_numbers ?? [];
     const serial_numbers = [...new Set(item.serial_numbers ?? [])];
@@ -793,6 +821,13 @@ export async function applyRecovery(
     }
 
     const unit_cost = num(loss.unit_cost);
+    const arrival = await transferArrivalCosts(
+      tx,
+      line,
+      transfer.to_location_id,
+      item.quantity,
+      unit_cost,
+    );
     await inStore(ctx.to_store_id, () =>
       stock.updateStock(
         {
@@ -806,7 +841,7 @@ export async function applyRecovery(
           create_movement: true,
           from_location_id: transfer.from_location_id,
           to_location_id: transfer.to_location_id,
-          movement_unit_cost: unit_cost,
+          ...arrival,
         },
         tx,
       ),

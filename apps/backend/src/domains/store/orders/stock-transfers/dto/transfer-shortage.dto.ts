@@ -50,10 +50,17 @@ export class ShortageDecisionDto {
   @IsString({ each: true })
   serial_numbers?: string[];
 
-  @IsOptional()
+  /**
+   * Pendiente y reenviado que veía la persona. Obligatorios: sin ellos, repetir
+   * la petición registraría dos veces la misma pérdida.
+   */
   @IsInt()
   @Min(0)
-  expected_pending?: number;
+  expected_pending!: number;
+
+  @IsInt()
+  @Min(0)
+  expected_resent!: number;
 }
 
 export class ResolveShortagesDto {
@@ -88,6 +95,11 @@ export class ResendItemDto {
   @ArrayMaxSize(1000)
   @IsString({ each: true })
   serial_numbers?: string[];
+
+  /** Lo que le pedían cuando abrió la pantalla. */
+  @IsInt()
+  @Min(0)
+  expected_requested!: number;
 }
 
 export class ResendShortageDto {
@@ -114,6 +126,11 @@ export class RecoverItemDto {
   @ArrayMaxSize(1000)
   @IsString({ each: true })
   serial_numbers?: string[];
+
+  /** Lo que quedaba por llegar de esa pérdida cuando abrió la pantalla. */
+  @IsInt()
+  @Min(0)
+  expected_outstanding!: number;
 }
 
 export class RecoverLossDto {

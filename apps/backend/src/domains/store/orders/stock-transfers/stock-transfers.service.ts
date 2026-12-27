@@ -57,13 +57,15 @@ import {
 } from './transfer-advanced-options';
 import {
   endedPartiallyReceived,
+  transferArrivalCosts,
   transferExitCosts,
+  transferReceiptReason,
   transferExitReason,
   transferCostForAccounting,
   transferUnitCost,
 } from './transfer-cost';
 import {
-  assertExpectedPending,
+  assertExpectedLine,
   clampResendRequest,
   recordCancelledReturn,
   recordTransferEvent,
@@ -577,7 +579,7 @@ export class StockTransfersService {
             location_id: stockTransfer.to_location_id,
             quantity_change: item.quantity,
             movement_type: 'transfer',
-            reason: `Stock transfer ${stockTransfer.transfer_number} - destination`,
+            reason: transferReceiptReason.store(stockTransfer.transfer_number),
             user_id: context?.user_id,
             create_movement: true,
             from_location_id: stockTransfer.from_location_id,
@@ -1192,7 +1194,7 @@ export class StockTransfersService {
               location_id: stockTransfer.to_location_id as number,
               quantity_change: entry.quantity_dispatched,
               movement_type: 'transfer',
-              reason: `Stock transfer ${stockTransfer.transfer_number} - destination`,
+              reason: transferReceiptReason.store(stockTransfer.transfer_number),
               user_id: context?.user_id,
               create_movement: true,
               from_location_id: stockTransfer.from_location_id,
@@ -1382,7 +1384,7 @@ export class StockTransfersService {
             `La cantidad recibida de la línea #${received.id} debe ser un entero mayor o igual a cero`,
           );
         }
-        assertExpectedPending(line, received.expected_pending);
+        assertExpectedLine(line, received);
         const pending = pendingQuantity(line);
         if (received.quantity_received > pending) {
           throw new BadRequestException(
@@ -1444,6 +1446,17 @@ export class StockTransfersService {
             Number(source.cost_snapshot?.unit_cost || 0) || unitCost;
         }
 
+        // Lo repuesto pudo salir a otro costo: no pisa el de lo ya recibido.
+        const arrival =
+          Number(line.quantity_replaced ?? 0) > 0
+            ? await transferArrivalCosts(
+                tx,
+                line,
+                stockTransfer.to_location_id as number,
+                entry.quantity,
+                unitCost,
+              )
+            : { unit_cost: unitCost };
         await this.stockLevelManager.updateStock(
           {
             product_id: line.product_id,
@@ -1451,12 +1464,12 @@ export class StockTransfersService {
             location_id: stockTransfer.to_location_id as number,
             quantity_change: entry.quantity,
             movement_type: 'transfer',
-            reason: `Stock transfer ${stockTransfer.transfer_number} - destination`,
+            reason: transferReceiptReason.store(stockTransfer.transfer_number),
             user_id: context?.user_id,
             create_movement: true,
             from_location_id: stockTransfer.from_location_id,
             to_location_id: stockTransfer.to_location_id ?? undefined,
-            unit_cost: unitCost,
+            ...arrival,
           },
           tx,
         );

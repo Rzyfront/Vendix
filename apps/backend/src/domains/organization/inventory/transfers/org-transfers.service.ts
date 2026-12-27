@@ -48,7 +48,9 @@ import {
 import {
   endedPartiallyReceived,
   receivedForEntry,
+  transferArrivalCosts,
   transferExitCosts,
+  transferReceiptReason,
   transferExitReason,
   transferCostForAccounting,
   transferUnitCost,
@@ -57,7 +59,7 @@ import {
   applyRecovery,
   applyResend,
   applyShortageDecisions,
-  assertExpectedPending,
+  assertExpectedLine,
   clampResendRequest,
   isShortageOpen,
   LOSS_BEARERS,
@@ -1215,7 +1217,9 @@ export class OrgTransfersService {
               location_id: transfer.to_location_id as number,
               quantity_change: entry.quantity_dispatched,
               movement_type: 'transfer',
-              reason: `Transfer ${transfer.transfer_number} received`,
+              reason: transferReceiptReason.organization(
+                transfer.transfer_number,
+              ),
               user_id,
               create_movement: true,
               from_location_id: transfer.from_location_id,
@@ -1346,7 +1350,7 @@ export class OrgTransfersService {
             `Item ${received.stock_transfer_item_id} does not belong to transfer ${id}`,
           );
         }
-        assertExpectedPending(line, received.expected_pending);
+        assertExpectedLine(line, received);
         const pending = pendingQuantity(line);
         if (received.quantity_received > pending) {
           throw new BadRequestException(
@@ -1357,6 +1361,13 @@ export class OrgTransfersService {
           line,
           quantity: Number(received.quantity_received),
         });
+      }
+
+      // Lo que vio la persona se compara antes de sumar lo recibido: si no llegó
+      // nada, `items` puede venir vacío y nadie más lo revisaría.
+      for (const decision of shortages) {
+        const line = linesById.get(decision.id);
+        if (line) assertExpectedLine(line, decision);
       }
 
       const toReceive = normalized.filter((entry) => entry.quantity > 0);
@@ -1416,6 +1427,17 @@ export class OrgTransfersService {
             Number(source.cost_snapshot?.unit_cost || 0) || unitCost;
         }
 
+        // Lo repuesto pudo salir a otro costo: no pisa el de lo ya recibido.
+        const arrival =
+          Number(line.quantity_replaced ?? 0) > 0
+            ? await transferArrivalCosts(
+                tx,
+                line,
+                transfer.to_location_id as number,
+                entry.quantity,
+                unitCost,
+              )
+            : { unit_cost: unitCost };
         await this.stockLevelManager.updateStock(
           {
             product_id: line.product_id,
@@ -1423,12 +1445,14 @@ export class OrgTransfersService {
             location_id: transfer.to_location_id as number,
             quantity_change: entry.quantity,
             movement_type: 'transfer',
-            reason: `Transfer ${transfer.transfer_number} received`,
+            reason: transferReceiptReason.organization(
+              transfer.transfer_number,
+            ),
             user_id,
             create_movement: true,
             from_location_id: transfer.from_location_id,
             to_location_id: transfer.to_location_id ?? undefined,
-            unit_cost: unitCost,
+            ...arrival,
           },
           tx,
         );
@@ -1489,8 +1513,9 @@ export class OrgTransfersService {
             this.shortageContext(tx, transfer, scope, user_id),
             shortages.map((decision) => ({
               ...decision,
-              // El saldo que vio la persona ya se comparó en la recepción.
+              // Ya se comparó arriba, antes de sumar lo recibido.
               expected_pending: undefined,
+              expected_resent: undefined,
             })),
           )
         : { bookings: [], resend_requested: 0 };

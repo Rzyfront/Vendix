@@ -1,3 +1,5 @@
+import { lockStockLevel } from '../../inventory/shared/helpers/stock-lock.helper';
+
 /**
  * Costo con el que un traslado salió del origen (QUI-1400).
  *
@@ -14,6 +16,14 @@ export const transferExitReason = {
     `Transfer ${transfer_number} - source`,
   organizationDispatch: (transfer_number: string) =>
     `Transfer ${transfer_number} dispatched`,
+};
+
+/** Motivo con el que entra al destino lo que llega en una recepción. */
+export const transferReceiptReason = {
+  store: (transfer_number: string) =>
+    `Stock transfer ${transfer_number} - destination`,
+  organization: (transfer_number: string) =>
+    `Transfer ${transfer_number} received`,
 };
 
 /** Motivo con el que vuelve al origen lo que nunca salió (QUI-1452). */
@@ -42,6 +52,9 @@ const lineKey = (line: TransferCostLine) =>
   `${line.product_id}:${line.product_variant_id ?? ''}`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const isReplaced = (line: TransferCostLine) =>
+  Number(line.quantity_replaced ?? 0) > 0;
 
 /**
  * Lee en una sola consulta el costo con el que salieron todas las líneas. La
@@ -86,10 +99,10 @@ export async function transferExitCosts(
     total.cost += Number(exit.total_cost || 0);
     totals.set(lineKey(exit), total);
   }
-  // Con unidades repuestas hubo dos salidas, quizá a costos distintos. Lo perdido
-  // y lo devuelto ya se registró a su propio costo: se resta, para que lo que
-  // llega valga exactamente lo que queda de lo que salió.
-  if (lines.some((line) => Number(line.quantity_replaced ?? 0) > 0)) {
+  // Con unidades repuestas hubo dos salidas, quizá a costos distintos. Lo ya
+  // recibido, perdido o devuelto se registró a su propio costo: se resta, y lo
+  // que sigue en camino vale exactamente lo que queda de lo que salió.
+  if (lines.some(isReplaced)) {
     for (const gone of await settledTransferCosts(client, transfer, lines)) {
       const total = totals.get(lineKey(gone));
       if (!total) continue;
@@ -103,7 +116,7 @@ export async function transferExitCosts(
   return costs;
 }
 
-/** Unidades que salieron y ya no van a llegar por la recepción, con su costo. */
+/** Unidades que salieron y ya no están en camino, con su costo. */
 async function settledTransferCosts(
   client: any,
   transfer: TransferCostSource,
@@ -119,20 +132,10 @@ async function settledTransferCosts(
       },
     },
   });
-  const returns = await client.inventory_transactions.findMany({
-    where: {
-      organization_id: transfer.organization_id,
-      product_id: { in: [...new Set(lines.map((line) => line.product_id))] },
-      quantity_change: { gt: 0 },
-      notes: transferReturnReason(transfer.transfer_number),
-    },
-    select: {
-      product_id: true,
-      product_variant_id: true,
-      quantity_change: true,
-      total_cost: true,
-    },
-  });
+  const entries = await transferEntries(client, transfer, lines, [
+    transferReturnReason(transfer.transfer_number),
+    ...receiptReasons(transfer),
+  ]);
   return [
     ...losses
       .filter((loss: any) => loss.stock_transfer_items)
@@ -141,13 +144,79 @@ async function settledTransferCosts(
         units: loss.quantity,
         cost: loss.quantity * Number(loss.unit_cost || 0),
       })),
-    ...returns.map((entry: any) => ({
-      product_id: entry.product_id,
-      product_variant_id: entry.product_variant_id,
-      units: entry.quantity_change,
-      cost: Number(entry.total_cost || 0),
-    })),
+    ...entries,
   ];
+}
+
+const receiptReasons = (transfer: TransferCostSource) =>
+  Object.values(transferReceiptReason).map((reason) =>
+    reason(transfer.transfer_number),
+  );
+
+/** Entradas de inventario del traslado con esos motivos, a su propio costo. */
+async function transferEntries(
+  client: any,
+  transfer: TransferCostSource,
+  lines: TransferCostLine[],
+  reasons: string[],
+): Promise<Array<TransferCostLine & { units: number; cost: number }>> {
+  const entries = await client.inventory_transactions.findMany({
+    where: {
+      organization_id: transfer.organization_id,
+      ...(transfer.created_at && {
+        created_at: { gte: new Date(transfer.created_at.getTime() - DAY_MS) },
+      }),
+      product_id: { in: [...new Set(lines.map((line) => line.product_id))] },
+      quantity_change: { gt: 0 },
+      notes: { in: reasons },
+    },
+    select: {
+      product_id: true,
+      product_variant_id: true,
+      quantity_change: true,
+      total_cost: true,
+    },
+  });
+  return entries.map((entry: any) => ({
+    product_id: entry.product_id,
+    product_variant_id: entry.product_variant_id,
+    units: entry.quantity_change,
+    cost: Number(entry.total_cost || 0),
+  }));
+}
+
+/**
+ * Costos con los que entra al destino algo que puede valer distinto de lo que ya
+ * hay (unidades repuestas, o perdidas que aparecieron). El movimiento lleva su
+ * costo real y las existencias quedan al promedio: su valor sube exactamente lo
+ * que dice el asiento.
+ */
+export async function transferArrivalCosts(
+  tx: any,
+  line: TransferCostLine,
+  location_id: number,
+  quantity: number,
+  movement_unit_cost: number,
+): Promise<{ unit_cost?: number; movement_unit_cost: number }> {
+  if (!(movement_unit_cost > 0)) return { movement_unit_cost };
+  const identity = {
+    product_id: line.product_id,
+    product_variant_id: line.product_variant_id ?? null,
+    location_id,
+  };
+  // El promedio parte del saldo: se lee con la fila bloqueada.
+  await lockStockLevel(tx, identity);
+  const level = await tx.stock_levels.findFirst({
+    where: identity,
+    select: { quantity_on_hand: true, cost_per_unit: true },
+  });
+  const onHand = Math.max(0, Number(level?.quantity_on_hand ?? 0));
+  const current = Number(level?.cost_per_unit ?? 0) || movement_unit_cost;
+  return {
+    unit_cost:
+      (onHand * current + quantity * movement_unit_cost) / (onHand + quantity),
+    movement_unit_cost,
+  };
 }
 
 /**
@@ -193,7 +262,11 @@ export const receivedForEntry = (line: {
 }): number =>
   Number(line.quantity_received ?? 0) - Number(line.quantity_recovered ?? 0);
 
-/** Valor de lo que llegó al destino, al costo con el que salió del origen. */
+/**
+ * Valor de lo que llegó al destino, al costo con el que salió del origen. Con
+ * unidades repuestas cada recepción pudo entrar a un costo distinto: vale lo que
+ * suman sus entradas.
+ */
 export async function transferReceivedCost(
   client: any,
   transfer: TransferCostSource & {
@@ -209,6 +282,27 @@ export async function transferReceivedCost(
     (line) => receivedForEntry(line) > 0,
   );
   const exitCosts = await transferExitCosts(client, transfer, received);
+  const replaced = received.filter(isReplaced);
+  if (replaced.length > 0) {
+    const totals = new Map<string, { units: number; cost: number }>();
+    for (const entry of await transferEntries(
+      client,
+      transfer,
+      replaced,
+      receiptReasons(transfer),
+    )) {
+      const total = totals.get(lineKey(entry)) ?? { units: 0, cost: 0 };
+      total.units += entry.units;
+      total.cost += entry.cost;
+      totals.set(lineKey(entry), total);
+    }
+    for (const line of replaced) {
+      const total = totals.get(lineKey(line));
+      if (total && total.cost > 0) {
+        exitCosts.set(lineKey(line), total.cost / total.units);
+      }
+    }
+  }
   let total = 0;
   for (const line of received) {
     total +=
