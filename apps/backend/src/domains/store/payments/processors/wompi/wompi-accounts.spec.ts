@@ -121,6 +121,7 @@ describe('Cuentas de Wompi de una tienda (QUI-1405)', () => {
     await processor.refundPayment(PAID.id, 200000);
     expect(clients.get('pub_test_a')!.voidTransaction).toHaveBeenCalledTimes(1);
     expect(clients.get('pub_test_b')!.voidTransaction).not.toHaveBeenCalled();
+    expect(clients.get('pub_test_b')!.getTransactionsByReference).toHaveBeenCalledTimes(1);
   });
 
   it('desconectada no prepara cobros, aunque el método haya quedado en otro estado', async () => {

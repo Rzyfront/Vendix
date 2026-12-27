@@ -1857,8 +1857,12 @@ export class PosPaymentService {
               : result?.message,
           } satisfies PosSalePaymentResponse;
         }), catchError((error: unknown) => {
+          const { errorCode, userMessage } = parseApiError(error);
           const wrapped = new Error(
-            `La orden tiene el cobro digital #${paymentId} reservado, pero no pudimos confirmar su resultado. Puedes reintentar Cobrar: se retomará ese mismo pago, sin crear otro. Si persiste, consulta el detalle de la orden antes de cobrar por otro medio.`,
+            // It may still be paid: retrying right away is not the way out (QUI-1405).
+            errorCode === 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001'
+              ? userMessage
+              : `La orden tiene el cobro digital #${paymentId} reservado, pero no pudimos confirmar su resultado. Puedes reintentar Cobrar: se retomará ese mismo pago, sin crear otro. Si persiste, consulta el detalle de la orden antes de cobrar por otro medio.`,
           ) as Error & { cause: unknown };
           wrapped.cause = error;
           return throwError(() => wrapped);

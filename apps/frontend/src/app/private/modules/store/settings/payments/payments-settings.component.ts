@@ -1173,7 +1173,10 @@ onSearchChange(term: string): void {
       .subscribe({
         next: (all) => {
           const gateway = all.find((one) => one.gateway === type);
-          if (!gateway) return;
+          if (!gateway) {
+            this.toast_service.error('Esta pasarela de pago no está disponible.');
+            return;
+          }
           this.gateway.set(gateway);
           this.show_gateway_modal.set(true);
         },

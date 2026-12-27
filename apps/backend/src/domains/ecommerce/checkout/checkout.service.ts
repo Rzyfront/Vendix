@@ -70,8 +70,7 @@ import { Logger, BadRequestException, NotFoundException } from '@nestjs/common';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { isValuelessOrder } from '../../store/orders/order-flow/order-action-policy.util';
 import {
-  type WompiLookup,
-  startedInPreviousAccount,
+  assertNotPaidInPreviousAccount,
   wompiAccounts,
   wompiLookup,
 } from '../../store/payments/processors/wompi/wompi-accounts';
@@ -4978,13 +4977,12 @@ export class CheckoutService {
 
     let reference: string;
     if (existingPayment?.gateway_reference) {
-      const accounts = wompiAccounts(wompiMethod.custom_config, this.paymentEncryption);
-      if (startedInPreviousAccount(accounts, existingPayment.created_at)) {
-        await this.assertNotPaidInPreviousAccount(
-          wompiLookup(this.wompiClientFactory, `store-${storeId}`, accounts),
-          existingPayment.gateway_reference,
-        );
-      }
+      await assertNotPaidInPreviousAccount(
+        this.wompiClientFactory,
+        `store-${storeId}`,
+        wompiAccounts(wompiMethod.custom_config, this.paymentEncryption),
+        existingPayment,
+      );
       // Reuse — don't overwrite. The widget + webhook + force-confirm will
       // all key off this same reference.
       reference = existingPayment.gateway_reference;
@@ -5033,33 +5031,6 @@ export class CheckoutService {
       accept_personal_auth: tokens.personal_auth_token,
       customer_email: dto.customer_email || '',
     };
-  }
-
-  /**
-   * QUI-1405 — the store connected another Wompi account after this payment
-   * started. The new account does not know its reference, so the widget would
-   * charge again what the customer's bank may still approve in the previous one.
-   */
-  private async assertNotPaidInPreviousAccount(
-    client: WompiLookup,
-    reference: string,
-  ): Promise<void> {
-    let statuses: string[];
-    try {
-      const found = await client.getTransactionsByReference(reference);
-      statuses = (found?.data ?? []).map(({ status }) => String(status));
-    } catch (error) {
-      this.logger.warn(
-        `prepareWompiPayment: could not check ${reference}: ${(error as Error).message}`,
-      );
-      throw new VendixHttpException(
-        ErrorCodes.PAY_GATEWAY_CHARGE_IN_PROGRESS_001,
-        'No pudimos verificar si tu pago anterior ya se hizo. Vuelve a intentar en un momento.',
-      );
-    }
-    if (statuses.some((status) => ['PENDING', 'APPROVED'].includes(status))) {
-      throw new VendixHttpException(ErrorCodes.PAY_GATEWAY_CHARGE_IN_PROGRESS_001);
-    }
   }
 
   /**

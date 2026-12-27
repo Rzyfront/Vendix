@@ -76,8 +76,14 @@ const CHECK_TIMEOUT_MS = 10_000;
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
-/** Only a clear refusal of the gateway is about the keys. */
+/** Only a clear refusal is about the keys; the rest is not knowing. */
+export function refusedByGateway(error: unknown): boolean {
+  const status = Number((error as { statusCode?: number })?.statusCode);
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
 async function askGateway(
+  label: string,
   ask: () => Promise<unknown>,
   rejected: string,
 ): Promise<GatewayCheck> {
@@ -85,12 +91,11 @@ async function askGateway(
     await ask();
     return { result: 'accepted' };
   } catch (error) {
-    const status = Number((error as { statusCode?: number })?.statusCode);
-    return status >= 400 && status < 500 && status !== 408 && status !== 429
+    return refusedByGateway(error)
       ? { result: 'rejected', message: rejected }
       : {
           result: 'unreachable',
-          message: 'No pudimos comunicarnos con Wompi. Intenta de nuevo en unos minutos.',
+          message: `No pudimos comunicarnos con ${label}. Intenta de nuevo en unos minutos.`,
         };
   }
 }
@@ -169,12 +174,14 @@ const WOMPI: PaymentGateway = {
       environment: config.environment as WompiEnvironment,
     });
     const publicKey = await askGateway(
+      this.label,
       () => client.getAcceptanceTokens(CHECK_TIMEOUT_MS),
       'Wompi no reconoce la llave pública.',
     );
     if (publicKey.result !== 'accepted') return publicKey;
     // An unknown reference answers an empty list when the key is good.
     return askGateway(
+      this.label,
       () => client.getTransactionsByReference('vendix-connector-check', CHECK_TIMEOUT_MS),
       'Wompi rechazó la llave privada.',
     );

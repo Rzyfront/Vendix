@@ -421,6 +421,15 @@ export class PaymentGatewayService {
     if (!processor.isEnabled()) {
       throw new PaymentError(PaymentErrorCodes.PAYMENT_METHOD_DISABLED, 'Payment method is disabled');
     }
+    // `payment` was read before reserving: with a reference, this is a retry.
+    if (methodType === 'wompi' && payment.gateway_reference) {
+      await (processor as WompiProcessor).assertRetryable({
+        store_id: storeId,
+        gateway_reference: payment.gateway_reference,
+        created_at: payment.created_at,
+        custom_config: payment.store_payment_method!.custom_config,
+      });
+    }
     const result = await processor.processPayment(data);
     // A Wompi callback can win while the HTTP provider call is in flight.
     // Final settlement belongs to WebhookHandlerService, never this update.

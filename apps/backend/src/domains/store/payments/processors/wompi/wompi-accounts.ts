@@ -1,8 +1,16 @@
-import { type GatewayConfig, previousKeysOf } from '../../connectors/payment-gateways';
+import { Logger } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import {
+  type GatewayConfig,
+  previousKeysOf,
+  refusedByGateway,
+} from '../../connectors/payment-gateways';
 import type { PaymentEncryptionService } from '../../services/payment-encryption.service';
 import type { WompiClient } from './wompi.client';
 import type { WompiClientFactory } from './wompi.factory';
 import { type WompiConfig, WompiEnvironment, type WompiTransactionData } from './wompi.types';
+
+const logger = new Logger('WompiAccounts');
 
 export interface WompiAccount {
   config: WompiConfig;
@@ -65,9 +73,11 @@ export function wompiLookup(
 
   const askAll = async <T>(ask: (client: WompiClient) => Promise<T>) => {
     const answers = await Promise.allSettled(clients.map(ask));
+    const failures = answers.filter((a): a is PromiseRejectedResult => a.status === 'rejected');
     return {
       answered: answers.flatMap((a) => (a.status === 'fulfilled' ? [a.value] : [])),
-      failed: answers.find((a): a is PromiseRejectedResult => a.status === 'rejected'),
+      // The one worth retrying first: it decides what the person is told.
+      failed: failures.find(({ reason }) => !refusedByGateway(reason)) ?? failures[0],
     };
   };
   return {
@@ -82,10 +92,56 @@ export function wompiLookup(
         client.getTransactionsByReference(reference, timeoutMs),
       );
       const data: WompiTransactionData[] = answered.flatMap((answer) => answer?.data ?? []);
-      if (!data.length && failed) throw failed.reason;
+      // A declined attempt proves nothing while another account does not answer.
+      const alive = data.some(({ status }) => ['PENDING', 'APPROVED'].includes(String(status)));
+      if (!alive && failed) throw failed.reason;
       return { data };
     },
   };
+}
+
+/** Somebody is waiting to charge. */
+const RETRY_CHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * Before charging again a reference issued before the store changed accounts: the
+ * new one does not know it, so it would charge what the customer's bank may still
+ * approve in the previous one. Not knowing counts as alive.
+ */
+export async function assertNotPaidInPreviousAccount(
+  factory: WompiClientFactory,
+  cacheKey: string,
+  accounts: WompiAccount[],
+  payment: { gateway_reference?: string | null; created_at: Date | null },
+): Promise<void> {
+  if (
+    !payment.gateway_reference ||
+    !startedInPreviousAccount(accounts, payment.created_at ?? new Date(0))
+  ) {
+    return;
+  }
+
+  let statuses: string[];
+  try {
+    const found = await wompiLookup(factory, cacheKey, accounts).getTransactionsByReference(
+      payment.gateway_reference,
+      RETRY_CHECK_TIMEOUT_MS,
+    );
+    statuses = (found?.data ?? []).map(({ status }) => String(status));
+  } catch (error) {
+    logger.warn(
+      `Could not check ${payment.gateway_reference} in the previous Wompi account: ${(error as Error)?.message}`,
+    );
+    throw new VendixHttpException(
+      ErrorCodes.PAY_GATEWAY_CHARGE_IN_PROGRESS_001,
+      refusedByGateway(error)
+        ? 'No pudimos verificar el pago anterior: Wompi ya no acepta las llaves de la cuenta donde empezó. Antes de usar otro medio de pago, la tienda debe confirmar en Wompi que ese pago no se hizo.'
+        : 'No pudimos verificar si el pago anterior ya se hizo. Vuelve a intentar en un momento.',
+    );
+  }
+  if (statuses.some((status) => ['PENDING', 'APPROVED'].includes(status))) {
+    throw new VendixHttpException(ErrorCodes.PAY_GATEWAY_CHARGE_IN_PROGRESS_001);
+  }
 }
 
 /** The account that received a payment, to ask it for the money back. */
@@ -98,13 +154,19 @@ export async function wompiOwner(
 ): Promise<WompiClient> {
   const clients = accounts.map((account, index) => clientOf(factory, cacheKey, account, index));
   if (clients.length > 1 && payment.gateway_reference) {
-    for (const client of clients) {
-      // The search by reference only sees the payments of its own account.
-      const found = await client
-        .getTransactionsByReference(payment.gateway_reference, timeoutMs)
-        .catch(() => null);
-      if (found?.data?.some(({ id }) => id === payment.transaction_id)) return client;
-    }
+    // The search by reference only sees the payments of its own account. All at
+    // once: one after another would outlast the proxy.
+    const found = await Promise.allSettled(
+      clients.map((client) =>
+        client.getTransactionsByReference(payment.gateway_reference!, timeoutMs),
+      ),
+    );
+    const owner = found.findIndex(
+      (answer) =>
+        answer.status === 'fulfilled' &&
+        answer.value?.data?.some(({ id }) => id === payment.transaction_id),
+    );
+    if (owner >= 0) return clients[owner];
   }
   return clients[0];
 }

@@ -9,7 +9,13 @@ import {
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { PaymentEncryptionService } from '../../services/payment-encryption.service';
 import { readCreditOnlineNextStep } from '../../utils/credit-payment-legs.util';
-import { type WompiLookup, wompiAccounts, wompiLookup, wompiOwner } from './wompi-accounts';
+import {
+  type WompiLookup,
+  assertNotPaidInPreviousAccount,
+  wompiAccounts,
+  wompiLookup,
+  wompiOwner,
+} from './wompi-accounts';
 import { WompiClientFactory } from './wompi.factory';
 import { WompiClient, WompiInvalidAcceptanceTokenError } from './wompi.client';
 import {
@@ -312,14 +318,29 @@ export class WompiProcessor extends BasePaymentProcessor {
     }
   }
 
+  /** QUI-1405 · Rechaza repetir un cobro que puede seguir vivo en la cuenta anterior. */
+  assertRetryable(payment: {
+    store_id: number;
+    gateway_reference: string;
+    created_at: Date | null;
+    custom_config: unknown;
+  }): Promise<void> {
+    return assertNotPaidInPreviousAccount(
+      this.factory,
+      `store-${payment.store_id}`,
+      wompiAccounts(payment.custom_config, this.encryption),
+      payment,
+    );
+  }
+
   // ── Reembolso (void) ────────────────────────
 
   /** Espera entre consultas mientras Wompi confirma una anulación. */
   private readonly voidConfirmDelayMs: number = 1500;
   private static readonly VOID_CONFIRM_ATTEMPTS = 4;
   /**
-   * Límite de cada llamada. En el peor caso son 5 consultas, la anulación y las
-   * pausas: 44,5 s, por debajo de los 60 s que espera el proxy.
+   * Límite de cada llamada. En el peor caso son 6 consultas, la anulación y las
+   * pausas: 49,5 s, por debajo de los 60 s que espera el proxy.
    */
   private static readonly REFUND_QUERY_TIMEOUT_MS = 5_000;
   private static readonly REFUND_VOID_TIMEOUT_MS = 15_000;
