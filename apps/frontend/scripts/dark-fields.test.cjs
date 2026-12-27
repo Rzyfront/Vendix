@@ -23,7 +23,9 @@ const NOT_TYPED = new Set([
 ]);
 const LITERAL = /#[0-9a-f]{3,8}\b|\b(white|black)\b|\b(rgb|hsl)a?\(\s*[\d.]/i;
 /** `bg-white` exacto sí se admite: ui-volume.scss lo convierte en oscuro. */
-const LITERAL_CLASS = /^(?:[\w-]+:)*(?:(?:bg|text)-\[(?:#|rgb|hsl|white|black)|text-black|bg-white\/)/;
+const LITERAL_CLASS = /^(?:[\w-]+:)*(?:(?:bg|text)-\[(?:#|rgb|hsl|white|black)|(?:bg|text)-black|bg-white\/|(?:bg|text)-(?:neutral|zinc|stone)-)/;
+/** Sugerencias en gris: styles.scss las aclara en oscuro (ver la prueba de abajo). */
+const COVERED_PLACEHOLDER = /^placeholder:text-(?:neutral|zinc|stone)-\d+$/;
 
 const withoutVars = (value) => {
   let before;
@@ -34,25 +36,45 @@ const withoutVars = (value) => {
   return value;
 };
 
+/** Textos fijos dentro de un enlace de Angular: `[class]="on ? 'a' : 'b'"`. */
+const stringsIn = (expression) =>
+  [...expression.matchAll(/'([^']*)'|"([^"]*)"|`([^`]*)`/g)].map(([, a, b, c]) => a ?? b ?? c);
+
+function attributesOf(attrs) {
+  return [...attrs.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map(([, name, a, b]) => [name, a ?? b]);
+}
+
 function fieldsOf(template) {
   const fields = [];
   for (const [, tag, attrs] of template.matchAll(
     /<(input|textarea|select)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g,
   )) {
-    const type = attrs.match(/\stype="(\w+)"/)?.[1];
-    if (NOT_TYPED.has(type)) continue;
-    fields.push({
-      tag,
-      classes: (attrs.match(/\sclass="([^"]*)"/)?.[1] ?? '').split(/\s+/).filter(Boolean),
-      style: attrs.match(/\sstyle="([^"]*)"/)?.[1] ?? '',
-    });
+    const pairs = attributesOf(attrs);
+    if (NOT_TYPED.has(pairs.find(([name]) => name === 'type')?.[1])) continue;
+    const classes = [];
+    const style = [];
+    for (const [name, value] of pairs) {
+      if (name === 'class') classes.push(value);
+      else if (name === '[class]' || name === '[ngClass]') classes.push(...stringsIn(value));
+      else if (name.startsWith('[class.')) classes.push(name.slice(7, -1));
+      else if (name === 'style') style.push(value);
+      else if (/^\[style\.(background|background-color|backgroundColor|color)\]$/.test(name)) {
+        const prop = name.slice(7, -1).replace('backgroundColor', 'background-color');
+        style.push(...stringsIn(value).map((text) => `${prop}: ${text}`));
+      }
+    }
+    fields.push({ tag, classes: classes.join(' ').split(/\s+/).filter(Boolean), style: style.join(';') });
   }
   return fields;
 }
 
 function problemsInTemplate(template) {
   return fieldsOf(template).flatMap(({ tag, classes, style }) => [
-    ...classes.filter((name) => LITERAL_CLASS.test(name)).map((name) => `<${tag}> clase ${name}`),
+    ...classes
+      .filter((name) => LITERAL_CLASS.test(name) && !COVERED_PLACEHOLDER.test(name))
+      .map((name) => `<${tag}> clase ${name}`),
+    // `bg-white` se vuelve oscuro, pero con letra blanca fija no se lee en claro.
+    ...(classes.includes('bg-white') && classes.includes('text-white') ? [`<${tag}> clase bg-white text-white`] : []),
     ...style
       .split(';')
       .filter((rule) => /^\s*(background|background-color|color)\s*:/.test(rule))
@@ -70,7 +92,8 @@ const withoutComments = (css) =>
 function problemsInStyles(css, fields) {
   const names = new Set(fields.flatMap((field) => field.classes));
   const tags = new Set(fields.map((field) => field.tag));
-  const isField = (selector) => {
+  const isField = (raw) => {
+    const selector = raw.replace(/::placeholder$/, '');
     if (selector.includes('::') || /type=['"]?(checkbox|radio|range|file|color)/.test(selector)) return false;
     const last = selector.trim().split(/[\s>+~]+/).pop();
     return (
@@ -158,11 +181,35 @@ test('el guardián reconoce un campo con colores fijos', () => {
   assert.equal(problemsInTemplate('<select style="color: #111; width: 1px"></select>').length, 1);
   const css = '.box { .note { background: #fff; color: var(--dark-ink, #111); } } // .note';
   assert.equal(problemsInStyles(css, fieldsOf('<textarea class="note"></textarea>')).length, 1);
+  for (const field of [
+    '<input class="text-neutral-900">',
+    '<input class="bg-neutral-50">',
+    '<input class="bg-white text-white">',
+    "<input class='bg-[#fff]'>",
+    `<input [class]="'bg-[#fff]'">`,
+    `<input [ngClass]="{ 'text-black': on() }">`,
+    '<input [class.bg-black]="on()">',
+    `<input [style.background]="'#fff'">`,
+    '<input class="placeholder:text-[#333]">',
+    '<input class="placeholder:text-black">',
+  ]) {
+    assert.equal(problemsInTemplate(field).length, 1, field);
+  }
+  const hint = '.note { &::placeholder { color: #333; } }';
+  assert.equal(problemsInStyles(hint, fieldsOf('<input class="note">')).length, 1);
 });
 
 test('el guardián deja pasar los tokens y lo que no es un campo de texto', () => {
   assert.deepEqual(problemsInTemplate('<input class="bg-surface text-text-primary"><input type="color" class="bg-[#fff]">'), []);
   assert.deepEqual(problemsInStyles('.title { color: #111; }', fieldsOf('<input class="note">')), []);
+});
+
+test('las sugerencias en gris siguen aclarándose en oscuro', () => {
+  assert.deepEqual(problemsInTemplate('<input class="placeholder:text-neutral-500">'), []);
+  const css = fs.readFileSync(path.join(SRC, 'styles.scss'), 'utf8');
+  for (const gray of ['neutral', 'zinc', 'stone']) {
+    assert.ok(css.includes(`[class*="placeholder:text-${gray}-"]`), gray);
+  }
 });
 
 test('la app no vuelve a forzar el modo claro del navegador', () => {

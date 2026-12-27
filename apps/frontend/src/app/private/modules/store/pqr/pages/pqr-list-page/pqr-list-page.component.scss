@@ -550,7 +550,7 @@ select.modal__input {
   }
   &[data-priority='P2'] {
     background: var(--color-orange-200, #fed7aa);
-    color: #9a3412;
+    color: var(--dark-ink-tint, #9a3412);
   }
   &[data-priority='P3'] {
     background: var(--color-warning-100, #fef3c7);

@@ -555,7 +555,7 @@ type InstructionField = {
         padding: 0.25rem 0.625rem;
         font-size: 0.75rem;
         font-weight: 600;
-        color: #2563eb;
+        color: var(--dark-ink-info, #2563eb);
         background: var(--color-info-50, #eff6ff);
         border: 1px solid var(--color-info-200, #bfdbfe);
         border-radius: 8px;
@@ -690,7 +690,7 @@ type InstructionField = {
         padding: 0.375rem;
         background: rgba(var(--color-surface-rgb), 0.7);
         border: 1px solid #6ee7b7;
-        color: #047857;
+        color: var(--dark-ink-success, #047857);
         border-radius: 8px;
         cursor: pointer;
         transition: all 0.18s ease;
@@ -699,7 +699,7 @@ type InstructionField = {
       .pi-remove-btn:hover {
         background: var(--color-error-100, #fee2e2);
         border-color: #fca5a5;
-        color: #dc2626;
+        color: var(--dark-ink-error, #dc2626);
         transform: rotate(90deg);
       }
 
@@ -717,7 +717,7 @@ type InstructionField = {
         border: 1px solid var(--color-warning-300);
         border-radius: 12px;
         font-size: 0.8125rem;
-        color: #92400e;
+        color: var(--dark-ink-warning, #92400e);
       }
 
       .pi-fallback p {
@@ -734,7 +734,7 @@ type InstructionField = {
         background: var(--color-error-50, #fef2f2);
         border: 1px solid var(--color-error-200, #fecaca);
         border-radius: 8px;
-        color: #b91c1c;
+        color: var(--dark-ink-error, #b91c1c);
         font-size: 0.75rem;
         font-weight: 500;
         animation: pi-shake 0.4s ease;

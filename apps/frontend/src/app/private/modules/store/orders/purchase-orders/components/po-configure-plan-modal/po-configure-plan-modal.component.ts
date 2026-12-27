@@ -307,7 +307,7 @@ function todayISO(): string {
         padding: 6px 8px;
         border: 1px solid var(--color-border, #e5e7eb);
         border-radius: 6px;
-        background: var(--color-input, #fff);
+        background: var(--dark-paper, var(--color-input, #fff));
         color: var(--color-text-primary);
       }
       .cp-installment-row {
@@ -320,7 +320,7 @@ function todayISO(): string {
         padding: 6px 8px;
         border: 1px solid var(--color-border, #e5e7eb);
         border-radius: 6px;
-        background: var(--color-input, #fff);
+        background: var(--dark-paper, var(--color-input, #fff));
         color: var(--color-text-primary);
       }
       .cp-remove {

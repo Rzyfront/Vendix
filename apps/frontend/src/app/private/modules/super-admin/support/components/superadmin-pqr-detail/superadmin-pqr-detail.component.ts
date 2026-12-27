@@ -762,7 +762,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         }
         &[data-type='COMPLAINT'] {
           background: var(--color-orange-200, #fed7aa);
-          color: #9a3412;
+          color: var(--dark-ink-tint, #9a3412);
         }
         &[data-type='CLAIM'] {
           background: var(--color-error-200, #fecaca);

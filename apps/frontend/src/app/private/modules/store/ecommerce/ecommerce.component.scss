@@ -930,7 +930,7 @@
   height: 30px;
   border-radius: 8px;
   border: 1px solid var(--color-error-100, #fee2e2);
-  color: #dc2626;
+  color: var(--dark-ink-error, #dc2626);
   background: var(--color-surface);
   transition: background 180ms ease, border-color 180ms ease;
 

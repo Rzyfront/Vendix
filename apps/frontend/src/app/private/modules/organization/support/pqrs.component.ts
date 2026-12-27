@@ -518,7 +518,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .type-tag[data-type='COMPLAINT'] {
         background: var(--color-orange-200, #fed7aa);
-        color: #9a3412;
+        color: var(--dark-ink-tint, #9a3412);
       }
       .type-tag[data-type='CLAIM'] {
         background: var(--color-error-200, #fecaca);
@@ -556,7 +556,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .status-pill[data-status='NEW'] {
         background: var(--color-info-100, #dbeafe);
-        color: #1e40af;
+        color: var(--dark-ink-info, #1e40af);
       }
       .status-pill[data-status='RESOLVED'],
       .status-pill[data-status='CLOSED'] {

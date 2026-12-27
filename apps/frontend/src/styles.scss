@@ -585,9 +585,18 @@ select {
   --dark-ink-soft: var(--color-text-secondary);
   --dark-ink-success: var(--color-success-700);
   --dark-ink-warning: var(--color-warning-700);
-  --dark-ink-error: var(--color-error-700);
+  --dark-ink-error: rgb(var(--color-error-800-rgb));
+  /* `--color-info-700` y `--color-error-800` son oscuros aquí; su gemelo rgb, claro. */
+  --dark-ink-info: rgb(var(--color-info-700-rgb));
   --dark-tint-success: color-mix(in srgb, var(--color-success) 14%, var(--color-surface));
   --dark-tint-warning: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface));
+  --dark-tint-error: color-mix(in srgb, var(--color-error) 14%, var(--color-surface));
+}
+
+/* Letra sobre un tinte decorativo (morado, naranja, índigo). Solo Monocromo
+   oscurece esos tintes en las hojas de los componentes; en los demás siguen claros. */
+[data-theme="dark"][data-theme-preset="monocromo"] {
+  --dark-ink-tint: var(--color-text-primary);
 }
 
 /* Siguen claros aunque el tema sea oscuro: lo impreso, las páginas comerciales,
@@ -616,6 +625,11 @@ $typed-fields: 'input:not(:where([type="checkbox"], [type="radio"], [type="range
   #{$dark-screen} :is(option, optgroup) {
     background-color: var(--color-surface);
     color: var(--color-text-primary);
+  }
+
+  /* Sugerencias con un gris de Tailwind que no sigue el tema o queda muy tenue. */
+  #{$dark-screen} :is(input, textarea):is([class*="placeholder:text-neutral-"], [class*="placeholder:text-zinc-"], [class*="placeholder:text-stone-"], [class*="placeholder:text-gray-"], [class*="placeholder:text-slate-"], [class*="placeholder:text-text-secondary/"])::placeholder {
+    color: var(--color-text-muted);
   }
 
   /* Autocompletado: el navegador fija su fondo con `!important`; solo una sombra

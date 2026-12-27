@@ -82,6 +82,10 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     'border border-border bg-white',
     'border border-border bg-gray-50 focus:bg-white',
     'bg-transparent',
+    'border border-border bg-surface placeholder:text-neutral-500',
+    'border border-border bg-surface placeholder:text-neutral-600',
+    'border border-border bg-surface placeholder:text-gray-400',
+    'border border-border bg-surface placeholder:text-text-secondary/50',
   ];
   const STATES = ['', 'disabled', 'readonly'];
   const fields = () =>
@@ -189,6 +193,39 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
         expect(contrast(notice)).withContext(notice.className).toBeGreaterThanOrEqual(4.5);
       }
     });
+  }
+
+  // Etiquetas y avisos de hojas de componente: fondo del tema + letra `--dark-ink-*`.
+  const LABELS = [
+    ['var(--color-warning-100, #fef3c7)', 'var(--dark-ink-warning, #92400e)'],
+    ['var(--color-info-100, #dbeafe)', 'var(--dark-ink-info, #1e40af)'],
+    ['var(--color-error-100, #fee2e2)', 'var(--dark-ink-error, #991b1b)'],
+    ['var(--color-error-200, #fecaca)', 'var(--dark-ink-error, #991b1b)'],
+    ['var(--color-success-100, #dcfce7)', 'var(--dark-ink-success, #14532d)'],
+    ['var(--color-neutral-200)', 'var(--dark-ink, #374151)'],
+    ['var(--color-violet-100, #ede9fe)', 'var(--dark-ink-tint, #5b21b6)'],
+    ['var(--color-orange-200, #fed7aa)', 'var(--dark-ink-tint, #9a3412)'],
+    ['var(--color-indigo-50, #eef2ff)', 'var(--dark-ink-tint, #4338ca)'],
+    ['var(--dark-tint-error, #fff6f5)', 'var(--color-text-primary)'],
+    ['var(--dark-tint-success, #f0faf3)', 'var(--dark-ink-success, #14532d)'],
+  ];
+  for (const mode of ['dark', 'light'] as const) {
+    for (const [preset, brand] of PRESETS.flatMap((p) => BRANDS.map((b) => [p, b] as const))) {
+      // En claro, Monocromo tiñe los fondos con la marca y conserva su letra de siempre.
+      if (mode === 'light' && preset === 'monocromo') continue;
+      it(`${preset} ${mode}, marca ${brand}: estados y avisos de las pantallas se leen`, async () => {
+        service.applyMode(mode, false);
+        await service.applyBranding(branding(brand));
+        await service.applyStylePreset(preset);
+        host.innerHTML = LABELS.map(
+          ([fill, ink]) => `<span style="background: ${fill}; color: ${ink}">x</span>`,
+        ).join('');
+
+        for (const label of Array.from(host.children)) {
+          expect(contrast(label)).withContext(label.outerHTML).toBeGreaterThanOrEqual(4.5);
+        }
+      });
+    }
   }
 
   it('oscuro: la píldora blanca sobre un fondo de color conserva letra oscura', () => {

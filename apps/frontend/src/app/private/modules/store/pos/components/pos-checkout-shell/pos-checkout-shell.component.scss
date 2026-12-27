@@ -449,12 +449,12 @@
 
 .tier-badge {
   background: var(--color-warning-100, #fef3c7);
-  color: #92400e;
+  color: var(--dark-ink-warning, #92400e);
 }
 
 .item-package-badge {
   background: var(--color-info-100, #dbeafe);
-  color: #1d4ed8;
+  color: var(--dark-ink-info, #1d4ed8);
 }
 
 .product-qty {
