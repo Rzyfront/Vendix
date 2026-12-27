@@ -10,6 +10,7 @@ import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { AiIngestModule } from '../../../common/ai-ingest/ai-ingest.module';
+import { CashRegistersModule } from '../cash-registers/cash-registers.module';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createExpenseTools } from '../../../ai-engine/tools/domains/expenses.tools';
 import { createExpenseCategoryTools } from '../../../ai-engine/tools/domains/store-lists.tools';
@@ -22,6 +23,8 @@ import { createExpenseCategoryTools } from '../../../ai-engine/tools/domains/sto
     // the upload travels through S3, not Redis.
     S3Module,
     AiIngestModule,
+    // QUI-1423: un gasto pagado con dinero de la caja sale de la caja abierta.
+    CashRegistersModule,
     // Cola dedicada para el OCR asíncrono de facturas de gasto. El root BullMQ
     // (conexión Redis) es @Global vía QueueModule, así que aquí solo se declara
     // la cola local del dominio.
