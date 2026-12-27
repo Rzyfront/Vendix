@@ -429,7 +429,7 @@ describe('StorePaymentMethodsService', () => {
     it('no se activa sin conexión; conectada, sí', async () => {
       as(['store:payment_methods:manage']);
       const { update, findFirst, findUnique } = mockPrismaService.store_payment_methods;
-      update.mockReset().mockResolvedValue({ id: 42 });
+      update.mockReset().mockResolvedValue(wompi({ ...KEYS, previous_keys: [KEYS] }));
       const found = (row: unknown) => {
         findFirst.mockResolvedValue(row);
         findUnique.mockResolvedValue(row);
@@ -438,8 +438,9 @@ describe('StorePaymentMethodsService', () => {
       await expect(service.reEnableForStore(42)).rejects.toThrow('Conecta Wompi');
       expect(update).not.toHaveBeenCalled();
       found(wompi(KEYS));
-      await service.reEnableForStore(42);
+      expect((await service.reEnableForStore(42)).custom_config).toEqual(KEYS);
       expect(update).toHaveBeenCalledTimes(1);
+      expect((await service.disableForStore(42)).custom_config).toEqual(KEYS);
     });
 
     it('las llaves no se guardan por aquí ni se muestran las de la cuenta anterior', async () => {

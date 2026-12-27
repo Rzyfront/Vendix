@@ -385,7 +385,11 @@ export class WompiProcessor extends BasePaymentProcessor {
         this.factory,
         `store-${payment.store_id}`,
         wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
-        { transaction_id: paymentId, gateway_reference: payment.gateway_reference },
+        {
+          transaction_id: paymentId,
+          gateway_reference: payment.gateway_reference,
+          created_at: payment.created_at,
+        },
         queryTimeoutMs,
       );
       current = (await client.getTransaction(paymentId, queryTimeoutMs)).data;
@@ -501,6 +505,7 @@ export class WompiProcessor extends BasePaymentProcessor {
         this.factory,
         `store-${payment.store_id}`,
         wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
+        payment.created_at,
       );
 
       const response = await client.getTransaction(transactionId, timeoutMs);
@@ -543,6 +548,7 @@ export class WompiProcessor extends BasePaymentProcessor {
           this.factory,
           `store-${payment.store_id}`,
           wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
+          payment.created_at,
         );
         return this.fetchLatestByReference(client, reference);
       }

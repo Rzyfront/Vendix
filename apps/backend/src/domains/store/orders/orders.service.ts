@@ -2326,6 +2326,7 @@ export class OrdersService {
         payments: {
           include: {
             store_payment_method: {
+              omit: { custom_config: true },
               include: { system_payment_method: true },
             },
             // QUI-728 (E.2) — cuenta de destino de la transferencia, para que
@@ -7787,6 +7788,7 @@ export class OrdersService {
           payments: {
             include: {
               store_payment_method: {
+                omit: { custom_config: true },
                 include: { system_payment_method: true },
               },
               // QUI-728 (E.2) — ver la nota de `findOne`: proyección mínima de
@@ -8261,6 +8263,7 @@ export class OrdersService {
         payments: {
           include: {
             store_payment_method: {
+              omit: { custom_config: true },
               include: { system_payment_method: true },
             },
             // QUI-728 (E.2) — cuenta de destino de la transferencia, para que

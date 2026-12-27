@@ -5207,6 +5207,7 @@ export class CheckoutService {
       this.wompiClientFactory,
       `store-${storeId ?? 'unknown'}`,
       wompiAccounts(customConfig, this.paymentEncryption),
+      payment.created_at,
     );
 
     // Try to fetch the Wompi transaction:

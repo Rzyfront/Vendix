@@ -1753,7 +1753,8 @@ export class EcommerceTablesService {
       );
       await this.assertNoOverlappingWompiCharge(
         // The earlier attempt may be in the account the store had before.
-        wompiLookup(this.wompiClientFactory, `store-${store_id}`, accounts),
+        (startedAt) =>
+          wompiLookup(this.wompiClientFactory, `store-${store_id}`, accounts, startedAt),
         pendingOnline.filter((p) => p.id !== reusable?.id),
         amount,
         balanceDue,
@@ -1923,8 +1924,13 @@ export class EcommerceTablesService {
    * would pay twice. An attempt that never reached Wompi blocks nothing.
    */
   private async assertNoOverlappingWompiCharge(
-    client: WompiLookup,
-    others: Array<{ id: number; amount: unknown; gateway_reference: string | null }>,
+    lookupFor: (startedAt: Date | null) => WompiLookup,
+    others: Array<{
+      id: number;
+      amount: unknown;
+      gateway_reference: string | null;
+      created_at: Date | null;
+    }>,
     amount: number,
     balanceDue: number,
     currency: string,
@@ -1933,7 +1939,9 @@ export class EcommerceTablesService {
     let unverified = false;
     for (const other of others) {
       try {
-        const found = await client.getTransactionsByReference(other.gateway_reference!);
+        const found = await lookupFor(other.created_at).getTransactionsByReference(
+          other.gateway_reference!,
+        );
         const live = (found?.data ?? []).find((t) =>
           ['PENDING', 'APPROVED'].includes(String(t.status)),
         );
@@ -2064,6 +2072,7 @@ export class EcommerceTablesService {
       this.wompiClientFactory,
       `store-${store_id}`,
       wompiAccounts(customConfig, this.paymentEncryptionService),
+      payment.created_at,
     );
 
     // Lookup priority: real Wompi id first, then Vendix reference.

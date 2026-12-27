@@ -1242,6 +1242,7 @@ export class PaymentsService {
       this.wompiClientFactory,
       `store-${payment.orders?.stores?.id ?? 'unknown'}`,
       accounts,
+      payment.created_at,
     );
 
     // Lookup priority — match WompiReconciliationService.reconcileOne and

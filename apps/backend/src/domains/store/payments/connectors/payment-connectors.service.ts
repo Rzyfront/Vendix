@@ -148,7 +148,13 @@ export class PaymentConnectorsService {
         await this.deletePreviousKeys(current.id, custom_config, []);
       }
     } else {
-      await this.createMethod(gateway, custom_config);
+      try {
+        await this.createMethod(gateway, custom_config);
+      } catch (error) {
+        // Somebody connected it from another window meanwhile: change those keys.
+        if ((error as { code?: string })?.code !== 'P2002') throw error;
+        return this.connect(type, input);
+      }
     }
     return this.view(gateway, await this.findRow(gateway));
   }

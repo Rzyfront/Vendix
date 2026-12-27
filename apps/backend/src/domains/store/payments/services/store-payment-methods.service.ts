@@ -253,7 +253,7 @@ export class StorePaymentMethodsService {
             )
           : undefined;
 
-        return base_client.store_payment_methods.update({
+        const saved = await base_client.store_payment_methods.update({
           where: { id: existing.id },
           data: {
             state: 'enabled',
@@ -267,6 +267,7 @@ export class StorePaymentMethodsService {
             system_payment_method: true,
           },
         });
+        return this.forViewer(saved);
       }
 
       throw new BadRequestException(
@@ -302,7 +303,7 @@ export class StorePaymentMethodsService {
         )
       : (system_method.default_config ?? undefined);
 
-    return base_client.store_payment_methods.create({
+    const saved = await base_client.store_payment_methods.create({
       data: {
         store_id: store_id,
         system_payment_method_id: system_payment_method_id,
@@ -317,6 +318,7 @@ export class StorePaymentMethodsService {
         system_payment_method: true,
       },
     });
+    return this.forViewer(saved);
   }
 
   /**
@@ -374,13 +376,14 @@ export class StorePaymentMethodsService {
       );
     }
 
-    return this.prisma.store_payment_methods.update({
+    const saved = await this.prisma.store_payment_methods.update({
       where: { id: store_payment_method_id },
       data: dataToUpdate,
       include: {
         system_payment_method: true,
       },
     });
+    return this.forViewer(saved);
   }
 
   /**
@@ -403,13 +406,14 @@ export class StorePaymentMethodsService {
     }
     this.assertGatewayConnected(method.system_payment_method?.type, method.custom_config);
 
-    return this.prisma.store_payment_methods.update({
+    const saved = await this.prisma.store_payment_methods.update({
       where: { id: store_payment_method_id },
       data: { state: 'enabled' },
       include: {
         system_payment_method: true,
       },
     });
+    return this.forViewer(saved);
   }
 
   /**
@@ -426,10 +430,12 @@ export class StorePaymentMethodsService {
       throw new NotFoundException('Payment method not found for this store');
     }
 
-    return this.prisma.store_payment_methods.update({
+    const saved = await this.prisma.store_payment_methods.update({
       where: { id: store_payment_method_id },
       data: { state: 'disabled' },
+      include: { system_payment_method: true },
     });
+    return this.forViewer(saved);
   }
 
   /**

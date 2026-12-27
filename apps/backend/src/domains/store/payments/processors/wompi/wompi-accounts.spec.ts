@@ -111,6 +111,48 @@ describe('Cuentas de Wompi de una tienda (QUI-1405)', () => {
     expect(outcome).toBe('lookup_failed');
   });
 
+  describe('la cuenta anterior ya no acepta sus llaves', () => {
+    const DECLINED = { ...PAID, id: 'txn-b', status: 'DECLINED' };
+    const reconcile = (created_at: Date) => {
+      const applyWompiTransaction = jest.fn(async () => 'failed');
+      const service = new WompiReconciliationService({} as any, factory, encryption, { applyWompiTransaction } as any);
+      return (service as any).reconcileOne({
+        id: 8, store_id: 3, gateway_reference: REFERENCE, transaction_id: null, created_at,
+        store_payment_method: { custom_config: CONFIG },
+      });
+    };
+
+    beforeEach(() => {
+      const refused = Object.assign(new Error('unauthorized'), { statusCode: 401 });
+      factory.getClient('', keys('a')).getTransactionsByReference.mockRejectedValue(refused);
+      factory.getClient('', keys('b')).getTransactionsByReference.mockResolvedValue({ data: [DECLINED] });
+    });
+
+    it('un pago que empezó en la nueva se resuelve sin preguntarle', async () => {
+      await expect(reconcile(new Date('2026-12-26T10:00:00Z'))).resolves.toBe('transitioned');
+      expect(clients.get('pub_test_a')!.getTransactionsByReference).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['antes del cambio', '2026-12-26T08:00:00Z'],
+      ['mientras se cambiaban las llaves', '2026-12-26T09:00:10Z'],
+    ])('uno que empezó %s sigue sin darse por rechazado', async (_when, startedAt) => {
+      await expect(reconcile(new Date(startedAt))).resolves.toBe('lookup_failed');
+    });
+
+    it('si no se sabe qué cuenta recibió el pago, la devolución no se le pide a la actual', async () => {
+      const payment = {
+        store_id: 3, transaction_id: PAID.id, gateway_reference: REFERENCE,
+        created_at: new Date('2026-12-26T08:00:00Z'), store_payment_method: { custom_config: CONFIG },
+      };
+      const processor = new WompiProcessor(factory, { payments: { findFirst: async () => payment } } as any, encryption);
+      const result = await processor.refundPayment(PAID.id, 200000);
+      expect(result).toMatchObject({ success: false, status: 'failed' });
+      expect(result.message).toContain('No se pudo consultar el pago en Wompi');
+      expect(clients.get('pub_test_b')!.voidTransaction).not.toHaveBeenCalled();
+    });
+  });
+
   it('la devolución se le pide a la cuenta que recibió el pago', async () => {
     const payment = {
       store_id: 3, transaction_id: PAID.id, gateway_reference: REFERENCE,

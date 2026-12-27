@@ -299,6 +299,7 @@ export class WompiReconciliationService {
       this.wompiClientFactory,
       `store-${payment.store_id}`,
       accounts,
+      payment.created_at,
     );
 
     // Lookup priority:

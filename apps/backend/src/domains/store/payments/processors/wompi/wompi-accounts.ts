@@ -55,20 +55,36 @@ export function startedInPreviousAccount(accounts: WompiAccount[], startedAt: Da
   return accounts.some(({ replaced_at }) => !!replaced_at && startedAt <= replaced_at);
 }
 
-const clientOf = (
+/** A payment being prepared while the keys changed was saved after the change, with the old ones. */
+const CHANGE_MARGIN_MS = 5 * 60_000;
+
+/**
+ * Clients of the accounts that may hold a payment of `startedAt` (unknown: all). A
+ * previous account that stopped answering says nothing about what started after it.
+ */
+const clientsFor = (
   factory: WompiClientFactory,
   cacheKey: string,
-  { config }: WompiAccount,
-  index: number,
-): WompiClient => factory.getClient(index ? `${cacheKey}-previous-${index}` : cacheKey, config);
+  accounts: WompiAccount[],
+  startedAt: Date | null | undefined,
+): WompiClient[] =>
+  accounts.flatMap(({ config, replaced_at }, index) =>
+    replaced_at && startedAt && startedAt.getTime() > replaced_at.getTime() + CHANGE_MARGIN_MS
+      ? []
+      : [factory.getClient(index ? `${cacheKey}-previous-${index}` : cacheKey, config)],
+  );
 
-/** Asks every account. «Not found» only if all of them answered. */
+/**
+ * Asks every account that may hold a payment of `startedAt`. «Not found» only if
+ * all of them answered.
+ */
 export function wompiLookup(
   factory: WompiClientFactory,
   cacheKey: string,
   accounts: WompiAccount[],
+  startedAt: Date | null | undefined,
 ): WompiLookup {
-  const clients = accounts.map((account, index) => clientOf(factory, cacheKey, account, index));
+  const clients = clientsFor(factory, cacheKey, accounts, startedAt);
   if (clients.length === 1) return clients[0];
 
   const askAll = async <T>(ask: (client: WompiClient) => Promise<T>) => {
@@ -123,10 +139,12 @@ export async function assertNotPaidInPreviousAccount(
 
   let statuses: string[];
   try {
-    const found = await wompiLookup(factory, cacheKey, accounts).getTransactionsByReference(
-      payment.gateway_reference,
-      RETRY_CHECK_TIMEOUT_MS,
-    );
+    const found = await wompiLookup(
+      factory,
+      cacheKey,
+      accounts,
+      payment.created_at,
+    ).getTransactionsByReference(payment.gateway_reference, RETRY_CHECK_TIMEOUT_MS);
     statuses = (found?.data ?? []).map(({ status }) => String(status));
   } catch (error) {
     logger.warn(
@@ -149,10 +167,14 @@ export async function wompiOwner(
   factory: WompiClientFactory,
   cacheKey: string,
   accounts: WompiAccount[],
-  payment: { transaction_id: string; gateway_reference?: string | null },
+  payment: {
+    transaction_id: string;
+    gateway_reference?: string | null;
+    created_at: Date | null;
+  },
   timeoutMs?: number,
 ): Promise<WompiClient> {
-  const clients = accounts.map((account, index) => clientOf(factory, cacheKey, account, index));
+  const clients = clientsFor(factory, cacheKey, accounts, payment.created_at);
   if (clients.length > 1 && payment.gateway_reference) {
     // The search by reference only sees the payments of its own account. All at
     // once: one after another would outlast the proxy.
@@ -167,6 +189,9 @@ export async function wompiOwner(
         answer.value?.data?.some(({ id }) => id === payment.transaction_id),
     );
     if (owner >= 0) return clients[owner];
+    // The current one would refuse it as unknown: say what really happened.
+    const failed = found.find((a): a is PromiseRejectedResult => a.status === 'rejected');
+    if (failed) throw failed.reason;
   }
   return clients[0];
 }

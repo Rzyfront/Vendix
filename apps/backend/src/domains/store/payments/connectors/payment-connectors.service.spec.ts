@@ -94,6 +94,18 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
     expect(view).toMatchObject({ status: 'connected', method_enabled: false });
   });
 
+  it('si otra ventana la conectó a la vez, cambia esas llaves en vez de fallar', async () => {
+    prisma.store_payment_methods.create.mockImplementationOnce(async () => {
+      active();
+      throw Object.assign(new Error('unique'), { code: 'P2002' });
+    });
+    await expect(
+      service.connect('wompi', { ...KEYS, events_secret: 'test_events_new' }),
+    ).resolves.toMatchObject({ status: 'connected' });
+    expect(prisma.store_payment_methods.create).toHaveBeenCalledTimes(1);
+    expect(encryption.decryptConfig(row.custom_config, 'wompi').events_secret).toBe('test_events_new');
+  });
+
   it('cambiar una llave conserva las otras y no apaga el método', async () => {
     active();
     await service.connect('wompi', { ...KEYS, private_key: '', events_secret: 'test_events_new' });

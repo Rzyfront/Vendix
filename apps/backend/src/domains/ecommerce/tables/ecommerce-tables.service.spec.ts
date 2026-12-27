@@ -643,6 +643,26 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         await expect(pay()).resolves.toMatchObject({ payment_id: 8, wompi_data: { reference: 'ref-50' } });
         expect(client.getTransactionsByReference).not.toHaveBeenCalled();
       });
+
+      it.each([
+        ['cerrado sin pagar', []],
+        ['rechazado', [{ id: 'w', status: 'DECLINED', amount_in_cents: 5000000 }]],
+      ])('un intento %s en la nueva no estorba aunque la anterior ya no acepte sus llaves', async (_how, txns) => {
+        const current = change(after, txns);
+        prismaMock.orders.findFirst.mockResolvedValue({
+          id: ORDER_ID, grand_total: 60000, total_paid: 0, currency: 'COP', active_financial_split_id: null,
+        });
+        const previous = {
+          getTransactionsByReference: jest.fn().mockRejectedValue(
+            Object.assign(new Error('unauthorized'), { statusCode: 401 }),
+          ),
+        };
+        (service as any).wompiClientFactory = {
+          getClient: (key: string) => (key.includes('previous') ? previous : current),
+        };
+        await expect(pay()).resolves.toMatchObject({ payment_id: 9, wompi_data: { amount_in_cents: 6000000 } });
+        expect(previous.getTransactionsByReference).not.toHaveBeenCalled();
+      });
     });
 
     it('un intento rechazado en Wompi no estorba', async () => {

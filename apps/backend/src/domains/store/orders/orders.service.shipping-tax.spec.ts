@@ -83,6 +83,12 @@ describe('OrdersService.assignShipping — impuesto del envío', () => {
     });
   });
 
+  it('la respuesta no trae la configuración de la pasarela (QUI-1405)', async () => {
+    await service.assignShipping(10, { shipping_method_id: 4, shipping_cost: 12000 });
+    const { include } = prisma.orders.update.mock.calls[0][0];
+    expect(include.payments.include.store_payment_method.omit).toEqual({ custom_config: true });
+  });
+
   it('costo digitado igual a la tarifa: cuenta como tarifa', async () => {
     prisma.orders.findFirst
       .mockResolvedValueOnce({

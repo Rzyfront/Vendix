@@ -80,7 +80,7 @@ Wompi specifics:
 
 - Store id is extracted from references shaped like `vendix_{storeId}_{orderId}_{timestamp}`.
 - Signature validation loads the store's Wompi method in any state (enabled first) and decrypts config: a payment started before turning it off or disconnecting still has to be confirmed.
-- After connecting another account, `custom_config.previous_keys` keeps the earlier keys while a payment or refund is on its way. To ask Wompi about an existing payment use `wompiLookup`/`wompiOwner` (`processors/wompi/wompi-accounts.ts`), never the current keys alone; new charges only use the current ones. A reference issued before the change is checked there first (`assertNotPaidInPreviousAccount`, in every channel that can retry it) and is not charged again while it is alive or cannot be checked.
+- After connecting another account, `custom_config.previous_keys` keeps the earlier keys while a payment or refund is on its way. To ask Wompi about an existing payment use `wompiLookup`/`wompiOwner` (`processors/wompi/wompi-accounts.ts`), never the current keys alone, and pass its `created_at`: a previous account is only asked for payments that could have started in it; new charges only use the current ones. A reference issued before the change is checked there first (`assertNotPaidInPreviousAccount`, in every channel that can retry it) and is not charged again while it is alive or cannot be checked.
 - Another public key is another account: no saved secret is inherited. Wompi cannot confirm the events and integrity secrets, so never report them as verified.
 - Wompi webhook endpoint must return HTTP 200 even on validation/processing failure to avoid unwanted provider retry behavior.
 - Handler deduplicates through `webhook_event_dedup`.
