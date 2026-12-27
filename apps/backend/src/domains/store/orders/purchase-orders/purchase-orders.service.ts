@@ -7477,11 +7477,6 @@ export class PurchaseOrdersService {
         // Solo en la recepción que cierra la orden: lo que se debe por TODA la
         // compra. Cuando viene, manda sobre `gross_reception_share`.
         order_payable_total,
-        // QUI-1421 — la cuenta por pagar vence el día escogido en la compra.
-        // Se guarda a medianoche UTC y `due_date` es `@db.Date`: pasa tal cual,
-        // sin convertir a hora local, que correría el día. Sin fecha escogida,
-        // `upsertPayableForReception` aplica los 30 días de siempre.
-        due_date: result.updated_po.payment_due_date ?? undefined,
         // GL de recepción (DR 1435 / CR 2205): SIEMPRE neto del batch para O-48
         // (el IVA va por el complemento vat_recognized) y bruto para O-49.
         // Alias legacy para listeners que aún lean `total_amount`.
@@ -8376,6 +8371,9 @@ export class PurchaseOrdersService {
    * Copia un pago de la compra a su cuenta por pagar y baja el saldo, en la
    * misma transacción del pago y con la orden bloqueada. No emite
    * `ap.payment_registered`: la caja la contabiliza el pago de la compra.
+   *
+   * Bloquea la cuenta antes de leerla: un castigo solo bloquea la cuenta, no la
+   * orden. Una cuenta castigada no recibe pagos, igual que en Cuentas por Pagar.
    */
   private async mirrorPaymentToPayableInTx(
     tx: any,
@@ -8390,6 +8388,12 @@ export class PurchaseOrdersService {
       user_id?: number;
     },
   ): Promise<void> {
+    const apRow = await this.accountsPayableService.lockPayable(tx, payableId);
+    if (apRow.status === 'written_off') {
+      throw new BadRequestException(
+        'La cuenta por pagar de esta compra ya fue castigada: no se le pueden registrar pagos.',
+      );
+    }
     const { payment_id, ...copy } = payment;
     await this.accountsPayableService.mirrorPoPaymentToAp(
       {
@@ -8399,16 +8403,6 @@ export class PurchaseOrdersService {
       },
       tx,
     );
-    const apRow = await tx.accounts_payable.findUnique({
-      where: { id: payableId },
-      select: {
-        original_amount: true,
-        paid_amount: true,
-        balance: true,
-        status: true,
-      },
-    });
-    if (!apRow) return;
     // Al centavo: un residuo de coma flotante dejaba la cuenta abierta con
     // saldo $0.
     const newPaid =
@@ -8420,9 +8414,9 @@ export class PurchaseOrdersService {
     const newStatus =
       newBalance <= 0
         ? 'paid'
-        : Number(apRow.balance) <= 0
-          ? 'partial'
-          : apRow.status;
+        : apRow.status === 'overdue'
+          ? 'overdue'
+          : 'partial';
     await tx.accounts_payable.update({
       where: { id: payableId },
       data: { paid_amount: newPaid, balance: newBalance, status: newStatus },
@@ -9676,7 +9670,16 @@ export class PurchaseOrdersService {
       let advance: { paymentId: number; amount: number } | null = null;
 
       if (payable) {
-        await this.accountsPayableService.cancelPoSchedulesInAp(orderId, tx);
+        // Bloqueada desde aquí: ni el estado ni el vencimiento pisan un castigo.
+        await this.accountsPayableService.lockPayable(
+          tx as unknown as Prisma.TransactionClient,
+          payable.id,
+        );
+        await this.accountsPayableService.cancelPoSchedulesInAp(
+          orderId,
+          payable.id,
+          tx,
+        );
       }
       await tx.purchase_order_payment_schedules.deleteMany({
         where: {

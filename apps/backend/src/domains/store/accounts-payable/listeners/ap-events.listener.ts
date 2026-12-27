@@ -23,7 +23,6 @@ export class ApEventsListener {
     document_number?: string;
     organization_id: number;
     store_id?: number;
-    due_date?: Date;
     currency?: string;
   }) {
     try {
@@ -35,7 +34,6 @@ export class ApEventsListener {
         order_payable_total: event.order_payable_total,
         document_number: event.document_number,
         currency: event.currency,
-        due_date: event.due_date,
         organization_id: event.organization_id,
         store_id: event.store_id,
       });

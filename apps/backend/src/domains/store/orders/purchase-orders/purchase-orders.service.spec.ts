@@ -6373,7 +6373,10 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
   let service: PurchaseOrdersService;
   let prismaService: any;
   let tx: any;
-  let accountsPayableService: { mirrorPoPaymentToAp: jest.Mock };
+  let accountsPayableService: {
+    mirrorPoPaymentToAp: jest.Mock;
+    lockPayable: jest.Mock;
+  };
 
   /** Plan de la captura del ticket: 2 cuotas de $250.000 (+ una 3.ª en algunos casos). */
   const cuota = (
@@ -6457,6 +6460,7 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
     };
     accountsPayableService = {
       mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ id: 1 }),
+      lockPayable: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -6749,7 +6753,7 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
   describe('D3: sincronía con Cuentas por Pagar', () => {
     beforeEach(() => {
       tx.accounts_payable.findFirst.mockResolvedValue({ id: 60 });
-      tx.accounts_payable.findUnique.mockResolvedValue({
+      accountsPayableService.lockPayable.mockResolvedValue({
         original_amount: 500000,
         paid_amount: 0,
         balance: 500000,

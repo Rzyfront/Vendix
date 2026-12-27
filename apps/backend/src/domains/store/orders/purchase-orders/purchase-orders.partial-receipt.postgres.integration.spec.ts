@@ -703,7 +703,11 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         plan: { payment_plan: 'deferred', payment_due_date: FECHA },
       });
       await receive(po, [1]);
-      await deliver({ ...received().pop(), due_date: new Date('2099-03-01') });
+      await deliver(received().pop());
+      await db.accounts_payable.updateMany({
+        where: { source_type: 'purchase_order', source_id: po.id },
+        data: { due_date: new Date('2099-03-01') },
+      });
       await receive(po, [1]);
       await deliver(received().pop());
       expect(await account(po)).toMatchObject({ debt: 120_000, due: '2099-03-01' });
@@ -738,6 +742,7 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         debt: Number(ap.original_amount),
         paid: Number(ap.paid_amount),
         balance: Number(ap.balance),
+        status: ap.status,
         payments: ap.ap_payments.map((p) => Number(p.amount)),
         due: ap.due_date.toISOString().slice(0, 10),
         schedules: ap.ap_payment_schedules
@@ -753,9 +758,9 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
       db.purchase_order_payments.count({ where: { purchase_order_id: po.id } });
 
     it.each([
-      ['menor que lo recibido', 50_000, 10_000],
-      ['mayor que lo recibido', 80_000, 0],
-    ])('abono %s entre dos recepciones: baja la deuda', async (_n, down, before) => {
+      ['menor que lo recibido', 50_000, 10_000, 'partial'],
+      ['mayor que lo recibido', 80_000, 0, 'paid'],
+    ])('abono %s entre dos recepciones: baja la deuda', async (_n, down, before, status) => {
       const po = await order({ lines: SILLAS });
       await receiveNow(po, 1);
       await configure(po, { payment_plan: 'partial', down_payment_amount: down });
@@ -763,6 +768,7 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         debt: 60_000,
         paid: down,
         balance: before,
+        status,
         payments: [down],
       });
       await receiveNow(po, 1);
@@ -771,6 +777,7 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         debt: 120_000,
         paid: down,
         balance: 120_000 - down,
+        status: 'partial',
         payments: [down],
       });
       // Una sola salida de caja, y Cartera no deja pagar más de lo que falta.
@@ -906,6 +913,184 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         debt: 60_000,
         balance: 10_000,
         payments: [50_000],
+      });
+    });
+
+    it.each([
+      ['se escoge', undefined, { payment_plan: 'deferred', payment_due_date: FECHA }],
+      [
+        'se cambia',
+        '2099-01-05',
+        {
+          payment_plan: 'partial',
+          down_payment_amount: 50_000,
+          payment_due_date: FECHA,
+        },
+      ],
+    ])('la fecha que %s antes de que nazca la cuenta manda', async (_n, first, plan) => {
+      const po = await order({
+        lines: SILLAS,
+        plan: first
+          ? { payment_plan: 'deferred', payment_due_date: first }
+          : undefined,
+      });
+      await receive(po, [1]);
+      const notice = received().pop();
+      await configure(po, plan);
+      await deliver(notice);
+      expect((await account(po)).due).toBe(FECHA);
+    });
+
+    it('la fecha que se quita antes de que nazca la cuenta deja los 30 días', async () => {
+      const in30Days = () =>
+        new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+      const po = await order({
+        lines: SILLAS,
+        plan: { payment_plan: 'deferred', payment_due_date: FECHA },
+      });
+      await receive(po, [1]);
+      const notice = received().pop();
+      await configure(po, { payment_plan: 'immediate' });
+      const before = in30Days();
+      await deliver(notice);
+      expect([before, in30Days()]).toContain((await account(po)).due);
+    });
+
+    it('cambiar el plan cancela también las cuotas antiguas sin enlace', async () => {
+      const cuotas = (...dates: string[]) => ({
+        payment_plan: 'installments',
+        payment_installments: dates.map((scheduled_date) => ({
+          scheduled_date,
+          amount: 120_000 / dates.length,
+        })),
+      });
+      const po = await order({ lines: SILLAS });
+      // Dos cuotas iguales el mismo día: cada una encuentra la suya.
+      await configure(po, cuotas('2099-02-01', '2099-02-01', '2099-03-01'));
+      await receiveNow(po, 1);
+      const { id } = await account(po);
+      // Así quedaron las copiadas antes de QUI-714.
+      await db.purchase_order_payment_schedules.updateMany({
+        where: { purchase_order_id: po.id },
+        data: { ap_payment_schedule_id: null },
+      });
+      await db.ap_payment_schedules.create({
+        data: {
+          accounts_payable_id: id,
+          scheduled_date: new Date('2099-12-01'),
+          amount: 40_000,
+        },
+      });
+      await configure(po, cuotas('2099-04-01', '2099-05-01'));
+      expect((await account(po)).schedules).toEqual([
+        ['2099-04-01', 60_000],
+        ['2099-05-01', 60_000],
+        ['2099-12-01', 40_000],
+      ]);
+    });
+
+    describe('cuenta castigada', () => {
+      const castigar = (id: number) =>
+        asStaff(() => payables.writeOff(id, userId));
+      const castigos = () =>
+        events
+          .filter(([name]) => name === 'ap.written_off')
+          .map(([, e]) => Number(e.amount));
+
+      /** Empieza `action` con el castigo a medio guardar y la deja esperando. */
+      async function duringWriteOff<T>(id: number, action: () => Promise<T>) {
+        let running!: Promise<PromiseSettledResult<T>[]>;
+        await db.$transaction(
+          async (tx) => {
+            await tx.accounts_payable.update({
+              where: { id },
+              data: { status: 'written_off' },
+            });
+            running = Promise.allSettled([action()]);
+            const waiting = async () => {
+              const [row] = await db.$queryRaw<Array<{ n: number }>>`
+                SELECT count(*)::int AS n FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+              return row.n > 0;
+            };
+            const limit = Date.now() + 10_000;
+            while (!(await waiting())) {
+              if (Date.now() > limit) throw new Error('la acción no esperó al castigo');
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+          },
+          { timeout: 20_000 },
+        );
+        return (await running)[0];
+      }
+
+      it.each([
+        [
+          'el abono del plan',
+          (po: Order) =>
+            configure(po, { payment_plan: 'partial', down_payment_amount: 50_000 }),
+        ],
+        ['un pago desde la compra', (po: Order) => pay(po, 50_000)],
+      ])('%s que esperaba al castigo se rechaza y no la reabre', async (_n, action) => {
+        const po = await order({ lines: SILLAS });
+        await receiveNow(po, 1);
+        const { id } = await account(po);
+        const result = await duringWriteOff<unknown>(id, () => action(po));
+        expect(result).toMatchObject({
+          status: 'rejected',
+          reason: { message: expect.stringContaining('ya fue castigada') },
+        });
+        expect(await account(po)).toMatchObject({
+          status: 'written_off',
+          paid: 0,
+          balance: 60_000,
+          payments: [],
+        });
+        expect(await payments(po)).toBe(0);
+        expect(
+          events.filter(([name]) => name === 'purchase_order.payment'),
+        ).toHaveLength(0);
+      });
+
+      it('una fecha o una recepción que esperaban al castigo no la reabren', async () => {
+        const po = await order({ lines: SILLAS });
+        await receiveNow(po, 1);
+        const { id } = await account(po);
+        await db.accounts_payable.update({
+          where: { id },
+          data: { status: 'overdue', days_overdue: 4 },
+        });
+        const dated = await duringWriteOff<unknown>(id, () =>
+          configure(po, { payment_plan: 'deferred', payment_due_date: FECHA }),
+        );
+        expect(dated.status).toBe('fulfilled');
+        expect(await account(po)).toMatchObject({ status: 'written_off', due: FECHA });
+
+        await db.accounts_payable.update({ where: { id }, data: { status: 'open' } });
+        await receive(po, [1]);
+        const notice = received().pop();
+        await duringWriteOff(id, () => deliver(notice));
+        expect(await account(po)).toMatchObject({
+          status: 'written_off',
+          debt: 120_000,
+        });
+      });
+
+      it('abono y castigo a la vez: se castiga justo lo que quedó debiendo', async () => {
+        const po = await order({ lines: SILLAS });
+        await receiveNow(po, 1);
+        const { id } = await account(po);
+        const [abono] = await Promise.allSettled([
+          configure(po, { payment_plan: 'partial', down_payment_amount: 50_000 }),
+          castigar(id),
+        ]);
+        const paid = abono.status === 'fulfilled' ? 50_000 : 0;
+        expect(await account(po)).toMatchObject({
+          status: 'written_off',
+          paid,
+          balance: 60_000 - paid,
+        });
+        expect(castigos()).toEqual([60_000 - paid]);
       });
     });
   });

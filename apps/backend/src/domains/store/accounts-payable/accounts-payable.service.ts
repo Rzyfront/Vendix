@@ -264,7 +264,7 @@ export class AccountsPayableService {
   }
 
   /** Bloquea la cuenta hasta el fin de la transacción y devuelve sus valores vigentes. */
-  private async lockPayable(tx: Prisma.TransactionClient, ap_id: number) {
+  async lockPayable(tx: Prisma.TransactionClient, ap_id: number) {
     const [current] = await tx.$queryRaw<
       Array<{
         original_amount: Prisma.Decimal;
@@ -678,21 +678,17 @@ export class AccountsPayableService {
     order_payable_total?: number;
     document_number?: string;
     currency?: string;
-    due_date?: Date;
     organization_id: number;
     store_id?: number;
   }) {
-    const due_date =
-      data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-
     return this.prisma.$transaction(async (tx) => {
       // QUI-714 — bloqueo de la orden ANTES de leer nada: un pago de la OC que
       // llegue a la vez espera a que el plan quede materializado (o la
       // materialización espera al pago) y no se pisa el `paid_amount` ni el
       // estado de las cuotas. Mismo orden de bloqueo que `registerPayment`.
-      if (data.source_id) {
-        await lockPurchaseOrderRow(tx, data.source_id);
-      }
+      const order = data.source_id
+        ? await lockPurchaseOrderRow(tx, data.source_id)
+        : undefined;
       // 1. Idempotency: if this reception is already linked to a CxP, return it.
       const existing_link = await tx.ap_reception_links.findUnique({
         where: { reception_id: data.reception_id },
@@ -703,12 +699,19 @@ export class AccountsPayableService {
       }
 
       // 2. Find or create the single CxP for this (OC, supplier).
-      const ap = await tx.accounts_payable.findFirst({
+      const found = await tx.accounts_payable.findFirst({
         where: {
           source_type: 'purchase_order',
           source_id: data.source_id,
         },
+        select: { id: true },
       });
+      // Un castigo bloquea la cuenta y no la orden: sin este bloqueo, la
+      // recepción volvía a abrir una cuenta recién castigada.
+      const ap = found && {
+        id: found.id,
+        ...(await this.lockPayable(tx, found.id)),
+      };
 
       const contribution = await this.receptionContribution(tx, data, ap?.id);
 
@@ -727,7 +730,12 @@ export class AccountsPayableService {
             balance: contribution,
             currency: data.currency ?? 'COP',
             issue_date: new Date(),
-            due_date,
+            // QUI-1421 — vence el día escogido en la compra, leído ahora y no
+            // en el aviso: el plan pudo cambiar después de recibir. Es una
+            // fecha a medianoche UTC; pasarla a hora local correría el día.
+            due_date:
+              order?.payment_due_date ??
+              new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
             status: 'open',
             days_overdue: 0,
             priority: 'normal',
@@ -868,8 +876,40 @@ export class AccountsPayableService {
   /**
    * QUI-1421 — cancela en Cartera las cuotas que vinieron del plan anterior de
    * la compra. Las que alguien programó a mano en la cuenta no se tocan.
+   *
+   * Las copiadas antes de QUI-714 no tienen enlace: primero se enlazan por fecha
+   * y monto, con la misma regla de `syncApSchedulesFromPoInTx`.
    */
-  async cancelPoSchedulesInAp(purchase_order_id: number, tx: any): Promise<void> {
+  async cancelPoSchedulesInAp(
+    purchase_order_id: number,
+    accounts_payable_id: number,
+    tx: any,
+  ): Promise<void> {
+    const unlinked = await tx.purchase_order_payment_schedules.findMany({
+      where: {
+        purchase_order_id,
+        status: 'materialized',
+        ap_payment_schedule_id: null,
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const s of unlinked) {
+      const match = await tx.ap_payment_schedules.findFirst({
+        where: {
+          accounts_payable_id,
+          scheduled_date: s.scheduled_date,
+          amount: s.amount,
+          purchase_order_schedule: { is: null },
+        },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      if (!match) continue;
+      await tx.purchase_order_payment_schedules.update({
+        where: { id: s.id },
+        data: { ap_payment_schedule_id: match.id },
+      });
+    }
     await tx.ap_payment_schedules.updateMany({
       where: { status: 'scheduled', purchase_order_schedule: { purchase_order_id } },
       data: { status: 'cancelled' },
@@ -879,7 +919,7 @@ export class AccountsPayableService {
   /**
    * QUI-1421 — lleva a una cuenta que ya existe el plan que se acaba de
    * configurar en la compra: sus cuotas y su vencimiento. Corre en la
-   * transacción de `configurePaymentPlan`, con la orden bloqueada.
+   * transacción de `configurePaymentPlan`, con la orden y la cuenta bloqueadas.
    */
   async applyPoPlanToAp(
     params: {
