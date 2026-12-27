@@ -16,6 +16,7 @@ import { OrderStockCommitService } from '../../inventory/shared/services/order-s
 import { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { PurchaseOrdersService } from '../../orders/purchase-orders/purchase-orders.service';
+import { ReceiptNoteItem } from '../../orders/purchase-orders/dto/receive-purchase-order.dto';
 import {
   PurchaseOrderReceiveQueueService,
   PURCHASE_ORDER_RECEIVE_BATCH_SIZE,
@@ -229,6 +230,8 @@ export class DispatchNoteEventsListener {
     dispatchNoteId: number,
     purchaseOrderId: number,
     items: Array<{
+      id: number;
+      lot_serial: string | null;
       product_id: number;
       product_variant_id: number | null;
       dispatched_quantity: number;
@@ -287,12 +290,11 @@ export class DispatchNoteEventsListener {
     // en este mapa pertenece por construcción a ESTA orden de compra.
     const poItemsById = new Map(poItems.map((p) => [p.id, p]));
 
-    const receiveItems: Array<{
-      id: number;
-      quantity_received: number;
-      new_base_price?: number;
-      new_profit_margin?: number;
-    }> = [];
+    // QUI-1424 — los seriales escritos al confirmar son los que entran: sin
+    // mandarlos, receive() no los conoce e inventa otros.
+    const serialsByLine = await this.linkedSerialsByLine(items);
+
+    const receiveItems: ReceiptNoteItem[] = [];
     for (const item of items) {
       let poLine: { id: number } | undefined;
       if (item.purchase_order_item_id != null) {
@@ -333,15 +335,12 @@ export class DispatchNoteEventsListener {
       }
       // dispatched_quantity is in PURCHASE units (same basis the direct receive
       // path uses); receive() applies purchase_to_stock_factor internally.
-      const receiveItem: {
-        id: number;
-        quantity_received: number;
-        new_base_price?: number;
-        new_profit_margin?: number;
-      } = {
+      const receiveItem: ReceiptNoteItem = {
         id: poLine.id,
         quantity_received: item.dispatched_quantity,
       };
+      const receipt_serial_ids = serialsByLine.get(item.id);
+      if (receipt_serial_ids) receiveItem.receipt_serial_ids = receipt_serial_ids;
       // QUI-425 — forward the operator's per-line price/margin override to
       // receive() ONLY when it was actually captured. Attaching the field
       // unconditionally would push receive() down its pricing path (recomputing
@@ -1011,7 +1010,8 @@ export class DispatchNoteEventsListener {
         // and can be dispatched again. Runs for ALL voided-while-confirmed
         // notes (standalone or order-linked): the serial reservation + junction
         // link belong to THIS remisión regardless of how the stock reservation
-        // is owned.
+        // is owned. A purchase that never arrived takes its serials with it.
+        await this.removeReceiptSerials(dispatch_note);
         await this.revertDispatchSerialsToStock(
           dispatch_note.dispatch_note_items.map((i) => i.id),
           event.dispatch_number,
@@ -1029,6 +1029,7 @@ export class DispatchNoteEventsListener {
         // Seriales: sold/reserved → in_stock + desvincular (funciona desde
         // cualquier estado de origen). Cubre el caso post-entrega que la rama
         // was_confirmed no alcanza (delivered_at != null).
+        await this.removeReceiptSerials(dispatch_note);
         await this.revertDispatchSerialsToStock(
           dispatch_note.dispatch_note_items.map((i) => i.id),
           event.dispatch_number,
@@ -1211,6 +1212,7 @@ export class DispatchNoteEventsListener {
         } else {
           // Standalone purchase receipt (no PO). Stock-in with
           // movement_unit_cost = item unit_price.
+          const notReceived = new Set<number>();
           receivedCost = await this.receiveLines(
             dispatch_note.id,
             dispatch_note.dispatch_note_items.flatMap((item) => {
@@ -1231,8 +1233,16 @@ export class DispatchNoteEventsListener {
                 create_movement: true,
               }];
             }),
-            (line, err) =>
-              `[received] Failed to stock_in for product ${line.product_id} on dispatch note #${event.dispatch_number}: ${err.message}`,
+            (line, err) => {
+              notReceived.add(line.product_id);
+              return `[received] Failed to stock_in for product ${line.product_id} on dispatch note #${event.dispatch_number}: ${err.message}`;
+            },
+          );
+          await this.enterReceiptSerials(
+            dispatch_note.dispatch_note_items.filter(
+              (item) => !notReceived.has(item.product_id),
+            ),
+            resolveLocationId,
           );
         }
       } else if (subtype === 'transfer_in') {
@@ -1865,6 +1875,129 @@ export class DispatchNoteEventsListener {
       select: { serial_number_id: true },
     });
     return links.map((l) => l.serial_number_id);
+  }
+
+  /**
+   * Seriales enlazados a cada línea de la remisión. Confirmar deja en `lot_serial`
+   * los que se escribieron: sin ninguno no se consulta nada.
+   */
+  private async linkedSerialsByLine(
+    items: Array<{ id: number; lot_serial: string | null }>,
+  ): Promise<Map<number, number[]>> {
+    const item_ids = items.filter((i) => i.lot_serial).map((i) => i.id);
+    const byLine = new Map<number, number[]>();
+    if (!this.serials || item_ids.length === 0) return byLine;
+    const links = await this.prisma.sales_document_serials.findMany({
+      where: {
+        document_item_type: sales_document_item_type_enum.dispatch_note_item,
+        document_item_id: { in: item_ids },
+      },
+      select: { document_item_id: true, serial_number_id: true },
+      orderBy: { id: 'asc' },
+    });
+    for (const link of links) {
+      const ids = byLine.get(link.document_item_id) ?? [];
+      ids.push(link.serial_number_id);
+      byLine.set(link.document_item_id, ids);
+    }
+    return byLine;
+  }
+
+  /**
+   * QUI-1424 — compra recibida sin orden: los seriales escritos al confirmarla
+   * quedan en la bodega. Con orden lo hace `PurchaseOrdersService.receive()`.
+   */
+  private async enterReceiptSerials(
+    items: Array<{
+      id: number;
+      lot_serial: string | null;
+      product_id: number;
+      product_variant_id: number | null;
+      location_id: number | null;
+      unit_price: Prisma.Decimal | null;
+    }>,
+    resolveLocationId: (item: { location_id: number | null }) => number | null,
+  ): Promise<void> {
+    if (!this.serials) return;
+    const serialsByLine = await this.linkedSerialsByLine(items);
+    for (const item of items) {
+      const ids = serialsByLine.get(item.id);
+      const location_id = resolveLocationId(item);
+      if (!ids || !location_id) continue;
+      try {
+        await this.serials.enterStock(ids, {
+          product_id: item.product_id,
+          product_variant_id: item.product_variant_id ?? undefined,
+          location_id,
+          unit_cost: Number(item.unit_price) || undefined,
+        });
+      } catch (err: any) {
+        this.logger.error(
+          `[received] Failed to put serials in stock for line #${item.id}: ${err.message}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * QUI-1424 — anular una compra borra los seriales que registró y que no
+   * quedaron en existencias, para poder escribirlos otra vez: los que nunca
+   * llegaron y, si la anulación saca la mercancía (compra sin orden), los
+   * recibidos. Aislado: los fallos se loguean, nunca re-lanzan.
+   */
+  private async removeReceiptSerials(dispatch_note: {
+    direction: string;
+    subtype: string;
+    delivered_at: Date | null;
+    purchase_order_id: number | null;
+    dispatch_number: string;
+    dispatch_note_items: Array<{ id: number }>;
+  }): Promise<void> {
+    if (
+      !this.serials ||
+      dispatch_note.direction !== 'inbound' ||
+      dispatch_note.subtype !== 'purchase_receipt'
+    ) {
+      return;
+    }
+    const leftStock =
+      dispatch_note.delivered_at != null &&
+      dispatch_note.purchase_order_id == null;
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const links = await tx.sales_document_serials.findMany({
+          where: {
+            document_item_type: sales_document_item_type_enum.dispatch_note_item,
+            document_item_id: {
+              in: dispatch_note.dispatch_note_items.map((i) => i.id),
+            },
+            serial: {
+              status: {
+                in: leftStock
+                  ? [serial_status_enum.in_transit, serial_status_enum.in_stock]
+                  : [serial_status_enum.in_transit],
+              },
+            },
+          },
+          select: { id: true, serial_number_id: true },
+        });
+        if (links.length === 0) return;
+        await tx.sales_document_serials.deleteMany({
+          where: { id: { in: links.map((l) => l.id) } },
+        });
+        // Con otro documento de por medio (vendido y devuelto) se conserva.
+        await tx.inventory_serial_numbers.deleteMany({
+          where: {
+            id: { in: links.map((l) => l.serial_number_id) },
+            sales_document_serials: { none: {} },
+          },
+        });
+      });
+    } catch (err: any) {
+      this.logger.error(
+        `[voided] Failed to remove receipt serials for dispatch note #${dispatch_note.dispatch_number}: ${err.message}`,
+      );
+    }
   }
 
   /**

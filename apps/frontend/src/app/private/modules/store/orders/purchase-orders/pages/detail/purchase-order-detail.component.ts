@@ -57,6 +57,7 @@ import { SerialBulkLoadModalComponent } from '../../../../serial-numbers/compone
 import {
   buildReceiptSerialsBody,
   missingSerialsMessage,
+  serialUnits,
 } from '../../../../inventory/pop/utils/receipt-serials.util';
 import { BulkBackfillItem } from '../../../../serial-numbers/services/serial-numbers.service';
 import { WorkflowEntityLinkComponent } from '../../../../workflows/components/workflow-entity-link/workflow-entity-link.component';
@@ -124,6 +125,8 @@ interface ReceiveLine {
   purchase_to_stock_factor: number | null;
   // QUI-431 serial capture metadata.
   requires_serial: boolean;
+  /** Unidades de existencias por cada una comprada: un serial por cada una. */
+  purchase_factor: number;
   product_id: number;
   product_variant_id: number | null;
   /** QUI-1017 — motivo por el que la línea no se puede recibir (o null). */
@@ -458,9 +461,9 @@ interface ReceiveLine {
                                       Capturar seriales
                                     </button>
                                     <span class="text-[10px] font-medium px-1.5 py-0.5 rounded bg-muted"
-                                      [class.text-success]="serialCountFor(line.id) >= line.receive_quantity"
-                                      [class.text-amber-600]="serialCountFor(line.id) < line.receive_quantity">
-                                      {{ serialCountFor(line.id) }}/{{ line.receive_quantity }} seriales
+                                      [class.text-success]="serialCountFor(line.id) >= serialsNeeded(line)"
+                                      [class.text-amber-600]="serialCountFor(line.id) < serialsNeeded(line)">
+                                      {{ serialCountFor(line.id) }}/{{ serialsNeeded(line) }} seriales
                                     </span>
                                   }
                                 </div>
@@ -1292,6 +1295,7 @@ export class StorePurchaseOrderDetailComponent {
           purchase_unit: product?.purchase_unit ?? null,
           purchase_to_stock_factor: product?.purchase_to_stock_factor ?? null,
           requires_serial: !!product?.requires_serial_numbers,
+          purchase_factor: item.purchase_factor ?? 1,
           product_id: item.product_id ?? product?.id ?? 0,
           product_variant_id: item.product_variant_id ?? item.product_variants?.id ?? null,
           receipt_uom_block: item.receipt_uom_block ?? null,
@@ -1660,7 +1664,7 @@ export class StorePurchaseOrderDetailComponent {
   }
 
   /**
-   * El servidor exige un serial por unidad al confirmar la remisión: se piden
+   * El servidor exige un serial por unidad de existencias al confirmar la remisión: se piden
    * antes de crearla. Avisa qué falta, abre la captura y devuelve true.
    */
   private askMissingSerials(lines: ReceiveLine[]): boolean {
@@ -1668,14 +1672,14 @@ export class StorePurchaseOrderDetailComponent {
     const message = missingSerialsMessage(
       serialized.map((l) => ({
         name: l.product_name,
-        needed: l.receive_quantity,
+        needed: this.serialsNeeded(l),
         captured: this.serialCountFor(l.id),
       })),
     );
     if (!message) return false;
     this.toast.warning(message);
     this.openSerialCapture(
-      serialized.find((l) => this.serialCountFor(l.id) < l.receive_quantity)!,
+      serialized.find((l) => this.serialCountFor(l.id) < this.serialsNeeded(l))!,
     );
     return true;
   }
@@ -1730,7 +1734,7 @@ export class StorePurchaseOrderDetailComponent {
         // `confirm` ya se aplicó en un intento previo → no repetirlo.
         if (resumeStage === 'receive') return of(dn);
         this.pendingReceiptStage.set('confirm');
-        const confirmBody = buildReceiptSerialsBody(dn?.dispatch_note_items, serialsByLine) ?? {};
+        const confirmBody = buildReceiptSerialsBody(dn?.dispatch_note_items, serialsByLine, lines) ?? {};
         return this.dispatchNotesService.confirm(dn.id, confirmBody).pipe(map(() => dn));
       }),
       switchMap((dn) => {
@@ -1762,11 +1766,16 @@ export class StorePurchaseOrderDetailComponent {
     return this.serialsByLine().get(lineId)?.length ?? 0;
   }
 
+  /** Uno por cada unidad que entra a existencias. */
+  serialsNeeded(line: ReceiveLine): number {
+    return serialUnits(line.receive_quantity, line.purchase_factor);
+  }
+
   openSerialCapture(line: ReceiveLine): void {
     this.serialModalLineId = line.id;
     this.serialModalProductId.set(line.product_id || null);
     this.serialModalVariantId.set(line.product_variant_id);
-    this.serialModalMaxCount.set(line.receive_quantity || null);
+    this.serialModalMaxCount.set(this.serialsNeeded(line) || null);
     this.serialModalOpen.set(true);
   }
 

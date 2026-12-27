@@ -95,6 +95,7 @@ import { StockValidatorService } from '../inventory/shared/services/stock-valida
 import { resolvePosStockScope } from '../inventory/shared/helpers/pos-stock-scope.helper';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
 import { PurchaseOrdersService } from '../orders/purchase-orders/purchase-orders.service';
+import { receiptStockUnits } from '../orders/purchase-orders/purchase-uom-factor.util';
 import {
   VALID_SUBTYPES_BY_DIRECTION,
   VALID_REASONS_BY_SUBTYPE,
@@ -3170,6 +3171,7 @@ export class DispatchNotesService {
     const card_due = await this.loadCardTerminalDue([dispatch_note]);
     return {
       ...dispatch_note,
+      dispatch_note_items: await this.withSerialUnits(dispatch_note),
       card_due_amount: card_due.get(dispatch_note.id) ?? 0,
       customer_name: resolveCustomerSnapshotName(
         dispatch_note.customer_name,
@@ -3177,6 +3179,45 @@ export class DispatchNotesService {
       ),
       pending_collection_amount: resolveCodPendingCollection(dispatch_note),
     };
+  }
+
+  /**
+   * QUI-1424 — una compra sin confirmar dice cuántos números de serie lleva cada
+   * línea (`serial_units`): 1 docena recibida son 12. Las demás no cambian.
+   */
+  private async withSerialUnits<
+    T extends {
+      id: number;
+      product_id: number;
+      dispatched_quantity: number;
+      product?: { requires_serial_numbers?: boolean | null } | null;
+    },
+  >(dispatch_note: {
+    status: string;
+    subtype: string;
+    purchase_order_id: number | null;
+    dispatch_note_items: T[];
+  }): Promise<Array<T & { serial_units?: number }>> {
+    const items = dispatch_note.dispatch_note_items;
+    if (
+      dispatch_note.status !== dispatch_note_status_enum.draft ||
+      dispatch_note.subtype !== dispatch_note_subtype_enum.purchase_receipt ||
+      dispatch_note.purchase_order_id == null
+    ) {
+      return items;
+    }
+    const serialized = items.filter(
+      (item) => item.product?.requires_serial_numbers,
+    );
+    if (serialized.length === 0) return items;
+    const units = await receiptStockUnits(
+      this.prisma,
+      dispatch_note.purchase_order_id,
+      serialized,
+    );
+    return items.map((item) =>
+      units.has(item.id) ? { ...item, serial_units: units.get(item.id) } : item,
+    );
   }
 
   /**
