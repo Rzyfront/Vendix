@@ -2340,7 +2340,7 @@ export class ImportRevertService {
     const scope = this.engine
       .plan(data, normalizeRequest(request))
       .scope.filter((i) => this.engine.handler(i.target)?.requestRevertApprovals);
-    assertRevertPermissions(scope, caller);
+    assertRevertPermissions(await this.engine.missingPermissions(this.tx.base(), run, scope, caller.granted));
     const total: ImportRevertApprovalCounts = { required: 0, approved: 0, rejected: 0, pending: 0 };
     const byTarget = new Map<ImportTargetKey, number[]>();
     for (const item of scope) pushTo(byTarget, item.target, item.id);
