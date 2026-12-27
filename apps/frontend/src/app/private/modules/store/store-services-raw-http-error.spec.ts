@@ -45,11 +45,11 @@ const CASES: RawErrorCase[] = [
     call: (s: FleetService) => s.list(),
   },
   {
-    name: 'TransfersService.complete',
+    name: 'TransfersService.receive',
     service: TransfersService,
-    method: 'PATCH',
-    url: 'store/stock-transfers/9/complete',
-    call: (s: TransfersService) => s.complete(9, []),
+    method: 'POST',
+    url: 'store/stock-transfers/9/receive',
+    call: (s: TransfersService) => s.receive(9, { items: [] }),
   },
   {
     name: 'TransfersService.getStats',
