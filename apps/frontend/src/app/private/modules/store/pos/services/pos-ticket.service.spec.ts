@@ -945,38 +945,64 @@ describe('PosTicketService — Imprimir ticket (QUI-1324)', () => {
     expect(html).not.toContain('<i>');
   });
 
-  it('T150: en rollo ningún número de la tabla se parte; en carta la tabla no cambia', async () => {
+  it('T150: en rollo ningún número se parte ni se sale y el nombre se puede leer; en carta la tabla no cambia', async () => {
     const service = Object.create(PosTicketService.prototype) as any;
     service.authFacade = { printsVatBreakdown: () => false };
-    service.currencyService = { format: (n: number) => `$${n.toLocaleString('de-DE')}` };
     service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
-    const render = async (type: string, contentPx: number) => {
+    const render = async (type: string, paperWidth: number, amount: string) => {
+      service.currencyService = { format: () => amount };
       const host = document.createElement('div');
-      host.style.width = `${contentPx}px`;
+      host.style.width = `${paperWidth}mm`;
       host.innerHTML = await service.renderTicketBody(
         {
-          id: 'POS-1', date: new Date(), subtotal: 9999999, tax: 0, discount: 0, total: 9999999, paymentMethod: 'Efectivo',
-          items: [{ name: 'Churrasco de cerdo con papas', quantity: 1, unitPrice: 9999999, totalPrice: 9999999 }],
+          id: 'POS-1', date: new Date(), subtotal: 1, tax: 0, discount: 0, total: 1, paymentMethod: 'Efectivo',
+          items: [{ name: 'Churrasco de cerdo con papas', quantity: 1, unitPrice: 1, totalPrice: 1 }],
+          refunds: {
+            lines: [{ order_item_id: 1, product_name: 'Churrasco', refunded_qty: 1, refunded_amount: 1 }],
+            refunded_total: 1, net_total: 0,
+          },
         } as unknown as TicketData,
-        { type },
+        { type, paperWidth },
         {},
       );
       document.body.appendChild(host);
       return host;
     };
-    // 48 y 72 mm imprimibles.
-    for (const width of [181, 272]) {
-      const host = await render('thermal', width);
-      const cells = Array.from(host.querySelectorAll<HTMLElement>('table tr:first-child td')).slice(0, 4);
-      for (const cell of cells.slice(1)) {
+    // Ancho imprimible, monto, letra esperada (null = solo que baje) y mínimo para el nombre.
+    const cases: Array<[number, string, string | null, number]> = [
+      [48, '$26.000', '11px', 54],
+      [48, '$9.999.999', null, 54],
+      [48, '$99.999.999', null, 54],
+      [48, '$1.234.567,89', null, 34],
+      [72, '$9.999.999', '11px', 80],
+      [72, '$1.234.567,89', null, 80],
+    ];
+    for (const [width, amount, font, minName] of cases) {
+      const host = await render('thermal', width, amount);
+      const label = `${width} mm ${amount}`;
+      const table = host.querySelector('table')!;
+      const [name, ...numbers] = Array.from(table.querySelectorAll<HTMLElement>('tr:first-child td'));
+      for (const cell of numbers) {
         const range = document.createRange();
         range.selectNodeContents(cell);
-        expect(range.getClientRects().length).toBe(1);
+        expect(range.getClientRects().length).withContext(label).toBe(1);
       }
-      expect(host.querySelector('table')!.offsetWidth).toBeLessThanOrEqual(width);
+      expect(name.offsetWidth).withContext(label).toBeGreaterThanOrEqual(minName);
+      if (font) expect(table.style.fontSize).withContext(label).toBe(font);
+      else expect(parseFloat(table.style.fontSize)).withContext(label).toBeLessThan(11);
+      for (const each of Array.from(host.querySelectorAll('table'))) {
+        expect(each.getBoundingClientRect().width)
+          .withContext(label)
+          .toBeLessThanOrEqual(host.getBoundingClientRect().width + 0.5);
+      }
       host.remove();
     }
-    const sheet = await render('standard', 700);
+    // Ni con la letra mínima cabe: se parte como antes, pero no se pierde nada.
+    const extreme = await render('thermal', 48, '$1.234.567.890.123,45');
+    expect(extreme.querySelector('table')!.getBoundingClientRect().width)
+      .toBeLessThanOrEqual(extreme.getBoundingClientRect().width + 0.5);
+    extreme.remove();
+    const sheet = await render('standard', 185, '$9.999.999');
     expect(sheet.innerHTML).toContain('table-layout: fixed; font-size: 11px');
     expect(sheet.innerHTML).not.toContain('overflow-wrap: normal');
     sheet.remove();
