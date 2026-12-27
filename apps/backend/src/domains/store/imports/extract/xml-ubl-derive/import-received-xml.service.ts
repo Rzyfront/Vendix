@@ -288,18 +288,24 @@ export class ImportReceivedXmlService {
       this.logger.warn(`Import run ${run.public_id} stays open, its original could not be kept: ${(error as Error)?.message}`);
       return run;
     }
-    // Its rows get their result with the move, like in any load: registered (§18.1).
-    await writeOutcomesOutsideTheLoad(db as unknown as Prisma.TransactionClient, run);
-    const moved = await db.$transaction(async (tx: Prisma.TransactionClient) => {
-      // The revision too: a file added meanwhile is not lost with the run.
-      const { count } = await tx.import_runs.updateMany({
-        where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'ready', revision: run.revision }),
-        // No `undo_until`: there is nothing to undo.
-        data: { status: 'completed', close_reason: 'handed_off', ...(check.sets_completion ? { completed_at: new Date() } : {}) },
+    let moved: number;
+    try {
+      // Its rows get their result with the move, like in any load: registered (§18.1).
+      await writeOutcomesOutsideTheLoad(db as unknown as Prisma.TransactionClient, run);
+      moved = await db.$transaction(async (tx: Prisma.TransactionClient) => {
+        // The revision too: a file added meanwhile is not lost with the run.
+        const { count } = await tx.import_runs.updateMany({
+          where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'ready', revision: run.revision }),
+          // No `undo_until`: there is nothing to undo.
+          data: { status: 'completed', close_reason: 'handed_off', ...(check.sets_completion ? { completed_at: new Date() } : {}) },
+        });
+        if (count > 0) await settleRowOutcomes(tx, run);
+        return count;
       });
-      if (count > 0) await settleRowOutcomes(tx, run);
-      return count;
-    });
+    } catch (error) {
+      this.logger.warn(`Import run ${run.public_id} stays open, its result could not be written: ${(error as Error)?.message}`);
+      return run;
+    }
     if (moved === 0) {
       await this.archive.discardIfEnded(run);
       return this.access.reload(run);

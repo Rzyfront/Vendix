@@ -316,6 +316,25 @@ describe('ImportReceivedXmlService · registrar', () => {
     expect(w.documents.importXml).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['$queryRaw', '$transaction'])('si la base falla al escribir el resultado (%s), responde el documento registrado y la acción lo termina (u6-23)', async (statement) => {
+    const w = build();
+    const client = w.prisma.withoutScope();
+    const real = client[statement];
+    let registered = false;
+    client[statement] = jest.fn(async (...args: unknown[]) => {
+      if (!registered && w.state()?.status === 'registered') {
+        registered = true;
+        throw new Error('connection terminated');
+      }
+      return real.apply(client, args);
+    });
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'ready' } });
+    expect(registered).toBe(true);
+    expect(w.workingCopy()).toBe(true);
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'completed' } });
+    expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+  });
+
   it('si no se pudo guardar el original, el documento queda registrado y el run sigue abierto con su archivo', async () => {
     const w = build();
     jest.spyOn(w.archive, 'secure').mockRejectedValueOnce(new Error('S3 down'));
