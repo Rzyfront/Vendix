@@ -42,3 +42,28 @@ La evidencia de cada caso queda en `/tmp/b1-aceptacion/evidencia-<archivo>.jsonl
 `medir.sh` no usa Jest: dentro de Jest el proceso parte de unos 2,5 GiB antes de importar nada, y taparía la memoria de la app.
 
 `levantar()` se niega a arrancar si la base no es una de las desechables permitidas (`src/testing/destructive-e2e.guard.ts`).
+
+## Medición de carga (u5-15)
+
+[`../../imports-load-test.ts`](../../imports-load-test.ts) mide 10.000, 50.000 y 100.000 filas con la API en su proceso y el worker en un contenedor con los límites de producción. Resultados: [`MEDICION-CARGA.md`](MEDICION-CARGA.md).
+
+```bash
+cd apps/backend
+zsh scripts/imports-e2e/b1/preparar.sh        # la misma base, Redis y cliente de arriba
+export B1_PRISMA_CLIENT=/tmp/b1-aceptacion/client B1_CACHE=/tmp/b1-aceptacion/jest-cache B1_REDIS_PORT=55462
+export DATABASE_URL=postgresql://vendix:vendix@localhost:55461/vendix_e2e VENDIX_DESTRUCTIVE_E2E=1
+export B1_EVIDENCIA=/tmp/evidencia-carga.jsonl U515_ESCALA=0.02 U515_FASES=reposo,p10k
+heavy-lock.sh run -- zsh -c 'node scripts/imports-e2e/b1/sin-jest.cjs --precalentar && node --expose-gc --max-old-space-size=4096 scripts/imports-e2e/b1/sin-jest.cjs scripts/imports-load-test.ts'
+zsh scripts/imports-e2e/b1/limpiar.sh carga   # además, el worker y la carpeta de trabajo
+```
+
+| Variable | Qué hace |
+|---|---|
+| `U515_FASES` | Las fases que corren, separadas por coma: los `fase('…')` del script |
+| `U515_ESCALA` | 1 es el tamaño real; 0.02, un ensayo que no cuenta como medición |
+| `U515_NODE_MODULES` | Volumen de Docker con `node_modules` de linux-musl. Sin ella usa el del contenedor `vendix_backend`. Para crear uno: `docker run --rm -v vendix_nm:/app/node_modules -v $PWD/package.json:/app/package.json:ro -v $PWD/package-lock.json:/app/package-lock.json:ro -w /app node:20-alpine npm ci` |
+| `U515_DIR` | Carpeta de trabajo (`~/.openclaw/tmp/u515`); debe estar bajo `$HOME` para que Docker la comparta |
+| `U515_SRC` | Otro `src/` para el worker. Así se compararon versiones: `git archive <commit> apps/backend/src \| tar -x -C <carpeta>`; para páginas de 100, esa copia con `STOCK_PAGE_ROWS` (`import-apply.runner.ts`) en 100 |
+| `U515_HEAP`, `U515_ANCHO`, `U515_LATENCIA_MS`, `U515_CLIENTES`, `U515_PROVEEDORES`, `U515_VECES`, `U515_TRAMO_MIN`, `U515_DESHACER_MIN` | Heap del worker, filas del libro ancho de `peor`, espera del modelo simulado, filas por cargar, repeticiones de `ritmo` y corte de cada tramo |
+
+La carga de 50.000 va por tramos: `cadena`, luego `cadena-seguir` hasta completar y al final `cadena-deshacer`, sobre la misma base.

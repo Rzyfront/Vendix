@@ -10,6 +10,7 @@ import * as ExcelJS from 'exceljs';
 import { RequestContextService } from 'src/common/context/request-context.service';
 import { AiScanJobService } from 'src/common/ai-scan-jobs/ai-scan-job.service';
 import { S3Service } from 'src/common/services/s3.service';
+import { PurchaseOrdersImportTarget } from 'src/domains/store/imports/adapters/purchases/purchase-orders.import-target';
 import { anotarEvidencia, CLAVE, espera, levantar, type EntornoB1 } from './imports-e2e/b1/entorno';
 import { Base, crearTienda, Importacion, type Archivo, type Tienda } from './imports-e2e/b1/tienda';
 
@@ -21,13 +22,8 @@ import { Base, crearTienda, Importacion, type Archivo, type Tienda } from './imp
  * (`deploy-backend-ec2.yml`: 2560m, 3072m con swap, heap de 2048 MB). La memoria
  * que se informa es la de ese contenedor.
  *
- *   zsh scripts/imports-e2e/b1/preparar.sh       (una vez: base, Redis y cliente)
- *   U515_FASES=reposo,anchos node scripts/imports-e2e/b1/sin-jest.cjs scripts/imports-load-test.ts
- *
- * Siempre con heavy-lock. Variables: las de `medir.sh` más `U515_DIR` (trabajo),
- * `U515_NODE_MODULES` (volumen con node_modules de linux-musl, solo lectura),
- * `U515_FASES`, `U515_ESCALA` (1 = tamaño real; 0.02 = ensayo), `U515_SRC`
- * (otro `src/` para el worker, para comparar commits).
+ * Cómo correrlo, con sus variables: `scripts/imports-e2e/b1/README.md`,
+ * «Medición de carga». Siempre con heavy-lock.
  *
  * La compuerta (`IMPORT_ENABLED_SCOPE`, `IMPORT_DEFERRED_KINDS`) se abre SOLO en
  * la memoria de estos dos procesos. El modelo de IA es simulado: no sale nada
@@ -38,9 +34,8 @@ const real = (ruta: string): string => (fs.mkdirSync(ruta, { recursive: true }),
 // Bajo $HOME: la máquina virtual de Docker no siempre comparte `/tmp`.
 const DIR = real(process.env.U515_DIR ?? path.join(process.env.HOME!, '.openclaw/tmp/u515'));
 const CLIENTE = path.join(DIR, 'cliente');
-const VOLUMEN = process.env.U515_NODE_MODULES!;
-const PG = process.env.B1_PG ?? 'u515_pg';
-const REDIS = process.env.B1_REDIS ?? 'u515_redis';
+const PG = process.env.B1_PG ?? 'b1_aceptacion_pg';
+const REDIS = process.env.B1_REDIS ?? 'b1_aceptacion_redis';
 const RED = 'u515_net';
 const WORKER = 'u515_worker';
 const ESCALA = Number(process.env.U515_ESCALA ?? 1);
@@ -60,6 +55,18 @@ const publicar = (nombre: string, contenido: string | Buffer): string => {
 const n = (filas: number): number => Math.max(20, Math.round(filas * ESCALA));
 const seg = (ms: number): number => Math.round(ms / 100) / 10;
 const docker = (...args: string[]): string => execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 64 * MIB }).trim();
+/** `node_modules` de linux-musl, solo lectura: el volumen indicado o el que ya usa el backend local. */
+const VOLUMEN = ((): string => {
+  const plantilla = '{{range .Mounts}}{{if eq .Destination "/app/node_modules"}}{{.Name}}{{end}}{{end}}';
+  try {
+    return docker('volume', 'inspect', '-f', '{{.Name}}', process.env.U515_NODE_MODULES || docker('inspect', '-f', plantilla, 'vendix_backend'));
+  } catch {
+    throw new Error('Falta el volumen con node_modules de linux-musl: indica uno que exista en U515_NODE_MODULES (README de imports-e2e/b1, «Medición de carga»)');
+  }
+})();
+const git = (...args: string[]): string => execFileSync('git', args, { cwd: BACKEND, encoding: 'utf8' }).trim();
+/** Sobre qué código se midió; `U515_SRC` manda sobre el del árbol. */
+const CODIGO = process.env.U515_SRC ? { src: process.env.U515_SRC } : { commit: git('rev-parse', '--short=10', 'HEAD'), src_con_cambios: git('status', '--porcelain', '--', 'src') !== '' };
 /** Lo que `cadena` deja cargado, para `cadena-seguir` y `cadena-deshacer`; sus archivos quedan en `S3_CADENA`. */
 const CADENA = path.join(DIR, `cadena${ESCALA < 1 ? '-ensayo' : ''}.json`);
 const S3_CADENA = path.join(DIR, `s3-cadena${ESCALA < 1 ? '-ensayo' : ''}`);
@@ -76,8 +83,8 @@ const fase = (id: string, fn: () => Promise<void>): void => {
   });
 };
 const anotar = (caso: string, datos: Record<string, unknown>): void => {
-  anotarEvidencia(caso, { a_las: new Date().toISOString(), escala: ESCALA, ...datos });
-  console.log(`· ${caso} ${JSON.stringify(datos).slice(0, 1_500)}`);
+  anotarEvidencia(caso, { a_las: new Date().toISOString(), escala: ESCALA, ...CODIGO, ...datos });
+  console.log(`${datos.cumple === false ? '✕ NO CUMPLE EL OBJETIVO' : '·'} ${caso} ${JSON.stringify(datos).slice(0, 1_500)}`);
 };
 
 // ─── Los dos procesos medidos ───────────────────────────────────────────────
@@ -105,7 +112,7 @@ module.exports = function abrir(cargar, medir) {
   const { NestFactory } = cargar('@nestjs/core');
   const registrar = () => {
     const { ImportsModule } = cargar(I + 'imports.module');
-    const sumar = (clave, ...valores) => Reflect.defineMetadata(clave, [...Reflect.getMetadata(clave, ImportsModule), ...valores], ImportsModule);
+    const sumar = (clave, ...valores) => Reflect.defineMetadata(clave, [...new Set([...Reflect.getMetadata(clave, ImportsModule), ...valores])], ImportsModule);
     sumar('imports', cargar('src/domains/store/customers/crm/customer-crm.module').CustomerCrmModule, cargar('src/domains/store/orders/purchase-orders/purchase-orders.module').PurchaseOrdersModule);
     sumar('providers', cargar(I + 'adapters/crm-segments/crm-segments-import-targets.registrar').CrmSegmentsImportTargetsRegistrar, ...Object.values(siExiste(cargar, I + 'adapters/purchases/purchases-import-targets.registrar') ?? {}).filter((x) => x.name === 'PurchasesImportTargetsRegistrar'));
   };
@@ -142,6 +149,10 @@ if (process.env.U515_CONTENEDOR) {
     const memoria = (t) => { const m = process.memoryUsage(); linea({ t, heap: mib(m.heapUsed), reservado: mib(m.heapTotal), fuera: mib(m.external), rss: mib(m.rss) }); };
     new PerformanceObserver((l) => { if (l.getEntries().some((x) => x.detail.kind === constants.NODE_PERFORMANCE_GC_MAJOR)) memoria('limpieza'); }).observe({ entryTypes: ['gc'] });
     setInterval(() => memoria('memoria'), 1000).unref();
+    // Cifrar la clave de cada cliente nuevo: se cronometra antes de que alguien copie la función al importarla.
+    const bcrypt = require('bcrypt');
+    const cifrar = bcrypt.hash;
+    bcrypt.hash = async (...args) => { const inicio = performance.now(); try { return await cifrar(...args); } finally { linea({ t: 'paso', paso: 'cifrar_clave', ms: performance.now() - inicio }); } };
     module.exports((p) => require(p), (app, cargar) => {
       const I = 'src/domains/store/imports/';
       const tx = app.get(cargar(I + 'apply/import-apply.ports').ImportApplyTransactions, { strict: false });
@@ -160,8 +171,6 @@ if (process.env.U515_CONTENEDOR) {
           try { return await original.apply(this, args); } finally { linea({ t: 'paso', paso, ms: Math.round((performance.now() - inicio) * 10) / 10 }); }
         };
       };
-      const compras = siExiste(cargar, I + 'adapters/purchases/purchase-orders.import-target');
-      if (compras) cronometrar(compras.PurchaseOrdersImportTarget, 'validateRows', 'revalidar_factura');
       cronometrar(cargar('src/domains/store/orders/purchase-orders/purchase-orders.service').PurchaseOrdersService, 'callerTxFiscalContext', 'segunda_conexion');
       const { XlsxWorkerExtractor } = cargar(I + 'extract/tabular/xlsx.extractor');
       const extraer = XlsxWorkerExtractor.prototype.extract;
@@ -230,7 +239,7 @@ const MONTAJES = (dist: string): string[] => [
 
 const precarga = publicar('precarga.cjs', PRECARGA);
 
-interface Muestra { actual: number; estadistica: number; anon: number }
+interface Muestra { actual: number; estadistica: number; anon: number; swap: number }
 
 /** El worker de producción en su contenedor, con su memoria segundo a segundo. */
 class WorkerMedido {
@@ -274,11 +283,11 @@ class WorkerMedido {
       }
       await espera(500);
     }
-    this.seguir('docker', ['exec', WORKER, 'sh', '-c', "cd /sys/fs/cgroup; while :; do echo $(cat memory.current) $(grep -E '^(anon|inactive_file) ' memory.stat); sleep 1; done"], (l) => {
+    this.seguir('docker', ['exec', WORKER, 'sh', '-c', "cd /sys/fs/cgroup; while :; do echo $(cat memory.current memory.swap.current) $(grep -E '^(anon|inactive_file) ' memory.stat); sleep 0.25; done"], (l) => {
       const p = l.split(/\s+/);
       const de = (k: string): number => Number(p[p.indexOf(k) + 1]) / MIB;
       const actual = Number(p[0]) / MIB;
-      if (p.length === 5) this.muestras.push({ actual, estadistica: actual - de('inactive_file'), anon: de('anon') });
+      if (p.length === 6) this.muestras.push({ actual, estadistica: actual - de('inactive_file'), anon: de('anon'), swap: Number(p[1]) / MIB });
     });
     this.muerte = new Promise((_, rechazar) => {
       this.vigia = setInterval(() => {
@@ -312,16 +321,21 @@ class WorkerMedido {
     return () => {
       const muestras = this.muestras.slice(m);
       const eventos = this.eventos.slice(v);
-      const pico = (k: keyof Muestra): number => Math.round(Math.max(0, ...muestras.map((x) => x[k])));
+      // Sin muestras no hay cifra: `null`, nunca 0.
+      const pico = (k: keyof Muestra): number | null => (muestras.length ? Math.round(muestras.reduce((a, x) => Math.max(a, x[k]), 0)) : null);
+      const mayor = (t: string, k: string): number | null => eventos.filter((x) => x.t === t).reduce((a, x) => Math.max(a ?? 0, x[k]), null as number | null);
+      const redondo = (x?: Muestra): number | null => (x ? Math.round(x.estadistica) : null);
       const tx = eventos.filter((x) => x.t === 'tx');
       const ms = tx.map((x) => x.ms).sort((a, b) => a - b);
       return {
-        memoria_mib: { inicio: Math.round(muestras[0]?.estadistica ?? 0), pico: pico('estadistica'), pico_rss_anonimo: pico('anon'), pico_con_cache: pico('actual'), fin: Math.round(muestras.at(-1)?.estadistica ?? 0), tope: TOPE_MIB },
+        memoria_mib: { muestras: muestras.length, inicio: redondo(muestras[0]), pico: pico('estadistica'), pico_rss_anonimo: pico('anon'), pico_con_cache: pico('actual'), fin: redondo(muestras.at(-1)), tope: TOPE_MIB },
+        // Sin swap en el equipo, `--memory-swap` no actúa: un 0 no demuestra nada.
+        swap_mib: this.equipoConSwap() ? pico('swap') : 'no comprobable: el equipo no tiene swap',
         transacciones: { n: ms.length, p50: ms[Math.floor(ms.length / 2)], p95: ms[Math.floor(ms.length * 0.95)], max: ms.at(-1), con_error: tx.filter((x) => x.error).map((x) => x.error) },
         node_mib: {
-          en_uso_tras_limpiar: Math.max(0, ...eventos.filter((x) => x.t === 'limpieza').map((x) => x.heap)),
-          heap: Math.max(0, ...eventos.filter((x) => x.t === 'memoria').map((x) => x.heap)),
-          fuera_del_heap: Math.max(0, ...eventos.filter((x) => x.t === 'memoria').map((x) => x.fuera)),
+          en_uso_tras_limpiar: mayor('limpieza', 'heap'),
+          heap: mayor('memoria', 'heap'),
+          fuera_del_heap: mayor('memoria', 'fuera'),
           limpiezas: eventos.filter((x) => x.t === 'limpieza').length,
         },
         pasos: this.pasos(eventos),
@@ -341,9 +355,14 @@ class WorkerMedido {
     return Object.keys(por).length ? por : undefined;
   }
 
+  private conSwap?: boolean;
+  private equipoConSwap(): boolean {
+    return (this.conSwap ??= Number(/SwapTotal:\s+(\d+)/.exec(docker('exec', WORKER, 'cat', '/proc/meminfo'))?.[1]) > 0);
+  }
+
   limites(): Record<string, unknown> {
     const eventos = docker('exec', WORKER, 'cat', '/sys/fs/cgroup/memory.events');
-    return { oom_kill: Number(/oom_kill (\d+)/.exec(eventos)?.[1]), tope_alcanzado: Number(/\nmax (\d+)/.exec(eventos)?.[1]), swap: Number(docker('exec', WORKER, 'cat', '/sys/fs/cgroup/memory.swap.current')) };
+    return { oom_kill: Number(/oom_kill (\d+)/.exec(eventos)?.[1]), tope_alcanzado: Number(/\nmax (\d+)/.exec(eventos)?.[1]) };
   }
 
   parar(): void {
@@ -366,7 +385,7 @@ class ModeloSimulado {
   llamadas = 0;
   enVuelo = 0;
   maximo = 0;
-  latencia_ms = ESCALA < 1 ? 300 : 12_000;
+  latencia_ms = Number(process.env.U515_LATENCIA_MS ?? (ESCALA < 1 ? 300 : 12_000));
   filas = 40;
   /** Con una factura, cada página trae el mismo encabezado y sus líneas siguen la cuenta. */
   factura: { encabezado: [string, string][]; linea: (i: number) => (string | number)[]; columnas: string[] } | null = null;
@@ -500,6 +519,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     fs.cpSync(process.env.B1_PRISMA_CLIENT!, CLIENTE, { recursive: true, dereference: true });
     dist = compilar(process.env.U515_SRC ?? path.join(BACKEND, 'src'));
     fs.mkdirSync(CLIENTE, { recursive: true });
+    for (const c of [PG, REDIS]) if (docker('ps', '-q', '-f', `name=^${c}$`) === '') throw new Error(`No está corriendo ${c}: prepara el entorno con preparar.sh y las mismas variables B1_PG y B1_REDIS`);
     try { docker('network', 'create', RED); } catch { /* ya estaba */ }
     for (const c of [PG, REDIS]) try { docker('network', 'connect', RED, c); } catch { /* ya estaba */ }
     if (FASES.every((f) => f === 'anchos')) return; // solo el hilo, sin API ni worker
@@ -899,15 +919,29 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const analisis_50k_s = await analizar(grande);
     await responder(grande);
     anotar('clientes-analisis', { filas: n(50_000), analisis_s: analisis_50k_s, abrir_s: seg((await grande.exigir('GET', '')).ms), ...m() });
-    const m2 = w.marcar();
-    const imp = await abrir(await crearTienda(e), await clientes(n(1_000), 'CLI'));
-    await analizar(imp);
+  });
+
+  /** Carga y deshace terceros nuevos; lo que no se cargó a ese tamaño va como `calculado`. */
+  async function terceros(caso: string, filas: number, archivo: Archivo, module?: string): Promise<void> {
+    const imp = await new Importacion(e, await crearTienda(e)).crear(module ? { module } : undefined);
+    await imp.subir(archivo);
+    const analisis_s = await analizar(imp);
     await responder(imp);
+    const m = w.marcar();
     await imp.cargar({}, HORA);
-    const porFila = imp.tiempos.cargar / n(1_000);
-    anotar('clientes-carga', { filas: n(1_000), carga_s: seg(imp.tiempos.cargar), ms_por_fila: Math.round(porFila), calculado_10k_min: Math.round((porFila * 10_000) / 60_000), calculado_50k_min: Math.round((porFila * 50_000) / 60_000), ...(recuento(imp) as object), ...m2() });
-    const m3 = w.marcar();
-    anotar('clientes-deshacer', { filas: n(1_000), ...(await deshacer(imp)), ...m3() });
+    const porFila = imp.tiempos.cargar / filas;
+    const minutos = (de: number): number => Math.round((porFila * de) / 60_000);
+    anotar(`${caso}-carga`, { filas, analisis_s, carga_s: seg(imp.tiempos.cargar), ms_por_fila: Math.round(porFila), calculado_10k_min: minutos(10_000), calculado_50k_min: minutos(50_000), ...(recuento(imp) as object), ...m() });
+    const m2 = w.marcar();
+    anotar(`${caso}-deshacer`, { filas, ...(await deshacer(imp)), ...m2() });
+  }
+  fase('clientes-carga', async () => {
+    const filas = Number(process.env.U515_CLIENTES ?? n(1_000));
+    await terceros('clientes', filas, await clientes(filas, 'CLI'));
+  });
+  fase('proveedores-carga', async () => {
+    const filas = Number(process.env.U515_PROVEEDORES ?? n(10_000));
+    await terceros('proveedores', filas, await libro('proveedores.xlsx', 'Proveedores', ['Código', 'Nombre', 'NIT', 'Correo', 'Teléfono'], filas, (i) => [`PRV-${cod(i)}`, `Proveedor ${i}`, String(800_000_000 + i), `ventas${i}@proveedor.test`, `601${String(i).padStart(7, '0')}`]), 'suppliers');
   });
 
   // El análisis de 50.000 clientes tal como está y con las estadísticas de las filas al día: si la tabla ya es
@@ -1152,6 +1186,17 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     anotar('dividir-ancho', { filas: 100_000, columnas: 40, total_s: seg(performance.now() - inicio), estado: [imp.vista.status, imp.vista.error_detail?.reason], ...parar() });
   });
 
+  /** Elige el módulo de cada tabla leída que quedó sin él, como la persona: una petición por tabla. */
+  async function elegirModulo(imp: Importacion, target_key: string, movement: string): Promise<number[]> {
+    const ms: number[] = [];
+    for (const tabla of imp.vista.tables.filter((x: any) => !x.target)) {
+      await imp.ver();
+      ms.push((await imp.exigir('PATCH', `/tables/${tabla.table_id}/target`, { revision: imp.vista.revision, target_key, movement })).ms);
+    }
+    await imp.ver();
+    return ms;
+  }
+
   async function leerConIa(imp: Importacion): Promise<void> {
     await imp.ver();
     await imp.exigir('POST', '/ai-read', { mode: 'all', revision: imp.vista.revision });
@@ -1164,6 +1209,11 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const quinientas = await abrir(await crearTienda(e), { nombre: 'quinientas.pdf', contenido: await escaneado(500, 98 * 1024) });
     const m = w.marcar();
     anotar('pdf-e1-500', { paginas: 500, mb: Math.round((await e.sql.query('SELECT size_bytes FROM import_sources s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1', [quinientas.id])).rows[0].size_bytes / MIB), analisis_s: await analizar(quinientas), estado: [quinientas.vista.status, quinientas.vista.needs_input_reason], ...m() });
+  });
+
+  // El modelo es simulado: esto NO dice cuánto tarda leer 50 páginas, solo cuánto pone Vendix. Las tablas
+  // que quedan sin módulo no guardan filas, así que después se elige y se cuenta también guardarlas.
+  fase('pdf-ia', async () => {
     const cincuenta = await abrir(await crearTienda(e), { nombre: 'cincuenta.pdf', contenido: await escaneado(50, 300 * 1024) });
     await analizar(cincuenta);
     const llamadas = modelo.llamadas;
@@ -1172,7 +1222,9 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     await leerConIa(cincuenta);
     const total = performance.now() - inicio;
     const lotes = modelo.llamadas - llamadas;
-    anotar('pdf-ia-50', { paginas: 50, lotes, latencia_simulada_s: modelo.latencia_ms / 1000, total_s: seg(total), propio_por_lote_s: seg((total - lotes * modelo.latencia_ms) / Math.max(1, lotes)), estado: [cincuenta.vista.status, cincuenta.vista.needs_input_reason], tablas: cincuenta.vista.tables.length, sin_modulo: cincuenta.vista.tables.filter((x: any) => !x.target).length,
+    const sinModulo = cincuenta.vista.tables.filter((x: any) => !x.target);
+    const elegir = await elegirModulo(cincuenta, 'products', 'create');
+    anotar('pdf-ia-50', { paginas: 50, lotes, modelo: 'simulado', tiempo_con_modelo_real: 'no medido', latencia_simulada_s: modelo.latencia_ms / 1000, total_simulado_s: seg(total), propio_leer_s: seg(total - lotes * modelo.latencia_ms), propio_elegir_modulo_s: seg(elegir.reduce((a, x) => a + x, 0)), elegir_mas_lento_s: seg(Math.max(0, ...elegir)), estado: [cincuenta.vista.status, cincuenta.vista.needs_input_reason], tablas: cincuenta.vista.tables.length, sin_modulo: sinModulo.length,
       filas: Number((await e.sql.query('SELECT count(*) FROM import_staging_rows s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1', [cincuenta.id])).rows[0].count), ...m2() });
   });
 
@@ -1217,8 +1269,14 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
   fase('factura-paginas', async () => {
     const [latencia, filas] = [modelo.latencia_ms, modelo.filas];
     modelo.latencia_ms = 300;
+    const revisiones: number[] = [];
+    const revisar = PurchaseOrdersImportTarget.prototype.validateRows;
+    PurchaseOrdersImportTarget.prototype.validateRows = async function (...args) {
+      const inicio = performance.now();
+      try { return await revisar.apply(this, args); } finally { revisiones.push(performance.now() - inicio); }
+    };
     try {
-      for (const paginas of [1, 5, 10]) {
+      for (const paginas of [1, 5, 10, 50]) {
         const t = await tiendaConFactura();
         modelo.filas = 300 / paginas;
         modelo.facturar({ encabezado: ENCABEZADO, columnas: COLUMNAS_FACTURA, linea: lineaFactura });
@@ -1233,22 +1291,20 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
         const lotes = modelo.llamadas - llamadas;
         const lectura = m();
         // Las tablas leídas con IA quedan sin módulo y sin tarjeta: la persona lo elige página por página,
-        // y cada una vuelve a revisar las que ya son de la misma factura.
-        const modulo_s: number[] = [];
-        for (const tabla of imp.vista.tables.filter((x: any) => !x.target)) {
-          await imp.ver();
-          modulo_s.push(seg((await imp.exigir('PATCH', `/tables/${tabla.table_id}/target`, { revision: imp.vista.revision, target_key: 'purchase_orders', movement: 'purchase' })).ms));
-        }
-        await imp.ver();
+        // y cada una vuelve a revisar las que ya son de la misma factura. Eso corre en la API, no en el worker.
+        revisiones.length = 0;
+        const modulo_s = (await elegirModulo(imp, 'purchase_orders', 'purchase')).map(seg);
+        const revisar_al_elegir = { n: revisiones.length, total_ms: Math.round(revisiones.reduce((a, x) => a + x, 0)), max_ms: Math.round(Math.max(0, ...revisiones)) };
         const tarjetas_s = await responder(imp, COMPRA);
         const tablas = imp.vista.tables.filter((x: any) => x.target === 'purchase_orders').length;
         const editar_s = await editarCelda(imp, 'purchase_orders', 'quantity', '4');
         const m2 = w.marcar();
         await imp.cargar({ ai_review_ack: true }, HORA);
         const carga = m2();
-        anotar('factura-paginas', { paginas, lineas: 300, tablas, lotes, espera_del_modelo_s: (lotes * modelo.latencia_ms) / 1000, leer_s, revalidar_al_leer: lectura.pasos, modulo_s, tarjetas_s, editar_s, carga_s: seg(imp.tiempos.cargar), ordenes: await ordenes(t), ...(recuento(imp) as object), ...carga });
+        anotar('factura-paginas', { paginas, lineas: 300, tablas, lotes, espera_del_modelo_s: (lotes * modelo.latencia_ms) / 1000, leer_s, memoria_leer: lectura.memoria_mib, modulo_s, revisar_al_elegir, tarjetas_s, editar_s, carga_s: seg(imp.tiempos.cargar), ordenes: await ordenes(t), ...(recuento(imp) as object), ...carga });
       }
     } finally {
+      PurchaseOrdersImportTarget.prototype.validateRows = revisar;
       modelo.facturar(null);
       Object.assign(modelo, { latencia_ms: latencia, filas });
     }
