@@ -1,4 +1,4 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, DeferBlockState, TestBed } from '@angular/core/testing';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal, type WritableSignal } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
@@ -228,7 +228,8 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const cards = fixture.debugElement.query(By.directive(ItemListComponent)).componentInstance as ItemListComponent;
     expect(table.actions()).toBe(component.actions);
     expect(cards.actions()).toBe(component.mobileActions()); expect(cards.directActionsCount()).toBe(4);
-    expect(cards.getDirectActions(order())).toEqual([...core(), kitchen]);
+    // «Enviar» se oculta: esta orden no es despachable.
+    expect(cards.getDirectActions(order())).toEqual([component.printAction, component.cancelAction, kitchen]);
   });
   it('production card cancel click does not also trigger view and preserves single PATCH', async () => {
     const viewed = jasmine.createSpy('viewed'); component.viewOrder.subscribe(viewed); await render();
@@ -252,6 +253,8 @@ describe('OrdersListComponent semantic mobile actions', () => {
     it('sale con su texto en órdenes despachables, y el ojito ya no está', async () => {
       await show(sendable());
       expect(cardButton('Enviar')!.nativeElement.textContent).toContain('Enviar');
+      // El cuerpo de la tabla espera a entrar en pantalla (`@defer (on viewport)`).
+      for (const block of await fixture.getDeferBlocks()) await block.render(DeferBlockState.Complete);
       const table = fixture.debugElement.query(By.directive(TableComponent)).nativeElement as HTMLElement;
       expect(table.querySelector('.action-labeled')?.textContent).toContain('Enviar');
       expect(fixture.nativeElement.textContent).not.toContain('Ver detalle');

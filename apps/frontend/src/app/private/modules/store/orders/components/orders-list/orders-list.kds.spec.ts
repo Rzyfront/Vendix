@@ -156,7 +156,8 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const cards = fixture.debugElement.query(By.directive(ItemListComponent)).componentInstance as ItemListComponent;
     expect(table.actions()).toBe(component.actions);
     expect(cards.actions()).toBe(component.mobileActions()); expect(cards.directActionsCount()).toBe(4);
-    expect(cards.getDirectActions(order())).toEqual([...core(), kitchen]);
+    // «Enviar» se oculta: esta orden no es despachable.
+    expect(cards.getDirectActions(order())).toEqual([component.printAction, component.cancelAction, kitchen]);
   });
   it('production card cancel click does not also trigger view and preserves single PATCH', async () => {
     const viewed = jasmine.createSpy('viewed'); component.viewOrder.subscribe(viewed); await render();
@@ -281,7 +282,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
   });
   it('QUI-1460: al pagarse en vivo, la fila se relee y muestra «Enviar» sin recargar', async () => {
     fixture.componentRef.setInput('dispatchMethods', ['with-note']);
-    component.orders.set([{ ...order('created'), can_send: false }]);
+    component.orders.set([{ ...order('created'), delivery_type: 'home_delivery', can_send: false }]);
     service.getOrderById.and.returnValue(of({
       ...order('processing'), available_actions: [{ code: 'dispatch_order', label_key: 'x', enabled: true }],
     }));
@@ -289,6 +290,14 @@ describe('OrdersListComponent semantic mobile actions', () => {
     await fixture.whenStable();
     expect(service.getOrderById).toHaveBeenCalledOnceWith('12');
     expect(component.sendAction.show!(component.orders()[0])).toBeTrue();
+  });
+  it('QUI-1460: una venta de mostrador pagada en vivo no pide el detalle', async () => {
+    fixture.componentRef.setInput('dispatchMethods', ['with-note']);
+    component.orders.set([{ ...order('created'), delivery_type: 'direct_delivery', can_send: false }]);
+    sse.lastRelevantEvent.set({ data: { order_id: 12, new_state: 'processing' } });
+    await fixture.whenStable();
+    expect(component.orders()[0].state).toBe('processing');
+    expect(service.getOrderById).not.toHaveBeenCalled();
   });
   it('recovered SSE connection reconciles once without firing or changing action references', async () => {
     await enableKitchen(); const mobile = component.mobileActions();
@@ -299,7 +308,9 @@ describe('OrdersListComponent semantic mobile actions', () => {
   it('production mobile exposes Cancelar and KDS directly with independent single callbacks', async () => {
     const item = await enableKitchen();
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
-    expect(cards.componentInstance.getDirectActions(item)).toEqual([...core(), component.kitchenAction]);
+    expect(cards.componentInstance.getDirectActions(item)).toEqual([
+      component.printAction, component.cancelAction, component.kitchenAction,
+    ]);
     const buttons = cards.queryAll(By.css('.footer-action-btn'));
     // «Enviar» no sale sin forma de despacho; las demás siguen a la vista.
     expect(buttons.length).toBe(3);

@@ -1088,11 +1088,13 @@ export class OrdersListComponent {
         ),
       );
       // QUI-1460 — al pasar a un estado despachable (p. ej. se pagó), la fila
-      // aún trae la respuesta vieja del servidor: se relee solo esa orden.
+      // aún trae la respuesta vieja del servidor: se relee solo esa orden, y
+      // solo si es un domicilio, lo único que ofrece «Enviar».
       const row = untracked(this.orders).find((o) => o.id === order_id);
       if (
         (new_state === 'processing' || new_state === 'pending_payment') &&
-        row && untracked(this.dispatchMethods).length > 0 && !canSendOrder(row)
+        row?.delivery_type === 'home_delivery' &&
+        untracked(this.dispatchMethods).length > 0 && !canSendOrder(row)
       ) {
         untracked(() => this.queueKitchenHydration(order_id));
       }
@@ -2233,7 +2235,7 @@ export class OrdersListComponent {
       this.saveSeen();
       this.seenVersion.update((v) => v + 1);
     }
-    this.viewOrder.emit(orderId);
+    this.viewOrder.emit(sid);
   }
 
   /** Determina si una orden debe parpadear como "nueva" (creada hace < 5 min y aún no abierta). */

@@ -46,6 +46,14 @@ describe('order-dispatch.util (QUI-1460)', () => {
     expect(isMissingShippingAddress(order({ delivery_type: 'pickup' }))).toBeFalse();
   });
 
+  it('una dirección guardada sin la calle también se pide, como en el servidor', () => {
+    const saved = (address_line1: string) =>
+      ({ shipping_address_id: 4, addresses_orders_shipping_address_idToaddresses: { address_line1 } }) as Partial<Order>;
+    expect(isMissingShippingAddress(order(saved(' ')))).toBeTrue();
+    expect(isMissingShippingAddress(order(saved('Calle 1')))).toBeFalse();
+    expect(isMissingShippingAddress(order({ shipping_address_snapshot: { city: 'Cali' } }))).toBeTrue();
+  });
+
   it('sin permiso no hay formas de despacho; sin permiso de entregar no sale la entrega', () => {
     const granted = signal<string[]>([]);
     TestBed.configureTestingModule({

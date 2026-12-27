@@ -63,14 +63,18 @@ export function canSendOrder(order: Order): boolean {
   );
 }
 
-/** Un domicilio no se despacha sin dirección de entrega. */
+/**
+ * Un domicilio no se despacha sin dirección de entrega. La misma regla del
+ * servidor: una dirección guardada sin la calle no cuenta.
+ */
 export function isMissingShippingAddress(order: Order): boolean {
-  return (
-    order.delivery_type === 'home_delivery' &&
-    !order.addresses_orders_shipping_address_idToaddresses &&
-    !order.shipping_address_id &&
-    !order.shipping_address_snapshot
-  );
+  if (order.delivery_type !== 'home_delivery') return false;
+  const snapshot = order.shipping_address_snapshot;
+  const street = snapshot?.['address_line1'] ?? snapshot?.['line1'] ?? snapshot?.['address'];
+  if (typeof street === 'string' && street.trim()) return false;
+  const saved = order.addresses_orders_shipping_address_idToaddresses;
+  // Con solo el id no se sabe si trae la calle: decide el servidor.
+  return saved ? !saved.address_line1?.trim() : !order.shipping_address_id;
 }
 
 /**
