@@ -63,6 +63,10 @@ function build() {
     events: [] as any[],
     released: null as any,
     storeSettings: {} as any,
+    /** Otras tiendas activas de la organización y todas sus cuentas. */
+    otherStores: [] as any[],
+    accounts: [{ id: 3, store_id: STORE, account_number: '000001234', bank_name: 'Bancolombia', available_in_all_stores: true, store_assignments: [] }] as any[],
+    analyses: [] as any[],
   };
 
   const tables: Record<string, any> = {
@@ -84,10 +88,10 @@ function build() {
         payment_form: '1', refunds: [], payments: [{ id: 10, state: 'pending', amount: 150_000 }, ...state.otherPayments], ...state.order,
       }),
     },
-    stores: { findFirst: async () => null },
+    stores: { findFirst: async () => null, findMany: async () => state.otherStores },
     store_settings: { findFirst: async () => ({ settings: state.storeSettings }) },
     bank_accounts: {
-      findMany: async () => [{ id: 3, account_number: '000001234', bank_name: 'Bancolombia' }],
+      findMany: async ({ where }: any) => state.accounts.filter((a) => !where.id || where.id.in.includes(a.id)),
       findFirst: async () => ({ id: 3, account_number: '000001234', bank_name: 'Bancolombia' }),
     },
     payment_validation_records: {
@@ -117,7 +121,7 @@ function build() {
         state.uses.push(data);
       },
     },
-    payment_ai_analyses: { findMany: async () => [] },
+    payment_ai_analyses: { findMany: async () => state.analyses },
     ...Object.fromEntries(
       OUTSIDE_ORDERS.map((name) => [name, { findFirst: async () => (state.outside === name ? { id: 77 } : null) }]),
     ),
@@ -249,6 +253,21 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     ['otra transferencia igual en espera de confirmar, en una mesa abierta', (s) => {
       s.twins = [{ id: 11, order_id: 911, state: 'pending', created_at: new Date(NOTICE_AT.getTime() - 3600_000), bank_account_id: null, orders: { channel: 'pos' } }];
     }],
+    ['cobro igual sin medio de pago guardado', (s) => {
+      s.twins = [{ id: 11, state: 'succeeded', created_at: REGISTERED, bank_account_id: null, store_payment_method_id: null, gateway_response: { payment_type: 'direct' }, orders: { channel: 'pos' } }];
+    }],
+    ['cuenta de la organización disponible en todas las tiendas', (s) => {
+      s.otherStores = [{ id: 8 }];
+      s.accounts[0].store_id = null;
+    }],
+    ['cuenta de la organización asignada a dos tiendas', (s) => {
+      s.otherStores = [{ id: 8 }];
+      Object.assign(s.accounts[0], { store_id: null, available_in_all_stores: false, store_assignments: [{ store_id: STORE }, { store_id: 8 }] });
+    }],
+    ['la misma cuenta registrada aparte en otra tienda', (s) => {
+      s.otherStores = [{ id: 8 }];
+      s.accounts.push({ ...s.accounts[0], id: 4, store_id: 8, account_number: '00000-1234' });
+    }],
     ['otra transferencia igual con el comprobante rechazado', (s) => {
       s.twins = [{ id: 11, order_id: 911, state: 'pending', created_at: REGISTERED, bank_account_id: 3, orders: { channel: 'ecommerce' } }];
     }],
@@ -288,6 +307,47 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     expect(await t.sweep()).toBe(1);
   });
 
+  it.each<[string, (s: ReturnType<typeof build>['state']) => void]>([
+    ['cuenta propia, con otras tiendas en la organización', (s) => {
+      s.otherStores = [{ id: 8 }];
+      s.accounts.push({ ...s.accounts[0], id: 4, store_id: 8, account_number: '999991234' });
+    }],
+    ['cuenta de la organización, con una sola tienda', (s) => { s.accounts[0].store_id = null; }],
+    ['cuenta de la organización asignada solo a esta tienda', (s) => {
+      s.otherStores = [{ id: 8 }];
+      Object.assign(s.accounts[0], { store_id: null, available_in_all_stores: false, store_assignments: [{ store_id: STORE }] });
+    }],
+    ...[
+      { service_deposit: { source: 'deposit' } },
+      { lodging_folio: { source: 'online_reservation_payment' } },
+      { payment_method: 'cash' },
+    ].map((gateway_response): [string, (s: ReturnType<typeof build>['state']) => void] => [
+      `pago sin medio que no es una transferencia: ${JSON.stringify(gateway_response)}`,
+      (s) => {
+        s.twins = [{ id: 11, state: 'succeeded', created_at: REGISTERED, bank_account_id: null, store_payment_method_id: null, gateway_response, orders: { channel: 'ecommerce' } }];
+      },
+    ]),
+  ])('no lo frena: %s', async (_name, change) => {
+    const t = build();
+    change(t.state);
+    expect(await t.sweep()).toBe(1);
+  });
+
+  it('el mismo comprobante subido otra vez se valida con la lectura que ya tenía', async () => {
+    const t = build();
+    const before = new Date(REGISTERED.getTime() - 60_000);
+    const read = {
+      kind: 'receipt_read', status: 'done', attempts: 1, notice_id: null, manual: false, verdict: null, receipt_sha256: 'a',
+      result: { amount: 150_000, receipt_key: 'viejo.jpg' }, created_at: before, updated_at: before,
+    };
+    t.state.settings.ai_enabled = true;
+    Object.assign(t.state.payment, { receipt_s3_key: 'nuevo.jpg', receipt_uploaded_at: REGISTERED });
+    t.state.analyses = [{ ...read, kind: 'classification', notice_id: 1, verdict: 'CONSISTENT', result: null }, read];
+    expect(await t.sweep()).toBe(0);
+    read.result.receipt_key = 'nuevo.jpg';
+    expect(await t.sweep()).toBe(1);
+  });
+
   it('una transferencia cancelada en la misma orden no lo frena: es el mismo cobro, hecho de nuevo', async () => {
     const t = build();
     t.state.twins = [{ id: 9, order_id: 910, state: 'cancelled', created_at: REGISTERED, bank_account_id: 3, orders: { channel: 'ecommerce' } }];
@@ -316,6 +376,7 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     ['bajan el tope', (s) => { s.settings.auto_max_amount = 1; }],
     ['el aviso se descarta', (s) => { s.notices[0].status = 'discarded'; }],
     ['llega otro aviso igual', (s) => { s.notices.push({ ...s.notices[0], id: 2 }); }],
+    ['otra tienda empieza a usar la cuenta', (s) => { s.otherStores = [{ id: 8 }]; s.accounts[0].store_id = null; }],
     ['registran un abono igual', (s) => { s.outside = 'layaway_payments'; }],
     ['registran otra transferencia igual', (s) => {
       s.twins = [{ id: 11, order_id: 911, state: 'pending', created_at: REGISTERED, bank_account_id: null, orders: { channel: 'pos' } }];

@@ -212,6 +212,7 @@ export class PaymentAiOrchestratorService {
     const ctx: PaymentCtx = { storeId, ref, parsed, receiptKey: receipt.key, sha256, size, payment, nonce, opts };
 
     const read = await this.ensureRead(ctx);
+    await this.bindToReceipt(read.row, receipt.key, receipt.uploaded_at);
     const retryRead = read.row.status === 'failed' && read.row.attempts < PAYMENT_AI_LIMITS.job_attempts;
     if (read.row.status === 'pending' || read.row.status === 'running') {
       // H4 r2: otra ejecución la tiene. Se reintenta con backoff: si este trabajo
@@ -226,6 +227,18 @@ export class PaymentAiOrchestratorService {
 
     const cls = await this.ensureClassification(ctx, read.reading, read.reuse);
     return { status: 'done', classification: cls.state, retryable: cls.retryable };
+  }
+
+  /**
+   * El cliente volvió a subir el MISMO archivo: la lectura se reutiliza con su
+   * fecha anterior (H8), así que se anota a qué subida corresponde. Sin esto la
+   * validación automática la trataría como la de un comprobante viejo (QUI-1449).
+   */
+  private async bindToReceipt(row: AnalysisRow, key: string, uploadedAt: Date | null): Promise<void> {
+    if (!uploadedAt || row.created_at >= uploadedAt || row.status === 'pending' || row.status === 'running') return;
+    const result = row.result && typeof row.result === 'object' ? (row.result as Record<string, unknown>) : {};
+    if (result.receipt_key === key) return;
+    await this.prisma.payment_ai_analyses.update({ where: { id: row.id }, data: { result: { ...result, receipt_key: key } } });
   }
 
   /** Lectura del comprobante (H1): reclama, comprueba saldo, lee, guarda huella y cobra una vez. */
@@ -901,7 +914,8 @@ export class PaymentAiOrchestratorService {
   /** Lectura guardada de una fila `receipt_read` ya hecha. */
   readStored(row: Pick<AnalysisRow, 'status' | 'result'>): { reading: ReceiptReading | null; reuse: ReuseSummary } {
     if (!row.result || typeof row.result !== 'object') return { reading: null, reuse: EMPTY_REUSE };
-    const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
+    // `receipt_key` es interno: no forma parte de lo leído.
+    const { reuse, receipt_key: _key, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary; receipt_key?: string };
     // Sin lectura (falló, sin saldo, muy grande) igual queda la reutilización por archivo (H5 r1).
     if (row.status !== 'done') return { reading: null, reuse: reuse ?? EMPTY_REUSE };
     return { reading: reading as ReceiptReading, reuse: reuse ?? EMPTY_REUSE };

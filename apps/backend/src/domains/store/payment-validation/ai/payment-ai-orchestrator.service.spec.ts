@@ -509,6 +509,24 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
     });
 
+    it('el mismo archivo subido otra vez: reutiliza la lectura, no cobra y la anota en la subida nueva', async () => {
+      const t = build();
+      await t.service.analyzePayment('order_payment:10');
+      t.receipts.load.mockResolvedValue({
+        source_type: 'order_payment', source_id: 10, key: 'receipts/10-b.jpg', uploaded_at: new Date(Date.now() + 60_000),
+      });
+      await t.service.analyzePayment('order_payment:10');
+      expect(t.vision.read).toHaveBeenCalledTimes(1);
+      expect(t.ledgerRows).toHaveLength(2);
+      const [read] = t.analyses.rows;
+      expect(read.result).toMatchObject({ amount: 100000, receipt_key: 'receipts/10-b.jpg' });
+      expect(t.service.readStored(read).reading).not.toHaveProperty('receipt_key');
+      // Repetirlo no vuelve a escribir.
+      const writes = t.analyses.update.mock.calls.length;
+      await t.service.analyzePayment('order_payment:10');
+      expect(t.analyses.update).toHaveBeenCalledTimes(writes);
+    });
+
     it('«Volver a analizar» crea llaves nuevas, cobra de nuevo y no cuenta para el tope automático', async () => {
       const t = build();
       await t.service.analyzePayment('order_payment:10');

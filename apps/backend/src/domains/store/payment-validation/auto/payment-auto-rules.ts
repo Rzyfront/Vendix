@@ -16,6 +16,7 @@ export type AutoReasonCode =
   | 'on_delivery_pending'
   | 'digital_pending'
   | 'coupon_exhausted'
+  | 'shared_account'
   | 'register_stock'
   | 'above_cap'
   | 'no_notice'
@@ -61,6 +62,8 @@ export interface AutoFacts {
   order_block: 'split' | 'on_delivery' | 'digital' | 'coupon' | null;
   /** La tienda descuenta inventario de la bodega de la caja: hace falta la caja de una persona. */
   register_stock: boolean;
+  /** Otra tienda de la organización también puede recibir en la cuenta del pago. */
+  shared_account: boolean;
   candidates: NoticeCandidate[];
   notice: AutoNotice | null;
   /** Otra transferencia del mismo valor, cobrada o no, sigue sin su propio aviso: este podría ser el suyo. */
@@ -113,6 +116,9 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   }
   if (facts.register_stock) {
     add('register_stock', 'Tu tienda descuenta el inventario de la bodega de la caja: valida con tu caja abierta.');
+  }
+  if (facts.shared_account) {
+    add('shared_account', 'Esta cuenta también la usan otras tiendas: confirma de cuál es el dinero.');
   }
   if (!(payment.amount > 0 && payment.amount <= settings.auto_max_amount)) {
     add('above_cap', 'El valor supera el tope de tu tienda para validar solo.');
@@ -174,6 +180,7 @@ export interface AnalysisFact {
   manual: boolean;
   verdict: string | null;
   result: unknown;
+  receipt_sha256: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -188,11 +195,33 @@ type StoredRead = {
   edit_signals?: unknown[];
   reuse?: { reused?: boolean };
   no_retry?: boolean;
+  /** Archivo al que corresponde la lectura, si el cliente volvió a subir el mismo. */
+  receipt_key?: string;
 };
 
 /**
- * Qué sabe la IA del comprobante ACTUAL (`rows` ya viene filtrado desde su
- * subida). Con la IA apagada no se espera nada, pero una alerta que ya exista
+ * Filas del comprobante ACTUAL: las creadas desde su subida y, si el cliente
+ * volvió a subir el mismo archivo, las de esa lectura, que se reutiliza con su
+ * fecha anterior (`bindToReceipt`).
+ */
+export function rowsOfReceipt<T extends Pick<AnalysisFact, 'kind' | 'result' | 'created_at' | 'receipt_sha256'>>(
+  rows: T[],
+  receiptKey: string,
+  uploadedAt: Date,
+): T[] {
+  const reused = new Set(
+    rows
+      .filter((row) => row.kind === 'receipt_read' && (row.result as StoredRead | null)?.receipt_key === receiptKey)
+      .map((row) => row.receipt_sha256),
+  );
+  return rows.filter(
+    (row) => row.created_at.getTime() >= uploadedAt.getTime() || (!!row.receipt_sha256 && reused.has(row.receipt_sha256)),
+  );
+}
+
+/**
+ * Qué sabe la IA del comprobante ACTUAL (`rows` ya viene filtrado con
+ * `rowsOfReceipt`). Con la IA apagada no se espera nada, pero una alerta que ya exista
  * sigue contando.
  */
 export function checkReceipt(input: {
@@ -210,13 +239,15 @@ export function checkReceipt(input: {
   const analyses = rows.filter((row) => row.kind === 'classification');
   const resultOf = (row?: AnalysisFact) => (row?.result && typeof row.result === 'object' ? (row.result as StoredRead) : {});
   const lastRead = resultOf(reads.find((row) => row.status === 'done'));
-  const lastVerdict = analyses.find((row) => row.status === 'done')?.verdict;
+  // El análisis de ESTE aviso, aunque después se haya analizado con otro que ya no aplica.
+  const ofNotice = input.notice_id == null ? analyses : analyses.filter((row) => row.notice_id === input.notice_id);
+  const lastVerdicts = [analyses, ofNotice].map((list) => list.find((row) => row.status === 'done')?.verdict);
   const alert =
     reads.some((row) => resultOf(row).reuse?.reused === true) ||
     lastRead.scheduled === true ||
     (lastRead.edit_signals?.length ?? 0) > 0 ||
     (lastRead.amount != null && !isExactAmount(input.payment_amount, Number(lastRead.amount))) ||
-    ALERT_VERDICTS.includes(lastVerdict as AiVerdict);
+    lastVerdicts.some((verdict) => ALERT_VERDICTS.includes(verdict as AiVerdict));
   if (!input.ai_enabled) return { state: 'clear', alert };
 
   const step = (row: AnalysisFact | undefined, since: Date): ReceiptCheck['state'] => {
@@ -232,10 +263,9 @@ export function checkReceipt(input: {
   };
   const read = step(reads[0], input.uploaded_at);
   if (read !== 'clear') return { state: read, alert };
-  const analysis = step(analyses[0], reads[0].updated_at);
+  const analysis = step(ofNotice[0] ?? analyses[0], reads[0].updated_at);
   if (analysis !== 'clear') return { state: analysis, alert };
-  // El análisis debe ser de ESTE aviso, salvo que ya no se vaya a repetir (tope).
-  const forThisNotice = input.notice_id == null || analyses[0].notice_id === input.notice_id;
+  // Sin análisis de este aviso se espera, salvo que ya no se vaya a repetir (tope).
   const capped = analyses.filter((row) => !row.manual).length >= PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt;
-  return { state: forThisNotice || capped ? 'clear' : 'waiting', alert };
+  return { state: ofNotice.length > 0 || capped ? 'clear' : 'waiting', alert };
 }

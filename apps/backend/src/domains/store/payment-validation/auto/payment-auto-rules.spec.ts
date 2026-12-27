@@ -1,4 +1,4 @@
-import { AnalysisFact, AutoFacts, checkReceipt, decideAutoValidation, RECEIPT_WAIT_MAX_MS } from './payment-auto-rules';
+import { AnalysisFact, AutoFacts, checkReceipt, decideAutoValidation, RECEIPT_WAIT_MAX_MS, rowsOfReceipt } from './payment-auto-rules';
 
 const ACTIVATED = new Date('2027-06-01T10:00:00Z');
 const REGISTERED = new Date('2027-06-01T11:00:00Z');
@@ -18,6 +18,7 @@ const facts = (over: Partial<AutoFacts> = {}): AutoFacts => ({
   covers_order: true,
   order_block: null,
   register_stock: false,
+  shared_account: false,
   candidates: [candidate()],
   notice: { status: 'unassigned', parse_status: 'template', signature_verified: true, forwarder_authorized: true, amount: 150_000 },
   other_payment_same_amount: false,
@@ -54,6 +55,7 @@ describe('decideAutoValidation (QUI-1449)', () => {
     ['cobro en línea sin confirmar', 'digital_pending', { order_block: 'digital' }],
     ['cupón sin usos disponibles', 'coupon_exhausted', { order_block: 'coupon' }],
     ['inventario de la bodega de la caja', 'register_stock', { register_stock: true }],
+    ['cuenta que usan otras tiendas', 'shared_account', { shared_account: true }],
     ['supera el tope', 'above_cap', { ...payment({ amount: 2_000_000.01 }), ...notice({ amount: 2_000_000.01 }) }],
     ['hay dos avisos', 'not_unique', { candidates: [candidate(), candidate({ notice_id: 2 })] }],
     ['hay otro pago igual', 'not_unique', { candidates: [candidate({ ambiguous: true })] }],
@@ -105,7 +107,7 @@ describe('checkReceipt', () => {
   const NOW = REGISTERED.getTime() + 60_000;
   const row = (over: Partial<AnalysisFact> = {}): AnalysisFact => ({
     kind: 'receipt_read', status: 'done', attempts: 1, notice_id: null, manual: false, verdict: null,
-    result: { amount: 150_000, scheduled: false, edit_signals: [] }, created_at: REGISTERED, updated_at: REGISTERED, ...over,
+    result: { amount: 150_000, scheduled: false, edit_signals: [] }, receipt_sha256: 'a', created_at: REGISTERED, updated_at: REGISTERED, ...over,
   });
   const analysis = (over: Partial<AnalysisFact> = {}) =>
     row({ kind: 'classification', notice_id: 1, verdict: 'CONSISTENT', result: null, ...over });
@@ -147,6 +149,26 @@ describe('checkReceipt', () => {
 
   it('no espera para siempre una lectura que nunca llegó', () => {
     expect(check([], { now: REGISTERED.getTime() + RECEIPT_WAIT_MAX_MS + 1 }).state).toBe('unread');
+  });
+
+  it('vuelve al primer aviso: cuenta su análisis aunque el último sea de otro', () => {
+    expect(check([analysis({ notice_id: 2 }), analysis(), row()])).toEqual({ state: 'clear', alert: false });
+    expect(check([analysis({ notice_id: 2, status: 'pending' }), analysis(), row()]).state).toBe('clear');
+  });
+
+  it('la alerta del último análisis se conserva aunque sea de otro aviso, y la de este también', () => {
+    expect(check([analysis({ notice_id: 2, verdict: 'INCONSISTENT' }), analysis(), row()]).alert).toBe(true);
+    expect(check([analysis({ notice_id: 2 }), analysis({ verdict: 'INCONSISTENT' }), row()]).alert).toBe(true);
+  });
+
+  it('el mismo archivo subido otra vez usa su lectura anterior; la de otro archivo no', () => {
+    const old = new Date(REGISTERED.getTime() - 3600_000);
+    const read = row({ created_at: old, result: { amount: 150_000, receipt_key: 'nuevo.jpg' } });
+    const cls = analysis({ created_at: old });
+    const other = analysis({ created_at: old, receipt_sha256: 'b' });
+    expect(rowsOfReceipt([other, cls, read], 'nuevo.jpg', REGISTERED)).toEqual([cls, read]);
+    expect(rowsOfReceipt([other, cls, read], 'otro.jpg', REGISTERED)).toEqual([]);
+    expect(rowsOfReceipt([row({ receipt_sha256: null })], 'otro.jpg', REGISTERED)).toHaveLength(1);
   });
 
   it('con el tope de análisis gastado acepta el último', () => {

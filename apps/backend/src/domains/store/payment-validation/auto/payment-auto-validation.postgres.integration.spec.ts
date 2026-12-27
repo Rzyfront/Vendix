@@ -243,6 +243,13 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
         return db.payments.update({ where: { id: other.paymentId }, data: { state } });
       },
     ]),
+    ['abono inicial de un crédito, sin medio de pago guardado', async (amount) => {
+      const other = await pendingTransfer(amount);
+      return db.payments.update({
+        where: { id: other.paymentId },
+        data: { state: 'succeeded', store_payment_method_id: null, bank_account_id: null, gateway_response: { payment_type: 'direct' } },
+      });
+    }],
     ['transferencia pedida desde la mesa, con la cuenta abierta', async (amount) => {
       const other = await pendingTransfer(amount);
       await db.payments.update({ where: { id: other.paymentId }, data: { bank_account_id: null } });
@@ -280,6 +287,39 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     expect(await paymentState(paymentId)).toBe('pending');
     const decision = await asOwner(() => server().explain(ref));
     expect(decision?.reasons.map((reason) => reason.code)).toEqual(['other_payment_same_amount']);
+  });
+
+  it('dos tiendas con la misma cuenta: el dinero de una no valida el pago de la otra', async () => {
+    const amount = nextAmount();
+    await bankNotice(amount);
+    const { paymentId, ref } = await pendingTransfer(amount);
+    const south = await db.stores.create({ data: { name: `Sur ${run}`, slug: `sur-${run}`, organization_id: organizationId } });
+    const codes = async () => (await asOwner(() => server().explain(ref)))?.reasons.map((reason) => reason.code);
+    const share = (data: { store_id: number | null; available_in_all_stores: boolean }) =>
+      db.bank_accounts.update({ where: { id: accountId }, data });
+
+    // De la organización, para todas las tiendas.
+    await share({ store_id: null, available_in_all_stores: true });
+    expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    expect(await codes()).toEqual(['shared_account']);
+    // Asignada a la otra tienda.
+    await share({ store_id: null, available_in_all_stores: false });
+    const assignment = await db.bank_account_stores.create({
+      data: { bank_account_id: accountId, store_id: south.id, organization_id: organizationId },
+    });
+    expect(await codes()).toEqual(['shared_account']);
+    await db.bank_account_stores.delete({ where: { id: assignment.id } });
+    // Registrada aparte por la otra tienda, con el mismo número.
+    await share({ store_id: storeId, available_in_all_stores: true });
+    const copy = await db.bank_accounts.create({
+      data: { organization_id: organizationId, store_id: south.id, name: 'Ahorros', account_number: `00000-${LAST4}`, bank_name: 'Bancolombia' },
+    });
+    expect(await codes()).toEqual(['shared_account']);
+    expect(await paymentState(paymentId)).toBe('pending');
+
+    // Solo de esta tienda otra vez: se valida.
+    await db.bank_accounts.update({ where: { id: copy.id }, data: { status: 'inactive' } });
+    expect(await asOwner(() => server().validateOne(ref))).toBe(true);
   });
 
   it('con el cupón de la orden agotado no cobra y dice por qué', async () => {

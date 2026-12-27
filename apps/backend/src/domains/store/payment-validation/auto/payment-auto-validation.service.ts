@@ -6,7 +6,7 @@ import { NotificationsService } from '../../notifications/notifications.service'
 import { NoticeCandidate, ResolvedAssistantSettings } from '../payment-validation.types';
 import { isPendingByRecord, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
-import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation } from './payment-auto-rules';
+import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation, rowsOfReceipt } from './payment-auto-rules';
 import { storeScopedTx } from './store-scoped-tx';
 
 interface Evaluation {
@@ -26,6 +26,19 @@ const PAID_STATES = ['succeeded', 'captured', 'refunded', 'partially_refunded'];
  * rechazado) o canceladas con su orden. El dinero puede llegar después.
  */
 const UNPAID_STATES = ['pending', 'cancelled'];
+
+/**
+ * Un pago sin medio guardado pudo ser transferencia. No lo es si aplica un
+ * anticipo (ese dinero ya se cuenta donde entró) o si la entrega lo cobró en efectivo.
+ */
+function surelyNotTransfer(gatewayResponse: unknown): boolean {
+  const data = gatewayResponse as {
+    service_deposit?: { source?: string };
+    lodging_folio?: { source?: string };
+    payment_method?: string;
+  } | null;
+  return !!data?.service_deposit?.source || !!data?.lodging_folio?.source || data?.payment_method === 'cash';
+}
 
 /**
  * QUI-1449 — validación automática de pagos (en pruebas). Solo decide y
@@ -133,6 +146,7 @@ export class PaymentAutoValidationService {
       still_pending: payment.pending_basis && isPendingByRecord(record, payment.resubmitted_at) && !reserved,
       covers_order: await this.actions.coversOrder(payment, db),
       order_block: await this.actions.orderBlock(payment, db),
+      shared_account: await this.isSharedAccount(db, storeId, payment.bank_account_id),
       register_stock: inventory?.pos_stock_scope === 'register_location',
       candidates,
       notice: notice?.notice ?? null,
@@ -142,6 +156,42 @@ export class PaymentAutoValidationService {
       receipt: await this.receiptFacts(db, storeId, payment, settings, candidate?.notice_id ?? null),
     });
     return { decision, payment, candidate };
+  }
+
+  /**
+   * ¿Otra tienda activa de la organización también puede recibir en esta cuenta?
+   * El aviso no dice de qué tienda es el dinero, y cada una solo ve sus propios
+   * pagos y avisos. Cuenta la cuenta de la organización y la misma cuenta
+   * registrada aparte en otra tienda.
+   */
+  private async isSharedAccount(db: StorePrismaService, storeId: number, accountId: number | null): Promise<boolean> {
+    if (accountId == null) return false;
+    const organizationId = RequestContextService.getOrganizationId();
+    const others = new Set(
+      (
+        await db.stores.findMany({
+          where: { organization_id: organizationId, is_active: true, id: { not: storeId } },
+          select: { id: true },
+        })
+      ).map((store) => store.id),
+    );
+    if (!others.size) return false;
+    const accounts = await db.bank_accounts.findMany({
+      where: { organization_id: organizationId, OR: [{ id: accountId }, { status: 'active' }] },
+      select: {
+        id: true, store_id: true, account_number: true, available_in_all_stores: true,
+        store_assignments: { select: { store_id: true } },
+      },
+    });
+    const digits = (value?: string | null) => String(value ?? '').replace(/\D/g, '');
+    const number = digits(accounts.find((account) => account.id === accountId)?.account_number);
+    return accounts
+      .filter((account) => account.id === accountId || (!!number && digits(account.account_number) === number))
+      .some(
+        (account) =>
+          (account.store_id == null ? account.available_in_all_stores : others.has(account.store_id)) ||
+          account.store_assignments.some((assignment) => others.has(assignment.store_id)),
+      );
   }
 
   private async noticeFacts(
@@ -226,11 +276,18 @@ export class PaymentAutoValidationService {
         orders: { store_id: storeId },
         // Cancelado en esta misma orden: es el mismo cobro, hecho de nuevo.
         NOT: { state: 'cancelled', order_id: payment.order_id as number },
-        store_payment_method: { system_payment_method: { type: 'bank_transfer' } },
+        OR: [
+          { store_payment_method_id: null },
+          { store_payment_method: { system_payment_method: { type: 'bank_transfer' } } },
+        ],
       },
-      select: { id: true, state: true, created_at: true, bank_account_id: true, orders: { select: { channel: true } } },
+      select: {
+        id: true, state: true, created_at: true, bank_account_id: true, store_payment_method_id: true,
+        gateway_response: true, orders: { select: { channel: true } },
+      },
     });
     const twins = others.filter((other) => {
+      if (other.store_payment_method_id == null && surelyNotTransfer(other.gateway_response)) return false;
       if (other.bank_account_id != null && other.bank_account_id !== payment.bank_account_id) return false;
       // En caja el cobro y el aviso son casi simultáneos: uno muy anterior es de otro
       // dinero. Si aún no se confirma, el dinero puede tardar lo mismo que en línea.
@@ -364,11 +421,10 @@ export class PaymentAutoValidationService {
             source_type: payment.source_type,
             source_id: payment.source_id,
             kind: { in: ['receipt_read', 'classification'] },
-            created_at: { gte: uploadedAt },
           },
           select: {
             kind: true, status: true, attempts: true, notice_id: true, manual: true,
-            verdict: true, result: true, created_at: true, updated_at: true,
+            verdict: true, result: true, receipt_sha256: true, created_at: true, updated_at: true,
           },
           orderBy: { id: 'desc' },
         })) as unknown as AnalysisFact[])
@@ -379,7 +435,7 @@ export class PaymentAutoValidationService {
       uploaded_at: uploadedAt,
       payment_amount: payment.amount,
       notice_id: noticeId,
-      rows,
+      rows: row?.receipt_s3_key ? rowsOfReceipt(rows, row.receipt_s3_key, uploadedAt) : [],
       now: Date.now(),
     });
   }
