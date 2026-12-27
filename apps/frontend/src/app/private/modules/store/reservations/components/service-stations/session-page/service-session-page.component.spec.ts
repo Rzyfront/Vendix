@@ -19,14 +19,16 @@ import { AddItemsModalComponent } from '../../../../restaurant-ops/tables/compon
 
 describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
   let fixture: ComponentFixture<ServiceSessionPageComponent>;
-  let api: jasmine.SpyObj<Pick<ServiceStationsService, 'addItemsBulk' | 'addItem'>>;
-  let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'warning'>>;
+  let api: jasmine.SpyObj<Pick<ServiceStationsService, 'addItemsBulk' | 'addItem' | 'undoAddedItems'>>;
+  let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'warning' | 'show' | 'dismiss'>>;
   let actions$: Subject<Action>;
+  const settings = signal<{ restaurant: { auto_delivery: boolean } } | null>(null);
 
   beforeEach(async () => {
+    settings.set(null);
     actions$ = new Subject<Action>();
-    api = jasmine.createSpyObj('ServiceStationsService', ['addItemsBulk', 'addItem']);
-    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
+    api = jasmine.createSpyObj('ServiceStationsService', ['addItemsBulk', 'addItem', 'undoAddedItems']);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'show', 'dismiss']);
     await TestBed.configureTestingModule({
       imports: [ServiceSessionPageComponent],
       providers: [
@@ -42,7 +44,7 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: {} },
-        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), settings } },
         { provide: Actions, useValue: new Actions(actions$) },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v) } },
       ],
@@ -77,6 +79,24 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
     expect(c.addingItem()).toBeFalse();
     expect(c.refreshSession).toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('2 ítems agregados a la cuenta de la estación.');
+  });
+
+  it('QUI-1458: with «Entregas automáticas», what is not prepared waits without «Entregar» and can be undone', () => {
+    settings.set({ restaurant: { auto_delivery: true } });
+    api.addItemsBulk.and.returnValue(
+      of({ order_id: 80, items: [{ id: 1, fulfillment_destination: 'stock' }, { id: 2, fulfillment_destination: 'kitchen' }] }),
+    );
+    api.undoAddedItems.and.returnValue(of({}));
+    const c = withSession();
+    spyOn(c, 'refreshSession');
+    c.onModalAddItems([{ product_id: 5, quantity: 1 }, { product_id: 7, quantity: 1 }]);
+    expect([...c.autoDelivery.waiting()]).toEqual([1]);
+
+    const action = toast.show.calls.mostRecent().args[0].action;
+    expect(action?.label).toBe('Deshacer');
+    action?.onClick();
+    action?.onClick(); // a double tap undoes only once
+    expect(api.undoAddedItems).toHaveBeenCalledOnceWith(80, [1]);
   });
 
   it('keeps the modal open and shows the error when the account rejects the lines', () => {
@@ -367,7 +387,7 @@ describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticip
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
         { provide: AuthFacade, useValue: {} },
-        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), tipPolicy: signal({ manualEnabled: false, suggested: null }) } },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), settings: signal(null), tipPolicy: signal({ manualEnabled: false, suggested: null }) } },
         { provide: Actions, useValue: new Actions(EMPTY) },
         { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v) } },
       ],
