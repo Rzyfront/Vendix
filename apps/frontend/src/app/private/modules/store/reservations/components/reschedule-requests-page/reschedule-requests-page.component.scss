@@ -105,7 +105,7 @@
   padding: 8px 14px;
   border-radius: 8px;
   border: 1px solid var(--color-border, #e5e7eb);
-  background: #fff;
+  background: var(--dark-paper, #fff);
   color: var(--color-text-primary, #111827);
   font-size: 9px;
   font-weight: 600;
@@ -720,7 +720,7 @@ code {
   padding: 6px 12px;
   border-radius: 8px;
   border: 1px solid var(--color-border, #e5e7eb);
-  background: #fff;
+  background: var(--dark-paper, #fff);
   color: var(--color-text-primary, #111827);
   font-size: 9px;
   font-weight: 600;

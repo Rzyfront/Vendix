@@ -22,6 +22,10 @@
    `backdrop-filter`, degradados ni animaciones (tabletas de Cocina). Los colores de
    la tienda no se tocan: ThemeService solo publica tonos legibles derivados. */
 
+@use 'sass:color';
+@use 'sass:list';
+@use 'sass:math';
+
 $on: 'html:not([data-ui-volume="off"], [data-ui-marketing])';
 $light: '#{$on}:not([data-theme="dark"])';
 $dark: '#{$on}[data-theme="dark"]';
@@ -697,6 +701,73 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
    de recorte y lo marcado con `.vx-keep-white`. */
 #{$dark}:not([data-theme-preset="monocromo"]) [class~="bg-white"]:not(.rounded-full, [class*="-resize"], .desktop-mockup, iframe, img, .vx-keep-white, app-signature-pad > *) {
   background-color: var(--color-surface);
+}
+
+/* Blancos casi opacos de avisos y flechas de galería: la letra ya es clara. */
+#{$dark}:not([data-theme-preset="monocromo"]) :is([class~="bg-white/70"], [class~="bg-white/80"], [class~="bg-white/90"], [class~="bg-white/95"]):not(.vx-keep-white) {
+  background-color: rgba(var(--color-surface-rgb), 0.92);
+}
+
+/* Blancos que solo aparecen al pasar el mouse o al escribir. */
+#{$dark} :is([class~="hover:bg-white"], [class~="hover:bg-white/60"]):hover,
+#{$dark} [class~="focus:bg-white"]:focus {
+  background-color: var(--color-surface);
+}
+
+/* Píldora blanca sobre un fondo de color: sigue blanca, así que su letra no se
+   aclara con el tema. */
+#{$dark} .bg-white.rounded-full:is(.text-slate-900, .text-gray-900) {
+  background-color: #fff;
+  color: #0f172a;
+}
+
+/* ── Paletas decorativas en oscuro (QUI-1414) ──
+   Sus pasos 50-200 son casi blancos y no siguen el modo: avisos y tarjetas blancas
+   con letra clara. Se reapuntan los tokens que ya lee tailwind.config.js, y la letra
+   de esa misma familia se aclara. Monocromo escribe sus tintes en <html> y manda. */
+$hues: (
+  'purple': #a855f7 #c084fc #d8b4fe,
+  'violet': #8b5cf6 #a78bfa #c4b5fd,
+  'indigo': #6366f1 #818cf8 #a5b4fc,
+  'pink': #ec4899 #f472b6 #f9a8d4,
+  'rose': #f43f5e #fb7185 #fda4af,
+  'orange': #f97316 #fb923c #fdba74,
+  'teal': #14b8a6 #2dd4bf #5eead4,
+  'cyan': #06b6d4 #22d3ee #67e8f9,
+  'sky': #0ea5e9 #38bdf8 #7dd3fc,
+  'yellow': #eab308 #facc15 #fde047,
+);
+$dark-surface: #0f1724;
+
+@function channels($color) {
+  @return math.round(color.channel($color, 'red', $space: rgb)),
+    math.round(color.channel($color, 'green', $space: rgb)),
+    math.round(color.channel($color, 'blue', $space: rgb));
+}
+
+#{$dark} {
+  @each $name, $tones in $hues {
+    @each $step, $weight in (50: 12%, 100: 18%, 200: 32%) {
+      --color-#{$name}-#{$step}-rgb: #{channels(color.mix(list.nth($tones, 1), $dark-surface, $weight))};
+    }
+  }
+}
+
+/* Peso de una clase, como los demás textos de apoyo; `dark:text-*` conserva el suyo. */
+@each $name, $tones in $hues {
+  :where(#{$dark}) :is(.text-#{$name}-500, .text-#{$name}-600):where(:not([class*="dark:text-"], .vx-keep-white *)) {
+    color: list.nth($tones, 2);
+  }
+
+  :where(#{$dark}) :is(.text-#{$name}-700, .text-#{$name}-800, .text-#{$name}-900, .text-#{$name}-950):where(:not([class*="dark:text-"], .vx-keep-white *)),
+  :where(#{$dark}) :is([class~="hover:text-#{$name}-600"], [class~="hover:text-#{$name}-700"], [class~="hover:text-#{$name}-800"], [class~="hover:text-#{$name}-900"]):hover {
+    color: list.nth($tones, 3);
+  }
+}
+
+/* Letra clara sobre el aviso de color de la suscripción: no es un tinte. */
+#{$dark} :is(.text-orange-50, .text-orange-100) {
+  color: #ffedd5;
 }
 
 /* Monocromo tiñe todo `bg-white` desde styles.scss: el papel vuelve a ser blanco. */

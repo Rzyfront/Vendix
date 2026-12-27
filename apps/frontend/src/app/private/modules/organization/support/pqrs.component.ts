@@ -224,7 +224,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         height: 44px;
         border-radius: 12px;
         background: var(--color-success-100, #dcfce7);
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -238,12 +238,12 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         margin: 0;
         font-size: 1rem;
         font-weight: 700;
-        color: #0f172a;
+        color: var(--dark-ink, #0f172a);
         line-height: 1.2;
       }
       .pqr-subheader__copy p {
         margin: 0;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         font-size: 0.8125rem;
         line-height: 1.3;
       }
@@ -260,7 +260,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         padding: 0.5rem 0.875rem;
         border: 0;
         background: transparent;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         font-size: 0.875rem;
         font-weight: 600;
         cursor: pointer;
@@ -270,7 +270,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         transition: color 0.15s, border-color 0.15s, background 0.15s;
       }
       .quick-filters__tab:hover {
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         background: var(--color-success-50, #f0fdf4);
       }
       .quick-filters__tab:focus-visible {
@@ -281,7 +281,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         color: currentColor;
       }
       .quick-filters__tab--active {
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         border-bottom-color: #16a34a;
         background: transparent;
       }
@@ -309,7 +309,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         height: 48px;
         border-radius: 14px;
         background: var(--color-success-100, #dcfce7);
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -327,12 +327,12 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         margin: 0 0 0.25rem;
         font-size: 1.0625rem;
         font-weight: 700;
-        color: #0f172a;
+        color: var(--dark-ink, #0f172a);
         line-height: 1.3;
       }
       .cta-card__copy p {
         margin: 0;
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
         font-size: 0.875rem;
       }
       .cta-card--urgent {
@@ -343,10 +343,10 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .cta-card--urgent .cta-card__icon {
         background: var(--color-error-100);
-        color: #b91c1c;
+        color: var(--dark-ink-error, #b91c1c);
       }
       .cta-card--urgent h2 {
-        color: #991b1b;
+        color: var(--dark-ink-error, #991b1b);
       }
       .stats-container {
         display: grid;
@@ -364,7 +364,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         gap: 0.375rem;
         background: var(--color-surface);
         border: 1px solid #e2e8f0;
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
         font-size: 0.8125rem;
         font-weight: 600;
         padding: 0.5rem 0.875rem;
@@ -382,7 +382,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .chip__count {
         background: var(--color-neutral-100);
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         padding: 0.0625rem 0.4375rem;
         border-radius: 9999px;
         font-size: 0.7rem;
@@ -403,7 +403,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .filter-group label {
         font-size: 0.7rem;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         font-weight: 600;
         text-transform: uppercase;
       }
@@ -447,12 +447,12 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
       }
       .error-banner {
         background: var(--color-error-50, #fef2f2);
         border-bottom: 1px solid var(--color-error-200, #fecaca);
-        color: #991b1b;
+        color: var(--dark-ink-error, #991b1b);
         padding: 0.75rem 1rem;
         font-size: 0.875rem;
       }
@@ -466,7 +466,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         background: var(--color-neutral-50);
         font-size: 0.7rem;
         text-transform: uppercase;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         font-weight: 600;
         border-bottom: 1px solid #e2e8f0;
         text-align: left;
@@ -499,7 +499,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .store-name {
         font-size: 0.8125rem;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
       }
       .muted {
         color: #94a3b8;
@@ -514,7 +514,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .type-tag[data-type='PETITION'] {
         background: var(--color-success-100, #dcfce7);
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
       }
       .type-tag[data-type='COMPLAINT'] {
         background: var(--color-orange-200, #fed7aa);
@@ -522,7 +522,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .type-tag[data-type='CLAIM'] {
         background: var(--color-error-200, #fecaca);
-        color: #991b1b;
+        color: var(--dark-ink-error, #991b1b);
       }
       .sla-badge {
         display: inline-flex;
@@ -539,11 +539,11 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       }
       .sla-badge[data-status='warn'] {
         background: var(--color-warning-100, #fef3c7);
-        color: #92400e;
+        color: var(--dark-ink-warning, #92400e);
       }
       .sla-badge[data-status='overdue'] {
         background: var(--color-error-100, #fee2e2);
-        color: #b91c1c;
+        color: var(--dark-ink-error, #b91c1c);
       }
       .status-pill {
         display: inline-block;
@@ -552,7 +552,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
         font-size: 0.75rem;
         font-weight: 600;
         background: var(--color-neutral-100);
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
       }
       .status-pill[data-status='NEW'] {
         background: var(--color-info-100, #dbeafe);
@@ -571,7 +571,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
       .empty-state__reset {
         background: none;
         border: 0;
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         font-weight: 600;
         cursor: pointer;
         margin-left: 0.5rem;

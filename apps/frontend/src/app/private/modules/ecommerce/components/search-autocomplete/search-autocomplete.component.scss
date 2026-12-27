@@ -31,7 +31,7 @@
     background: transparent;
     outline: none;
     font-size: 0.875rem;
-    color: #1e293b; // Slate-800
+    color: var(--dark-ink, #1e293b); // Slate-800
     width: 100%;
 
     &::placeholder {

@@ -809,7 +809,7 @@
   background: var(--color-surface);
   border: 1px solid #e5e7eb;
   border-radius: 10px;
-  color: #111827;
+  color: var(--dark-ink, #111827);
   transition: border-color 200ms ease, box-shadow 200ms ease;
 
   &:focus {

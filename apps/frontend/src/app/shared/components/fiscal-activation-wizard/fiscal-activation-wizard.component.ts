@@ -299,7 +299,7 @@ import { PanelHistoryService } from '../../services/panel-history.service';
         background: color-mix(
           in srgb,
           var(--color-success) 14%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
         color: var(--color-success);
         font-size: 0.72rem;
@@ -397,7 +397,7 @@ import { PanelHistoryService } from '../../services/panel-history.service';
         background: color-mix(
           in srgb,
           var(--color-warning) 14%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
         color: var(--color-warning);
       }

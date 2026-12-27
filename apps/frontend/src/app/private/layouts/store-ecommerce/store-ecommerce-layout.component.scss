@@ -1016,7 +1016,7 @@
       .logo-text {
         font-size: 1.1rem;
         font-weight: 800;
-        color: #1a1a1a; // High contrast
+        color: var(--dark-ink, #1a1a1a); // High contrast
         letter-spacing: -0.02em;
         text-transform: uppercase;
       }
@@ -1047,7 +1047,7 @@
     border-radius: var(--radius-pill);
     border: none;
     background: transparent;
-    color: #1a1a1a; // High contrast for icons
+    color: var(--dark-ink, #1a1a1a); // High contrast for icons
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -1396,7 +1396,7 @@
     padding: 0.4rem 0.6rem;
     border: 1px solid var(--color-border); // Added border for better definition
     background: var(--color-surface);
-    color: #1a1a1a; // High contrast
+    color: var(--dark-ink, #1a1a1a); // High contrast
     cursor: pointer;
     border-radius: 99px;
     font-family: var(--font-base);

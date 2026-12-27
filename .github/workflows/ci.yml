@@ -616,6 +616,9 @@ jobs:
       # Aquí y no en Audits: karma.conf.js carga sus plugins de node_modules.
       - name: Configuración de Karma en CI
         run: node --test apps/frontend/scripts/karma-ci.test.cjs
+      # QUI-1414: ningún campo con colores fijos que no sigan el tema.
+      - name: Campos con colores del tema
+        run: node --test apps/frontend/scripts/dark-fields.test.cjs
       # Sin Zone.js; watch=false para terminar y launcher CI sin sandbox.
       - name: Karma zoneless (.github/ci-specs/frontend.txt)
         working-directory: apps/frontend

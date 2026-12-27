@@ -41,11 +41,11 @@
     font-size: 1.75rem;
     font-weight: 700;
     margin: 0 0 0.5rem;
-    color: #0f172a;
+    color: var(--dark-ink, #0f172a);
   }
 
   .lead {
-    color: #475569;
+    color: var(--dark-ink-soft, #475569);
     font-size: 0.95rem;
     margin: 0;
   }
@@ -116,13 +116,13 @@
   border: 1px solid #e2e8f0;
   border-radius: 12px;
   padding: 1rem;
-  color: #475569;
+  color: var(--dark-ink-soft, #475569);
   text-align: center;
 
   &--warn {
     background: var(--color-warning-50, #fffbeb);
     border-color: var(--color-warning-200, #fde68a);
-    color: #92400e;
+    color: var(--dark-ink-warning, #92400e);
     display: flex;
     gap: 0.75rem;
     align-items: flex-start;
@@ -132,7 +132,7 @@
   &--error {
     background: var(--color-error-50, #fef2f2);
     border-color: var(--color-error-200, #fecaca);
-    color: #991b1b;
+    color: var(--dark-ink-error, #991b1b);
     display: flex;
     gap: 0.75rem;
     align-items: flex-start;
@@ -169,7 +169,7 @@
     margin: 0;
     font-size: 1.25rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--dark-ink, #0f172a);
   }
 }
 
@@ -189,7 +189,7 @@
     font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.08em;
-    color: #475569;
+    color: var(--dark-ink-soft, #475569);
     text-transform: uppercase;
   }
 }
@@ -197,7 +197,7 @@
 .mono {
   font-family: 'SF Mono', Menlo, Consolas, monospace;
   font-size: 0.85rem;
-  color: #475569;
+  color: var(--dark-ink-soft, #475569);
 }
 
 .type-tag {
@@ -213,11 +213,11 @@
   }
   &[data-type='COMPLAINT'] {
     background: var(--color-warning-100, #fef3c7);
-    color: #92400e;
+    color: var(--dark-ink-warning, #92400e);
   }
   &[data-type='CLAIM'] {
     background: var(--color-error-100, #fee2e2);
-    color: #991b1b;
+    color: var(--dark-ink-error, #991b1b);
   }
 }
 
@@ -229,13 +229,13 @@
   font-size: 0.9rem;
 
   dt {
-    color: #64748b;
+    color: var(--dark-ink-soft, #64748b);
     font-weight: 500;
   }
 
   dd {
     margin: 0;
-    color: #1e293b;
+    color: var(--dark-ink, #1e293b);
   }
 }
 
@@ -244,7 +244,7 @@
     margin: 0 0 0.75rem;
     font-size: 1rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--dark-ink, #0f172a);
   }
 
   .muted {
@@ -268,13 +268,13 @@
     }
 
     strong {
-      color: #0f172a;
+      color: var(--dark-ink, #0f172a);
       font-size: 0.9rem;
     }
 
     p {
       margin: 0;
-      color: #334155;
+      color: var(--dark-ink, #334155);
       font-size: 0.9rem;
       white-space: pre-wrap;
       word-break: break-word;

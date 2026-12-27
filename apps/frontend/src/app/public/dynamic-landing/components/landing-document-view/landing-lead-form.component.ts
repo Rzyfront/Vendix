@@ -92,13 +92,13 @@ export const IDLE_LEAD_STATE: LandingLeadState = { sending: false, submitted: fa
         padding: 11px 14px;
         font-size: 0.9rem;
         font-family: inherit;
-        background: #f8fafc;
+        background: var(--dark-paper-soft, #f8fafc);
         box-sizing: border-box;
         transition: border-color 0.2s, background-color 0.2s, box-shadow 0.2s;
       }
       .crm-field:focus {
         outline: none;
-        background: #ffffff;
+        background: var(--dark-paper, #ffffff);
         border-color: var(--crm-primary, #2563eb);
         box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
       }

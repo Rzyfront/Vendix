@@ -1349,8 +1349,8 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         justify-content: space-between;
         gap: 10px;
         padding: 8px 12px;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
+        background: var(--dark-paper-soft, #f8fafc);
+        border: 1px solid var(--dark-line, #e2e8f0);
         border-radius: 12px;
       }
 
@@ -1385,7 +1385,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .customer-name {
         font-size: 12px;
         font-weight: 700;
-        color: #1e293b;
+        color: var(--dark-ink, #1e293b);
         margin: 0;
         white-space: nowrap;
         overflow: hidden;
@@ -1395,7 +1395,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .customer-sub {
         font-size: 11px;
         font-weight: 500;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         display: flex;
         align-items: center;
         gap: 4px;
@@ -1421,7 +1421,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         height: 28px;
         border: none;
         background: transparent;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -1843,7 +1843,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .summary-section {
         padding: 10px 16px;
         border-top: 1px solid var(--color-border);
-        background: #f8fafc;
+        background: var(--dark-paper-soft, #f8fafc);
         flex-shrink: 0;
       }
 
@@ -1852,32 +1852,32 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         justify-content: space-between;
         align-items: center;
         font-size: 12px;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         padding: 2px 0;
       }
 
       .summary-row.discount {
-        color: #e11d48;
+        color: var(--dark-ink-error, #e11d48);
       }
 
       .discount-amount {
         font-weight: 700;
-        color: #e11d48;
+        color: var(--dark-ink-error, #e11d48);
       }
 
       .summary-row.withholding {
-        color: #b45309;
+        color: var(--dark-ink-warning, #b45309);
       }
 
       .withholding-amount {
         font-weight: 600;
-        color: #b45309;
+        color: var(--dark-ink-warning, #b45309);
       }
 
       .summary-total-block {
         margin-top: 6px;
         padding-top: 6px;
-        border-top: 1px solid #e2e8f0;
+        border-top: 1px solid var(--dark-line, #e2e8f0);
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1895,7 +1895,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.04em;
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
         line-height: 1.2;
       }
 
@@ -1931,7 +1931,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       .mode-label {
         font-size: 11px;
         font-weight: 500;
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         margin-top: 2px;
       }
 
@@ -1992,9 +1992,9 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
       }
 
       .save-btn {
-        background: #f8fafc;
-        border: 1px solid #cbd5e1;
-        color: #334155;
+        background: var(--dark-paper-soft, #f8fafc);
+        border: 1px solid var(--dark-line, #cbd5e1);
+        color: var(--dark-ink, #334155);
         font-size: 13px;
         font-weight: 600;
         padding: 0 10px;

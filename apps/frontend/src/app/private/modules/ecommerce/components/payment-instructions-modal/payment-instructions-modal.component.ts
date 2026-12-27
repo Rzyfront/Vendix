@@ -534,7 +534,7 @@ type InstructionField = {
       .pi-field-value {
         font-size: 0.9375rem;
         font-weight: 600;
-        color: #111827;
+        color: var(--dark-ink, #111827);
         word-break: break-word;
         font-variant-numeric: tabular-nums;
       }

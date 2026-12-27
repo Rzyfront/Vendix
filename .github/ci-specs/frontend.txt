@@ -52,6 +52,7 @@
 **/core/services/route-manager.service.title.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
+**/core/services/theme.service.dark-fields.spec.ts
 **/core/services/theme.service.readable-tones.spec.ts
 **/core/services/ui-scale.mobile.spec.ts
 **/core/services/ui-scale.service.spec.ts

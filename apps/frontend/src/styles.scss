@@ -573,6 +573,58 @@ select {
   --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.45), 0 2px 4px -2px rgb(0 0 0 / 0.4);
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5), 0 4px 6px -4px rgb(0 0 0 / 0.45);
   --shadow-xl: 0 20px 25px -5px rgb(0 0 0 / 0.55), 0 8px 10px -6px rgb(0 0 0 / 0.5);
+
+  /* ── Reemplazos de colores fijos (QUI-1414) ──
+     Solo existen en oscuro. Una hoja con un color fijo lo deja de respaldo,
+     `color: var(--dark-ink, #0f172a)`: en claro queda idéntico y en oscuro sigue
+     al tema. En código nuevo se usa el token normal, no estos. */
+  --dark-paper: var(--color-surface);
+  --dark-paper-soft: var(--color-surface-secondary);
+  --dark-line: var(--color-neutral-300);
+  --dark-ink: var(--color-text-primary);
+  --dark-ink-soft: var(--color-text-secondary);
+  --dark-ink-success: var(--color-success-700);
+  --dark-ink-warning: var(--color-warning-700);
+  --dark-ink-error: var(--color-error-700);
+  --dark-tint-success: color-mix(in srgb, var(--color-success) 14%, var(--color-surface));
+  --dark-tint-warning: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface));
+}
+
+/* Siguen claros aunque el tema sea oscuro: lo impreso, las páginas comerciales,
+   el papel (firma, QR, logos) y los marcos, cuyo documento trae sus colores. */
+@media print {
+  html[data-theme] {
+    color-scheme: light;
+  }
+}
+
+html[data-ui-marketing],
+[data-theme="dark"] :is(iframe, app-signature-pad, .vx-keep-white) {
+  color-scheme: light;
+}
+
+/* ── Campos en oscuro (QUI-1414) ──
+   Todo campo nativo tiene fondo y letra del tema aunque su pantalla no se los dé.
+   Sin fondo propio, el navegador lo pintaba blanco y la letra heredada era clara.
+   Pesa lo mínimo para ganarle al `color: inherit` del preflight: cualquier clase de
+   la pantalla manda. En claro no se declara nada. */
+$dark-screen: ':where(html[data-theme="dark"]:not([data-ui-marketing]))';
+$typed-fields: 'input:not(:where([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="hidden"], [type="button"], [type="submit"], [type="reset"], [type="image"]))';
+
+@media screen {
+  #{$dark-screen} :is(#{$typed-fields}, textarea, select),
+  #{$dark-screen} :is(option, optgroup) {
+    background-color: var(--color-surface);
+    color: var(--color-text-primary);
+  }
+
+  /* Autocompletado: el navegador fija su fondo con `!important`; solo una sombra
+     interna lo cubre. */
+  #{$dark-screen} :is(input, textarea, select):is(:autofill, :-webkit-autofill) {
+    -webkit-text-fill-color: var(--color-text-primary);
+    caret-color: var(--color-text-primary);
+    box-shadow: inset 0 0 0 1000px var(--color-surface) !important;
+  }
 }
 
 /* ── Accessibility: honor prefers-reduced-motion ──

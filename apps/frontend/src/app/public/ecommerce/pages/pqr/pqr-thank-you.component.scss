@@ -29,11 +29,11 @@ h1 {
   font-size: 1.75rem;
   font-weight: 700;
   margin: 0 0 0.5rem;
-  color: #0f172a;
+  color: var(--dark-ink, #0f172a);
 }
 
 .lead {
-  color: #475569;
+  color: var(--dark-ink-soft, #475569);
   font-size: 1rem;
   margin: 0 0 1.5rem;
   line-height: 1.5;
@@ -50,7 +50,7 @@ h1 {
 .ticket-label {
   display: block;
   font-size: 0.85rem;
-  color: #64748b;
+  color: var(--dark-ink-soft, #64748b);
   margin-bottom: 0.5rem;
 }
 
@@ -78,7 +78,7 @@ h1 {
   border-radius: 8px;
   padding: 0.5rem;
   cursor: pointer;
-  color: #475569;
+  color: var(--dark-ink-soft, #475569);
   display: inline-flex;
   align-items: center;
 
@@ -91,7 +91,7 @@ h1 {
 .ticket-hint {
   margin: 0.75rem 0 0;
   font-size: 0.85rem;
-  color: #64748b;
+  color: var(--dark-ink-soft, #64748b);
 }
 
 .actions {
@@ -127,7 +127,7 @@ h1 {
 
 .ghost-btn {
   background: transparent;
-  color: #475569;
+  color: var(--dark-ink-soft, #475569);
   padding: 0.75rem 1.5rem;
   border-radius: 8px;
   font-weight: 500;

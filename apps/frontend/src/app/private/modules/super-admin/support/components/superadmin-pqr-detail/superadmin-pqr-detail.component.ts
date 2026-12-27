@@ -609,19 +609,19 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
       }
       .loading-banner {
         background: var(--color-neutral-100);
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
       }
       .error-banner {
         background: var(--color-error-50, #fef2f2);
         border: 1px solid var(--color-error-200, #fecaca);
-        color: #991b1b;
+        color: var(--dark-ink-error, #991b1b);
       }
 
       .back-link {
         display: inline-flex;
         align-items: center;
         gap: 0.375rem;
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         text-decoration: none;
         font-size: 0.875rem;
         font-weight: 500;
@@ -673,25 +673,25 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           color: #047857;
           &:has(app-icon[name='alert-triangle']) {
             background: var(--color-error-100, #fee2e2);
-            color: #b91c1c;
+            color: var(--dark-ink-error, #b91c1c);
           }
           &:has(app-icon[name='clock']) {
             background: var(--color-warning-100, #fef3c7);
-            color: #92400e;
+            color: var(--dark-ink-warning, #92400e);
           }
         }
         &__title {
           margin: 0.75rem 0 0.5rem;
           font-size: 1.5rem;
           font-weight: 700;
-          color: #0f172a;
+          color: var(--dark-ink, #0f172a);
           line-height: 1.3;
         }
         &__meta {
           display: flex;
           align-items: center;
           gap: 0.5rem;
-          color: #64748b;
+          color: var(--dark-ink-soft, #64748b);
           font-size: 0.875rem;
           flex-wrap: wrap;
           app-icon {
@@ -729,7 +729,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           margin: 0 0 0.75rem;
           font-size: 1rem;
           font-weight: 700;
-          color: #0f172a;
+          color: var(--dark-ink, #0f172a);
         }
         h2 {
           font-size: 1.0625rem;
@@ -744,7 +744,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         border-radius: 10px;
         font-family: 'SF Mono', Menlo, Consolas, monospace;
         font-size: 0.875rem;
-        color: #1e293b;
+        color: var(--dark-ink, #1e293b);
         white-space: pre-wrap;
         word-break: break-word;
       }
@@ -758,7 +758,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         font-weight: 600;
         &[data-type='PETITION'] {
           background: var(--color-success-100, #dcfce7);
-          color: #15803d;
+          color: var(--dark-ink-success, #15803d);
         }
         &[data-type='COMPLAINT'] {
           background: var(--color-orange-200, #fed7aa);
@@ -766,13 +766,13 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         }
         &[data-type='CLAIM'] {
           background: var(--color-error-200, #fecaca);
-          color: #991b1b;
+          color: var(--dark-ink-error, #991b1b);
         }
       }
       .mono {
         font-family: 'SF Mono', Menlo, Consolas, monospace;
         font-size: 0.8125rem;
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
       }
 
       // Status pill
@@ -783,10 +783,10 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         font-size: 0.75rem;
         font-weight: 600;
         background: var(--color-neutral-100);
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
         &[data-status='NEW'] {
           background: var(--color-info-100, #dbeafe);
-          color: #15803d;
+          color: var(--dark-ink-success, #15803d);
         }
         &[data-status='RESOLVED'],
         &[data-status='CLOSED'] {
@@ -816,13 +816,13 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           gap: 0.5rem;
           margin-bottom: 0.375rem;
           strong {
-            color: #0f172a;
+            color: var(--dark-ink, #0f172a);
             font-size: 0.875rem;
           }
         }
         &__body {
           margin: 0;
-          color: #1e293b;
+          color: var(--dark-ink, #1e293b);
           font-size: 0.875rem;
           white-space: pre-wrap;
         }
@@ -837,7 +837,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         gap: 0.25rem;
         background: transparent;
         border: 1px solid #16a34a;
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         padding: 0.125rem 0.5rem;
         border-radius: 6px;
         font-size: 0.7rem;
@@ -877,7 +877,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           padding: 0.375rem 0.625rem;
           background: var(--color-error-50, #fef2f2);
           border: 1px solid var(--color-error-200, #fecaca);
-          color: #991b1b;
+          color: var(--dark-ink-error, #991b1b);
           border-radius: 6px;
           font-size: 0.75rem;
         }
@@ -913,12 +913,12 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           padding: 0.125rem 0.5rem;
           border-radius: 6px;
           background: var(--color-neutral-100);
-          color: #475569;
+          color: var(--dark-ink-soft, #475569);
           font-weight: 600;
           font-size: 0.75rem;
         }
         .reason {
-          color: #475569;
+          color: var(--dark-ink-soft, #475569);
         }
       }
 
@@ -931,12 +931,12 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         row-gap: 0.5rem;
         font-size: 0.875rem;
         dt {
-          color: #64748b;
+          color: var(--dark-ink-soft, #64748b);
           font-weight: 500;
         }
         dd {
           margin: 0;
-          color: #0f172a;
+          color: var(--dark-ink, #0f172a);
         }
       }
 
@@ -955,7 +955,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         background: var(--color-warning-50, #fffbeb);
         border: 1px solid var(--color-warning-200, #fde68a);
         border-radius: 8px;
-        color: #92400e;
+        color: var(--dark-ink-warning, #92400e);
         font-size: 0.8125rem;
       }
       .hint-text {
@@ -996,14 +996,14 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         align-items: center;
         gap: 0.375rem;
         font-size: 0.85rem;
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
         cursor: pointer;
       }
       .error-inline {
         margin: 0.5rem 0 0;
         background: var(--color-error-50, #fef2f2);
         border: 1px solid var(--color-error-200, #fecaca);
-        color: #991b1b;
+        color: var(--dark-ink-error, #991b1b);
         padding: 0.5rem 0.75rem;
         border-radius: 8px;
         font-size: 0.85rem;
@@ -1046,7 +1046,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
       .ghost-btn {
         background: var(--color-surface);
         border: 1px solid #16a34a;
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         border-radius: 8px;
         padding: 0.5rem 1rem;
         font-weight: 600;
@@ -1122,7 +1122,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         background: var(--color-warning-100, #fef3c7);
         border: 1px solid var(--color-warning-200, #fde68a);
         border-radius: 8px;
-        color: #92400e;
+        color: var(--dark-ink-warning, #92400e);
         font-size: 0.8125rem;
         line-height: 1.45;
       }
@@ -1144,7 +1144,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
           > legend {
             padding: 0 0.5rem;
-            color: #15803d;
+            color: var(--dark-ink-success, #15803d);
             font-weight: 600;
             font-size: 0.7rem;
             text-transform: uppercase;
@@ -1155,7 +1155,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         &__legend {
           padding: 0 0.5rem;
           font-size: 0.7rem;
-          color: #15803d;
+          color: var(--dark-ink-success, #15803d);
           font-weight: 600;
           text-transform: uppercase;
           letter-spacing: 0.02em;
@@ -1215,14 +1215,14 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
               display: block;
               font-size: 0.95rem;
               font-weight: 600;
-              color: #0f172a;
+              color: var(--dark-ink, #0f172a);
               line-height: 1.25;
             }
 
             .requester-subtitle {
               display: block;
               font-size: 0.75rem;
-              color: #15803d;
+              color: var(--dark-ink-success, #15803d);
               font-weight: 600;
               text-transform: uppercase;
               letter-spacing: 0.04em;
@@ -1244,7 +1244,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
             margin-top: 0.75rem;
             margin-bottom: 0.125rem;
             font-size: 0.7rem;
-            color: #64748b;
+            color: var(--dark-ink-soft, #64748b);
             font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.04em;
@@ -1257,11 +1257,11 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           dd {
             display: block;
             margin: 0;
-            color: #1e293b;
+            color: var(--dark-ink, #1e293b);
             word-break: break-word;
 
             a {
-              color: #15803d;
+              color: var(--dark-ink-success, #15803d);
               text-decoration: none;
 
               &:hover {
@@ -1281,7 +1281,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         font-size: 1.05rem;
       }
       .modal .muted {
-        color: #64748b;
+        color: var(--dark-ink-soft, #64748b);
         font-size: 0.85rem;
         margin: 0 0 1rem;
       }
@@ -1293,7 +1293,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
       }
       .modal-field span {
         font-size: 0.7rem;
-        color: #475569;
+        color: var(--dark-ink-soft, #475569);
         font-weight: 600;
         text-transform: uppercase;
       }
