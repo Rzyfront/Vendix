@@ -187,7 +187,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
         height: 18px;
         padding: 0 4px;
         background: var(--color-destructive, #ef4444);
-        color: white;
+        color: var(--dark-on-fill, white);
         font-size: 10px;
         font-weight: 700;
         border-radius: 9px;

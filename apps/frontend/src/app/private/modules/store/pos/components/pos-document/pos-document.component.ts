@@ -1101,8 +1101,11 @@ export class PosDocumentComponent extends PosCartComponent {
     if (isEditableTarget(active) && this.documentHost.nativeElement.contains(active)) {
       active?.blur();
     }
-    // Una lista de precios en camino también cambia lo que se cobra o imprime.
-    const busy = () => this.cartService.loading() || this.cartService.applyingTier();
+    // Una lista de precios o un cupón en camino también cambia lo que se cobra o imprime.
+    const busy = () =>
+      this.cartService.loading() ||
+      this.cartService.applyingTier() ||
+      this.cartService.couponChecking();
     if (busy()) {
       this.waitingForSave = true;
       await this.cartIdle(busy);

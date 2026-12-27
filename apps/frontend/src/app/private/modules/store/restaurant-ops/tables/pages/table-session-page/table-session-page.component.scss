@@ -55,7 +55,7 @@ app-sticky-header {
  */
 .account-summary {
   /* `--color-text-secondary` del tema claro no llega a 4.5:1. */
-  --summary-soft: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
+  --summary-soft: var(--dark-ink-soft, color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface)));
 
   /* Unidad de alto: en tamaño «grande» crece la letra, no el resumen. */
   --u: 1rem;

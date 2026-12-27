@@ -8,6 +8,8 @@ import { ScheduleApPaymentDto } from '../dto/schedule-ap-payment.dto';
 import { AP_OWED_STATUSES, apDueWindow } from '../utils/ap-due-window.util';
 import { pendingInstallments } from '../utils/ap-pending-installments.util';
 import { withPurchaseOrderNumber } from '../utils/ap-source-number.util';
+import { refreshInstallmentDueDate } from '../utils/ap-due-date.util';
+import { lockPurchaseOrderRow } from '../../orders/purchase-orders/purchase-order-row-lock';
 
 @Injectable()
 export class ApSchedulingService {
@@ -110,6 +112,7 @@ export class ApSchedulingService {
   async cancelSchedule(schedule_id: number) {
     const schedule = await this.prisma.ap_payment_schedules.findFirst({
       where: { id: schedule_id },
+      include: { purchase_order_schedule: { select: { purchase_order_id: true } } },
     });
 
     if (!schedule) {
@@ -124,9 +127,28 @@ export class ApSchedulingService {
       );
     }
 
-    return this.prisma.ap_payment_schedules.update({
-      where: { id: schedule_id },
-      data: { status: 'cancelled' },
+    const order_id = schedule.purchase_order_schedule?.purchase_order_id;
+    if (!order_id) {
+      return this.prisma.ap_payment_schedules.update({
+        where: { id: schedule_id },
+        data: { status: 'cancelled' },
+      });
+    }
+    // QUI-1453 — era una cuota de la compra: la cuenta ya no vence con ella.
+    return this.prisma.$transaction(async (tx) => {
+      const due_terms = await lockPurchaseOrderRow(tx, order_id);
+      // Se repite la condición: entretanto un pago pudo saldarla.
+      const { count } = await tx.ap_payment_schedules.updateMany({
+        where: { id: schedule_id, status: 'scheduled' },
+        data: { status: 'cancelled' },
+      });
+      if (count === 0) {
+        throw new BadRequestException(
+          'Este pago programado cambió mientras lo cancelabas. Actualiza la cuenta para ver su estado.',
+        );
+      }
+      await refreshInstallmentDueDate(tx, schedule.accounts_payable_id, due_terms);
+      return tx.ap_payment_schedules.findUniqueOrThrow({ where: { id: schedule_id } });
     });
   }
 

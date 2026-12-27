@@ -87,12 +87,12 @@
 
 .costing-badge--cpp {
   background: rgba(59, 130, 246, 0.12);
-  color: #1d4ed8;
+  color: var(--dark-ink-info, #1d4ed8);
 }
 
 .costing-badge--fifo {
   background: rgba(147, 51, 234, 0.12);
-  color: #7c3aed;
+  color: var(--dark-ink, #7c3aed);
 }
 
 .settings-link {
@@ -180,7 +180,7 @@
   padding: 1px 6px;
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.12);
-  color: #047857;
+  color: var(--dark-ink-success, #047857);
 }
 
 .reactivation-tag {
@@ -189,7 +189,7 @@
   gap: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: #d97706;
+  color: var(--dark-ink-warning, #d97706);
 }
 
 .preview-metrics {
@@ -332,7 +332,7 @@
   display: block;
   margin-top: 4px;
   font-weight: 600;
-  color: #b45309;
+  color: var(--dark-ink-warning, #b45309);
 }
 
 /* Números de serie de la recepción. */
@@ -346,7 +346,7 @@
 .serial-count {
   font-size: 12px;
   font-weight: 600;
-  color: #b45309;
+  color: var(--dark-ink-warning, #b45309);
 }
 
 .serial-count--ok {

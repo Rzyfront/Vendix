@@ -416,7 +416,7 @@ import { PanelClockPipe } from '../../../../../shared/pipes/panel-clock.pipe';
                       Configurar Producto
                     </button>
                     <button
-                      class="px-4 py-2 rounded-lg text-sm font-medium text-white"
+                      class="px-4 py-2 rounded-lg text-sm font-medium text-white vx-on-primary"
                       style="background: var(--color-primary)"
                       (click)="goToTemplates()"
                     >
@@ -549,7 +549,7 @@ import { PanelClockPipe } from '../../../../../shared/pipes/panel-clock.pipe';
               style="border-bottom: 1px solid var(--color-border)"
             >
               <div
-                class="w-12 h-12 rounded-full flex items-center justify-center text-white font-bold text-sm shrink-0"
+                class="w-12 h-12 rounded-full flex items-center justify-center text-white vx-on-primary font-bold text-sm shrink-0"
                 style="background: var(--color-primary)"
               >
                 {{ c.customer?.first_name?.charAt(0)

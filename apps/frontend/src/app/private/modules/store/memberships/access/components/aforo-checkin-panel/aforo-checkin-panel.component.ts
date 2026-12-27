@@ -210,8 +210,8 @@ const CHECKIN_WARNING_COLOR = '#d97706';
         <!-- Result -->
         @if (resultView(); as rv) {
           <div
-            class="result-pill"
-            [style.color]="rv.color"
+            class="vx-ink result-pill"
+            [style.--vx-ink]="rv.color"
             [style.background]="rv.color + '1a'"
             [style.border-color]="rv.color + '33'"
           >

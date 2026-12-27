@@ -406,8 +406,8 @@ import type { DispatchRoute } from '../interfaces/repartos.interface';
               <div class="flex items-center justify-between px-3 py-2">
                 <span class="text-xs text-text-secondary">Varianza de caja</span>
                 <span
-                  class="text-sm font-mono font-bold"
-                  [style.color]="+r.cash_variance < 0 ? '#b91c1c' : '#047857'"
+                  class="vx-ink text-sm font-mono font-bold"
+                  [style.--vx-ink]="+r.cash_variance < 0 ? '#b91c1c' : '#047857'"
                 >
                   {{ +r.cash_variance | currency }}
                 </span>
@@ -437,12 +437,12 @@ import type { DispatchRoute } from '../interfaces/repartos.interface';
         border-radius: 1rem;
         padding: 1.15rem 1.25rem;
         color: #ffffff;
-        background: linear-gradient(
+        background: var(--dark-hero, linear-gradient(
           135deg,
           rgb(var(--vx-neon, 46, 204, 113)) 0%,
           rgb(var(--color-secondary-rgb, 47, 111, 78)) 60%,
           color-mix(in srgb, rgb(var(--color-secondary-rgb, 47, 111, 78)) 68%, black) 100%
-        );
+        ));
         border: 1px solid rgba(var(--vx-mint, 161, 244, 217), 0.28);
         box-shadow:
           0 16px 34px -14px rgba(var(--color-secondary-rgb, 47, 111, 78), 0.6),
@@ -773,11 +773,11 @@ export class SesionPageComponent {
   routeStatusColor(status?: string): { fg: string; bg: string } {
     const map: Record<string, { fg: string; bg: string }> = {
       draft: { fg: '#475569', bg: '#f1f5f9' },
-      dispatched: { fg: '#1d4ed8', bg: 'var(--color-info-100, #dbeafe)' },
-      in_transit: { fg: '#b45309', bg: 'var(--color-warning-100, #fef3c7)' },
-      settling: { fg: '#7e22ce', bg: 'var(--color-purple-100, #f3e8ff)' },
+      dispatched: { fg: 'var(--dark-ink-info, #1d4ed8)', bg: 'var(--color-info-100, #dbeafe)' },
+      in_transit: { fg: 'var(--dark-ink-warning, #b45309)', bg: 'var(--color-warning-100, #fef3c7)' },
+      settling: { fg: 'var(--dark-ink-tint, #7e22ce)', bg: 'var(--color-purple-100, #f3e8ff)' },
       closed: { fg: '#047857', bg: '#d1fae5' },
-      voided: { fg: '#b91c1c', bg: 'var(--color-error-100, #fee2e2)' },
+      voided: { fg: 'var(--dark-ink-error, #b91c1c)', bg: 'var(--color-error-100, #fee2e2)' },
     };
     return map[status ?? ''] || { fg: '#475569', bg: '#f1f5f9' };
   }

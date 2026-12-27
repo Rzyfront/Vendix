@@ -791,17 +791,17 @@ export class MySubscriptionComponent implements OnInit {
   });
 
   readonly activeGradient =
-    'linear-gradient(135deg, #7ED7A5 0%, #2F6F4E 60%, #1f4f37 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #7ED7A5 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #2F6F4E var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #1f4f37 var(--dark-fill-share, 100%), #0f172a) 100%)';
   readonly trialGradient =
-    'linear-gradient(135deg, #fbbf24 0%, #d97706 60%, #92400e 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #fbbf24 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #d97706 var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #92400e var(--dark-fill-share, 100%), #0f172a) 100%)';
   // Red gradient for terminal states (cancelled / expired) — signals to the
   // user that the subscription is no longer providing access.
   readonly cancelledGradient =
-    'linear-gradient(135deg, #f87171 0%, #b91c1c 60%, #7f1d1d 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #f87171 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #b91c1c var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #7f1d1d var(--dark-fill-share, 100%), #0f172a) 100%)';
   readonly graceGradient =
-    'linear-gradient(135deg, #fb923c 0%, #ea580c 60%, #9a3412 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #fb923c var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #ea580c var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #9a3412 var(--dark-fill-share, 100%), #0f172a) 100%)';
   readonly unavailableGradient =
-    'linear-gradient(135deg, #f97316 0%, #dc2626 62%, #7f1d1d 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #f97316 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #dc2626 var(--dark-fill-share, 100%), #0f172a) 62%, color-mix(in srgb, #7f1d1d var(--dark-fill-share, 100%), #0f172a) 100%)';
 
   readonly currentPlanUnavailable = computed(() => {
     const sub: any = this.current();

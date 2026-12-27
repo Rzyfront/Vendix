@@ -45,6 +45,7 @@ const REVIEWED_ROUTES = new Set([
   'POST /store/brands/:id/products/preview',
   'POST /store/dispatch-notes/from-orders/validate',
   'POST /store/promotions/validate-code',
+  'POST /store/promotions/quote-automatic',
   'POST /store/accounting/bank-reconciliation/transactions/import/preview',
   'POST /store/print-formats/:formatType/preview',
   'POST /store/print-formats/render',

@@ -408,6 +408,15 @@ describe('resolvePromotionTierQuantity — tramos del carrito alineados con el b
     ).toBe(180);
   });
 
+  it('QUI-1435: un cable por metro cuenta metros enteros, con lista de cliente o sin ella', () => {
+    for (const list of [{}, { applied_price_tier_id: 6, units_per_package: null }]) {
+      const meters = (quantity: number) => resolvePromotionTierQuantity({ quantity, price_unit_quantity: 1000, ...list });
+      expect(meters(3000)).toBe(3);
+      expect(meters(2500)).toBe(2);
+      expect(meters(500)).toBe(0.5);
+    }
+  });
+
   it('presentación: 3 cajas de 12 cuentan 36', () => {
     expect(resolvePromotionTierQuantity({ quantity: 3, units_per_package: 12, is_package_unit: true })).toBe(36);
   });

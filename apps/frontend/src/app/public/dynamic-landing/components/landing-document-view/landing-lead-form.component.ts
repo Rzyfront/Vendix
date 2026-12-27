@@ -58,7 +58,7 @@ export const IDLE_LEAD_STATE: LandingLeadState = { sending: false, submitted: fa
 
           @if (state().submitted) {
             <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium text-center flex items-center justify-center gap-2">
-              <app-icon name="check-circle" [size]="18" color="#059669" />
+              <app-icon name="check-circle" [size]="18" color="color-mix(in srgb, #059669 var(--dark-ink-share, 100%), var(--color-text-primary))" />
               <span>¡Gracias! Tu mensaje fue enviado con éxito. Te responderemos muy pronto.</span>
             </div>
           } @else {
@@ -84,7 +84,7 @@ export const IDLE_LEAD_STATE: LandingLeadState = { sending: false, submitted: fa
   styles: [
     `
       .crm-contact-section { margin: 0 auto; }
-      .crm-contact-card { background: #ffffff; }
+      .crm-contact-card { background: var(--dark-paper, #ffffff); }
       .crm-field {
         width: 100%;
         border: 1px solid #e2e8f0;
@@ -92,13 +92,13 @@ export const IDLE_LEAD_STATE: LandingLeadState = { sending: false, submitted: fa
         padding: 11px 14px;
         font-size: 0.9rem;
         font-family: inherit;
-        background: #f8fafc;
+        background: var(--dark-paper-soft, #f8fafc);
         box-sizing: border-box;
         transition: border-color 0.2s, background-color 0.2s, box-shadow 0.2s;
       }
       .crm-field:focus {
         outline: none;
-        background: #ffffff;
+        background: var(--dark-paper, #ffffff);
         border-color: var(--crm-primary, #2563eb);
         box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
       }

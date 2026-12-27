@@ -91,6 +91,22 @@ function bankFor(fromHeader: string | null): SupportedBank | null {
   );
 }
 
+/**
+ * Why a mail that is not from a supported bank is refused, so the store knows
+ * how to fix it (QUI-1447). It only explains: it never makes a mail trusted.
+ * - `manual_forward`: the authorized person forwarded it by hand (`From` is them).
+ * - `bank_not_supported`: it comes from a bank Vendix cannot read yet.
+ */
+function refusalReason(fromHeader: string | null, forwarder: string | null): string {
+  const sender = normalizeForwarder(fromHeader);
+  if (sender && sender === normalizeForwarder(forwarder)) return 'manual_forward';
+  const domain = fromHeader ? addressDomain(fromHeader) : null;
+  if (domain && SUPPORTED_BANKS.some((bank) => bank.status === 'coming_soon' && domain.includes(bank.key))) {
+    return 'bank_not_supported';
+  }
+  return 'not_bank_sender';
+}
+
 /** Reading rules of each active bank. */
 const BANK_READERS: Record<string, { read: (mail: NoticeMail) => ParsedBankNotice | null; looksLikeNotice: (text: string) => boolean }> = {
   bancolombia: { read: readBancolombiaNotice, looksLikeNotice: looksLikeTransferNotice },
@@ -175,7 +191,9 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
 
     const bank = bankFor(delivery.from_header);
     // Not a bank mail: discarded without reading or keeping anything (D8).
-    if (!bank) return this.discard(settings, delivery, 'not_bank_sender');
+    if (!bank) {
+      return this.discard(settings, delivery, refusalReason(delivery.from_header, settings.authorized_forwarder_email));
+    }
 
     const raw = await this.readRaw(delivery);
     if (raw === 'too_large') return this.discard(settings, delivery, 'too_large');

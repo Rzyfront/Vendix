@@ -87,7 +87,7 @@ const CATEGORIES_WITH_BENEFITS: ReadonlySet<PaywallCategory> = new Set([
               <app-icon
                 [name]="iconName()"
                 [size]="44"
-                class="relative z-10 text-white drop-shadow-sm"
+                class="relative z-10 text-white vx-light-fill drop-shadow-sm"
               />
             }
           </div>

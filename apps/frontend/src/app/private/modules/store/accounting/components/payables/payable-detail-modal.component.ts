@@ -4,7 +4,7 @@ import { CommonModule } from '@angular/common';
 
 import { CarteraService } from '../../services/cartera.service';
 import { carteraOriginLabel } from '../shared/cartera-origin.label';
-import { installmentRemaining } from '../../utils/cartera-response.util';
+import { installmentDue, installmentRemaining } from '../../utils/cartera-response.util';
 import {
   AccountPayable,
   ApPayment,
@@ -240,12 +240,22 @@ import {
                         </p>
                       </div>
                     </div>
-                    <span
-                      class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
-                      [class]="getScheduleStatusClass(schedule.status)"
-                    >
-                      {{ getScheduleStatusLabel(schedule.status) }}
-                    </span>
+                    <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                      @let due = installmentDue(schedule);
+                      @if (due) {
+                        <span
+                          class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
+                          [class]="due === 'overdue' ? 'bg-error-light text-error' : 'bg-success-light text-success'"
+                          >{{ due === 'overdue' ? 'Vencida' : 'Al día' }}</span
+                        >
+                      }
+                      <span
+                        class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
+                        [class]="getScheduleStatusClass(schedule.status)"
+                      >
+                        {{ getScheduleStatusLabel(schedule.status) }}
+                      </span>
+                    </div>
                   </div>
                 }
               </div>
@@ -295,6 +305,7 @@ export class PayableDetailModalComponent {
   /** QUI-1112: origen en lenguaje de negocio, sin ids internos. */
   readonly originLabel = carteraOriginLabel;
   readonly installmentRemaining = installmentRemaining;
+  readonly installmentDue = installmentDue;
 
   private destroyRef = inject(DestroyRef);
   readonly isOpen = input(false);

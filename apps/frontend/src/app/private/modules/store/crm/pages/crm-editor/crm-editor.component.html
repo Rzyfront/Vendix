@@ -183,7 +183,7 @@
               >
                 <!-- Izquierda: Icono + Título + Subtítulo -->
                 <div class="flex items-center gap-3.5 min-w-0 cursor-pointer flex-grow" (click)="select(i)">
-                  <div class="w-11 h-11 rounded-xl bg-slate-100 dark:bg-zinc-800 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0">
+                  <div class="w-11 h-11 rounded-xl bg-slate-100 dark:bg-zinc-800 flex items-center justify-center text-slate-700 shrink-0">
                     <app-icon [name]="iconFor(block.type)" [size]="20" />
                   </div>
 
@@ -198,7 +198,7 @@
                         #{{ i + 1 }} · {{ subtitleFor(block.type) }}
                       </span>
                       @if (block.type === 'testimonials') {
-                        <span class="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
+                        <span class="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                           Asesoría
                         </span>
                       }
@@ -211,7 +211,7 @@
                   <!-- Botón 1: Editar (Lápiz) -->
                   <button
                     type="button"
-                    class="p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shadow-2xs"
+                    class="p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-700 text-slate-700 transition-colors cursor-pointer shadow-2xs"
                     (click)="select(i)"
                     title="Editar contenido"
                   >
@@ -222,7 +222,7 @@
                   <div class="relative">
                     <button
                       type="button"
-                      class="p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shadow-2xs"
+                      class="p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-700 text-slate-700 transition-colors cursor-pointer shadow-2xs"
                       (click)="toggleReorder(i); $event.stopPropagation()"
                       title="Reordenar sección"
                     >
@@ -527,7 +527,7 @@
       <div class="flex items-center gap-2 justify-end pt-1">
         <button
           type="button"
-          class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-700 text-slate-700 text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           [disabled]="isBusy() || !hasPendingChanges()"
           (click)="discard.emit()"
           title="Descartar cambios no guardados"
@@ -538,12 +538,12 @@
 
         <button
           type="button"
-          class="px-3.5 py-2 rounded-xl border border-emerald-600 bg-white dark:bg-zinc-800 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 text-emerald-700 dark:text-emerald-400 text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          class="px-3.5 py-2 rounded-xl border border-emerald-600 bg-white dark:bg-zinc-800 hover:bg-emerald-50/50 text-emerald-700 text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           [disabled]="isBusy()"
           (click)="saveDraft.emit()"
           title="Guardar borrador actual"
         >
-          <app-icon name="save" [size]="14" class="text-emerald-600 dark:text-emerald-400" />
+          <app-icon name="save" [size]="14" class="text-emerald-600" />
           <span>Guardar Borrador</span>
         </button>
 
@@ -659,7 +659,7 @@
             </div>
 
             <!-- Barra de URL con candado SSL -->
-            <div class="flex-grow max-w-sm sm:max-w-md mx-auto flex items-center justify-center gap-1.5 px-3 py-1 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg text-xs text-slate-600 dark:text-slate-300 shadow-2xs">
+            <div class="flex-grow max-w-sm sm:max-w-md mx-auto flex items-center justify-center gap-1.5 px-3 py-1 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg text-xs text-slate-600 shadow-2xs">
               <app-icon name="lock" [size]="11" class="text-emerald-600 shrink-0" />
               <span class="font-mono text-[10px] sm:text-[11px] truncate">
                 https://{{ storeDomainHostname() || 'mitienda.vendix.co' }}/landing

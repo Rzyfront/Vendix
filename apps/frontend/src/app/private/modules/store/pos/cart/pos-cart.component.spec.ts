@@ -1,7 +1,7 @@
 import { signal, type EnvironmentProviders, type Provider, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
@@ -747,8 +747,12 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
   let printTicket: jasmine.Spy;
   let toast: { warning: jasmine.Spy; error: jasmine.Spy };
   let cartState: WritableSignal<CartState>;
+  let coupon: Subject<unknown>;
+  let couponBlocked: boolean;
 
   beforeEach(async () => {
+    coupon = new Subject<unknown>();
+    couponBlocked = false;
     const summary = { subtotal: 7200, taxAmount: 0, discountAmount: 0, total: 7200, itemCount: 1, totalItems: 12 };
     cartState = signal<CartState>({
       items: [docenaLine(12)],
@@ -775,6 +779,11 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
           allowNegativeStock: () => false,
           getOversellWarningForItem: () => null,
           getOversellDetailForItem: () => null,
+          getAppliedCoupon: () => null,
+          couponChecking: signal(false),
+          couponOutdated: signal(false),
+          couponBlocksCharge: () => couponBlocked,
+          applyCode: () => coupon,
         }),
       ),
     });
@@ -803,6 +812,13 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
     expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
   });
 
+  it('QUI-1435: con el cupón sin recalcular no imprime el descuento viejo', async () => {
+    couponBlocked = true;
+    await fixture.componentInstance.printTicket();
+    expect(printTicket).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+
   it('si la impresión falla avisa y libera el botón', async () => {
     printTicket.and.rejectWith(new Error('sin impresora'));
 
@@ -810,6 +826,28 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
 
     expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
     expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+
+  it('QUI-1435: un cupón que no sirve suelta la ventana y deja el código para corregirlo', async () => {
+    const field = () =>
+      document.querySelector<HTMLInputElement>('input[aria-label="Código de cupón o promoción"]')!;
+    const show = async () => {
+      TestBed.tick();
+      await fixture.whenStable();
+    };
+    fixture.componentInstance.openCouponModal();
+    await show();
+    field().value = 'pwnoexiste';
+    field().dispatchEvent(new Event('input'));
+    fixture.componentInstance.applyCoupon();
+    await show();
+    expect(field().disabled).toBeTrue();
+
+    coupon.error(new Error('El cupón no existe'));
+    await show();
+    expect(field().disabled).toBeFalse();
+    expect(field().value).toBe('pwnoexiste');
+    expect(toast.error).toHaveBeenCalledOnceWith('El cupón no existe');
   });
 });
 
@@ -840,7 +878,7 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
   };
   const summary = () => service.getCurrentState().summary;
 
-  function setup(activePromo: unknown): void {
+  function setup(activePromo: unknown): PosCartComponent {
     localStorage.removeItem('vendix_pos_cart_1');
     TestBed.configureTestingModule({
       imports: [PosCartComponent],
@@ -878,11 +916,12 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
     TestBed.overrideComponent(PosCartComponent, { set: { template: '' } });
     service = TestBed.inject(PosCartService);
     jasmine.clock().install();
-    TestBed.createComponent(PosCartComponent);
+    const { componentInstance } = TestBed.createComponent(PosCartComponent);
     jasmine.clock().tick(1); // carga de promociones (`timer(0)`)
     TestBed.tick();
     service.cartState.set({ ...service.getCurrentState(), items: [soap, cookie], appliedDiscounts: [] });
     TestBed.tick();
+    return componentInstance;
   }
 
   afterEach(() => {
@@ -902,6 +941,15 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
     service.applyTierToCartItem('b', null).subscribe();
     TestBed.tick();
     expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
+  });
+
+  it('QUI-1435: al releer las promociones, la vencida deja de descontar', () => {
+    const component = setup(promo);
+    expect(summary().discountAmount).toBe(1000);
+    Object.assign(TestBed.inject(PosApiService), { getActivePromotions: () => of([]) });
+    component.reloadPromotions();
+    TestBed.tick();
+    expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 0, total: 40700 }));
   });
 
   it('editar el precio recalcula la promoción en porcentaje', () => {

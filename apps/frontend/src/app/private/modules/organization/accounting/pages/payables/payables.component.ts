@@ -19,6 +19,10 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { OrgCarteraService } from '../../services/org-cartera.service';
+import {
+  PurchaseNoticeLoader,
+  PurchaseWithholdingNoticeComponent,
+} from '../../../../store/withholding-tax/components/purchase-withholding-notice.component';
 import { carteraOriginLabel } from '../../../../store/accounting/components/shared/cartera-origin.label';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
@@ -55,7 +59,7 @@ import type {
   DropdownAction,
 } from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
-import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accounting/utils/cartera-response.util';
+import { NO_SUPPLIER_NAME, installmentDue, installmentRemaining } from '../../../../store/accounting/utils/cartera-response.util';
 
 @Component({
   selector: 'vendix-org-payables',
@@ -75,6 +79,7 @@ import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accoun
     SelectorComponent,
     TextareaComponent,
     IconComponent,
+    PurchaseWithholdingNoticeComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -288,6 +293,14 @@ import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accoun
                         </div>
                       </div>
                       <div class="flex items-center gap-2">
+                        @let due = installmentDue(schedule);
+                        @if (due) {
+                          <span
+                            class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
+                            [class]="due === 'overdue' ? 'bg-error-light text-error' : 'bg-success-light text-success'"
+                            >{{ due === 'overdue' ? 'Vencida' : 'Al día' }}</span
+                          >
+                        }
                         <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full" [class]="getScheduleStatusClass(schedule.status)">
                           {{ getScheduleStatusLabel(schedule.status) }}
                         </span>
@@ -352,6 +365,17 @@ import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accoun
                 <span class="font-semibold text-primary font-mono">{{ format(payableData.balance) }}</span>
               </div>
             </div>
+
+            <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
+            @if (is_payment_modal_open()) {
+              <app-purchase-withholding-notice
+                [source]="payableData.source_type"
+                [sourceId]="payableData.source_id"
+                [balance]="payableData.balance"
+                [payment]="paymentAmount()"
+                [load]="loadPurchaseNotice"
+              />
+            }
 
             <form [formGroup]="payment_form" class="space-y-4">
               <app-input
@@ -428,6 +452,10 @@ export class OrgPayablesComponent {
     initialValue: this.route.snapshot.queryParamMap,
   });
 
+  /** El aviso se pide para la misma tienda en la que se registra el pago. */
+  readonly loadPurchaseNotice: PurchaseNoticeLoader = (source, sourceId) =>
+    this.service.getPurchaseNotice(source, sourceId, this.currentStoreId());
+
   private currentStoreId(): string | null {
     return this.storeId().get('store_id');
   }
@@ -462,6 +490,11 @@ export class OrgPayablesComponent {
     reference: [''],
     bank_export_ref: [''],
     notes: [''],
+  });
+
+  /** Monto escrito: el aviso de retención dice lo que descuenta ese pago. */
+  readonly paymentAmount = toSignal(this.payment_form.controls.amount.valueChanges, {
+    initialValue: null,
   });
 
   private readonly payment_status = toSignal(this.payment_form.statusChanges, {
@@ -754,6 +787,7 @@ export class OrgPayablesComponent {
   }
 
   readonly installmentRemaining = installmentRemaining;
+  readonly installmentDue = installmentDue;
 
   /** QUI-714 — lo abonado a una cuota; con abono sigue programada. */
   schedulePaid(schedule: { paid_amount?: number | string | null }): number {

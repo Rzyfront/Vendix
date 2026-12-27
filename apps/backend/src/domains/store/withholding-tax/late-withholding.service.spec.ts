@@ -267,6 +267,31 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
       expect(quoted).toBe(amount >= 25_000 ? 25_000 : 0);
     });
 
+    it('QUI-1422: lista las que descuenta el pago, en su orden y con la misma suma', async () => {
+      await seedPending(200);
+      db.lates[0].status = 'deferred';
+      await seedPending(100);
+      resolvePracticed.mockImplementation(async () => ({
+        lines: [LINE],
+        uvt_value_used: 49_799,
+        counterparty_type: 'juridica',
+      }));
+      const deductions = await service.paymentDeductions({
+        organization_id: ORG,
+        purchase_order_id: 100,
+        supplier_id: SUPPLIER,
+      });
+      expect(deductions).toEqual([
+        { amount: 25_000, own: false },
+        { amount: 25_000, own: true },
+      ]);
+      expect(await quote(1_190_000)).toBe(50_000);
+      // No alcanza para las dos: se descuenta la más antigua, la aplazada.
+      expect(await quote(40_000)).toBe(25_000);
+      expect((await pay(100, 900, 40_000)).late_withholding_ids).toEqual([db.lates[0].id]);
+      expect(db.lates[1].status).toBe('pending');
+    });
+
     it('sin retención pendiente o sin la UVT del año no descuenta', async () => {
       expect(await quote(500_000)).toBe(0);
       await seedPending();

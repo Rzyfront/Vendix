@@ -119,9 +119,9 @@ interface ActivityItem {
                 style="border-bottom: 1px solid var(--color-border);"
               >
                 <div
-                  class="w-7 h-7 rounded-full flex items-center justify-center text-xs flex-shrink-0"
+                  class="vx-ink w-7 h-7 rounded-full flex items-center justify-center text-xs flex-shrink-0"
                   [style.background]="activity.color + '1a'"
-                  [style.color]="activity.color"
+                  [style.--vx-ink]="activity.color"
                 >
                   <app-icon [name]="activity.icon" [size]="14"></app-icon>
                 </div>
@@ -160,7 +160,7 @@ interface ActivityItem {
                 <span
                   class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 text-white"
                   [style.background]="org.isPartner
-                    ? 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)'
+                    ? 'linear-gradient(135deg, color-mix(in srgb, #f59e0b var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #d97706 var(--dark-fill-share, 100%), #0f172a) 100%)'
                     : 'linear-gradient(135deg, rgba(59, 130, 246, 0.8) 0%, rgba(59, 130, 246, 0.6) 100%)'"
                 >{{ i + 1 }}</span>
                 <div class="flex-1 min-w-0">
@@ -171,7 +171,7 @@ interface ActivityItem {
                     @if (org.isPartner) {
                       <span
                         class="text-[10px] px-1.5 py-0.5 rounded-full font-semibold"
-                        style="background: rgba(245, 158, 11, 0.15); color: #d97706;"
+                        style="background: rgba(245, 158, 11, 0.15); color: var(--dark-ink-warning, #d97706);"
                       >
                         Partner
                       </span>

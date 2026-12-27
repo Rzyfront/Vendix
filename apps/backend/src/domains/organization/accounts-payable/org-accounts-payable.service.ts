@@ -4,6 +4,7 @@ import { AccountsPayableService as StoreAccountsPayableService } from '../../sto
 import { ApAgingService } from '../../store/accounts-payable/services/ap-aging.service';
 import { ApSchedulingService } from '../../store/accounts-payable/services/ap-scheduling.service';
 import { ApBankExportService } from '../../store/accounts-payable/services/ap-bank-export.service';
+import { WithholdingTaxService } from '../../store/withholding-tax/withholding-tax.service';
 import { ApQueryDto } from '../../store/accounts-payable/dto/ap-query.dto';
 import { RegisterApPaymentDto } from '../../store/accounts-payable/dto/register-ap-payment.dto';
 import { ScheduleApPaymentDto } from '../../store/accounts-payable/dto/schedule-ap-payment.dto';
@@ -53,6 +54,7 @@ export class OrgAccountsPayableService {
     private readonly agingService: ApAgingService,
     private readonly schedulingService: ApSchedulingService,
     private readonly bankExportService: ApBankExportService,
+    private readonly withholdingService: WithholdingTaxService,
   ) {}
 
   // ─── LIST ──────────────────────────────────────────────────
@@ -131,6 +133,22 @@ export class OrgAccountsPayableService {
     const store_id = await this.requireStoreForWrite(store_id_filter);
     return this.orgScope.runWithStoreContext(store_id, () =>
       this.bankExportService.generateBatchExport(body),
+    );
+  }
+
+  // ─── WITHHOLDING NOTICE ────────────────────────────────────
+  /** QUI-1422 — el aviso de la tienda, en la misma tienda que usará el pago. */
+  async getPurchaseNotice(purchase_order_id: number, store_id_filter?: number) {
+    const store_id = await this.requireStoreForWrite(store_id_filter);
+    return this.orgScope.runWithStoreContext(store_id, () =>
+      this.withholdingService.getPurchaseNotice(purchase_order_id),
+    );
+  }
+
+  async getSupportDocumentNotice(invoice_id: number, store_id_filter?: number) {
+    const store_id = await this.requireStoreForWrite(store_id_filter);
+    return this.orgScope.runWithStoreContext(store_id, () =>
+      this.withholdingService.getSupportDocumentNotice(invoice_id),
     );
   }
 

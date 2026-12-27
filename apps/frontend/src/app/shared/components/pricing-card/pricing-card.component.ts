@@ -231,7 +231,7 @@ export class PricingCardComponent {
   readonly select = output<PricingCardSelectEvent>();
 
   readonly popularGradient =
-    'linear-gradient(135deg, #7ED7A5 0%, #2F6F4E 60%, #1f4f37 100%)';
+    'linear-gradient(135deg, color-mix(in srgb, #7ED7A5 var(--dark-fill-share, 100%), #0f172a) 0%, color-mix(in srgb, #2F6F4E var(--dark-fill-share, 100%), #0f172a) 60%, color-mix(in srgb, #1f4f37 var(--dark-fill-share, 100%), #0f172a) 100%)';
 
   readonly isPopular = computed(() => this.plan().is_popular === true);
   readonly isAiPlan = computed(() => this.plan().is_ai_plan === true);

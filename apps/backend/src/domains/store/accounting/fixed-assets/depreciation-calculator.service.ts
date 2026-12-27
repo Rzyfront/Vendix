@@ -51,6 +51,9 @@ export class DepreciationCalculatorService {
 
   /**
    * Dispatcher: calculates monthly depreciation based on method.
+   * Same rule as the automatic run: never more than what is left to
+   * depreciate, rounded to cents. Without the limit, the cents left by the
+   * rounding would take a whole extra installment.
    */
   calculateMonthlyAmount(asset: {
     acquisition_cost: number;
@@ -64,21 +67,15 @@ export class DepreciationCalculatorService {
     const months = asset.useful_life_months;
     const accumulated = Number(asset.accumulated_depreciation);
 
-    if (cost - accumulated <= salvage) return 0;
+    const remaining = cost - accumulated - salvage;
+    if (remaining <= 0) return 0;
 
-    switch (asset.depreciation_method) {
-      case 'straight_line':
-        return this.calculateStraightLine(cost, salvage, months);
-      case 'declining_balance':
-        return this.calculateDecliningBalance(
-          cost,
-          salvage,
-          months,
-          accumulated,
-        );
-      default:
-        return this.calculateStraightLine(cost, salvage, months);
-    }
+    const amount =
+      asset.depreciation_method === 'declining_balance'
+        ? this.calculateDecliningBalance(cost, salvage, months, accumulated)
+        : this.calculateStraightLine(cost, salvage, months);
+
+    return Math.round(Math.min(amount, remaining) * 100) / 100;
   }
 
   /**

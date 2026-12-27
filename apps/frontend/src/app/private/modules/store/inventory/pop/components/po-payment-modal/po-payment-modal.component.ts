@@ -24,6 +24,7 @@ import {
   Validators,
 } from '@angular/forms';
 
+import { PurchaseWithholdingNoticeComponent } from '../../../../withholding-tax/components/purchase-withholding-notice.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { FileUploadDropzoneComponent } from '../../../../../../../shared/components/file-upload-dropzone/file-upload-dropzone.component';
@@ -134,6 +135,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
     InputComponent,
     InputButtonsComponent,
     AiJobProgressComponent,
+    PurchaseWithholdingNoticeComponent,
   ],
   template: `
     <app-modal
@@ -165,6 +167,16 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
           Configurar plan
         </button>
       </div>
+
+      <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
+      @if (showWithholdingNotice()) {
+        <app-purchase-withholding-notice
+          [sourceId]="order()?.id ?? null"
+          [balance]="remaining()"
+          [payment]="amountValue()"
+          [advance]="activeView() === 'plan'"
+        />
+      }
 
       <!-- ════════ VISTA: REGISTRAR PAGO (default) ════════ -->
       @if (activeView() === 'pay') {
@@ -1144,6 +1156,15 @@ export class PoPaymentModalComponent {
 
   /** Vista activa: override local del usuario si lo usó, si no el input del padre. */
   readonly activeView = computed<'pay' | 'plan'>(() => this._localView() ?? this.view());
+
+  /** El abono del plan también es un pago; las demás opciones no sacan dinero. */
+  readonly showWithholdingNotice = computed<boolean>(
+    () =>
+      this.isOpen() &&
+      this.remaining() > 0 &&
+      !this.awaitingReception() &&
+      (this.activeView() === 'pay' || this.mode() === 'partial'),
+  );
 
   setView(v: 'pay' | 'plan'): void {
     this._localView.set(v);

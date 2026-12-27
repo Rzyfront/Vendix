@@ -54,6 +54,7 @@
 **/core/services/route-manager.service.title.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
+**/core/services/theme.service.dark-fields.spec.ts
 **/core/services/theme.service.readable-tones.spec.ts
 **/core/services/ui-scale.mobile.spec.ts
 **/core/services/ui-scale.service.spec.ts
@@ -316,6 +317,7 @@
 **/orders/pages/order-details/order-seller.util.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.receipt-serials.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.support-action.spec.ts
+**/orders/purchase-orders/pages/detail/purchase-order-due-rule.component.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-support-document-card.component.spec.ts
 **/orders/services/order-detail-sse.service.spec.ts
 **/orders/services/order-ticket.service.spec.ts
@@ -325,12 +327,14 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
+**/orders/utils/order-discount-rows.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
+**/organization/accounting/pages/payables/payables.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
 **/organization/inventory/pages/adjustments/**/*.spec.ts
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
@@ -350,6 +354,8 @@
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
 **/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts
+**/payment-center/interfaces/bank-guide.interface.spec.ts
+**/payment-center/pages/bank-guide-page/bank-guide-page.component.spec.ts
 **/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
@@ -385,6 +391,7 @@
 **/pos/components/pos-checkout-shell/steps/pos-entrega-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.collector-mount.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
+**/pos/components/pos-checkout-shell/steps/pos-payment-step.station-deposit.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts
 **/pos/components/pos-custom-item-modal/pos-custom-item-modal.component.spec.ts
@@ -457,9 +464,11 @@
 **/private/layouts/store-admin/store-admin-tools-menu.spec.ts
 **/private/modules/organization/dashboard/dashboard.component.spec.ts
 **/production-day-list/production-day-list.component.spec.ts
+**/products/bulk-edit/bulk-catalog-options.spec.ts
 **/products/bulk-edit/bulk-editable-fields.constant.spec.ts
 **/products/bulk-edit/bulk-selection-panel.categories.spec.ts
 **/products/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
+**/products/components/product-assignment-modal/product-assignment-modal.component.spec.ts
 **/products/components/product-list/product-list.component.spec.ts
 **/products/components/product-reservations/product-reservations.component.spec.ts
 **/products/components/sale-unit-section/*.spec.ts
@@ -660,6 +669,7 @@
 **/shared/components/module-card/module-card.component.spec.ts
 **/shared/components/multi-selector/multi-selector.search.spec.ts
 **/shared/components/my-profile/*.spec.ts
+**/shared/components/notifications-dropdown/notifications-dropdown.component.spec.ts
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts
@@ -843,6 +853,7 @@
 **/store/vex/state/vex-suggestions.util.spec.ts
 **/store/vex/state/vex-voice-mode.spec.ts
 **/store/withholding-tax/components/official-concepts-modal.component.spec.ts
+**/store/withholding-tax/components/purchase-withholding-notice.component.spec.ts
 **/stores/components/store-create-modal/store-create-modal.component.spec.ts
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts
