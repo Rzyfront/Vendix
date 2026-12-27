@@ -11,6 +11,7 @@ describe('RateWindowsService', () => {
 
   beforeEach(() => {
     tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
       service_station_rate_windows: {
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
         createMany: jest.fn().mockResolvedValue({ count: 2 }),
@@ -26,6 +27,14 @@ describe('RateWindowsService', () => {
 
   const run = <T>(fn: () => Promise<T>) => RequestContextService.runIsolated(context, fn);
 
+  it('a station grouped while waiting for the turn writes the windows of the whole group', async () => {
+    prisma.service_stations.findFirst.mockResolvedValueOnce({ id: 3, booking_product_id: null }).mockResolvedValue({ id: 3, booking_product_id: 90 });
+    prisma.service_stations.findMany = jest.fn().mockResolvedValue([{ id: 4 }]);
+    await run(() => service.setRateWindows(3, { windows: [] }));
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.service_station_rate_windows.deleteMany.mock.calls.map(([args]: any) => args.where.station_id)).toEqual([3, 4]);
+  });
+
   it('replaces all windows inside one transaction', async () => {
     await run(() =>
       service.setRateWindows(3, {
@@ -35,7 +44,8 @@ describe('RateWindowsService', () => {
         ],
       }),
     );
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    // The turn of the store and the replacement itself.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(tx.service_station_rate_windows.deleteMany).toHaveBeenCalledWith({ where: { store_id: 10, station_id: 3 } });
     expect(tx.service_station_rate_windows.createMany).toHaveBeenCalledWith({
       data: [
