@@ -247,6 +247,14 @@ class MemoryRevertStore extends ImportRevertStore {
     return this.written.filter(({ kind }) => kinds.includes(kind));
   }
 
+  /** Numbers of the posted entries, by id. */
+  posted: Record<number, string> = {};
+  sameDate = true;
+  async entries(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[]) {
+    const first = ids.flatMap((id) => (this.posted[id] ? [{ id, number: this.posted[id] }] : []));
+    return first.length > 0 ? { total: first.length, first, same_date: this.sameDate } : null;
+  }
+
   async handOver(_db: ImportApplyDb, run: ImportRevertRunRow, fromJobId: string | null, toJobId: string, now: Date) {
     const row = this.state.runs.get(run.id);
     if (!row || row.status !== 'reverting' || row.apply_job_id !== fromJobId) return false;
@@ -1732,6 +1740,42 @@ describe('trying again what stayed (§9.5 «Reintentar los bloqueados»)', () =>
     h.store.refs = [{ item_id: 2, entity: 'categories', entity_id: 0 }];
     expect(await h.undo({ scope: 'items', item_ids: [1] })).toBe('completed');
     expect(h.statuses([1, 2])).toEqual(['1:blocked/used_downstream', '2:failed/used_downstream']);
+  });
+});
+
+describe('Entries an undo reverses, said before (u5-06, §14.4)', () => {
+  function books(h: Harness) {
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    const receivables = h.table('receivables_opening');
+    h.addItem(receivables, 2, 'receivables_opening', 900);
+    h.effect(2, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_id: 701, ref_status: 'posted' });
+    h.addItem(receivables, 3, 'receivables_opening', 901);
+    h.effect(3, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'receivables_opening', ref_id: 901, ref_status: 'skipped_by_decision' });
+    h.store.posted = { 700: 'AE-2026-000451', 701: 'AE-2026-000452', 901: 'AE-de-otra-cosa' };
+  }
+
+  it('the balance and the receivable with entry; not the one loaded without entry', async () => {
+    const h = new Harness();
+    books(h);
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(preview.entries).toEqual({
+      total: 2,
+      first: [{ id: 700, number: 'AE-2026-000451' }, { id: 701, number: 'AE-2026-000452' }],
+      same_date: true,
+    });
+  });
+
+  it('neither the one that stays, nor for who cannot open the entries', async () => {
+    const h = new Harness();
+    books(h);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(only.preview.entries?.first).toEqual([{ id: 701, number: 'AE-2026-000452' }]);
+    const blind = await h.as({ permissions: [IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.revert, IMPORT_PERMISSIONS.read] }, () =>
+      h.service.preview(RUN_UUID, { scope: 'all' }),
+    );
+    expect(blind.preview).not.toHaveProperty('entries');
   });
 });
 

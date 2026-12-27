@@ -1429,6 +1429,18 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
         ]);
         expect(documents[1].first[0].number).toContain('u522-a');
         expect(await store.documents(h.tx, run, ['entry'])).toHaveLength(1);
+        // u5-06: before undoing, only the posted ones, and whether their reversal keeps the date.
+        const both = [row.a.entry, row.b.entry];
+        expect(await store.entries(h.tx, run, both)).toBeNull();
+        await h.tx.accounting_entries.updateMany({ where: { id: { in: both } }, data: { status: 'posted' } });
+        expect(await store.entries(h.tx, run, both)).toEqual({
+          total: 1,
+          first: [{ id: row.a.entry, number: documents[1].first[0].number }],
+          same_date: true,
+        });
+        const { fiscal_period_id } = await h.tx.accounting_entries.findUniqueOrThrow({ where: { id: row.a.entry } });
+        await h.tx.fiscal_periods.update({ where: { id: fiscal_period_id }, data: { status: 'closed' } });
+        expect((await store.entries(h.tx, run, both))?.same_date).toBe(false);
         expect([...(await store.rejections(h.tx, run, [2_000_000_000]))]).toEqual([]);
       });
     });

@@ -31,6 +31,7 @@ import {
   type ImportNotificationType,
   type ImportReplacedBy,
   type ImportRevertDocuments,
+  type ImportRevertEntries,
   type ImportRevertNode,
   type ImportRevertPreview,
   type ImportRevertRecords,
@@ -1167,6 +1168,29 @@ export function importRevertNotices(
   return out;
 }
 
+/** Entries the undo of `items` reverses: the ones they are, and the ones they wrote on their own. */
+export function importRevertEntryIds(
+  items: readonly Pick<ImportRevertItem, 'id' | 'entity' | 'entity_id'>[],
+  effects: readonly Pick<ImportRunEffect, 'item_id' | 'kind' | 'ref_table' | 'ref_id' | 'ref_status' | 'compensated_by_ref_id'>[],
+): number[] {
+  const going = new Set(items.map((i) => i.id));
+  return [
+    ...new Set([
+      ...items.flatMap((i) => (ENTRY_ENTITIES.has(i.entity) && i.entity_id !== null ? [i.entity_id] : [])),
+      ...effects.flatMap((e) =>
+        going.has(e.item_id) &&
+        e.kind === 'accounting_entry' &&
+        e.ref_table === 'accounting_entries' &&
+        e.ref_status === 'posted' &&
+        e.compensated_by_ref_id === null &&
+        e.ref_id !== null
+          ? [e.ref_id]
+          : [],
+      ),
+    ]),
+  ];
+}
+
 const isBlockReason = (value: unknown): value is RevertBlockReason =>
   typeof value === 'string' && (IMPORT_REVERT_BLOCK_REASONS as readonly string[]).includes(value);
 
@@ -1440,6 +1464,8 @@ export abstract class ImportRevertStore {
     run: ImportRevertRunRow,
     kinds: readonly ImportRevertDocuments['kind'][],
   ): Promise<ImportRevertDocuments[]>;
+  /** Of `entryIds` (entries of the run), the ones still posted. */
+  abstract entries(db: ImportApplyDb, run: ImportRevertRunRow, entryIds: readonly number[]): Promise<ImportRevertEntries | null>;
   /** Latest undo of the run, any status (recovery, «Listo»). */
   abstract latestRevert(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRevertRow | null>;
   /**
@@ -2201,6 +2227,8 @@ const DOCUMENT_TARGETS: Readonly<Record<ImportRevertDocuments['kind'], ImportTar
   adjustment: 'inventory_adjustments',
   entry: 'journal_entries',
 };
+/** Items that are an accounting entry themselves. */
+const ENTRY_ENTITIES: ReadonlySet<string> = new Set(['opening_balances', 'journal_entries']);
 const UNDO_EXPIRING_LEAD_MS = 24 * 60 * 60 * 1000;
 const UNDO_EXPIRING_BATCH = 100;
 /** 9 a. m. and every hour until 9 p. m. */
@@ -2432,6 +2460,10 @@ export class ImportRevertService {
     const byId = new Map(plan.scope.map((i) => [i.id, i]));
     const unavailable = unavailableOf(data, request);
     const withoutEntry = importRevertWithoutEntry(data.effects);
+    const entryIds = canRead(DOCUMENT_TARGETS.entry, caller)
+      ? importRevertEntryIds(plan.scope.filter((i) => !held.has(i.id)), data.effects)
+      : [];
+    const entries = entryIds.length > 0 ? await this.store.entries(db, run, entryIds) : null;
     const preview: ImportRevertPreview = {
       to_revert: plan.scope.length - blocks.length,
       blocked: listed.map((b) => {
@@ -2467,6 +2499,7 @@ export class ImportRevertService {
         : {}),
       nodes: [...new Set([...plan.nodes, ...this.byModule(data, unavailable).map(({ target }) => target)])],
       ...(touched ? { so_far: await this.engine.soFar(db, run, data, request.scope === 'all' && !request.retry ? held : undefined) } : {}),
+      ...(entries ? { entries } : {}),
       unavailable: unavailable.length,
       unavailable_by_module: this.byModule(data, unavailable),
       unrecognised: adoption.unrecognised + adoption.gone + (await this.interrupted.toCheck(db, run.store_id, run.id)),
@@ -3963,6 +3996,26 @@ export class PrismaImportRevertStore extends ImportRevertStore {
       out.push({ kind, total: Number(rows[0].total), first: rows.map((r) => ({ id: Number(r.id), number: r.number })) });
     }
     return out;
+  }
+
+  async entries(db: ImportApplyDb, run: ImportRevertRunRow, entryIds: readonly number[]): Promise<ImportRevertEntries | null> {
+    const rows = await importScopedQueryRaw<{ id: unknown; number: string; total: number; same_date: boolean }[]>(
+      db,
+      importScopedSql`
+        SELECT e."id", e."entry_number" AS number, count(*) OVER()::int AS total,
+          bool_and(COALESCE(p."status"::text = 'open', false)) OVER() AS same_date
+        FROM "accounting_entries" e
+        LEFT JOIN "fiscal_periods" p ON p."id" = e."fiscal_period_id" AND p."organization_id" = e."organization_id"
+        WHERE e."organization_id" = ${run.organization_id} AND (e."store_id" = ${run.store_id} OR e."store_id" IS NULL)
+          AND e."status"::text = 'posted' AND e."id" = ANY(${[...entryIds]}::int[])
+        ORDER BY e."id" LIMIT ${DOCUMENTS_SHOWN}`,
+    );
+    if (rows.length === 0) return null;
+    return {
+      total: Number(rows[0].total),
+      first: rows.map((r) => ({ id: Number(r.id), number: r.number })),
+      same_date: rows[0].same_date,
+    };
   }
 
   async handOver(db: ImportApplyDb, run: ImportRevertRunRow, fromJobId: string | null, toJobId: string, now: Date): Promise<boolean> {

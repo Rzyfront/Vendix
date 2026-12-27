@@ -2567,6 +2567,14 @@ export interface ImportRevertDocuments {
   first: { id: number; number: string | null }[];
 }
 
+/** Posted entries an undo would reverse (u5-06), only for who can open them. `first` = the oldest ones. */
+export interface ImportRevertEntries {
+  total: number;
+  first: { id: number; number: string }[];
+  /** Every reversal keeps the date of its entry: all their periods are open. */
+  same_date: boolean;
+}
+
 /** Undo preview (u3-13, §9.5). */
 export interface ImportRevertPreview {
   to_revert: number;
@@ -2609,6 +2617,8 @@ export interface ImportRevertPreview {
   nodes?: ImportRevertNode[];
   /** How the undos so far left the whole import, in the same records; only after one. */
   so_far?: ImportRevertRecords[];
+  /** Entries this undo reverses; absent when there are none or this person cannot open them. */
+  entries?: ImportRevertEntries;
   /** Records of the scope whose module has no undo: they stay in the store. */
   unavailable: number;
   /** The same ones by module, to name what stays. */
