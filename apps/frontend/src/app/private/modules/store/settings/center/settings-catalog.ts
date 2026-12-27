@@ -1345,7 +1345,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'conectores',
     label: 'Conectores',
-    hint: 'WhatsApp, mensajes y correo',
+    hint: 'WhatsApp, mensajes, correo y pagos',
     icon: 'plug',
     groups: [
       {
@@ -1369,6 +1369,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           {
             id: 'conector-correo', name: 'Correo de la tienda', hint: 'Remitente y a dónde te responden', keywords: 'email',
             labels: ['Activar correo', 'Nombre del remitente (opcional)', 'Responder a (opcional)'],
+          },
+        ],
+      },
+      {
+        // QUI-1405: same screen as «Conexiones», with the permission of Métodos de pago.
+        id: 'conexion-pagos',
+        label: 'Pasarelas de pago',
+        tab: { id: 'conexiones', label: 'Conexiones' },
+        hosted: true,
+        menu: '/admin/integrations/connectors',
+        route: '/admin/integrations/connectors',
+        permissionAnyOf: ['store:payment_methods:manage'],
+        settings: [
+          {
+            id: 'conector-pagos', name: 'Pasarelas de pago', hint: 'Conecta Wompi para cobrar en línea',
+            keywords: 'wompi nequi pse conectar pagos en línea',
           },
         ],
       },

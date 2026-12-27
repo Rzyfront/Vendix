@@ -115,6 +115,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAY_INVALID_ORDER_001: 'La orden no es valida o no existe.',
   PAY_INVALID_AMOUNT_001: 'El monto del pago no es válido.',
   PAY_METHOD_DISABLED_001: 'El método de pago está deshabilitado.',
+  PAY_GATEWAY_NOT_FOUND_001: 'Esta pasarela de pago no está disponible.',
+  PAY_GATEWAY_NOT_CONNECTED_001: 'Conecta la pasarela en Conectores antes de activarla.',
+  PAY_GATEWAY_KEYS_001: 'Revisa las llaves de la pasarela.',
+  PAY_GATEWAY_UNREACHABLE_001:
+    'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
   PAY_PROCESSOR_001: 'Error en el procesador de pago. Intente más tarde.',
   PAY_DUPLICATE_001: 'Ya se registro un pago para esta orden.',
   PAY_FIND_001: 'Pago no encontrado.',
