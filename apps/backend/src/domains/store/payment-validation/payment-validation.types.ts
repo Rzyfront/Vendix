@@ -86,6 +86,35 @@ export interface NoticeCandidate {
   ai_signals?: string[];
   /** QUI-1197 F4 (H10): el aviso lo leyó la IA (formato desconocido): solo sugiere. */
   ai_read_notice?: boolean;
+  /** Puntaje explicado dato por dato, en lenguaje simple (T153). */
+  breakdown?: ScoreBreakdown;
+}
+
+/**
+ * - `ok`: coincide. `partial`: coincide a medias.
+ * - `missing`: no hay con qué comprobarlo. `against`: contradice o resta.
+ * - `neutral`: es normal que falte (el banco no lo envía…); no es una falla.
+ */
+export type ScoreItemState = 'ok' | 'partial' | 'missing' | 'against' | 'neutral';
+
+export interface ScoreItem {
+  key: 'amount' | 'time' | 'account' | 'payer_name' | 'reference' | 'receipt' | 'unique' | 'fraud';
+  state: ScoreItemState;
+  text: string;
+  /** Lo que sumó (o restó) al puntaje. */
+  points: number;
+  /** Lo máximo que puede sumar (0 en las señales que solo restan). */
+  max: number;
+  /** Refuerzo: suma si está, pero no hace falta para llegar a «Verificado» (T154). */
+  optional: boolean;
+}
+
+export interface ScoreBreakdown {
+  /** «Coincide el valor, la hora y la cuenta. Falta comprobar el nombre.» */
+  conclusion: string;
+  items: ScoreItem[];
+  /** Puntaje desde el que un candidato puede quedar «Verificado». */
+  verified_from: number;
 }
 
 /** D18: texto de la etiqueta de un aviso no confiable. */
@@ -170,12 +199,25 @@ export interface SupportedBank {
   key: string;
   name: string;
   status: 'active' | 'coming_soon';
-  /** Dominios `From` reales del banco (lista blanca). */
+  /**
+   * Dominios exactos del banco que firman sus avisos (DKIM `d=`, y también el
+   * `dkim=pass` que sella ARC). Un subdominio nuevo se agrega aquí a mano, con
+   * un aviso real como evidencia: nunca se acepta cualquiera.
+   */
   sender_domains: readonly string[];
+  /** Datos que los avisos de este banco normalmente no traen: su ausencia no es una falla. */
+  never_sends?: readonly 'reference'[];
 }
 
 export const SUPPORTED_BANKS: readonly SupportedBank[] = Object.freeze([
-  { key: 'bancolombia', name: 'Bancolombia', status: 'active', sender_domains: ['notificacionesbancolombia.com'] },
+  {
+    key: 'bancolombia',
+    name: 'Bancolombia',
+    status: 'active',
+    // `an.` es el que firma las «Alertas y Notificaciones» reales (T153, 26-dic-2026).
+    sender_domains: ['notificacionesbancolombia.com', 'an.notificacionesbancolombia.com'],
+    never_sends: ['reference'],
+  },
   { key: 'bbva', name: 'BBVA', status: 'coming_soon', sender_domains: [] },
   { key: 'davivienda', name: 'Davivienda', status: 'coming_soon', sender_domains: [] },
   { key: 'nequi', name: 'Nequi', status: 'coming_soon', sender_domains: [] },
@@ -301,6 +343,10 @@ export interface AiComparisonRow {
   payment: string | number | null;
   notice: string | number | null;
   match: 'match' | 'diff' | 'unknown';
+  /** Aclaración en lenguaje simple: «Pagó desde Nequi», «Bancolombia no la envía» (T154). */
+  note?: string | null;
+  /** Solo en la fecha: la hora del comprobante también cuadra con la del aviso (±15 min). */
+  time_matches?: boolean;
 }
 
 /** Entrada estructurada del modelo de decisión (H2, S3). Sin imagen ni texto crudo. */
@@ -356,6 +402,12 @@ export const PAYMENT_AI_LIMITS = Object.freeze({
   max_receipt_pages: 2,
   /** Una fila `pending`/`running` sin tocar por este tiempo quedó cortada y se retoma. */
   stale_claim_ms: 10 * 60_000,
+  /**
+   * Una fila `failed` con intentos por gastar espera su reintento como mucho
+   * esto (backoff de 30 y 60 s, más la fila de trabajos). Después ya nadie la
+   * retoma: la pantalla dice que no se pudo leer (T153).
+   */
+  retry_grace_ms: 5 * 60_000,
   /** El barrido automático no lee comprobantes más viejos que esto (H6 r3). */
   auto_receipt_max_age_days: 7,
 });

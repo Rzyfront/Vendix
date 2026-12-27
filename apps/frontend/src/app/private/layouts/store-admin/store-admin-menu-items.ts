@@ -1131,10 +1131,20 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         label: 'Historial de cargas',
         orderKey: 'settings_bulk_uploads',
         icon: 'circle',
-        route: '/admin/settings/bulk-uploads',
+        route: '/admin/settings/imports/history',
         panelUiKey: 'settings_general',
       },
-      // Importador universal: la entrada de menú llega en la entrega O5 (u5-01).
+      {
+        // Importador universal (u5-05). Opt-out (`DEFAULT_ON_PANEL_KEYS`): a
+        // store or user with a saved panel sees it until someone turns it off;
+        // the permission keeps it away from who cannot import nor read imports.
+        label: 'Importación inteligente',
+        orderKey: 'settings_imports',
+        icon: 'circle',
+        route: '/admin/settings/imports/new',
+        panelUiKey: 'settings_imports',
+        permissionAnyOf: ['store:imports:use', 'store:imports:read'],
+      },
       {
         // QUI-1228: sessions and audit of the staff; without the permission the
         // screen has nothing to show, so the entry is not offered.

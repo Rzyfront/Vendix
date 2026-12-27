@@ -1,7 +1,7 @@
 ---
 {
   "name": "carga-masiva-platos",
-  "description": "Mapear, validar y cargar masivamente hasta 500 platos en menús y secciones de restaurante con reglas de naturaleza de venta y aprobación humana.",
+  "description": "Respaldo de importar-datos: mapear, validar y cargar masivamente hasta 500 platos en menús y secciones de restaurante con reglas de naturaleza de venta y aprobación humana.",
   "metadata": {
     "version": "1.0.0",
     "owner": "vendix-domain-maintainers",
@@ -207,6 +207,7 @@
 # carga-masiva-platos
 
 ## activation
+Si tienes `import_start`, no sigas aquí: carga el proceso `importar-datos`. Este es el respaldo para cuando no está o para terminar una carga ya empezada.
 Usar cuando la persona quiera subir platos, ítems de menú y secciones de restaurante desde un archivo Excel o CSV (hasta 500 filas).
 
 ## inputs
@@ -224,6 +225,7 @@ Ejemplo de fila:
 Requiere permiso `store:menus:update`. Nunca crear productos automáticamente sin confirmación (`create_missing_dishes: true`).
 
 ## steps
+Si tienes `import_start`, usa `importar-datos`, no estos pasos.
 - `map` (inicio) → `bulk_map_columns` v1: Mapea encabezados de la carta.
 - `validate` (map) → `bulk_menu_items` v1: Valida menús, secciones, existencia de platos, naturaleza de venta y duplicados por sección.
 - `apply` (validate) → `write_endpoint` v1: Aplica en `store/bulk-import/menu-items/apply` tras aprobación humana.

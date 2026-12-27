@@ -166,7 +166,7 @@ export class CustomersBulkEditPageComponent {
 
   readonly selectedCount = computed<number>(() => this.selectedIds().size);
 
-  /** Filas del stack. Sin ficha todavía → se pinta el id, nunca un hueco. */
+  /** Filas del stack. Sin ficha todavía → se dice que está cargando, nunca su número. */
   readonly selectedEntries = computed<BulkCustomerSelectedEntry[]>(() => {
     const cache = this.rowCache();
     return this.selectedIdList().map((id) => {
@@ -174,7 +174,7 @@ export class CustomersBulkEditPageComponent {
       if (!row) {
         return {
           id,
-          name: `Cliente #${id}`,
+          name: 'Cargando cliente…',
           document: null,
           hydrated: false,
         };

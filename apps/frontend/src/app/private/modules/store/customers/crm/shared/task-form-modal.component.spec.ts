@@ -427,4 +427,34 @@ describe('TaskFormModalComponent — linked opportunity and support people', () 
     });
     expect(form().supportOnly()).toBeFalse();
   });
+
+  it('opens a saved task with the customer name from the first moment, never its number', async () => {
+    const company = {
+      id: 5421,
+      first_name: '',
+      last_name: '',
+      legal_name: 'Acme S.A.S.',
+      person_type: 'JURIDICA',
+      phone: '3000000000',
+    };
+    await open({ task: savedTask({ opportunity: null, customer: company }) });
+    expect(form().customer()).toEqual(
+      jasmine.objectContaining({ id: 5421, name: 'Acme S.A.S.', phone: '3000000000', unnamed: false }),
+    );
+
+    TestBed.resetTestingModule();
+    await open({
+      task: savedTask({ opportunity: null, customer: { ...company, legal_name: null, phone: null } }),
+    });
+    expect(form().customer()).toEqual(
+      jasmine.objectContaining({ name: 'Cliente sin nombre', unnamed: true }),
+    );
+  });
+
+  it('saving without touching the customer leaves it as it was', async () => {
+    await open({ task: savedTask({ opportunity: null }) });
+    await saveWith('Otro título');
+    expect('customer_id' in crm.updateTask.calls.mostRecent().args[1]).toBeFalse();
+    expect(form().customer()?.id).toBe(1);
+  });
 });

@@ -8,6 +8,11 @@ import {
   DianEmissionStatus,
   InvoiceResolution,
 } from '../../../private/modules/store/invoicing/interfaces/invoice.interface';
+import type {
+  SupportTestNumbering,
+  SupportTestNumberingDraft,
+  SupportTestSetComposition,
+} from '../../components/dian/dian-support-test-set-panel/support-test-set.interface';
 import type { ResolutionsInUseResponse } from '../../components/dian/resolutions-in-use.util';
 
 /**
@@ -473,6 +478,37 @@ export class DianConfigApiService {
    */
   runDianTestSet(config_id: number, resolution_id: number): Observable<any> {
     return this.http.post(this.getApiUrl(`dian-config/${config_id}/run-test-set`), { resolution_id });
+  }
+
+  /** Encola el set de documento soporte. Responde `job_id`, como el de facturas. */
+  runSupportTestSet(
+    config_id: number,
+    payload: SupportTestSetComposition & { resolution_id: number },
+  ): Observable<ApiResponse<{ job_id: string }>> {
+    return this.http.post<ApiResponse<{ job_id: string }>>(
+      this.getApiUrl(`dian-config/${config_id}/support-test-set`),
+      payload,
+    );
+  }
+
+  /** Registra la numeración de pruebas del portal; nunca queda activa. */
+  createSupportTestNumbering(
+    config_id: number,
+    payload: SupportTestNumberingDraft,
+  ): Observable<ApiResponse<SupportTestNumbering>> {
+    return this.http.post<ApiResponse<SupportTestNumbering>>(
+      this.getApiUrl(`dian-config/${config_id}/support-test-set/numbering`),
+      payload,
+    );
+  }
+
+  /** Envía las notas del set que esperaban la aprobación de su documento. */
+  transmitDeferredNotes(
+    config_id: number,
+  ): Observable<ApiResponse<{ still_deferred: number; message: string }>> {
+    return this.http.post<
+      ApiResponse<{ still_deferred: number; message: string }>
+    >(this.getApiUrl(`dian-config/${config_id}/transmit-deferred-notes`), {});
   }
 
   getDianTestSetJob(config_id: number, job_id: string): Observable<any> {

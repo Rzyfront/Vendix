@@ -14,6 +14,7 @@ import {
 import {
   IMPORT_AI_APPLICATIONS,
   IMPORT_AI_APP_KEYS,
+  linkImportDocumentExtractVisionConfig,
 } from './import-ai.application';
 import { CRM_CHAT_ORDER_DRAFT_APPLICATION } from './crm-chat-order-ai.application';
 import { BANK_RECONCILIATION_CAUSES_APPLICATION } from './bank-reconciliation-ai.application';
@@ -448,7 +449,7 @@ R11. Every human-readable string in "report" MUST be written in Spanish. Field n
       // invoice_ocr). Se enlaza al config MiniMax-VL en el bloque VISION_APP_KEYS.
       model_type: 'text' as ai_model_type_enum,
       temperature: 0.1,
-      max_tokens: 1500,
+      max_tokens: 4000,
       is_active: true,
       system_prompt: `You are a payment-receipt data extraction system for purchase orders. You analyze images of payment vouchers / bank transfers / cash receipts and return structured JSON.
 
@@ -1926,6 +1927,9 @@ Genera el JSON de la landing page por defecto siguiendo el esquema exacto del sy
   await linkKnowledgeEmbeddingAppWhenAvailable(client);
 
   await linkTextAppsWhenNoDefault(client, apps);
+
+  // Importador universal (u4-02, D14): OpenRouter vision config only.
+  await linkImportDocumentExtractVisionConfig(client as never);
 
   return { appsCreated, appsSkipped };
 }

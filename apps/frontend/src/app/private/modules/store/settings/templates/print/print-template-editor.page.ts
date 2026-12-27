@@ -37,7 +37,7 @@ import type {
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
 import { definitionToRegions } from './lib/canvas-region';
 import { applyAnnexAutoFix } from '../../print-formats/services/annex-auto-fix';
-import { sortSectionsByOrder } from '../../print-formats/services/section-field-catalog';
+import { sortSectionsByOrder, usesKitchenSheet } from '../../print-formats/services/section-field-catalog';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
 import { PrintColumnsEditorComponent } from '../../print-formats/components/print-columns-editor/print-columns-editor.component';
 import { PrintPropertiesPanelComponent } from '../../print-formats/components/print-properties-panel/print-properties-panel.component';
@@ -211,6 +211,27 @@ const NOT_EDITABLE_HERE_NOTE =
           </div>
         }
 
+        @if (offersNewKitchenDesign()) {
+          <div
+            class="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
+            role="note"
+            data-testid="print-editor-new-kitchen-design"
+          >
+            <app-icon name="sparkles" [size]="16" class="shrink-0 text-primary" />
+            <p class="min-w-0 flex-1">
+              Hay una comanda nueva, con la mesa y los platos más grandes. La tuya sigue igual hasta que la cambies.
+            </p>
+            <app-button
+              size="sm"
+              variant="outline"
+              [disabled]="unsavedChanges() || vex.previewing() || facade.isSaving()"
+              (clicked)="useNewKitchenDesign()"
+            >
+              Usar la nueva comanda
+            </app-button>
+          </div>
+        }
+
         @if (directPrint()) {
           <div
             class="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
@@ -255,12 +276,12 @@ const NOT_EDITABLE_HERE_NOTE =
         <app-template-edit-tabs
           panelClass="p-3 md:p-4"
           testIdPrefix="print-editor-tab-"
-          [tabs]="editTabs"
-          [active]="editTab()"
+          [tabs]="editTabs()"
+          [active]="activeEditTab()"
           (selected)="editTab.set($event)"
         >
           @if (facade.draftDefinition(); as draft) {
-            @switch (editTab()) {
+            @switch (activeEditTab()) {
               @case ('blocks') {
                 <app-print-sections-editor [readOnly]="!canEdit()" (propertiesRequested)="onBlockSelected()" />
               }
@@ -427,7 +448,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly vexCopy = PRINT_TEMPLATE_DESIGN_CHAT_COPY;
 
   protected readonly backRoute = BACK_ROUTE;
-  protected readonly editTabs = EDIT_TABS;
+  /** QUI-1443: the new kitchen ticket has no table, so «Columnas» would change nothing. */
+  protected readonly editTabs = computed(() =>
+    usesKitchenSheet(this.facade.draftDefinition()) ? EDIT_TABS.filter((tab) => tab.id !== 'columns') : EDIT_TABS,
+  );
   /**
    * Structured blocks have no text to click: a variable only goes in
    * a «Texto personalizado» block or in the «Plantilla personalizada».
@@ -438,6 +462,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly canManage = injectCanManageTemplates('print');
 
   protected readonly editTab = signal<EditTab>('blocks');
+  /** The chosen tab, or «Bloques» when this template does not have it. */
+  protected readonly activeEditTab = computed<EditTab>(() =>
+    this.editTabs().some((tab) => tab.id === this.editTab()) ? this.editTab() : 'blocks',
+  );
   protected readonly sidePanel = signal<string | null>(null);
   protected readonly mobileView = signal<TemplateEditorMobileView>('edit');
   protected readonly historyOpen = signal(false);
@@ -556,6 +584,11 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     }
     return '';
   });
+
+  /** QUI-1443: the store customized its kitchen ticket before the new design existed. */
+  protected readonly offersNewKitchenDesign = computed(
+    () => this.canEdit() && this.facade.selectedFormatDetail()?.new_design_available === true,
+  );
 
   protected readonly validation = injectTemplateVariableValidation(() => {
     const formatType = this.facade.editorFormatType();
@@ -816,6 +849,12 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected onLibraryApplied(): void {
     this.vex.reset();
     this.vexRejection.set('');
+  }
+
+  protected async useNewKitchenDesign(): Promise<void> {
+    // Unsaved changes would be lost without a warning: save or discard them first.
+    if (this.unsavedChanges() || this.vex.previewing()) return;
+    if (await this.facade.useNewKitchenDesign()) this.onLibraryApplied();
   }
 
   protected async open(target: EditorTarget): Promise<void> {

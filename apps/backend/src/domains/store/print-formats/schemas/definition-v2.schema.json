@@ -270,6 +270,11 @@
               }
             }
           },
+          "layout": {
+            "type": "string",
+            "enum": ["sheet"],
+            "description": "QUI-1443 · Solo `kitchen_items`: la comanda usa el diseño nuevo. Ausente = la comanda anterior."
+          },
           "image": {
             "type": "object",
             "additionalProperties": false,

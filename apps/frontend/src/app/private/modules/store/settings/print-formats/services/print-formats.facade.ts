@@ -1,6 +1,6 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, type Observable } from 'rxjs';
 import {
   PrintFormatType,
   StorePrintFormatSummary,
@@ -750,14 +750,30 @@ export class PrintFormatsFacade {
    * later open (the person went elsewhere meanwhile) wins over this late answer.
    */
   async cloneTemplate(templateId: number): Promise<boolean> {
+    return this.replaceStoreFormat(
+      () => this.client.cloneLibraryTemplate(templateId),
+      'Plantilla aplicada correctamente a la tienda.',
+    );
+  }
+
+  /** QUI-1443: leaves the previous kitchen ticket for the new one; the old design stays in the history. */
+  async useNewKitchenDesign(): Promise<boolean> {
+    if (this.isSaving()) return false;
+    return this.replaceStoreFormat(() => this.client.useNewKitchenDesign(), 'Listo: tu comanda usa el diseño nuevo.');
+  }
+
+  private async replaceStoreFormat(
+    request: () => Observable<StorePrintFormatDetail>,
+    success: string,
+  ): Promise<boolean> {
     const generation = ++this.openGeneration;
     this.isSaving.set(true);
     try {
-      const updated = await firstValueFrom(this.client.cloneLibraryTemplate(templateId));
+      const updated = await firstValueFrom(request());
       if (generation !== this.openGeneration) return false;
       this.selectedFormatDetail.set(updated);
       this.startDraft(updated.format_type, updated.definition);
-      this.toast.success('Plantilla aplicada correctamente a la tienda.');
+      this.toast.success(success);
       await this.loadFormats();
       if (generation !== this.openGeneration) return true;
       await this.refreshPreview(undefined, true);

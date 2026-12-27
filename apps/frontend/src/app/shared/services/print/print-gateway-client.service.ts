@@ -84,6 +84,13 @@ export class PrintGatewayClientService {
       .pipe(map((res) => res.data));
   }
 
+  /** QUI-1443: switches the kitchen ticket to the new factory design, keeping its paper. */
+  useNewKitchenDesign(): Observable<StorePrintFormatDetail> {
+    return this.http
+      .post<{ success: boolean; data: StorePrintFormatDetail }>(`${this.baseUrl}/kitchen_ticket/new-design`, {})
+      .pipe(map((res) => res.data));
+  }
+
   /**
    * [print-editor-dsk P3.3] — Recent documents picker.
    * Returns up to `limit` most recent real documents for the format so the

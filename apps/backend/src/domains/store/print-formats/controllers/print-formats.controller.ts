@@ -160,6 +160,23 @@ export class PrintFormatsController {
     return this.responseService.success(result);
   }
 
+  /** QUI-1443: la tienda deja su comanda anterior y usa el diseño nuevo, con su mismo papel. */
+  @Post('kitchen_ticket/new-design')
+  @Permissions('store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)
+  @ApiOperation({ summary: 'Switch the kitchen ticket to the new factory design keeping its paper' })
+  async useNewKitchenDesign() {
+    const context = RequestContextService.getContext();
+    const storeId = context?.store_id;
+    const orgId = context?.organization_id;
+
+    if (!storeId || !orgId) {
+      throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
+    }
+
+    const result = await this.printFormatsService.useNewKitchenDesign(storeId, orgId);
+    return this.responseService.success(result, 'Listo: tu comanda usa el diseño nuevo.');
+  }
+
   @Post(':formatType/preview')
   @Permissions('store:settings:read', 'invoicing:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   // Ampliado para E.2: la previsualización «cómo saldrá» se abre desde la
