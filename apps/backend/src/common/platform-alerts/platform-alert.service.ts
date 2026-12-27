@@ -39,6 +39,7 @@ import {
   PLAN_LIMIT_CODES,
   canEscalate,
   classifyPlanLimit,
+  isOperationRoute,
   planLimitPeriod,
   readMonitorConfig,
   severityOfHttpFailure,
@@ -253,9 +254,15 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** Respuesta por encima de `MONITOR_SLOW_REQUEST_MS` (`PerformanceInterceptor`). */
+  /**
+   * Respuesta por encima de su umbral (`PerformanceInterceptor`): el general es
+   * `MONITOR_SLOW_REQUEST_MS`; vender, cobrar, cancelar, cocina, mesas y caja
+   * tienen el suyo, `MONITOR_SLOW_OPERATION_MS` (QUI-1439).
+   */
   captureSlowRequest(input: SlowRequestInput): void {
-    if (!this.settings.enabled || input.durationMs < this.settings.slowRequestMs) {
+    const { enabled, slowRequestMs, slowOperationMs } = this.settings;
+    // Lo normal es responder a tiempo: sale aquí sin mirar la ruta.
+    if (!enabled || input.durationMs < Math.min(slowRequestMs, slowOperationMs)) {
       return;
     }
     try {
@@ -266,8 +273,12 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
   }
 
   private captureSlowRequestUnsafe(input: SlowRequestInput): void {
-    const { slowRequestMs, slowRequestIgnore } = this.settings;
+    const { slowRequestMs, slowOperationMs, slowRequestIgnore } = this.settings;
     const path = stripApiPrefix(input.route);
+    const limitMs = isOperationRoute(input.route)
+      ? Math.min(slowRequestMs, slowOperationMs)
+      : slowRequestMs;
+    if (input.durationMs < limitMs) return;
     if (slowRequestIgnore.some((ignored) => path.includes(ignored))) return;
     const context = RequestContextService.asyncLocalStorage.getStore();
     const identity = this.requestIdentity(input, context);
@@ -280,10 +291,10 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
       errorType: 'slow_request',
       severity: 'info',
       title: `Respuesta lenta: ${process}`,
-      message: `Tardó ${durationMs} ms (umbral ${slowRequestMs} ms).`,
+      message: `Tardó ${durationMs} ms (umbral ${limitMs} ms).`,
       details: {
         'Duración (ms)': durationMs,
-        'Umbral (ms)': slowRequestMs,
+        'Umbral (ms)': limitMs,
         'Código HTTP': input.statusCode,
         'Petición (id)': input.requestId,
         ...this.timingDetails(),
@@ -300,15 +311,20 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** QUI-1396: en qué se fue el tiempo, para distinguir la base del servidor. */
-  private timingDetails(): Record<string, number> {
+  private timingDetails(): Record<string, number | string> {
     const timing = currentRequestTiming();
     if (!timing) return {};
+    const slowest = timing.slowestQuery;
     const { loopMs } = runtimePauses.within(timing.startedAt, performance.now());
     return {
       'Espera por conexión (ms)': Math.round(timing.wait.ms),
       'Base de datos (ms)': Math.round(timing.db.ms),
       'Servidor ocupado (ms)': Math.round(loopMs),
       Consultas: timing.queries,
+      ...(slowest && {
+        'Consulta más lenta (ms)': slowest.ms,
+        'Consulta más lenta': slowest.shape,
+      }),
     };
   }
 

@@ -153,6 +153,9 @@ export interface SlowRequest {
   gcMs: number;
   queries: number;
   newConnections: number;
+  /** La consulta que más tardó, sin valores. */
+  slowestQuery?: string;
+  slowestQueryMs?: number;
   concurrent: number;
   /** La conexión se cerró antes de entregar la respuesta. */
   aborted?: boolean;
