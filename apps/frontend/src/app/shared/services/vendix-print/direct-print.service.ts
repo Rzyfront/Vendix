@@ -183,21 +183,17 @@ export class DirectPrintService {
   private async deliver<T>(key: string, request: () => Promise<T>): Promise<T | null> {
     try {
       const answer = await request();
-      this.extend(key, DOUBLE_TAP_MS);
+      const entry = this.recent.get(key);
+      if (entry) entry.until = Date.now() + DOUBLE_TAP_MS;
       return answer;
     } catch (error) {
+      // Conserva el identificador dos minutos: volver a tocar repite el mismo envío.
       if (isUnanswered(error)) {
-        this.extend(key, UNRESOLVED_MS);
         throw error instanceof PrintUnansweredError ? error : new PrintUnansweredError();
       }
       this.recent.delete(key);
       return null;
     }
-  }
-
-  private extend(key: string, ms: number): void {
-    const entry = this.recent.get(key);
-    if (entry) entry.until = Date.now() + ms;
   }
 
   private requestId(key: string): string {

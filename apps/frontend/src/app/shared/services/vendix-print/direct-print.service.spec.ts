@@ -48,7 +48,7 @@ describe('DirectPrintService', () => {
   afterEach(() => jasmine.clock().uninstall());
 
   it('sin Vendix Print, o con otro documento, no hace ninguna petición', async () => {
-    expect(await direct.send({ ...TICKET, formatType: 'dispatch_ticket' })).toBeNull();
+    expect(await direct.send({ ...TICKET, formatType: 'quotation' })).toBeNull();
     expect(live.printsDirect).not.toHaveBeenCalled();
     live.printsDirect.and.resolveTo(false);
     expect(await direct.send(TICKET)).toBeNull();
