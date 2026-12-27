@@ -228,7 +228,8 @@ function fullScans(node: Json): string[] {
 /**
  * El esquema de la prueba sale de `schema.prisma`, que no sabe expresar los
  * índices parciales ni por expresión: esos viven solo en su migración. Se crean
- * aquí desde el mismo archivo que corre en producción.
+ * aquí desde el mismo archivo que corre en producción, solo los de tablas
+ * grandes: los de texto de otras tablas piden funciones que esta base no tiene.
  */
 function indexMigrations(): string[] {
   const root = join(__dirname, '../../../prisma/migrations');
@@ -237,9 +238,14 @@ function indexMigrations(): string[] {
     .map((name) => join(root, name, 'migration.sql'))
     .filter((file) => existsSync(file))
     .map((file) => readFileSync(file, 'utf8').replace(/--.*$/gm, '').trim())
-    .filter((sql) =>
-      /^(CREATE (UNIQUE )?|DROP )INDEX CONCURRENTLY IF (NOT )?EXISTS [^;]+;?$/i.test(sql),
-    );
+    .filter((sql) => {
+      if (/^DROP INDEX CONCURRENTLY IF EXISTS [^;]+;?$/i.test(sql)) return true;
+      const created =
+        /^CREATE (?:UNIQUE )?INDEX CONCURRENTLY IF NOT EXISTS \S+\s+ON (?:"?public"?\.)?"?(\w+)"?[^;]+;?$/i.exec(
+          sql,
+        );
+      return !!created && BIG_TABLES.has(created[1]);
+    });
 }
 
 describeDestructiveE2E('Topes de consultas por acción (QUI-1396)', () => {

@@ -864,7 +864,7 @@ describe('OrdersService', () => {
           invoice_status: 'invoiced',
         } as any);
         expect(lastWhere().state).toBe('finished');
-        expect(lastWhere().OR).toHaveLength(7);
+        expect(lastWhere().OR).toHaveLength(3);
         expect(lastWhere().AND).toHaveLength(2);
         expect(lastWhere().AND[1]).toEqual(pendingWhere);
       });

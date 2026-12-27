@@ -123,8 +123,8 @@ describe('ScheduledOrderRemindersJob', () => {
     expect(where.scheduled_start.lte).toEqual(new Date(NOW.getTime() + 1440 * 60 * 1000));
   });
 
-  it('S14: solo los restaurantes se procesan; retail, sin industrias y otros ni consultan agendamientos', async () => {
-    for (const industries of [['retail'], [], ['service'], ['manufacturing']]) {
+  it('S14: solo restaurantes y producción se procesan; retail, sin industrias y otros ni consultan agendamientos', async () => {
+    for (const industries of [['retail'], [], ['service']]) {
       const { job, db, eventEmitter } = build({ industries, schedules: inWindow([in24h, in2h]) });
       expect(await job.run(NOW)).toBe(0);
       expect(db.order_fulfillment_schedules.findMany).not.toHaveBeenCalled();
