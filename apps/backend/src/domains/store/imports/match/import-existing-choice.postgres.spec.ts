@@ -1552,6 +1552,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     { how: '«Actualizar» con solo otra ciudad', choice: 'update' as const, fields: ['code', 'name', 'city'], cells: ['Bogotá'], says: 'La ciudad no se guardó: falta la dirección. La que ya tiene queda como está.' },
     { how: '«Reemplazar» con solo otra ciudad', choice: 'replace' as const, fields: HALF, cells: ['', 'Bogotá'], says: 'La ciudad no se guardó: falta la dirección. La que ya tiene queda como está.' },
     { how: '«Reemplazar» con la misma ciudad y la dirección vacía', choice: 'replace' as const, fields: HALF, cells: ['', 'Cali'], says: 'La ciudad no se guardó: falta la dirección. La que ya tiene queda como está.' },
+    { how: '«Reemplazar» con solo el país', choice: 'replace' as const, fields: [...HALF, 'country_code'], cells: ['', '', 'CO'], says: 'El país no se guardó: faltan la dirección y la ciudad. La que ya tiene queda como está.' },
   ])('proveedor que ya existe, $how: la dirección guardada no cambia ni se borra, y el resto sí', async ({ choice, fields, cells, says }) => {
     const a = await createStore('A');
     const own = await saveAddress(a, { organization_id: a.organization_id });
@@ -1774,8 +1775,26 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await repeatedCard(p)).suggested.details).toEqual({ keys: 1, rows: 2 });
     await chooseAll(a, p, 'update');
     expect((await verdicts(a, p)).map(([action]) => action)).toEqual(['skip', 'update']);
+    // Before loading, both rows say which address is not saved (u3-22).
+    const [left, kept] = await rowsOf(a, p);
+    expect(messageOf(left, REPEATED)).toBe('La dirección de esta fila, «Calle 1, Bogotá», no se guarda: del cliente que ya tienes solo se usa la fila 3. Si la necesitas, agrégala en su ficha.');
+    expect(messageOf(kept, REPEATED)).toBe('La fila 2 trae otra dirección de este cliente, «Calle 1, Bogotá», que no se guarda: solo se usa esta fila. Si la necesitas, agrégala en su ficha.');
     expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
     expect(await citiesOf(old.id)).toEqual(['Cali']);
+  });
+
+  it('la dirección que se queda fuera ya la tiene el cliente, o es la misma, o la fila se deja como está: nada que avisar', async () => {
+    const a = await createStore('A');
+    const old = await customer(a, { document_type: 'CC', document_number: nit() });
+    await saveAddress(a, { user_id: old.id, type: 'shipping', is_primary: true });
+    const who = ['CC', old.document_number, 'Nombre', old.last_name, ''];
+    const known = await preview(a, 'customers', PLACE, [[...who, 'Calle 1 # 2-3', 'Cali'], [...who, 'Calle 2', 'Pasto']]);
+    expect((await rowsOf(a, known)).map((row) => messageOf(row, REPEATED))).toEqual([undefined, undefined]);
+    await chooseAll(a, known, 'update');
+    expect((await rowsOf(a, known)).map((row) => messageOf(row, REPEATED))).toEqual([undefined, undefined]);
+    const same = await preview(a, 'customers', PLACE, [[...who, 'Calle 2', 'Pasto'], [...who, 'CALLE 2', 'Pasto']]);
+    await chooseAll(a, same, 'update');
+    expect((await rowsOf(a, same)).map((row) => messageOf(row, REPEATED))).toEqual([undefined, undefined]);
   });
 
   it.each([

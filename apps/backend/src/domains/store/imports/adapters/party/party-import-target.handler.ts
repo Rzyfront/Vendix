@@ -17,6 +17,7 @@ import { writeChosenRows } from '../../apply/import-chosen-rows';
 import type {
   ImportApplyPageCtx,
   ImportApplyRowEffect,
+  ImportApplyRowItem,
   ImportApplyRowResult,
 } from '../../apply/import-apply.types';
 import {
@@ -43,11 +44,14 @@ import type {
   RelationSpec,
   RevertOutcome,
 } from '../../contracts/imports-contract';
-import { nameKey } from '../../match/import-existing.core';
-import { customerNames } from '../../match/import-existing.reader';
+import { nameKey, phoneKey } from '../../match/import-existing.core';
+import { customerNames, type ExistingRawClient } from '../../match/import-existing.reader';
 import type { ImportFileRepeatHooks, ImportFileScope } from '../../match/import-file-repeats';
 import {
+  createdDuring,
+  createdInWindow,
   isWhole,
+  pageAttempts,
   type AdoptedRows,
   type ImportAdoptionHook,
   type ImportOriginals,
@@ -64,6 +68,7 @@ import {
   addressPlace,
   bringsAnotherAddress,
   CUSTOMER_DOCUMENT,
+  CUSTOMER_TRACKED_COLUMNS,
   customerDocumentKey,
   rowDocument,
   type CustomersImportTargetAdapter,
@@ -626,7 +631,7 @@ function pageOptions(ctx: ApplyCtx): PageOptions {
 
 /** Columns the writers fill from other cells of the row, or on their own. */
 const WRITER_DERIVED_COLUMNS: ReadonlySet<string> = new Set([
-  'first_name', 'last_name', 'legal_name', 'person_type', 'document_type', 'verification_digit', 'state', 'address_id',
+  'first_name', 'last_name', 'legal_name', 'person_type', 'document_type', 'verification_digit', 'address_id',
 ]);
 
 /**
@@ -698,8 +703,10 @@ abstract class MatchedPartyImportTarget<
       const columns = Object.keys(before);
       const changed = columns.filter((column) => computeImportAfterHash(before, [column]) !== computeImportAfterHash(saved, [column]));
       // Of an inactive record the page keeps, and changes, only its state.
-      const reactivated = columns.length === 1 && columns[0] === 'state' && changed.length > 0;
-      const foreign = changed.some((column) => isEmptyValue(row.data[column]) && !WRITER_DERIVED_COLUMNS.has(column));
+      const reactivated = columns.length === 1 && columns[0] === 'state' && saved.state === 'active' && changed.length > 0;
+      const brings = (column: string) => (column === 'state' ? this.bringsState(row.data) : !isEmptyValue(row.data[column]) || WRITER_DERIVED_COLUMNS.has(column));
+      // Somebody turned the record off, or on, after the cut: not a change of the file.
+      const foreign = changed.some((column) => !brings(column));
       if (reactivated || (whole.has(row.id) && !foreign)) {
         const after = Object.fromEntries(columns.map((column) => [column, saved[column] ?? null]));
         const item = { entity: this.key, entity_id: record_id, action: 'updated' as const, before, after, after_hash: computeImportAfterHash(after, columns) };
@@ -708,6 +715,11 @@ abstract class MatchedPartyImportTarget<
       } else if (changed.length > 0) out.set(row.id, null);
     }
     return out;
+  }
+
+  /** The row says whether the record is active. */
+  protected bringsState(_data: Record<string, unknown>): boolean {
+    return false;
   }
 
   /** Rows whose record has everything the writer was given for them. */
@@ -1020,6 +1032,10 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
     return writeChosenRows(rows.map((row) => [row]), ctx, await this.existing.writer(rows, scope, ctx));
   }
 
+  protected override bringsState(data: Record<string, unknown>): boolean {
+    return !isEmptyValue(data.state);
+  }
+
   /** The code may come from the NIT, row by row: no column of its own is needed. */
   headerCoveredFields(): readonly string[] {
     return this.derivedFields;
@@ -1100,8 +1116,77 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
   }
 }
 
+/** What the page made besides the memberships. */
+interface MembershipCollaterals {
+  plans: ReadonlySet<number>;
+  customers: ReadonlySet<number>;
+  /** Customers the store already had in another store and the page linked. */
+  links: ReadonlySet<number>;
+}
+
+/** A membership made while the page ran. */
+interface MembershipLeft {
+  id: number;
+  customer_id: number;
+  plan_id: number;
+  plan_name: string;
+  period_start: string | null;
+  period_end: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  legal_name: string | null;
+  document_number: string | null;
+  email: string | null;
+  phone: string | null;
+}
+
+/** Email the writer makes up for a member without one (`commitRoster`). */
+const MEMBER_WITHOUT_EMAIL = '@noemail.local';
+
+const documentLetters = (value: unknown): string => String(value ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+/** `true` when the membership is of the person of the row, by the data the writer looks for them. */
+function isMemberOf(data: Record<string, unknown>, member: MembershipLeft): boolean {
+  const document = documentLetters(data.document_number);
+  const email = String(data.email ?? '').trim().toLowerCase();
+  if (document && document === documentLetters(member.document_number)) return true;
+  if (email) return email === String(member.email ?? '').toLowerCase();
+  if (document || !member.email?.endsWith(MEMBER_WITHOUT_EMAIL)) return false;
+  const names = customerNames(data);
+  return phoneKey(member.phone) === phoneKey(data.phone) && customerNames(member).some((name) => names.includes(name));
+}
+
+/** A plan is of every member that has it: undoing one row must not take it (§9.5). */
+const planGroup = (planId: number): string => `ref:membership_plans:${planId}`;
+
+const hashed = (after: object | undefined): { after: Record<string, unknown> | null; after_hash: string | null } => ({
+  after: (after as Record<string, unknown> | undefined) ?? null,
+  after_hash: after ? computeImportAfterHash(after as Record<string, unknown>, Object.keys(after)) : null,
+});
+
+/** Day of a date cell (`YYYY-MM-DD`), or `null`. */
+function cellDate(value: unknown): string | null {
+  if (isEmptyValue(value)) return null;
+  const found = /^\d{4}-\d{2}-\d{2}/.exec(value instanceof Date ? value.toISOString() : String(value).trim());
+  return found ? found[0] : null;
+}
+
+/** `result` with the plan, the member and the link a cut page had already made for it. */
+function withCollaterals(result: MembershipsApplyRowResult, customer: unknown, left: MembershipCollaterals): MembershipsApplyRowResult {
+  const id = Number(customer);
+  return {
+    ...result,
+    ...(result.plan_id && left.plans.has(result.plan_id) ? { plan_created: true } : {}),
+    ...(left.customers.has(id)
+      ? { customer_id: id, customer_created: true }
+      : left.links.has(id)
+        ? { customer_id: id, customer_linked: true }
+        : {}),
+  };
+}
+
 /** Members (writer `MemberBulkScannerService.commitRoster`). */
-export class MembershipsImportTarget extends PartyImportTarget<MembershipsImportTargetAdapter> {
+export class MembershipsImportTarget extends PartyImportTarget<MembershipsImportTargetAdapter> implements ImportAdoptionHook {
   override readonly maxRowsPerPage = PERSON_ROWS_PER_PAGE;
 
   /**
@@ -1123,6 +1208,7 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
     const plans = (output?.handler_meta?.commit_plans ?? []) as CommitPlanDto[];
     const codes = await this.planCodes(ctx);
     const before = await this.watermark(ctx);
+    const left = await this.leftByCutPage(ready, plans, ctx);
     const planOf = ({ prepared }: { prepared: BulkPreparedRow }): number =>
       Number(prepared.data.plan_ref_index);
     // One call per plan: the writer creates the plans of a call all or
@@ -1146,7 +1232,7 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
           ],
         };
       });
-      await this.collect(group, written, before, ctx, results);
+      await this.collect(group, written, before, left, ctx, results);
     }
   }
 
@@ -1159,6 +1245,7 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
     group: { row: ImportStagingRow; prepared: BulkPreparedRow }[],
     written: ReadonlyMap<number, MembershipsApplyRowResult>,
     before: { user_id: number; profile_id: number },
+    left: MembershipCollaterals,
     ctx: ApplyCtx,
     results: RowResults,
   ): Promise<void> {
@@ -1171,6 +1258,7 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
         const id = await this.customerCreatedFor(row, before.user_id, ctx);
         if (id !== null) result = { ...result, customer_id: id, customer_created: true };
       }
+      result = withCollaterals(result, prepared.data.existing_customer_id, left);
       outcomes.push({ row, result });
     }
     const planIds = outcomes.flatMap(({ result }) =>
@@ -1203,7 +1291,7 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
           item_action: item.action,
           // Shared by every member of the plan: undoing one row must not take
           // it, and with it the memberships of the others (§9.5).
-          ...(item.entity === 'membership_plans' ? { group_key: `ref:membership_plans:${item.entity_id}` } : {}),
+          ...(item.entity === 'membership_plans' ? { group_key: planGroup(item.entity_id) } : {}),
           ...(after
             ? {
                 items: [
@@ -1242,6 +1330,172 @@ export class MembershipsImportTarget extends PartyImportTarget<MembershipsImport
       }
       results.set(row.id, out);
     }
+  }
+
+  /**
+   * Plans, customers and links an earlier attempt of the page made before it
+   * was cut: the writer finds them there, and without this they would stay
+   * out of the import and of its undo.
+   */
+  private async leftByCutPage(
+    ready: readonly { row: ImportStagingRow; prepared: BulkPreparedRow }[],
+    plans: readonly CommitPlanDto[],
+    ctx: ApplyCtx,
+  ): Promise<MembershipCollaterals> {
+    const attempts = await pageAttempts(ready[0].row.table_id, ctx);
+    if (attempts.length < 2) return { plans: new Set(), customers: new Set(), links: new Set() };
+    return this.collateralsOf(
+      plans.flatMap((plan) => (plan.status === 'existing' && plan.plan_id ? [plan.plan_id] : [])),
+      ready.flatMap(({ prepared }) => (prepared.data.existing_customer_id == null ? [] : [Number(prepared.data.existing_customer_id)])),
+      (entity, ids) => createdInWindow(ctx.tx as unknown as ExistingRawClient, ctx, entity, ids, attempts),
+      ctx,
+    );
+  }
+
+  /** Of `planIds` and `customerIds`, the ones the page made or brought to the store. */
+  private async collateralsOf(
+    planIds: readonly number[],
+    customerIds: readonly number[],
+    createdByPage: InterruptedRows['createdByPage'],
+    ctx: ApplyCtx,
+  ): Promise<MembershipCollaterals> {
+    const links = customerIds.length
+      ? await ctx.tx.store_users.findMany({
+          where: { store_id: ctx.snapshot.store_id, user_id: { in: [...new Set(customerIds)] } },
+          select: { id: true, user_id: true },
+        })
+      : [];
+    const made = await createdByPage('store_users', links.map((link) => link.id));
+    return {
+      plans: await createdByPage('membership_plans', [...new Set(planIds)]),
+      customers: await createdByPage('customers', [...new Set(customerIds)]),
+      links: new Set(links.filter((link) => made.has(link.id)).map((link) => link.user_id)),
+    };
+  }
+
+  /**
+   * Memberships an interrupted page created (§13.4). One has no key of its
+   * own, so it is told by its member (document, then email; without them, the
+   * name and the phone of a member the page created), its plan and its dates.
+   * The plan, the member and the link the page made go with it, as when it is
+   * written in one go.
+   */
+  async adoptCreated({ unmatched, createdByPage, attempts }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+    const out: AdoptedRows = new Map();
+    if (unmatched.length === 0) return out;
+    this.assertTenant(ctx);
+    const found = await this.membershipsDuring(attempts, ctx);
+    const own = await createdByPage('memberships', found.map((membership) => membership.id));
+    const free = new Set(found.filter((membership) => own.has(membership.id)));
+    const taken = new Map<number, MembershipLeft>();
+    for (const row of unmatched) {
+      const mine = [...free].filter((membership) => isMemberOf(row.data, membership));
+      const membership = mine.find((m) => nameKey(m.plan_name) === nameKey(row.data.plan_name)) ?? mine[0];
+      if (membership) {
+        free.delete(membership);
+        taken.set(row.id, membership);
+      } else if (isEmptyValue(row.data.document_number) && isEmptyValue(row.data.email) && (await this.memberLeft(row, createdByPage, ctx))) {
+        // The page made the member and not the membership, and nothing tells
+        // the writer that the member is there: it would make another one.
+        out.set(row.id, null);
+      }
+    }
+    const members = [...taken.values()];
+    if (members.length === 0) return out;
+    const left = await this.collateralsOf(members.map((m) => m.plan_id), members.map((m) => m.customer_id), createdByPage, ctx);
+    const planAfter = await this.adapter.captureCollateralAfter('membership_plans', [...left.plans], ctx);
+    const tracked = await this.adapter.captureAfter(members.map((m) => m.id), [...this.adapter.trackedColumns], ctx);
+    const profiles = await ctx.tx.membership_profiles.findMany({
+      where: { store_id: ctx.snapshot.store_id, customer_id: { in: members.map((m) => m.customer_id) } },
+      select: { id: true, customer_id: true, medical_notes: true },
+    });
+    const madeProfiles = await createdByPage('membership_profiles', profiles.map((profile) => profile.id));
+    const people = await this.customersAfter([...left.customers, ...left.links], ctx);
+    const seen = new Set<string>();
+    for (const [rowId, membership] of taken) {
+      const row = unmatched.find((candidate) => candidate.id === rowId) as ImportMatchRow;
+      const profile = profiles.find((candidate) => candidate.customer_id === membership.customer_id);
+      const [start, end] = [cellDate(row.data.start_date), cellDate(row.data.end_date)];
+      const whole =
+        nameKey(membership.plan_name) === nameKey(row.data.plan_name) &&
+        (start === null || start === membership.period_start) &&
+        (end === null || end === membership.period_end) &&
+        // Without a profile the notes of the row were left unsaved.
+        (isEmptyValue(row.data.notes) || profile !== undefined);
+      if (!whole) {
+        out.set(rowId, null);
+        continue;
+      }
+      const result = withCollaterals({ row: row.row_number, status: 'created', id: membership.id, plan_id: membership.plan_id }, membership.customer_id, left);
+      // The effects go with the first item, and the profile is of the membership.
+      const items: (ImportApplyRowItem & { group_key?: string })[] = [
+        { entity: this.key, entity_id: membership.id, action: 'created', before: null, ...hashed(tracked[membership.id]) },
+      ];
+      for (const { entity, entity_id, action } of membershipCollateralItems(result)) {
+        const key = `${entity}:${entity_id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push(
+          entity === 'membership_plans'
+            ? { entity, entity_id, action, before: null, ...hashed(planAfter[entity_id]?.after), group_key: planGroup(entity_id) }
+            : { entity, entity_id, action, before: null, ...hashed(people.get(entity_id)) },
+        );
+      }
+      const adopted: ImportApplyRowResult = {
+        row_id: BigInt(rowId),
+        status: 'created',
+        entity_id: membership.id,
+        items,
+        ...(profile && madeProfiles.has(profile.id)
+          ? { effects: [{ kind: 'relation_link' as const, ref_table: MEMBER_PROFILE_TABLE, ref_id: profile.id }] }
+          : {}),
+      };
+      out.set(rowId, adopted);
+    }
+    return out;
+  }
+
+  /** Memberships of the store made while the page ran, with who they are for. */
+  private async membershipsDuring(attempts: readonly string[], ctx: ApplyCtx): Promise<MembershipLeft[]> {
+    return importScopedQueryRaw<MembershipLeft[]>(
+      ctx.tx as unknown as RawClient,
+      importScopedSql`
+        SELECT r."id"::int AS id, r."customer_id"::int AS customer_id, r."plan_id"::int AS plan_id, p."name" AS plan_name,
+          to_char(r."period_start", 'YYYY-MM-DD') AS period_start, to_char(r."period_end", 'YYYY-MM-DD') AS period_end,
+          u."first_name", u."last_name", u."legal_name", u."document_number", u."email", u."phone"
+        FROM "memberships" r
+        JOIN "membership_plans" p ON p."id" = r."plan_id"
+        JOIN "users" u ON u."id" = r."customer_id"
+        WHERE ${tenantSql({ store_id: ctx.snapshot.store_id }, 'r')} AND r."deleted_at" IS NULL AND ${createdDuring(attempts)}
+        ORDER BY r."id"`,
+    );
+  }
+
+  /** The columns the undo of a customer compares, as the load reads them. */
+  private async customersAfter(ids: readonly number[], ctx: ApplyCtx): Promise<Map<number, Record<string, unknown>>> {
+    if (ids.length === 0) return new Map();
+    const found = await ctx.tx.users.findMany({
+      where: { id: { in: [...ids] }, organization_id: ctx.snapshot.organization_id },
+      select: { id: true, ...(Object.fromEntries(CUSTOMER_TRACKED_COLUMNS.map((column) => [column, true])) as Record<(typeof CUSTOMER_TRACKED_COLUMNS)[number], true>) },
+    });
+    return new Map(found.map(({ id, ...values }) => [id, values]));
+  }
+
+  /** The page made a member for a row that only brings a name, and stopped before the membership. */
+  private async memberLeft(row: ImportMatchRow, createdByPage: InterruptedRows['createdByPage'], ctx: ApplyCtx): Promise<boolean> {
+    const { store_id, organization_id } = ctx.snapshot;
+    const names = customerNames(row.data);
+    if (names.length === 0) return false;
+    const people = await importScopedQueryRaw<Pick<MembershipLeft, 'id' | 'first_name' | 'last_name' | 'legal_name' | 'phone'>[]>(
+      ctx.tx as unknown as RawClient,
+      importScopedSql`
+        SELECT u."id"::int AS id, u."first_name", u."last_name", u."legal_name", u."phone" FROM "users" u
+        JOIN "store_users" su ON su."user_id" = u."id" AND ${tenantSql({ store_id }, 'su')}
+        WHERE ${tenantSql({ organization_id }, 'u')} AND u."email" LIKE ${`%${MEMBER_WITHOUT_EMAIL}`}
+          AND NOT EXISTS (SELECT 1 FROM "memberships" m WHERE m."customer_id" = u."id" AND ${tenantSql({ store_id }, 'm')})`,
+    );
+    const same = people.filter((person) => phoneKey(person.phone) === phoneKey(row.data.phone) && customerNames(person).some((name) => names.includes(name)));
+    return (await createdByPage('customers', same.map((person) => person.id))).size > 0;
   }
 
   /** Codes of the store's plans, upper case (`UNIQUE (store_id, code)`). */

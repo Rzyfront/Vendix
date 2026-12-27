@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { isSaleNature } from '../../products/services/product-usage-nature.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type {
@@ -31,12 +32,10 @@ import type {
   MovementKind,
   RelationSpec,
 } from '../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  RevertOutcomeF0 as RevertOutcome,
-} from '../contracts/imports-f0-legacy.types';
 import {
   BulkImportTargetAdapter,
+  type BulkImportUndoItem,
+  type BulkImportUndoOutcome,
   type BulkImportTargetAdapterConfig,
   type ImportTargetDependent,
 } from './bulk-import-target.adapter';
@@ -54,7 +53,10 @@ import {
   settleValidation,
   toNumberOrNull,
 } from './import-adapter.helpers';
-import type { RevertItemReference } from '../revert/posterior-activity.probe';
+import type {
+  PosteriorProbeCtx,
+  RevertItemReference,
+} from '../revert/posterior-activity.probe';
 
 /**
  * Movements of the menu-items target (§3.1). The writer only adds dishes to
@@ -119,7 +121,7 @@ export const MENU_ITEMS_IMPORT_FIELDS: readonly FieldSpec[] = fieldsFromProfile(
  * - Plato → producto: created only after the explicit card
  *   (`create_missing_dishes`).
  * - Plato → receta: the dish's recipe in the same file (optional; a dish may
- *   have none). Recipes load first (`dependsOn`).
+ *   have none). Recipes load after the dishes (their `dependsOn`).
  */
 export const MENU_ITEMS_IMPORT_RELATIONS: readonly RelationSpec[] = [
   {
@@ -173,8 +175,7 @@ export const MENU_ITEMS_IMPORT_TARGET_CONFIG: BulkImportTargetAdapterConfig = {
   movements: MENU_ITEMS_IMPORT_MOVEMENTS,
   fields: MENU_ITEMS_IMPORT_FIELDS,
   relations: MENU_ITEMS_IMPORT_RELATIONS,
-  // Dishes are products and may carry a recipe: products → recetas → platos.
-  dependsOn: ['products', 'recipes'],
+  dependsOn: ['products'],
   // The same dish twice in one section is the writer's DUPLICATE_IN_FILE.
   matchKeys: [
     ['menu_name', 'section_name', 'sku'],
@@ -268,6 +269,20 @@ export const DISH_PRODUCT_DEPENDENTS: readonly ImportTargetDependent[] = [
     label: 'promociones',
   },
 ];
+
+/**
+ * Dependents that are recipes: the only ones the same workbook brings along
+ * with the dish. An archived recipe (`is_active: false`, how a recipe is
+ * undone or deleted) no longer uses the dish. `skip` = recipes left out.
+ */
+const RECIPE_DEPENDENTS: Readonly<
+  Record<string, (skip: readonly number[]) => Record<string, unknown>>
+> = {
+  recipes: (skip) => ({ is_active: true, id: { notIn: [...skip] } }),
+  recipe_items: (skip) => ({
+    recipe: { is_active: true, id: { notIn: [...skip] } },
+  }),
+};
 
 /** Flags `MenuSectionsService.addItem` promotes to `true`. */
 const VISIBILITY_FLAGS = ['is_sellable', 'available_for_ecommerce'] as const;
@@ -403,6 +418,23 @@ interface RevertClient {
   };
 }
 
+/**
+ * A dish the store does not have. It is only a warning: the products table of
+ * the same import may bring it, and otherwise the load creates it.
+ */
+function missingDishIssue(data: Record<string, unknown>): ImportRowIssue {
+  const dish = String(isEmptyValue(data.product_name) ? data.sku : data.product_name).trim();
+  const missing = isEmptyValue(data.product_name) ? 'nombre' : isEmptyValue(data.base_price) ? 'precio' : null;
+  return {
+    field: missing === 'precio' ? 'base_price' : 'product_name',
+    code: missing ? 'dish_not_found' : 'dish_will_be_created',
+    message: missing
+      ? `«${dish}» no está en tus productos y a la fila le falta el ${missing} para crearlo. Si no viene en este mismo archivo, la fila no se cargará.`
+      : `«${dish}» no está en tus productos. Si no viene en este mismo archivo, se creará con el precio de esta fila.`,
+    severity: 'warning',
+  };
+}
+
 const placementKey = (
   menu: string,
   section: string,
@@ -511,6 +543,7 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       (sku ? index.productsBySku.get(sku) : undefined) ??
       (name ? index.productsByName.get(name) : undefined);
     if (!product) {
+      if (sku || name) issues.push(missingDishIssue(data));
       return settleValidation({ ...validation, issues, existing_id: null });
     }
 
@@ -863,13 +896,19 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
           ref_ids: productIds,
         });
         const createdIds = new Set(created.map((ref) => ref.ref_id));
+        const falling = await this.fallingRecipes(
+          tx,
+          { run_id: runId, store_id: storeId },
+          [...createdIds],
+          (ctx as Pick<PosteriorProbeCtx, 'kept_item_ids'>).kept_item_ids,
+        );
         for (const item of runItems) {
           const productId = productBySectionItem.get(item.entity_id as number);
           if (productId === undefined || !createdIds.has(productId)) continue;
           if (!useByProduct.has(productId)) {
             useByProduct.set(
               productId,
-              await this.findDishUse(tx, productId, storeId),
+              await this.findDishUse(tx, productId, storeId, falling),
             );
           }
           const use = useByProduct.get(productId);
@@ -930,9 +969,9 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
    * Every write carries the store explicitly: `tx` has no store scope.
    */
   protected override async revertCreated(
-    item: ImportRunItem,
+    item: BulkImportUndoItem,
     tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
+  ): Promise<BulkImportUndoOutcome> {
     const client = tx as unknown as RevertClient;
     const storeId = item.store_id;
 
@@ -1090,7 +1129,7 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
    */
   private async sweepOrphans(
     client: RevertClient,
-    item: ImportRunItem,
+    item: BulkImportUndoItem,
     storeId: number,
     handled: ReadonlySet<string>,
   ): Promise<string[]> {
@@ -1275,12 +1314,15 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   /**
    * First downstream use of a dish product of the store (§5.3.1 «Posterior»:
    * pedidos, comandas, reservas, producciones…), or `null`. A product of
-   * another store is never probed.
+   * another store is never probed. `falling`: recipes that do not count
+   * (see `fallingRecipes`); the undo itself passes none, so a dish whose
+   * recipe is still active is never archived.
    */
   private async findDishUse(
     client: RevertClient,
     productId: number,
     storeId: number,
+    falling: readonly number[] = [],
   ): Promise<{ ref_table: string; ref_id: number } | null> {
     const [product] = await client.products.findMany({
       where: { id: productId, store_id: storeId },
@@ -1297,6 +1339,7 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
           ...(STORE_SCOPED_DEPENDENTS.has(dependent.model)
             ? { store_id: storeId }
             : {}),
+          ...RECIPE_DEPENDENTS[dependent.model]?.(falling),
         },
         select: { id: true },
         take: 1,
@@ -1304,6 +1347,46 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       if (row) return { ref_table: dependent.model, ref_id: Number(row.id) };
     }
     return null;
+  }
+
+  /**
+   * Recipes the run created with these dishes (as the dish or as a component)
+   * and that its undo takes out first (`recipes` ranks above `menu_items`).
+   * The probe runs before anything is undone, so they are no use yet; same
+   * rule as `own_items` of the shared probe: one that stayed `blocked` or
+   * `failed` counts, unless a preview (`kept`) says it is tried again.
+   */
+  private async fallingRecipes(
+    client: RevertClient,
+    run: { run_id: number; store_id: number },
+    productIds: readonly number[],
+    kept?: readonly number[],
+  ): Promise<number[]> {
+    if (productIds.length === 0) return [];
+    const scope = { store_id: run.store_id };
+    const falls = Prisma.sql`i."revert_status" NOT IN ('blocked', 'failed')`;
+    const rows = await importScopedQueryRaw<{ recipe_id: unknown }[]>(
+      client as unknown as Parameters<typeof importScopedQueryRaw>[0],
+      importScopedSql`
+        SELECT r."id" AS recipe_id
+          FROM "import_run_items" i
+          JOIN "recipes" r
+            ON r."id" = i."entity_id"
+           AND ${tenantSql(scope, 'r')}
+         WHERE i."run_id" = ${run.run_id}
+           AND ${tenantSql(scope, 'i')}
+           AND i."entity" = 'recipes'
+           AND i."action" = 'created'
+           AND ${kept ? Prisma.sql`(${falls} OR i."id" <> ALL(${kept.map(String)}::bigint[]))` : falls}
+           AND (r."product_id" = ANY(${[...productIds]}::int[])
+             OR EXISTS (
+               SELECT 1 FROM "recipe_items" c
+                WHERE c."recipe_id" = r."id"
+                  AND c."component_product_id" = ANY(${[...productIds]}::int[])))`,
+    );
+    return (rows ?? [])
+      .map((row) => Number(row.recipe_id))
+      .filter((id) => Number.isSafeInteger(id) && id > 0);
   }
 
   /**

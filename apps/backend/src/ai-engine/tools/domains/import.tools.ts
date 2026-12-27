@@ -532,7 +532,7 @@ async function runStart(deps: ImportToolDeps, args: Record<string, unknown>, con
   let publicId: string | null = null;
   try {
     // Its files arrive next: the analysis is asked for once they are stored.
-    const run = await deps.runs.create({ origin: 'vex', context: module, analyze: false });
+    const run = await deps.runs.create({ origin: 'vex', context: module });
     publicId = run.public_id;
     for (const attachment_id of attachmentIds) await deps.lifecycle.attachVex(publicId, { attachment_id });
     if (text) {

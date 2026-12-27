@@ -155,8 +155,6 @@ export class ImportsController {
           }
         : undefined,
       origin: 'ui',
-      // The files come after: the page asks for `POST :public_id/analyze` once they are stored.
-      analyze: false,
     });
     return this.responseService.success(view, 'Importación creada');
   }
