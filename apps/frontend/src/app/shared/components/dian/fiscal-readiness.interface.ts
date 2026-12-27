@@ -184,15 +184,35 @@ export type DianEnablementStatus =
   | 'suspended'
   | 'expired';
 
+/**
+ * Rótulos del estado de una configuración QUE EXISTE: ahí `not_started`
+ * significa que el set de pruebas no se ha enviado. Un eje del agregado puede no
+ * tener configuración; para él se usa `dianAxisStatusLabel`.
+ */
 export const DIAN_ENABLEMENT_STATUS_LABELS: Readonly<Record<string, string>> =
   Object.freeze({
-    not_started: 'Sin configurar',
+    not_started: 'Falta el set de pruebas',
     testing: 'En habilitación',
     test_set_passed: 'Set de pruebas aprobado',
     enabled: 'Habilitado',
     suspended: 'Suspendido',
     expired: 'Vencido',
   });
+
+/**
+ * Rótulo del estado de un eje. El backend reporta `not_started` tanto sin
+ * configuración como con una guardada que aún no envía el set: lo que las
+ * distingue es `config_id`.
+ */
+export function dianAxisStatusLabel(
+  axis: Pick<FiscalReadinessAxis, 'config_id' | 'enablement_status'> | null | undefined,
+): string {
+  if (!axis || axis.config_id === null) return 'Sin configurar';
+  return (
+    DIAN_ENABLEMENT_STATUS_LABELS[axis.enablement_status] ??
+    axis.enablement_status
+  );
+}
 
 export const DIAN_ENVIRONMENT_LABELS: Readonly<Record<string, string>> =
   Object.freeze({

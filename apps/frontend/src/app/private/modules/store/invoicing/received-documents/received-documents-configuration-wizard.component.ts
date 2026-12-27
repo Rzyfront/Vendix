@@ -30,7 +30,7 @@ import {
 import { DianConfigApiService } from '../../../../../shared/services/dian';
 import type { DianConfig } from '../interfaces/invoice.interface';
 import type { FiscalReadinessAxis, FiscalReadinessResponse } from '../../../../../shared/components/dian';
-import { DIAN_CONFIGURATION_TYPES, DIAN_ENABLEMENT_STATUS_LABELS } from '../../../../../shared/components/dian';
+import { DIAN_CONFIGURATION_TYPES, DIAN_ENABLEMENT_STATUS_LABELS, dianAxisStatusLabel } from '../../../../../shared/components/dian';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
 import { ReceivedBuyerEventActivationComponent } from './received-buyer-event-activation.component';
 import type { ReceivedDocumentsScope } from './received-documents.interface';
@@ -346,7 +346,9 @@ export class ReceivedDocumentsConfigurationWizardComponent {
   }
 
   enablementLabel(axis: FiscalReadinessAxis): string {
-    return DIAN_ENABLEMENT_STATUS_LABELS[axis.enablement_status] ?? 'Estado no disponible';
+    return axis.config_id === null || axis.enablement_status in DIAN_ENABLEMENT_STATUS_LABELS
+      ? dianAxisStatusLabel(axis)
+      : 'Estado no disponible';
   }
 
   environmentLabel(environment: string | null): string {
