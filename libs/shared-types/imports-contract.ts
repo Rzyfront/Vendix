@@ -2157,7 +2157,9 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
     /** Some page was already applied (the server's own rule): from then on it is stopped, never discarded. */
     applied?: true;
   };
-  /** The last load stopped before writing anything and the import is `ready` again (§13.4). */
+  /** Modules it loads, in load order, until the load ends; while loading, how far each one is. */
+  load_modules?: ImportLoadModule[];
+  /** The last load stopped before writing anything and the import is `ready` again, with nothing changed since (§13.4). */
   load_interrupted?: true;
   /**
    * Categories and brands that come out of the columns of Productos: before
@@ -2232,6 +2234,16 @@ export interface ImportRowCounts {
   skipped: number;
 }
 
+/** How far the load of one module is, all its tables together (§14.4 «Cargando»). */
+export interface ImportLoadModule {
+  target: ImportTargetKey;
+  /** `waiting`: not finished, and it is not the one being written. */
+  state: 'waiting' | 'loading' | 'done';
+  /** Records created or updated, and rows with an error. Absent when a table was started without counting them. */
+  written?: number;
+  errors?: number;
+}
+
 export interface StageProgress {
   stage: ImportStageKey;
   phase: ImportProgressPhase;
@@ -2251,6 +2263,8 @@ export interface StageProgress {
   pages_done?: number;
   pages_total?: number;
   target?: ImportTargetKey;
+  /** Load only: every module, in load order. */
+  modules?: ImportLoadModule[];
   counts?: ImportRowCounts;
   eta_seconds?: number | null;
   slow?: boolean;
@@ -2289,6 +2303,8 @@ export interface ImportProgressEvent {
    */
   pages_done?: number;
   pages_total?: number;
+  /** Same as `ImportRunView.load_modules`, only while loading. */
+  load_modules?: ImportLoadModule[];
 }
 
 /** New `notification_type_enum` values (u1-01), only to the run's author. */

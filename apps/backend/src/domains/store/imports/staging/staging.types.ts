@@ -210,6 +210,9 @@ export interface StagingTableRecord {
   layout_ops: unknown;
   document_header: unknown;
   row_count: number;
+  /** Written by the load (§4.6). */
+  apply_order?: number | null;
+  apply_cursor?: unknown;
   created_at?: Date;
 }
 

@@ -4,7 +4,7 @@ import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseBooleanCell } from '../../products/services/product-type-cell.util';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
-import { importPagesDone, type ImportPagesDb } from '../apply/import-apply-pages';
+import { importLoadModules, importPagesDone, readApplyCursor, type ImportPagesDb } from '../apply/import-apply-pages';
 import { stockColumnMovement, type ImportApplyHandlerHooks } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { AiPauseService } from '../analysis/ai-pause.service';
@@ -57,6 +57,7 @@ import {
   type ImportTableView,
   type ImportTargetKey,
   type MovementKind,
+  type NeedsInputReason,
   type RelationSpec,
 } from '../contracts/imports-contract';
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
@@ -98,7 +99,7 @@ import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
-import { importProgressSummary, importRunAiTokens } from '../progress/import-progress.event';
+import { importProgressSummary, importRunAiTokens, importStagesOf } from '../progress/import-progress.event';
 import {
   applyStructural,
   cellForField,
@@ -408,6 +409,9 @@ export function sourceFailuresOf(errorDetail: unknown): Map<number, ImportSource
   return out;
 }
 
+/** The load is still to come, or going on. */
+const LOAD_AHEAD_STATUSES: readonly ImportRunStatus[] = ['ready', 'needs_input', 'queued', 'applying'];
+
 /**
  * The read side of the preview: `GET store/imports/:public_id`
  * (`ImportRunView` v2, §3.5 / §14.12), the 200-row page of a table and its
@@ -578,9 +582,34 @@ export class ImportRunViewService {
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
+      ...this.loadModules(run, status, tables),
       ...(await this.loadStop(run, status, reason)),
       ...(await this.newReferences(run, tables)),
       ...(await this.outcomes?.count(run)),
+    };
+  }
+
+  /**
+   * Modules in the order the load takes them (the plan of the runner), with
+   * what each one wrote. From the tables, committed with their pages, so
+   * whoever opens the screen half way sees the same as the author's stream.
+   */
+  private loadModules(run: StagingRunRecord, status: ImportRunStatus, tables: readonly StagingTableRecord[]): Pick<ImportRunView, 'load_modules'> {
+    if (!LOAD_AHEAD_STATUSES.includes(status)) return {};
+    const own = tables.filter((t) => this.isIncluded(t) && isImportTargetKey(t.target_key));
+    const known = [...new Set(own.map((t) => t.target_key as ImportTargetKey))].filter((key) => this.registry.has(key));
+    if (known.length === 0) return {};
+    const order = this.registry.loadOrder(known);
+    const rank = (t: StagingTableRecord): number => (order.indexOf(t.target_key as ImportTargetKey) + 1 || order.length + 1);
+    const planned = (t: StagingTableRecord): number => t.apply_order ?? Number.MAX_SAFE_INTEGER;
+    const sorted = [...own].sort((a, b) => planned(a) - planned(b) || rank(a) - rank(b));
+    const stage = importStagesOf(run.stage_progress).find((s) => s.stage === 'apply');
+    const current = status === 'applying' && isImportTargetKey(stage?.target) ? stage.target : null;
+    return {
+      load_modules: importLoadModules(
+        sorted.map((t) => ({ target_key: t.target_key, status: t.status, cursor: readApplyCursor(t.apply_cursor) })),
+        current,
+      ),
     };
   }
 
@@ -598,7 +627,9 @@ export class ImportRunViewService {
       return { approval: { required, approved, ...(applied ? { applied: true as const } : {}) } };
     }
     // Only a load leaves a `code` here: an analysis writes `sources` and `row_limit`.
-    return status === 'ready' && typeof detail.code === 'string' ? { load_interrupted: true } : {};
+    // An edit moves the revision: from then on it is another load the one to come.
+    const untouched = run.confirmed_revision === null || run.confirmed_revision === run.revision;
+    return status === 'ready' && typeof detail.code === 'string' && untouched ? { load_interrupted: true } : {};
   }
 
   /**

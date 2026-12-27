@@ -569,6 +569,8 @@ export function fakeRegistry(handlers: ReturnType<typeof fakeHandler>[]): any {
       if (!h) throw new Error(`no handler ${k}`);
       return h;
     },
+    /** The order the handlers were given in. */
+    loadOrder: (keys: string[]) => [...byKey.keys()].filter((k) => keys.includes(k)),
   };
 }
 

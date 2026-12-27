@@ -1391,6 +1391,7 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       const viewRegistry = {
         has: (k: string) => k === 'products',
         get: () => ({ key: 'products', fields: [{ key: 'sku', label: 'SKU', type: 'text', required: false }], relations: [], dependsOn: [], matchKeys: [['sku']] }),
+        loadOrder: (k: string[]) => k,
       };
       const views = new ImportRunViewService(
         prisma,

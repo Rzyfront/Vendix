@@ -1817,8 +1817,41 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect((await viewOf(w, run)).load_interrupted).toBeUndefined();
       row.error_detail = { code: 'interrupted' };
       expect((await viewOf(w, run)).load_interrupted).toBe(true);
-      row.status = 'partial';
+      // The person confirmed this revision and has changed nothing since; after an edit, the notice is old.
+      Object.assign(row, { confirmed_revision: row.revision });
+      expect((await viewOf(w, run)).load_interrupted).toBe(true);
+      row.revision += 1;
       expect((await viewOf(w, run)).load_interrupted).toBeUndefined();
+      Object.assign(row, { status: 'partial', confirmed_revision: row.revision });
+      expect((await viewOf(w, run)).load_interrupted).toBeUndefined();
+    });
+
+    it('load_modules: en orden de carga; mientras carga, lo que lleva cada módulo según sus páginas guardadas', async () => {
+      const w = build();
+      const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+      const row = w.db.rows('import_runs', { id: run.id })[0];
+      const table = w.db.rows('import_tables', { run_id: run.id })[0];
+      // El archivo trae Clientes después, y su hoja no dice nada del orden de carga.
+      const other = { ...table, id: table.id + 1000n, table_key: 'customers', target_key: 'customers' };
+      w.db.insert('import_tables', other);
+      const modules = async () => (await viewOf(w, run)).load_modules;
+      expect(await modules()).toEqual([
+        { target: 'products', state: 'waiting', written: 0, errors: 0 },
+        { target: 'customers', state: 'waiting', written: 0, errors: 0 },
+      ]);
+      const customers = w.db.rows('import_tables', { run_id: run.id }).find((t) => t.target_key === 'customers')!;
+      Object.assign(customers, { apply_order: 1, status: 'applied', apply_cursor: { last_row_id: '9', pages_done: 5, pages_seen: 5, written: 409, errors: 2 } });
+      Object.assign(table, { apply_order: 2, status: 'applying', apply_cursor: { last_row_id: '1', pages_done: 1, pages_seen: 1, written: 50, errors: 0 } });
+      Object.assign(row, { status: 'applying', stage_progress: [{ stage: 'apply', phase: 'apply', status: 'running', unit: 'rows', done: 1, total: 2, target: 'products' }] });
+      expect(await modules()).toEqual([
+        { target: 'customers', state: 'done', written: 409, errors: 2 },
+        { target: 'products', state: 'loading', written: 50, errors: 0 },
+      ]);
+      // A table an earlier version started: its figures are not known, and are not made up.
+      table.apply_cursor = { last_row_id: '1', pages_done: 1, pages_seen: 1 };
+      expect((await modules())![1]).toEqual({ target: 'products', state: 'loading' });
+      row.status = 'completed';
+      expect(await modules()).toBeUndefined();
     });
 
     it('new_references: antes de cargar, las categorías y marcas que se crearán una sola vez; después, las que se crearon', async () => {
