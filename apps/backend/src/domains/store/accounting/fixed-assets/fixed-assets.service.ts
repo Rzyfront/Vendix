@@ -401,7 +401,7 @@ export class FixedAssetsService {
       throw new VendixHttpException(
         ErrorCodes.ACC_CONFLICT_001,
         `El periodo ${closed_period.name} ${state}: no se puede depreciar ${String(month).padStart(2, '0')}/${year}. ` +
-          'Deprecia un mes abierto o reabre el periodo.',
+          'Deprecia un mes abierto o reabre el periodo. Si el año ya tiene cierre anual, no se puede reabrir.',
       );
     }
 
@@ -593,8 +593,9 @@ export class FixedAssetsService {
    * QUI-1401: a close that lands right after the depreciation is saved rejects
    * its journal entry, and nothing retries it. Running the month again, now
    * open, sends that entry back to the queue; the queue never duplicates it.
-   * A disposed asset is left out: its disposal entry already settled the whole
-   * accumulated value. A retired one has no such entry, so it still counts.
+   * The status of the asset does not matter. A disposed one needs it too: its
+   * disposal entry debits the whole accumulated value, so without the credit
+   * of the rejected month that account never returns to zero.
    */
   private async retryRejectedEntries(
     organization_id: number | undefined,
@@ -608,7 +609,6 @@ export class FixedAssetsService {
           period_date,
           fixed_asset: {
             organization_id,
-            status: { not: 'disposed' },
             ...(store_id != null && { store_id }),
           },
         },

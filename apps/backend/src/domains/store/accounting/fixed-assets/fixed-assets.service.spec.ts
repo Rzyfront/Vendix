@@ -1,5 +1,6 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
+import { AccountingEntryFailureService } from '../auto-entries/accounting-entry-failure.service';
 import { AutoEntryService } from '../auto-entries/auto-entry.service';
 import { DepreciationCalculatorService } from './depreciation-calculator.service';
 import { FixedAssetsService } from './fixed-assets.service';
@@ -654,13 +655,72 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     expect(failures.retryFailedSources).toHaveBeenLastCalledWith(
       1, 'depreciation.period', [100], 'http:contabilidad/depreciar',
     );
-    // Only this store, and never a disposed asset.
-    expect(saved.mock.calls[1][0].where).toMatchObject({
+    // Only this store, whatever the status of the asset.
+    expect(saved.mock.calls[1][0].where).toEqual({
       period_date: new Date(2027, 0, 1),
-      fixed_asset: { organization_id: 1, store_id: 2, status: { not: 'disposed' } },
+      fixed_asset: { organization_id: 1, store_id: 2 },
     });
     expect(rows).toHaveLength(1);
     expect(events.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('a disposed asset gets back the entry a close rejected, once: its disposal debits that month too', async () => {
+    const { service, prisma, asset, events, failures, saved, rows, run } = build();
+    await run(1);
+    await run(2);
+
+    // January was posted; the close rejected February (row 101).
+    const failure = { id: 7, source_id: 101, resolved_at: null as Date | null };
+    const add = jest.fn();
+    const queue = new AccountingEntryFailureService(
+      {
+        withoutScope: () => ({
+          accounting_entry_failures: {
+            findMany: async ({ where }: any) =>
+              where.source_id.in.includes(failure.source_id) && !failure.resolved_at
+                ? [{ id: failure.id }]
+                : [],
+          },
+        }),
+      } as any,
+      { add } as any,
+    );
+    failures.retryFailedSources.mockImplementation((...args: any[]) =>
+      (queue.retryFailedSources as any)(...args),
+    );
+    saved.mockImplementation(async ({ where }: any) =>
+      rows
+        .filter(
+          (r) =>
+            r.period_date.getTime() === where.period_date.getTime() &&
+            where.fixed_asset.status?.not !== asset.status,
+        )
+        .map(({ id }) => ({ id })),
+    );
+
+    prisma.fixed_assets.update = jest.fn(async ({ data }: any) => Object.assign(asset, data));
+    await RequestContextService.run(ctx, () =>
+      service.dispose(5, { disposal_date: '2027-03-10' } as any),
+    );
+    expect(events.emit).toHaveBeenLastCalledWith(
+      'disposal.fixed_asset',
+      expect.objectContaining({ accumulated_depreciation: 2000, disposal_amount: 0 }),
+    );
+
+    // Still closed: nothing goes back.
+    prisma.fiscal_periods.findFirst.mockResolvedValueOnce({ name: 'Febrero 2027', status: 'closed' });
+    await expect(run(2)).rejects.toBeInstanceOf(VendixHttpException);
+    expect(add).not.toHaveBeenCalled();
+
+    // Reopened: only the rejected month returns, and the asset does not move.
+    await expect(run(1)).resolves.toMatchObject({ entries_retried: 0 });
+    await expect(run(2)).resolves.toMatchObject({ assets_processed: 0, entries_retried: 1 });
+    failure.resolved_at = new Date();
+    await expect(run(2)).resolves.toMatchObject({ entries_retried: 0 });
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add.mock.calls[0][1]).toMatchObject({ failure_id: 7 });
+    expect(rows).toHaveLength(2);
+    expect(asset.accumulated_depreciation).toBe(2000);
   });
 
   it('if the queue is down, the depreciation still runs', async () => {
