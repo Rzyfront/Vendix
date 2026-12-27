@@ -254,6 +254,8 @@ function compilar(src: string): string {
 
 const MONTAJES = (dist: string): string[] => [
   '--network', RED, '--dns', '127.0.0.1', '--add-host', 'host.docker.internal:host-gateway',
+  // Si se agota la memoria del equipo, muere la medición y no el contenedor de otro.
+  '--oom-score-adj=1000',
   '--memory=2560m', '--memory-swap=3072m', '-e', `NODE_OPTIONS=--max-old-space-size=${HEAP_MB}`,
   '-e', 'NODE_PATH=/app/node_modules', '-e', 'U515_CONTENEDOR=1', '-w', '/app',
   '-v', `${dist}:/app/dist:ro`, '-v', `${VOLUMEN}:/app/node_modules:ro`, '-v', `${CLIENTE}:/cliente:ro`,
