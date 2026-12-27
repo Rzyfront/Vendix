@@ -29,7 +29,7 @@ import { OrdersService } from '../../../orders/services/orders.service';
 import { Order } from '../../../orders/interfaces/order.interface';
 import { DispatchNoteWizardService } from '../../services/dispatch-note-wizard.service';
 import { WizardStepSectionComponent } from './wizard-step-section.component';
-import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
+import { customerContactLabel, customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 
 /**
  * Fila enriquecida para tabla/cards. Extiende Order con campos PLANOS
@@ -471,7 +471,7 @@ export class OrderStepComponent {
       return {
         ...o,
         customer_name:
-          name || (o?.customer_id ? `Cliente #${o.customer_id}` : ''),
+          name || (o?.customer_id ? customerContactLabel(u) : ''),
         state_label: this.stateLabel(o?.state),
         channel_label: this.channelLabel(o?.channel),
         delivery_label: this.deliveryLabel(o?.delivery_type),

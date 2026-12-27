@@ -15,6 +15,7 @@ import {
   weighedLineTax,
 } from '../../orders/utils/dispatch-line-value.util';
 import type { DispatchNoteExcelUpload } from '../utils/dispatch-note-bulk-upload.util';
+import { UNNAMED_CUSTOMER_LABEL } from '../../../../../shared/utils/customer-display-name.util';
 import type { MixedCost } from '../../settings/imports/services/document-lines.api';
 
 // ============================================================================
@@ -477,7 +478,7 @@ export class DispatchNoteWizardService {
       this.customer.set({
         id: order.customer_id,
         first_name: '',
-        last_name: `Cliente #${order.customer_id}`,
+        last_name: UNNAMED_CUSTOMER_LABEL,
       });
     }
 
