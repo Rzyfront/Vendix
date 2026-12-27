@@ -307,7 +307,7 @@ export interface AddiOrderStatus {
   status: 'waiting' | 'approved' | 'closed';
   message: string | null;
   checkout_url: string | null;
-  /** Addi approved it, but the order was already closed. */
+  /** Addi did approve it, but the order is closed: approved late, or cancelled by the store. */
   late?: boolean;
 }
 

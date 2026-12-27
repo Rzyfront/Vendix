@@ -7466,7 +7466,9 @@ export class OrderDetailsPageComponent {
   /** QUI-1406 — lo que hay que saber de un pago con Addi: aprobó otro valor o llegó tarde. */
   addiPaymentNote(payment: Payment): string | null {
     const saved = payment.gateway_response;
-    if (saved?.late_return?.message) return saved.late_return.message;
+    const late = saved?.late_return;
+    // «Confírmalo o cancélalo» ya no aplica cuando ese pago se canceló o se devolvió.
+    if (late?.message && (late.status !== 'kept' || payment.state === 'succeeded')) return late.message;
     return ['pending', 'cancelled', 'failed'].includes(payment.state) && saved?.addi?.review
       ? `${saved.addi.message ?? 'Addi aprobó otro valor.'} No se dio por pagado: revísalo con Addi.`
       : null;

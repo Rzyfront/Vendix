@@ -883,6 +883,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Addi solo recibe pagos en la tienda en línea y en los enlaces de pago. Elige otro medio.',
   },
+  PAY_ADDI_APPROVED_001: {
+    code: 'PAY_ADDI_APPROVED_001',
+    httpStatus: 409,
+    devMessage: 'Addi acaba de aprobar tu compra anterior. Revisa tus pedidos antes de comprar de nuevo.',
+  },
   PAY_ADDI_WAITING_001: {
     code: 'PAY_ADDI_WAITING_001',
     httpStatus: 409,

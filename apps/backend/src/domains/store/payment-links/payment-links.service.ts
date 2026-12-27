@@ -388,6 +388,8 @@ export class PaymentLinksService {
         where: {
           status: 'active',
           expires_at: { lt: new Date() },
+          // QUI-1406: `AddiPaymentsService` expires its own, except those left to review.
+          NOT: { wompi_link_id: { startsWith: ADDI_LINK_PREFIX } },
         },
         data: { status: 'expired', updated_at: new Date() },
       });

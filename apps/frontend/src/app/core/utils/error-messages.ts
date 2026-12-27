@@ -129,6 +129,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAY_ADDI_CLOSED_001: 'Este pago con Addi ya se cerró. Actualiza la página para ver cómo quedó.',
   PAY_ADDI_ONLINE_ONLY_001:
     'Addi solo recibe pagos en la tienda en línea y en los enlaces de pago. Elige otro medio.',
+  PAY_ADDI_APPROVED_001:
+    'Addi acaba de aprobar tu compra anterior. Revisa tus pedidos antes de comprar de nuevo.',
   PAY_ADDI_WAITING_001:
     'Hay una solicitud con Addi en curso. Termínala o elige «Pagar de otra forma».',
   PAY_GATEWAY_UNREACHABLE_001:

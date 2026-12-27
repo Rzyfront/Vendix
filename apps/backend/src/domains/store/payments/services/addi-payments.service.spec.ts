@@ -84,7 +84,9 @@ describe('AddiPaymentsService (QUI-1406)', () => {
   let cart: any;
   let method: any;
   let prisma: any;
-  let handler: { applyAddiPayment: jest.Mock; cancelUnpaidAddiOrder: jest.Mock };
+  let handler: { applyAddiPayment: jest.Mock; cancelUnpaidAddiOrder: jest.Mock; bookKeptAddiPayment: jest.Mock };
+  let refund: any;
+  let otherPayments: any[];
   let events: { emit: jest.Mock };
   let service: AddiPaymentsService;
 
@@ -98,6 +100,10 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       customer_id: 9,
       state: 'pending_payment',
       currency: 'COP',
+      grand_total: 200_000,
+      tip_amount: 0,
+      payment_form: '1',
+      refunds: [],
       shipping_cost: 10_000,
       tax_amount: 0,
       created_at: new Date(),
@@ -119,6 +125,8 @@ describe('AddiPaymentsService (QUI-1406)', () => {
     links = [];
     request = { id: 5, status: 'pending', payment_link_id: null };
     cart = { id: 8, items: 1 };
+    refund = null;
+    otherPayments = [];
 
     const pendingOnly = ({ where, data }: any) => {
       if (where.state && !(where.state.in ?? [where.state]).includes(payment.state)) return { count: 0 };
@@ -145,7 +153,12 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       }),
       $queryRaw: jest.fn(async () => []),
       store_payment_methods: { findFirst: jest.fn(async () => method) },
-      orders: { findFirst: jest.fn(async () => order), findUnique: jest.fn(async () => order) },
+      orders: {
+        findFirst: jest.fn(async () => order),
+        findUnique: jest.fn(async () => order),
+        update: jest.fn(async ({ data }: any) => Object.assign(order, data)),
+      },
+      refunds: { findFirst: jest.fn(async () => refund) },
       payments: {
         findFirst: jest.fn(async ({ where }: any) => {
           if (where.gateway_reference) {
@@ -157,6 +170,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         }),
         findUnique: jest.fn(async () => payment),
         findMany: jest.fn(async ({ where }: any) => {
+          if (where.order_id) return [payment, ...otherPayments];
           const states = where.state.in ?? [where.state];
           if (!states.includes(payment.state)) return [];
           if (where.created_at && !(payment.created_at < where.created_at.lt)) return [];
@@ -203,6 +217,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
     // except an approval of a cancelled one, which stays to be reconciled.
     handler = {
       cancelUnpaidAddiOrder: jest.fn(async () => undefined),
+      bookKeptAddiPayment: jest.fn(async () => undefined),
       applyAddiPayment: jest.fn(async (_id: number, state: string, gateway_response: unknown, transaction_id?: string) => {
         if (state === 'succeeded' && payment.state === 'cancelled') {
           Object.assign(payment, {
@@ -330,6 +345,41 @@ describe('AddiPaymentsService (QUI-1406)', () => {
     await expect(service.orderStatus(40)).resolves.toMatchObject({ status: 'closed' });
   });
 
+  describe('pagado y después cancelado por la tienda', () => {
+    beforeEach(async () => {
+      await start();
+      await notice('APPROVED');
+      Object.assign(payment, { state: 'cancelled', paid_at: new Date() });
+      order.state = 'cancelled';
+    });
+
+    it.each([
+      [null, 'en trámite'],
+      ['processing', 'en trámite'],
+      ['failed', 'en trámite'],
+      ['completed', 'ya registró la devolución'],
+    ])('con el reembolso %s nunca dice que no se pagó', async (state, message) => {
+      refund = state && { state };
+      await expect(service.orderStatus(40)).resolves.toMatchObject({
+        status: 'closed', late: true, message: expect.stringContaining(message!),
+      });
+    });
+
+    it('si la tienda lo reactiva, no dice que está cancelado', async () => {
+      order.state = 'pending_payment';
+      await expect(service.orderStatus(40)).resolves.toBeNull();
+    });
+  });
+
+  it('al cliente se le habla de tú, no de «el cliente»', async () => {
+    await start();
+    await notice('ABANDONED');
+    await expect(service.orderStatus(40)).resolves.toMatchObject({ message: 'No terminaste la solicitud en Addi.' });
+    Object.assign(payment, { state: 'pending', gateway_response: null });
+    await service.abandonOrder(40);
+    await expect(service.orderStatus(40)).resolves.toMatchObject({ message: 'Elegiste pagar de otra forma.' });
+  });
+
   it('un estado que no es final no cambia nada', async () => {
     await start();
     await expect(notice('PENDING')).resolves.toBe('ignored');
@@ -406,6 +456,14 @@ describe('AddiPaymentsService (QUI-1406)', () => {
     expect(payment.state).toBe('pending');
   });
 
+  it('si Addi aprueba justo antes de cerrarlo, la compra nueva se detiene', async () => {
+    await start();
+    handler.applyAddiPayment.mockImplementationOnce(async () => {
+      payment.state = 'succeeded';
+    });
+    await expect(service.closeWaitingOrders(STORE, 9)).rejects.toMatchObject({ errorCode: 'PAY_ADDI_APPROVED_001' });
+  });
+
   it('la cancelación que falló se intenta otra vez', async () => {
     await start();
     await service.abandonOrder(40);
@@ -474,12 +532,36 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       expect(told()).toEqual([expect.objectContaining({ reason: `addi_late_${status}` })]);
     });
 
-    it('si la tienda volvió a abrir el pedido, no la cancela: le avisa', async () => {
-      order.state = 'processing';
+    it('si la tienda volvió a abrir el pedido, no la cancela: lo paga, entra una vez a contabilidad y le avisa', async () => {
+      order.state = 'pending_payment';
+      await service.returnLateApprovals();
       await service.returnLateApprovals();
       expect(addi.cancellations).toEqual([]);
-      expect(payment.state).toBe('succeeded');
-      expect(told()).toEqual([expect.objectContaining({ reason: 'addi_late_kept' })]);
+      expect(payment).toMatchObject({ state: 'succeeded', gateway_response: { reconciliation_required: false } });
+      expect(order).toMatchObject({ state: 'pending_payment', total_paid: 200_000, remaining_balance: 0 });
+      expect(handler.bookKeptAddiPayment.mock.calls).toEqual([[70]]);
+      expect(told()).toEqual([
+        expect.objectContaining({ reason: 'addi_late_kept', body: expect.stringContaining('cuenta como pago') }),
+      ]);
+      // A repeated notice does not confirm the order by itself: the store decides.
+      handler.applyAddiPayment.mockClear();
+      await notice('APPROVED');
+      expect(handler.applyAddiPayment).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['ya se pagó de otra forma', () => otherPayments.push({ id: 71, state: 'succeeded', amount: 200_000, paid_at: new Date() })],
+      ['tiene otro cobro en curso', () => otherPayments.push({ id: 71, state: 'pending', amount: 200_000 })],
+      ['cambió de valor', () => (order.grand_total = 250_000)],
+    ])('si el pedido reabierto %s, no entra a contabilidad y el aviso lo dice', async (_case, change) => {
+      order.state = 'processing';
+      change();
+      await service.returnLateApprovals();
+      expect(handler.bookKeptAddiPayment).not.toHaveBeenCalled();
+      expect(payment.gateway_response.reconciliation_required).toBe(true);
+      expect(told()).toEqual([
+        expect.objectContaining({ reason: 'addi_late_kept', body: expect.stringContaining('no se sumó a la contabilidad') }),
+      ]);
     });
   });
 

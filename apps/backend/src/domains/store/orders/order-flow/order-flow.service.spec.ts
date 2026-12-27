@@ -1496,6 +1496,30 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     expect(order).toEqual(['production.sale_cancelled', 'release']);
   });
 
+  it.each([
+    ['sin pagar: el cliente recupera su cupón', 'pending', null, true],
+    ['ya pagado: el cupón se queda gastado', 'cancelled', new Date(), false],
+  ])('QUI-1406: cancelar un pedido de Addi %s', async (_case, state, paid_at, released) => {
+    const { service, prismaMock } = buildKitchenHarness('pending');
+    const order = await service.getOrder(ORDER_ID);
+    (order as any).payments = [{
+      id: 8, state, paid_at, amount: 100, store_payment_method: { system_payment_method: { type: 'addi' } },
+    }];
+    Object.assign(prismaMock, {
+      payments: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      coupon_uses: { findMany: jest.fn().mockResolvedValue([{ coupon_id: 5 }]), updateMany: jest.fn() },
+      coupons: { updateMany: jest.fn() },
+    });
+
+    await service.cancelOrder(ORDER_ID, { reason });
+
+    expect((prismaMock as any).coupons.updateMany).toHaveBeenCalledTimes(released ? 1 : 0);
+    const notes = prismaMock.orders.update.mock.calls
+      .map(([{ data }]: any) => data.internal_notes)
+      .find(Boolean);
+    expect(JSON.parse(notes)._flow_metadata.coupon_use_released).toBe(released || undefined);
+  });
+
   it('QUI-1089 (P1-1): cancelar la orden cancela sus reservas activas en la misma transacción', async () => {
     const { service, prismaMock } = buildKitchenHarness('pending');
     const lineBookings = {

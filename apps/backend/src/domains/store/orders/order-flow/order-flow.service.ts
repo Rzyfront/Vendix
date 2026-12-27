@@ -328,6 +328,7 @@ import {
 import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.util';
+import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '../../coupons/coupon-usage.util';
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 
 type OrderState = order_state_enum;
@@ -11284,9 +11285,13 @@ export class OrderFlowService {
           existingMetadata = { original_notes: freshOrder.internal_notes };
         }
       }
+      // QUI-1406 — Addi no se pagó: el cliente conserva el carrito y su cupón.
+      const releasesCoupon = isUnpaidAddiOrder(freshOrder.payments);
       const internal_notes = JSON.stringify({
         _flow_metadata: {
           ...existingMetadata,
+          // Lo lee `reactivateOrder` para volver a gastar el cupón.
+          coupon_use_released: releasesCoupon || undefined,
           cancelled_at: new Date(),
           cancellation_reason: dto.reason,
           // Persist the previous state so reactivateOrder() can restore it.
@@ -11383,6 +11388,7 @@ export class OrderFlowService {
       // La venta no ocurrió: devuelve el uso de sus promociones para que no
       // agote el `usage_limit` (el historial en order_promotions se conserva).
       await releaseOrderPromotionUsage(tx, orderId);
+      if (releasesCoupon) await releaseOrderCouponUse(tx, freshOrder);
 
       // QUI-1089 (P1-1): la orden cancelada no deja reservas ocupando la
       // estación o al profesional. Una reserva con anticipo se conserva: su
@@ -13428,9 +13434,11 @@ export class OrderFlowService {
 
       // 3. Resolve target state from previous_state metadata.
       let targetState: OrderState = 'pending_payment';
+      let couponReleased = false;
       if (order.internal_notes) {
         try {
           const parsed = JSON.parse(order.internal_notes);
+          couponReleased = parsed?._flow_metadata?.coupon_use_released === true;
           const previous = parsed?._flow_metadata?.previous_state;
           if (
             typeof previous === 'string' &&
@@ -13447,6 +13455,9 @@ export class OrderFlowService {
       // and invoiced `GR-<id>` order. Reactivating while it is alive would charge
       // the customer the reservation fee AND the order: void it first.
       await this.assertNoLiveRetentionFeeOrder(tx, order.internal_notes);
+
+      // QUI-1406 — el pedido vuelve con su descuento: gasta otra vez el cupón.
+      if (couponReleased) await retakeOrderCouponUse(tx, order);
 
       // QUI-1361 — the debt comes back with the sale, once: a second click waits
       // for the lock taken above and finds the order already reactivated.
@@ -13619,6 +13630,7 @@ export class OrderFlowService {
         {
           reactivated_at: new Date(),
           reactivation_reason: dto.reason,
+          ...(couponReleased ? { coupon_use_released: false } : {}),
         },
         { inTx: { tx, afterCommit }, creditReactivation: true },
       );

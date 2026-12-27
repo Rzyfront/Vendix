@@ -1806,6 +1806,11 @@ export class WebhookHandlerService {
     });
   }
 
+  /** QUI-1406: a late approval that ended up paying its order is income like any other. */
+  async bookKeptAddiPayment(paymentId: number): Promise<void> {
+    await this.emitPaymentReceivedAccounting(paymentId);
+  }
+
   /** QUI-1406: again, the cancellation that failed after closing its Addi payment. */
   async cancelUnpaidAddiOrder(
     orderId: number,
