@@ -6,6 +6,7 @@
  * Módulo puro: qué filtros hay, qué valor tienen y cómo se ven al estar activos.
  */
 import type { SelectorOption } from '../../../../../shared/components/index';
+import type { KdsStation } from '../../restaurant-ops/kds/interfaces';
 import type { TaxCategory } from '../interfaces';
 import { BULK_EDIT_PRODUCT_TYPE_LABELS } from './bulk-editable-fields.constant';
 
@@ -384,6 +385,21 @@ export function hasActiveBulkFilters(filters: BulkSelectionFilters): boolean {
     Boolean(filters.search.trim()) ||
     BULK_FILTER_DEFS.some((def) => filterValues(filters, def).length > 0)
   );
+}
+
+/**
+ * Estación como opción de filtro. Las inactivas también salen, marcadas: hay que
+ * poder encontrar los productos que quedaron en una para moverlos.
+ */
+export function kdsStationFilterOption(
+  station: Pick<KdsStation, 'id' | 'name' | 'is_active' | 'is_default'>,
+): SelectorOption {
+  const note = !station.is_active
+    ? ' (inactiva)'
+    : station.is_default
+      ? ' (por defecto)'
+      : '';
+  return { value: station.id, label: `${station.name}${note}` };
 }
 
 /** Impuesto como opción: nombre y tarifa. */

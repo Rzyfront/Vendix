@@ -91,6 +91,7 @@ import type { SaleUnitPayload } from '../utils/sale-unit-form.util';
 import { productionSiteOptions } from '../../../../../shared/utils/production-site.util';
 import { StoreOfficialFiscalService } from '../../../../../shared/official-fiscal/store-official-fiscal.service';
 import {
+  kdsStationFilterOption,
   taxCategoryOption,
   type BulkFilterCatalogs,
 } from './bulk-catalog-filters.util';
@@ -473,6 +474,8 @@ export class ProductsBulkEditPageComponent {
   readonly templateOptions = signal<SelectorOption[]>([]);
   /** Estaciones KDS activas + opción "por defecto" (sentinela → `null`). */
   readonly kdsOptions = signal<SelectorOption[]>([]);
+  /** Todas las estaciones para filtrar, con las inactivas marcadas. */
+  readonly kdsFilterOptions = signal<SelectorOption[]>([]);
   private kdsLoadRequested = false;
   readonly taxCategories = signal<TaxCategory[]>([]);
 
@@ -507,9 +510,7 @@ export class ProductsBulkEditPageComponent {
     brands: this.brandOptions(),
     taxes: this.taxSelectorOptions(),
     priceTiers: this.priceTierOptions(),
-    kdsStations: this.kdsOptions().filter(
-      (option) => option.value !== KDS_DEFAULT_OPTION_VALUE,
-    ),
+    kdsStations: this.kdsFilterOptions(),
     hasKitchen: this.industries().includes('restaurant'),
   }));
 
@@ -847,7 +848,8 @@ export class ProductsBulkEditPageComponent {
       .listStations()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (stations) =>
+        next: (stations) => {
+          this.kdsFilterOptions.set(stations.map(kdsStationFilterOption));
           this.kdsOptions.set([
             {
               value: KDS_DEFAULT_OPTION_VALUE,
@@ -861,7 +863,8 @@ export class ProductsBulkEditPageComponent {
                   ? `${station.name} (por defecto)`
                   : station.name,
               })),
-          ]),
+          ]);
+        },
         // Silencioso: sin estaciones el selector queda vacío y el backend
         // resuelve cada plato contra el KDS por defecto.
         error: () => this.kdsOptions.set([]),

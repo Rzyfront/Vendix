@@ -474,6 +474,57 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
     expect(adjusted.saved.cost_price).toBe(8.8);
   });
 
+  it('producto por peso antiguo, en gramos y con escala 1: su costo se lleva por kilo', async () => {
+    const old = { ...inGrams, price_unit_quantity: 1 };
+    const toPiece = await run(old, PIECE);
+    expect(toPiece.saved).toMatchObject({ cost_price: 8000, stock_uom_id: null });
+    // «Stock» = gramo, que ya tenía, y un costo escrito por kilo.
+    const sameUnit = await run(old, { stock_uom_id: 1, cost_price: 9000 });
+    expect(sameUnit.saved.cost_price).toBe(9);
+    const adjusted = await run(old, {
+      stock_uom_id: 1,
+      price_adjustments: { cost_price: { op: 'increase_pct', value: 25 } },
+    });
+    expect(adjusted.saved.cost_price).toBe(10);
+  });
+
+  it('por peso con «Gramo» guardado como unidad de venta: manda esa unidad, no el kilo', async () => {
+    const byGram = { ...inGrams, price_unit_quantity: 1 };
+    const saved = () => ({
+      product_sale_uoms: [
+        { product_id: 1, uom_id: 1, is_principal: true, uom: { name: 'Gramo' } },
+      ],
+    });
+    const cost = await run(byGram, { stock_uom_id: 1, cost_price: 9 }, saved());
+    expect(cost.saved.cost_price).toBe(9);
+    const toPiece = await run(byGram, PIECE, saved());
+    expect(toPiece.saved.cost_price).toBe(8);
+  });
+
+  it('kg → g con un costo nuevo: se escribe por kilo, la unidad en que se vende', async () => {
+    const kilos = { stock_uom_id: 2, pricing_type: 'weight' };
+    const { preview, saved } = await run(kilos, { stock_uom_id: 1, cost_price: 9000 });
+    expect(saved).toMatchObject({ cost_price: 9, price_unit_quantity: 1000 });
+    expect(preview.changes).toContainEqual({ field: 'cost_price', current: 8000, next: 9 });
+  });
+
+  it('un apartado creado mientras se aplica: no cambia nada', async () => {
+    const { service, tables } = build(
+      { stock_uom_id: 2 },
+      { stock_levels: [level({ quantity_on_hand: 5, quantity_available: 5 })], stock_reservations: [] },
+    );
+    const products = (service as any).productsService;
+    products.buildOnlinePurchaseData.mockImplementation(async () => {
+      tables.stock_reservations.push({ id: 4, product_id: 1, status: 'active', quantity: 2 });
+      return null;
+    });
+    const dto = { ids: [1], changes: { stock_uom_id: 1, ...CONVERT } } as any;
+    const [row] = (await service.apply(dto)).results;
+    expect(row).toMatchObject({ status: 'error', code: 'PROD_HAS_RESERVATIONS_001' });
+    expect(tables.products[0]).toMatchObject({ stock_uom_id: 2, cost_price: 8000 });
+    expect(tables.stock_levels[0].quantity_on_hand).toBe(5);
+  });
+
   it('si otro guardado cambió la unidad entre medio, no aplica el factor dos veces', async () => {
     const { service, tables } = build({});
     const products = (service as any).productsService;

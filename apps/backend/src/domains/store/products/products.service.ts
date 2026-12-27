@@ -4925,19 +4925,7 @@ export class ProductsService {
       // unidad vieja y la conversión no los toca: al entregarlos se liberaría
       // otra cantidad.
       if (stockCarry !== null && stockCarry.stock_ratio !== 1) {
-        const reservation = await this.prisma
-          .withoutScope()
-          .stock_reservations.findFirst({
-            where: { product_id: id, status: 'active' },
-            select: { id: true },
-          });
-        if (reservation) {
-          throw new VendixHttpException(
-            ErrorCodes.PROD_HAS_RESERVATIONS_001,
-            RESERVED_INVENTORY_CHANGE_MESSAGE,
-            { reserved_inventory_fields: ['stock_uom_id'] },
-          );
-        }
+        await this.assertNoActiveReservations(this.prisma.withoutScope(), id);
       }
       if (carriesPrice) {
         if (
@@ -4951,7 +4939,23 @@ export class ProductsService {
         }
         principalScale = stockCarry.price_scale ?? 1;
       }
+      // Por peso y sin unidad de venta guardada: el costo, como el precio, es
+      // por kilo. Con una guardada, su escala es la que vale.
+      const existingWeight = existingProduct.pricing_type === 'weight';
+      const newWeight =
+        (sanitizedDto.pricing_type ?? existingProduct.pricing_type) === 'weight';
+      const hasSavedSaleUom =
+        (existingWeight || newWeight) &&
+        (await this.prisma.product_sale_uoms.findFirst({
+          where: { product_id: id },
+          select: { uom_id: true },
+        })) !== null;
       costCarry = await resolveUomCostCarry(this.prisma, {
+        existing_per_kilo: existingWeight && !hasSavedSaleUom,
+        new_per_kilo:
+          newWeight &&
+          principalScale === null &&
+          (sale_uoms !== undefined || !hasSavedSaleUom),
         existing_stock_uom_id: existingProduct.stock_uom_id,
         new_stock_uom_id: effectiveStockUomId,
         existing_scale: existingProduct.price_unit_quantity,
@@ -4992,6 +4996,24 @@ export class ProductsService {
       carriesPrice,
       thresholds,
     };
+  }
+
+  /** Un apartado activo, también de una variante, impide cambiar la unidad. */
+  private async assertNoActiveReservations(
+    reader: Pick<Prisma.TransactionClient, 'stock_reservations'>,
+    product_id: number,
+  ): Promise<void> {
+    const reservation = await reader.stock_reservations.findFirst({
+      where: { product_id, status: 'active' },
+      select: { id: true },
+    });
+    if (reservation) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_HAS_RESERVATIONS_001,
+        RESERVED_INVENTORY_CHANGE_MESSAGE,
+        { reserved_inventory_fields: ['stock_uom_id'] },
+      );
+    }
   }
 
   /** ¿Tiene algún precio que cambiaría de significado? Un insumo no lo tiene. */
@@ -5573,6 +5595,7 @@ export class ProductsService {
         pendingUomConversion,
         derivedFactor,
         costCarry,
+        stockCarry,
         carriesPrice,
         thresholds,
       } = await this.resolveUomConfig(
@@ -5708,6 +5731,11 @@ export class ProductsService {
                 data: { cost_per_unit: { multiply: costMultiplier } },
               });
             }
+          }
+          // Un apartado creado después de la primera revisión. Va tras convertir,
+          // con las existencias convertidas ya bloqueadas.
+          if (stockCarry && stockCarry.stock_ratio !== 1) {
+            await this.assertNoActiveReservations(prisma, id);
           }
 
           // Actualizar producto

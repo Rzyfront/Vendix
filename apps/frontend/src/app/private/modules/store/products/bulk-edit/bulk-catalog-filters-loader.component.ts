@@ -21,6 +21,7 @@ import { TaxesService } from '../services/taxes.service';
 import { BulkCatalogFiltersComponent } from './bulk-catalog-filters.component';
 import {
   EMPTY_BULK_FILTER_CATALOGS,
+  kdsStationFilterOption,
   taxCategoryOption,
   type BulkFilterCatalogs,
   type BulkSelectionFilters,
@@ -91,7 +92,7 @@ export class BulkCatalogFiltersLoaderComponent {
     this.fill('taxes', this.taxes.getTaxCategories(), taxCategoryOption);
     this.fill('priceTiers', this.priceTiers.getActiveTiers(), named);
     if (this.hasKitchen()) {
-      this.fill('kdsStations', this.kds.listStations(), named);
+      this.fill('kdsStations', this.kds.listStations(), kdsStationFilterOption);
     }
   }
 

@@ -10,6 +10,7 @@ import {
   activeBulkFilters,
   filterOptions,
   hasActiveBulkFilters,
+  kdsStationFilterOption,
   visibleFilterDefs,
   withFilterValues,
   type BulkSelectionFilters,
@@ -66,6 +67,18 @@ describe('Edición masiva completa (QUI-1410)', () => {
             .toBe(1);
         }
       }
+    });
+
+    it('la estación inactiva también se puede filtrar, y se distingue', () => {
+      const station = { id: 4, name: 'Barra', is_active: true, is_default: false };
+      expect(kdsStationFilterOption(station)).toEqual({ value: 4, label: 'Barra' });
+      expect(kdsStationFilterOption({ ...station, is_default: true }).label).toBe(
+        'Barra (por defecto)',
+      );
+      expect(kdsStationFilterOption({ ...station, is_active: false })).toEqual({
+        value: 4,
+        label: 'Barra (inactiva)',
+      });
     });
 
     it('se combinan, y «No» también filtra', () => {

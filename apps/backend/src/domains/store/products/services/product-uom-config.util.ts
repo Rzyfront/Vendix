@@ -495,6 +495,10 @@ export interface UomCostCarry {
  *
  * Un costo fijado en el mismo cambio se escribió por unidad de venta (igual que
  * en el editor); uno ajustado (+8 %) parte del costo actual.
+ *
+ * `*_per_kilo`: producto por peso sin unidad de venta guardada. Vale por kilo
+ * diga lo que diga su escala, igual que en `resolveStockUomCarry`: los antiguos
+ * contados en gramos la tienen en 1.
  */
 export async function resolveUomCostCarry(
   prisma: UomCatalogReader,
@@ -503,17 +507,20 @@ export async function resolveUomCostCarry(
     new_stock_uom_id: number | null | undefined;
     existing_scale: number | null | undefined;
     new_scale: number | null | undefined;
+    existing_per_kilo?: boolean;
+    new_per_kilo?: boolean;
     requested_cost?: number | null;
     cost_adjusted?: boolean;
   },
 ): Promise<UomCostCarry> {
   const fromId = params.existing_stock_uom_id ?? null;
   const toId = params.new_stock_uom_id ?? null;
-  const oldScale = Number(params.existing_scale) || 1;
-  const newScale = Number(params.new_scale) || 1;
+  const unitChanges = Number(fromId) !== Number(toId);
+  let oldScale = Number(params.existing_scale) || 1;
+  let newScale = Number(params.new_scale) || 1;
 
   let multiplier = 1;
-  if (Number(fromId) !== Number(toId)) {
+  if (unitChanges || params.new_per_kilo) {
     const units: UomCatalogRow[] = await prisma.units_of_measure.findMany({
       where: {
         id: { in: [fromId, toId].filter((id) => id != null).map(Number) },
@@ -523,6 +530,13 @@ export async function resolveUomCostCarry(
       id == null ? PIECE_UNIT : units.find((u) => u.id === Number(id));
     const from = refOf(fromId);
     const to = refOf(toId);
+    // `null` si el inventario no se cuenta en peso: manda la escala guardada.
+    if (params.existing_per_kilo && from) {
+      oldScale = uomRatio(KILO_UNIT, from) ?? oldScale;
+    }
+    if (params.new_per_kilo && to) {
+      newScale = uomRatio(KILO_UNIT, to) ?? newScale;
+    }
     const ratio = from && to ? uomRatio(to, from) : null;
     multiplier = ratio ?? oldScale / newScale;
   }
