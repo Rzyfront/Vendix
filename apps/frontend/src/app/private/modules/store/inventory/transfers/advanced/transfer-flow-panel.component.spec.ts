@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { TransferFlowPanelComponent } from './transfer-flow-panel.component';
 import type { TransferFlowView } from './transfer-advanced';
+import { receiveSuccessMessage } from './transfer-shortage';
 
 function transfer(over: Partial<TransferFlowView> = {}): TransferFlowView {
   return {
@@ -69,6 +70,13 @@ describe('TransferFlowPanelComponent', () => {
   it('m6: muestra el costo de transporte con formato de moneda', () => {
     const el = render(transfer({ shipping_cost: 25000 } as any));
     expect(q(el, 'shipping-cost')?.textContent?.trim()).toBe('$ 25.000');
+  });
+
+  it('QUI-1452: al recibir, el mensaje dice cómo quedó la transferencia', () => {
+    expect(receiveSuccessMessage('received')).toBe('Transferencia recibida');
+    expect(receiveSuccessMessage('partially_received')).toContain('por llegar');
+    expect(receiveSuccessMessage('cancelled')).toContain('cancelada');
+    expect(receiveSuccessMessage('closed_with_loss')).toContain('con pérdida');
   });
 
   it('QUI-1452: decidir lo que falta no espera la fecha límite', () => {

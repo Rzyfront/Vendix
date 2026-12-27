@@ -9,7 +9,10 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { transferReceivedCost } from '../../orders/stock-transfers/transfer-cost';
+import {
+  transferReceivedCost,
+  transferUnitCost,
+} from '../../orders/stock-transfers/transfer-cost';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import {
@@ -824,6 +827,18 @@ const INTERCOMPANY_LEGS = {
   },
 } as const;
 type IntercompanySource = keyof typeof INTERCOMPANY_LEGS;
+
+/**
+ * QUI-1452 — pérdida de un traslado, o su corrección, que quedó pendiente por no
+ * tener costo: no guarda líneas, así que al reintentarla se arma de nuevo.
+ */
+export const isTransferLossWithoutCost = (payload: {
+  source_type: string;
+  lines?: unknown[] | null;
+}): boolean =>
+  !payload.lines?.length &&
+  (payload.source_type === 'stock_transfer.lost' ||
+    payload.source_type === 'stock_transfer.recovered');
 
 export const isIntercompanySource = (
   source_type: string,
@@ -16097,21 +16112,26 @@ export class AutoEntryService {
    * Con contabilidades separadas, cuando la mercancía es de una tienda y el
    * gasto de la otra, son dos asientos unidos por la cuenta entre tiendas.
    * Idempotente por `event_id`: el mismo registro no se contabiliza dos veces.
+   * Sin costo no hay asiento, pero queda el pendiente para revisarlo.
    */
-  async onStockTransferLossBooked(data: {
-    event_id: number;
-    kind: 'lost' | 'recovered';
-    loss_bearer: 'sender' | 'receiver';
-    amount: number;
-    transfer_id: number;
-    transfer_number: string;
-    organization_id: number;
-    from_store_id?: number;
-    to_store_id?: number;
-    user_id?: number;
-  }) {
+  async onStockTransferLossBooked(
+    data: {
+      event_id: number;
+      kind: 'lost' | 'recovered';
+      loss_bearer: 'sender' | 'receiver';
+      amount: number;
+      transfer_id: number;
+      transfer_number: string;
+      organization_id: number;
+      from_store_id?: number;
+      to_store_id?: number;
+      user_id?: number;
+    },
+    /** El reintento ya tiene su fila en la bandeja: no registra otro fallo. */
+    write: (event_data: AutoEntryEventData) => Promise<any> = (event_data) =>
+      this.createAutoEntry(event_data),
+  ) {
     const amount = Math.round(data.amount * 100) / 100;
-    if (amount <= 0) return null; // Sin costo no hay inventario ni gasto.
     const { organization_id, from_store_id, to_store_id, kind } = data;
     const lost = kind === 'lost';
 
@@ -16170,7 +16190,27 @@ export class AutoEntryService {
     const header_store_id =
       holder == null && shared_books ? undefined : bearer;
 
+    const event_data: AutoEntryEventData = {
+      source_type: lost ? 'stock_transfer.lost' : 'stock_transfer.recovered',
+      source_id: data.event_id,
+      organization_id,
+      store_id: header_store_id,
+      description: lost
+        ? `Pérdida en el traslado ${data.transfer_number}`
+        : `Llegó lo que se había perdido en el traslado ${data.transfer_number}`,
+      document_number: data.transfer_number,
+      lines: [],
+      user_id: data.user_id,
+    };
+
     const post = async () => {
+      if (amount <= 0) {
+        // Sin contabilidad automática en el plan tampoco hay nada pendiente.
+        if (await this.autoAccountingAllowed(event_data)) {
+          await this.skipTransferWithoutCost(event_data, data.transfer_number);
+        }
+        return null;
+      }
       const [expense, inventory] = await Promise.all([
         this.resolveAccountLine(
           organization_id,
@@ -16201,19 +16241,11 @@ export class AutoEntryService {
         ...inventory,
         store_id: holder ?? header_store_id,
       };
-      return this.createAutoEntry({
-        source_type: lost ? 'stock_transfer.lost' : 'stock_transfer.recovered',
-        source_id: data.event_id,
-        organization_id,
-        store_id: header_store_id,
-        description: lost
-          ? `Pérdida en el traslado ${data.transfer_number}`
-          : `Llegó lo que se había perdido en el traslado ${data.transfer_number}`,
-        document_number: data.transfer_number,
+      return write({
+        ...event_data,
         lines: lost
           ? [expense_line, inventory_line]
           : [inventory_line, expense_line],
-        user_id: data.user_id,
       });
     };
     // Quien decide puede estar en la otra tienda o en la organización: las
@@ -16228,6 +16260,92 @@ export class AutoEntryService {
         request_id: RequestContextService.getRequestId(),
       },
       post,
+    );
+  }
+
+  /** Reintento de {@link isTransferLossWithoutCost}: vuelve a leer el costo. */
+  async retryTransferLoss(payload: AutoEntryEventData) {
+    const { organization_id, source_id } = payload;
+    const db = this.prisma.withoutScope();
+    const event = await db.stock_transfer_events.findFirst({
+      where: { id: source_id, stock_transfers: { organization_id } },
+      include: {
+        stock_transfers: {
+          include: {
+            from_location: { select: { store_id: true } },
+            to_location: { select: { store_id: true } },
+          },
+        },
+      },
+    });
+    if (!event) throw new Error(`Transfer event #${source_id} not found`);
+    const transfer = event.stock_transfers;
+    return this.onStockTransferLossBooked(
+      {
+        event_id: event.id,
+        kind: event.event_type === 'recovered' ? 'recovered' : 'lost',
+        loss_bearer: event.loss_bearer ?? 'sender',
+        amount: await this.transferLossCost(db, transfer, event),
+        transfer_id: transfer.id,
+        transfer_number: transfer.transfer_number,
+        organization_id,
+        from_store_id: transfer.from_location?.store_id ?? undefined,
+        to_store_id: transfer.to_location?.store_id ?? undefined,
+        user_id: payload.user_id,
+      },
+      (event_data) => this.postAutoEntry(event_data),
+    );
+  }
+
+  /**
+   * Valor de una pérdida o de lo que apareció. Si salió sin costo, usa el que
+   * tenga ahora el producto; lo que aparece corrige el gasto por el mismo valor
+   * con el que quedó en los libros.
+   */
+  private async transferLossCost(
+    db: any,
+    transfer: Parameters<typeof transferUnitCost>[1],
+    event: {
+      quantity: number;
+      unit_cost: unknown;
+      stock_transfer_item_id: number | null;
+      recovers_event_id: number | null;
+    },
+  ): Promise<number> {
+    const known = Number(event.unit_cost ?? 0);
+    if (known > 0) return event.quantity * known;
+    if (event.recovers_event_id) {
+      const loss = await db.stock_transfer_events.findUnique({
+        where: { id: event.recovers_event_id },
+        select: { quantity: true },
+      });
+      const booked = await db.accounting_entry_lines.findFirst({
+        where: {
+          debit_amount: { gt: 0 },
+          entry: {
+            organization_id: transfer.organization_id,
+            source_type: {
+              in: ['stock_transfer.lost', TRANSFER_LOSS_ASSUMED_SOURCE],
+            },
+            source_id: event.recovers_event_id,
+            status: 'posted',
+          },
+        },
+        select: { debit_amount: true },
+        orderBy: { id: 'asc' },
+      });
+      if (loss?.quantity && booked) {
+        return (event.quantity * Number(booked.debit_amount)) / loss.quantity;
+      }
+    }
+    if (!event.stock_transfer_item_id) return 0;
+    const line = await db.stock_transfer_items.findUnique({
+      where: { id: event.stock_transfer_item_id },
+      select: { product_id: true, product_variant_id: true },
+    });
+    if (!line) return 0;
+    return (
+      event.quantity * (await transferUnitCost(db, transfer, line, new Map()))
     );
   }
 
@@ -16395,7 +16513,7 @@ export class AutoEntryService {
         // another month than the other store's.
         event_data.entry_date = await this.resolveEntryDate(store_id);
         if (amount <= 0) {
-          await this.skipIntercompanyWithoutCost(event_data, leg.document_number);
+          await this.skipTransferWithoutCost(event_data, leg.document_number);
           return { event_data, entry: null };
         }
 
@@ -16431,10 +16549,19 @@ export class AutoEntryService {
     });
   }
 
-  private async skipIntercompanyWithoutCost(
+  private async skipTransferWithoutCost(
     event_data: AutoEntryEventData,
     transfer_number: string,
   ) {
+    const { source_type } = event_data;
+    const what =
+      isIntercompanySource(source_type) && !INTERCOMPANY_LEGS[source_type].of_event
+        ? `El traslado ${transfer_number} entre tiendas`
+        : source_type === 'stock_transfer.recovered' ||
+            source_type === TRANSFER_RECOVERY_CHARGED_SOURCE ||
+            source_type === TRANSFER_RECOVERY_RECEIVED_SOURCE
+          ? `Lo que llegó después en el traslado ${transfer_number}`
+          : `La pérdida del traslado ${transfer_number}`;
     await this.entry_failure_service.recordSkip({
       organization_id: event_data.organization_id,
       store_id: event_data.store_id,
@@ -16442,7 +16569,7 @@ export class AutoEntryService {
       source_id: event_data.source_id,
       cause: 'SKIPPED_ZERO_AMOUNT',
       detail:
-        `El traslado ${transfer_number} entre tiendas no quedó en la contabilidad: ` +
+        `${what} no quedó en la contabilidad: ` +
         `no se encontró el costo de sus productos. Revisa que lo tengan y reintenta.`,
       event_payload: event_data,
     });
@@ -16522,11 +16649,11 @@ export class AutoEntryService {
       known ||
       Math.round(
         (event
-          ? event.quantity * Number(event.unit_cost ?? 0)
+          ? await this.transferLossCost(db, transfer, event)
           : await transferReceivedCost(db, transfer)) * 100,
       ) / 100;
     if (amount <= 0) {
-      await this.skipIntercompanyWithoutCost(payload, transfer.transfer_number);
+      await this.skipTransferWithoutCost(payload, transfer.transfer_number);
       return null;
     }
 

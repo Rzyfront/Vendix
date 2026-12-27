@@ -22,6 +22,7 @@ import type {
 } from './advanced/transfer-flow-panel.component';
 import type { TransferFlowNote } from './advanced/transfer-advanced';
 import {
+  receiveSuccessMessage,
   SHORTAGE_SUCCESS,
   type TransferShortageRequest,
 } from './advanced/transfer-shortage';
@@ -507,13 +508,7 @@ loadStats(): void {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (updated) => {
-          // D4 — una recepción parcial deja la transferencia abierta.
-          this.toastService.success(
-            updated?.status === 'partially_received' ||
-              updated?.status === 'in_transit'
-              ? 'Recepción registrada. Quedan productos por llegar.'
-              : 'Transferencia recibida',
-          );
+          this.toastService.success(receiveSuccessMessage(updated?.status));
           this.showDetailModal.set(false);
           this.isSubmitting.set(false);
           this.refresh();

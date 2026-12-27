@@ -23,6 +23,7 @@ import { StockTransfersService } from '../../orders/stock-transfers/stock-transf
 import { StoreTransferShortageService } from '../../orders/stock-transfers/store-transfer-shortage.service';
 import { AccountingEventsListener } from './accounting-events.listener';
 import { AutoEntryService } from './auto-entry.service';
+import { AccountingEntryRetryProcessor } from './processors/accounting-entry-retry.processor';
 
 /**
  * QUI-1452 — Como quien recibe un traslado al que le faltan unidades, quiero
@@ -75,6 +76,12 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
     gate,
     {} as any,
     failures,
+  );
+  const retry = new AccountingEntryRetryProcessor(
+    autoEntry,
+    failures,
+    {} as any,
+    {} as any,
   );
   events.on('stock_transfer.loss_booked', (event) => {
     running.push(listener.handleStockTransferLossBooked(event));
@@ -335,6 +342,12 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
       `CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_source_entity_uq"
        ON "accounting_entries" ("organization_id", "source_type", "source_id", "accounting_entity_id")
        WHERE "source_type" IS NOT NULL AND "source_id" IS NOT NULL AND "accounting_entity_id" IS NOT NULL`,
+    );
+    // También vive solo en una migración: dos asientos no comparten número.
+    await db.$executeRawUnsafe(
+      `CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_entity_number_uidx"
+       ON "accounting_entries" ("accounting_entity_id", "entry_number")
+       WHERE "accounting_entity_id" IS NOT NULL`,
     );
     const tag = `ic-${run}`;
     organizationId = (
@@ -1054,6 +1067,157 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
       });
     }
   });
+
+  /** Pendientes de la bandeja de esas tiendas. */
+  async function pendingOf(...shops: Shop[]) {
+    await settle();
+    return db.accounting_entry_failures.findMany({
+      where: {
+        organization_id: organizationId,
+        store_id: { in: shops.map((shop) => shop.storeId) },
+        resolved_at: null,
+      },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  it.each(['sender', 'receiver'] as const)(
+    '20 productos perdidos en una recepción (%s): quedan todos los asientos, sin fallos en la bandeja',
+    async (loss_bearer) => {
+      const products = 20;
+      const north = await openShop();
+      const south = await openShop();
+      const items: Array<{ product_id: number; quantity: number }> = [];
+      for (let n = 0; n < products; n++) {
+        items.push({ product_id: await stock(north), quantity: 2 });
+      }
+      const { id }: any = await org(() =>
+        transfers.create({
+          from_location_id: north.locationId,
+          to_location_id: south.locationId,
+          items,
+        } as any),
+      );
+      await org(() => transfers.approve(id));
+      await org(() => transfers.dispatch(id));
+      const lines = await db.stock_transfer_items.findMany({
+        where: { stock_transfer_id: id },
+      });
+      await org(() =>
+        transfers.receive(id, {
+          items: lines.map((line) => ({
+            stock_transfer_item_id: line.id,
+            quantity_received: 1,
+          })),
+          shortages: lines.map((line) => ({
+            id: line.id,
+            action: 'lost',
+            quantity: 1,
+            loss_bearer,
+            reason: 'Se volcó el camión',
+          })),
+        } as any),
+      );
+
+      const posted = await book(id);
+      expect(await pendingOf(north, south)).toEqual([]);
+      const transfer = await transferBook(north, south, products * 50_000);
+      expect(posted).toEqual(expect.arrayContaining(transfer));
+      // Si la asume la que recibe, cada pérdida son dos asientos.
+      const per_loss = loss_bearer === 'sender' ? 1 : 2;
+      expect(posted).toHaveLength(transfer.length + products * per_loss);
+      const bearer = loss_bearer === 'sender' ? north : south;
+      const expense = `${await shrinkage(bearer)} D 50000`;
+      expect(posted.filter((entry) => entry.includes(expense))).toHaveLength(
+        products,
+      );
+    },
+  );
+
+  it.each(['sender', 'receiver'] as const)(
+    'una pérdida sin costo queda pendiente (%s); con el costo puesto, reintentarla la registra, y si llega después se corrige por lo mismo',
+    async (loss_bearer) => {
+      const north = await openShop();
+      const south = await openShop();
+      const product_id = await stock(north, { cost: 0 });
+      const { id }: any = await org(() =>
+        transfers.create({
+          from_location_id: north.locationId,
+          to_location_id: south.locationId,
+          items: [{ product_id, quantity: 10 }],
+        } as any),
+      );
+      await org(() => transfers.approve(id));
+      await org(() => transfers.dispatch(id));
+      const line = await db.stock_transfer_items.findFirstOrThrow({
+        where: { stock_transfer_id: id },
+      });
+      await org(() =>
+        transfers.receive(id, {
+          items: [],
+          shortages: [
+            {
+              id: line.id,
+              action: 'lost',
+              quantity: 10,
+              loss_bearer,
+              reason: 'Se perdió todo',
+            },
+          ],
+        } as any),
+      );
+
+      const retryAll = async () => {
+        for (const row of await pendingOf(north, south)) {
+          await retry.process({ data: { failure_id: row.id } } as any);
+        }
+      };
+      const legs = loss_bearer === 'sender' ? 1 : 2;
+      const rows = await pendingOf(north, south);
+      expect(rows).toHaveLength(legs);
+      for (const row of rows) {
+        expect(row.error_message).toContain('SKIPPED_ZERO_AMOUNT');
+        expect(row.error_message).toContain('La pérdida del traslado');
+      }
+      // Todavía sin costo: sigue pendiente, sin asiento en cero ni otra fila.
+      await retryAll();
+      expect(await book(id)).toEqual([]);
+      expect(await pendingOf(north, south)).toHaveLength(legs);
+
+      const setCost = (cost_price: number) =>
+        db.products.update({ where: { id: product_id }, data: { cost_price } });
+      await setCost(50_000);
+      await retryAll();
+      const bearer = loss_bearer === 'sender' ? north : south;
+      const expense = await shrinkage(bearer);
+      const posted = await book(id);
+      expect(posted).toHaveLength(legs);
+      expect(
+        posted.filter((entry) => entry.includes(`${expense} D 500000`)),
+      ).toHaveLength(1);
+      expect(await pendingOf(north, south)).toEqual([]);
+
+      // Aparece cuando el producto ya vale otra cosa: se quita el mismo gasto.
+      await setCost(70_000);
+      const loss = await db.stock_transfer_events.findFirstOrThrow({
+        where: { stock_transfer_id: id, event_type: 'lost' },
+      });
+      await org(() =>
+        transfers.recoverLoss(id, [{ event_id: loss.id, quantity: 10 }]),
+      );
+      expect((await pendingOf(north, south)).length).toBeGreaterThan(0);
+      await retryAll();
+      expect(await pendingOf(north, south)).toEqual([]);
+      expect(
+        (await book(id)).filter((entry) => entry.includes(' 700000')),
+      ).toEqual([]);
+      expect(
+        (await book(id)).filter((entry) =>
+          entry.includes(`${expense} C 500000`),
+        ),
+      ).toHaveLength(1);
+    },
+  );
 
   /** La organización lleva una sola contabilidad para todas sus tiendas. */
   async function withSharedBooks(work: () => Promise<void>) {

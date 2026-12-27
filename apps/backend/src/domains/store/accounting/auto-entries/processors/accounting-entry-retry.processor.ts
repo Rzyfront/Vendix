@@ -8,6 +8,7 @@ import {
   AutoEntryEventData,
   CREDIT_SALE_LIFECYCLE_SOURCE,
   isIntercompanySource,
+  isTransferLossWithoutCost,
 } from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
@@ -184,6 +185,9 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           // QUI-1400: also completes the balance between the two stores.
           if (isIntercompanySource(payload.source_type)) {
             return this.auto_entry_service.retryIntercompanyTransfer(payload);
+          }
+          if (isTransferLossWithoutCost(payload)) {
+            return this.auto_entry_service.retryTransferLoss(payload);
           }
           const posted = await this.auto_entry_service.postAutoEntry(payload);
           // Before closing the failure, so an error here is retried too.

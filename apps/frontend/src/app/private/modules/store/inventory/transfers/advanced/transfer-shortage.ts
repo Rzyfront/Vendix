@@ -145,6 +145,21 @@ export const SHORTAGE_SUCCESS: Record<TransferShortageRequest['path'], string> =
     'recover-loss': 'Llegada registrada: el inventario ya quedó corregido.',
   };
 
+/** Cómo quedó el traslado al recibirlo: puede terminar sin que llegara nada. */
+export function receiveSuccessMessage(status: string | undefined): string {
+  switch (status) {
+    case 'partially_received':
+    case 'in_transit':
+      return 'Recepción registrada. Quedan productos por llegar.';
+    case 'cancelled':
+      return 'Listo: no llegó nada y la transferencia quedó cancelada.';
+    case 'closed_with_loss':
+      return 'Listo: la transferencia quedó cerrada con pérdida.';
+    default:
+      return 'Transferencia recibida';
+  }
+}
+
 const num = (value: number | null | undefined): number => Number(value ?? 0);
 
 /** Lo que salió del origen. NULL = fila histórica: salió lo pedido. */
