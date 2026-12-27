@@ -222,6 +222,27 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     ['rgba(234, 179, 8, 0.12)', 'var(--dark-ink-warning, #92400e)'],
     ['rgba(34, 197, 94, 0.32)', 'var(--dark-ink-success, #166534)'],
     ['rgba(59, 130, 246, 0.12)', 'var(--dark-ink-info, #1d4ed8)'],
+    ['rgba(245, 158, 11, 0.08)', 'var(--dark-ink-warning, #b45309)'],
+    // Caja, cobro y agenda del POS: los pasos 700 y 800 son la letra de cada estado.
+    ...['success', 'warning', 'error', 'info'].flatMap((tone) =>
+      [50, 100].map((step) => [`var(--color-${tone}-${step})`, `var(--color-${tone}-800)`]),
+    ),
+    ['rgba(var(--color-success-rgb), 0.14)', 'var(--color-success-800)'],
+    ['var(--color-info-50)', 'var(--color-info-700)'],
+    ['var(--color-surface)', 'var(--color-warning-800)'],
+    ['var(--color-surface)', 'var(--color-info-700)'],
+    // Rellenos fuertes: confirmar la venta, «Obligatoria», estados de la agenda y dominio.
+    ['var(--color-success-700)', 'var(--vx-on-success, #fff)'],
+    ['var(--color-success-700)', 'var(--dark-on-fill, #fff)'],
+    ['var(--color-warning-700)', 'var(--dark-on-fill, #fff)'],
+    ['var(--color-error-600)', 'var(--dark-on-fill, #fff)'],
+    ['var(--color-error-700)', 'var(--dark-on-fill, #fff)'],
+    ['var(--color-info-600)', 'var(--dark-on-fill, #fff)'],
+    ['var(--color-info-700)', 'var(--dark-on-fill, #fff)'],
+    ['var(--color-neutral-600)', 'var(--dark-on-fill, #fff)'],
+    // Flechas del carrusel e instrucciones de pago.
+    ['var(--dark-paper, rgba(255, 255, 255, 0.95))', 'var(--color-text-primary)'],
+    ['var(--color-surface)', 'var(--dark-ink-soft, #6b7280)'],
   ];
   for (const mode of ['dark', 'light'] as const) {
     for (const [preset, brand] of PRESETS.flatMap((p) => BRANDS.map((b) => [p, b] as const))) {
@@ -240,6 +261,21 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
         }
       });
     }
+  }
+
+  for (const preset of PRESETS) {
+    it(`${preset} oscuro: el rótulo de los botones verdes, azules y rojos se lee`, async () => {
+      service.applyMode('dark', false);
+      await service.applyBranding(branding(BRANDS[0]));
+      await service.applyStylePreset(preset);
+      host.innerHTML = ['green-600', 'emerald-600', 'blue-600', 'red-600', 'slate-900']
+        .map((fill) => `<button class="bg-${fill} text-white">x</button>`)
+        .join('');
+
+      for (const button of Array.from(host.children)) {
+        expect(contrast(button)).withContext(button.className).toBeGreaterThanOrEqual(4.5);
+      }
+    });
   }
 
   it('oscuro: la píldora blanca sobre un fondo de color conserva letra oscura', () => {

@@ -496,7 +496,7 @@ type InstructionField = {
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.05em;
-        color: #6b7280;
+        color: var(--dark-ink-soft, #6b7280);
         margin-bottom: 0.625rem;
       }
 
@@ -590,7 +590,7 @@ type InstructionField = {
       .pi-upload-hint {
         font-size: 0.75rem;
         line-height: 1.35;
-        color: #6b7280;
+        color: var(--dark-ink-soft, #6b7280);
         margin: 0 0 0.5rem;
       }
 

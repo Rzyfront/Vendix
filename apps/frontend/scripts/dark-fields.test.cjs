@@ -51,6 +51,40 @@ const darkVars = (() => {
   return names;
 })();
 
+/** Valor en oscuro de los tokens con color fijo en el bloque oscuro de styles.scss. */
+const darkBlock = (() => {
+  const css = fs.readFileSync(path.join(SRC, 'styles.scss'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const values = new Map();
+  for (const [, body] of css.matchAll(/^\[data-theme="dark"\]\s*\{([^{}]*)\}/gm)) {
+    for (const [, name, value] of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) values.set(name, value.trim());
+  }
+  return values;
+})();
+
+const channelsOf = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+
+function darkHex(name) {
+  const value = darkBlock.get(name);
+  const target = value?.match(/^var\((--[\w-]+)\)$/)?.[1];
+  if (target) return darkHex(target);
+  return /^#[0-9a-f]{6}$/i.test(value ?? '') ? value : undefined;
+}
+
+function luminance(hex) {
+  const [r, g, b] = channelsOf(hex).map((c) => {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** Letra de un token que en oscuro no llega a 4,5 a 1 sobre la superficie. */
+function tooDark(prop, value) {
+  const name = value.match(/^var\(\s*(--[\w-]+)/)?.[1];
+  const hex = prop === 'color' && name ? darkHex(name) : undefined;
+  return !!hex && (luminance(hex) + 0.05) / (luminance(darkHex('--color-surface')) + 0.05) < 4.5;
+}
+
 /**
  * Quita cada `var(…)`, de adentro hacia afuera. Si la variable no sigue el tema
  * deja su respaldo, que es lo que se termina pintando.
@@ -73,6 +107,7 @@ const withoutVars = (value, light) => {
 
 /** `--color-input` es un tono de borde: como fondo queda casi blanco en oscuro. */
 const fixesColor = (prop, value) =>
+  tooDark(prop, value) ||
   LITERAL.test(withoutVars(value, prop === 'color' ? undefined : '--color-input'));
 
 /** Textos fijos dentro de un enlace de Angular: `[class]="on ? 'a' : 'b'"`. */
@@ -179,8 +214,10 @@ function audit() {
   let count = 0;
   for (const file of walk(APP)) {
     const name = path.relative(APP, file);
-    if (!/\.component\.ts$|\.template\.ts$/.test(name) || MARKETING.test(name)) continue;
+    if (!/\.ts$/.test(name) || /\.spec\.ts$/.test(name) || MARKETING.test(name)) continue;
     const source = fs.readFileSync(file, 'utf8');
+    // Páginas y editores también son componentes, aunque su archivo se llame distinto.
+    if (!/\.template\.ts$/.test(name) && !/@Component\s*\(/.test(source)) continue;
     const base = path.dirname(file);
     const linked = (pattern) =>
       [...source.matchAll(pattern)]
@@ -212,6 +249,26 @@ test('ningún campo fija colores que no sigan el tema', () => {
   const { problems, count } = audit();
   assert.ok(count > 500, `solo se revisaron ${count} campos: el recorrido dejó de encontrarlos`);
   assert.deepEqual(problems, []);
+});
+
+test('en oscuro, cada tono vale lo mismo que su gemelo rgb', () => {
+  // `success-800` apuntaba a `success-200`: letra oscura sobre fondo oscuro.
+  let count = 0;
+  for (const [name, value] of darkBlock) {
+    if (!/^--color-(neutral|info|success|warning|error)-\d+$/.test(name)) continue;
+    count++;
+    assert.match(value, /^#[0-9a-f]{6}$/i, name);
+    assert.equal(channelsOf(value).join(', '), darkBlock.get(`${name}-rgb`), name);
+  }
+  assert.equal(count, 50);
+});
+
+test('el guardián reconoce una letra del tema que en oscuro no se lee', () => {
+  const field = (color) => problemsInTemplate(`<input style="color: ${color}">`).length;
+  assert.equal(field('var(--color-success-200)'), 1);
+  assert.equal(field('var(--color-info-300, #93c5fd)'), 1);
+  assert.equal(field('var(--color-success-800)'), 0);
+  assert.equal(field('var(--color-text-secondary)'), 0);
 });
 
 test('el guardián reconoce un campo con colores fijos', () => {

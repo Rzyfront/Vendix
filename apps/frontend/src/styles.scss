@@ -500,9 +500,9 @@ select {
   --color-info-400: #3b82f6;  --color-info-400-rgb: 59, 130, 246;
   --color-info-500: #60a5fa;  --color-info-500-rgb: 96, 165, 250;
   --color-info-600: #93c5fd;  --color-info-600-rgb: 147, 197, 253;
-  --color-info-700: var(--color-info-200, #bfdbfe);  --color-info-700-rgb: 191, 219, 254;
-  --color-info-800: var(--color-info-100, #dbeafe);  --color-info-800-rgb: 219, 234, 254;
-  --color-info-900: var(--color-info-50, #eff6ff);  --color-info-900-rgb: 239, 246, 255;
+  --color-info-700: #bfdbfe;  --color-info-700-rgb: 191, 219, 254;
+  --color-info-800: #dbeafe;  --color-info-800-rgb: 219, 234, 254;
+  --color-info-900: #eff6ff;  --color-info-900-rgb: 239, 246, 255;
 
   --color-success-50: #052e1b;  --color-success-50-rgb: 5, 46, 27;
   --color-success-100: #064e3b;  --color-success-100-rgb: 6, 78, 59;
@@ -512,7 +512,7 @@ select {
   --color-success-500: #22c55e;  --color-success-500-rgb: 34, 197, 94;
   --color-success-600: #4ade80;  --color-success-600-rgb: 74, 222, 128;
   --color-success-700: #86efac;  --color-success-700-rgb: 134, 239, 172;
-  --color-success-800: var(--color-success-200, #bbf7d0);  --color-success-800-rgb: 187, 247, 208;
+  --color-success-800: #bbf7d0;  --color-success-800-rgb: 187, 247, 208;
   --color-success-900: #d1fae5;  --color-success-900-rgb: 209, 250, 229;
 
   --color-warning-50: #451a03;  --color-warning-50-rgb: 69, 26, 3;
@@ -523,8 +523,8 @@ select {
   --color-warning-500: #f59e0b;  --color-warning-500-rgb: 245, 158, 11;
   --color-warning-600: #fbbf24;  --color-warning-600-rgb: 251, 191, 36;
   --color-warning-700: #fcd34d;  --color-warning-700-rgb: 252, 211, 77;
-  --color-warning-800: var(--color-warning-200, #fde68a);  --color-warning-800-rgb: 253, 230, 138;
-  --color-warning-900: var(--color-warning-100, #fef3c7);  --color-warning-900-rgb: 254, 243, 199;
+  --color-warning-800: #fde68a;  --color-warning-800-rgb: 253, 230, 138;
+  --color-warning-900: #fef3c7;  --color-warning-900-rgb: 254, 243, 199;
 
   --color-error-50: #450a0a;  --color-error-50-rgb: 69, 10, 10;
   --color-error-100: #7f1d1d;  --color-error-100-rgb: 127, 29, 29;
@@ -534,8 +534,8 @@ select {
   --color-error-500: #ef4444;  --color-error-500-rgb: 239, 68, 68;
   --color-error-600: #f87171;  --color-error-600-rgb: 248, 113, 113;
   --color-error-700: #fca5a5;  --color-error-700-rgb: 252, 165, 165;
-  --color-error-800: var(--color-error-200, #fecaca);  --color-error-800-rgb: 254, 202, 202;
-  --color-error-900: var(--color-error-100, #fee2e2);  --color-error-900-rgb: 254, 226, 226;
+  --color-error-800: #fecaca;  --color-error-800-rgb: 254, 202, 202;
+  --color-error-900: #fee2e2;  --color-error-900-rgb: 254, 226, 226;
 
   /* Tokens huérfanos en dark */
   --color-foreground: #e6eef6;
@@ -585,9 +585,10 @@ select {
   --dark-ink-soft: var(--color-text-secondary);
   --dark-ink-success: var(--color-success-700);
   --dark-ink-warning: var(--color-warning-700);
-  --dark-ink-error: rgb(var(--color-error-800-rgb));
-  /* `--color-info-700` y `--color-error-800` son oscuros aquí; su gemelo rgb, claro. */
-  --dark-ink-info: rgb(var(--color-info-700-rgb));
+  --dark-ink-error: var(--color-error-800);
+  --dark-ink-info: var(--color-info-700);
+  /* Letra sobre un relleno 600 o 700, que en oscuro es claro. */
+  --dark-on-fill: #0f172a;
   --dark-tint-success: color-mix(in srgb, var(--color-success) 14%, var(--color-surface));
   --dark-tint-warning: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface));
   --dark-tint-error: color-mix(in srgb, var(--color-error) 14%, var(--color-surface));

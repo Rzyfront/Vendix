@@ -696,10 +696,10 @@
   padding: 0.15rem 0.5rem;
   border-radius: 999px;
   background: var(--color-warning-700);
-  color: #fff;
+  color: var(--dark-on-fill, #fff);
 }
 
 .addr-required-badge--error {
   background: var(--color-error-600);
-  color: #fff;
+  color: var(--dark-on-fill, #fff);
 }

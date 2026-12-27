@@ -694,6 +694,11 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
   }
 }
 
+/* Rótulo blanco sobre un relleno que en oscuro se aclara (QUI-1414). */
+#{$dark} :is(.bg-green-600, .bg-emerald-600, .bg-blue-600, .bg-red-600, .bg-slate-900).text-white {
+  color: var(--dark-on-fill);
+}
+
 /* Blanco fijo en oscuro: tarjetas de POS con texto claro sobre blanco. Mismo
    arreglo que monocromo; las perillas y brillos redondos se quedan blancos.
    También sigue blanco lo que es papel o lleva contenido de color fijo: la firma,
