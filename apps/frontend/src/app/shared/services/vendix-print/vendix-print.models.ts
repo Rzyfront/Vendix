@@ -29,6 +29,8 @@ export interface PrintPrinter {
   printer_key: string;
   connection: 'windows' | 'network';
   paper_width_mm: number;
+  /** Puntos por pulgada del cabezal. `null` = la app decide. */
+  dpi: number | null;
   is_active: boolean;
   is_available: boolean;
   status_message: string | null;

@@ -4,6 +4,7 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -12,6 +13,7 @@ import { Store } from '@ngrx/store';
 import { Subscription, map } from 'rxjs';
 
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DianConfig } from '../../interfaces/invoice.interface';
 import {
@@ -35,7 +37,9 @@ import {
   DIAN_CONFIGURATION_TYPE_LABELS,
   DIAN_ENABLEMENT_STATUS_LABELS,
   DIAN_ENVIRONMENT_LABELS,
+  INHERITANCE_CONFIGURATION_TYPES,
   DianCertificatePanelComponent,
+  DianEnablementInheritancePanelComponent,
   DianNumberingRangePanelComponent,
   DianResolutionFormComponent,
   DianSupportTestSetPanelComponent,
@@ -104,6 +108,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     DianCertificatePanelComponent,
     DianSupportTestSetPanelComponent,
     DianTestSetPanelComponent,
+    DianEnablementInheritancePanelComponent,
     DianNumberingRangePanelComponent,
     DianResolutionFormComponent,
     DianSetupGuideComponent,
@@ -335,6 +340,14 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
             (uploaded)="reload()"
           ></app-dian-certificate-panel>
 
+          <!-- Heredar va antes del set: si se puede heredar, no hay que enviarlo. -->
+          @if (offersInheritance()) {
+            <app-dian-enablement-inheritance-panel
+              [configId]="id"
+              (inherited)="onInherited()"
+            ></app-dian-enablement-inheritance-panel>
+          }
+
           <!-- Set de pruebas -->
           @if (configurationType() === 'support_document') {
             <app-dian-support-test-set-panel [configId]="id" (changed)="reload()">
@@ -554,6 +567,8 @@ export class DianAxisDetailComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly actions$ = inject(Actions);
   private readonly store = inject(Store);
+  private readonly auth = inject(AuthFacade);
+  private readonly supportSetPanel = viewChild(DianSupportTestSetPanelComponent);
 
   /**
    * El eje viene del path. Se lee por `paramMap` y no del snapshot para que
@@ -576,6 +591,7 @@ export class DianAxisDetailComponent {
   readonly loadError = signal<string | null>(null);
   readonly axis = signal<FiscalReadinessAxis | null>(null);
   readonly config = signal<DianConfig | null>(null);
+  private readonly fiscalScope = signal<string | null>(null);
   readonly lastTestResult = signal<DianTechnicalResponseData | null>(null);
   readonly promoting = signal(false);
   readonly promoteConfirmVisible = signal(false);
@@ -591,6 +607,18 @@ export class DianAxisDetailComponent {
   });
 
   readonly configId = computed(() => this.axis()?.config_id ?? null);
+
+  /**
+   * La factura de venta hereda desde su asistente de activación, y aquí rige su
+   * misma condición de solo lectura: sin permiso de escritura, o si la
+   * habilitación la lleva la organización, no se ofrece.
+   */
+  readonly offersInheritance = computed(
+    () =>
+      INHERITANCE_CONFIGURATION_TYPES.includes(this.configurationType() ?? 'invoicing') &&
+      this.fiscalScope() !== 'ORGANIZATION' &&
+      this.auth.hasPermission('invoicing:write'),
+  );
 
   readonly summary = computed(() => summarizeReadiness(this.axis()?.readiness));
 
@@ -679,6 +707,12 @@ export class DianAxisDetailComponent {
     // creyendo que falló dos veces.
   }
 
+  /** El panel del set guarda su propio estado: sin esto seguiría ofreciendo enviarlo. */
+  onInherited(): void {
+    this.reload();
+    this.supportSetPanel()?.reload();
+  }
+
   reload(): void {
     const type = this.configurationType();
     this.readinessSubscription?.unsubscribe();
@@ -704,6 +738,7 @@ export class DianAxisDetailComponent {
               (candidate) => candidate.configuration_type === type,
             ) ?? null;
           this.axis.set(axis);
+          this.fiscalScope.set(payload?.fiscal_scope ?? null);
           this.loadError.set(null);
           this.loading.set(false);
 

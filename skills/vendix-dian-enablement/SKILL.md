@@ -91,6 +91,7 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - **D13:** the source is NOT revalidated afterwards. If the original is suspended, the inheritor is not notified; emission errors tell the user. Do not add suspension polling.
 - Audited, not silent: the target gets `enablement_inherited_from_id` (self-FK `ON DELETE SET NULL`, migration `20261022130000_dian_config_enablement_inheritance`), `enablement_evidence.inheritance` (source id, status, environment, NIT, software, `inherited_by_user_id`, `legal_notice`) and a `dian_audit_logs` row `enablement_inherited`.
 - Evidence is sanitized: only the minimal verdict is copied. Never copy `resolution_id`, CUFEs, zip keys or `raw_response` from another tenant's evidence.
+- **One source lookup:** `findEnablementSource` (`BE/dian-config/enablement-source.util.ts`). `assertTestSetNotInheritable` reuses it so `enqueueTestSet` and `executeTestSet` refuse (`DIAN_TEST_SET_ALREADY_APPROVED`) a support-document or payroll set that DIAN already approved on another configuration (QUI-1428). It runs BEFORE the per-type lock of Rule 8 and before reading numbering, so an inheritable set answers "inherit", not `DIAN_TEST_SET_011`. Sales invoice is excluded on purpose.
 - Documents issued by a demo are legally valid in the name of the NIT that owns the software (D6); the `legal_notice` must stay visible to the user.
 
 ## Rule 6 - What never leaves the backend

@@ -247,6 +247,30 @@
   gap: 12px;
 }
 
+.services-select-all {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  cursor: pointer;
+
+  input {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--color-primary);
+    cursor: inherit;
+  }
+
+  &.saving {
+    cursor: progress;
+  }
+}
+
 .services-grid {
   display: flex;
   flex-direction: column;

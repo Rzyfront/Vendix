@@ -218,6 +218,9 @@ src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec
 src/domains/store/invoicing/credit-notes/manual-return-note.util.spec.ts
 src/domains/store/invoicing/credit-notes/undelivered-return.util.spec.ts
 src/domains/store/invoicing/dian-config/dian-habilitation-scanner.service.spec.ts
+src/domains/store/invoicing/dian-config/dian-test.service.inheritable.spec.ts
+src/domains/store/invoicing/dian-config/dian-test.service.issuer-nit-guard.spec.ts
+src/domains/store/invoicing/dian-config/dian-test.service.requirements.spec.ts
 src/domains/store/invoicing/dian-config/dian-numbering-range.service.cross-tenant-lock.spec.ts
 src/domains/store/invoicing/dian-config/dian-numbering-range.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
@@ -324,6 +327,7 @@ src/domains/store/payments/payment-gateway.service.spec.ts
 src/domains/store/payments/payment-validator.service.spec.ts
 src/domains/store/payments/payments.module.processors.spec.ts
 src/domains/store/payments/payments.service.credit-replacement.spec.ts
+src/domains/store/payments/payments.service.find-all.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
@@ -374,6 +378,7 @@ src/domains/store/recipes/recipes.service.spec.ts
 src/domains/store/reservations/booking-confirmation.service.spec.ts
 src/domains/store/reservations/booking-order-paid.util.spec.ts
 src/domains/store/reservations/order-line-bookings.service.spec.ts
+src/domains/store/reservations/providers/providers.service.spec.ts
 src/domains/store/reservations/rental-prepay/rental-prepay.service.spec.ts
 src/domains/store/reservations/reservation-deposits.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts

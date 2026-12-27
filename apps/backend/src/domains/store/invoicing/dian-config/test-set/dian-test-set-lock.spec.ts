@@ -70,7 +70,10 @@ function build(
     store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     withoutScope: () => ({
       invoices: { count: jest.fn().mockResolvedValue(0) },
-      dian_configurations: { findFirst: findOther },
+      dian_configurations: {
+        findFirst: findOther,
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       accounting_entities: {
         findFirst: jest.fn().mockResolvedValue({
           name: 'Tienda',

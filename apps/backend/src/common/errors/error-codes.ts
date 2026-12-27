@@ -6143,6 +6143,13 @@ export const ErrorCodes = {
       route: '/admin/invoicing/activation',
     },
   },
+  /** Otra configuración con el mismo NIT, software y tipo ya lo aprobó: se hereda. */
+  DIAN_TEST_SET_ALREADY_APPROVED: {
+    code: 'DIAN_TEST_SET_ALREADY_APPROVED',
+    httpStatus: 409,
+    devMessage:
+      'DIAN already approved this test set for the same NIT, software and document type; inherit the enablement instead of sending it',
+  },
   /** The DIAN configuration type has no test set in Vendix yet (QUI-1426). */
   DIAN_TEST_SET_011: {
     code: 'DIAN_TEST_SET_011',

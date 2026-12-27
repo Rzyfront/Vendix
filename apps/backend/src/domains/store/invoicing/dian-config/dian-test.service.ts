@@ -73,6 +73,7 @@ import {
   TestSetZipCounts,
   TestSetZipVerdict,
 } from './test-set-zip-aggregate.util';
+import { assertTestSetNotInheritable } from './enablement-source.util';
 import {
   buildNotePhaseView,
   canWriteEnablementStatus,
@@ -607,6 +608,11 @@ export class DianTestService {
     > = {},
   ): Promise<{ job_id: string }> {
     const config = await this.getConfigById(config_id);
+    // Antes que el candado por tipo y los requisitos: si se puede heredar, eso es
+    // lo que hay que decir, no «falta el Test Set ID» ni «no hay set de este tipo».
+    if (!options.validate_only && !options.smoke) {
+      await assertTestSetNotInheritable(this.prisma, config);
+    }
     const executor = resolveTestSetExecutor(config);
     executor.assertOptions?.(options);
     await executor.assertConfig?.(this.prisma, config, options);
@@ -882,6 +888,11 @@ export class DianTestService {
 
     const started_at = Date.now();
     const config = await this.getConfigById(config_id);
+    // Copia de la guarda de `enqueueTestSet`, en el mismo orden: la cola se puede
+    // alimentar directo.
+    if (!options.validate_only && !options.smoke) {
+      await assertTestSetNotInheritable(this.prisma, config);
+    }
     // La configuración pudo cambiar de tipo entre el encolado y el worker.
     const executor = resolveTestSetExecutor(config);
     executor.assertOptions?.(options);

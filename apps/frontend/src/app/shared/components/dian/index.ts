@@ -80,7 +80,10 @@ export { DianDocumentTypeCardComponent } from './dian-document-type-card/dian-do
 export { DianCertificatePanelComponent } from './dian-certificate-panel/dian-certificate-panel.component';
 export { DianTestSetPanelComponent } from './dian-test-set-panel/dian-test-set-panel.component';
 export { DianSupportTestSetPanelComponent } from './dian-support-test-set-panel/dian-support-test-set-panel.component';
-export { DianEnablementInheritancePanelComponent } from './dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component';
+export {
+  DianEnablementInheritancePanelComponent,
+  INHERITANCE_CONFIGURATION_TYPES,
+} from './dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component';
 export { DianNumberingRangePanelComponent } from './dian-numbering-range-panel/dian-numbering-range-panel.component';
 export { DianResolutionFormComponent } from './dian-resolution-form/dian-resolution-form.component';
 export type { DianResolutionFormValue } from './dian-resolution-form/dian-resolution-form.component';

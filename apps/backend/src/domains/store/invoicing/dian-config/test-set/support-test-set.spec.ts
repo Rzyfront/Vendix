@@ -91,7 +91,11 @@ function build(
     invoices: { count: jest.fn().mockResolvedValue(0), create: forbidden },
     accounting_entries: { create: forbidden },
     accounts_payable: { create: forbidden },
-    dian_configurations: { findFirst: jest.fn().mockResolvedValue(null) },
+    dian_configurations: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      // Nadie de quien heredar la habilitación.
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     accounting_entities: {
       findFirst: jest.fn().mockResolvedValue({
         name: 'Tienda',

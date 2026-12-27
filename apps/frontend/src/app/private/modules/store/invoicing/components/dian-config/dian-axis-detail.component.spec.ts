@@ -6,6 +6,7 @@ import { Actions } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 import { EMPTY, of, throwError } from 'rxjs';
 
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DianSupportTestSetPanelComponent } from '../../../../../../shared/components/dian';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import {
@@ -94,6 +95,7 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
         },
         { provide: ToastService, useValue: toast },
         { provide: PanelHistoryService, useValue: {} },
+        { provide: AuthFacade, useValue: { hasPermission: () => true } },
         { provide: Router, useValue: {} },
         { provide: Actions, useValue: EMPTY },
         { provide: Store, useValue: { dispatch: () => undefined } },
@@ -143,6 +145,17 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
 
     expect(text()).toContain('Consulta el resultado antes de volver a enviar.');
     expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('al heredar, el panel del set deja de ofrecer el envío', () => {
+    expect(panel().approved()).toBeFalse();
+    api.getDianTestResults.and.returnValue(
+      of({ data: { ...panel().data()!, enablement_status: 'enabled' } }) as any,
+    );
+    fixture.componentInstance.onInherited();
+    fixture.detectChanges();
+    expect(panel().approved()).toBeTrue();
+    expect(text()).not.toContain('Copia las cantidades del portal');
   });
 
   it('antes de enviar muestra la resolución, el rango y el mínimo que aprueba', () => {
