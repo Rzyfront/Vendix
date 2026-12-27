@@ -3,7 +3,9 @@ import { DEFAULT_RENTAL_RULES } from '../station-rental-form/station-rental-form
 import { DEFAULT_STATION_RULES } from '../station-rules-form/station-rules-form.component';
 import {
   applyTemplate,
+  cancelNote,
   EMPTY_OFFER,
+  joiningStation,
   minutesLabel,
   moneyOf,
   offerError,
@@ -80,6 +82,35 @@ describe('station quick setup (QUI-1413)', () => {
     });
     expect(offerPayload({ ...initial, joinStationId: null }, initial)?.join_station_id).toBeNull();
     expect(offerPayload({ ...initial, enabled: false }, initial)).toEqual({ enabled: false });
+  });
+
+  it('knows when a station takes the price of another group, and when it is already in it', () => {
+    const service = (product_id: number) => ({ enabled: true, product_id, group_stations: [] });
+    const stations = [
+      { id: 1, name: 'Billar 1', booking_service: service(100) },
+      { id: 2, name: 'Billar 2', booking_service: service(100) },
+      { id: 3, name: 'Billar 3', booking_service: null },
+    ] as unknown as ServiceStation[];
+    const join = { ...EMPTY_OFFER, enabled: true, joinStationId: 1 };
+    expect(joiningStation(join, 3, stations)?.id).toBe(1);
+    expect(joiningStation(join, null, stations)?.id).toBe(1);
+    expect(joiningStation(join, 2, stations)).toBeNull();
+    expect(joiningStation({ ...join, enabled: false }, 3, stations)).toBeNull();
+    expect(joiningStation({ ...join, joinStationId: null }, 3, stations)).toBeNull();
+  });
+
+  it('says what happens with the money of a cancelled booking', () => {
+    const money = (value: number) => `$${value}`;
+    const note = (rules: Partial<typeof DEFAULT_STATION_RULES>, asked = true) => {
+      const current = asked ? withMoney(priced(80000), 'partial') : priced(80000);
+      const merged = { ...current.rules, ...rules };
+      return cancelNote(offerPreview({ ...EMPTY_OFFER, enabled: true }, current.rental, merged), merged, money);
+    };
+    expect(note({})).toBe('Si el cliente cancela, no se le devuelve lo que pagó.');
+    expect(note({ cancel_refund_hours: 24 })).toContain('al menos 24 horas antes, recupera lo que pagó. Después, no se le devuelve');
+    expect(note({ cancel_retention_mode: 'percent', cancel_retention_value: 30 })).toContain('se retiene el 30 %');
+    expect(note({ cancel_retention_mode: 'amount', cancel_retention_value: 5000 })).toContain('se retienen $5000');
+    expect(note({}, false)).toBeNull();
   });
 
   it('writes durations the way people say them', () => {

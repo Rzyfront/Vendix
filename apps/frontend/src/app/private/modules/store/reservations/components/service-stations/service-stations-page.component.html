@@ -472,7 +472,7 @@
         [stationName]="newName()"
         [stations]="stations()"
         [showTemplates]="true"
-        [taxIsAdded]="newTaxCategoryId() !== null && !newTaxIsInclusive()"
+        [taxIsAdded]="newTax().id !== null && !newTax().inclusive"
         (templatePicked)="onBusinessTemplate($event)"
       />
 
@@ -498,6 +498,7 @@
         <summary class="station-section__title cursor-pointer min-h-[44px] flex items-center">Opciones avanzadas</summary>
         <p class="station-section__hint">Ya tienen valores que funcionan. Cámbialas solo si lo necesitas.</p>
         <div class="space-y-4 mt-3">
+      @if (!newJoining()) {
       <app-selector
         label="Tipo de estación"
         [options]="newStationTypeOptions"
@@ -505,6 +506,7 @@
         (ngModelChange)="newStationType.set($event ?? '')"
         placeholder="Según la plantilla"
       />
+      }
 
       @if (newOffer().enabled) {
       <div>
@@ -572,6 +574,7 @@
         }
       </div>
 
+      @if (!newJoining()) {
       <section class="station-section" aria-labelledby="new-station-tax-title">
         <div class="station-section__head">
           <h4 id="new-station-tax-title" class="station-section__title">Impuesto del alquiler (opcional)</h4>
@@ -615,6 +618,7 @@
         [bookingDurationMode]="newRules().booking_duration_mode"
         [locked]="newRules().inherits_type_rules"
       />
+      }
         </div>
       </details>
     </div>
@@ -1109,7 +1113,7 @@
               [stationName]="editName()"
               [stationId]="station.id"
               [stations]="stations()"
-              [taxIsAdded]="editTaxCategoryId() !== null && !editTaxIsInclusive()"
+              [taxIsAdded]="editTax().id !== null && !editTax().inclusive"
             />
 
             @if (startsBooking()) {
@@ -1126,12 +1130,14 @@
               <summary class="station-section__title cursor-pointer min-h-[44px] flex items-center">Opciones avanzadas</summary>
               <p class="station-section__hint">Cancelaciones, impuestos, cronómetro y formas de cobro.</p>
               <div class="space-y-4 mt-3">
+            @if (!editJoining()) {
             <app-selector
               label="Tipo de estación"
               [options]="stationTypeOptions"
               [ngModel]="editStationType()"
               (ngModelChange)="editStationType.set($event)"
             />
+            }
 
             <div class="station-section">
               <div class="flex items-center justify-between gap-3">
@@ -1181,6 +1187,7 @@
               }
             </div>
 
+            @if (!editJoining()) {
             <section class="station-section" aria-labelledby="edit-station-tax-title">
               <div class="station-section__head">
                 <h4 id="edit-station-tax-title" class="station-section__title">Impuesto del alquiler (opcional)</h4>
@@ -1224,11 +1231,12 @@
               [bookingDurationMode]="editRules().booking_duration_mode"
               [locked]="editRules().inherits_type_rules"
             />
+            }
               </div>
             </details>
 
             <!-- Tarifa por franja: solo con una tarifa de bloque ya guardada -->
-            @if (station.rental_block_minutes && station.rental_block_price != null) {
+            @if (station.rental_block_minutes && station.rental_block_price != null && !editJoining()) {
               <app-station-rate-windows
                 [stationId]="station.id"
                 [blockPrice]="+station.rental_block_price"
@@ -1352,7 +1360,7 @@
     <app-confirmation-modal
       [isOpen]="true"
       title="Desactivar estación"
-      [message]="'¿Desactivar ' + (selectedStation()?.name || 'la estación') + '? No aceptará nuevos ingresos, pero se conserva su historial.'"
+      [message]="'¿Desactivar ' + (selectedStation()?.name || 'la estación') + '? No aceptará nuevos ingresos ni reservas, pero se conserva su historial. Las reservas que ya tiene se pueden atender; para cambiarlas de horario, actívala de nuevo.'"
       confirmText="Desactivar"
       cancelText="Cancelar"
       confirmVariant="danger"

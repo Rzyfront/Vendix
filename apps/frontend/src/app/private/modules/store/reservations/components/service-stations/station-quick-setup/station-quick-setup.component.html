@@ -20,7 +20,7 @@
     <h4 id="quick-arrival-title" class="station-section__title">1. ¿Se reserva o llegan sin reserva?</h4>
     <div class="quick-choices">
       @for (choice of arrivalChoices; track choice.label) {
-        <button type="button" class="quick-choice" [class.quick-choice--on]="offer().enabled === choice.value" [attr.aria-pressed]="offer().enabled === choice.value" (click)="patchOffer({ enabled: choice.value })">
+        <button type="button" class="quick-choice" [class.quick-choice--on]="offer().enabled === choice.value" [attr.aria-pressed]="offer().enabled === choice.value" (click)="setArrival(choice.value)">
           <span class="quick-choice__label">{{ choice.label }}</span>
           <span class="quick-choice__hint">{{ choice.hint }}</span>
         </button>
@@ -37,7 +37,14 @@
     }
   </section>
 
-  @if (offer().enabled !== null) {
+  @if (joining(); as station) {
+    <section class="station-section" aria-labelledby="quick-joining-title">
+      <h4 id="quick-joining-title" class="station-section__title">2. Cobra igual que «{{ station.name }}»</h4>
+      <p class="station-section__hint">Toma su precio, su impuesto y sus condiciones; los ves abajo. Para cambiarlos, guarda primero y edítalos después: el cambio llega a todas las iguales.</p>
+    </section>
+  }
+
+  @if (offer().enabled !== null && !joining()) {
     <section class="station-section" aria-labelledby="quick-charge-title">
       <h4 id="quick-charge-title" class="station-section__title">2. ¿Cómo se cobra el uso de la estación?</h4>
       <div class="quick-choices">
@@ -66,7 +73,7 @@
     </section>
   }
 
-  @if (offer().enabled) {
+  @if (offer().enabled && !joining()) {
     <section class="station-section" aria-labelledby="quick-money-title">
       <h4 id="quick-money-title" class="station-section__title">3. ¿Pides dinero para reservar?</h4>
       @if (rules().inherits_type_rules) {
@@ -96,7 +103,9 @@
         <app-input label="¿Cuánto paga por adelantado?" [currency]="true" [disabled]="rules().inherits_type_rules" [ngModel]="rules().deposit_amount" (ngModelChange)="setConsumable($event)" [placeholder]="'Ej. ' + (template()?.priceExample ?? 200000)" />
       }
     </section>
+  }
 
+  @if (offer().enabled) {
     <section class="station-section" aria-labelledby="quick-public-title">
       <div>
         <h4 id="quick-public-title" class="station-section__title">Lo que ve el cliente</h4>
@@ -162,7 +171,15 @@
         }
       </dl>
       @if (taxIsAdded() && preview().total > 0) {
-        <p class="station-section__hint">A estos valores se les suma el impuesto que elegiste.</p>
+        <p class="station-section__hint">A estos valores se les suma el impuesto{{ joining() ? '' : ' que elegiste' }}.</p>
+      }
+      @if (cancelText(); as note) {
+        <p class="station-section__hint">
+          {{ note }}
+          @if (rules().cancel_refund_hours === null && !joining()) {
+            Puedes dar un plazo con devolución en «Opciones avanzadas».
+          }
+        </p>
       }
     </section>
   }

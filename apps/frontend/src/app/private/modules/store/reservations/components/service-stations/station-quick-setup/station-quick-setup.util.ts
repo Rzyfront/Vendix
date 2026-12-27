@@ -47,6 +47,17 @@ export function offerFrom(station: ServiceStation): StationOfferForm {
   };
 }
 
+/**
+ * The station whose price, tax and conditions this one takes when saving: the chosen equal station, while they
+ * are not in the same group yet. Null once they share the service: then a change reaches all of them.
+ */
+export function joiningStation(offer: StationOfferForm, stationId: number | null, stations: readonly ServiceStation[]): ServiceStation | null {
+  if (!offer.enabled || offer.joinStationId === null) return null;
+  const chosen = stations.find((station) => station.id === offer.joinStationId);
+  const own = stations.find((station) => station.id === stationId)?.booking_service?.product_id;
+  return chosen && chosen.booking_service?.product_id !== own ? chosen : null;
+}
+
 /** Body of the save; undefined for a station that was never booked this way and stays so: nothing about it changes. */
 export function offerPayload(offer: StationOfferForm, initial?: StationOfferForm): StationBookingOfferInput | undefined {
   if (!offer.enabled) return initial?.enabled ? { enabled: false } : undefined;
@@ -166,6 +177,21 @@ export function offerPreview(offer: StationOfferForm, rental: StationRentalRules
         : 0;
   const now = round2(Math.min(total, Math.max(prepay, deposit)));
   return { minutes, total, now, later: round2(total - now), money };
+}
+
+/** What happens with the money of a booking that is cancelled, as the backend decides it. Null when nothing is paid to book. */
+export function cancelNote(preview: StationOfferPreview, rules: StationRules, formatMoney: (value: number) => string): string | null {
+  if (!(preview.now > 0)) return null;
+  const value = Number(rules.cancel_retention_value ?? 0);
+  const kept =
+    rules.cancel_retention_mode === 'percent' && value > 0
+      ? `se retiene el ${value} % y el resto queda como saldo a favor`
+      : rules.cancel_retention_mode === 'amount' && value > 0
+        ? `se retienen ${formatMoney(value)} y el resto queda como saldo a favor`
+        : 'no se le devuelve lo que pagó';
+  const hours = rules.cancel_refund_hours;
+  if (hours == null) return `Si el cliente cancela, ${kept}.`;
+  return `Si cancela al menos ${hours === 1 ? '1 hora' : `${hours} horas`} antes, recupera lo que pagó. Después, ${kept}.`;
 }
 
 function round2(value: number): number {

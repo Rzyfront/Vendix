@@ -105,6 +105,7 @@ import {
   offerFrom,
   offerPayload,
   offerPreview,
+  joiningStation,
   StationBusinessTemplate,
   StationOfferForm,
 } from './station-quick-setup/station-quick-setup.util';
@@ -394,6 +395,11 @@ export class ServiceStationsPageComponent implements OnInit {
   // QUI-1413: how each station is booked; its service is created and updated from here.
   readonly newOffer = signal<StationOfferForm>(EMPTY_OFFER);
   readonly editOffer = signal<StationOfferForm>(EMPTY_OFFER);
+  /** Equal station whose price, tax and conditions are taken on save: they are not edited here meanwhile. */
+  readonly newJoining = computed(() => joiningStation(this.newOffer(), null, this.stations()));
+  readonly editJoining = computed(() => joiningStation(this.editOffer(), this.selectedStation()?.id ?? null, this.stations()));
+  readonly newTax = computed(() => this.taxOf(this.newJoining(), this.newTaxCategoryId(), this.newTaxIsInclusive()));
+  readonly editTax = computed(() => this.taxOf(this.editJoining(), this.editTaxCategoryId(), this.editTaxIsInclusive()));
   /** An existing station that is about to be offered for booking: the owner sees what changes first. */
   readonly startsBooking = computed(() => this.editOffer().enabled === true && !this.selectedStation()?.booking_service?.enabled);
   readonly startBookingChanges = computed<string[]>(() => {
@@ -1574,6 +1580,13 @@ export class ServiceStationsPageComponent implements OnInit {
     this.editTaxCategoryId.set(toTaxCategoryId(value));
   }
 
+  /** Rental tax to show and save: the one of the equal station while joining it. */
+  private taxOf(joining: ServiceStation | null, categoryId: number | null, inclusive: boolean): { id: number | null; inclusive: boolean } {
+    return joining
+      ? { id: joining.rental_tax_category_id ?? null, inclusive: joining.rental_tax_is_inclusive !== false }
+      : { id: categoryId, inclusive };
+  }
+
   createStation(): void {
     const name = this.newName().trim();
     if (!name) {
@@ -1592,20 +1605,22 @@ export class ServiceStationsPageComponent implements OnInit {
       return;
     }
     const bookingOffer = offerPayload(this.newOffer());
+    const joining = this.newJoining();
+    const stationType = joining ? this.getStationType(joining) : this.newStationType();
     this.saving.set(true);
     this.stationsApi.create({
       ...(bookingOffer ? { booking_offer: bookingOffer } : {}),
       name,
       capacity: 1,
       // Sin tipo elegido, el backend usa el de su plantilla (carro, moto, barbería…).
-      ...(this.newStationType() ? { station_type: this.newStationType() as StationType } : {}),
+      ...(stationType ? { station_type: stationType } : {}),
       track_time: this.newTrackTime(),
       service_optional: this.newServiceOptional(),
       provider_optional: this.newProviderOptional(),
       target_minutes: this.newTrackTime() ? this.positiveMinutes(this.newTargetMinutes()) : null,
       intake_template_id: templateId || null,
-      rental_tax_category_id: this.newTaxCategoryId(),
-      rental_tax_is_inclusive: this.newTaxIsInclusive(),
+      rental_tax_category_id: this.newTax().id,
+      rental_tax_is_inclusive: this.newTax().inclusive,
       ...stationRulesPayload(this.newRules()),
       ...stationRentalPayload(this.newRental()),
     }).subscribe({
@@ -1766,7 +1781,10 @@ export class ServiceStationsPageComponent implements OnInit {
     if (station && !(station.usage_rules?.service_required ?? !station.service_optional)) return 0;
     const linked = station?.services?.map((s) => s.product_id) ?? [];
     const active = linked.filter((id) => this.services().some((s) => s.id === id && (!s.state || s.state === 'active')));
-    return active.length === 1 ? active[0] : 0;
+    // QUI-1413: its own booking service is the station itself, not a second one to choose from.
+    const others = active.filter((id) => id !== station?.booking_product_id);
+    const choices = others.length ? others : active;
+    return choices.length === 1 ? choices[0] : 0;
   }
 
   readonly checkinProductOptions = computed<SelectorOption[]>(() => {
@@ -2232,6 +2250,8 @@ export class ServiceStationsPageComponent implements OnInit {
       return;
     }
     const bookingOffer = offerPayload(this.editOffer(), offerFrom(station));
+    const joining = this.editJoining();
+    const stationType = joining ? this.getStationType(joining) : this.editStationType();
     if (this.startsBooking()) {
       const accepted = await this.dialogService.confirm({
         title: 'Empezar a recibir reservas',
@@ -2247,13 +2267,13 @@ export class ServiceStationsPageComponent implements OnInit {
         name,
         capacity: 1,
         // Only sent when the person changed it, so older stations keep their derived type.
-        ...(this.editStationType() !== this.getStationType(station) ? { station_type: this.editStationType() } : {}),
+        ...(stationType !== this.getStationType(station) ? { station_type: stationType } : {}),
         track_time: this.editTrackTime(),
         service_optional: this.editServiceOptional(),
         provider_optional: this.editProviderOptional(),
         target_minutes: this.editTrackTime() ? this.positiveMinutes(this.editTargetMinutes()) : null,
-        rental_tax_category_id: this.editTaxCategoryId(),
-        rental_tax_is_inclusive: this.editTaxIsInclusive(),
+        rental_tax_category_id: this.editTax().id,
+        rental_tax_is_inclusive: this.editTax().inclusive,
         ...stationRulesPayload(this.editRules()),
         ...stationRentalPayload(this.editRental()),
       }),

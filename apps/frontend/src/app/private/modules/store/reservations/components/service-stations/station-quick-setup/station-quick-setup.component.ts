@@ -16,7 +16,9 @@ import { stationRentalFrom } from '../station-rental-form/station-rental-form.co
 import { stationRulesFrom } from '../station-rules-form/station-rules-form.component';
 import {
   applyTemplate,
+  cancelNote,
   chargeOf,
+  joiningStation,
   minutesLabel,
   moneyOf,
   offerPreview,
@@ -115,6 +117,11 @@ export class StationQuickSetupComponent {
   readonly partialBasis = signal<'percent' | 'amount' | null>(null);
   readonly partialMode = computed(() => this.partialBasis() ?? (this.rental().booking_prepay_amount != null ? 'amount' : 'percent'));
   readonly preview = computed(() => offerPreview(this.offer(), this.rental(), this.rules()));
+  readonly cancelText = computed(() => cancelNote(this.preview(), this.rules(), (value) => this.formatMoney(value)));
+  /** Joining another group: its price and conditions are taken as they are and cannot be written here. */
+  readonly joining = computed(() => joiningStation(this.offer(), this.stationId(), this.stations()));
+  /** Answers written before choosing an equal station; they come back if the person changes their mind. */
+  private readonly beforeJoin = signal<{ offer: StationOfferForm; rental: StationRentalRules; rules: StationRules } | null>(null);
 
   /** One option per group: every station of a group is the same choice. */
   readonly equalOptions = computed<SelectorOption[]>(() => {
@@ -153,7 +160,14 @@ export class StationQuickSetupComponent {
     this.offer.update((current) => ({ ...current, ...change }));
   }
 
+  /** Without bookings there is no group to join: the station gets its own answers back. */
+  setArrival(enabled: boolean): void {
+    if (!enabled && this.joining()) this.setEqual(0);
+    this.patchOffer({ enabled });
+  }
+
   pickTemplate(template: StationBusinessTemplate): void {
+    if (this.joining()) this.setEqual(0);
     const next = applyTemplate(template, this.offer(), { rental: this.rental(), rules: this.rules() });
     this.template.set(template);
     this.partialBasis.set(null);
@@ -191,7 +205,7 @@ export class StationQuickSetupComponent {
     const value = this.toNumber(raw);
     const minutes = value && value >= 1 ? Math.floor(value) : null;
     this.patchOffer({ durationMinutes: minutes });
-    if (minutes && this.charge() === 'fixed') this.setBlock(Math.min(minutes, 1440));
+    if (minutes && this.charge() === 'fixed' && !this.joining()) this.setBlock(Math.min(minutes, 1440));
   }
 
   setPartialBasis(basis: 'percent' | 'amount'): void {
@@ -217,14 +231,24 @@ export class StationQuickSetupComponent {
     this.rules.update((current) => ({ ...current, deposit_amount: this.toNumber(raw) }));
   }
 
-  /** Joining a group brings its price and rules; the backend copies them too. */
+  /** Joining a group brings its price and rules, read-only until it is saved; the backend copies them too. */
   setEqual(raw: unknown): void {
     const station = this.stations().find((item) => item.id === Number(raw)) ?? null;
+    const previous = this.beforeJoin();
+    if (!station && this.joining() && previous) {
+      this.offer.set({ ...previous.offer, joinStationId: null });
+      this.rental.set(previous.rental);
+      this.rules.set(previous.rules);
+      this.beforeJoin.set(null);
+      return;
+    }
     if (!station) {
       this.patchOffer({ joinStationId: null, name: '' });
       return;
     }
+    if (!this.joining()) this.beforeJoin.set({ offer: this.offer(), rental: this.rental(), rules: this.rules() });
     const service = station.booking_service;
+    this.partialBasis.set(null);
     this.rental.set(stationRentalFrom(station));
     this.rules.set(stationRulesFrom(station));
     this.patchOffer({
