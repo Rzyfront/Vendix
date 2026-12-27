@@ -153,6 +153,8 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
       run: OrgPayrollRun,
     ) => {
       component.actions().find((a) => a.label === label)!.action!(run);
+      // The action reads the run and may ask first: let all its promises finish.
+      await new Promise((resolve) => setTimeout(resolve));
       await fixture.whenStable();
     };
 
