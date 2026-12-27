@@ -96,7 +96,8 @@ export async function levantarS3(): Promise<S3Simulado> {
 function fijarVariables(s3: S3Simulado): void {
   const fijas: Record<string, string> = {
     NODE_ENV: 'development', // sin Swagger ni AWS Secrets, como el contenedor local
-    VENDIX_PROCESS_ROLE: 'all',
+    // `api`: los workers corren aparte (imports-load-test.ts los pone en un contenedor).
+    VENDIX_PROCESS_ROLE: process.env.B1_ROL ?? 'all',
     PORT: '0',
     DATABASE_URL: process.env.DATABASE_URL!,
     REDIS_HOST: process.env.B1_REDIS_HOST ?? '127.0.0.1',

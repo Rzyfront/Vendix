@@ -10,7 +10,7 @@
 # de cada una; ningún permiso, rol ni dato del importador se siembra a mano.
 set -eu
 AQUI=${0:A:h}; B=${AQUI:h:h:h}
-W=${B1_DIR:-/tmp/b1-aceptacion}; PG=b1_aceptacion_pg; RD=b1_aceptacion_redis
+W=${B1_DIR:-/tmp/b1-aceptacion}; PG=${B1_PG:-b1_aceptacion_pg}; RD=${B1_REDIS:-b1_aceptacion_redis}
 PGPORT=${B1_PG_PORT:-55461}; RDPORT=${B1_REDIS_PORT:-55462}
 LOCK=${HEAVY_LOCK:-$HOME/.openclaw/workspace/scripts/heavy-lock.sh}
 NM=${B:h:h}/node_modules
