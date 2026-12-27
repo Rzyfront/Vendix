@@ -2,6 +2,7 @@ import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { user_state_enum, Prisma } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import type { ErrorCodeEntry } from 'src/common/errors';
+import { customerVisibleName } from '../../../common/helpers/customer-display-name.helper';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
   localInstantFilter,
@@ -1067,7 +1068,7 @@ export class CustomersBulkEditService {
       return legalName;
     }
     const natural = `${row.first_name ?? ''} ${row.last_name ?? ''}`.trim();
-    return natural || legalName || `Cliente #${row.id}`;
+    return natural || customerVisibleName(row);
   }
 
   /** Conjunto de etiquetas resultante de la acción (idempotente por fila). */

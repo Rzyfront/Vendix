@@ -1,5 +1,6 @@
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { buildActiveUserRolesWhere } from '../../../common/utils/role-scope.util';
+import { customerVisibleName } from '../../../common/helpers/customer-display-name.helper';
 import { ReminderLinkType } from './dto/reminders.dto';
 import { fiscalObligationLabel } from '../../fiscal-operations/services/fiscal-calendar-labels.util';
 
@@ -96,12 +97,13 @@ const fiscalObligationScope = (organizationId: number, storeId: number) => ({
   OR: [{ store_id: storeId }, { store_id: null }],
 });
 
-const customerName = (
-  userId: number,
-  user: { first_name: string | null; last_name: string | null } | null,
-) =>
-  [user?.first_name, user?.last_name].filter(Boolean).join(' ') ||
-  `Cliente #${userId}`;
+const CUSTOMER_SELECT = {
+  first_name: true,
+  last_name: true,
+  legal_name: true,
+  phone: true,
+  email: true,
+} as const;
 
 export const REMINDER_RECORD_TYPES: Record<ReminderRecordType, RecordTypeSpec> = {
   product: {
@@ -158,9 +160,9 @@ export const REMINDER_RECORD_TYPES: Record<ReminderRecordType, RecordTypeSpec> =
     async find(db, scope, ids) {
       const rows = await db.store_users.findMany({
         where: { store_id: scope.store_id, user_id: { in: ids } },
-        select: { user_id: true, user: { select: { first_name: true, last_name: true } } },
+        select: { user_id: true, user: { select: CUSTOMER_SELECT } },
       });
-      return rows.map((r) => ({ id: r.user_id, label: customerName(r.user_id, r.user) }));
+      return rows.map((r) => ({ id: r.user_id, label: customerVisibleName(r.user) }));
     },
     async search(db, scope, q, take) {
       const rows = await db.store_users.findMany({
@@ -176,11 +178,11 @@ export const REMINDER_RECORD_TYPES: Record<ReminderRecordType, RecordTypeSpec> =
             ],
           },
         },
-        select: { user_id: true, user: { select: { first_name: true, last_name: true } } },
+        select: { user_id: true, user: { select: CUSTOMER_SELECT } },
         orderBy: newestFirst,
         take,
       });
-      return rows.map((r) => ({ id: r.user_id, label: customerName(r.user_id, r.user) }));
+      return rows.map((r) => ({ id: r.user_id, label: customerVisibleName(r.user) }));
     },
   },
   supplier: {
