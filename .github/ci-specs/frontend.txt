@@ -574,6 +574,7 @@
 **/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
 **/settings/imports/**/*.spec.ts
+**/settings/payments/payments-settings.component.spec.ts
 **/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
 **/settings/templates/email/email-template-draft.spec.ts
