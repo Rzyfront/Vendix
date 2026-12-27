@@ -3,6 +3,7 @@ import {
   computed,
   DestroyRef,
   inject,
+  Injector,
   OnInit,
   signal,
 } from '@angular/core';
@@ -196,7 +197,8 @@ export class OrgAdjustmentsComponent implements OnInit {
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly launcher = inject(ImportLauncher);
-  private readonly environmentSwitch = inject(EnvironmentSwitchService);
+  /** Asked only when entering a store to import: it pulls the whole session chain. */
+  private readonly injector = inject(Injector);
   private readonly orgStores = inject(OrganizationStoresService);
   private readonly importEntry = injectImportEntry('org_inventory_adjustments');
 
@@ -374,7 +376,7 @@ export class OrgAdjustmentsComponent implements OnInit {
     if (this.openingStore()) return;
     this.openingStore.set(true);
     try {
-      const entered = await this.environmentSwitch.performEnvironmentSwitch(
+      const entered = await this.injector.get(EnvironmentSwitchService).performEnvironmentSwitch(
         'STORE_ADMIN',
         storeSlug,
         `${IMPORTS_BASE_ROUTE}/new`,
