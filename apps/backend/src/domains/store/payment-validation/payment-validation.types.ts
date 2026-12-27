@@ -148,6 +148,8 @@ export interface ResolvedAssistantSettings {
   amount_tolerance_pct: number;
   auto_threshold: number;
   auto_max_amount: number;
+  /** QUI-1449: desde cuándo valida solo; los pagos anteriores no se tocan. */
+  auto_enabled_at?: Date | null;
   mailbox_local_part: string | null;
   mailbox_domain: string | null;
   authorized_forwarder_email: string | null;

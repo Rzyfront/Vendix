@@ -1,5 +1,5 @@
 import { RECEIPT_EVENTS, receiptUploaderFrom } from '../../payments/utils/payment-receipt-uploader.util';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '@common/services/s3.service';
@@ -22,6 +22,7 @@ import {
   parsePaymentRef,
 } from '../payment-validation.types';
 import { PaymentMatchingService } from './payment-matching.service';
+import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
 import { PaymentCenterQueryDto } from '../dto/payment-center-query.dto';
 
 const DEFAULT_LIMIT = 20;
@@ -61,6 +62,8 @@ export interface PaymentCenterItem {
   currency: string | null;
   state: string;
   validation_state: PaymentValidationState;
+  /** Quién lo validó (`assistant` = validación automática); null si no está validado. */
+  validation_source: 'manual' | 'assistant' | null;
   has_receipt: boolean;
   channel: string | null;
   created_at: string | null;
@@ -98,10 +101,13 @@ const last4 = (v: unknown): string | null => {
  */
 @Injectable()
 export class PaymentCenterQueryService {
+  private readonly logger = new Logger(PaymentCenterQueryService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly matching: PaymentMatchingService,
     private readonly s3: S3Service,
+    private readonly auto: PaymentAutoValidationService,
   ) {}
 
   /** Solo para `$queryRaw` (no pasa por el scope): el `store_id` va explícito en el SQL. */
@@ -154,7 +160,8 @@ export class PaymentCenterQueryService {
         o.state::text AS order_state,
         p.created_at AS created_at, p.paid_at AS paid_at, p.created_at AS registered_at,
         (r.validated_at AT TIME ZONE 'UTC') AS validated_at,
-        (r.rejected_at AT TIME ZONE 'UTC') AS rejected_at
+        (r.rejected_at AT TIME ZONE 'UTC') AS rejected_at,
+        CASE WHEN r.status::text = 'validated' THEN r.validation_source::text END AS validation_source
       FROM payments p
       JOIN orders o ON o.id = p.order_id
       LEFT JOIN users u ON u.id = o.customer_id
@@ -202,7 +209,8 @@ export class PaymentCenterQueryService {
         NULL::text,
         (pr.created_at AT TIME ZONE 'UTC'), (pr.paid_at AT TIME ZONE 'UTC'),
         (COALESCE(pr.transfer_submitted_at, pr.created_at) AT TIME ZONE 'UTC'),
-        (r.validated_at AT TIME ZONE 'UTC'), (r.rejected_at AT TIME ZONE 'UTC')
+        (r.validated_at AT TIME ZONE 'UTC'), (r.rejected_at AT TIME ZONE 'UTC'),
+        CASE WHEN r.status::text = 'validated' THEN r.validation_source::text END
       FROM payment_requests pr
       LEFT JOIN service_deposits sd ON sd.payment_request_id = pr.id AND sd.store_id = ${storeId}
       LEFT JOIN users u ON u.id = sd.customer_id
@@ -232,7 +240,7 @@ export class PaymentCenterQueryService {
         COALESCE(lp.transaction_id, '')::text,
         NULL::text,
         lp.created_at, lp.paid_at, lp.created_at,
-        NULL::timestamp, NULL::timestamp
+        NULL::timestamp, NULL::timestamp, NULL::text
       FROM layaway_payments lp
       JOIN layaway_plans pl ON pl.id = lp.layaway_plan_id
       LEFT JOIN users u ON u.id = pl.customer_id
@@ -264,7 +272,7 @@ export class PaymentCenterQueryService {
         COALESCE(lp.transaction_id, '')::text,
         NULL::text,
         lp.created_at, lp.paid_at, lp.created_at,
-        NULL::timestamp, NULL::timestamp
+        NULL::timestamp, NULL::timestamp, NULL::text
       FROM lodging_reservation_payments lp
       JOIN lodging_reservations lr ON lr.id = lp.reservation_id
       LEFT JOIN users u ON u.id = lr.customer_id
@@ -305,6 +313,9 @@ export class PaymentCenterQueryService {
     if (query.state?.length) c.push(Prisma.sql`u.state IN (${Prisma.join(query.state)})`);
     if (query.validation_state?.length) {
       c.push(Prisma.sql`u.validation_state IN (${Prisma.join(query.validation_state)})`);
+    }
+    if (query.validation_source?.length) {
+      c.push(Prisma.sql`u.validation_source IN (${Prisma.join(query.validation_source)})`);
     }
     if (query.method_type?.length) c.push(Prisma.sql`u.method_type IN (${Prisma.join(query.method_type)})`);
     if (query.bank_account_id?.length) {
@@ -383,6 +394,7 @@ export class PaymentCenterQueryService {
       currency: r.currency ?? null,
       state: r.state,
       validation_state: r.validation_state,
+      validation_source: r.validation_source ?? null,
       has_receipt: !!r.has_receipt,
       channel: r.channel ?? null,
       created_at: toIso(r.created_at),
@@ -503,7 +515,7 @@ export class PaymentCenterQueryService {
       Prisma.sql`u.validation_state = 'pending'`,
       Prisma.sql`u.source_type IN (${Prisma.join([...VALIDATABLE_SOURCES])})`,
       ...this.buildFilters(
-        { ...query, validation_state: undefined, state: undefined, source: undefined },
+        { ...query, validation_state: undefined, validation_source: undefined, state: undefined, source: undefined },
         this.resolveRange(query, tz),
       ),
     ];
@@ -688,6 +700,8 @@ export class PaymentCenterQueryService {
         score: record?.score ?? null,
         explanation: record?.explanation ?? null,
       },
+      // QUI-1449: por qué no se validó solo; null con la validación automática apagada.
+      auto_validation: item.validation_state === 'pending' ? await this.explainAuto(item.ref) : null,
       matched_notice: notice
         ? {
             id: notice.id,
@@ -704,5 +718,15 @@ export class PaymentCenterQueryService {
         : null,
       history,
     };
+  }
+
+  /** El detalle se muestra igual si no se puede calcular el motivo. */
+  private async explainAuto(ref: string) {
+    try {
+      return await this.auto.explain(ref);
+    } catch (error) {
+      this.logger.warn(`[detail] ${ref}: sin motivo de validación automática: ${(error as Error).message}`);
+      return null;
+    }
   }
 }

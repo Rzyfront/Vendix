@@ -1694,6 +1694,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // El backend manda el texto con el monto que falta; este es el respaldo.
   PAYVAL_EXCEEDS_CREDIT_BALANCE:
     'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
+  PAYVAL_AUTO_ACK_REQUIRED:
+    'Confirma que entiendes el riesgo antes de activar la validación automática.',
+  PAYVAL_AUTO_REQUIRES_ASSISTANT:
+    'Activa el asistente de validación antes de elegir la validación automática.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:

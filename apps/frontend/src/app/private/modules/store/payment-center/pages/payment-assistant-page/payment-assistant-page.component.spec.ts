@@ -46,7 +46,7 @@ const settings = (overrides: Partial<AssistantSettings> = {}): AssistantSettings
   ai: { available: true, enabled: false },
   mode_options: [
     { value: 'indicator', label: 'Solo indicador', available: true },
-    { value: 'auto', label: 'Automático', available: false, reason: 'Disponible en una próxima versión.' },
+    { value: 'auto', label: 'Automático', available: true, testing: true },
   ],
   limits: {
     max_amount_tolerance_abs: 100,
@@ -205,7 +205,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     expect(page.aiCtrl.disabled).toBeTrue();
     expect(page.form.controls.window_after_hours.value).toBe(72);
     expect(page.accountOptions()).toEqual([{ value: 3, label: 'Principal · Bancolombia · ••4321' }]);
-    expect(page.autoOption()?.available).toBeFalse();
+    expect(page.settings()?.mode).toBe('indicator');
     expect(api.gmailCode).not.toHaveBeenCalled();
   });
 
@@ -225,6 +225,75 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     page.startTest();
     expect(api.update).not.toHaveBeenCalled();
     expect(page.test().phase).toBe('idle');
+  });
+
+  describe('automatic validation (QUI-1449)', () => {
+    const buttons = (fixture: ReturnType<typeof setup>) => {
+      fixture.detectChanges();
+      return [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('button[aria-pressed]')];
+    };
+
+    it('shows «En pruebas» and the warning always, on or off', async () => {
+      for (const mode of ['indicator', 'auto'] as const) {
+        const fixture = setup(settings({ enabled: true, mode }));
+        await flush();
+        fixture.detectChanges();
+        const text = (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ') ?? '';
+        expect(text).toContain('En pruebas');
+        expect(text).toContain(
+          'Esta función está en pruebas y puede equivocarse. Actívala solo si vas a revisar los pagos que valide.',
+        );
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('asks to accept the risk; cancelling saves nothing', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      dialog.confirm.and.resolveTo(false);
+      buttons(fixture)[1].click();
+      await flush();
+      const message = dialog.confirm.calls.mostRecent().args[0].message;
+      expect(message).toContain('Puede equivocarse');
+      expect(message).toContain('responsabilidad');
+      expect(api.update).not.toHaveBeenCalled();
+    });
+
+    it('confirming turns it on and shows who and when', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      dialog.confirm.and.resolveTo(true);
+      api.update.and.returnValue(
+        of(settings({ enabled: true, mode: 'auto', auto: { enabled_at: '2026-12-08T15:04:00.000Z', enabled_by: 'Ana' } })),
+      );
+      await fixture.componentInstance.selectMode('auto');
+      expect(api.update).toHaveBeenCalledOnceWith({ mode: 'auto', acknowledge_auto_risk: true });
+      expect(fixture.componentInstance.autoActiveText()).toContain('Activa desde 08/12/2026 10:04 por Ana.');
+    });
+
+    it('turning it off is immediate, without a question', async () => {
+      const fixture = setup(settings({ enabled: true, mode: 'auto' }));
+      await flush();
+      api.update.and.returnValue(of(settings({ enabled: true })));
+      await fixture.componentInstance.selectMode('indicator');
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.update).toHaveBeenCalledOnceWith({ mode: 'indicator' });
+      expect(fixture.componentInstance.settings()?.mode).toBe('indicator');
+    });
+
+    it('cannot be picked with the assistant off or without the permission', async () => {
+      let fixture = setup(settings());
+      await flush();
+      expect(buttons(fixture)[1].disabled).toBeTrue();
+      TestBed.resetTestingModule();
+      permissions = ['store:payments:view'];
+      fixture = setup(settings({ enabled: true }));
+      await flush();
+      expect(buttons(fixture)[1].disabled).toBeTrue();
+      await fixture.componentInstance.selectMode('auto');
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.update).not.toHaveBeenCalled();
+    });
   });
 
   it('turning the mailbox on also turns the assistant on and shows the new address', async () => {

@@ -140,6 +140,36 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     expect(visible(setup(validated))).toEqual(['revert']);
   });
 
+  it('QUI-1449: says the assistant validated it, with score and reason in the history, and an admin can revert it', () => {
+    roles = ['admin'];
+    const fixture = setup(
+      detail({
+        state: 'succeeded',
+        order_state: 'processing',
+        validation_state: 'validated',
+        validation_source: 'assistant',
+        validation: { state: 'validated', source: 'assistant', validated_by: null, validated_at: '2026-12-08T16:00:00.000Z', rejected_by: null, rejected_at: null, reason: null, score: 100, explanation: 'Valor exacto' },
+        history: [{ at: '2026-12-08T16:00:00.000Z', action: 'auto_validated', actor: null, reason: 'Puntaje 100. Valor exacto' }],
+      }),
+    );
+    expect(fixture.componentInstance.validationLabel()).toBe('Validado por el asistente');
+    expect(visible(fixture)).toEqual(['revert']);
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Puntaje 100. Valor exacto');
+    expect(text).toContain('El asistente ·');
+  });
+
+  it('QUI-1449: a pending payment says why it was not validated alone', () => {
+    const fixture = setup(
+      detail({ auto_validation: { status: 'blocked', reasons: [{ code: 'above_cap', text: 'El valor supera el tope de tu tienda.' }] } }),
+    );
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Por qué no se validó solo');
+    expect(text).toContain('El valor supera el tope de tu tienda.');
+  });
+
   it('an advance (payment request) is never revertible from Pagos', () => {
     roles = ['admin'];
     const fixture = setup(

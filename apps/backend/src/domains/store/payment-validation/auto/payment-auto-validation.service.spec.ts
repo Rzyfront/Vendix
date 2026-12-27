@@ -1,0 +1,284 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { PaymentMatchingService } from '../services/payment-matching.service';
+import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
+import { PaymentAutoValidationJob } from './payment-auto-validation.job';
+import { PaymentAutoValidationService } from './payment-auto-validation.service';
+
+jest.mock('../../orders/order-flow/order-flow.service', () => ({
+  OrderFlowService: class {},
+  isManualConfirmationPending: (p: any) => p?.state === 'pending',
+}));
+jest.mock('../../payment-requests/payment-requests.service', () => ({ PaymentRequestsService: class {} }));
+jest.mock('../../notifications/notifications.service', () => ({ NotificationsService: class {} }));
+
+const STORE = 7;
+const REF = 'order_payment:10';
+const ACTIVATED = new Date('2027-06-01T10:00:00Z');
+const REGISTERED = new Date('2027-06-01T11:00:00Z');
+const NOTICE_AT = new Date('2027-06-01T11:03:00Z');
+/** Tablas con `store_id`: dentro de la transacción toda lectura debe llevarlo. */
+const STORE_TABLES = [
+  'payment_assistant_settings', 'payment_requests', 'payment_validation_records', 'payment_validation_events',
+  'bank_payment_notices', 'bank_payment_notice_uses', 'payment_ai_analyses',
+];
+
+/** Tienda en memoria: cruce y acciones REALES; solo el confirmador de órdenes es falso. */
+function build() {
+  const state = {
+    settings: {
+      store_id: STORE, enabled: true, ai_enabled: false, mode: 'auto', auto_enabled_at: ACTIVATED,
+      window_before_minutes: 10, window_after_minutes: 4320, pos_window_minutes: 15,
+      amount_tolerance_abs: 0, amount_tolerance_pct: 0, auto_threshold: 80, auto_max_amount: 2_000_000,
+      destination_accounts: [{ bank_account_id: 3 }],
+    } as any,
+    payment: {
+      id: 10, order_id: 910, state: 'pending', amount: 150_000, created_at: REGISTERED, bank_account_id: 3,
+      receipt_s3_key: null, receipt_uploaded_at: null,
+      orders: { id: 910, state: 'pending_payment', channel: 'ecommerce', users: null },
+      store_payment_method: { system_payment_method: { type: 'bank_transfer', processing_mode: 'MANUAL' } },
+    } as any,
+    notices: [{
+      id: 1, store_id: STORE, status: 'unassigned', parse_status: 'template', signature_verified: true,
+      forwarder_authorized: true, amount: 150_000, occurred_at: NOTICE_AT, destination_account_last4: '1234',
+      payer_name: null, reference: null, bank: 'bancolombia', status_reason: null,
+    }] as any[],
+    paidTwins: [] as any[],
+    uses: [] as any[],
+    records: [] as any[],
+    events: [] as any[],
+    released: null as any,
+    storeSettings: {} as any,
+  };
+
+  const tables: Record<string, any> = {
+    payment_assistant_settings: { findFirst: async () => state.settings },
+    payments: {
+      findFirst: async () => state.payment,
+      findMany: async ({ where }: any) =>
+        where.state === 'pending' ? (state.payment.state === 'pending' ? [state.payment] : []) : state.paidTwins,
+    },
+    payment_requests: { findMany: async () => [] },
+    orders: {
+      findFirst: async () => ({
+        id: 910, store_id: STORE, order_number: 'V-910', grand_total: 150_000, remaining_balance: 150_000,
+        payment_form: '1', refunds: [], payments: [{ id: 10, state: 'pending', amount: 150_000 }],
+      }),
+    },
+    stores: { findFirst: async () => null },
+    store_settings: { findFirst: async () => ({ settings: state.storeSettings }) },
+    bank_accounts: {
+      findMany: async () => [{ id: 3, account_number: '000001234', bank_name: 'Bancolombia' }],
+      findFirst: async () => ({ id: 3, account_number: '000001234', bank_name: 'Bancolombia' }),
+    },
+    payment_validation_records: {
+      findFirst: async () => state.records[0] ?? null,
+      findMany: async () => state.records,
+      create: async ({ data }: any) => (state.records.push({ id: 50, ...data }), { id: 50 }),
+      update: async ({ data }: any) => (Object.assign(state.records[0], data), { id: 50 }),
+    },
+    payment_validation_events: {
+      findFirst: async () => state.released,
+      create: async ({ data }: any) => void state.events.push(data),
+    },
+    bank_payment_notices: {
+      findMany: async () => state.notices.filter((n) => ['unassigned', 'untrusted'].includes(n.status)),
+      findFirst: async (args: any) => {
+        const where = args.where.AND?.[0] ?? args.where;
+        return where.id?.not ? (state.notices.find((n) => n.id !== where.id.not && n.status === 'assigned') ?? null)
+          : (state.notices.find((n) => n.id === where.id) ?? null);
+      },
+      update: async ({ where, data }: any) => Object.assign(state.notices.find((n) => n.id === where.id), data),
+    },
+    bank_payment_notice_uses: {
+      findFirst: async () => state.uses[0] ?? null,
+      findMany: async () => [],
+      create: async ({ data }: any) => {
+        if (state.uses.length) throw Object.assign(new Error('unique'), { code: 'P2002' });
+        state.uses.push(data);
+      },
+    },
+    payment_ai_analyses: { findMany: async () => [] },
+  };
+  const wrap = (check: (name: string, args: any) => void) =>
+    Object.fromEntries(
+      Object.entries(tables).map(([name, model]) => [
+        name,
+        Object.fromEntries(
+          Object.entries(model).map(([method, fn]: [string, any]) => [
+            method,
+            async (args: any) => {
+              if (method.startsWith('find')) check(name, args);
+              return fn(args);
+            },
+          ]),
+        ),
+      ]),
+    ) as any;
+
+  const prisma = wrap(() => undefined);
+  const tx = wrap((name, args) => {
+    if (!STORE_TABLES.includes(name)) return;
+    const scoped = [args?.where?.store_id, ...(args?.where?.AND ?? []).map((part: any) => part.store_id)];
+    if (!scoped.includes(STORE)) throw new Error(`lectura sin tienda dentro de la transacción: ${name}`);
+  });
+  const locks: string[] = [];
+  tx.$queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const sql = strings.join('?');
+    locks.push(/bank_payment_notices/.test(sql) ? 'notice' : 'settings');
+    expect(values).toContain(STORE);
+    return /bank_payment_notices/.test(sql) ? state.notices.filter((n) => n.id === values[0]) : [{ id: 1 }];
+  });
+
+  const hooks = { beforeLock: () => undefined as void, afterCommit: () => undefined as void };
+  const orderFlow = {
+    confirmPayment: jest.fn(async (_orderId: number, opts: any) => {
+      hooks.beforeLock();
+      if (state.payment.state !== 'pending') return { payment_confirmation_applied: false };
+      const before = { ...state, notices: state.notices.map((n) => ({ ...n })), uses: [...state.uses], records: [...state.records], events: [...state.events] };
+      try {
+        await opts.automatic.guard(tx);
+      } catch (error) {
+        Object.assign(state, before);
+        throw error;
+      }
+      state.payment.state = 'succeeded';
+      hooks.afterCommit();
+      return { payment_confirmation_applied: true };
+    }),
+  };
+  const notifications = { createAndBroadcast: jest.fn().mockResolvedValue(undefined) };
+  const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const matching = new PaymentMatchingService(prisma);
+  const actions = new PaymentValidationActionsService(prisma, orderFlow as any, {} as any, matching, audit as any);
+  const service = new PaymentAutoValidationService(prisma, matching, actions, notifications as any);
+  const run = <T>(fn: () => Promise<T>) =>
+    RequestContextService.runIsolated({ is_super_admin: false, is_owner: false, store_id: STORE, organization_id: 1 }, fn);
+  return { state, hooks, locks, orderFlow, notifications, audit, service, sweep: () => run(() => service.sweepStore()), run };
+}
+
+function expectUntouched(t: ReturnType<typeof build>) {
+  expect(t.state.uses).toHaveLength(0);
+  expect(t.state.records).toHaveLength(0);
+  expect(t.state.events).toHaveLength(0);
+  expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  expect(t.audit.log).not.toHaveBeenCalled();
+}
+
+describe('PaymentAutoValidationService (QUI-1449)', () => {
+  it('valida una vez el pago que cumple todo, con registro, historial y aviso en la app', async () => {
+    const t = build();
+    expect(await t.sweep()).toBe(1);
+    expect(t.orderFlow.confirmPayment).toHaveBeenCalledWith(910, expect.objectContaining({ paymentId: 10, manualValidation: true, source: 'job' }));
+    expect(t.locks).toEqual(['notice', 'settings']);
+    expect(t.state.uses).toEqual([expect.objectContaining({ store_id: STORE, notice_id: 1, source_id: 10, method: 'auto', used_by_user_id: null })]);
+    expect(t.state.notices[0].status).toBe('assigned');
+    expect(t.state.records[0]).toMatchObject({ store_id: STORE, status: 'validated', validation_source: 'assistant', notice_id: 1, score: 100, validated_by_user_id: null });
+    expect(t.state.events.map((e) => e.action)).toEqual(['auto_validated', 'notice_linked']);
+    expect(t.state.events[0].reason).toMatch(/^Puntaje 100\. Valor exacto/);
+    expect(t.audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'payment.validated', newValues: { status: 'validated', validation_source: 'assistant' } }));
+    expect(t.notifications.createAndBroadcast).toHaveBeenCalledWith(
+      STORE, 'payment_auto_validated', expect.any(String), expect.stringContaining('#V-910'),
+      { ref: REF, route: `/admin/payments/detail/${REF}` },
+    );
+
+    // El siguiente barrido ya no hace nada.
+    expect(await t.sweep()).toBe(0);
+    expect(t.orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('el aviso llega después del pago: espera y lo valida al llegar', async () => {
+    const t = build();
+    const [notice] = t.state.notices.splice(0);
+    expect(await t.sweep()).toBe(0);
+    expect(await t.run(() => t.service.explain(REF))).toMatchObject({ status: 'waiting', reasons: [{ code: 'no_notice' }] });
+    t.state.notices.push(notice);
+    expect(await t.sweep()).toBe(1);
+  });
+
+  it.each<[string, (s: ReturnType<typeof build>['state']) => void]>([
+    ['opción apagada', (s) => { s.settings.mode = 'indicator'; }],
+    ['pago anterior a la activación', (s) => { s.payment.created_at = new Date(ACTIVATED.getTime() - 1000); }],
+    ['orden cancelada', (s) => { s.payment.orders.state = 'cancelled'; }],
+    ['pago sin cuenta de destino', (s) => { s.payment.bank_account_id = null; }],
+    ['aviso no confiable', (s) => { s.notices[0].status = 'untrusted'; }],
+    ['aviso sin firma', (s) => { s.notices[0].signature_verified = false; }],
+    ['valor dentro de la tolerancia, no exacto', (s) => { s.settings.amount_tolerance_abs = 100; s.notices[0].amount = 149_950; }],
+    ['valor sobre el tope', (s) => { s.settings.auto_max_amount = 149_999; }],
+    ['puntaje bajo el umbral', (s) => { s.notices[0].occurred_at = new Date(REGISTERED.getTime() + 5 * 3600_000); }],
+    ['dos avisos iguales sin usar', (s) => { s.notices.push({ ...s.notices[0], id: 2 }); }],
+    ['aviso repetido ya usado', (s) => { s.notices.push({ ...s.notices[0], id: 2, status: 'assigned' }); }],
+    ['aviso liberado por una reversión', (s) => { s.released = { id: 1 }; }],
+    ['otra transferencia igual cobrada sin aviso', (s) => {
+      s.paidTwins = [{ id: 11, created_at: REGISTERED, bank_account_id: null, orders: { channel: 'pos' } }];
+    }],
+    ['aviso ya reservado por una validación a mano', (s) => { s.uses.push({ id: 9 }); }],
+    ['inventario de la bodega de la caja', (s) => { s.storeSettings = { inventory: { pos_stock_scope: 'register_location' } }; }],
+  ])('deja el pago por validar: %s', async (_name, change) => {
+    const t = build();
+    change(t.state);
+    expect(await t.sweep()).toBe(0);
+    expect(t.orderFlow.confirmPayment).not.toHaveBeenCalled();
+    expect(t.state.payment.state).toBe('pending');
+  });
+
+  // Lo mismo, pero el cambio ocurre entre el barrido y el bloqueo.
+  it.each<[string, (s: ReturnType<typeof build>['state']) => void]>([
+    ['apagan la opción', (s) => { s.settings.mode = 'indicator'; }],
+    ['bajan el tope', (s) => { s.settings.auto_max_amount = 1; }],
+    ['el aviso se descarta', (s) => { s.notices[0].status = 'discarded'; }],
+    ['llega otro aviso igual', (s) => { s.notices.push({ ...s.notices[0], id: 2 }); }],
+    ['la orden se cancela', (s) => { s.payment.orders.state = 'cancelled'; }],
+    ['alguien ya lo validó', (s) => { s.payment.state = 'succeeded'; }],
+  ])('dentro de la transacción vuelve a comprobar: %s', async (_name, change) => {
+    const t = build();
+    t.hooks.beforeLock = () => change(t.state);
+    expect(await t.sweep()).toBe(0);
+    expect(t.orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+    expectUntouched(t);
+  });
+
+  it('dos servidores a la vez: solo uno valida y avisa', async () => {
+    const t = build();
+    // El otro servidor confirma primero; este ya había decidido validar.
+    const other = t.run(() => t.service.validateOne(REF));
+    const mine = t.run(() => t.service.validateOne(REF));
+    expect((await Promise.all([other, mine])).filter(Boolean)).toHaveLength(1);
+    expect(t.state.uses).toHaveLength(1);
+    expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('un efecto posterior al cobro que falla no deshace ni repite la validación', async () => {
+    const t = build();
+    t.hooks.afterCommit = () => { throw new Error('mesa'); };
+    expect(await t.sweep()).toBe(1);
+    expect(t.state.records[0].validation_source).toBe('assistant');
+    expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('con la opción apagada el detalle no explica nada', async () => {
+    const t = build();
+    t.state.settings.mode = 'indicator';
+    expect(await t.run(() => t.service.explain(REF))).toBeNull();
+  });
+});
+
+describe('PaymentAutoValidationJob', () => {
+  it('recorre solo las tiendas que activaron la opción, cada una en su contexto; una que falla no frena a las demás', async () => {
+    const findMany = jest.fn().mockResolvedValue([
+      { store_id: 1, store: { organization_id: 11 } },
+      { store_id: 2, store: { organization_id: 12 } },
+    ]);
+    const seen: unknown[] = [];
+    const auto = {
+      sweepStore: jest.fn(async () => {
+        seen.push([RequestContextService.getStoreId(), RequestContextService.getOrganizationId()]);
+        if (seen.length === 1) throw new Error('boom');
+        return 1;
+      }),
+    };
+    const job = new PaymentAutoValidationJob({ withoutScope: () => ({ payment_assistant_settings: { findMany } }) } as any, auto as any);
+    expect(await job.sweep()).toBe(1);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { enabled: true, mode: 'auto', auto_enabled_at: { not: null } } }));
+    expect(seen).toEqual([[1, 11], [2, 12]]);
+  });
+});

@@ -154,6 +154,7 @@ export class PaymentMatchingService {
       amount_tolerance_pct: Number(row.amount_tolerance_pct),
       auto_threshold: Number(row.auto_threshold),
       auto_max_amount: Number(row.auto_max_amount),
+      auto_enabled_at: row.auto_enabled_at ?? null,
       mailbox_local_part: row.mailbox_local_part ?? null,
       mailbox_domain: row.mailbox_domain ?? null,
       authorized_forwarder_email: row.authorized_forwarder_email ?? null,

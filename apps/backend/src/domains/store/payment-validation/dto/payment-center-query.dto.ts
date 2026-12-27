@@ -33,6 +33,8 @@ export const PAYMENT_CENTER_VALIDATION_STATES = [
   'validated',
   'rejected',
 ] as const;
+/** Quién validó: una persona o el asistente (QUI-1449). */
+export const PAYMENT_CENTER_VALIDATORS = ['manual', 'assistant'] as const;
 export const PAYMENT_CENTER_SOURCES = [
   'order_payment',
   'payment_request',
@@ -85,6 +87,11 @@ export class PaymentCenterQueryDto extends PaymentCenterPageDto {
   @Transform(normalizeMultiValue)
   @IsIn(PAYMENT_CENTER_VALIDATION_STATES as unknown as string[], { each: true })
   validation_state?: string[];
+
+  @IsOptional()
+  @Transform(normalizeMultiValue)
+  @IsIn(PAYMENT_CENTER_VALIDATORS as unknown as string[], { each: true })
+  validation_source?: string[];
 
   @IsOptional()
   @Transform(normalizeMultiValue)

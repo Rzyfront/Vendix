@@ -1,0 +1,309 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
+import { NotificationsService } from '../../notifications/notifications.service';
+import { NoticeCandidate, ResolvedAssistantSettings } from '../payment-validation.types';
+import { isPendingByRecord, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
+import { withinWindow } from '../services/payment-scoring';
+import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
+import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation } from './payment-auto-rules';
+import { storeScopedTx } from './store-scoped-tx';
+
+interface Evaluation {
+  decision: AutoDecision;
+  payment: LoadedPayment;
+  candidate: NoticeCandidate | null;
+}
+
+/** Lo que cambió entre el barrido y el bloqueo: no es un error, el pago sigue como estaba. */
+class NoLongerEligible extends Error {}
+
+const PAID_STATES = ['succeeded', 'captured'];
+
+/**
+ * QUI-1449 — validación automática de pagos (en pruebas). Solo decide y
+ * delega: confirmar, reservar el aviso y dejar el registro lo hace
+ * `PaymentValidationActionsService` con los mismos efectos que validar a mano.
+ */
+@Injectable()
+export class PaymentAutoValidationService {
+  private readonly logger = new Logger(PaymentAutoValidationService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly matching: PaymentMatchingService,
+    private readonly actions: PaymentValidationActionsService,
+    private readonly notifications: NotificationsService,
+  ) {}
+
+  /** Por qué un pago «Por validar» no se validó solo. `null` con la opción apagada. */
+  async explain(ref: string): Promise<AutoDecision | null> {
+    const settings = await this.matching.getSettings();
+    if (!settings.enabled || settings.mode !== 'auto') return null;
+    const { decision } = await this.evaluate(this.prisma, this.matching, ref);
+    return decision.status === 'off' ? null : decision;
+  }
+
+  /** Valida solos los pagos de la tienda del contexto que cumplen todo. Devuelve cuántos. */
+  async sweepStore(): Promise<number> {
+    const settings = await this.matching.getSettings();
+    const since = settings.auto_enabled_at;
+    if (!settings.enabled || settings.mode !== 'auto' || !since) return 0;
+    const pending = (await this.matching.loadPendingPayments()).filter(
+      (payment) => payment.source_type === 'order_payment' && payment.registered_at.getTime() >= since.getTime(),
+    );
+    if (!pending.length) return 0;
+    // Primer filtro barato; la decisión completa se toma pago por pago.
+    const best = await this.matching.summarize(pending);
+    let validated = 0;
+    for (const payment of pending) {
+      const candidate = best.get(payment.ref);
+      if (!candidate || candidate.ambiguous || !candidate.trusted || candidate.score < settings.auto_threshold) continue;
+      try {
+        if (await this.validateOne(payment.ref)) validated += 1;
+      } catch (error) {
+        this.logger.error(`PAYVAL_AUTO ${payment.ref} failed: ${(error as Error)?.message}`);
+      }
+    }
+    return validated;
+  }
+
+  /** `true` solo si ESTA llamada validó el pago. */
+  async validateOne(ref: string): Promise<boolean> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return false;
+    const first = await this.evaluate(this.prisma, this.matching, ref);
+    if (first.decision.status !== 'ready' || !first.candidate) return false;
+    const noticeId = first.candidate.notice_id;
+    try {
+      await this.actions.validateAutomatically(ref, noticeId, async (tx) => {
+        // Con la fila de configuración bloqueada, apagar la opción es inmediato:
+        // o espera a esta validación, o esta ya la encuentra apagada.
+        await tx.$queryRaw`SELECT id FROM payment_assistant_settings WHERE store_id = ${storeId} FOR SHARE`;
+        const db = storeScopedTx(tx, storeId);
+        const again = await this.evaluate(db, new PaymentMatchingService(db), ref);
+        if (again.decision.status !== 'ready' || again.candidate?.notice_id !== noticeId) {
+          throw new NoLongerEligible(again.decision.reasons.map((reason) => reason.code).join(','));
+        }
+        return again.candidate;
+      });
+    } catch (error) {
+      // Otra persona, otro servidor u otro pago llegó primero: aquí no se hizo nada.
+      const raced =
+        error instanceof NoLongerEligible ||
+        error instanceof VendixHttpException ||
+        (error as { code?: string } | null)?.code === 'P2002';
+      if (!raced) throw error;
+      this.logger.log(`PAYVAL_AUTO ${ref} skipped: ${(error as Error).message}`);
+      return false;
+    }
+    await this.notify(storeId, first.payment, first.candidate.score);
+    return true;
+  }
+
+  /** Reúne los hechos y decide. `db` es el cliente de la tienda o la transacción acotada a ella. */
+  private async evaluate(db: StorePrismaService, matching: PaymentMatchingService, ref: string): Promise<Evaluation> {
+    const storeId = RequestContextService.getStoreId() as number;
+    const settings = await matching.getSettings();
+    const payment = await matching.loadMatchablePayment(ref);
+    const source = { store_id: storeId, source_type: payment.source_type, source_id: payment.source_id };
+    const { candidates } = await matching.candidatesForPayment(ref);
+    const candidate = candidates[0] ?? null;
+
+    const record = await db.payment_validation_records.findFirst({
+      where: source,
+      select: { status: true, rejected_at: true },
+    });
+    const reserved = await db.bank_payment_notice_uses.findFirst({ where: source, select: { id: true } });
+    const store = await db.store_settings.findFirst({ where: { store_id: storeId }, select: { settings: true } });
+    const inventory = (store?.settings as { inventory?: { pos_stock_scope?: string } } | null)?.inventory;
+    const notice = candidate ? await this.noticeFacts(db, storeId, candidate.notice_id, payment, settings) : null;
+
+    const decision = decideAutoValidation({
+      settings,
+      payment,
+      still_pending: payment.pending_basis && isPendingByRecord(record, payment.resubmitted_at) && !reserved,
+      covers_order: await this.actions.coversOrder(payment, db),
+      register_stock: inventory?.pos_stock_scope === 'register_location',
+      candidates,
+      notice: notice?.notice ?? null,
+      other_payment_same_amount: notice?.other_payment_same_amount ?? false,
+      repeated_notice: notice?.repeated_notice ?? false,
+      notice_released: notice?.notice_released ?? false,
+      receipt: await this.receiptFacts(db, storeId, payment, settings, candidate?.notice_id ?? null),
+    });
+    return { decision, payment, candidate };
+  }
+
+  private async noticeFacts(
+    db: StorePrismaService,
+    storeId: number,
+    noticeId: number,
+    payment: LoadedPayment,
+    settings: ResolvedAssistantSettings,
+  ): Promise<{
+    notice: AutoNotice;
+    other_payment_same_amount: boolean;
+    repeated_notice: boolean;
+    notice_released: boolean;
+  } | null> {
+    const row = await db.bank_payment_notices.findFirst({
+      where: { id: noticeId, store_id: storeId },
+      select: {
+        status: true,
+        parse_status: true,
+        signature_verified: true,
+        forwarder_authorized: true,
+        amount: true,
+        occurred_at: true,
+        destination_account_last4: true,
+      },
+    });
+    if (!row) return null;
+    const repeated = await db.bank_payment_notices.findFirst({
+      where: {
+        store_id: storeId,
+        id: { not: noticeId },
+        status: 'assigned',
+        amount: row.amount,
+        occurred_at: row.occurred_at,
+        destination_account_last4: row.destination_account_last4,
+      },
+      select: { id: true },
+    });
+    const released = await db.payment_validation_events.findFirst({
+      where: { store_id: storeId, action: 'notice_released', payload: { path: ['notice_id'], equals: noticeId } },
+      select: { id: true },
+    });
+    return {
+      notice: {
+        status: String(row.status),
+        parse_status: row.parse_status,
+        signature_verified: row.signature_verified,
+        forwarder_authorized: row.forwarder_authorized,
+        amount: row.amount == null ? null : Number(row.amount),
+      },
+      other_payment_same_amount:
+        !!row.occurred_at && (await this.hasPaidTwin(db, storeId, payment, row.occurred_at, settings)),
+      repeated_notice: !!repeated,
+      notice_released: !!released,
+    };
+  }
+
+  /**
+   * ¿Ya se cobró otra transferencia del mismo valor a la que este aviso también
+   * le sirve, sin un aviso propio? Pasa al registrar el pago en la orden o al
+   * validar a mano sin enlazar el aviso: ese aviso no puede validar un segundo pago.
+   */
+  private async hasPaidTwin(
+    db: StorePrismaService,
+    storeId: number,
+    payment: LoadedPayment,
+    occurredAt: Date,
+    settings: ResolvedAssistantSettings,
+  ): Promise<boolean> {
+    const at = occurredAt.getTime();
+    const from = new Date(at - Math.max(settings.window_after_minutes, settings.pos_window_minutes) * 60_000);
+    const to = new Date(at + Math.max(settings.window_before_minutes, settings.pos_window_minutes) * 60_000);
+    const paid = await db.payments.findMany({
+      where: {
+        id: { not: payment.source_id },
+        amount: payment.amount,
+        state: { in: PAID_STATES as any },
+        created_at: { gte: from, lte: to },
+        orders: { store_id: storeId },
+        store_payment_method: { system_payment_method: { type: 'bank_transfer' } },
+      },
+      select: { id: true, created_at: true, bank_account_id: true, orders: { select: { channel: true } } },
+    });
+    const twins = paid.filter(
+      (other) =>
+        (other.bank_account_id == null || other.bank_account_id === payment.bank_account_id) &&
+        withinWindow({ registered_at: other.created_at ?? occurredAt, channel: other.orders?.channel ?? null }, occurredAt, settings),
+    );
+    const requests = await db.payment_requests.findMany({
+      where: {
+        store_id: storeId,
+        amount: payment.amount,
+        status: 'paid',
+        transfer_submitted_at: { gte: from, lte: to },
+      },
+      select: { id: true },
+    });
+    if (!twins.length && !requests.length) return false;
+    const uses = await db.bank_payment_notice_uses.findMany({
+      where: {
+        store_id: storeId,
+        OR: [
+          { source_type: 'order_payment', source_id: { in: twins.map((row) => row.id) } },
+          { source_type: 'payment_request', source_id: { in: requests.map((row) => row.id) } },
+        ],
+      },
+      select: { id: true },
+    });
+    return uses.length < twins.length + requests.length;
+  }
+
+  private async receiptFacts(
+    db: StorePrismaService,
+    storeId: number,
+    payment: LoadedPayment,
+    settings: ResolvedAssistantSettings,
+    noticeId: number | null,
+  ) {
+    const row =
+      payment.source_type === 'order_payment'
+        ? await db.payments.findFirst({
+            where: { id: payment.source_id, orders: { store_id: storeId } },
+            select: { receipt_s3_key: true },
+          })
+        : null;
+    const uploadedAt = payment.resubmitted_at ?? payment.registered_at;
+    const rows = row?.receipt_s3_key
+      ? ((await db.payment_ai_analyses.findMany({
+          where: {
+            store_id: storeId,
+            source_type: payment.source_type,
+            source_id: payment.source_id,
+            kind: { in: ['receipt_read', 'classification'] },
+            created_at: { gte: uploadedAt },
+          },
+          select: {
+            kind: true, status: true, attempts: true, notice_id: true, manual: true,
+            verdict: true, result: true, created_at: true, updated_at: true,
+          },
+          orderBy: { id: 'desc' },
+        })) as unknown as AnalysisFact[])
+      : [];
+    return checkReceipt({
+      has_receipt: !!row?.receipt_s3_key,
+      ai_enabled: settings.ai_enabled,
+      uploaded_at: uploadedAt,
+      payment_amount: payment.amount,
+      notice_id: noticeId,
+      rows,
+      now: Date.now(),
+    });
+  }
+
+  /** Aviso en la app por cada pago validado solo. Si falla, el pago ya quedó validado. */
+  private async notify(storeId: number, payment: LoadedPayment, score: number): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: payment.order_id as number },
+        select: { order_number: true },
+      });
+      const amount = `$${payment.amount.toLocaleString('es-CO')}`;
+      await this.notifications.createAndBroadcast(
+        storeId,
+        'payment_auto_validated',
+        'El asistente validó un pago',
+        `El asistente validó el pago de ${amount} de la orden #${order?.order_number ?? payment.order_id}, con puntaje ${score}. Revísalo: esta función está en pruebas.`,
+        { ref: payment.ref, route: `/admin/payments/detail/${payment.ref}` },
+      );
+    } catch (error) {
+      this.logger.warn(`PAYVAL_AUTO notification failed ref=${payment.ref}: ${(error as Error)?.message}`);
+    }
+  }
+}

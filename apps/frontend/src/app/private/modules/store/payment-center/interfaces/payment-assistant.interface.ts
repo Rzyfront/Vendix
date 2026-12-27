@@ -22,6 +22,8 @@ export interface AssistantModeOption {
   value: AssistantMode;
   label: string;
   available: boolean;
+  /** «En pruebas»: works, but may be wrong (QUI-1449). */
+  testing?: boolean;
   reason?: string;
 }
 
@@ -56,6 +58,8 @@ export interface AssistantSettings {
   supported_banks: AssistantSupportedBank[];
   ai: { available: boolean; enabled: boolean };
   mode_options: AssistantModeOption[];
+  /** Who turned the automatic validation on and when; null while it is off. */
+  auto?: { enabled_at: string | null; enabled_by: string | null } | null;
   limits: AssistantLimits;
 }
 
@@ -64,6 +68,9 @@ export type AssistantSettingsUpdate = Partial<{
   notices_email_enabled: boolean;
   /** QUI-1197 F4 · «Mejorar precisión con IA». */
   ai_enabled: boolean;
+  mode: AssistantMode;
+  /** Required to turn the automatic validation on. */
+  acknowledge_auto_risk: boolean;
   window_before_minutes: number;
   window_after_minutes: number;
   pos_window_minutes: number;

@@ -31,7 +31,7 @@
           <h2 class="text-base font-semibold text-text-primary">Asistente de validación</h2>
           <p class="mt-1 text-sm text-text-secondary">
             Cruza cada transferencia por validar con el aviso que te envía tu banco y te muestra un puntaje con su
-            explicación. Una persona sigue validando cada pago. Apagado, el módulo Pagos funciona igual, con
+            explicación. Una persona valida cada pago, salvo que actives la validación automática. Apagado, el módulo Pagos funciona igual, con
             validación manual.
           </p>
         </div>
@@ -65,7 +65,7 @@
             El correo original se guarda máximo 90 días para revisión.
           </li>
           <li>Nunca pedimos claves del banco ni vemos tus saldos.</li>
-          <li>La validación automática, cuando esté disponible, será responsabilidad de quien la active.</li>
+          <li>La validación automática está en pruebas y es responsabilidad de quien la activa.</li>
         </ul>
       </details>
     </app-card>
@@ -277,34 +277,50 @@
 
           <div>
             <h3 class="text-sm font-semibold text-text-primary">Modo de validación</h3>
-            <ul class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2" aria-label="Modos de validación">
+            <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2" role="group" aria-label="Modos de validación">
               @for (option of s.mode_options; track option.value) {
-                <li
+                <button
+                  type="button"
+                  [attr.aria-pressed]="s.mode === option.value"
+                  [disabled]="!canPickMode(option)"
+                  (click)="selectMode(option.value)"
                   [class]="
-                    'rounded-xl border p-3 ' +
+                    'min-h-11 rounded-xl border p-3 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ' +
                     (s.mode === option.value ? 'border-primary bg-primary/5' : 'border-border') +
-                    (option.available ? '' : ' opacity-60')
+                    (canPickMode(option) ? ' hover:border-primary' : ' cursor-not-allowed') +
+                    (canPickMode(option) || s.mode === option.value ? '' : ' opacity-60')
                   "
                 >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-sm font-semibold">{{ option.value === 'indicator' ? 'Solo indicador' : 'Validación automática' }}</span>
+                  <span class="flex flex-wrap items-center gap-2">
+                    <span class="text-sm font-semibold text-text-primary">{{ option.value === 'indicator' ? 'Solo indicador' : 'Validación automática' }}</span>
+                    @if (option.testing) {
+                      <app-badge variant="warning" size="sm">En pruebas</app-badge>
+                    }
                     @if (s.mode === option.value) {
                       <app-badge variant="primary" size="sm">Activo</app-badge>
-                    } @else if (!option.available) {
-                      <app-badge variant="neutral" size="sm">Disponible pronto</app-badge>
                     }
-                  </div>
-                  <p class="mt-1 text-xs text-text-secondary">
+                  </span>
+                  <span class="mt-1 block text-xs text-text-secondary">
                     @if (option.value === 'indicator') {
                       El asistente muestra el puntaje y la explicación; una persona valida cada pago.
                     } @else {
-                      Validará solo los pagos con aviso auténtico, valor exacto, un único candidato y puntaje sobre el
-                      umbral, bajo el tope de valor.
+                      Valida solo las transferencias con aviso auténtico del banco, valor exacto, tu cuenta de destino, un
+                      único pago que coincide, sin alertas en el comprobante, con puntaje desde el umbral y dentro del tope.
                     }
-                  </p>
-                </li>
+                  </span>
+                </button>
               }
-            </ul>
+            </div>
+            <div class="mt-3">
+              <app-alert-banner variant="warning" icon="alert-triangle">
+                Esta función está en pruebas y puede equivocarse. Actívala solo si vas a revisar los pagos que valide.
+              </app-alert-banner>
+            </div>
+            @if (autoActiveText(); as text) {
+              <p class="mt-2 text-xs text-text-secondary">{{ text }}</p>
+            } @else if (!s.enabled) {
+              <p class="mt-2 text-xs text-text-secondary">Para elegir la validación automática, enciende primero el asistente.</p>
+            }
             <div class="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
               <app-input
                 label="Umbral de autovalidación"
@@ -324,7 +340,7 @@
               />
             </div>
             <p class="mt-2 text-xs text-text-secondary">
-              El umbral y el tope quedan guardados para cuando la validación automática esté disponible.
+              El umbral y el tope solo se usan con la validación automática. Lo que no cumpla queda «Por validar».
             </p>
           </div>
         }

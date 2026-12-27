@@ -9107,7 +9107,9 @@ export const ErrorCodes = {
   PAYVAL_PAYMENT_ALREADY_HAS_NOTICE: { code: 'PAYVAL_PAYMENT_ALREADY_HAS_NOTICE', httpStatus: 409, devMessage: 'Este pago ya tiene un aviso del banco asignado.' },
   PAYVAL_NOTICE_NOT_USABLE: { code: 'PAYVAL_NOTICE_NOT_USABLE', httpStatus: 409, devMessage: 'Este aviso no se puede usar para validar (descartado o sin datos).' },
   PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso no es confiable o no se pudo leer con seguridad: confirma que verificaste el pago en tu banco para usarlo.' },
-  PAYVAL_MODE_UNAVAILABLE: { code: 'PAYVAL_MODE_UNAVAILABLE', httpStatus: 409, devMessage: 'La validación automática estará disponible en una próxima versión.' },
+  // QUI-1449 — validación automática (en pruebas).
+  PAYVAL_AUTO_ACK_REQUIRED: { code: 'PAYVAL_AUTO_ACK_REQUIRED', httpStatus: 409, devMessage: 'Confirma que entiendes el riesgo antes de activar la validación automática.' },
+  PAYVAL_AUTO_REQUIRES_ASSISTANT: { code: 'PAYVAL_AUTO_REQUIRES_ASSISTANT', httpStatus: 409, devMessage: 'Activa el asistente de validación antes de elegir la validación automática.' },
   PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },
   PAYVAL_SETTINGS_INVALID: { code: 'PAYVAL_SETTINGS_INVALID', httpStatus: 400, devMessage: 'La configuración del asistente tiene un valor fuera de rango.' },
   PAYVAL_BANK_ACCOUNT_INVALID: { code: 'PAYVAL_BANK_ACCOUNT_INVALID', httpStatus: 400, devMessage: 'Elige cuentas bancarias activas de la tienda.' },

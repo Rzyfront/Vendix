@@ -27,7 +27,6 @@ import {
   PaymentHistoryItem,
   ScoreItemState,
   UNTRUSTED_WHY,
-  VALIDATION_LABELS,
   VALIDATION_VARIANTS,
   bankLabel,
   historyLabel,
@@ -41,7 +40,7 @@ import { PaymentCenterService } from '../../services/payment-center.service';
 import { ReceiptViewerComponent } from '../../components/receipt-viewer/receipt-viewer.component';
 import { PaymentReceiptUploadComponent } from '../../components/payment-receipt-upload/payment-receipt-upload.component';
 import { ReceiptAiReadingComponent } from '../../components/receipt-ai-reading/receipt-ai-reading.component';
-import { bankAccountLabel, channelLabel, methodLabel, stateLabel, stateVariant } from '../../utils/payment-center-view.util';
+import { bankAccountLabel, channelLabel, methodLabel, stateLabel, stateVariant, validationLabel } from '../../utils/payment-center-view.util';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
@@ -169,7 +168,7 @@ export class PaymentDetailPageComponent implements OnInit {
   });
   readonly validationLabel = computed(() => {
     const d = this.detail();
-    return d ? VALIDATION_LABELS[d.validation_state] : '';
+    return d ? validationLabel(d) : '';
   });
   readonly validationVariant = computed(() => {
     const d = this.detail();

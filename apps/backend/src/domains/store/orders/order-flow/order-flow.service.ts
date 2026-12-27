@@ -4748,20 +4748,28 @@ export class OrderFlowService {
    * `manualValidation` permite confirmar un pago de confirmación manual
    * (transferencia con comprobante) que una persona con
    * `store:payments:validate` ya verificó. Sin estas opciones el
-   * comportamiento es el de siempre. El resto del flujo (historial, cupón,
+   * comportamiento es el de siempre. `automatic` (QUI-1449) es esa misma
+   * validación hecha por el asistente: sin persona no hay sesión de caja propia
+   * y `guard` vuelve a comprobar todo DENTRO de la transacción, con la orden y
+   * sus pagos bloqueados; si lanza, no se confirma nada. El resto del flujo (historial, cupón,
    * saldo, `payment.received` → contabilidad/cartera/notificaciones, venta
    * POS, `order.status_changed`) es el mismo para todos los llamadores.
    */
   async confirmPayment(
     orderId: number,
-    opts?: { source?: OrderEventSource; paymentId?: number; manualValidation?: boolean },
+    opts?: {
+      source?: OrderEventSource;
+      paymentId?: number;
+      manualValidation?: boolean;
+      automatic?: { guard: (tx: Prisma.TransactionClient) => Promise<void> };
+    },
   ) {
     const initial = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(initial);
     // QUI-1197: validar una transferencia desde Pagos es cobrar como en
     // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
     // valida debe tener SU sesión abierta), antes de cualquier claim.
-    if (opts?.manualValidation) {
+    if (opts?.manualValidation && !opts.automatic) {
       await this.sessionsService.assertSessionForSales(RequestContextService.getUserId());
     }
     const afterCommit: Array<() => Promise<void>> = [];
@@ -4866,6 +4874,7 @@ export class OrderFlowService {
           settledPaymentDecimal(pendingPayment).toNumber(),
         );
       }
+      if (pendingPayment && opts?.automatic) await opts.automatic.guard(tx);
       if (pendingPayment) {
         const collectorId = currentCollectorUserId();
         const flipped = await tx.payments.updateMany({

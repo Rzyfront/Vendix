@@ -33,7 +33,8 @@ const toIso = (v: unknown): string | null =>
 
 /**
  * Configuración del asistente de validación (S5, S9, S10, S11). Todo apagado
- * por defecto (D12): el modo automático se rechaza con 409; la IA es opcional (F4).
+ * por defecto (D12). El modo automático está en pruebas: activarlo exige aceptar
+ * el riesgo y guarda quién y cuándo (QUI-1449); la IA es opcional (F4).
  */
 @Injectable()
 export class PaymentAssistantSettingsService {
@@ -81,6 +82,7 @@ export class PaymentAssistantSettingsService {
       amount_tolerance_pct: Number(row.amount_tolerance_pct),
       auto_threshold: row.auto_threshold,
       auto_max_amount: Number(row.auto_max_amount),
+      auto_enabled_at: row.auto_enabled_at ?? null,
       mailbox_local_part: row.mailbox_local_part ?? null,
       mailbox_domain: row.mailbox_domain ?? null,
       authorized_forwarder_email: row.authorized_forwarder_email ?? null,
@@ -129,15 +131,51 @@ export class PaymentAssistantSettingsService {
         {
           value: 'auto',
           label: 'Automático',
-          available: false,
-          reason: 'Disponible en una próxima versión.',
+          available: true,
+          testing: true,
         },
       ],
+      auto: s.mode === 'auto'
+        ? { enabled_at: toIso(s.auto_enabled_at), enabled_by: await this.userName(row?.auto_enabled_by_user_id) }
+        : null,
       limits: ASSISTANT_LIMITS,
     };
   }
 
+  private async userName(id: number | null | undefined): Promise<string | null> {
+    if (!id) return null;
+    const [user] = await this.prisma.users.findMany({
+      where: { id: { in: [id] } },
+      select: { first_name: true, last_name: true },
+    });
+    return [user?.first_name, user?.last_name].filter(Boolean).join(' ').trim() || null;
+  }
+
   // ==================== UPDATE ====================
+
+  /**
+   * QUI-1449 — cambio de modo. Activar exige el asistente encendido y aceptar
+   * el riesgo; la fecha marca desde qué pagos aplica. Apagar el asistente
+   * también apaga el modo automático: volver a encenderlo pide confirmar otra vez.
+   */
+  private modeChange(dto: UpdateAssistantSettingsDto, before: ResolvedAssistantSettings): Record<string, unknown> {
+    const enabled = dto.enabled ?? before.enabled;
+    if (dto.mode === 'auto' && !enabled) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_AUTO_REQUIRES_ASSISTANT);
+    }
+    if (dto.mode === 'auto' && before.mode !== 'auto') {
+      if (dto.acknowledge_auto_risk !== true) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_AUTO_ACK_REQUIRED);
+      }
+      return {
+        mode: 'auto',
+        auto_enabled_at: new Date(),
+        auto_enabled_by_user_id: RequestContextService.getUserId() ?? null,
+      };
+    }
+    if (!enabled && before.mode === 'auto') return { mode: 'indicator' };
+    return dto.mode !== undefined ? { mode: dto.mode } : {};
+  }
 
   private assertRange(value: number | undefined, min: number, max: number): void {
     if (value === undefined) return;
@@ -155,8 +193,6 @@ export class PaymentAssistantSettingsService {
     this.assertRange(dto.amount_tolerance_pct, 0, L.max_amount_tolerance_pct);
     this.assertRange(dto.auto_threshold, L.min_auto_threshold, L.max_auto_threshold);
     this.assertRange(dto.auto_max_amount, 0, Number.MAX_SAFE_INTEGER);
-    // D12: opciones que aún no existen se rechazan en vez de guardarse sin efecto.
-    if (dto.mode === 'auto') throw new VendixHttpException(ErrorCodes.PAYVAL_MODE_UNAVAILABLE);
     // QUI-1197 F4 (H13): `ai_enabled` ya se acepta; PAYVAL_AI_UNAVAILABLE queda definido pero sin uso.
   }
 
@@ -208,6 +244,7 @@ export class PaymentAssistantSettingsService {
       amount_tolerance_pct: s.amount_tolerance_pct,
       auto_threshold: s.auto_threshold,
       auto_max_amount: s.auto_max_amount,
+      auto_enabled_at: toIso(s.auto_enabled_at),
       authorized_forwarder_email: s.authorized_forwarder_email,
       destination_bank_account_ids: s.destination_bank_account_ids,
       has_mailbox: !!s.mailbox_local_part,
@@ -225,9 +262,9 @@ export class PaymentAssistantSettingsService {
     const current = await this.loadRow(storeId);
     const before = this.resolve(current);
 
-    const data: Record<string, unknown> = {};
+    const data: Record<string, unknown> = this.modeChange(dto, before);
     for (const key of [
-      'enabled', 'notices_email_enabled', 'mode', 'window_before_minutes', 'window_after_minutes',
+      'enabled', 'notices_email_enabled', 'window_before_minutes', 'window_after_minutes',
       'pos_window_minutes', 'amount_tolerance_abs', 'amount_tolerance_pct', 'auto_threshold',
       'auto_max_amount', 'authorized_forwarder_email',
     ] as const) {

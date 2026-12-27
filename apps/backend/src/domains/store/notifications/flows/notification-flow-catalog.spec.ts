@@ -287,7 +287,7 @@ describe('notification flow catalog', () => {
       // QUI-1220: + crm_opportunity_assigned.
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
-      expect(enumTypes.length).toBe(119);
+      expect(enumTypes.length).toBe(120);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -501,7 +501,8 @@ describe('notification flow catalog', () => {
       // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
       // plus «Enviar cada cierre» of the cash registers (QUI-1379).
       // plus the change proposed by an external AI (QUI-1385).
-      expect(adminFlows).toHaveLength(128);
+      // plus each payment the assistant validates alone (QUI-1449).
+      expect(adminFlows).toHaveLength(129);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -692,7 +693,9 @@ describe('notification flow catalog', () => {
       'order_awaiting_carrier', 'scheduled_order_reminder',
       'payment_received', 'payment_receipt_submitted', 'payment_late',
       // QUI-1197 F4 already sends it from develop: not a new notice, it starts on.
-      'payment_receipt_suspicious', 'kitchen_ticket_ready',
+      'payment_receipt_suspicious',
+      // QUI-1449: it only exists in stores that turned the automatic validation on.
+      'payment_auto_validated', 'kitchen_ticket_ready',
       'table_call_waiter', 'table_request_bill', 'table_request_split', 'qr_table_scan',
       'table_payment_pending', 'table_payment_confirmed', 'table_item_added', 'table_guest_count',
       'customer_queue_new', 'customer_queue_selected', 'customer_queue_consumed',

@@ -3,6 +3,7 @@ import { PaymentCenterQueryService } from './payment-center-query.service';
 
 // Se mockea la clase de conciliación: aquí solo importa su contrato.
 jest.mock('./payment-matching.service', () => ({ PaymentMatchingService: class {} }));
+jest.mock('../auto/payment-auto-validation.service', () => ({ PaymentAutoValidationService: class {} }));
 
 const STORE_ID = 7;
 
@@ -12,6 +13,7 @@ describe('PaymentCenterQueryService', () => {
   let prisma: any;
   let matching: { summarize: jest.Mock; getSettings: jest.Mock };
   let s3: { getPresignedUrl: jest.Mock };
+  let auto: { explain: jest.Mock };
 
   const run = <T>(fn: () => Promise<T>) =>
     RequestContextService.run({ store_id: STORE_ID, organization_id: 1, user_id: 9, is_super_admin: false, is_owner: true }, fn);
@@ -63,7 +65,8 @@ describe('PaymentCenterQueryService', () => {
       getSettings: jest.fn().mockResolvedValue({ enabled: false }),
     };
     s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://signed.example/receipt') };
-    service = new PaymentCenterQueryService(prisma, matching as any, s3 as any);
+    auto = { explain: jest.fn().mockResolvedValue(null) };
+    service = new PaymentCenterQueryService(prisma, matching as any, s3 as any, auto as any);
   });
 
   describe('list', () => {
@@ -87,6 +90,7 @@ describe('PaymentCenterQueryService', () => {
           date_to: '2027-03-31',
           state: ['pending', 'succeeded'],
           validation_state: ['pending'],
+          validation_source: ['assistant'],
           method_type: ['bank_transfer'],
           bank_account_id: [2, 4],
           source: ['order_payment', 'payment_request'],
@@ -104,7 +108,7 @@ describe('PaymentCenterQueryService', () => {
       const { sql, values } = dataQuery();
       expect(sql).toMatch(/u\.effective_at >= \$\d+/);
       expect(sql).toMatch(/u\.effective_at <= \$\d+/);
-      for (const col of ['u.state IN', 'u.validation_state IN', 'u.method_type IN', 'u.bank_account_id IN', 'u.source_type IN', 'u.channel IN', 'u.has_receipt =', 'u.amount >=', 'u.amount <=']) {
+      for (const col of ['u.state IN', 'u.validation_state IN', 'u.validation_source IN', 'u.method_type IN', 'u.bank_account_id IN', 'u.source_type IN', 'u.channel IN', 'u.has_receipt =', 'u.amount >=', 'u.amount <=']) {
         expect(sql).toContain(col);
       }
       expect(sql).toMatch(/ORDER BY u\.amount ASC, u\.source_type ASC, u\.source_id ASC LIMIT \$\d+ OFFSET \$\d+/);
@@ -306,6 +310,18 @@ describe('PaymentCenterQueryService', () => {
     it('rechaza una referencia inválida con 400', async () => {
       await expect(run(() => service.detail('foo:1'))).rejects.toMatchObject({ errorCode: 'PAYVAL_INVALID_REF' });
       expect(raw.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1449: dice por qué un pago pendiente no se validó solo, y si no se puede calcular el detalle igual se muestra', async () => {
+      raw.$queryRaw.mockResolvedValue([orderRow()]);
+      const decision = { status: 'blocked', reasons: [{ code: 'above_cap', text: 'El valor supera el tope.' }] };
+      auto.explain.mockResolvedValueOnce(decision).mockRejectedValueOnce(new Error('x'));
+      expect((await run(() => service.detail('order_payment:11'))).auto_validation).toEqual(decision);
+      expect((await run(() => service.detail('order_payment:11'))).auto_validation).toBeNull();
+      auto.explain.mockClear();
+      raw.$queryRaw.mockResolvedValue([orderRow({ validation_state: 'validated', validation_source: 'assistant' })]);
+      expect(await run(() => service.detail('order_payment:11'))).toMatchObject({ validation_source: 'assistant', auto_validation: null });
+      expect(auto.explain).not.toHaveBeenCalled();
     });
 
     it('404 cuando el pago no es de la tienda', async () => {

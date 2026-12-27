@@ -75,7 +75,7 @@ describe('PaymentAssistantSettingsService', () => {
   });
 
   describe('get', () => {
-    it('sin fila devuelve los defaults del ticket, todo apagado, IA disponible pero apagada y modo automático no disponible', async () => {
+    it('sin fila devuelve los defaults del ticket, todo apagado, IA y modo automático disponibles pero apagados', async () => {
       const out: any = await run(() => service.get());
       expect(out).toMatchObject({
         exists: false,
@@ -93,8 +93,9 @@ describe('PaymentAssistantSettingsService', () => {
       });
       expect(out.mode_options).toEqual([
         { value: 'indicator', label: 'Solo indicador', available: true },
-        expect.objectContaining({ value: 'auto', available: false }),
+        { value: 'auto', label: 'Automático', available: true, testing: true },
       ]);
+      expect(out.auto).toBeNull();
       expect(out.supported_banks).toEqual(expect.arrayContaining([{ key: 'bancolombia', name: 'Bancolombia', status: 'active' }]));
       expect(JSON.stringify(out.supported_banks)).not.toContain('sender_domains');
       expect(settingsDb.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: STORE_ID } }));
@@ -139,10 +140,50 @@ describe('PaymentAssistantSettingsService', () => {
       expect(db.$transaction).not.toHaveBeenCalled();
     });
 
-    it('rechaza el modo automático con 409 sin guardar nada (D12)', async () => {
-      await expect(run(() => service.update({ mode: 'auto' }))).rejects.toMatchObject({ errorCode: 'PAYVAL_MODE_UNAVAILABLE' });
-      expect(db.$transaction).not.toHaveBeenCalled();
-      expect(audit.log).not.toHaveBeenCalled();
+    describe('validación automática (QUI-1449)', () => {
+      const saved = () => settingsDb.upsert.mock.calls[0][0].update;
+
+      it('sin aceptar el riesgo, o con el asistente apagado, no guarda nada', async () => {
+        settingsDb.findFirst.mockResolvedValue(row());
+        await expect(run(() => service.update({ mode: 'auto' }))).rejects.toMatchObject({ errorCode: 'PAYVAL_AUTO_ACK_REQUIRED' });
+        settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
+        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
+          errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
+        });
+        expect(db.$transaction).not.toHaveBeenCalled();
+        expect(audit.log).not.toHaveBeenCalled();
+      });
+
+      it('al activarla guarda quién y cuándo, y la pantalla los recibe', async () => {
+        const at = new Date('2027-06-01T10:00:00Z');
+        settingsDb.findFirst
+          .mockResolvedValueOnce(row())
+          .mockResolvedValue(row({ mode: 'auto', auto_enabled_at: at, auto_enabled_by_user_id: USER_ID }));
+        db.users = { findMany: jest.fn().mockResolvedValue([{ first_name: 'Ana', last_name: 'Prueba' }]) };
+        const out: any = await run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }));
+        expect(saved()).toMatchObject({ mode: 'auto', auto_enabled_at: expect.any(Date), auto_enabled_by_user_id: USER_ID });
+        expect(saved()).not.toHaveProperty('acknowledge_auto_risk');
+        expect(out.auto).toEqual({ enabled_at: at.toISOString(), enabled_by: 'Ana Prueba' });
+        expect(audit.log).toHaveBeenCalledWith(
+          expect.objectContaining({ oldValues: expect.objectContaining({ mode: 'indicator' }), newValues: expect.objectContaining({ mode: 'auto' }) }),
+        );
+      });
+
+      it('guardar otros ajustes con ella activa no cambia la fecha de activación', async () => {
+        settingsDb.findFirst.mockResolvedValue(row({ mode: 'auto', auto_enabled_at: new Date() }));
+        await run(() => service.update({ mode: 'auto', auto_threshold: 90 }));
+        expect(saved()).toMatchObject({ mode: 'auto', auto_threshold: 90 });
+        expect(saved()).not.toHaveProperty('auto_enabled_at');
+      });
+
+      it.each([
+        ['elegir solo indicador', { mode: 'indicator' as const }],
+        ['apagar el asistente', { enabled: false }],
+      ])('se apaga sin confirmación: %s', async (_name, dto) => {
+        settingsDb.findFirst.mockResolvedValue(row({ mode: 'auto', auto_enabled_at: new Date() }));
+        await run(() => service.update(dto));
+        expect(saved()).toMatchObject({ mode: 'indicator' });
+      });
     });
 
     it('QUI-1197 F4: acepta ai_enabled true y lo guarda y audita; get() lo refleja', async () => {
