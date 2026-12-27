@@ -6495,6 +6495,36 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid advance status transition',
   },
+  ADV_CHANGED_001: {
+    code: 'ADV_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  },
+  ADV_CANCEL_OTHER_STORE_001: {
+    code: 'ADV_CANCEL_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
+  },
+  ADV_PAYMENT_OTHER_STORE_001: {
+    code: 'ADV_PAYMENT_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto se entregó en otra tienda con su propia contabilidad. Recibe este efectivo desde esa tienda para que entre a su caja.',
+  },
+  PAYROLL_ADVANCE_CHANGED_001: {
+    code: 'PAYROLL_ADVANCE_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Un adelanto cambió mientras se calculaba la nómina. Vuelve a calcularla.',
+  },
+  ADV_ALREADY_CANCELLED_001: {
+    code: 'ADV_ALREADY_CANCELLED_001',
+    httpStatus: 409,
+    devMessage:
+      'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
+  },
   ADV_VALIDATE_001: {
     code: 'ADV_VALIDATE_001',
     httpStatus: 400,
@@ -6514,6 +6544,12 @@ export const ErrorCodes = {
     code: 'ADV_INSTALLMENT_002',
     httpStatus: 400,
     devMessage: 'Installment already paid',
+  },
+  ADV_INSTALLMENT_003: {
+    code: 'ADV_INSTALLMENT_003',
+    httpStatus: 400,
+    devMessage:
+      'Esta cuota está cancelada. Registra el dinero como un pago del adelanto.',
   },
 
   // ===== BANK RECONCILIATION =====
@@ -11241,7 +11277,7 @@ export const ErrorCodes = {
   EXPENSE_PAY_BANK_ACCOUNT_REQUIRED: {
     code: 'EXPENSE_PAY_BANK_ACCOUNT_REQUIRED',
     httpStatus: 400,
-    devMessage: 'Elige la cuenta bancaria de la que salió el dinero.',
+    devMessage: 'Elige la cuenta bancaria del pago.',
   },
   EXPENSE_PAY_BANK_ACCOUNT_INVALID: {
     code: 'EXPENSE_PAY_BANK_ACCOUNT_INVALID',

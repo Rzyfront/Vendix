@@ -100,10 +100,14 @@ export class ExpensesService {
     );
   }
 
-  refundExpense(id: number, reason: string): Observable<ApiResponse<Expense>> {
+  refundExpense(
+    id: number,
+    reason: string,
+    cash_session_id?: number,
+  ): Observable<ApiResponse<Expense>> {
     return this.http.post<ApiResponse<Expense>>(
       this.getApiUrl(`${id}/refund`),
-      { reason },
+      { reason, ...(cash_session_id && { cash_session_id }) },
     );
   }
 

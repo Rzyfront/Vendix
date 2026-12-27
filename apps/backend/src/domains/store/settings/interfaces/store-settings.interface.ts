@@ -1456,6 +1456,11 @@ export interface RestaurantSettings {
    */
   kds_voice_enabled?: boolean;
   /**
+   * QUI-1457 — the KDS asks for confirmation before «Iniciar» and «Listo»
+   * (absent/null => ON). Read via `kitchen-fire/kitchen-mode.util.ts`.
+   */
+  kds_confirm_status_change?: boolean;
+  /**
    * QUI-1278 — «Enviar al KDS productos que no se preparan» (absent/null =>
    * 'off'). `selected`: only products marked «Sí»; `all`: every physical
    * product unless it is marked «No». Read only via

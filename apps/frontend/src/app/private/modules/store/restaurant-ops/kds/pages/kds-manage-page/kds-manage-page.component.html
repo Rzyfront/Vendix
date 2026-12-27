@@ -134,6 +134,36 @@
       </div>
     </app-card>
 
+    <!-- ── Confirmar cambios de estado (QUI-1457) ──────────────────────
+         Es de la TIENDA: aplica en todas sus pantallas de cocina, sin recargar. -->
+    @if (isVirtualKitchen()) {
+      <app-card title="Confirmar cambios de estado" [responsive]="true">
+        <p class="display-hint">
+          Al tocar «Iniciar» o «Listo» se abre una ventana para revisar el ticket
+          antes de cambiarlo. Apagado, el ticket cambia con un solo toque. Aplica en
+          todas las pantallas de cocina de la tienda.
+        </p>
+        <ul class="display-list">
+          <li class="display-row">
+            <span class="display-name">Pedir confirmación al cambiar el estado de un ticket</span>
+            <app-toggle
+              [checked]="confirmSwitch()"
+              [disabled]="!canConfigureVoice() || savingConfirm()"
+              ariaLabel="Pedir confirmación al cambiar el estado de un ticket"
+              (changed)="setConfirmStatusChange($event)"
+            ></app-toggle>
+          </li>
+        </ul>
+        <p class="display-hint mt-2">
+          Ejemplo: tocas «Listo» en la Mesa 12, marcas 2 de sus 3 platos y confirmas.
+          Esos 2 quedan listos y el otro sigue en preparación.
+        </p>
+        @if (!canConfigureVoice()) {
+          <p class="display-hint">Solo un encargado puede cambiar este ajuste.</p>
+        }
+      </app-card>
+    }
+
     <!-- ── Voz del tablero (QUI-1272 / QUI-1298) ───────────────────────
          El primer interruptor es de la TIENDA («la tienda quiere voz en su KDS»);
          el modo, la voz y el volumen son preferencia de ESTA pantalla. -->
