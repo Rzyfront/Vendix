@@ -1,6 +1,6 @@
 """El mismo tiquete impreso desde el navegador y por Vendix Print, medido punto a punto.
 
-La referencia es Edge con la hoja tal como la arma Vendix, en un rollo de 80 × 297 mm:
+La referencia es Edge con la hoja tal como la arma Vendix, en un rollo de 80 mm:
 lo que sale con el cuadro de imprimir. Contra ella se miden el envío directo a 203 dpi
 (576 puntos) y a 180 dpi (512), y el envío por un controlador.
 """
@@ -8,6 +8,7 @@ lo que sale con el cuadro de imprimir. Contra ella se miden el envío directo a 
 import base64
 import pathlib
 import re
+import shutil
 import subprocess
 
 import pypdfium2
@@ -50,13 +51,14 @@ def template(html):
 
 
 def browser(html, folder):
-    """Lo que imprime el navegador en un rollo de 80 × 297 mm."""
+    """Lo que imprime el navegador en un rollo de 80 mm, largo para que quepa en una hoja."""
     source, out = folder / "navegador.html", folder / "navegador.pdf"
     # «80mm auto» no es una medida válida: el navegador usa el papel de la impresora.
-    source.write_text(html.replace("size: 80mm auto;", f"size: {PAPER}mm 297mm;"), "utf-8")
+    source.write_text(html.replace("size: 80mm auto;", f"size: {PAPER}mm 900mm;"), "utf-8")
     command = [EDGE, "--headless", "--disable-gpu", "--no-first-run", "--no-pdf-header-footer"]
     command += [f"--user-data-dir={folder / 'edge'}", f"--print-to-pdf={out}", source.as_uri()]
     subprocess.run(command, check=True, timeout=90)
+    shutil.rmtree(folder / "edge", ignore_errors=True)
     return out.read_bytes()
 
 
