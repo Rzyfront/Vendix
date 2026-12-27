@@ -138,9 +138,9 @@
 **/data-collection/utils/template-json.contract.spec.ts
 **/dian-config/dian-axis-detail.component.inheritance.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
-**/dispatch-note-list/dispatch-note-list.import.spec.ts
 **/dian-config/dian-config-wizard.component.inheritance.spec.ts
 **/dian-test-set-panel/dian-test-set-panel.component.spec.ts
+**/dispatch-note-list/dispatch-note-list.import.spec.ts
 **/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/item-picker-step.component.import-run.spec.ts
@@ -150,6 +150,7 @@
 **/dispatch-notes/utils/receipt-in-progress.util.spec.ts
 **/dispatch-ticket/services/dispatch-ticket-print.service.spec.ts
 **/documents/pages/templates-editor/templates-editor-page.component.spec.ts
+**/dynamic-hero-carousel/dynamic-hero-carousel.component.spec.ts
 **/ecommerce/components/cart-bar/cart-bar.component.spec.ts
 **/ecommerce/components/checkout-cross-sell-panel/checkout-cross-sell-panel.component.spec.ts
 **/ecommerce/components/guest-checkout-data-modal/guest-checkout-data-modal.component.spec.ts
