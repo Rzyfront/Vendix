@@ -21,6 +21,8 @@ type GateOrder = Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'refun
   id: number;
   state: string;
   payment_form?: string | null;
+  /** Facturas que bloquean (`LOCKING_INVOICE_WHERE`), si la orden ya se leyó con ellas. */
+  _count?: { invoices: number };
   total_paid?: Parameters<typeof isCreditSaleWithAbono>[0]['total_paid'];
   payments?: ReadonlyArray<
     NonNullable<OrderActionSnapshot['payments']>[number] & { id: number; transaction_id?: string | null }
@@ -50,7 +52,11 @@ export async function readDeliveredCancelGate(
   if (result.enabled) {
     // Sin nada entregado no hay qué bloquear: se ahorra la lectura en cada refresco.
     const delivered = order.order_items?.some((line) => line.delivered_at && !line.cancelled_at);
-    return delivered && (await isOrderInvoiceLocked(prisma, order.id)) ? 'invoiced' : 'available';
+    if (!delivered) return 'available';
+    const invoiced = order._count
+      ? order._count.invoices > 0
+      : await isOrderInvoiceLocked(prisma, order.id);
+    return invoiced ? 'invoiced' : 'available';
   }
   return result.reason === 'ORD_ITEM_CANCEL_PAID_001' ? 'charged' : 'locked';
 }

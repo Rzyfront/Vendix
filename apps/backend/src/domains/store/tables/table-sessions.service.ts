@@ -151,7 +151,7 @@ import {
   planOrderTableAssignment,
   type OrderTableAssignmentPlan,
 } from './order-table-assignment.policy';
-import { isOrderInvoiceLocked } from '../orders/utils/invoice-lock.util';
+import { LOCKING_INVOICE_WHERE, isOrderInvoiceLocked } from '../orders/utils/invoice-lock.util';
 import { EMPTY_SHIPPING_TAX } from '../shipping/utils/shipping-tax.util';
 import type { OrderFieldChange } from '../orders/order-history/order-history.types';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
@@ -3661,6 +3661,8 @@ export class TableSessionsService {
               },
             },
             refunds: COMPLETED_REFUNDS_NET_SELECT,
+            // QUI-1440 — factura emitida, contada en esta misma lectura.
+            _count: { select: { invoices: { where: LOCKING_INVOICE_WHERE } } },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // Customer of the draft order. orders.customer_id is Int?

@@ -300,6 +300,20 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     },
   );
 
+  it.each([[0, 'available'], [1, 'invoiced']])(
+    'mesa: con %i facturas contadas en la lectura de la orden queda «%s», sin otra consulta',
+    async (invoices, gate) => {
+      const prisma: any = { invoices: { findFirst: jest.fn() } };
+      await expect(
+        readDeliveredCancelGate(prisma, {
+          id: ORDER, state: 'draft', grand_total: 100, payments: [], _count: { invoices },
+          order_items: [{ delivered_at: new Date() }],
+        }),
+      ).resolves.toBe(gate);
+      expect(prisma.invoices.findFirst).not.toHaveBeenCalled();
+    },
+  );
+
   it('ordinaryCharge: sin total cargado se trata como cobrada', () => {
     expect(ordinaryCharge({ payments: [] }).charged_in_full).toBe(true);
     expect(ordinaryCharge({ grand_total: 100, payments: [] }).charged_in_full).toBe(false);

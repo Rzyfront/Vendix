@@ -2640,7 +2640,8 @@ export class OrdersService {
       canSeePrices ? this.loadLineTaxRates(order.order_items) : null,
       canSeePrices ? this.loadOrderPromotionLabels(order) : null,
       this.loadOrderInvoiceFacts(order),
-      REFUNDABLE_ORDER_STATES.includes(order.state)
+      // QUI-1440 — también en la cuenta abierta (`draft`): el anticipo sin consumir no la paga.
+      order.state === 'draft' || REFUNDABLE_ORDER_STATES.includes(order.state)
         ? liveDepositAdvanceIds(this.prisma, id, order.payments ?? [])
         : [],
       isEmptiedOrder(order) ? this.loadEmptiedOrderFacts(order) : null,
@@ -2795,7 +2796,9 @@ export class OrdersService {
     // include added above) — no extra queries.
     const refundInvoiceLocked =
       isPreDeliveryRefundState(order.state) && invoiceFacts.invoiceLocked;
-    const hasLiveAdvance = liveAdvanceIds.length > 0;
+    // Las acciones de la orden solo lo miran en los estados que admiten reembolso.
+    const hasLiveAdvance =
+      REFUNDABLE_ORDER_STATES.includes(order.state) && liveAdvanceIds.length > 0;
     const links = readOrderLinks(order.order_events);
     // QUI-1311 — solo los leen las dos salidas de una orden sin ítems activos.
     // QUI-1341 — una venta reemplazada por otra no se reactiva.

@@ -156,6 +156,8 @@ describe('OrdersService', () => {
     stores: { findFirst: jest.fn(), findUnique: jest.fn() },
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },
+    // QUI-1440 — anticipos ya reconocidos (`applied`): por defecto ninguno.
+    service_deposits: { findMany: jest.fn().mockResolvedValue([]) },
     // QUI-1311 — `findAll`: datos de cancelación de las órdenes vaciadas.
     dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
     lodging_folios: { findMany: jest.fn().mockResolvedValue([]) },
@@ -2663,6 +2665,32 @@ describe('OrdersService', () => {
           ? { code: 'reverse_delivered', enabled: true }
           : { code: 'reverse_delivered', enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' },
       );
+    });
+
+    // QUI-1440 — un anticipo sin consumir no paga la cuenta abierta; uno ya reconocido sí.
+    it.each([
+      ['sin consumir', [], true],
+      ['ya reconocido', [{ payment_id: 71 }], false],
+    ])('cuenta en draft con un anticipo %s que supera el total', async (_label, applied, enabled) => {
+      mockPrismaService.service_deposits.findMany.mockResolvedValueOnce(applied);
+      mockPrismaService.orders.findFirst.mockResolvedValue({
+        id: 59, state: 'draft', delivery_type: 'direct_delivery', grand_total: 80_000,
+        payment_form: '1', total_paid: 100_000, refunds: [], order_promotions: [], coupon_uses: [],
+        payments: [{ id: 71, state: 'succeeded', amount: 100_000, withheld_amount: 0, transaction_id: 'SVC-3-ADVANCE-1' }],
+        order_items: [{
+          id: 591, item_type: 'physical', quantity: 1, total_price: 20_000, delivered_at: new Date(),
+          products: { product_type: 'physical' }, kitchen_ticket_items: [],
+        }],
+      });
+
+      const order: any = await service.findOne(59);
+      expect(order.order_items[0].available_actions.find((a: any) => a.code === 'reverse_delivered')).toEqual(
+        enabled
+          ? { code: 'reverse_delivered', enabled: true }
+          : { code: 'reverse_delivered', enabled: false, reason: 'ORD_ITEM_CANCEL_PAID_001' },
+      );
+      // La cuenta abierta sigue sin ofrecer reembolso.
+      expect(order.available_actions.some((a: any) => a.code === 'refund' && a.enabled)).toBe(false);
     });
 
     it('does not advertise item delivery for a physical line with a prepared product pending in KDS', async () => {
