@@ -169,9 +169,10 @@ describe('DianConfigWizardComponent — heredar habilitación', () => {
     );
     // La pantalla bloquea los tipos sin set propio; aquí se mira la respuesta del servidor.
     Object.defineProperty(fixture.componentInstance, 'testSetBlocked', { value: () => null });
-    fixture.componentInstance.selectedResolutionId.set(9);
+    Object.defineProperty(fixture.componentInstance, 'testNumberingId', { value: () => 9 });
     fixture.componentInstance.runTestSet();
 
+    expect(api['runDianTestSet']).toHaveBeenCalledOnceWith(7, 9);
     expect(toast.warning).toHaveBeenCalledOnceWith(
       jasmine.stringMatching('La DIAN ya aprobó este set de pruebas'),
     );
