@@ -156,7 +156,19 @@ export const IMPORT_APPLY_COPY = {
       n > 0 ? `: ${plural(n, 'fila espera', 'filas esperan')} aprobación` : ''
     }`,
   approved: (done: number, total: number): string => `Aprobadas ${importThousands(done)} de ${importThousands(total)}`,
-  approvalUnchanged: 'Aún no vemos cambios en las aprobaciones; pueden tardar unos minutos en verse aquí',
+  approvalUnchanged: 'Todavía faltan aprobaciones',
+  approvalChecking: 'Estamos revisando las aprobaciones; puede tardar unos minutos',
+  approvalError: 'No pudimos revisar las aprobaciones; intenta de nuevo',
+  exclude: 'Excluir ajustes y seguir',
+  excludeTitle: '¿Excluir los ajustes y seguir?',
+  /** `approved`: the ones already approved are left out too. */
+  excludeText: (n: number, approved: number): string =>
+    `${n === 1 ? 'No se cargará 1 ajuste' : `No se cargarán ${importThousands(n)} ajustes`}; lo demás sigue${
+      approved > 0 ? `. Incluye ${plural(approved, 'que ya está aprobado', 'que ya están aprobados')}` : ''
+    }`,
+  excludeBack: 'Volver',
+  excludeChanged: 'La carga ya no esperaba aprobaciones: no se excluyó nada',
+  excludeError: 'No pudimos excluir los ajustes; intenta de nuevo',
   approvalNext: 'La carga sigue sola cuando se aprueben; puede tardar unos minutos en verse aquí',
 
   // Listo

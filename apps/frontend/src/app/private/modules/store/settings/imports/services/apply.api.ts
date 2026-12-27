@@ -21,6 +21,8 @@ export interface ImportConfirmResult {
   notices?: ImportConfirmNotice[];
 }
 
+export type ImportApprovalCheck = 'resumed' | 'waiting' | 'checking';
+
 /** One row of the file with its result (`GET …/outcomes`). */
 export interface ImportOutcomeRow {
   table_id: string | null;
@@ -62,6 +64,20 @@ export class ImportApplyApi {
   continue(publicId: string): Observable<{ status: ImportRunStatus }> {
     return this.http
       .post<{ data: { status: ImportRunStatus } }>(`${this.url(publicId)}/continue`, {})
+      .pipe(map((res) => res.data));
+  }
+
+  /** With the load waiting for approvals: goes on without the adjustments still to load. */
+  excludeAdjustments(publicId: string, revision: number): Observable<{ excluded: number }> {
+    return this.http
+      .post<{ data: { excluded: number } }>(`${this.url(publicId)}/exclude-adjustments`, { revision })
+      .pipe(map((res) => res.data));
+  }
+
+  /** Asks for the approvals now; `checking`: there are many and the server is still at it. */
+  checkApprovals(publicId: string): Observable<{ outcome: ImportApprovalCheck }> {
+    return this.http
+      .post<{ data: { outcome: ImportApprovalCheck } }>(`${this.url(publicId)}/check-approvals`, {})
       .pipe(map((res) => res.data));
   }
 

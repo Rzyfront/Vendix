@@ -9,7 +9,9 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { firstValueFrom } from 'rxjs';
 
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
 import { ConfirmationModalComponent } from '../../../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
@@ -22,6 +24,7 @@ import { IMPORT_ANALYZE_COPY } from '../../../constants/copy/analyze';
 import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
 import { IMPORT_SCREEN_PRIMARY, IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
 import { IMPORT_REVERT_COPY } from '../../../constants/copy/revert';
+import { ImportApplyApi } from '../../../services/apply.api';
 import { ImportRunApi } from '../../../services/import-run.api';
 import { importInLoadOrder, importLoadWrote, isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
@@ -94,10 +97,20 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
               </span>
             </p>
             @if (!foreign()) {
-              <div>
+              <div class="flex flex-wrap items-center gap-2">
                 <app-button variant="primary" data-testid="check-approvals" [loading]="checking()" (clicked)="checkApprovals()">{{
                   approvalAction
                 }}</app-button>
+                @if (adjustments() > 0) {
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    data-testid="exclude"
+                    [loading]="excluding()"
+                    (clicked)="excludeOpen.set(true)"
+                    >{{ copy.exclude }}</app-button
+                  >
+                }
               </div>
             }
           }
@@ -195,11 +208,24 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
         (cancel)="stopOpen.set(false)"
       />
     }
+
+    @if (excludeOpen() && adjustments() > 0) {
+      <app-confirmation-modal
+        [(isOpen)]="excludeOpen"
+        [title]="copy.excludeTitle"
+        [message]="excludeText()"
+        [confirmText]="copy.exclude"
+        [cancelText]="copy.excludeBack"
+        (confirm)="exclude()"
+        (cancel)="excludeOpen.set(false)"
+      />
+    }
   `,
 })
 export class ApplyLoadingComponent {
   readonly store = inject(ImportRunStore);
   private readonly api = inject(ImportRunApi);
+  private readonly applyApi = inject(ImportApplyApi);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -210,6 +236,8 @@ export class ApplyLoadingComponent {
   readonly approvalAction = IMPORT_SCREEN_PRIMARY.approval;
   readonly stopOpen = signal(false);
   readonly checking = signal(false);
+  readonly excludeOpen = signal(false);
+  readonly excluding = signal(false);
 
   private readonly view = this.store.view;
   private readonly loadKey = computed(() => {
@@ -229,6 +257,12 @@ export class ApplyLoadingComponent {
     // Keeping a file waits for nobody (§18.2).
     if (confirm_mode === 'save_only') return 'loading';
     return status === 'queued' ? 'queued' : status === 'needs_input' ? 'approval' : 'loading';
+  });
+  /** What «Excluir ajustes y seguir» leaves out; only while the load waits for approvals. */
+  readonly adjustments = computed(() => (this.phase() === 'approval' ? (this.view()?.approval?.adjustments ?? 0) : 0));
+  readonly excludeText = computed(() => {
+    const left = this.adjustments();
+    return this.copy.excludeText(left, Math.min(this.view()?.approval?.approved ?? 0, left));
   });
   readonly title = computed(() => {
     const view = this.view();
@@ -352,19 +386,46 @@ export class ApplyLoadingComponent {
     });
   }
 
-  /** «Revisar aprobaciones»: reads how they are now; with none left the load goes on by itself (§5.3.2). */
+  /** «Revisar aprobaciones»: the server asks for them now; with none left the load goes on (§5.3.2). */
   async checkApprovals(): Promise<void> {
-    if (this.checking()) return;
+    const id = this.view()?.public_id;
+    if (!id || this.checking() || this.excluding()) return;
     const seen = (): string => {
       const { approved, required } = this.view()?.approval ?? {};
       return `${approved}/${required}`;
     };
     const before = seen();
     this.checking.set(true);
+    const outcome = await firstValueFrom(this.applyApi.checkApprovals(id)).then(
+      (answer) => answer.outcome,
+      () => null,
+    );
     const read = await this.store.refresh();
     this.checking.set(false);
-    // The server looks at them every few minutes: without this the button seems to do nothing.
-    if (read && this.view()?.status === 'needs_input' && seen() === before) this.toast.info(this.copy.approvalUnchanged);
+    if (!outcome) this.toast.error(this.copy.approvalError);
+    // Without this the button seems to do nothing.
+    else if (read && this.view()?.status === 'needs_input' && seen() === before) {
+      this.toast.info(outcome === 'checking' ? this.copy.approvalChecking : this.copy.approvalUnchanged);
+    }
+  }
+
+  /** «Excluir ajustes y seguir»: the server decides whether the load was still waiting. */
+  async exclude(): Promise<void> {
+    this.excludeOpen.set(false);
+    const view = this.view();
+    if (!view || this.excluding()) return;
+    this.excluding.set(true);
+    const failed = await firstValueFrom(this.applyApi.excludeAdjustments(view.public_id, view.revision)).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (failed) {
+      if (failed instanceof HttpErrorResponse && failed.status === 409) this.toast.info(this.copy.excludeChanged);
+      else this.toast.error(this.copy.excludeError);
+    }
+    // Also when it failed: the load may have gone on by itself.
+    await this.store.refresh();
+    this.excluding.set(false);
   }
 
   stop(): void {
