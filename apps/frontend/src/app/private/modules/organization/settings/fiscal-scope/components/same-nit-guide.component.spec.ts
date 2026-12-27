@@ -4,7 +4,7 @@ import { provideRouter } from '@angular/router';
 
 import { SameNitGuideComponent } from './same-nit-guide.component';
 
-/** QUI-1451: qué falta, en orden, y qué hay que hacer a mano. */
+/** QUI-1451: qué falta, en orden, y qué se conserva. */
 describe('SameNitGuideComponent', () => {
   function create(operating: 'STORE' | 'ORGANIZATION', fiscal: 'STORE' | 'ORGANIZATION') {
     TestBed.configureTestingModule({
@@ -25,16 +25,16 @@ describe('SameNitGuideComponent', () => {
     };
   }
 
-  it('empieza por el modo operativo y avisa que nada se traslada', () => {
+  it('empieza por el modo operativo y dice que lo habilitado se conserva', () => {
     const { host, states } = create('STORE', 'STORE');
     expect(states).toEqual(['current', 'pending', 'pending']);
     expect(
       host.querySelector('a[href="/admin/settings/operating-scope?guia=mismo-nit"]'),
     ).not.toBeNull();
     expect(host.querySelector('[data-testid="same-nit-guide-warning"]')?.textContent).toContain(
-      'no pasan solos',
+      'se conservan',
     );
-    expect(host.textContent).toContain('solo puede activar la factura');
+    expect(host.textContent).toContain('lo dejas programado para el día 1');
   });
 
   it('con el operativo listo pide cambiar el modo fiscal', () => {
@@ -46,7 +46,7 @@ describe('SameNitGuideComponent', () => {
     expect(change).toHaveBeenCalledTimes(1);
   });
 
-  it('después del cambio lleva a lo que se configura a mano', () => {
+  it('después del cambio lleva a revisar lo que falte', () => {
     const { host, states } = create('ORGANIZATION', 'ORGANIZATION');
     expect(states).toEqual(['done', 'done', 'current']);
     const links = Array.from(host.querySelectorAll('a')).map((a) => a.getAttribute('href'));

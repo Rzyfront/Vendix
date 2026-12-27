@@ -48,6 +48,9 @@ Fiscal scope is independent from operating scope. Operating scope controls opera
 - DOWN fiscal migration (`ORGANIZATION -> STORE`) is blocked by pending DIAN invoices, pending DIAN responses, open consolidated fiscal periods, missing store DIAN configs, missing store tax IDs, and open intercompany/consolidation records.
 - Force is allowed only for fiscal DOWN with an explicit reason of at least 10 characters and blocker snapshot audit.
 - UP fiscal migration (`STORE -> ORGANIZATION`) cannot be forced through invalid operating/fiscal combinations.
+- UP transfers what is already enabled (QUI-1451, `common/services/fiscal-scope-transfer.ts`), in the same transaction: DIAN configs are COPIED to the org row (`store_id: null`, `inherited_from_dian_configuration_id`), resolutions are MOVED (same row, only `accounting_entity_id`/`store_id` + establishment). Never touch `current_number`, reservations or recycles; issued invoices and their accounting stay in the store entity.
+- A document whose entity is a former STORE entity of an ORGANIZATION org resolves numbering and DIAN config through `currentFiscalEntityId()` (`invoicing/utils/current-fiscal-entity.util.ts`). Any new path that numbers or transmits must use it.
+- Scheduled change: `fiscal_scope_scheduled_changes` + `FiscalScopeScheduleService` (one pending per org). It re-checks every blocker on the day; if something prevents it, nothing changes and the org is notified.
 
 ## Data Model Rules
 

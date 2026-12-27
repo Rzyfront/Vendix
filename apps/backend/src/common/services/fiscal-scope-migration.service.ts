@@ -690,7 +690,7 @@ export class FiscalScopeMigrationService {
         details: {
           count: missingTaxStores.length,
           store_ids: missingTaxStores.map((s: any) => s.id),
-          remediation_link: '/admin/settings/fiscal-activation',
+          remediation_link: '/admin/stores',
         },
       });
     }

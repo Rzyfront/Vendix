@@ -17,8 +17,8 @@ type StepState = 'done' | 'current' | 'pending';
 
 /**
  * QUI-1451 · Guía para quien llega desde una tienda con un NIT repetido: qué
- * cambia, en qué orden y qué queda por hacer a mano. El cambio de modo de hoy
- * no traslada nada (T161), así que lo dice ANTES de cambiar.
+ * cambia, en qué orden y qué queda por revisar. El cambio conserva lo que la
+ * tienda ya tiene habilitado.
  */
 @Component({
   selector: 'app-same-nit-guide',
@@ -41,33 +41,23 @@ type StepState = 'done' | 'current' | 'pending';
 
         @if (fiscalScope() === 'STORE') {
           <app-alert-banner
-            variant="warning"
-            icon="alert-triangle"
+            variant="info"
+            icon="info"
             heading="Antes de cambiar, ten en cuenta"
             data-testid="same-nit-guide-warning"
           >
             <ul class="list-disc space-y-1 pl-4">
               <li>
-                El certificado, la habilitación y la numeración de la tienda que
-                ya factura no pasan solos a la organización. Tendrás que
-                configurarlos aquí después del cambio.
+                El certificado, la habilitación y la numeración de tus tiendas
+                se conservan. No repites las pruebas de la DIAN.
               </li>
               <li>
-                Mientras no termines el paso 3, ninguna tienda podrá facturar.
-                Ten a la mano el certificado y los datos de la DIAN.
+                El cambio se hace al empezar un mes, antes de la primera factura.
+                Si este mes ya facturaste, lo dejas programado para el día 1.
               </li>
               <li>
-                Por ahora la organización solo puede activar la factura
-                electrónica. Si alguna tienda ya emite documento soporte o
-                nómina electrónica, no hagas el cambio todavía.
-              </li>
-              <li>
-                El cambio solo se puede hacer al inicio del mes, antes de emitir
-                el primer documento.
-              </li>
-              <li>
-                Si alguna tienda factura con otro NIT, no hagas este cambio:
-                todas quedarían con el de la organización.
+                Si alguna tienda factura con otro NIT, el cambio no se puede
+                hacer: esa tienda dejaría de facturar.
               </li>
             </ul>
           </app-alert-banner>
@@ -104,8 +94,8 @@ type StepState = 'done' | 'current' | 'pending';
                 2. Pon el modo fiscal en «Organización»
               </p>
               <p class="text-sm text-[var(--color-text-secondary)]">
-                Desde ese momento todas tus tiendas facturan con el NIT de la
-                organización. Antes de confirmar verás si algo lo impide.
+                Desde ese momento todas tus tiendas facturan con el mismo NIT.
+                Antes de confirmar verás qué cambia, qué se conserva y qué falta.
               </p>
               @if (steps()[1] === 'current') {
                 <app-button
@@ -125,11 +115,11 @@ type StepState = 'done' | 'current' | 'pending';
             <app-icon [name]="icon(steps()[2])" [size]="20" [class]="iconClass(steps()[2])"></app-icon>
             <div class="min-w-0 flex-1 space-y-2">
               <p class="text-sm font-semibold text-[var(--color-text-primary)]">
-                3. Configura la facturación de la organización
+                3. Revisa la facturación de la organización
               </p>
               <p class="text-sm text-[var(--color-text-secondary)]">
-                Esto se hace a mano: los datos de la empresa, el certificado, la
-                habilitación de la factura y la numeración de cada tienda.
+                Lo que ya tenías habilitado pasa solo. Aquí activas lo que falte
+                y le das numeración a las tiendas que no tenían.
               </p>
               @if (steps()[2] === 'current') {
                 <ul class="space-y-1">
