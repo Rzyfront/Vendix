@@ -1054,7 +1054,7 @@ export class OrdersService {
     const stationProducts = lineProductIds.length
       ? await this.prisma.products.findMany({ where: { id: { in: lineProductIds }, store_id }, select: { id: true, requires_station: true, rental_pricing_mode: true } })
       : [];
-    const stationProductIds = new Set(stationProducts.filter((product) => product.requires_station).map((product) => product.id));
+    const stationProductIds = new Set<number>(stationProducts.filter((product) => product.requires_station).map((product) => product.id));
     const stationRateProductIds = new Set<number>(
       stationProducts.filter((product) => product.rental_pricing_mode === 'station_rate').map((product) => product.id),
     );
@@ -9281,7 +9281,8 @@ export class OrdersService {
       },
       select: { booking_id: true, station_id: true, station_terms: true },
     });
-    const allocationByBooking = new Map(allocations.map((allocation) => [allocation.booking_id, allocation] as const));
+    const allocationByBooking = new Map<number, { station_id: number; station_terms: unknown }>();
+    for (const allocation of allocations) allocationByBooking.set(allocation.booking_id, allocation);
     const rated = lines.flatMap((line) => {
       const allocation = allocationByBooking.get(line.booking_id);
       if (!allocation) return [];
@@ -9295,7 +9296,8 @@ export class OrdersService {
       where: { id: { in: [...new Set(rated.map((line) => line.stationId))] }, store_id: storeId },
       select: { id: true, rental_tax_category_id: true, rental_tax_is_inclusive: true },
     });
-    const stationById = new Map(stations.map((station) => [station.id, station] as const));
+    const stationById = new Map<number, { rental_tax_category_id: number | null; rental_tax_is_inclusive: boolean }>();
+    for (const station of stations) stationById.set(station.id, station);
     for (const line of rated) {
       const live = stationById.get(line.stationId);
       if (!live) continue;
