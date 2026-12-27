@@ -13129,6 +13129,11 @@ model payroll_settlements {
   created_at          DateTime? @default(now()) @db.Timestamp(6)
   updated_at          DateTime? @default(now()) @db.Timestamp(6)
 
+  /// QUI-1454: mes del gasto que eligió quien aprobó (termination | approval | custom).
+  /// NULL = sin elección: el gasto queda el día de la aprobación.
+  expense_month String?   @db.VarChar(20)
+  expense_date  DateTime? @db.Date
+
   organization      organizations        @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   store             stores?              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   employee          employees            @relation(fields: [employee_id], references: [id], onDelete: Restrict, onUpdate: NoAction)

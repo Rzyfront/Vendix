@@ -2277,6 +2277,8 @@ export class AccountingEventsListener {
     pending_salary?: number;
     pending_transport_subsidy?: number;
     indemnification?: number;
+    /** QUI-1454: día elegido para el gasto. */
+    expense_date?: Date | null;
     net_settlement?: number;
     approved_by?: number;
   }) {
@@ -2303,6 +2305,7 @@ export class AccountingEventsListener {
         pending_salary: Number(event.pending_salary || 0),
         pending_transport_subsidy: Number(event.pending_transport_subsidy || 0),
         indemnification: Number(event.indemnification || 0),
+        expense_date: event.expense_date,
         user_id: event.approved_by,
       });
       this.logger.log(

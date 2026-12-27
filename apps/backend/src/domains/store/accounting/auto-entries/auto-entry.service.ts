@@ -15255,6 +15255,8 @@ export class AutoEntryService {
     pending_salary: number;
     pending_transport_subsidy?: number;
     indemnification: number;
+    /** QUI-1454: día que eligió quien aprobó. Sin él, el de la aprobación. */
+    expense_date?: Date | null;
     user_id?: number;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
@@ -15402,6 +15404,8 @@ export class AutoEntryService {
       store_id: data.store_id,
       accounting_entity_id: data.accounting_entity_id,
       description: `Liquidación causada ${data.settlement_number} - ${data.employee_name}`,
+      // Va en el asiento: si queda en la bandeja, el reintento conserva la fecha.
+      ...(data.expense_date && { entry_date: data.expense_date }),
       lines,
       user_id: data.user_id,
     });

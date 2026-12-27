@@ -372,6 +372,7 @@
 **/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
+**/payroll/components/settlements/settlement-expense-month-modal/settlement-expense-month-modal.component.spec.ts
 **/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts
 **/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts

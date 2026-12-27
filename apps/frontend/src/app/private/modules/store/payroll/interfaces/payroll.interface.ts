@@ -383,6 +383,25 @@ export interface SettlementCalculationDetail {
   warnings?: string[];
 }
 
+/** QUI-1454: en qué mes queda el gasto de la liquidación. */
+export type SettlementExpenseMonth = 'termination' | 'approval' | 'custom';
+
+export interface SettlementExpenseChoice {
+  expense_month: SettlementExpenseMonth;
+  /** Fecha exacta que se mostró (YYYY-MM-DD). */
+  expense_date: string;
+}
+
+/** Fechas YYYY-MM-DD, en el día de la tienda. */
+export interface SettlementExpenseDateOptions {
+  termination_date: string;
+  /** `false`: el retiro es posterior a hoy. */
+  termination_available: boolean;
+  today: string;
+  closed_months: { id: number; name: string; start_date: string; end_date: string }[];
+  locked_years: number[];
+}
+
 export interface PayrollSettlement {
   id: number;
   organization_id: number;
@@ -413,6 +432,10 @@ export interface PayrollSettlement {
   notes: string | null;
   employee?: any;
   approved_by_user?: any;
+  approved_at?: string | null;
+  /** Sin elección, el gasto quedó el día de la aprobación. */
+  expense_month?: SettlementExpenseMonth | null;
+  expense_date?: string | null;
   created_at: string;
 }
 

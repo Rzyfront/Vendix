@@ -6943,6 +6943,25 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Los días de salario pendiente no pueden ser negativos.',
   },
+  /** QUI-1454: la fecha del gasto se elige entre el retiro y hoy. */
+  SETTLEMENT_VALIDATE_004: {
+    code: 'SETTLEMENT_VALIDATE_004',
+    httpStatus: 400,
+    devMessage:
+      'La fecha del gasto debe estar entre el día del retiro y hoy. Elige otra fecha.',
+  },
+  SETTLEMENT_VALIDATE_005: {
+    code: 'SETTLEMENT_VALIDATE_005',
+    httpStatus: 409,
+    devMessage:
+      'La fecha del gasto cambió o no se eligió. Cierra esta ventana, ábrela de nuevo y revisa la fecha antes de aprobar.',
+  },
+  SETTLEMENT_VALIDATE_006: {
+    code: 'SETTLEMENT_VALIDATE_006',
+    httpStatus: 409,
+    devMessage:
+      'Ese mes está cerrado en Contabilidad. Elige otro mes para el gasto, o pide al dueño o a un administrador que lo reabra.',
+  },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {
     code: 'ICA_RATE_NOT_FOUND',
