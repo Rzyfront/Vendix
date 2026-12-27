@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
 import { ToastService } from '../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import { FiscalOperationsService } from '../services/fiscal-operations.service';
 import { StoreRntCardComponent } from './store-rnt-card.component';
 
@@ -26,6 +27,7 @@ describe('StoreRntCardComponent', () => {
             saveStoreRnt: saveSpy,
           },
         },
+        { provide: CurrencyFormatService, useValue: {} },
         { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
       ],
     });
