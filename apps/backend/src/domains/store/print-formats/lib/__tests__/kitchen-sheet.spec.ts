@@ -20,8 +20,11 @@ import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../kitchen-fir
 import { isDrinksArea, kitchenRestLabel, kitchenTime, shortOrderNumber } from '../kitchen-sheet';
 import { CLASSIC_KITCHEN_SECTIONS, usesKitchenSheet } from '../kitchen-sheet-definition';
 
+/** Como llega de la base de datos (JSON). */
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
 const factory = (): PrintFormatDefinition =>
-  structuredClone(
+  clone(
     SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === 'kitchen_ticket')!.definition,
   ) as unknown as PrintFormatDefinition;
 
@@ -118,12 +121,12 @@ describe('las personalizadas no cambian', () => {
   const gateway: PrintGatewayService = Object.create(PrintGatewayService.prototype);
   const classic = (over: Record<string, unknown> = {}) => ({
     ...factory(),
-    sections: structuredClone(CLASSIC_KITCHEN_SECTIONS),
+    sections: clone(CLASSIC_KITCHEN_SECTIONS),
     ...over,
   });
 
   it('una comanda con el encabezado apagado sigue con sus bloques de antes', () => {
-    const sections = structuredClone(CLASSIC_KITCHEN_SECTIONS);
+    const sections = clone(CLASSIC_KITCHEN_SECTIONS);
     sections[0].enabled = false;
     const merged = gateway.mergeDefinition(factory(), classic({ sections }));
     expect(usesKitchenSheet(merged)).toBe(false);

@@ -388,6 +388,7 @@ describe('KitchenTicketDataProvider', () => {
       escapeHtml: (v: any) => String(v ?? ''),
     } as any);
     const definition: any = {
+      paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 1.5 },
       columns: [
         { id: 'c1', key: 'product_name', label: 'Plato', enabled: true, width_percent: 100, align: 'left' },
       ],
