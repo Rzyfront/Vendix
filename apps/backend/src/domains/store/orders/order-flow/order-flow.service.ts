@@ -23,7 +23,7 @@ import {
   assertNoActiveFinancialSplit,
   isFinancialSplitSettled,
 } from '../shared/financial-split-policy';
-import { isPendingDigitalCharge, isPendingOnDelivery } from '../shared/pending-charge-block.util';
+import { isCouponExhausted, isPendingDigitalCharge, isPendingOnDelivery } from '../shared/pending-charge-block.util';
 import {
   PaymentRemainder,
   RETAINED_TOLERANCE,
@@ -17014,11 +17014,7 @@ export class OrderFlowService {
     // QUI-650 — un cupón desactivado (o eliminado = desactivado) DESPUÉS de
     // aplicarse a esta orden no bloquea el cobro: el descuento ya está en la
     // orden. Se registra su uso igual que el de un cupón activo.
-    if (
-      coupon.max_uses !== null &&
-      coupon.max_uses !== undefined &&
-      coupon.current_uses >= coupon.max_uses
-    ) {
+    if (isCouponExhausted(coupon)) {
       throw new VendixHttpException(
         ErrorCodes.ORD_EDIT_COUPON_COMMIT_001,
         undefined,

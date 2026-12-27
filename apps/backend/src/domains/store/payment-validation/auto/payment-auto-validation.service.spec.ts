@@ -18,7 +18,7 @@ const REGISTERED = new Date('2027-06-01T11:00:00Z');
 const NOTICE_AT = new Date('2027-06-01T11:03:00Z');
 /** Tablas con `store_id`: dentro de la transacción toda lectura debe llevarlo. */
 const STORE_TABLES = [
-  'payment_assistant_settings', 'payment_requests', 'payment_validation_records', 'payment_validation_events',
+  'payment_assistant_settings', 'payment_requests', 'coupons', 'payment_validation_records', 'payment_validation_events',
   'bank_payment_notices', 'bank_payment_notice_uses', 'payment_ai_analyses',
   'service_deposits', 'lodging_deposits', 'lodging_reservation_payments',
 ];
@@ -48,7 +48,12 @@ function build() {
       forwarder_authorized: true, amount: 150_000, occurred_at: NOTICE_AT, destination_account_last4: '1234',
       payer_name: null, reference: null, bank: 'bancolombia', status_reason: null,
     }] as any[],
-    paidTwins: [] as any[],
+    /** Otras transferencias del mismo valor, en cualquier estado. */
+    twins: [] as any[],
+    /** Anticipos del mismo valor con comprobante enviado. */
+    requests: [] as any[],
+    coupon: null as any,
+    couponUse: null as any,
     /** Tabla con una transferencia igual cobrada fuera de una orden. */
     outside: null as string | null,
     order: { active_financial_split_id: null } as any,
@@ -65,9 +70,14 @@ function build() {
     payments: {
       findFirst: async () => state.payment,
       findMany: async ({ where }: any) =>
-        where.state === 'pending' ? (state.payment.state === 'pending' ? [state.payment] : []) : state.paidTwins,
+        where.state === 'pending' ? (state.payment.state === 'pending' ? [state.payment] : [])
+          : state.twins.filter((row) => where.state.in.includes(row.state) && !(row.state === where.NOT.state && row.order_id === where.NOT.order_id)),
     },
-    payment_requests: { findMany: async () => [] },
+    payment_requests: {
+      findMany: async ({ where }: any) => state.requests.filter((row) => (JSON.stringify(where).includes('awaiting_confirmation') ? row.status === 'awaiting_confirmation' : !where.status || row.status === where.status)),
+    },
+    coupons: { findFirst: async () => state.coupon },
+    coupon_uses: { findFirst: async () => state.couponUse },
     orders: {
       findFirst: async () => ({
         id: 910, store_id: STORE, order_number: 'V-910', grand_total: 150_000, remaining_balance: 150_000,
@@ -231,11 +241,24 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     ['aviso repetido ya usado', (s) => { s.notices.push({ ...s.notices[0], id: 2, status: 'assigned' }); }],
     ['aviso liberado por una reversión', (s) => { s.released = { id: 1 }; }],
     ['otra transferencia igual cobrada sin aviso', (s) => {
-      s.paidTwins = [{ id: 11, created_at: REGISTERED, bank_account_id: null, orders: { channel: 'pos' } }];
+      s.twins = [{ id: 11, state: 'succeeded', created_at: REGISTERED, bank_account_id: null, orders: { channel: 'pos' } }];
     }],
     ['otra transferencia igual registrada horas después del aviso', (s) => {
-      s.paidTwins = [{ id: 11, created_at: new Date(NOTICE_AT.getTime() + 5 * 3600_000), bank_account_id: 3, orders: { channel: 'pos' } }];
+      s.twins = [{ id: 11, state: 'succeeded', created_at: new Date(NOTICE_AT.getTime() + 5 * 3600_000), bank_account_id: 3, orders: { channel: 'pos' } }];
     }],
+    ['otra transferencia igual en espera de confirmar, en una mesa abierta', (s) => {
+      s.twins = [{ id: 11, order_id: 911, state: 'pending', created_at: new Date(NOTICE_AT.getTime() - 3600_000), bank_account_id: null, orders: { channel: 'pos' } }];
+    }],
+    ['otra transferencia igual con el comprobante rechazado', (s) => {
+      s.twins = [{ id: 11, order_id: 911, state: 'pending', created_at: REGISTERED, bank_account_id: 3, orders: { channel: 'ecommerce' } }];
+    }],
+    ['otra transferencia igual cancelada con su pedido', (s) => {
+      s.twins = [{ id: 11, order_id: 911, state: 'cancelled', created_at: new Date(NOTICE_AT.getTime() - 5 * 3600_000), bank_account_id: 3, orders: { channel: 'ecommerce' } }];
+    }],
+    ...['pending', 'expired', 'cancelled'].map((status): [string, (s: ReturnType<typeof build>['state']) => void] => [
+      `anticipo igual con comprobante enviado y ahora en ${status}`, (s) => { s.requests = [{ id: 21, status }]; },
+    ]),
+    ['cupón de la orden sin usos disponibles', (s) => { s.order = { coupon_id: 4 }; s.coupon = { current_uses: 5, max_uses: 5 }; }],
     ...OUTSIDE_ORDERS.map((name): [string, (s: ReturnType<typeof build>['state']) => void] => [
       `transferencia igual cobrada en ${name}`, (s) => { s.outside = name; },
     ]),
@@ -258,11 +281,33 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
 
   it('un cobro igual en caja muy anterior al aviso, o a otra cuenta, no lo frena', async () => {
     const t = build();
-    t.state.paidTwins = [
-      { id: 11, created_at: new Date(NOTICE_AT.getTime() - 3600_000), bank_account_id: 3, orders: { channel: 'pos' } },
-      { id: 12, created_at: REGISTERED, bank_account_id: 8, orders: { channel: 'ecommerce' } },
+    t.state.twins = [
+      { id: 11, state: 'succeeded', created_at: new Date(NOTICE_AT.getTime() - 3600_000), bank_account_id: 3, orders: { channel: 'pos' } },
+      { id: 12, state: 'succeeded', created_at: REGISTERED, bank_account_id: 8, orders: { channel: 'ecommerce' } },
     ];
     expect(await t.sweep()).toBe(1);
+  });
+
+  it('una transferencia cancelada en la misma orden no lo frena: es el mismo cobro, hecho de nuevo', async () => {
+    const t = build();
+    t.state.twins = [{ id: 9, order_id: 910, state: 'cancelled', created_at: REGISTERED, bank_account_id: 3, orders: { channel: 'ecommerce' } }];
+    expect(await t.sweep()).toBe(1);
+  });
+
+  it.each<[string, any, any]>([
+    ['con usos disponibles', { current_uses: 4, max_uses: 5 }, null],
+    ['sin límite', { current_uses: 90, max_uses: null }, null],
+    ['agotado, pero ya contado en esta orden', { current_uses: 5, max_uses: 5 }, { id: 1 }],
+  ])('un cupón no lo frena: %s', async (_name, coupon, use) => {
+    const t = build();
+    Object.assign(t.state, { order: { coupon_id: 4 }, coupon, couponUse: use });
+    expect(await t.sweep()).toBe(1);
+  });
+
+  it('con el cupón agotado explica el motivo en vez de prometer que lo valida', async () => {
+    const t = build();
+    Object.assign(t.state, { order: { coupon_id: 4 }, coupon: { current_uses: 5, max_uses: 5 } });
+    expect(await t.run(() => t.service.explain(REF))).toMatchObject({ status: 'blocked', reasons: [{ code: 'coupon_exhausted' }] });
   });
 
   // Lo mismo, pero el cambio ocurre entre el barrido y el bloqueo.
@@ -272,6 +317,10 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     ['el aviso se descarta', (s) => { s.notices[0].status = 'discarded'; }],
     ['llega otro aviso igual', (s) => { s.notices.push({ ...s.notices[0], id: 2 }); }],
     ['registran un abono igual', (s) => { s.outside = 'layaway_payments'; }],
+    ['registran otra transferencia igual', (s) => {
+      s.twins = [{ id: 11, order_id: 911, state: 'pending', created_at: REGISTERED, bank_account_id: null, orders: { channel: 'pos' } }];
+    }],
+    ['el cupón se agota', (s) => { s.order = { coupon_id: 4 }; s.coupon = { current_uses: 5, max_uses: 5 }; }],
     ['la orden se cancela', (s) => { s.payment.orders.state = 'cancelled'; }],
     ['alguien ya lo validó', (s) => { s.payment.state = 'succeeded'; }],
   ])('dentro de la transacción vuelve a comprobar: %s', async (_name, change) => {

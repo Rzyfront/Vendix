@@ -9,7 +9,7 @@ import {
   OrderFlowService,
 } from '../../orders/order-flow/order-flow.service';
 import { getUnpaidBalanceForFinish } from '../../orders/order-flow/order-action-policy.util';
-import { isPendingDigitalCharge, isPendingOnDelivery } from '../../orders/shared/pending-charge-block.util';
+import { isCouponExhausted, isPendingDigitalCharge, isPendingOnDelivery } from '../../orders/shared/pending-charge-block.util';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   assertWithinCreditBalance,
@@ -251,17 +251,19 @@ export class PaymentValidationActionsService {
 
   /**
    * Lo que el confirmador rechazaría aunque la transferencia salde la orden:
-   * cuenta dividida, contra entrega sin recibir o cobro digital sin confirmar.
+   * cuenta dividida, contra entrega sin recibir, cobro digital sin confirmar o
+   * cupón sin usos disponibles.
    */
   async orderBlock(
     payment: LoadedPayment,
     db: StorePrismaService = this.prisma,
-  ): Promise<'split' | 'on_delivery' | 'digital' | null> {
+  ): Promise<'split' | 'on_delivery' | 'digital' | 'coupon' | null> {
     if (payment.source_type !== 'order_payment' || payment.order_id == null) return null;
     const order = await db.orders.findFirst({
       where: { id: payment.order_id, store_id: RequestContextService.getStoreId() },
       select: {
         active_financial_split_id: true,
+        coupon_id: true,
         payments: {
           select: {
             state: true,
@@ -276,6 +278,19 @@ export class PaymentValidationActionsService {
     if (order?.active_financial_split_id) return 'split';
     if (order?.payments?.some(isPendingOnDelivery)) return 'on_delivery';
     if (order?.payments?.some(isPendingDigitalCharge)) return 'digital';
+    if (order?.coupon_id) {
+      const counted = await db.coupon_uses.findFirst({
+        where: { order_id: payment.order_id, coupon_id: order.coupon_id },
+        select: { id: true },
+      });
+      const coupon = counted
+        ? null
+        : await db.coupons.findFirst({
+            where: { id: order.coupon_id, store_id: RequestContextService.getStoreId() },
+            select: { current_uses: true, max_uses: true },
+          });
+      if (!counted && (!coupon || isCouponExhausted(coupon))) return 'coupon';
+    }
     return null;
   }
 

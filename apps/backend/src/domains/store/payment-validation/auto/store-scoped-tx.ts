@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 const STORE_TABLES = new Set([
   'payment_assistant_settings',
   'payment_requests',
+  'coupons',
   'payment_validation_records',
   'payment_validation_events',
   'bank_payment_notices',
@@ -19,8 +20,8 @@ const READS = new Set(['findFirst', 'findMany', 'count']);
  * `StorePrismaService.$transaction` entrega un cliente SIN alcance de tienda.
  * Esta fachada agrega `store_id` a cada lectura de las tablas de la tienda, para
  * repetir el mismo cruce (`PaymentMatchingService`) dentro de la transacción sin
- * ver datos de otra. `payments`, los abonos (separados y cartera) y la billetera
- * ya van acotados por su orden, plan, cuenta o billetera, y el resto usa ids que salieron de la configuración de la tienda.
+ * ver datos de otra. `payments`, los usos de cupón, los abonos (separados y
+ * cartera) y la billetera ya van acotados por su orden, plan, cuenta o billetera, y el resto usa ids que salieron de la configuración de la tienda.
  */
 export function storeScopedTx(tx: any, storeId: number): StorePrismaService {
   const scopedModel = (model: any) =>

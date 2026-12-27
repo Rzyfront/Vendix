@@ -15,6 +15,7 @@ export type AutoReasonCode =
   | 'split_order'
   | 'on_delivery_pending'
   | 'digital_pending'
+  | 'coupon_exhausted'
   | 'register_stock'
   | 'above_cap'
   | 'no_notice'
@@ -57,12 +58,12 @@ export interface AutoFacts {
   still_pending: boolean;
   covers_order: boolean;
   /** Bloqueo propio de la orden que el confirmador no deja pasar. */
-  order_block: 'split' | 'on_delivery' | 'digital' | null;
+  order_block: 'split' | 'on_delivery' | 'digital' | 'coupon' | null;
   /** La tienda descuenta inventario de la bodega de la caja: hace falta la caja de una persona. */
   register_stock: boolean;
   candidates: NoticeCandidate[];
   notice: AutoNotice | null;
-  /** Otra transferencia del mismo valor ya se cobró sin su propio aviso: este podría ser el suyo. */
+  /** Otra transferencia del mismo valor, cobrada o no, sigue sin su propio aviso: este podría ser el suyo. */
   other_payment_same_amount: boolean;
   /** Un aviso idéntico (valor, hora y cuenta) ya validó otro pago. */
   repeated_notice: boolean;
@@ -107,6 +108,9 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   if (facts.order_block === 'digital') {
     add('digital_pending', 'La orden también tiene un cobro en línea sin confirmar.');
   }
+  if (facts.order_block === 'coupon') {
+    add('coupon_exhausted', 'El cupón de esta orden ya no tiene usos disponibles: revísalo en la orden antes de cobrar.');
+  }
   if (facts.register_stock) {
     add('register_stock', 'Tu tienda descuenta el inventario de la bodega de la caja: valida con tu caja abierta.');
   }
@@ -122,7 +126,7 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
       add('not_unique', 'Hay otro pago o aviso con el mismo valor en esas horas.');
     }
     if (facts.other_payment_same_amount) {
-      add('other_payment_same_amount', 'Otro cobro por transferencia del mismo valor se registró sin aviso: este aviso podría ser de ese cobro.');
+      add('other_payment_same_amount', 'Hay otra transferencia del mismo valor sin su propio aviso (cobrada, pendiente, rechazada o cancelada): este aviso podría ser de esa.');
     }
     if (facts.repeated_notice) {
       add('repeated_notice', 'Un aviso igual ya se usó para validar otro pago.');

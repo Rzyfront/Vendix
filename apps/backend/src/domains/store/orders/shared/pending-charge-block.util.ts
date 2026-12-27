@@ -6,6 +6,11 @@ type PendingCharge = {
   } | null;
 };
 
+/** El cupón ya usó todos sus cupos: el confirmador no deja cobrar la orden. */
+export function isCouponExhausted(coupon: { current_uses: number; max_uses?: number | null }): boolean {
+  return coupon.max_uses != null && coupon.current_uses >= coupon.max_uses;
+}
+
 /** Contra entrega todavía sin recibir: ninguna confirmación puede darlo por cobrado. */
 export function isPendingOnDelivery(payment: PendingCharge): boolean {
   return (

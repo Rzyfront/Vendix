@@ -22,6 +22,12 @@ class NoLongerEligible extends Error {}
 const PAID_STATES = ['succeeded', 'captured', 'refunded', 'partially_refunded'];
 
 /**
+ * Registradas sin confirmar: en espera (en una mesa abierta, o con el comprobante
+ * rechazado) o canceladas con su orden. El dinero puede llegar después.
+ */
+const UNPAID_STATES = ['pending', 'cancelled'];
+
+/**
  * QUI-1449 — validación automática de pagos (en pruebas). Solo decide y
  * delega: confirmar, reservar el aviso y dejar el registro lo hace
  * `PaymentValidationActionsService` con los mismos efectos que validar a mano.
@@ -187,20 +193,21 @@ export class PaymentAutoValidationService {
         amount: row.amount == null ? null : Number(row.amount),
       },
       other_payment_same_amount:
-        !!row.occurred_at && (await this.hasPaidTwin(db, storeId, payment, row.occurred_at, settings)),
+        !!row.occurred_at && (await this.hasTwinWithoutNotice(db, storeId, payment, row.occurred_at, settings)),
       repeated_notice: !!repeated,
       notice_released: !!released,
     };
   }
 
   /**
-   * ¿Ya se cobró otra transferencia del mismo valor a la que este aviso también
-   * le sirve, sin un aviso propio? Pasa al registrar el pago en la orden o al
-   * validar a mano sin enlazar el aviso: ese aviso no puede validar un segundo pago.
+   * ¿Hay otra transferencia del mismo valor a la que este aviso también le
+   * sirve, sin un aviso propio? Pasa al registrar el pago en la orden, al validar
+   * a mano sin enlazar el aviso, o si el dinero llega cuando ese pago sigue en
+   * espera, fue rechazado o se canceló: el aviso no puede validar un segundo pago.
    * Cuenta aunque después se devuelva, y aunque se registre mucho después del
    * aviso: la persona suele anotar el cobro cuando ya vio llegar el dinero.
    */
-  private async hasPaidTwin(
+  private async hasTwinWithoutNotice(
     db: StorePrismaService,
     storeId: number,
     payment: LoadedPayment,
@@ -210,28 +217,32 @@ export class PaymentAutoValidationService {
     const at = occurredAt.getTime();
     const from = new Date(at - Math.max(settings.window_after_minutes, settings.pos_window_minutes) * 60_000);
     if (await this.hasTransferOutsideOrders(db, storeId, payment, from)) return true;
-    const paid = await db.payments.findMany({
+    const others = await db.payments.findMany({
       where: {
         id: { not: payment.source_id },
         amount: payment.amount,
-        state: { in: PAID_STATES as any },
+        state: { in: [...PAID_STATES, ...UNPAID_STATES] as any },
         created_at: { gte: from },
         orders: { store_id: storeId },
+        // Cancelado en esta misma orden: es el mismo cobro, hecho de nuevo.
+        NOT: { state: 'cancelled', order_id: payment.order_id as number },
         store_payment_method: { system_payment_method: { type: 'bank_transfer' } },
       },
-      select: { id: true, created_at: true, bank_account_id: true, orders: { select: { channel: true } } },
+      select: { id: true, state: true, created_at: true, bank_account_id: true, orders: { select: { channel: true } } },
     });
-    const twins = paid.filter((other) => {
+    const twins = others.filter((other) => {
       if (other.bank_account_id != null && other.bank_account_id !== payment.bank_account_id) return false;
-      // En caja el cobro y el aviso son casi simultáneos: uno muy anterior es de otro dinero.
+      // En caja el cobro y el aviso son casi simultáneos: uno muy anterior es de otro
+      // dinero. Si aún no se confirma, el dinero puede tardar lo mismo que en línea.
       const minutesBefore = (at - (other.created_at ?? occurredAt).getTime()) / 60_000;
-      return minutesBefore <= (other.orders?.channel === 'pos' ? settings.pos_window_minutes : settings.window_after_minutes);
+      const settledAtRegister = other.orders?.channel === 'pos' && PAID_STATES.includes(other.state);
+      return minutesBefore <= (settledAtRegister ? settings.pos_window_minutes : settings.window_after_minutes);
     });
     const requests = await db.payment_requests.findMany({
       where: {
         store_id: storeId,
         amount: payment.amount,
-        status: 'paid',
+        // Cualquier estado: rechazado vuelve a `pending`, y también vence o se cancela.
         transfer_submitted_at: { gte: from },
       },
       select: { id: true },

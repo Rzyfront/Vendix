@@ -181,10 +181,10 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     const other = await pendingTransfer(amount);
     expect(await asOwner(() => server().validateOne(other.ref))).toBe(false);
     const decision = await asOwner(() => server().explain(other.ref));
-    expect(decision?.reasons.map((reason) => reason.code)).toEqual(['notice_released']);
+    expect(decision?.reasons.map((reason) => reason.code)).toEqual(['other_payment_same_amount', 'notice_released']);
   });
 
-  /** La transferencia de Ana, cobrada en otra parte y sin enlazar su aviso. */
+  /** La transferencia de Ana, registrada en otra parte y sin enlazar su aviso. */
   const reservation = (number: string) =>
     db.lodging_reservations.create({
       data: {
@@ -243,6 +243,32 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
         return db.payments.update({ where: { id: other.paymentId }, data: { state } });
       },
     ]),
+    ['transferencia pedida desde la mesa, con la cuenta abierta', async (amount) => {
+      const other = await pendingTransfer(amount);
+      await db.payments.update({ where: { id: other.paymentId }, data: { bank_account_id: null } });
+      return db.orders.update({ where: { id: other.orderId }, data: { state: 'draft', channel: 'pos' } });
+    }],
+    ['comprobante rechazado', async (amount) => {
+      const other = await pendingTransfer(amount);
+      return db.payment_validation_records.create({
+        data: { store_id: storeId, source_type: 'order_payment', source_id: other.paymentId, status: 'rejected', rejected_at: new Date() },
+      });
+    }],
+    ['pedido cancelado a las 2 horas con su pago', async (amount) => {
+      const other = await pendingTransfer(amount);
+      await db.payments.update({
+        where: { id: other.paymentId },
+        data: { state: 'cancelled', created_at: new Date(Date.now() - 5 * 3600_000) },
+      });
+      return db.orders.update({ where: { id: other.orderId }, data: { state: 'cancelled' } });
+    }],
+    ['anticipo con el comprobante rechazado', async (amount, tag) =>
+      db.payment_requests.create({
+        data: {
+          store_id: storeId, public_token_hash: `${run}-${tag}`, purpose: 'booking', amount, description: 'Anticipo',
+          status: 'pending', transfer_submitted_at: new Date(), rejection_reason: 'No llega',
+        },
+      })],
   ];
 
   it.each(origins)('el aviso de un cobro igual no valida el pago de otro cliente: %s', async (_name, charge) => {
@@ -254,6 +280,28 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     expect(await paymentState(paymentId)).toBe('pending');
     const decision = await asOwner(() => server().explain(ref));
     expect(decision?.reasons.map((reason) => reason.code)).toEqual(['other_payment_same_amount']);
+  });
+
+  it('con el cupón de la orden agotado no cobra y dice por qué', async () => {
+    const amount = nextAmount();
+    await bankNotice(amount);
+    const { orderId, paymentId, ref } = await pendingTransfer(amount);
+    const coupon = await db.coupons.create({
+      data: {
+        store_id: storeId, code: `C${run}`, name: 'Cupón', discount_type: 'FIXED_AMOUNT', discount_value: 1000,
+        max_uses: 1, current_uses: 1, valid_from: new Date(Date.now() - 86_400_000), valid_until: new Date(Date.now() + 86_400_000),
+      },
+    });
+    await db.orders.update({ where: { id: orderId }, data: { coupon_id: coupon.id } });
+    expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    expect(await paymentState(paymentId)).toBe('pending');
+    const decision = await asOwner(() => server().explain(ref));
+    expect(decision?.reasons.map((reason) => reason.code)).toEqual(['coupon_exhausted']);
+
+    // Con un cupo más, el mismo pago se valida y el uso queda contado una vez.
+    await db.coupons.update({ where: { id: coupon.id }, data: { max_uses: 2 } });
+    expect(await asOwner(() => server().validateOne(ref))).toBe(true);
+    expect(await db.coupons.findUniqueOrThrow({ where: { id: coupon.id } })).toMatchObject({ current_uses: 2 });
   });
 
   it('una recarga en efectivo o una reserva pagada desde su página no frenan', async () => {
