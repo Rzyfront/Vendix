@@ -870,7 +870,7 @@ describe('OrgTransfersService — P2 transporte, remisión y recepción', () => 
       h.tx.inventory_transactions.findMany.mockImplementation(({ where }: any) =>
         Promise.resolve(
           where.notes.in.includes('Transfer TRF-20261119-0002 dispatched')
-            ? [{ quantity_change: -10, total_cost: 400000 }]
+            ? [{ product_id: 1, product_variant_id: null, quantity_change: -10, total_cost: 400000 }]
             : [],
         ),
       );
@@ -894,6 +894,34 @@ describe('OrgTransfersService — P2 transporte, remisión y recepción', () => 
       const h = partial(3, 4);
       await h.service.cancel(1, {});
       expect(accounting(h)).toEqual([['stock_transfer.ended_partially', 240000]]);
+    });
+
+    it('cada producto y variante conserva su costo, con una sola lectura desde la fecha del traslado', async () => {
+      const created_at = new Date('2026-11-19T15:00:00Z');
+      const h = buildHarness({
+        transfer: {
+          status: 'partially_received',
+          dispatched_at: new Date(),
+          created_at,
+          from_location: { id: 7, store_id: 3 },
+          to_location: { id: 9, store_id: 4 },
+        },
+        items: [
+          { id: 21, product_id: 1, product_variant_id: null, quantity: 10, quantity_received: 2, quantity_dispatched: 10, quantity_lost: 0 },
+          { id: 22, product_id: 1, product_variant_id: 5, quantity: 10, quantity_received: 3, quantity_dispatched: 10, quantity_lost: 0 },
+        ],
+      });
+      h.tx.inventory_transactions.findMany.mockResolvedValue([
+        { product_id: 1, product_variant_id: null, quantity_change: -10, total_cost: 100000 },
+        { product_id: 1, product_variant_id: 5, quantity_change: -4, total_cost: 80000 },
+        { product_id: 1, product_variant_id: 5, quantity_change: -6, total_cost: 220000 },
+      ]);
+      await h.service.closeWithLoss(1, 'Se perdió en ruta');
+      // 2 × $10.000 + 3 × $30.000
+      expect(accounting(h)).toEqual([['stock_transfer.ended_partially', 110000]]);
+      expect(h.tx.inventory_transactions.findMany).toHaveBeenCalledTimes(1);
+      const { where } = h.tx.inventory_transactions.findMany.mock.calls[0][0];
+      expect(where.created_at.gte.getTime()).toBeLessThan(created_at.getTime());
     });
 
     it('sin nada recibido, o en la misma tienda, no avisa', async () => {

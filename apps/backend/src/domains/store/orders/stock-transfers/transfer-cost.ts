@@ -20,11 +20,69 @@ export interface TransferCostSource {
   organization_id: number;
   transfer_number: string;
   from_location_id: number;
+  created_at?: Date | null;
 }
 
 export interface TransferCostLine {
   product_id: number;
   product_variant_id?: number | null;
+}
+
+/** Costo unitario de salida por producto y variante; solo trae salidas con costo. */
+export type TransferExitCosts = Map<string, number>;
+
+const lineKey = (line: TransferCostLine) =>
+  `${line.product_id}:${line.product_variant_id ?? ''}`;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Lee en una sola consulta el costo con el que salieron todas las líneas. La
+ * fecha acota la búsqueda (`organization_id, created_at` es el único índice que
+ * ayuda): nada sale antes de crear el traslado. El día de margen cubre relojes
+ * distintos entre la aplicación y la base.
+ */
+export async function transferExitCosts(
+  client: any,
+  transfer: TransferCostSource,
+  lines: TransferCostLine[],
+): Promise<TransferExitCosts> {
+  const costs: TransferExitCosts = new Map();
+  if (lines.length === 0) return costs;
+  const exits: Array<
+    TransferCostLine & { quantity_change: number; total_cost: unknown }
+  > = await client.inventory_transactions.findMany({
+    where: {
+      organization_id: transfer.organization_id,
+      ...(transfer.created_at && {
+        created_at: { gte: new Date(transfer.created_at.getTime() - DAY_MS) },
+      }),
+      product_id: { in: [...new Set(lines.map((line) => line.product_id))] },
+      quantity_change: { lt: 0 },
+      notes: {
+        in: Object.values(transferExitReason).map((reason) =>
+          reason(transfer.transfer_number),
+        ),
+      },
+    },
+    select: {
+      product_id: true,
+      product_variant_id: true,
+      quantity_change: true,
+      total_cost: true,
+    },
+  });
+  const totals = new Map<string, { units: number; cost: number }>();
+  for (const exit of exits) {
+    const total = totals.get(lineKey(exit)) ?? { units: 0, cost: 0 };
+    total.units -= exit.quantity_change;
+    total.cost += Number(exit.total_cost || 0);
+    totals.set(lineKey(exit), total);
+  }
+  for (const [key, { units, cost }] of totals) {
+    if (units > 0 && cost > 0) costs.set(key, cost / units);
+  }
+  return costs;
 }
 
 /**
@@ -36,31 +94,15 @@ export async function transferUnitCost(
   client: any,
   transfer: TransferCostSource,
   line: TransferCostLine,
+  exitCosts: TransferExitCosts,
 ): Promise<number> {
-  const product_variant_id = line.product_variant_id ?? null;
-  const exits: Array<{ quantity_change: number; total_cost: unknown }> =
-    await client.inventory_transactions.findMany({
-      where: {
-        organization_id: transfer.organization_id,
-        product_id: line.product_id,
-        product_variant_id,
-        quantity_change: { lt: 0 },
-        notes: {
-          in: Object.values(transferExitReason).map((reason) =>
-            reason(transfer.transfer_number),
-          ),
-        },
-      },
-      select: { quantity_change: true, total_cost: true },
-    });
-  const units = exits.reduce((sum, exit) => sum - exit.quantity_change, 0);
-  const cost = exits.reduce((sum, exit) => sum + Number(exit.total_cost || 0), 0);
-  if (units > 0 && cost > 0) return cost / units;
+  const exitCost = exitCosts.get(lineKey(line));
+  if (exitCost) return exitCost;
 
   const level = await client.stock_levels.findFirst({
     where: {
       product_id: line.product_id,
-      product_variant_id,
+      product_variant_id: line.product_variant_id ?? null,
       location_id: transfer.from_location_id,
     },
     select: {
@@ -85,11 +127,15 @@ export async function transferReceivedCost(
     >;
   },
 ): Promise<number> {
+  const received = transfer.stock_transfer_items.filter(
+    (line) => Number(line.quantity_received ?? 0) > 0,
+  );
+  const exitCosts = await transferExitCosts(client, transfer, received);
   let total = 0;
-  for (const line of transfer.stock_transfer_items) {
-    const received = Number(line.quantity_received ?? 0);
-    if (received <= 0) continue;
-    total += received * (await transferUnitCost(client, transfer, line));
+  for (const line of received) {
+    total +=
+      Number(line.quantity_received) *
+      (await transferUnitCost(client, transfer, line, exitCosts));
   }
   return total;
 }

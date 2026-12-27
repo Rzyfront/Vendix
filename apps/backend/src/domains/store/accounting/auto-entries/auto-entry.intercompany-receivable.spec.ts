@@ -42,7 +42,9 @@ describe('AutoEntryService · CxC intercompañía leída del asiento (r2 H5)', (
         }),
       },
       inventory_transactions: {
-        findMany: jest.fn().mockResolvedValue([{ quantity_change: -10, total_cost: 1000 }]),
+        findMany: jest.fn().mockResolvedValue([
+          { product_id: 1, product_variant_id: null, quantity_change: -10, total_cost: 1000 },
+        ]),
       },
       stock_levels: { findFirst: jest.fn().mockResolvedValue(null) },
     };

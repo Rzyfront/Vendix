@@ -47,6 +47,7 @@ import {
 } from '../../../store/orders/stock-transfers/transfer-advanced-options';
 import {
   endedPartiallyReceived,
+  transferExitCosts,
   transferExitReason,
   transferReceivedCost,
   transferUnitCost,
@@ -1334,9 +1335,14 @@ export class OrgTransfersService {
         );
       }
 
+      const exitCosts = await transferExitCosts(
+        tx,
+        transfer,
+        toReceive.map((entry) => entry.line),
+      );
       for (const entry of toReceive) {
         const line = entry.line;
-        let unitCost = await transferUnitCost(tx, transfer, line);
+        let unitCost = await transferUnitCost(tx, transfer, line, exitCosts);
 
         if (legacyUndispatched) {
           const source = await this.stockLevelManager.updateStock(

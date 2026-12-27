@@ -1487,7 +1487,7 @@ describe('StockTransfersService — P2 transporte, remisión y recepción', () =
       h.tx.inventory_transactions.findMany.mockImplementation(({ where }: any) =>
         Promise.resolve(
           where.notes.in.includes('Stock transfer TRF-20261119-0001 - source')
-            ? [{ quantity_change: -10, total_cost: 400000 }]
+            ? [{ product_id: 1, product_variant_id: null, quantity_change: -10, total_cost: 400000 }]
             : [],
         ),
       );
