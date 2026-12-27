@@ -3,6 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import type { NoteRefundAnswer, NoteRefundOption } from '../../../store/invoicing/interfaces/invoice.interface';
+import type { NotePrefixCheck } from '../../../../../shared/services/dian';
 import type { ResolutionsInUseResponse } from '../../../../../shared/components/dian/resolutions-in-use.util';
 
 export interface ApiResponse<T> {
@@ -86,6 +87,8 @@ export interface OrgResolutionRow {
   valid_from: string;
   valid_to: string;
   is_active: boolean;
+  /** Numeración de pruebas: nunca numera documentos reales. */
+  is_test_numbering?: boolean;
   /** ISO; no nulo = archivada (solo lectura, oculta por defecto). */
   archived_at?: string | null;
   archived_by_user_id?: number | null;
@@ -226,6 +229,18 @@ export class OrgInvoicingService {
     return this.http.get<ApiResponse<ResolutionsInUseResponse>>(
       `${this.apiUrl}/organization/invoicing/resolutions/in-use`,
       { params: this.toParams(storeId ? { store_id: storeId } : undefined) },
+    );
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el NIT de la tienda ya usa ese prefijo de notas? */
+  checkNotePrefix(
+    storeId: number,
+    documentType: string,
+    prefix: string,
+  ): Observable<ApiResponse<NotePrefixCheck>> {
+    return this.http.get<ApiResponse<NotePrefixCheck>>(
+      `${this.apiUrl}/organization/invoicing/resolutions/note-prefix`,
+      { params: { store_id: storeId, document_type: documentType, prefix } },
     );
   }
 

@@ -22,8 +22,11 @@ import {
  * list in one approval (they replace dozens of one-by-one calls); plus 25 lists
  * that Vex could only ask the person for, and 19 tools that create and edit up
  * to 100 entries of them in one approval.
+ * 603_800: the four tools of the importer (import_start, import_status,
+ * import_resolve, import_confirm), which replace the bulk_ tools as the way
+ * Vex loads a file, now with the whole sheet of the others.
  */
-const CATALOG_WEIGHT_BASE = 590_200;
+const CATALOG_WEIGHT_BASE = 603_800;
 const MAX_GROWTH = 0.02;
 
 /** Shared words (4+ letters) over all words of two sheets. */

@@ -5414,8 +5414,10 @@ export class KitchenFireService {
         // first ticket's already-recorded audit row.
         const existing = await tx.audit_logs.findFirst({
           where: {
-            action: 'order_item.prepared_disposition',
+            // Índice `[resource, resource_id, created_at]`.
+            resource: AuditResource.ORDERS,
             resource_id: ticket.order_id,
+            action: 'order_item.prepared_disposition',
             AND: [
               { metadata: { path: ['order_item_id'], equals: orderItemId } },
               { metadata: { path: ['ticket_id'], equals: ticketId } },
@@ -5918,8 +5920,10 @@ export class KitchenFireService {
       const candidates = ticketOrderItemIds.length > 0
         ? await this.prisma.audit_logs.findMany({
             where: {
-              action: 'order_item.prepared_disposition',
+              // Índice `[resource, resource_id, created_at]`.
+              resource: AuditResource.ORDERS,
               resource_id: ticket.order_id,
+              action: 'order_item.prepared_disposition',
               OR: ticketOrderItemIds.map(
                 (orderItemId): Prisma.audit_logsWhereInput => ({
                   metadata: { path: ['order_item_id'], equals: orderItemId },

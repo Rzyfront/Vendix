@@ -4,7 +4,6 @@ import type {
   ExtractorInput,
   ImportSourceMeta,
 } from '../../contracts/import-target-handler.types';
-import type { RawTableChunk } from '../../contracts/imports-contract';
 import { fileExtension } from '@common/ai-ingest/ingest-file.detector';
 import {
   CsvDelimiter,
@@ -21,6 +20,7 @@ import {
   formatImportCount,
 } from './tabular-limits';
 import type {
+  TabularChunk,
   TabularExtractor,
   TabularExtractorContext,
   TabularExtractorDeps,
@@ -91,7 +91,7 @@ export async function* extractDelimitedText(
   text: AsyncIterable<string>,
   options: DelimitedTableOptions,
   ctx: TabularExtractorContext,
-): AsyncGenerator<RawTableChunk> {
+): AsyncGenerator<TabularChunk> {
   const { sample, stream } = await withSample(text);
   const delimiter = options.delimiter ?? detectDelimiter(sample) ?? ',';
   const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
@@ -166,6 +166,7 @@ export async function* extractDelimitedText(
     rows,
     first_row_number: firstRow,
     done: true,
+    value_rows: nonBlank,
   };
 }
 
@@ -234,7 +235,7 @@ export class CsvStreamExtractor implements TabularExtractor {
   async *extract(
     input: ExtractorInput,
     ctx: TabularExtractorContext,
-  ): AsyncGenerator<RawTableChunk> {
+  ): AsyncGenerator<TabularChunk> {
     const delimiter =
       fileExtension(input.file_name) === 'tsv' ||
       input.mime === 'text/tab-separated-values'

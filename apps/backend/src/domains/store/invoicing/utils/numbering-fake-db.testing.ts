@@ -184,6 +184,15 @@ export class FakeDb {
           case 'in':
             if (!(arg as any[]).some((a) => eq(value, a))) return false;
             break;
+          case 'startsWith':
+            if (!String(value ?? '').startsWith(String(arg))) return false;
+            break;
+          case 'some':
+            // Relación en línea en la fila (`dian_configurations: [{ nit }]`).
+            if (!((value as Row[]) ?? []).some((r) => this.matches('rel', r, arg))) {
+              return false;
+            }
+            break;
           default:
             throw new Error(`FakeDb: operador no soportado «${op}» en ${key}`);
         }

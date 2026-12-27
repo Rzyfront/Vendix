@@ -1587,7 +1587,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       'Reporte contable fundamental que muestra los débitos y créditos totales de cada cuenta. Verifica que la contabilidad esté balanceada.',
     icon: 'scale',
     route: '/admin/reports/accounting/trial-balance',
-    requiresDateRange: true,
+    requiresDateRange: false,
     requiresFiscalPeriod: true,
     periodMode: 'day',
     type: 'summary' as ReportType,
@@ -1613,6 +1613,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     ],
     dataEndpoint: 'store/accounting/reports/trial-balance',
     exportEndpoint: 'store/accounting/reports/trial-balance/export',
+    // Muestra la pantalla de Contabilidad, que consulta por período fiscal.
+    ownScreen: true,
     fullViewRoute: '/admin/accounting/reports/trial-balance',
   },
 
@@ -1625,7 +1627,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       'Estado de situación financiera: activos, pasivos y patrimonio neto. Fotografía de la salud financiera de tu negocio en un momento dado.',
     icon: 'landmark',
     route: '/admin/reports/accounting/balance-sheet',
-    requiresDateRange: true,
+    requiresDateRange: false,
     requiresFiscalPeriod: true,
     periodMode: 'day',
     type: 'nested' as ReportType,
@@ -1644,6 +1646,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     ],
     dataEndpoint: 'store/accounting/reports/balance-sheet',
     exportEndpoint: 'store/accounting/reports/balance-sheet/export',
+    // Muestra la pantalla de Contabilidad, que consulta por período fiscal.
+    ownScreen: true,
     fullViewRoute: '/admin/accounting/reports/balance-sheet',
   },
 
@@ -1656,7 +1660,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       'Tu negocio genera ganancias? Este reporte muestra ingresos, costos y gastos para determinar la utilidad neta del periodo fiscal.',
     icon: 'file-bar-chart',
     route: '/admin/reports/accounting/income-statement',
-    requiresDateRange: true,
+    requiresDateRange: false,
     requiresFiscalPeriod: true,
     periodMode: 'day',
     type: 'nested' as ReportType,
@@ -1675,6 +1679,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     ],
     dataEndpoint: 'store/accounting/reports/income-statement',
     exportEndpoint: 'store/accounting/reports/income-statement/export',
+    // Muestra la pantalla de Contabilidad, que consulta por período fiscal.
+    ownScreen: true,
     fullViewRoute: '/admin/accounting/reports/income-statement',
   },
 
@@ -1687,7 +1693,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       'Detalle completo de todos los movimientos contables por cuenta. Filtra por cuenta específica para ver cada débito y crédito registrado.',
     icon: 'book-open',
     route: '/admin/reports/accounting/general-ledger',
-    requiresDateRange: true,
+    requiresDateRange: false,
     requiresFiscalPeriod: true,
     periodMode: 'day',
     type: 'list' as ReportType,
@@ -1709,6 +1715,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     ],
     dataEndpoint: 'store/accounting/reports/general-ledger',
     exportEndpoint: 'store/accounting/reports/general-ledger/export',
+    // Muestra la pantalla de Contabilidad, que consulta por período fiscal.
+    ownScreen: true,
     fullViewRoute: '/admin/accounting/reports/general-ledger',
   },
 

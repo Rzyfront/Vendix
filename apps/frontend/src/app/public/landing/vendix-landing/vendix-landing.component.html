@@ -5,14 +5,17 @@
       <!-- Logo & Brand -->
       <div class="flex items-center gap-8">
         <a [routerLink]="['/']" class="flex items-center gap-2.5 group">
-          <img
-            src="/vlogo-128.png"
-            alt="Vendix Logo"
-            width="36"
-            height="36"
-            class="h-9 w-auto object-contain transition-transform group-hover:scale-105"
-            onerror="this.src='/favicon.ico'"
-          />
+          <picture class="contents">
+            <source type="image/webp" srcset="/vlogo-128.webp" />
+            <img
+              src="/vlogo-128.png"
+              alt="Vendix Logo"
+              width="36"
+              height="36"
+              class="h-9 w-auto object-contain transition-transform group-hover:scale-105"
+              onerror="this.onerror=null;this.previousElementSibling.remove();this.src='/favicon.ico'"
+            />
+          </picture>
           <span class="text-2xl font-extrabold tracking-tight text-slate-900 group-hover:text-emerald-700 transition-colors">
             Vendix
           </span>
@@ -269,7 +272,10 @@
                 (click)="reopenHeroWindow()"
                 [attr.aria-label]="heroWindow() === 'minimized' ? 'Volver a Vendix app' : 'Abrir Vendix app'">
                 <span class="hero-dock__icon">
-                  <img src="/icons/vendix-192.png" alt="" class="w-14 h-14 object-contain" width="56" height="56" decoding="async" />
+                  <picture class="contents">
+                    <source type="image/webp" srcset="/icons/vendix-192.webp" />
+                    <img src="/icons/vendix-192.png" alt="" class="w-14 h-14 object-contain" width="56" height="56" decoding="async" />
+                  </picture>
                 </span>
                 <span class="hero-dock__dot" [class.hero-dock__dot--on]="heroWindow() === 'minimized'" aria-hidden="true"></span>
                 <span class="hero-dock__label">Vendix app</span>
@@ -1596,7 +1602,10 @@
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-8 mb-12">
         <div class="lg:col-span-2 flex flex-col items-start pr-0 lg:pr-8">
           <div class="flex items-center gap-2 mb-3">
-            <img src="/vlogo-128.png" alt="Vendix" width="32" height="32" class="h-8 w-auto" onerror="this.src='/favicon.ico'" />
+            <picture class="contents">
+              <source type="image/webp" srcset="/vlogo-128.webp" />
+              <img src="/vlogo-128.png" alt="Vendix" width="32" height="32" class="h-8 w-auto" onerror="this.onerror=null;this.previousElementSibling.remove();this.src='/favicon.ico'" />
+            </picture>
             <span class="text-2xl font-extrabold text-white tracking-tight">Vendix</span>
           </div>
           <p class="text-xs text-emerald-100/70 max-w-sm mb-5 leading-relaxed">

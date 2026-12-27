@@ -331,5 +331,8 @@ export const resetAccountMappingsFailure = createAction(
   props<{ error: string }>(),
 );
 
+/** Vacía los reportes en pantalla para no mostrar cifras de otra consulta. */
+export const clearReports = createAction('[Accounting] Clear Reports');
+
 // ── Clear State ────────────────────────────────────────────────────
 export const clearAccountingState = createAction('[Accounting] Clear State');

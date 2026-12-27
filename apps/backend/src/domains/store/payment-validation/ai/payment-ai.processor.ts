@@ -46,6 +46,7 @@ export class PaymentAiProcessor extends WorkerHost {
             manual: !!data.manual,
             nonce: data.nonce,
             requested_by: data.requested_by ?? null,
+            last_attempt: isLastAttempt,
           });
         }
         return { status: 'skipped', retryable: false };

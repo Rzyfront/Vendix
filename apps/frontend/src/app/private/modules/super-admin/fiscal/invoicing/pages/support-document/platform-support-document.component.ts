@@ -63,6 +63,7 @@ import {
   VendorSupportDocumentDetailModalComponent,
   VendorSupportNoteAction,
 } from '../../components/vendor-support-document-detail-modal/vendor-support-document-detail-modal.component';
+import { PlatformSupportTestSetComponent } from './platform-support-test-set.component';
 import { VendorSupportDocumentFormModalComponent } from '../../components/vendor-support-document-form-modal/vendor-support-document-form-modal.component';
 import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
@@ -103,6 +104,7 @@ interface VendorSupportFiscalFormControls {
     IconComponent,
     ListSearchBarComponent,
     PaginationComponent,
+    PlatformSupportTestSetComponent,
     ResponsiveDataViewComponent,
     SelectorComponent,
     StatsComponent,
@@ -123,6 +125,15 @@ export class PlatformSupportDocumentComponent {
   protected readonly store = inject(PlatformInvoicingStore);
 
   readonly config = signal<VendorSupportFiscalConfig | null>(null);
+  readonly emitsInProduction = computed(() => {
+    const settings = this.config()?.settings;
+    return !!settings?.is_enabled && settings.environment === 'production';
+  });
+  readonly testSetApproved = computed(() =>
+    ['test_set_passed', 'enabled'].includes(
+      this.config()?.dian_config?.enablement_status ?? '',
+    ),
+  );
   readonly loadingConfig = signal(false);
   readonly saving = signal(false);
   readonly transmissions = signal<VendorSupportFiscalTransmission[]>([]);

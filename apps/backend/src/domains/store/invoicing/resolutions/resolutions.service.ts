@@ -22,6 +22,7 @@ import {
 } from '../fiscal-document-requirements';
 import { assertTechnicalKeyShape } from '../utils/technical-key.util';
 import {
+  checkNotePrefix,
   deactivateOtherActiveSeries,
   isSingleActiveDocumentType,
   lockResolutionForMaintenance,
@@ -38,12 +39,14 @@ import {
 import { isOrganizationFiscalEntity } from '../utils/establishment-resolution.util';
 import { archiveResolutionInTx } from '../utils/resolution-archive.util';
 import { ArchiveResolutionDto } from './dto/archive-resolution.dto';
+import { CheckNotePrefixQueryDto } from './dto/check-note-prefix-query.dto';
 import {
   INTERNAL_SERIES_VALIDITY_YEARS,
   internalSeriesResolutionNumber,
 } from '../utils/invoice-number-generator';
 import { assertNoCrossTenantNumberingOverlap } from '../utils/cross-tenant-numbering-guard.util';
 import { assertNoSameIssuerRangeOverlap } from '../utils/same-issuer-numbering.util';
+import { assertTestNumberingStaysTest } from '../utils/test-numbering.util';
 
 /**
  * Tope de años hacia adelante de `valid_to`: las series internas (notas) se
@@ -186,6 +189,22 @@ export class ResolutionsService {
       accounting_entity_id: accounting_entity.id,
       now: new Date(),
       // F8 · la tienda ve lo que ELLA emitiría (misma selección que el generador).
+      store_id: context.store_id ?? null,
+    });
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el mismo NIT ya usa ese prefijo de notas? */
+  async checkNotePrefix(query: CheckNotePrefixQueryDto) {
+    const context = this.getContext();
+    const accounting_entity =
+      await this.fiscalScope.resolveAccountingEntityForFiscal({
+        organization_id: context.organization_id!,
+        store_id: context.store_id ?? null,
+      });
+    return checkNotePrefix(this.prisma.withoutScope(), {
+      accounting_entity_id: accounting_entity.id,
+      document_type: query.document_type,
+      prefix: query.prefix,
       store_id: context.store_id ?? null,
     });
   }
@@ -491,6 +510,7 @@ export class ResolutionsService {
         { resolution_id: id },
       );
     }
+    assertTestNumberingStaysTest(current, dto);
 
     // `current_number` arranca en `range_from - 1`. Alcanzar `range_from`
     // significa que la DIAN ya vio un consecutivo salido de este rango —incluido

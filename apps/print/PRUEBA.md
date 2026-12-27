@@ -38,9 +38,11 @@ No debe salir ningún cuadro para confirmar. Cada papel dice su número de prueb
 
 En «Resultados de las pruebas», marca **Salió bien** o **Con problemas** y escribe qué viste.
 
+Si el tiquete sale cortado a los lados o cada renglón salta al siguiente, cambia **Resolución**: 180 dpi en las Epson TM-T88, 203 dpi en casi todas las demás. Debajo de las opciones dice cuál está usando.
 Si en **Rápida** las tildes salen cambiadas, prueba con otra opción de **Letras**.
 Si tienes rollos de los dos anchos, cambia el papel, cambia **Rollo de la prueba** y repite.
-Si en **Diseño de Vendix** no corta o saca papel de más, prueba **Cómo imprime → Directo, sin controlador**.
+El tiquete debe empezar arriba y cortar después del último renglón. Si no, toca primero **Guardar reporte**: dice qué vía usó y qué papel aceptó el controlador. Después prueba **Cómo imprime → Directo, sin controlador**.
+Si el controlador de tu impresora abre el cajón de dinero al imprimir, elige **Cómo imprime → Con su controlador**: la vía directa, que **Automático** puede usar, no lo abre.
 
 ## 4. Probar una falla
 

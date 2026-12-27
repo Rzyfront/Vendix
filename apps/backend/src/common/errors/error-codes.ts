@@ -2,8 +2,8 @@ export interface ErrorCodeEntry {
   code: string;
   httpStatus: number;
   devMessage: string;
-  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. */
-  suggested_action?: { label: string; route: string };
+  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. `environment` va solo si la ruta es de OTRO panel: hay que cambiar de ambiente antes de abrirla. */
+  suggested_action?: { label: string; route: string; environment?: 'ORG_ADMIN' };
   /** Campo del formulario al que apunta el error; viaja en `details.field`. */
   field?: string;
 }
@@ -6143,6 +6143,13 @@ export const ErrorCodes = {
       route: '/admin/invoicing/activation',
     },
   },
+  /** Otra configuración con el mismo NIT, software y tipo ya lo aprobó: se hereda. */
+  DIAN_TEST_SET_ALREADY_APPROVED: {
+    code: 'DIAN_TEST_SET_ALREADY_APPROVED',
+    httpStatus: 409,
+    devMessage:
+      'DIAN already approved this test set for the same NIT, software and document type; inherit the enablement instead of sending it',
+  },
   /** The DIAN configuration type has no test set in Vendix yet (QUI-1426). */
   DIAN_TEST_SET_011: {
     code: 'DIAN_TEST_SET_011',
@@ -6159,6 +6166,43 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage:
       'The numbering resolution is not a test range of the document type this test set sends',
+  },
+  /** Set de pruebas del documento soporte (QUI-1426). */
+  DIAN_SUPPORT_SET_001: {
+    code: 'DIAN_SUPPORT_SET_001',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test set quantities',
+  },
+  DIAN_SUPPORT_SET_002: {
+    code: 'DIAN_SUPPORT_SET_002',
+    httpStatus: 422,
+    devMessage:
+      'The support-document test set has no single-document diagnostic lane',
+  },
+  DIAN_SUPPORT_SET_003: {
+    code: 'DIAN_SUPPORT_SET_003',
+    httpStatus: 409,
+    devMessage:
+      'Held adjustment notes cannot be sent until DIAN accepts their support documents',
+  },
+  DIAN_SUPPORT_SET_004: {
+    code: 'DIAN_SUPPORT_SET_004',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test numbering',
+  },
+  DIAN_SUPPORT_SET_005: {
+    code: 'DIAN_SUPPORT_SET_005',
+    httpStatus: 422,
+    devMessage:
+      'The test set id belongs to another electronic document of the company',
+  },
+  DIAN_SUPPORT_SET_006: {
+    code: 'DIAN_SUPPORT_SET_006',
+    httpStatus: 409,
+    devMessage:
+      'Test numbering can never be activated or used for real documents',
   },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
@@ -8822,8 +8866,10 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'This NIT is already configured for another store of the organization',
     suggested_action: {
-      label: 'Configurar el modo fiscal de la organización',
-      route: '/admin/fiscal/wizard',
+      label: 'Mis tiendas usan el mismo NIT',
+      // En la tienda, `/admin/fiscal/wizard` es el asistente que acaba de fallar.
+      route: '/admin/settings/fiscal-scope',
+      environment: 'ORG_ADMIN',
     },
   },
 

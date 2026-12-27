@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -7,7 +7,11 @@ import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
+import { resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
+import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../lib/kitchen-fire-log';
+import { KitchenSheetInfo, KitchenSheetMark, kitchenRestLabel, kitchenTime } from '../lib/kitchen-sheet';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { USABLE_PRINTER } from '../../vendix-print/services/print-routes.service';
 import { startEarly } from '../lib/early-read.util';
 import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
@@ -25,7 +29,7 @@ const ITEM_INCLUDE = {
       is_takeaway: true,
       order_item_options: {
         orderBy: { id: 'asc' },
-        select: { option_name: true, note: true },
+        select: { group_name: true, option_name: true, price_delta: true, note: true },
       },
     },
   },
@@ -39,9 +43,33 @@ const ITEM_INCLUDE = {
   },
 } as const;
 
+const isLiveItem = (item: { status?: string }): boolean =>
+  !(DEAD_ITEM_STATES as readonly string[]).includes(item.status ?? '');
+
+/**
+ * QUI-1443 — renglones del plato: variante, opciones y lo que se quita. Un
+ * adicional se dice «Agregado: …»; un término, tamaño o proteína, con su grupo
+ * aunque tenga recargo: el precio no dice si es un adicional.
+ */
+export function kitchenItemLines(item: any, exclusions: string[]): string[] {
+  const options = (item.order_item?.order_item_options ?? []).map((option: any) => {
+    const name = (option.option_name ?? '').trim();
+    if (!name) return '';
+    const group = (option.group_name ?? '').trim();
+    const added = !group || /adici|agreg|extra|topping/i.test(group);
+    const label = /^sin\s/i.test(name) || name.toLowerCase().startsWith(group.toLowerCase() || ' ')
+      ? name
+      : `${added ? 'Agregado' : group}: ${name}`;
+    const note = (option.note ?? '').trim();
+    return note ? `${label} (${note})` : label;
+  });
+  return [item.variant_label ?? '', ...options, ...exclusions].filter(Boolean);
+}
+
 @Injectable()
 export class KitchenTicketDataProvider implements IDocumentDataProvider {
   readonly formatType: print_format_type_enum = 'kitchen_ticket';
+  private readonly logger = new Logger(KitchenTicketDataProvider.name);
 
   constructor(private readonly prisma: StorePrismaService) {}
 
@@ -203,6 +231,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       });
       sheetItems = siblings.flatMap((t) => t.items || []);
     }
+    const orderItems = sheetItems;
     // Física guarda todo en la estación por defecto: el área sale del producto.
     // En virtual e híbrida el ticket ya es de una sola estación.
     let sheetStation: { name: string; code: string } | null = null;
@@ -224,6 +253,11 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       );
     }
     const orderNotes: string | undefined = order?.notes?.trim() || undefined;
+    const sheet = await this.describeSheet(storeId, ticket, sheetItems, orderItems, {
+      isPhysical,
+      stationId: sheetStation && stationSheet ? stationSheet.kdsId : null,
+      correction,
+    });
 
     return {
       store: { name: '', tax_id: '' },
@@ -303,6 +337,13 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           modifiers: modifiers.length > 0 ? modifiers : undefined,
           addons: formatTicketLineAddOns(it.order_item?.order_item_options),
           packaging_label: packagingLabel(it) || undefined,
+          kitchen: {
+            lines: kitchenItemLines(it, exclusionNames),
+            mark: sheet.itemMarks.get(it.id),
+            ...(correction && {
+              cancelled: { units: correction.unitsCancelled, before, left },
+            }),
+          },
         };
       }),
       taxes: [],
@@ -342,7 +383,173 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           : '',
         guests_count: session?.guest_count || 0,
       },
+      kitchen: {
+        ...sheet.info,
+        // Una mesa que ya se llama «Mesa 12» no sale «Mesa Mesa 12».
+        place:
+          serviceTypeLabel === tableName && /^mesa\b/i.test(table?.name ?? '')
+            ? table!.name
+            : serviceTypeLabel,
+        waiter: opener?.first_name?.trim() || waiterName,
+        ...(!isTableTicket && customerName && { customer: customerName }),
+      },
     };
+  }
+
+  /**
+   * QUI-1443 — ronda, AGREGADO / REENVÍO / CANCELADO, hora y dónde sale el
+   * resto. Son ayudas: si algo no se puede leer o no se sabe con certeza, no se
+   * imprime, y la comanda sale igual.
+   */
+  private async describeSheet(
+    storeId: number,
+    ticket: any,
+    items: any[],
+    orderItems: any[],
+    opts: {
+      isPhysical: boolean;
+      stationId: number | null;
+      correction: ReturnType<typeof parseKitchenCorrectionDocumentId>;
+    },
+  ): Promise<{ info: KitchenSheetInfo; itemMarks: Map<number, KitchenSheetMark> }> {
+    const itemMarks = new Map<number, KitchenSheetMark>();
+    const [timezone, events] = await Promise.all([
+      resolveStoreTimezoneOrDefault(this.prisma, storeId),
+      this.kitchenEvents(storeId, ticket.order_id),
+    ]);
+    const time = (date: Date | string | null | undefined) =>
+      kitchenTime(date ? new Date(date) : new Date(), timezone);
+
+    if (opts.correction) {
+      const item = items[0];
+      const { unitsCancelled, unitsBefore } = opts.correction;
+      const at = item && cancelledAt(events, item.order_item_id, unitsCancelled, unitsBefore);
+      const area = item && opts.isPhysical ? await this.correctionArea(ticket, item) : undefined;
+      return { info: { mark: 'CANCELADO', time: time(at), ...(area && { area }) }, itemMarks };
+    }
+
+    const info: KitchenSheetInfo = { time: time(ticket.fired_at ?? ticket.created_at) };
+    if (opts.isPhysical && opts.stationId === null) {
+      info.several_areas = new Set(items.map((it) => kitchenItemStationId(it, ticket.kds_id))).size > 1;
+    }
+    const live = items.filter((it) => it.status !== 'cancelled');
+    if (items.length > 0 && live.length === 0) return { info: { ...info, mark: 'CANCELADO' }, itemMarks };
+    for (const it of items) if (it.status === 'cancelled') itemMarks.set(it.id, 'CANCELADO');
+
+    try {
+      const fires = readKitchenFires(events);
+      const rounds = (await this.everyTicketIsLogged(storeId, ticket.order_id, fires.known))
+        ? fires.rounds
+        : new Map<number, number>();
+      const ticketOf = (it: any): number => it.kitchen_ticket_id ?? ticket.id;
+      const last = Math.max(0, ...live.map((it) => rounds.get(ticketOf(it)) ?? 0));
+      const markOf = (it: any): KitchenSheetMark | undefined => {
+        if (fires.resent.has(ticketOf(it))) return 'REENVÍO';
+        return last > 1 && rounds.get(ticketOf(it)) === last ? 'AGREGADO' : undefined;
+      };
+      if (live.length > 0) {
+        // En cocina física la hoja junta varias rondas: ahí se marca el plato.
+        const mark = markOf(live[0]);
+        if (live.every((it) => markOf(it) === mark)) info.mark = mark;
+        else
+          for (const it of live) {
+            const own = markOf(it);
+            if (own) itemMarks.set(it.id, own);
+          }
+        // Lo «Por entregar» no se cocina y puede ir en su propia comanda, sin ronda.
+        const cooked = live.filter((it) => !it.is_delivery_only);
+        const counted = cooked.length > 0 ? cooked : live;
+        if (last > 0 && counted.every((it) => rounds.get(ticketOf(it)) === last)) info.round = last;
+      }
+      info.rest = kitchenRestLabel(
+        opts.isPhysical
+          ? await this.otherStations(ticket, orderItems, opts.stationId)
+          : await this.otherTickets(storeId, ticket, fires.together.get(ticket.id) ?? []),
+      );
+    } catch (error) {
+      this.logger.warn(`Comanda ${ticket.id}: sin ronda ni resto (${(error as Error)?.message})`);
+    }
+    return { info, itemMarks };
+  }
+
+  private async kitchenEvents(storeId: number, orderId: number): Promise<KitchenOrderEvent[]> {
+    try {
+      return await this.prisma.order_events.findMany({
+        where: {
+          store_id: storeId,
+          order_id: orderId,
+          event_type: { in: ['kitchen_fired', 'item_cancelled'] },
+        },
+        orderBy: { id: 'asc' },
+        select: { event_type: true, order_item_id: true, payload: true, created_at: true },
+      });
+    } catch (error) {
+      this.logger.warn(`Comanda de la orden ${orderId}: sin historial (${(error as Error)?.message})`);
+      return [];
+    }
+  }
+
+  /** Con una sola comanda fuera del historial, el número de ronda ya no es seguro. */
+  private async everyTicketIsLogged(storeId: number, orderId: number, known: Set<number>): Promise<boolean> {
+    if (known.size === 0) return false;
+    const missing = await this.prisma.kitchen_tickets.findFirst({
+      where: { store_id: storeId, order_id: orderId, id: { notIn: [...known] } },
+      select: { id: true },
+    });
+    return !missing;
+  }
+
+  /** Virtual e híbrida: las áreas de las comandas que salieron en el mismo envío. */
+  private async otherTickets(storeId: number, ticket: any, together: number[]): Promise<string[]> {
+    const ids = together.filter((id) => id !== ticket.id);
+    if (ids.length === 0) return [];
+    const tickets = await this.prisma.kitchen_tickets.findMany({
+      where: { id: { in: ids }, store_id: storeId, order_id: ticket.order_id },
+      select: { kds_id: true, kds: { select: { name: true } }, items: { select: { status: true } } },
+    });
+    return tickets
+      .filter((t) => t.kds_id !== ticket.kds_id && t.items.some(isLiveItem))
+      .map((t) => t.kds?.name ?? '');
+  }
+
+  /**
+   * Física: con reglas de impresión por área la cancelación sale en la impresora
+   * del área del plato (`PrintDestinationsService`), así que la nombra. Sin esas
+   * reglas sale con las demás hojas y no se declara un área.
+   */
+  private async correctionArea(ticket: any, item: any): Promise<string | undefined> {
+    try {
+      const routes = await this.prisma.print_routes.findMany({
+        where: { format_type: 'kitchen_ticket', kds_id: { not: null }, printer: USABLE_PRINTER },
+        select: { kds_id: true },
+      });
+      if (routes.length === 0) return undefined;
+      const stationId = kitchenItemStationId(item, ticket.kds_id);
+      const routed = new Set(routes.map((route) => route.kds_id));
+      const stations = await this.prisma.kds.findMany({
+        where: { id: { in: [...new Set([stationId, ...routes.map((route) => route.kds_id as number)])] } },
+        select: { id: true, name: true },
+      });
+      // Una regla de una estación borrada no separa nada.
+      if (!stations.some((station) => routed.has(station.id))) return undefined;
+      return stations.find((station) => station.id === stationId)?.name;
+    } catch (error) {
+      this.logger.warn(`Comanda ${ticket.id}: corrección sin área (${(error as Error)?.message})`);
+      return undefined;
+    }
+  }
+
+  /** Física con una hoja por área: las demás áreas con platos de la orden. */
+  private async otherStations(ticket: any, orderItems: any[], stationId: number | null): Promise<string[]> {
+    if (stationId === null) return [];
+    const ids = new Set(orderItems.map((it) => kitchenItemStationId(it, ticket.kds_id)));
+    ids.delete(stationId);
+    if (ids.size === 0) return [];
+    const stations = await this.prisma.kds.findMany({
+      where: { id: { in: [...ids] } },
+      select: { name: true },
+    });
+    return stations.map((station) => station.name);
   }
 
   async getSampleData(storeId?: number): Promise<StandardPrintDataModel> {
@@ -360,10 +567,10 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
         time: new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }),
         state: 'fired',
         state_label: 'Enviado a Cocina',
-        table_number: 'Mesa 04',
-        waiter_name: 'Mateo Sánchez',
-        guests_count: 3,
-        notes: 'Marchar platos principales juntos. Mesa con comensal alérgico a los frutos secos.',
+        table_number: 'Mesa 12',
+        waiter_name: 'Carlos',
+        guests_count: 4,
+        notes: 'Todo junto, por favor',
       },
       // C.2 (ADR-12) — muestra en paridad con `fetchDocumentData`.
       money_basis: 'taxable_base',
@@ -371,22 +578,37 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       items: [
         {
           index: 1,
-          product_name: 'Hamburguesa Artesanal Doble Carne',
-          variant_attributes: 'Término: 3/4',
+          product_name: 'Bandeja paisa',
           quantity: 2,
-          unit_price: 34000,
-          total_price: 68000,
-          notes: 'Término 3/4. Sin cebolla. Papas rústicas.',
-          modifiers: ['Término: 3/4', 'Sin cebolla', 'Papas rústicas'],
+          unit_price: 0,
+          total_price: 0,
+          addons: [{ name: 'huevo extra' }],
+          modifiers: ['SIN chicharrón'],
         },
         {
           index: 2,
-          product_name: 'Pizza Napolitana Mediana',
+          product_name: 'Churrasco 350 g',
           quantity: 1,
-          unit_price: 42000,
-          total_price: 42000,
-          notes: 'Masa delgada crocante. Albahaca fresca al servir.',
-          modifiers: ['Masa delgada', 'Albahaca extra'],
+          unit_price: 0,
+          total_price: 0,
+          notes: 'La salsa aparte. Lleva vela, ¡cumpleaños!',
+          modifiers: ['Término tres cuartos', 'Con papa a la francesa'],
+        },
+        {
+          index: 3,
+          product_name: 'Arroz con camarones',
+          quantity: 1,
+          unit_price: 0,
+          total_price: 0,
+          modifiers: ['SIN cebolla'],
+        },
+        {
+          index: 4,
+          product_name: 'Sopa del día',
+          quantity: 1,
+          unit_price: 0,
+          total_price: 0,
+          packaging_label: 'PARA LLEVAR',
         },
       ],
       taxes: [],
@@ -401,6 +623,14 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
         tax_total_formatted: '$0',
         grand_total: 110000,
         grand_total_formatted: '$110.000',
+      },
+      kitchen: {
+        area: 'Cocina',
+        place: 'Mesa 12',
+        zone: 'Terraza',
+        order_number: '128',
+        round: 1,
+        rest: 'Bebidas: salen en Barra',
       },
     };
   }

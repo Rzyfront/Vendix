@@ -56,9 +56,15 @@ export interface ApiMissingItem {
   actionRoute: string | null;
 }
 
-/** Lector tolerante de `details.suggested_action` (nunca lanza). */
+/**
+ * Lector tolerante de `details.suggested_action` (nunca lanza). Una acción con
+ * `environment` abre OTRO panel: como enlace llevaría a una ruta que aquí no
+ * existe, así que la ofrece la pantalla que sabe cambiar de ambiente
+ * (`app-same-nit-notice`, QUI-1451).
+ */
 export function readApiSuggestedAction(details: unknown): ApiSuggestedAction | null {
   const row = asRecord(asRecord(details)?.['suggested_action']);
+  if (row?.['environment']) return null;
   const label = readNonEmptyString(row?.['label']);
   const route = readNonEmptyString(row?.['route']);
   return label && route ? { label, route } : null;

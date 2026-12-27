@@ -1,8 +1,9 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import * as XLSX from 'xlsx';
 import * as bcrypt from 'bcryptjs';
+import type { Prisma, app_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AuthService } from '../../../auth/auth.service';
 import { EmployeesService } from './employees.service';
@@ -20,16 +21,42 @@ import {
   BulkEmployeeAnalysisResultDto,
   BulkEmployeeAnalysisItemDto,
   BulkEmployeeUploadSessionResultDto,
+  BulkEmployeeProvisioningReceipt,
+  BulkEmployeeDefaultsChanged,
   MAX_BULK_EMPLOYEE_UPLOAD_PAGE,
+  UploadEmployeesOptions,
 } from './dto/bulk-employee.dto';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { normalizeEmail } from '@common/utils/email.util';
+import { UserRole } from '../../../auth/enums/user-role.enum';
+
+/** Start store and app type of a user, for the provisioning receipt. */
+interface StaffDefaults {
+  main_store_id: number | null;
+  app_type: string | null;
+}
+
+/**
+ * What a row created for the access of its user, so a row that fails after
+ * that (receipt mode) can withdraw it again. Grows as the row advances.
+ */
+interface RowAccessWrites {
+  userId: number;
+  userCreated: boolean;
+  storeId: number;
+  organizationId: number;
+  storeUserCreated: boolean;
+  /** `user_roles.id` of the rows the provisioning added. */
+  userRoleRowIdsAdded: number[];
+  defaultsChanged?: BulkEmployeeDefaultsChanged;
+}
 
 @Injectable()
 export class EmployeesBulkService {
   private readonly MAX_BATCH_SIZE = 10000;
+  private readonly logger = new Logger(EmployeesBulkService.name);
 
   private readonly HEADER_MAP: Record<string, string> = {
     nombre: 'first_name',
@@ -113,6 +140,8 @@ export class EmployeesBulkService {
     private readonly defaultPanelUIService: DefaultPanelUIService,
     private readonly s3Service: S3Service,
     private readonly staffProvisioning: StaffProvisioningService,
+    // Access link of the accounts this upload creates (legacy path) and the
+    // reset email of `provisioning: 'invite'` (the importer).
     private readonly authService: AuthService,
   ) {}
 
@@ -779,8 +808,12 @@ export class EmployeesBulkService {
   async uploadEmployees(
     dto: BulkEmployeeUploadDto,
     user: any,
+    options: UploadEmployeesOptions = {},
   ): Promise<BulkEmployeeUploadResultDto> {
     const { employees } = dto;
+    const invite = options.provisioning === 'invite';
+    // Organization slug per upload, so `invite` reads it once, not per row.
+    const orgSlugs = new Map<number, string | undefined>();
 
     if (employees.length > this.MAX_BATCH_SIZE) {
       throw new VendixHttpException(
@@ -817,6 +850,10 @@ export class EmployeesBulkService {
     let users_linked = 0;
 
     for (const empData of employees) {
+      // Receipt mode only: what this row wrote for the access, withdrawn again
+      // if the row fails afterwards (the importer's undo only sees rows that
+      // succeed, so a failed row must not leave access behind).
+      let accessWrites: RowAccessWrites | null = null;
       // Outcome of the access link of an account created by this row.
       let accessLinkNote = '';
       try {
@@ -904,6 +941,11 @@ export class EmployeesBulkService {
         let userId: number | undefined;
         let userCreated = false;
         let userLinked = false;
+        // Provisioning receipt (§9.1 regla 3): read-only, never changes writes.
+        let storeUserCreated = false;
+        let roleIdsAdded: number[] = [];
+        let defaultsChanged: BulkEmployeeDefaultsChanged | undefined;
+        let userEmail: string | null = null;
         let newAccount: {
           id: number;
           email: string;
@@ -954,9 +996,13 @@ export class EmployeesBulkService {
             }
 
             userId = existingUser.id;
+            userEmail = existingUser.email ?? null;
             userLinked = true;
           } else {
-            // Create new user
+            // Create new user: a random password nobody sees (only its hash is
+            // stored); the person sets their own with the link. `invite` (§11)
+            // sends it once the whole row is written; the legacy path sends
+            // the access link before writing the employee.
             const hashedPassword = await bcrypt.hash(
               randomBytes(32).toString('hex'),
               10,
@@ -1001,18 +1047,32 @@ export class EmployeesBulkService {
                 document_type: docType as any,
                 document_number: docNumber,
                 phone: empData.phone || null,
-                state: 'active',
+                state: invite ? 'pending_verification' : 'active',
                 updated_at: new Date(),
               },
             });
 
             userId = newUser.id;
+            userEmail = newUser.email ?? null;
             userCreated = true;
-            newAccount = {
-              id: newUser.id,
-              email: normalizeEmail(empData.email),
-              first_name: empData.first_name.trim(),
-            };
+            if (options.receipt) {
+              accessWrites = {
+                userId: newUser.id,
+                userCreated: true,
+                storeId,
+                organizationId,
+                storeUserCreated: false,
+                userRoleRowIdsAdded: [],
+              };
+            }
+            // `invite` sends its own email after the row (sendAccessInvitation).
+            if (!invite) {
+              newAccount = {
+                id: newUser.id,
+                email: normalizeEmail(empData.email),
+                first_name: empData.first_name.trim(),
+              };
+            }
           }
 
           // Unified staff-membership provisioning (store_users + role +
@@ -1035,9 +1095,33 @@ export class EmployeesBulkService {
                 .filter(Boolean);
               highPrivilege =
                 StaffProvisioningService.hasHighPrivilege(roleNames);
+              // Receipt mode: a customer account fails here, before any write,
+              // with the same error `createOrAssociate` would raise after the
+              // provisioning (which would have changed its access first).
+              if (options.receipt && roleNames.includes(UserRole.CUSTOMER)) {
+                throw new VendixHttpException(ErrorCodes.PAYROLL_VALIDATE_002);
+              }
             }
 
+            type ProvisionedNow = Pick<
+              RowAccessWrites,
+              'storeUserCreated' | 'userRoleRowIdsAdded' | 'defaultsChanged'
+            >;
+            // `as`: it is assigned inside the transaction callback, which TS
+            // does not follow (it would narrow it to `null` below).
+            let provisionedNow = null as ProvisionedNow | null;
             await this.prisma.withoutScope().$transaction(async (tx) => {
+              // Receipt mode: lock the user row first, so another provisioning
+              // of the same user (which also writes `users`) cannot commit
+              // between the reads before and after and be credited to this row.
+              if (options.receipt) {
+                await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${uid} FOR UPDATE`;
+              }
+              // A user the row creates is deactivated whole by undo; only an
+              // existing user needs its start store and app type back.
+              const accessBefore = options.receipt
+                ? await this.readStaffAccess(tx, uid, storeId, !userCreated)
+                : null;
               if (highPrivilege) {
                 await this.staffProvisioning.provisionStaffMembership(tx, {
                   userId: uid,
@@ -1056,7 +1140,42 @@ export class EmployeesBulkService {
                   setMainStore: true,
                 });
               }
+              if (accessBefore) {
+                const accessAfter = await this.readStaffAccess(
+                  tx,
+                  uid,
+                  storeId,
+                  !userCreated,
+                );
+                defaultsChanged = this.defaultsChanged(
+                  accessBefore.defaults,
+                  accessAfter.defaults,
+                );
+                storeUserCreated =
+                  !accessBefore.storeUser && accessAfter.storeUser;
+                const addedRows = accessAfter.userRoles.filter(
+                  (r) => !accessBefore.userRoleIds.has(r.id),
+                );
+                roleIdsAdded = addedRows.map((r) => r.role_id);
+                // Set only once the transaction commits (below).
+                provisionedNow = {
+                  storeUserCreated,
+                  userRoleRowIdsAdded: addedRows.map((r) => r.id),
+                  defaultsChanged,
+                };
+              }
             });
+            if (options.receipt && provisionedNow) {
+              accessWrites = {
+                ...(accessWrites ?? {
+                  userId: uid,
+                  userCreated: false,
+                  storeId,
+                  organizationId,
+                }),
+                ...provisionedNow,
+              };
+            }
           }
 
           // Before the employee is written: if that step fails, a retry links
@@ -1102,6 +1221,20 @@ export class EmployeesBulkService {
         const employee = result.employee;
         const action = result.action;
 
+        // The reset email goes once the whole row is written, so a row that
+        // fails never sends one. A failed request does not fail the row: the
+        // user and the employee already exist, and the access stays
+        // `pending_verification` (no session) until the person asks again.
+        const invitationRequested =
+          invite && userCreated && userId
+            ? await this.sendAccessInvitation(
+                userId,
+                normalizeEmail(empData.email as string),
+                organizationId,
+                orgSlugs,
+              )
+            : undefined;
+
         if (userCreated) users_created++;
         if (userLinked) users_linked++;
         if (action === 'created') successful++;
@@ -1130,9 +1263,30 @@ export class EmployeesBulkService {
                 : 'Empleado vinculado a esta tienda',
           user_created: userCreated,
           user_linked: userLinked,
+          ...(options.receipt
+            ? {
+                receipt: {
+                  employee_id: employee.id,
+                  user_id: userId ?? null,
+                  user_email: userId != null ? userEmail : null,
+                  user_created: userCreated,
+                  store_user_created: storeUserCreated,
+                  role_ids_added: roleIdsAdded,
+                  ...(defaultsChanged
+                    ? { defaults_changed: defaultsChanged }
+                    : {}),
+                } satisfies BulkEmployeeProvisioningReceipt,
+              }
+            : {}),
+          ...(invitationRequested !== undefined
+            ? { invitation_requested: invitationRequested }
+            : {}),
         });
       } catch (error) {
         failed++;
+        const accessWithdrawn = accessWrites
+          ? await this.withdrawFailedRowAccess(accessWrites)
+          : undefined;
 
         let safeMessage =
           'Error al procesar el empleado. Verifique los datos e intente de nuevo.';
@@ -1160,6 +1314,9 @@ export class EmployeesBulkService {
             ? `${safeMessage.replace(/\.$/, '')}${accessLinkNote}`
             : safeMessage,
           error: error.constructor.name,
+          ...(accessWithdrawn !== undefined
+            ? { access_withdrawn: accessWithdrawn }
+            : {}),
         });
       }
     }
@@ -1175,6 +1332,207 @@ export class EmployeesBulkService {
       users_linked,
       results,
     };
+  }
+
+  /**
+   * Receipt mode: withdraws what a failed row wrote for the access of its
+   * user, so the row leaves nothing the importer's undo could not see. Undoes
+   * exactly the row's own writes, in one transaction and with the tenant
+   * explicit: the `user_roles` rows it added (by id), its `store_users` row,
+   * the start store / app type it overwrote (compare-and-set, as undo does)
+   * and, when the row created the user, that user itself (its
+   * `user_settings` go with it, `onDelete: Cascade`). Access the user already
+   * had is never touched. Never throws: `false` when withdrawing failed (ids
+   * logged; the row still reports its own error).
+   */
+  private async withdrawFailedRowAccess(
+    writes: RowAccessWrites,
+  ): Promise<boolean> {
+    const { userId, storeId, organizationId } = writes;
+    const ownedByOrg = { organization_id: organizationId };
+    try {
+      await this.prisma.withoutScope().$transaction(async (tx) => {
+        // A user the row created holds only what the row gave it.
+        const roleRows = writes.userCreated
+          ? { user_id: userId, users: ownedByOrg }
+          : {
+              id: { in: writes.userRoleRowIdsAdded },
+              user_id: userId,
+              users: ownedByOrg,
+            };
+        if (writes.userCreated || writes.userRoleRowIdsAdded.length > 0) {
+          await tx.user_roles.deleteMany({ where: roleRows });
+        }
+        if (writes.userCreated || writes.storeUserCreated) {
+          await tx.store_users.deleteMany({
+            where: writes.userCreated
+              ? { user_id: userId, user: ownedByOrg }
+              : { store_id: storeId, user_id: userId, user: ownedByOrg },
+          });
+        }
+        const defaults = writes.userCreated ? undefined : writes.defaultsChanged;
+        if (defaults?.main_store_id) {
+          await tx.users.updateMany({
+            where: {
+              id: userId,
+              ...ownedByOrg,
+              main_store_id: defaults.main_store_id.after,
+            },
+            data: { main_store_id: defaults.main_store_id.before },
+          });
+        }
+        if (defaults?.app_type) {
+          await tx.user_settings.updateMany({
+            where: {
+              user_id: userId,
+              app_type: defaults.app_type.after as app_type_enum,
+              user: ownedByOrg,
+            },
+            data: { app_type: defaults.app_type.before as app_type_enum },
+          });
+        }
+      });
+    } catch (error) {
+      this.logger.error(
+        `failed row: could not withdraw the access it created (user ${userId}, store ${storeId}): ${(error as Error)?.message ?? String(error)}`,
+      );
+      return false;
+    }
+    if (!writes.userCreated) return true;
+    // The user the row created a moment ago was never announced (the
+    // invitation only goes once the row succeeds), so it goes whole
+    // (`user_settings` cascade). If something already references it, it
+    // stays `inactive` instead: no session and no password recovery.
+    try {
+      await this.prisma.withoutScope().users.deleteMany({
+        where: { id: userId, ...ownedByOrg },
+      });
+      return true;
+    } catch (deleteError) {
+      try {
+        await this.prisma.withoutScope().users.updateMany({
+          where: { id: userId, ...ownedByOrg },
+          data: { state: 'inactive', updated_at: new Date() },
+        });
+        return true;
+      } catch (error) {
+        this.logger.error(
+          `failed row: could not remove the user it created (user ${userId}): ${(error as Error)?.message ?? String(error)}`,
+        );
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Requests the password reset email of `AuthService.forgotPassword` for a
+   * user the row created with `provisioning: 'invite'`. The organization slug
+   * goes as the V-link, so the recovery resolves exactly this organization's
+   * account (the staff email is globally unique, `assertEmailAvailableForStaff`).
+   * Never throws: `false` when the request could not be made. Logs ids only.
+   */
+  private async sendAccessInvitation(
+    userId: number,
+    email: string,
+    organizationId: number,
+    orgSlugs: Map<number, string | undefined>,
+  ): Promise<boolean> {
+    try {
+      if (!orgSlugs.has(organizationId)) {
+        const organization = await this.prisma
+          .withoutScope()
+          .organizations.findUnique({
+            where: { id: organizationId },
+            select: { slug: true },
+          });
+        orgSlugs.set(organizationId, organization?.slug ?? undefined);
+      }
+      const slug = orgSlugs.get(organizationId);
+      await this.authService.forgotPassword(email, slug);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        `invite of user ${userId}: reset email request failed: ${(error as Error)?.message ?? String(error)}`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Store membership and roles of `userId` (and, for an existing user, its
+   * start store and app type), read inside the provisioning transaction
+   * before and after it to build the receipt. Read-only.
+   */
+  private async readStaffAccess(
+    tx: Prisma.TransactionClient,
+    userId: number,
+    storeId: number,
+    withDefaults: boolean,
+  ): Promise<{
+    storeUser: boolean;
+    userRoleIds: Set<number>;
+    userRoles: { id: number; role_id: number }[];
+    defaults: StaffDefaults | null;
+  }> {
+    const storeUser = await tx.store_users.findUnique({
+      where: { store_id_user_id: { store_id: storeId, user_id: userId } },
+      select: { id: true },
+    });
+    const rows = await tx.user_roles.findMany({
+      where: { user_id: userId },
+      select: { id: true, role_id: true },
+    });
+    const userRoles = rows
+      .filter((r): r is { id: number; role_id: number } => r.role_id !== null)
+      .map((r) => ({ id: r.id, role_id: r.role_id }));
+    let defaults: StaffDefaults | null = null;
+    if (withDefaults) {
+      const user = await tx.users.findUnique({
+        where: { id: userId },
+        select: { main_store_id: true },
+      });
+      const settings = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { app_type: true },
+      });
+      defaults = {
+        main_store_id: user?.main_store_id ?? null,
+        app_type: settings?.app_type ?? null,
+      };
+    }
+    return {
+      storeUser: storeUser !== null,
+      userRoleIds: new Set(rows.map((r) => r.id)),
+      userRoles,
+      defaults,
+    };
+  }
+
+  /**
+   * What the provisioning overwrote on an existing user. A missing
+   * `user_settings` row before is not recorded: there was no app type to
+   * give back (the created row holds the schema default).
+   */
+  private defaultsChanged(
+    before: StaffDefaults | null,
+    after: StaffDefaults | null,
+  ): BulkEmployeeDefaultsChanged | undefined {
+    if (!before || !after) return undefined;
+    const changed: BulkEmployeeDefaultsChanged = {};
+    if (before.main_store_id !== after.main_store_id) {
+      changed.main_store_id = {
+        before: before.main_store_id,
+        after: after.main_store_id,
+      };
+    }
+    if (
+      before.app_type !== null &&
+      after.app_type !== null &&
+      before.app_type !== after.app_type
+    ) {
+      changed.app_type = { before: before.app_type, after: after.app_type };
+    }
+    return Object.keys(changed).length > 0 ? changed : undefined;
   }
 
   validateBulkEmployees(employees: BulkEmployeeItemDto[]): {

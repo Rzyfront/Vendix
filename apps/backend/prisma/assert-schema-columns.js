@@ -376,6 +376,7 @@ const REQUIRED_COLUMNS = [
   // `TechnicalKeyVaultService.sealForWrite`, o sea CADA alta o edición de
   // resolución en los tres carriles (tienda, organización, super admin).
   'invoice_resolutions.technical_key_fingerprint',
+  'invoice_resolutions.is_test_numbering',
 
   // --- Subcuenta contable por producto (migración 20260815130000) ---------
   // Sin ellas, guardar un producto con cuenta PUC propia revienta al escribir,

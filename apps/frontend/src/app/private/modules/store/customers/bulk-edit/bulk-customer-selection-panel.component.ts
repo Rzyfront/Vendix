@@ -56,6 +56,7 @@ import {
   BulkCustomerRow,
   EMPTY_BULK_CUSTOMER_FILTERS,
 } from './bulk-edit-customers.interface';
+import { customerContactLabel } from '../../../../../shared/utils/customer-display-name.util';
 
 /** Opción de catálogo que el panel pinta en un selector. */
 export interface BulkCustomerFilterOption {
@@ -66,18 +67,18 @@ export interface BulkCustomerFilterOption {
 /** Etiqueta del valor «sin tarifa» en el selector de tarifa del filtro. */
 const NO_TIER_FILTER = 'none';
 
-/** `Ana Díaz` / `Acme S.A.S.` / `Cliente #12`, en ese orden. */
+/** `Ana Díaz` / `Acme S.A.S.` / teléfono o correo si no tiene nombre. */
 export function displayCustomerName(
   row: Pick<
     BulkCustomerRow,
-    'id' | 'first_name' | 'last_name' | 'legal_name' | 'person_type'
+    'first_name' | 'last_name' | 'legal_name' | 'person_type' | 'phone' | 'email'
   > | null | undefined,
 ): string {
   if (!row) return '';
   const legal = (row.legal_name ?? '').trim();
   if (row.person_type === 'JURIDICA' && legal) return legal;
   const natural = `${row.first_name ?? ''} ${row.last_name ?? ''}`.trim();
-  return natural || legal || `Cliente #${row.id}`;
+  return natural || legal || customerContactLabel(row);
 }
 
 @Component({

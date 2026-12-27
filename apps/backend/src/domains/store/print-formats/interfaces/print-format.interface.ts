@@ -146,6 +146,11 @@ export interface PrintSectionDefinition {
    * `media_id` de la galería de la tienda, nunca una URL (D4).
    */
   image?: PrintImageBlock;
+  /**
+   * QUI-1443: solo el bloque de platos de la comanda. `sheet` = diseño nuevo;
+   * ausente = la comanda anterior (las que cada tienda personalizó).
+   */
+  layout?: 'sheet';
 }
 
 export interface PrintSectionStyle {

@@ -40,6 +40,7 @@ const PRINTER_VIEW = {
   printer_key: true,
   connection: true,
   paper_width_mm: true,
+  dpi: true,
   is_active: true,
   is_available: true,
   status_message: true,
@@ -191,6 +192,7 @@ export class PrintAgentsService {
       data: {
         ...(dto.name !== undefined && { name: dto.name.trim() }),
         ...(dto.paper_width_mm !== undefined && { paper_width_mm: dto.paper_width_mm }),
+        ...(dto.dpi !== undefined && { dpi: dto.dpi }),
         ...(dto.is_active !== undefined && { is_active: dto.is_active }),
       },
     });
