@@ -235,15 +235,39 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       const location = importDecisionFixture({
         kind: 'location', table_id: '10', status: 'resolved', chosen: '7', options: [{ value: '7', label: 'Bodega Principal' }],
       });
-      render(importReviewFixture({ tables: [products], decisions: [location], stock_entry: stockEntry({ entries_count: 407, without_cost: 2 }) }));
+      render(importReviewFixture({ tables: [products], decisions: [location], stock_entry: stockEntry({ entries_count: 407, without_cost: 2, initial_lines: { '10': 409 } }) }));
       expect(line('products')).toBe('Productos: 12 se crean');
       expect(line('stock:0')).toBe('Stock inicial de 409 productos desde la columna «Cantidad», en Bodega Principal: cambia tu inventario');
       expect(line('stock:1')).toContain('Se registrarán 407 asientos');
       fixture.destroy();
-      // Sin contabilidad del inventario nadie contó los productos: no se inventa la cifra.
-      render(importReviewFixture({ tables: [products], stock_entry: stockEntry({ applies: false, entries_count: 0 }) }));
-      expect(line('stock:0')).toBe('Stock inicial desde la columna «Cantidad»: cambia tu inventario');
+      // Sin contabilidad del inventario también entra; con tallas, cada una cuenta.
+      const sizes = table({ columns: [{ column: '1', field: 'variant_size' }, ...products.columns!] });
+      render(importReviewFixture({ tables: [sizes], stock_entry: stockEntry({ applies: false, entries_count: 0, initial_lines: { '10': 5 } }) }));
+      expect(line('stock:0')).toBe('Stock inicial de 5 productos o variantes desde la columna «Cantidad»: cambia tu inventario');
       expect(line('stock:1')).toBe('');
+    });
+
+    it('si ningún producto nuevo recibe la cantidad, no anuncia stock inicial; un conteo, sí cambia el inventario', () => {
+      const column = { column: '4', field: 'stock_quantity', movement: 'initial_stock' as const, header: 'Cantidad' };
+      const products = table({ counts: importCountsFixture({ total: 3, update: 3 }), columns: [column] });
+      render(importReviewFixture({ tables: [products], stock_entry: null }));
+      expect(el().querySelector('[data-line^="stock:"]')).toBeNull();
+      expect(text()).not.toContain('cambia tu inventario');
+      fixture.destroy();
+
+      const none = { entries_count: 0, total: '0.00', debit_account: null, credit_account: null };
+      const counts = { surplus: none, shrinkage: none, without_cost: 0 };
+      render(importReviewFixture({ tables: [products], stock_entry: stockEntry({ entries_count: 0, counts, initial_lines: {} }) }));
+      expect(line('stock:0')).toBe('Se cargan existencias: cambia tu inventario');
+      expect(line('stock:1')).toBe('En los productos que ya tienes, la cantidad queda como en tu archivo');
+      expect(text()).not.toContain('Stock inicial');
+      fixture.destroy();
+
+      // Dos hojas con la columna: solo la que carga algo, con su propia cifra.
+      const other = table({ table_id: '11', columns: [{ ...column, header: 'Existencias' }] });
+      render(importReviewFixture({ tables: [products, other], stock_entry: stockEntry({ initial_lines: { '11': 1 } }) }));
+      expect(line('stock:0')).toBe('Stock inicial de 1 producto desde la columna «Existencias»: cambia tu inventario');
+      expect(text()).not.toContain('«Cantidad»');
     });
 
     it('la factura de compra es una orden en borrador, no sus líneas', () => {
@@ -260,6 +284,14 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       expect(line('purchase_orders')).toBe(
         '2 órdenes de compra en borrador: no mueven tu inventario ni tu contabilidad hasta recibirlas',
       );
+      fixture.destroy();
+      // Un PDF con dos tablas puede traer una factura o dos: no se dice cuántas.
+      render(
+        importReviewFixture({ tables: [table({ target: 'purchase_orders' }), table({ table_id: '11', target: 'purchase_orders' })] }),
+      );
+      expect(line('purchase_orders')).toBe(
+        'Las órdenes de compra quedan en borrador: no mueven tu inventario ni tu contabilidad hasta recibirlas',
+      );
     });
 
     it('empleados: cuántos accesos y que cada persona crea su contraseña por correo; sin accesos no se dice', () => {
@@ -273,7 +305,8 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     it('saldos iniciales con su fecha, el periodo que se crea y el PUC que se siembra; nada de Mapeo de cuentas', () => {
       const day = (description: string) => [{ value: '2026-12-31', label: 'Al 31/12/2026', description }];
       const period = importDecisionFixture({
-        kind: 'period', table_id: '10', status: 'resolved', chosen: '2026-12-31', options: day('Se creará el periodo Diciembre 2026.'),
+        kind: 'period', table_id: '10', status: 'resolved', chosen: '2026-12-31', options: day('Con otra redacción.'),
+        details: { suggested_date: '2026-12-31', new_periods: { '2026-12-31': 'Diciembre 2026' } },
       });
       const puc = importDecisionFixture({ id: '2', kind: 'puc_seed', table_id: null, status: 'resolved', chosen: 'seed', options: [] });
       const tables = [table({ target: 'opening_balances', movement: 'opening_balance', counts: importCountsFixture({ total: 38, create: 38 }) })];
@@ -285,7 +318,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       for (const { icon } of fixture.componentInstance.lines()) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
       fixture.destroy();
       const plug = importDecisionFixture({ id: '3', kind: 'opening_plug', table_id: '10', status: 'resolved', chosen: 'x', options: [] });
-      render(importReviewFixture({ tables, decisions: [{ ...period, options: day('El periodo ya está abierto.') }, plug] }));
+      render(importReviewFixture({ tables, decisions: [{ ...period, details: { suggested_date: '2026-12-31', new_periods: { '2026-11-30': 'Noviembre 2026' } } }, plug] }));
       expect(line('opening_balances')).toBe('Saldos iniciales al 31/12/2026: 38 cuentas');
       expect(line('periods')).toBe('');
     });

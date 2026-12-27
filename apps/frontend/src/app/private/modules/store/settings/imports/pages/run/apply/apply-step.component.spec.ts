@@ -258,14 +258,15 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       fixture = TestBed.createComponent(ApplyStepComponent);
       fixture.detectChanges();
       await settle(2);
+      expect(button('Ver más')).toBeUndefined();
       const request = http.expectOne((req) => req.url === `${RUN}/outcomes`);
       expect(request.request.params.toString()).toBe('outcome=created&without_stock=true&page=1&limit=20');
-      request.flush({ ...ok([row(14, 'Tiene variantes.'), row(20, 'Otra operación lo usaba.')]), meta: { total: 2 } });
+      request.flush({ ...ok([{ ...row(14, 'Tiene variantes.'), name: 'Bota roja' }, row(20, 'Otra operación lo usaba.')]), meta: { total: 2 } });
       await settle(2);
       fixture.detectChanges();
       expect(part('without-stock')).toContain('367 creados · 2 sin inventario');
       expect(Array.from(el().querySelectorAll('[data-testid="stock-row"]')).map(clean)).toEqual([
-        'Hoja1 · fila 14Tiene variantes.',
+        'Bota rojaHoja1 · fila 14Tiene variantes.',
         'Hoja1 · fila 20Otra operación lo usaba.',
       ]);
       expect(button('Ver más')).toBeUndefined();
@@ -704,6 +705,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await open(waiting(3));
       expect(part('approval')).toBe('Esta tienda exige aprobar los ajustes de inventario: 412 filas esperan aprobación');
       expect(part('approved')).toBe('Aprobadas 3 de 412');
+      // The server looks at them every few minutes: the button alone may change nothing yet.
+      expect(text()).toContain('puede tardar unos minutos en verse aquí');
       expect(el().querySelector('[role="progressbar"]')).toBeNull();
       expect(solids()).toEqual(['Revisar aprobaciones']);
       // Nothing written yet: it is discarded (the shell offers it), not stopped.

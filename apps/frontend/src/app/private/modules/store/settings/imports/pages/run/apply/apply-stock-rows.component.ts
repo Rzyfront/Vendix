@@ -20,6 +20,9 @@ const PAGE_LIMIT = 20;
       <ul class="flex flex-col divide-y divide-border">
         @for (row of rows(); track $index) {
           <li class="flex flex-col gap-0.5 py-2" data-testid="stock-row">
+            @if (row.name) {
+              <span class="break-words font-medium text-text-primary">{{ row.name }}</span>
+            }
             <span class="text-xs text-text-secondary">{{ copy.row(row.locator || row.file_name, row.row_number) }}</span>
             @if (row.reason) {
               <span class="text-text-primary">{{ row.reason }}</span>
@@ -33,7 +36,7 @@ const PAGE_LIMIT = 20;
         {{ copy.rowsError }}
         <app-button variant="outline" size="sm" (clicked)="more()">{{ copy.rowsRetry }}</app-button>
       </p>
-    } @else if (loading() || rows().length < total()) {
+    } @else if (rows().length > 0 && rows().length < total()) {
       <app-button variant="outline" size="sm" [loading]="loading()" (clicked)="more()">{{ copy.rowsMore }}</app-button>
     }
   `,

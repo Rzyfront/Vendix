@@ -44,15 +44,21 @@ export const IMPORT_CONFIRM_COPY = {
   /** «Stock inicial de 409 productos desde la columna «Cantidad», en Bodega Principal: cambia tu inventario» */
   stockColumn: (
     movement: 'initial_stock' | 'stock_count' | 'stock_adjustment',
-    from: { products: number; column: string; location: string },
+    from: { products: number; variants: boolean; column: string; location: string },
   ): string => {
     const kind = { initial_stock: 'Stock inicial', stock_count: 'Conteo', stock_adjustment: 'Ajuste de inventario' }[movement];
-    const products = from.products > 0 ? ` de ${plural(from.products, 'producto', 'productos')}` : '';
+    const products =
+      from.products > 0
+        ? ` de ${from.variants ? plural(from.products, 'producto o variante', 'productos o variantes') : plural(from.products, 'producto', 'productos')}`
+        : '';
     const column = from.column ? ` desde la columna «${from.column}»` : ' desde una columna de Productos';
     return `${kind}${products}${column}${from.location ? `, en ${from.location}` : ''}: cambia tu inventario`;
   },
-  purchaseOrders: (n: number): string =>
-    `${plural(n, 'orden de compra', 'órdenes de compra')} en borrador: no ${n === 1 ? 'mueve' : 'mueven'} tu inventario ni tu contabilidad hasta ${n === 1 ? 'recibirla' : 'recibirlas'}`,
+  /** `n` is `null` when one file may bring several invoices: nobody has counted them yet. */
+  purchaseOrders: (n: number | null): string =>
+    n === null
+      ? 'Las órdenes de compra quedan en borrador: no mueven tu inventario ni tu contabilidad hasta recibirlas'
+      : `${plural(n, 'orden de compra', 'órdenes de compra')} en borrador: no ${n === 1 ? 'mueve' : 'mueven'} tu inventario ni tu contabilidad hasta ${n === 1 ? 'recibirla' : 'recibirlas'}`,
   accesses: (n: number): string =>
     n === 1
       ? 'Se creará 1 acceso a Vendix: la persona recibirá un correo para crear su contraseña'
@@ -133,7 +139,7 @@ export const IMPORT_APPLY_COPY = {
       n > 0 ? `: ${plural(n, 'fila espera', 'filas esperan')} aprobación` : ''
     }`,
   approved: (done: number, total: number): string => `Aprobadas ${importThousands(done)} de ${importThousands(total)}`,
-  approvalNext: 'La carga sigue sola cuando se aprueben',
+  approvalNext: 'La carga sigue sola cuando se aprueben; puede tardar unos minutos en verse aquí',
 
   // Listo
   done: 'Importación completada',

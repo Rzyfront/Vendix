@@ -45,15 +45,13 @@ interface ConfirmLine {
 const STOCK_MOVEMENTS = ['initial_stock', 'stock_count', 'stock_adjustment'] as const;
 type StockMovement = (typeof STOCK_MOVEMENTS)[number];
 
+/** Columns that make several rows one product with its variants. */
+const VARIANT_FIELD = /^(parent_sku|variant_|attr_value_)/;
+
 const isoDay = (value: unknown): string | null =>
   typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 /** «31/12/2026» */
 const dayText = (iso: string): string => iso.split('-').reverse().join('/');
-/** «Diciembre 2026», the name the server gives to the period of that day. */
-const periodName = (iso: string): string => {
-  const month = new Date(`${iso}T00:00:00Z`).toLocaleDateString('es', { month: 'long', timeZone: 'UTC' });
-  return `${month.charAt(0).toUpperCase()}${month.slice(1)} ${iso.slice(0, 4)}`;
-};
 
 /**
  * «Confirmar» (ODD §14.4, §14.9, §18.4): the last look
@@ -312,7 +310,9 @@ export class ImportConfirmModalComponent {
     if (target === 'purchase_orders') {
       // The rows are its lines: each invoice makes one order (D18).
       const invoices = this.loading().filter((table) => table.target === target && table.counts.create > 0);
-      return this.copy.purchaseOrders(new Set(invoices.map((table) => table.source_id)).size);
+      const files = new Set(invoices.map((table) => table.source_id)).size;
+      // Two tables of one file may be the same invoice or two: only the load tells them apart.
+      return this.copy.purchaseOrders(files === invoices.length ? files : null);
     }
     if (target === 'opening_balances') {
       const header = this.loading()
@@ -352,7 +352,7 @@ export class ImportConfirmModalComponent {
     return lines;
   }
 
-  /** Entries list the periods they create; the balances only have the day, and say it when its period is already open. */
+  /** Entries list the periods they create; the balances, the one of each day that has none yet. */
   private newPeriods(): string[] {
     const names = new Set<string>();
     for (const decision of this.answers('period')) {
@@ -362,28 +362,41 @@ export class ImportConfirmModalComponent {
         continue;
       }
       const day = isoDay(decision.chosen);
-      const option = decision.options.find(({ value }) => value === decision.chosen);
-      if (day && option && !option.description?.includes('ya está abierto')) names.add(periodName(day));
+      const created = decision.details?.['new_periods'] as Record<string, unknown> | undefined;
+      if (day && typeof created?.[day] === 'string') names.add(created[day]);
     }
     return [...names];
   }
 
-  /** Stock that comes inside Productos: its own line, whatever the table does with the products. */
+  /**
+   * Stock that comes inside Productos: its own line, whatever the table does
+   * with the products. The initial one only when the server says some product
+   * takes it: the column alone moves nothing (products that already exist,
+   * services, empty cells).
+   */
   private stockColumns(): string[] {
-    const entry = this.view().stock_entry;
+    const lines = this.view().stock_entry?.initial_lines ?? {};
     const columns = this.loading().flatMap((table) =>
       (table.columns ?? []).flatMap(({ movement, header }) =>
-        table.target !== 'inventory_adjustments' && STOCK_MOVEMENTS.includes(movement as StockMovement)
-          ? [{ table_id: table.table_id, movement: movement as StockMovement, header: header ?? '' }]
+        table.target !== 'inventory_adjustments' &&
+        STOCK_MOVEMENTS.includes(movement as StockMovement) &&
+        (movement !== 'initial_stock' || lines[table.table_id] > 0)
+          ? [
+              {
+                table_id: table.table_id,
+                movement: movement as StockMovement,
+                header: header ?? '',
+                variants: table.columns!.some(({ field }) => VARIANT_FIELD.test(field ?? '')),
+              },
+            ]
           : [],
       ),
     );
-    // The figure of the server is of the whole import: with more than one origin it belongs to none.
-    const single = columns.length === 1 && !this.stockSheet();
-    return columns.map(({ table_id, movement, header }) => {
+    return columns.map(({ table_id, movement, header, variants }) => {
       const where = this.answers('location').find((decision) => decision.table_id === table_id);
       return this.copy.stockColumn(movement, {
-        products: single && entry?.applies && movement === 'initial_stock' ? entry.entries_count + entry.without_cost : 0,
+        products: movement === 'initial_stock' ? lines[table_id] : 0,
+        variants,
         column: header,
         location: where?.options.find(({ value }) => value === where.chosen)?.label ?? '',
       });

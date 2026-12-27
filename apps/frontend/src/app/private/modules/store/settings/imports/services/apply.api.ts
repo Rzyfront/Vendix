@@ -32,6 +32,8 @@ export interface ImportOutcomeRow {
   failure_code: string | null;
   /** Clear text; `null` when the result says it all. */
   reason: string | null;
+  /** The product as the file calls it, only of the rows without stock. */
+  name?: string;
 }
 
 export interface ImportOutcomePage {
