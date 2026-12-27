@@ -340,18 +340,22 @@
     abrir el turno, para que el operador no tenga que volver a buscar el ticket.
   -->
   <!--
-    QUI-655 — confirmacion de ticket antes de cocinar. Muestra cada platillo con su
-    receta y lo que ya venia quitado, TACHADO.
+    QUI-1457 — la cocina revisa el ticket antes de «Iniciar» o «Listo». Va dentro
+    del tablero para verse también en pantalla completa, y después del detalle,
+    desde donde también se abre.
   -->
-  <app-kitchen-confirm-modal
-    [isOpen]="cookConfirmOpen()"
-    [preview]="cookPreview()"
-    [isLoading]="cookPreviewLoading()"
-    [initialExclusions]="cookSeed()"
-    mode="cook"
-    (confirmed)="onCookConfirmed($event)"
-    (cancelled)="onCookCancelled()"
-  />
+  @if (statusConfirm(); as confirm) {
+    @if (confirmTicket(); as ticket) {
+      <app-kds-status-confirm-modal
+        [ticket]="ticket"
+        [action]="confirm.action"
+        [saving]="confirmSaving()"
+        [problem]="confirmProblem()"
+        (confirmed)="confirmStatusChange($event)"
+        (dismissed)="closeStatusConfirm()"
+      />
+    }
+  }
 
   <!--
     QUI-651 — resumen del turno ACTUAL, en modal. Sacar al cocinero del tablero para
