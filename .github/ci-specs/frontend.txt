@@ -326,6 +326,7 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
+**/orders/utils/order-discount-rows.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
@@ -389,6 +390,7 @@
 **/pos/components/pos-checkout-shell/steps/pos-entrega-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.collector-mount.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-payment-step.component.spec.ts
+**/pos/components/pos-checkout-shell/steps/pos-payment-step.station-deposit.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts
 **/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts
 **/pos/components/pos-custom-item-modal/pos-custom-item-modal.component.spec.ts

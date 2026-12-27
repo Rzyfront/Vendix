@@ -181,6 +181,26 @@ export class ValidateCouponItemDto {
   @Min(0)
   @Type(() => Number)
   unit_price?: number;
+
+  /** Lista de precios de la línea. Por sí sola no dice que sea una caja. */
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  applied_price_tier_id?: number;
+
+  /** Unidades de inventario que gasta una caja (cajas × empaque); sin caja no viaja. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Type(() => Number)
+  stock_units_consumed?: number;
+
+  /** Peso de una línea de balanza: `unit_price` es el precio por kilo. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Type(() => Number)
+  weight?: number;
 }
 
 export class ValidateCouponDto {
@@ -216,4 +236,25 @@ export class ValidateCouponDto {
   @ValidateNested({ each: true })
   @Type(() => ValidateCouponItemDto)
   items?: ValidateCouponItemDto[];
+}
+
+/** Venta nueva de la caja: qué promociones automáticas le tocan. */
+export class QuoteAutomaticPromotionsDto {
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  customer_id?: number;
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ValidateCouponItemDto)
+  items: ValidateCouponItemDto[];
+}
+
+/** Casilla de código del POS: el mismo cuerpo, más la orden que se edita. */
+export class ValidateDiscountCodeDto extends ValidateCouponDto {
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  order_id?: number;
 }

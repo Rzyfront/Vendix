@@ -1782,6 +1782,8 @@ describe('OrdersService', () => {
         code: true,
         type: true,
         scope: true,
+        // El POS distingue con esto la promoción puesta con un código (QUI-1435).
+        is_auto_apply: true,
       });
 
       expect(args.include.coupon_uses).toBeDefined();
@@ -4747,6 +4749,9 @@ describe('OrdersService', () => {
         ];
         expect(rows).toHaveLength(1);
         expect(rows.map((row: any) => [Number(row.final_unit_price), Number(row.total_price), Number(row.stock_units_consumed)])).toEqual([[30000, 30000, 6]]);
+        // QUI-1435 — la promoción recibe la caja con sus unidades.
+        const quotes = mockPromotionEngine.quoteDiscounts.mock.calls as any[][];
+        expect(quotes[quotes.length - 1][0].items[0]).toMatchObject({ applied_price_tier_id: 5, stock_units_consumed: 6 });
       } finally {
         contextSpy.mockRestore();
         for (const table of tables) delete (mockPrismaService as any)[table];
@@ -4857,6 +4862,74 @@ describe('OrdersService', () => {
         await edit();
         expect(mockPrismaService.order_items.create).toHaveBeenCalledTimes(1);
         expect(mockPrismaService.orders.update).toHaveBeenCalled();
+      });
+    });
+
+    describe('QUI-1435: orden guardada con el código de promoción MARTES10 (10 %)', () => {
+      const saved = { promotion_id: 7, promotions: { code: 'MARTES10', is_auto_apply: false } };
+      let contextSpy: jest.SpyInstance;
+      /** Guarda con ese código y devuelve lo que quedó escrito en la orden. */
+      const save = async (code: { coupon_code?: string | null }) => {
+        setupContext();
+        contextSpy = spyContext();
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        mockPrismaService.order_promotions.findMany.mockResolvedValue([saved]);
+        mockPrismaService.order_promotions.createMany.mockClear();
+        mockPrismaService.promotions.updateMany.mockClear();
+        let written: any = {};
+        mockPrismaService.orders.update.mockImplementation(async ({ data }: any) => {
+          written = { ...written, ...data };
+          return {};
+        });
+        mockPrismaService.orders.findFirst.mockReset().mockImplementation(async () => ({
+          ...persistedOrder, coupon_code: 'MARTES10', coupon_id: null, ...written,
+        }));
+        // Motor: el 10 % de $119 solo si la promoción sigue pedida.
+        mockPromotionEngine.quoteDiscounts.mockImplementation((async (input: any) => {
+          const amount = input.manual_promotion_ids.includes(7) ? 11.9 : 0;
+          return {
+            total_discount: amount, applied_promotions: [], items: [],
+            order_promotions_snapshot: amount ? [{ promotion_id: 7, discount_amount: amount }] : [],
+          };
+        }) as any);
+        await service.updateOrderFromEditor(500, { ...fullDto, ...code });
+        return written;
+      };
+      afterEach(() => {
+        mockPrismaService.orders.findFirst.mockReset();
+        mockPrismaService.orders.update.mockReset();
+        mockPrismaService.order_promotions.findMany.mockReset().mockResolvedValue([]);
+        mockPromotionEngine.quoteDiscounts.mockImplementation(async () => ({
+          subtotal: 100, total_discount: 0, promotional_subtotal: 100,
+          applied_promotions: [], items: [], order_promotions_snapshot: [], tier_progress: [],
+        }));
+        contextSpy.mockRestore();
+      });
+
+      it('quitar el código lo quita de la orden y devuelve su uso', async () => {
+        const written = await save({ coupon_code: null });
+        expect(written).toMatchObject({ discount_amount: 0, tax_amount: 19, grand_total: 129, coupon_code: null });
+        expect(mockPrismaService.order_promotions.createMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.promotions.updateMany).toHaveBeenCalledWith({
+          where: { id: { in: [7] }, usage_count: { gt: 0 } },
+          data: { usage_count: { decrement: 1 } },
+        });
+      });
+
+      it('cambiarlo por un cupón del 10 % descuenta una sola vez', async () => {
+        mockCouponsService.validate.mockResolvedValueOnce({
+          valid: true, coupon_id: 9, code: 'DIEZ', discount_amount: 11.9,
+        });
+        const written = await save({ coupon_code: 'DIEZ' });
+        expect((mockCouponsService.validate.mock.calls.at(-1) as any)[0].cart_subtotal).toBe(119);
+        expect(written).toMatchObject({ discount_amount: 10, grand_total: 117.1, coupon_id: 9, coupon_code: 'DIEZ' });
+      });
+
+      it('si quien guarda no menciona el código (app móvil), la orden lo conserva', async () => {
+        expect(await save({})).toMatchObject({ discount_amount: 10, tax_amount: 17.1, grand_total: 117.1 });
       });
     });
 
@@ -6121,6 +6194,18 @@ describe('OrdersService', () => {
           Number(writtenData.tax_amount) /
             Number(writtenData.subtotal_amount),
         ).toBeCloseTo(0.19, 6);
+
+        // QUI-1435 — el cupón se calcula sobre lo que vale la línea (23,80),
+        // no sobre precio × cantidad de inventario (20.000).
+        mockPrismaService.orders.findFirst.mockResolvedValueOnce(
+          scaledDraftOrder as any,
+        );
+        mockCouponsService.validate.mockRejectedValueOnce(new Error('stop'));
+        await service
+          .updateOrderFromEditor(501, { ...scaledDto, coupon_code: 'DIEZ' })
+          .catch(() => undefined);
+        const [couponDto] = mockCouponsService.validate.mock.calls.at(-1) as any;
+        expect(couponDto.items[0].line_total).toBe(23.8);
       } finally {
         contextSpy.mockRestore();
       }
