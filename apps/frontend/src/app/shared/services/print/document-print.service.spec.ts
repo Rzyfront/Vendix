@@ -569,7 +569,7 @@ describe('DocumentPrintService Print Formats gates', () => {
 
     it('en la masiva, una rechazada va al navegador y las demás siguen directo', async () => {
       gateway.renderDocument.and.returnValue(
-        of({ html: '<html><head></head><body>R2</body></html>', copies: 1 } as never),
+        of({ html: '<html><head></head><body>R2</body></html>', copies: 1 } as any),
       );
       sendDirect.and.callFake(({ documentId }) =>
         Promise.resolve({
