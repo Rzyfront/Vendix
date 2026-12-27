@@ -25,9 +25,11 @@ import {
   PricingType,
   ProductState,
   ProductType,
+  ProductUsageNature,
   ServiceModality,
   ServicePricingType,
 } from './product-enums';
+import { SaleUomDto } from './sale-uom.dto';
 import type { ErrorCodeEntry } from '@common/errors/error-codes';
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
 
@@ -732,6 +734,141 @@ export class BulkEditableChangesDto {
   @IsInt()
   @Type(() => Number)
   preconsultation_template_id?: number;
+
+  // QUI-1410 — mismos decoradores que `UpdateProductDto`.
+
+  // ===== Uso del producto =====
+  @IsOptional()
+  @IsEnum(ProductUsageNature)
+  usage_nature?: ProductUsageNature;
+
+  // ===== Impuestos: exclusión de IVA y categoría fiscal =====
+  // La columna no admite nulos: `null` es «no lo cambies».
+  @Transform(({ value }) => value ?? undefined)
+  @IsOptional()
+  @IsBoolean()
+  iva_excluded?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  fiscal_category_code?: string | null;
+
+  // ===== Dónde se produce =====
+  /**
+   * Dónde se produce (producible): `kitchen` = Cocina (Producción), `plant` =
+   * Planta. `null` = lo decide la industria de la tienda. Obligatorio en
+   * tiendas restaurante + manufactura para productos producidos por lote.
+   */
+  @IsOptional()
+  @IsIn(['kitchen', 'plant'])
+  production_site?: 'kitchen' | 'plant' | null;
+
+  /** Planta concreta cuando `production_site = plant`; `null` = planta principal. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  production_plant_id?: number | null;
+
+  // ===== Unidades de venta y conversión =====
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SaleUomDto)
+  sale_uoms?: SaleUomDto[];
+
+  /**
+   * Autorización explícita para convertir existencias, reservas, capas de
+   * costo, lotes y recetas al cambiar `stock_uom_id` en un producto que ya
+   * opera. Sin este flag el cambio se rechaza: convertir en silencio
+   * multiplicaría el inventario sin que nadie lo pidiera.
+   */
+  @IsOptional()
+  @IsIn(['convert'])
+  stock_uom_conversion?: 'convert';
+
+  // ===== Alquiler, estación y agenda =====
+  @IsOptional()
+  @IsBoolean()
+  @Type(() => Boolean)
+  requires_station?: boolean;
+
+  @IsOptional()
+  @IsIn(['fixed_price', 'station_rate'], { message: 'El modo de precio del alquiler debe ser precio fijo o tarifa de la estación' })
+  rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
+
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  @Min(1, { message: 'Los cupos por horario deben ser al menos 1' })
+  @Max(1000, { message: 'Los cupos por horario no pueden superar 1000' })
+  booking_slot_capacity?: number | null;
+
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  @Min(1, { message: 'El intervalo de recurrencia debe ser al menos 1 día' })
+  @Max(365, { message: 'El intervalo de recurrencia no puede superar los 365 días' })
+  recurrence_interval_days?: number | null;
+
+  // QUI-1090 (B1): hora que se le informa al cliente en servicios de varios días.
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'La hora de llegada debe tener el formato HH:mm' })
+  service_arrival_time?: string | null;
+
+  // ===== Planes turísticos =====
+  // QUI-1060 modo Plan (solo con service_pricing_type = package). null limpia el valor.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Los días del plan deben ser un número entero' })
+  @Min(1, { message: 'El plan dura mínimo 1 día' })
+  @Max(365)
+  plan_duration_days?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Las noches del plan deben ser un número entero' })
+  @Min(0, { message: 'Las noches del plan no pueden ser negativas' })
+  @Max(365)
+  plan_duration_nights?: number | null;
+
+  @IsOptional()
+  @IsIn(['fixed', 'on_demand', 'both'], { message: 'El modo de eventos del plan debe ser fijos, a fecha libre o ambos' })
+  plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
+
+  @IsOptional()
+  @IsIn(['per_group', 'per_person'], { message: 'El modo de cobro del plan debe ser por paquete o por persona' })
+  plan_price_mode?: 'per_group' | 'per_person';
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'El mínimo de personas debe ser un número entero' })
+  @Min(1, { message: 'El mínimo de personas es 1' })
+  @Max(999)
+  plan_min_pax?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'El máximo de personas debe ser un número entero' })
+  @Min(1, { message: 'El máximo de personas es 1' })
+  @Max(999)
+  plan_max_pax?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  plan_includes?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  plan_excludes?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  plan_recommendations?: string | null;
 }
 
 /** Cuerpo de `POST /store/products/bulk-edit` y de su `/preview`. */

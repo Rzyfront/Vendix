@@ -35,7 +35,7 @@ import {
   resolveIsInclusive,
   validateTaxInclusiveMap,
 } from './dto';
-import { Prisma } from '@prisma/client';
+import { Prisma, type products } from '@prisma/client';
 import { assertProductFitsLinkedStations } from '../service-stations/station-duration-block.util';
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
@@ -83,6 +83,10 @@ import {
   NEVER_SELLABLE_WHERE,
   usageNatureListWhere,
 } from './services/product-usage-nature.util';
+import {
+  catalogFilterCacheKey,
+  catalogFilterWhere,
+} from './services/product-catalog-filters.util';
 import {
   assertVariantRemovalAllowed,
   VariantRemovalCandidate,
@@ -2123,7 +2127,6 @@ export class ProductsService {
       scale_code,
       category_id,
       category_ids,
-      without_brand,
       track_inventory,
       product_type,
       requires_booking,
@@ -2138,6 +2141,8 @@ export class ProductsService {
     // vez de exigirse a la vez, que dejaría el conjunto vacío.
     const hasCategoryIds = !!category_ids?.length;
     const without_category = query.without_category && !hasCategoryIds;
+    // QUI-1410 — igual con `brand_ids`: «Sin marca» se une a ellas.
+    const without_brand = query.without_brand && !query.brand_ids?.length;
 
     // Estado: el query param `state` (vía UI o API) tiene prioridad sobre
     // el default. Si el usuario filtra explícitamente por "Archivado",
@@ -2253,6 +2258,7 @@ export class ProductsService {
           : inCategories,
       );
     }
+    extra.push(...catalogFilterWhere(query));
     if (!pos_optimized && query.usage_nature) {
       extra.push(
         usageNatureListWhere(query.usage_nature) as Prisma.productsWhereInput,
@@ -2712,6 +2718,7 @@ export class ProductsService {
       (query.without_brand === true ? '|wb' : '') +
       (query.usage_nature ? `|un:${query.usage_nature}` : '') +
       (query.exclude_plans === true ? '|np' : '') +
+      catalogFilterCacheKey(query) +
       // QUI-1006 — el conjunto depende de la bodega de la caja: dos cajeros
       // de la misma tienda nunca comparten la lista rankeada.
       (registerLocationId != null ? `|rl:${registerLocationId}` : '');
@@ -2926,7 +2933,8 @@ export class ProductsService {
       brandId: query.brand_id ?? null,
       categoryId: query.category_id ?? null,
       categoryIds: query.category_ids?.length ? query.category_ids : null,
-      withoutBrand: query.without_brand === true ? true : null,
+      withoutBrand:
+        query.without_brand === true && !query.brand_ids?.length ? true : null,
       withoutCategory: query.without_category === true ? true : null,
       trackInventory: query.track_inventory ?? null,
       productType: query.product_type ?? null,
@@ -2938,6 +2946,7 @@ export class ProductsService {
       excludePlans: query.exclude_plans === true ? true : null,
       usageNature: query.pos_optimized ? 'sale' : (query.usage_nature ?? null),
       ids: query.ids ?? null,
+      catalog: query,
     };
     const ranked = buildTrigramRankedQuery(
       storeId,
@@ -4695,6 +4704,219 @@ export class ProductsService {
   }
 
   /**
+   * Reglas de servicio, estación, alquiler y plan de un cambio. Solo LEE la
+   * base; normaliza `sanitizedDto` en el sitio. La usan `update()` y el ensayo
+   * de la edición masiva (QUI-1410).
+   */
+  private async applyServiceConfigRules(
+    id: number,
+    sanitizedDto: UpdateProductDto,
+    existingProduct: products,
+  ): Promise<void> {
+    const effectiveProductType =
+      sanitizedDto.product_type ?? existingProduct.product_type;
+    const effectiveRequiresStation =
+      sanitizedDto.requires_station ?? existingProduct.requires_station;
+    if (effectiveRequiresStation && effectiveProductType !== ProductType.SERVICE) {
+      throw new BadRequestException(
+        'Solo los productos de tipo servicio pueden requerir una estación',
+      );
+    }
+    const isStationService =
+      effectiveProductType === ProductType.SERVICE && !!effectiveRequiresStation;
+    this.assertRentalPricingMode(sanitizedDto.rental_pricing_mode, isStationService);
+    this.normalizePlanDurationDays(sanitizedDto, existingProduct);
+    this.defaultPlanPriceMode(sanitizedDto, existingProduct);
+    this.assertPlanFields(sanitizedDto, existingProduct);
+    await this.assertPlanDurationChange(id, sanitizedDto, existingProduct);
+    // A product that stops being a station service cannot keep a rental mode.
+    if (!isStationService && sanitizedDto.rental_pricing_mode === undefined) {
+      sanitizedDto.rental_pricing_mode = null;
+    }
+    // A product that becomes station_rate (or clears its mode) without a booking
+    // mode gets free booking; a plain edit never rewrites the stored mode.
+    const becomesStationRate =
+      isStationService &&
+      sanitizedDto.rental_pricing_mode === 'station_rate' &&
+      existingProduct.rental_pricing_mode !== 'station_rate';
+    if (
+      isStationService &&
+      sanitizedDto.rental_pricing_mode === 'station_rate' &&
+      (sanitizedDto.booking_mode === null ||
+        (sanitizedDto.booking_mode === undefined && becomesStationRate))
+    ) {
+      sanitizedDto.booking_mode = BookingMode.FREE_BOOKING;
+    }
+    // The duration of a station-rate service must be a whole number of blocks
+    // for every station it is linked to.
+    const effectiveRentalMode =
+      sanitizedDto.rental_pricing_mode !== undefined
+        ? sanitizedDto.rental_pricing_mode
+        : existingProduct.rental_pricing_mode;
+    // Only a change is checked: the form resends both fields on every save
+    // and a legacy misaligned service must stay editable.
+    if (
+      isStationService &&
+      ((sanitizedDto.service_duration_minutes !== undefined &&
+        sanitizedDto.service_duration_minutes !==
+          existingProduct.service_duration_minutes) ||
+        (sanitizedDto.rental_pricing_mode !== undefined &&
+          sanitizedDto.rental_pricing_mode !==
+            existingProduct.rental_pricing_mode))
+    ) {
+      await assertProductFitsLinkedStations(
+        this.prisma as any,
+        existingProduct.store_id,
+        id,
+        {
+          rental_pricing_mode: effectiveRentalMode,
+          service_duration_minutes:
+            sanitizedDto.service_duration_minutes !== undefined
+              ? sanitizedDto.service_duration_minutes
+              : existingProduct.service_duration_minutes,
+        },
+      );
+    }
+  }
+
+  /**
+   * Unidades de stock, compra y venta de un cambio: valida y calcula lo que
+   * `update()` escribirá. Solo LEE la base. Compartida con el ensayo de la
+   * edición masiva (QUI-1410).
+   */
+  private async resolveUomConfig(
+    id: number,
+    sanitizedDto: UpdateProductDto,
+    existingProduct: products,
+    sale_uoms: SaleUomRow[] | null | undefined,
+  ) {
+    // Derivar purchase_to_stock_factor desde el catálogo de UoM (fuente de
+    // verdad de costeo). PATCH semantics: se usan los FKs efectivos (DTO con
+    // fallback al producto existente) para que cambiar una sola unidad
+    // recalcule el factor contra la contraparte ya persistida. Solo se toca
+    // el factor cuando ambos FKs efectivos están presentes.
+    // `!== undefined`, no `??`: un `null` explícito QUITA la unidad de stock
+    // y debe validarse como tal, no caer a la persistida.
+    const effectiveStockUomId =
+      sanitizedDto.stock_uom_id !== undefined
+        ? sanitizedDto.stock_uom_id
+        : existingProduct.stock_uom_id;
+    const effectivePurchaseUomId =
+      sanitizedDto.purchase_uom_id ?? existingProduct.purchase_uom_id;
+    const uomFkTouched =
+      sanitizedDto.stock_uom_id !== undefined ||
+      sanitizedDto.purchase_uom_id !== undefined;
+    if (sanitizedDto.stock_uom_id !== undefined) {
+      await this.assertStockUomEligible(sanitizedDto.stock_uom_id);
+    }
+
+    // QUI-978 — UoMs de venta contra la unidad de stock efectiva (PATCH:
+    // DTO con fallback al producto existente).
+    let principalScale = await this.assertSaleUomsValid(
+      sale_uoms,
+      effectiveStockUomId,
+      sanitizedDto.pricing_type ?? existingProduct.pricing_type,
+    );
+
+    // QUI-978 — cambiar (o quitar) la unidad de stock sin reenviar
+    // `sale_uoms` no puede dejar unidades de venta que la nueva unidad ya no
+    // admite (otra dimensión, o menores que el stock: "g" con stock en kg).
+    // Se revalidan las persistidas; si no encajan, 400 pidiendo enviarlas.
+    // Lo mismo si solo llega `price_unit_quantity` (edición masiva): la
+    // principal persistida sigue mandando sobre la escala.
+    if (
+      sale_uoms === undefined &&
+      ((sanitizedDto.stock_uom_id !== undefined &&
+        sanitizedDto.stock_uom_id !== existingProduct.stock_uom_id) ||
+        sanitizedDto.price_unit_quantity !== undefined)
+    ) {
+      const persistedSaleUoms = await this.prisma.product_sale_uoms.findMany({
+        where: { product_id: id },
+        select: { uom_id: true, is_principal: true },
+      });
+      principalScale = await this.assertSaleUomsValid(
+        persistedSaleUoms,
+        effectiveStockUomId,
+      );
+    }
+
+    // Cambiar la unidad de stock de un producto que YA opera no es renombrar
+    // una etiqueta: existencias, capas de costo, lotes y recetas están
+    // escritos en la unidad vieja. Se exige el flag explícito porque una
+    // conversión silenciosa multiplicaría el inventario por mil sin que
+    // nadie lo pidiera.
+    const pendingUomConversion = await resolveStockUomChange(this.prisma, {
+      product_id: id,
+      existing_stock_uom_id: existingProduct.stock_uom_id,
+      new_stock_uom_id: sanitizedDto.stock_uom_id,
+      stock_uom_conversion: sanitizedDto.stock_uom_conversion,
+    });
+    const derivedFactor = uomFkTouched
+      ? await this.derivePurchaseToStockFactor(
+          effectiveStockUomId,
+          effectivePurchaseUomId,
+          sanitizedDto.purchase_to_stock_factor,
+        )
+      : undefined;
+    return { principalScale, pendingUomConversion, derivedFactor };
+  }
+
+  /**
+   * QUI-1410 — ensayo de `update()` para la vista previa de la edición masiva:
+   * corre las MISMAS reglas (servicio, estación, plan, producción, impuestos y
+   * unidades) y devuelve el cambio tal como quedaría. No escribe nada; si
+   * `update()` rechazaría el cambio, lanza el mismo error.
+   */
+  async rehearseConfigUpdate(
+    existingProduct: products,
+    changes: UpdateProductDto,
+  ): Promise<{ payload: UpdateProductDto; converts_stock: boolean }> {
+    let dto: UpdateProductDto = { ...changes };
+    const id = existingProduct.id;
+    await this.applyServiceConfigRules(id, dto, existingProduct);
+    if (
+      (dto.product_type !== undefined &&
+        dto.product_type !== existingProduct.product_type) ||
+      (dto.state !== undefined && dto.state !== existingProduct.state)
+    ) {
+      await this.assertNotLodgingNightProduct(id);
+    }
+    dto = await this.applyProductionSite(
+      dto,
+      existingProduct.store_id,
+      existingProduct,
+    );
+    if (
+      dto.fiscal_category_code &&
+      dto.fiscal_category_code !== existingProduct.fiscal_category_code
+    ) {
+      await this.assertFiscalCategoryExists(dto.fiscal_category_code);
+    }
+    const iva_excluded = await this.resolveIvaExcluded({
+      requested: dto.iva_excluded,
+      current: existingProduct.iva_excluded === true,
+      tax_category_ids: dto.tax_category_ids,
+      product_id: id,
+    });
+    if (iva_excluded !== undefined) dto.iva_excluded = iva_excluded;
+    if (dto.is_recurring === false) dto.recurrence_interval_days = null;
+
+    const uom = await this.resolveUomConfig(
+      id,
+      dto,
+      existingProduct,
+      dto.sale_uoms,
+    );
+    if (uom.principalScale !== null) {
+      dto.price_unit_quantity = uom.principalScale;
+    }
+    if (uom.derivedFactor !== undefined) {
+      dto.purchase_to_stock_factor = uom.derivedFactor;
+    }
+    return { payload: dto, converts_stock: uom.pendingUomConversion !== null };
+  }
+
+  /**
    * Actualiza un producto aplicando todas las reglas cruzadas del dominio.
    *
    * @param options.lean cuando es `true` devuelve solo `{ id, name, sku }` en
@@ -4759,70 +4981,7 @@ export class ProductsService {
         throw new VendixHttpException(ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001);
       }
 
-      const effectiveProductType =
-        sanitizedDto.product_type ?? existingProduct.product_type;
-      const effectiveRequiresStation =
-        sanitizedDto.requires_station ?? existingProduct.requires_station;
-      if (effectiveRequiresStation && effectiveProductType !== ProductType.SERVICE) {
-        throw new BadRequestException(
-          'Solo los productos de tipo servicio pueden requerir una estación',
-        );
-      }
-      const isStationService =
-        effectiveProductType === ProductType.SERVICE && !!effectiveRequiresStation;
-      this.assertRentalPricingMode(sanitizedDto.rental_pricing_mode, isStationService);
-      this.normalizePlanDurationDays(sanitizedDto, existingProduct);
-      this.defaultPlanPriceMode(sanitizedDto, existingProduct);
-      this.assertPlanFields(sanitizedDto, existingProduct);
-      await this.assertPlanDurationChange(id, sanitizedDto, existingProduct);
-      // A product that stops being a station service cannot keep a rental mode.
-      if (!isStationService && sanitizedDto.rental_pricing_mode === undefined) {
-        sanitizedDto.rental_pricing_mode = null;
-      }
-      // A product that becomes station_rate (or clears its mode) without a booking
-      // mode gets free booking; a plain edit never rewrites the stored mode.
-      const becomesStationRate =
-        isStationService &&
-        sanitizedDto.rental_pricing_mode === 'station_rate' &&
-        existingProduct.rental_pricing_mode !== 'station_rate';
-      if (
-        isStationService &&
-        sanitizedDto.rental_pricing_mode === 'station_rate' &&
-        (sanitizedDto.booking_mode === null ||
-          (sanitizedDto.booking_mode === undefined && becomesStationRate))
-      ) {
-        sanitizedDto.booking_mode = BookingMode.FREE_BOOKING;
-      }
-      // The duration of a station-rate service must be a whole number of blocks
-      // for every station it is linked to.
-      const effectiveRentalMode =
-        sanitizedDto.rental_pricing_mode !== undefined
-          ? sanitizedDto.rental_pricing_mode
-          : existingProduct.rental_pricing_mode;
-      // Only a change is checked: the form resends both fields on every save
-      // and a legacy misaligned service must stay editable.
-      if (
-        isStationService &&
-        ((sanitizedDto.service_duration_minutes !== undefined &&
-          sanitizedDto.service_duration_minutes !==
-            existingProduct.service_duration_minutes) ||
-          (sanitizedDto.rental_pricing_mode !== undefined &&
-            sanitizedDto.rental_pricing_mode !==
-              existingProduct.rental_pricing_mode))
-      ) {
-        await assertProductFitsLinkedStations(
-          this.prisma as any,
-          existingProduct.store_id,
-          id,
-          {
-            rental_pricing_mode: effectiveRentalMode,
-            service_duration_minutes:
-              sanitizedDto.service_duration_minutes !== undefined
-                ? sanitizedDto.service_duration_minutes
-                : existingProduct.service_duration_minutes,
-          },
-        );
-      }
+      await this.applyServiceConfigRules(id, sanitizedDto, existingProduct);
       if (
         !options?.from_lodging &&
         ((sanitizedDto.name !== undefined &&
@@ -5162,80 +5321,22 @@ export class ProductsService {
         existingProduct,
       );
 
-      // Derivar purchase_to_stock_factor desde el catálogo de UoM (fuente de
-      // verdad de costeo). PATCH semantics: se usan los FKs efectivos (DTO con
-      // fallback al producto existente) para que cambiar una sola unidad
-      // recalcule el factor contra la contraparte ya persistida. Solo se toca
-      // el factor cuando ambos FKs efectivos están presentes.
-      // `!== undefined`, no `??`: un `null` explícito QUITA la unidad de stock
-      // y debe validarse como tal, no caer a la persistida.
-      const effectiveStockUomId =
-        sanitizedDto.stock_uom_id !== undefined
-          ? sanitizedDto.stock_uom_id
-          : existingProduct.stock_uom_id;
-      const effectivePurchaseUomId =
-        sanitizedDto.purchase_uom_id ?? existingProduct.purchase_uom_id;
-      const uomFkTouched =
-        sanitizedDto.stock_uom_id !== undefined ||
-        sanitizedDto.purchase_uom_id !== undefined;
-      if (sanitizedDto.stock_uom_id !== undefined) {
-        await this.assertStockUomEligible(sanitizedDto.stock_uom_id);
-      }
-
-      // QUI-978 — UoMs de venta contra la unidad de stock efectiva (PATCH:
-      // DTO con fallback al producto existente).
-      let principalScale = await this.assertSaleUomsValid(
+      const {
+        principalScale,
+        pendingUomConversion,
+        derivedFactor,
+      } = await this.resolveUomConfig(
+        id,
+        sanitizedDto,
+        existingProduct,
         sale_uoms,
-        effectiveStockUomId,
-        sanitizedDto.pricing_type ?? existingProduct.pricing_type,
       );
-
-      // QUI-978 — cambiar (o quitar) la unidad de stock sin reenviar
-      // `sale_uoms` no puede dejar unidades de venta que la nueva unidad ya no
-      // admite (otra dimensión, o menores que el stock: "g" con stock en kg).
-      // Se revalidan las persistidas; si no encajan, 400 pidiendo enviarlas.
-      // Lo mismo si solo llega `price_unit_quantity` (edición masiva): la
-      // principal persistida sigue mandando sobre la escala.
-      if (
-        sale_uoms === undefined &&
-        ((sanitizedDto.stock_uom_id !== undefined &&
-          sanitizedDto.stock_uom_id !== existingProduct.stock_uom_id) ||
-          sanitizedDto.price_unit_quantity !== undefined)
-      ) {
-        const persistedSaleUoms = await this.prisma.product_sale_uoms.findMany({
-          where: { product_id: id },
-          select: { uom_id: true, is_principal: true },
-        });
-        principalScale = await this.assertSaleUomsValid(
-          persistedSaleUoms,
-          effectiveStockUomId,
-        );
-      }
       // La principal fija la escala del precio (PR #1062, error 1).
       if (principalScale !== null) {
         productData.price_unit_quantity = principalScale;
       }
-
-      // Cambiar la unidad de stock de un producto que YA opera no es renombrar
-      // una etiqueta: existencias, capas de costo, lotes y recetas están
-      // escritos en la unidad vieja. Se exige el flag explícito porque una
-      // conversión silenciosa multiplicaría el inventario por mil sin que
-      // nadie lo pidiera.
-      const pendingUomConversion = await resolveStockUomChange(this.prisma, {
-        product_id: id,
-        existing_stock_uom_id: existingProduct.stock_uom_id,
-        new_stock_uom_id: sanitizedDto.stock_uom_id,
-        stock_uom_conversion: sanitizedDto.stock_uom_conversion,
-      });
       delete (sanitizedDto as any).stock_uom_conversion;
       delete (productData as any).stock_uom_conversion;
-      const derivedFactor = uomFkTouched
-        ? await this.derivePurchaseToStockFactor(
-            effectiveStockUomId,
-            effectivePurchaseUomId,
-            sanitizedDto.purchase_to_stock_factor,
-          )
-        : undefined;
 
       // Claves de fotos que el guardado deja sin fila. Sus archivos se borran
       // tras el commit: si el guardado se rechaza, el producto conserva sus fotos.

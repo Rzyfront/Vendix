@@ -75,11 +75,15 @@ const dto = (ids: number[], changes: Record<string, unknown>) =>
 describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)', () => {
   let service: ProductsBulkEditService;
   let prisma: MockPrisma;
-  let productsService: { update: jest.Mock };
+  let productsService: { rehearseConfigUpdate: jest.Mock; update: jest.Mock };
 
   beforeEach(async () => {
     prisma = buildMockPrisma();
     productsService = {
+      rehearseConfigUpdate: jest.fn(async (_product, payload) => ({
+        payload,
+        converts_stock: false,
+      })),
       update: jest
         .fn()
         .mockImplementation(async (id: number) => ({ id, name: `P${id}` })),

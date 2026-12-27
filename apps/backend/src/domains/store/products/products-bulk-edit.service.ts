@@ -63,7 +63,7 @@ import {
   type BulkAdjustablePriceField,
   type PriceAdjustmentInstruction,
 } from './services/bulk-price-adjustment.util';
-import { Prisma } from '@prisma/client';
+import { Prisma, type products } from '@prisma/client';
 import { assertProductSaleValid } from './services/product-sale.util';
 import {
   findReservedInventoryChanges,
@@ -167,6 +167,13 @@ interface EffectiveChanges {
   neutralized: boolean;
 }
 
+/** Una unidad de venta en el diff (`sale_uoms`). */
+interface SaleUomDiff {
+  id: number;
+  name: string;
+  is_principal: boolean;
+}
+
 /** Fila mínima para clasificar un archivado: no hay diff que calcular. */
 interface ArchiveProductRow {
   id: number;
@@ -207,7 +214,7 @@ interface ArchiveConstraints {
 const TERMINAL_ORDER_STATES = ['finished', 'cancelled', 'refunded'] as const;
 
 /**
- * Las 36 claves escalares de `BulkEditableChangesDto`, en el orden del DTO.
+ * Las claves escalares de `BulkEditableChangesDto`, en el orden del DTO.
  *
  * El diff se calcula EXCLUSIVAMENTE sobre esta lista, no sobre las claves del
  * payload efectivo, porque `sanitizeIngredientPayload()` inyecta dos campos que
@@ -271,7 +278,71 @@ const BULK_EDITABLE_FIELDS: readonly string[] = [
   'send_preconsultation',
   'consultation_template_id',
   'preconsultation_template_id',
+  // QUI-1410. `sale_uoms` es relacional: su diff se arma aparte.
+  'usage_nature',
+  'iva_excluded',
+  'fiscal_category_code',
+  'production_site',
+  'production_plant_id',
+  'requires_station',
+  'rental_pricing_mode',
+  'booking_slot_capacity',
+  'recurrence_interval_days',
+  'service_arrival_time',
+  'plan_duration_days',
+  'plan_duration_nights',
+  'plan_departure_mode',
+  'plan_price_mode',
+  'plan_min_pax',
+  'plan_max_pax',
+  'plan_includes',
+  'plan_excludes',
+  'plan_recommendations',
 ];
+
+/** Datos que solo leen los planes (`service_pricing_type = package`). */
+const PLAN_FIELDS = [
+  'plan_duration_days',
+  'plan_duration_nights',
+  'plan_departure_mode',
+  'plan_price_mode',
+  'plan_min_pax',
+  'plan_max_pax',
+  'plan_includes',
+  'plan_excludes',
+  'plan_recommendations',
+] as const;
+
+/**
+ * QUI-1410 — campos cuyo resultado depende de otras reglas de `update()`
+ * (estación, plan, producción, IVA, unidades, noches de hotel). Si el lote trae
+ * alguno, la vista previa ensaya la fila con `rehearseConfigUpdate()`.
+ */
+const REHEARSED_FIELDS = [
+  'product_type',
+  'state',
+  'service_pricing_type',
+  'service_duration_minutes',
+  'service_duration_unit',
+  'is_recurring',
+  'recurrence_interval_days',
+  'requires_station',
+  'rental_pricing_mode',
+  'booking_mode',
+  'is_batch_produced',
+  'production_site',
+  'production_plant_id',
+  'iva_excluded',
+  'fiscal_category_code',
+  'stock_uom_id',
+  'purchase_uom_id',
+  'price_unit_quantity',
+  'sale_uoms',
+  ...PLAN_FIELDS,
+] as const;
+
+/** Filas que se ensayan a la vez en la vista previa. */
+const PREVIEW_CONCURRENCY = 10;
 
 /**
  * Edición masiva de productos: preview read-only + aplicación fila por fila.
@@ -462,7 +533,8 @@ export class ProductsBulkEditService {
 
     // --- Clasificación ----------------------------------------------------
     const tierChangedIds = new Set<number>();
-    const items: BulkEditPreviewItemDto[] = ids.map((id) => {
+    const saleUoms = await this.loadSaleUomState(dto.changes, editableIds);
+    const classify = async (id: number): Promise<BulkEditPreviewItemDto> => {
       const product = productById.get(id);
 
       // Mismo código que lanzará `update()` en el apply: ausente ⇒
@@ -511,13 +583,40 @@ export class ProductsBulkEditService {
               product.has_multiple_price_tiers === true,
             )
           : null;
-      const effective: EffectiveChanges = tierPlan?.enablesFlag
+      const planned: EffectiveChanges = tierPlan?.enablesFlag
         ? {
             ...resolved,
             payload: { ...resolved.payload, has_multiple_price_tiers: true },
           }
         : resolved;
+      const rehearsal = await this.rehearseRow(
+        product,
+        planned.payload,
+        taxAction && bulkTax
+          ? this.resolveBulkTaxTarget(
+              taxAction,
+              bulkTax.normalizedMap,
+              new Map(
+                [...(productTaxesMap.get(product.id) ?? new Map())].map(
+                  ([cid, v]) => [cid, v.is_inclusive] as const,
+                ),
+              ),
+              (cid) => bulkTax.catalogById.get(cid)?.catalogDefault ?? false,
+            ).targetIds
+          : undefined,
+      );
+      const effective: EffectiveChanges = {
+        ...planned,
+        payload: rehearsal.payload,
+      };
       const changes = this.buildDiff(product, effective.payload);
+
+      if (saleUoms) {
+        const current = saleUoms.current.get(product.id) ?? [];
+        if (JSON.stringify(current) !== JSON.stringify(saleUoms.next)) {
+          changes.push({ field: 'sale_uoms', current, next: saleUoms.next });
+        }
+      }
 
       if (bulkTiers && tierState && tierPlan?.setChanged) {
         const currentIds = tierState.assigned.get(product.id) ?? [];
@@ -686,6 +785,9 @@ export class ProductsBulkEditService {
       if (failure) {
         return { ...base, status: 'error', ...failure };
       }
+      if (rehearsal.failure && !noOpWrite) {
+        return { ...base, status: 'error', ...rehearsal.failure };
+      }
 
       // Multi-tarifa ⊕ variantes: `update()` rechaza encender el flag sobre un
       // producto con variantes (`assertTiersAllowed`). Mismo código y texto.
@@ -766,6 +868,12 @@ export class ProductsBulkEditService {
         );
       }
 
+      if (rehearsal.convertsStock) {
+        warnings.push(
+          'Tiene inventario: sus existencias, costos, lotes y recetas se convierten a la nueva unidad.',
+        );
+      }
+
       if (tierPlan?.changed) tierChangedIds.add(product.id);
 
       if (warnings.length > 0) {
@@ -773,7 +881,15 @@ export class ProductsBulkEditService {
       }
 
       return { ...base, status: 'ok' };
-    });
+    };
+    const items: BulkEditPreviewItemDto[] = [];
+    for (let from = 0; from < ids.length; from += PREVIEW_CONCURRENCY) {
+      items.push(
+        ...(await Promise.all(
+          ids.slice(from, from + PREVIEW_CONCURRENCY).map(classify),
+        )),
+      );
+    }
 
     return {
       total: items.length,
@@ -1124,7 +1240,9 @@ export class ProductsBulkEditService {
               >,
             }),
             // QUI-1209 — los productos de esta edición se registran juntos.
-            ...(productPayload.tax_category_ids !== undefined && {
+            ...((productPayload.tax_category_ids !== undefined ||
+              productPayload.iva_excluded !== undefined ||
+              productPayload.fiscal_category_code !== undefined) && {
               tax_change: { via: 'manual' as const, batch_id: taxBatchId },
             }),
           },
@@ -2083,6 +2201,96 @@ export class ProductsBulkEditService {
     return null;
   }
 
+  /**
+   * QUI-1410 — ensaya la fila con las reglas de `update()` (ver
+   * `rehearseConfigUpdate`). Devuelve el cambio como quedaría y, si `update()`
+   * lo rechazaría, el motivo con el mismo texto.
+   */
+  private async rehearseRow(
+    product: ProductRow,
+    payload: Record<string, any>,
+    nextTaxIds: number[] | undefined,
+  ): Promise<{
+    payload: Record<string, any>;
+    convertsStock: boolean;
+    failure: { code: string; message: string } | null;
+  }> {
+    const same = { payload, convertsStock: false, failure: null };
+    const needed =
+      REHEARSED_FIELDS.some((field) => payload[field] !== undefined) ||
+      (nextTaxIds !== undefined && product.iva_excluded === true);
+    if (!needed) return same;
+    try {
+      const rehearsed = await this.productsService.rehearseConfigUpdate(
+        product as unknown as products,
+        {
+          ...payload,
+          ...(nextTaxIds && { tax_category_ids: nextTaxIds }),
+        } as UpdateProductDto,
+      );
+      return {
+        payload: rehearsed.payload as Record<string, any>,
+        convertsStock: rehearsed.converts_stock,
+        failure: null,
+      };
+    } catch (error) {
+      if (!(error instanceof HttpException)) throw error;
+      const { code, message } = this.extractErrorInfo(error);
+      return {
+        ...same,
+        failure: { code: code ?? ErrorCodes.PROD_VALIDATE_001.code, message },
+      };
+    }
+  }
+
+  /** Unidades de venta actuales y pedidas, con nombre, para el diff. */
+  private async loadSaleUomState(
+    changes: BulkEditableChangesDto,
+    productIds: number[],
+  ): Promise<{ current: Map<number, SaleUomDiff[]>; next: SaleUomDiff[] } | null> {
+    const requested = changes.sale_uoms;
+    if (!requested || productIds.length === 0) return null;
+    const [rows, catalog] = await Promise.all([
+      this.prisma.product_sale_uoms.findMany({
+        where: { product_id: { in: productIds } },
+        select: {
+          product_id: true,
+          uom_id: true,
+          is_principal: true,
+          uom: { select: { name: true } },
+        },
+      }),
+      this.prisma.units_of_measure.findMany({
+        where: { id: { in: requested.map((row) => row.uom_id) } },
+        select: { id: true, name: true },
+      }),
+    ]);
+    const nameById = new Map(catalog.map((uom) => [uom.id, uom.name]));
+    const byPrincipal = (a: SaleUomDiff, b: SaleUomDiff) =>
+      Number(b.is_principal) - Number(a.is_principal) || a.id - b.id;
+    const current = new Map<number, SaleUomDiff[]>();
+    for (const row of rows) {
+      const list = current.get(row.product_id) ?? [];
+      list.push({
+        id: row.uom_id,
+        name: row.uom?.name ?? `Unidad ${row.uom_id}`,
+        is_principal: row.is_principal === true,
+      });
+      current.set(row.product_id, list);
+    }
+    for (const list of current.values()) list.sort(byPrincipal);
+    return {
+      current,
+      next: requested
+        .map((row) => ({
+          id: row.uom_id,
+          name: nameById.get(row.uom_id) ?? `Unidad ${row.uom_id}`,
+          is_principal: row.is_principal === true,
+        }))
+        .sort(byPrincipal),
+    };
+  }
+
   /** Paso 0 de `detectFailure`; apply() lo lanza antes de todo. */
   private derivedFactorFailure(
     product: ProductRow,
@@ -2178,19 +2386,65 @@ export class ProductsBulkEditService {
     const warnings: string[] = [];
 
     // `applyUsageNatureRules()` descarta en silencio los campos de venta.
+    const nextNature: string | null =
+      effective.payload.usage_nature ?? product.usage_nature;
     if (
-      !isSaleNature(product.usage_nature) &&
+      !isSaleNature(nextNature) &&
       BULK_SALE_FIELDS.some((field) => {
         const value = batch.payload[field];
         return value === true || (typeof value === 'string' && value !== '');
       })
     ) {
       const label =
-        USAGE_NATURE_LABELS[product.usage_nature as UsageNature] ??
-        product.usage_nature;
+        USAGE_NATURE_LABELS[nextNature as UsageNature] ?? nextNature;
       warnings.push(
         `Es un producto de ${label}: nunca se vende, así que los campos de venta del lote no se aplican.`,
       );
+    } else if (!isSaleNature(nextNature) && isSaleNature(product.usage_nature)) {
+      warnings.push(
+        `Pasa a ${USAGE_NATURE_LABELS[nextNature as UsageNature] ?? nextNature}: deja de venderse en caja y en la tienda en línea.`,
+      );
+    }
+
+    // QUI-1410 — se guarda, pero no tiene efecto en este producto.
+    const next = <T = unknown>(field: string): T =>
+      (effective.payload[field] !== undefined
+        ? effective.payload[field]
+        : product[field]) as T;
+    const requested = (field: string) =>
+      batch.payload[field] !== undefined && batch.payload[field] !== null;
+    if (
+      PLAN_FIELDS.some(requested) &&
+      next('service_pricing_type') !== 'package'
+    ) {
+      warnings.push(
+        'No es un plan (servicio cobrado por paquete): los datos del plan se guardan, pero no se usan.',
+      );
+    }
+    if (requested('recurrence_interval_days') && next('is_recurring') !== true) {
+      warnings.push(
+        'No es un servicio recurrente: el intervalo se guarda, pero no se usa.',
+      );
+    }
+    if (
+      requested('booking_slot_capacity') &&
+      next('booking_mode') === 'provider_required'
+    ) {
+      warnings.push(
+        'Se reserva con profesional: los cupos por horario solo cuentan en reserva libre o híbrida.',
+      );
+    }
+    if (
+      (requested('production_site') || requested('production_plant_id')) &&
+      next('is_batch_produced') !== true
+    ) {
+      warnings.push(
+        'No se produce por lotes: el lugar de producción se guarda, pero no se usa.',
+      );
+    }
+    // Un IVA asignado en el mismo lote apaga la exclusión (misma regla del editor).
+    if (product.iva_excluded === true && effective.payload.iva_excluded === false && batch.payload.iva_excluded === undefined) {
+      warnings.push('Tenía «Excluido de IVA»: se desactiva porque ahora lleva IVA.');
     }
 
     // `enforceIngredientCapability()` apagará el flag en silencio.
